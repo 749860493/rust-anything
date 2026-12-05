@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The tools reference no longer says `build`, `diff`, `shadow` and `spec_check` run the
+  original's code: each open-world tool now names what it actually runs. `build` runs
+  cargo, `diff` replays recorded cases against the built port, `shadow` runs `gofmt` for
+  generated Go modules, and `spec_check` runs cargo and the built app against spec cases
+  (#1353).
 - `docs/faq.md`, `docs/STATUS.md`, `docs/languages.md`, their Tamil copies and the skill's Swift
   notes (`languages/swift.md`) no longer list `bench` among what Swift lacks: `bench` has timed
   Swift crates since #1052. The Swift row of `docs/STATUS.md` names `bench` among what was tested in
