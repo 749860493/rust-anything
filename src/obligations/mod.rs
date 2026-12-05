@@ -260,10 +260,18 @@ pub struct Ledger {
 }
 
 impl Ledger {
-    /// The folder has no source of a supported language and nothing is listed: `analyze` said
-    /// so (it does not when the language is given) and no obligation or open site was found.
-    fn nothing_to_list(&self) -> bool {
-        self.no_source && self.obligations.is_empty() && self.unresolved.is_empty()
+    /// The refusal of `verb` (list, attest, waive, check) in a folder with nothing to list, with
+    /// the folder as `repo` names it; `None` when something is listed. Nothing is listed when the
+    /// folder has no source of a supported language (`analyze` said so; it does not when the
+    /// language is given) and no obligation or open site was found.
+    pub(crate) fn nothing_to(&self, verb: &str, repo: &Path) -> Option<String> {
+        (self.no_source && self.obligations.is_empty() && self.unresolved.is_empty()).then(|| {
+            format!(
+                "nothing to {verb} under `{}`: {}",
+                crate::app::cli_path(repo),
+                crate::analyze::NO_SOURCE
+            )
+        })
     }
 
     fn canonical_id<'a>(&'a self, id: &'a str) -> &'a str {
@@ -1624,17 +1632,13 @@ fn surface_family(family: Family, e: &Evidence) -> (Completeness, Option<String>
 /// anything is written: a `rust/` folder in a docs folder or a mistyped path looks like the start
 /// of a port.
 pub fn write(root: &Path, ledger: &Ledger) -> Result<std::path::PathBuf> {
-    if ledger.nothing_to_list() {
+    if let Some(refusal) = ledger.nothing_to("list", root) {
         let kept = if root.join(LEDGER_FILE).exists() {
             format!("; left the existing {LEDGER_FILE} as it was")
         } else {
             String::new()
         };
-        anyhow::bail!(
-            "nothing to list under `{}`: {}; nothing was written{kept}",
-            crate::app::cli_path(root),
-            crate::analyze::NO_SOURCE
-        );
+        anyhow::bail!("{refusal}; nothing was written{kept}");
     }
     let root = root
         .canonical()

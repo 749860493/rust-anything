@@ -90,6 +90,13 @@
   mistyped path. A ledger written before is left as it was, and the error says so. A language
   given with `--lang` or in `rust/obligations-source.toml` is listed as before (#1740 by
   @Plastic-time).
+- `obligations attest`, `obligations waive` and `obligations --check` (and the MCP
+  `obligations_check`) refuse a folder where `analyze` finds no source of a supported language,
+  nothing is listed and no case is recorded, such as an empty folder or a mistyped `--repo`, and
+  exit 2. Before, `attest` signed an ADR for code that does not exist and `--check` printed the
+  command that attests every family; `waive` refused every id there, but created
+  `rust/.rust-anything/obligations.lock`. Now nothing is written. An original with recorded cases
+  and no source, such as a binary, is decided as before (#1321, #1758 by @Plastic-time).
 - `spec check`: an approved case that was edited since its approval but still passes counts as
   passing in "approved cases: N of M pass". Before, it counted in the total only, so the line named
   a failure that no `failing` line showed (#1671 by @XiaoBinGan).

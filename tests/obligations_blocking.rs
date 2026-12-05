@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use rust_anything::obligations::standing::{
-    ADR_FILE, DECISIONS_FILE, Standing, attest, standing, standing_text, waive,
+    ADR_FILE, DECISIONS_FILE, Standing, attest, check, standing, standing_text, waive,
 };
 use rust_anything::obligations::{Completeness, Family};
 use serde_json::Value;
@@ -519,6 +519,121 @@ fn a_complete_family_cannot_be_attested() {
         "{err}"
     );
     nothing_written(&root);
+}
+
+#[test]
+fn a_folder_with_no_source_cannot_be_attested_waived_or_checked() {
+    // With no source every family but `export` is `none-found`: a typo in `--repo` would sign
+    // for code that does not exist.
+    let root = scratch("no-source");
+    put(&root, "README.md", "# docs only\n");
+    let refused = |verb: &str, err: &str| {
+        assert!(
+            err.contains(&format!("nothing to {verb} under `"))
+                && err.contains(rust_anything::analyze::NO_SOURCE),
+            "{verb}: {err}"
+        );
+    };
+    let err = attest(
+        &root,
+        &[Family::Route, Family::Env],
+        "no server, no env reads",
+    )
+    .unwrap_err();
+    refused("attest", &format!("{err:#}"));
+    let err = waive(&root, &["env:HOME".to_string()], "x").unwrap_err();
+    refused("waive", &format!("{err:#}"));
+    refused("check", &format!("{:#}", check(&root).unwrap_err()));
+    // Not even the lock of `waive` and `attest`.
+    nothing_written(&root);
+    assert!(!root.join("rust").exists());
+
+    // `--check` says so instead of printing the commands that attest every family.
+    let o = run(&["obligations", root.to_str().unwrap(), "--check"]);
+    assert_eq!(o.status.code(), Some(2), "{}", out(&o));
+    refused("check", &out(&o));
+    assert!(!out(&o).contains("obligations attest"), "{}", out(&o));
+    let o = run(&[
+        "obligations",
+        "attest",
+        "env",
+        "--reason",
+        "x",
+        "--repo",
+        root.to_str().unwrap(),
+    ]);
+    assert_eq!(o.status.code(), Some(2), "{}", out(&o));
+    refused("attest", &out(&o));
+    // The MCP `obligations_check` refuses it the same way.
+    let answer = rust_anything::mcp::handle(&serde_json::json!({ "jsonrpc": "2.0", "id": 1,
+        "method": "tools/call",
+        "params": { "name": "obligations_check", "arguments": { "repo": root } } }))
+    .unwrap()["result"]
+        .clone();
+    assert_eq!(answer["isError"], true, "{answer}");
+    refused("check", &answer.to_string());
+    assert!(!root.join("rust").exists());
+
+    // The language declared: `analyze` does not call the folder source-less, so a person may
+    // still attest what they know, and `--check` lists the families.
+    let declared = scratch("no-source-lang");
+    put(&declared, "README.md", "# docs only\n");
+    put(
+        &declared,
+        "rust/obligations-source.toml",
+        "lang = \"python\"\n",
+    );
+    attest(&declared, &[Family::Env], "no env reads").unwrap();
+    assert!(declared.join(ADR_FILE).is_file());
+    assert!(family(&check(&declared).unwrap(), Family::Route).is_some());
+
+    // An original with no source but with a recorded case (a binary): its families can only be
+    // attested, and what its cases hold can be waived.
+    let binary = scratch("no-source-case");
+    cli_case(&binary, "c1", &["--version"]);
+    put(&binary, "rust/app-cases/c1.stdout", "v1\n...\n");
+    let s = check(&binary).unwrap();
+    let wildcard = s.blocking.wildcards[0].id.clone();
+    assert!(
+        wildcard.starts_with("wildcard:cli:c1#stdout@"),
+        "{wildcard}"
+    );
+    waive(&binary, &[wildcard], "any trailing line").unwrap();
+    attest(&binary, &[Family::Env], "a binary reads no variable").unwrap();
+    // A recorded request is a recorded case too.
+    let server = scratch("no-source-request");
+    put(
+        &server,
+        "rust/app-cases/http/h.toml",
+        "[request]\nmethod = \"GET\"\npath = \"/health\"\n\n[response]\nstatus = 200\n",
+    );
+    attest(&server, &[Family::Route], "one route, recorded").unwrap();
+    // A case that could not be read is still a case: the standing lists it.
+    let unread = scratch("no-source-unread-case");
+    put(&unread, "README.md", "# docs only\n");
+    std::fs::create_dir_all(unread.join("rust/app-cases")).unwrap();
+    std::fs::write(unread.join("rust/app-cases/c1.toml"), [0xff, 0xfe, b'\n']).unwrap();
+    check(&unread).unwrap();
+    attest(&unread, &[Family::Env], "a binary reads no variable").unwrap();
+    // Stored fallbacks and bindings are reported as before, not as an empty folder.
+    let stored = scratch("no-source-fallbacks");
+    put(&stored, "rust/obligations-fallbacks.jsonl", "{}\n");
+    let err = format!("{:#}", check(&stored).unwrap_err());
+    assert!(err.contains("app front-door"), "{err}");
+    let bound = scratch("no-source-bindings");
+    put(&bound, "rust/obligations-bindings.toml", "nonsense = [\n");
+    let err = format!("{:#}", attest(&bound, &[Family::Env], "x").unwrap_err());
+    assert!(
+        err.contains("invalid rust/obligations-bindings.toml"),
+        "{err}"
+    );
+
+    // A bad decisions file is still reported first, and nothing is locked.
+    let bad = scratch("no-source-bad-decisions");
+    put(&bad, DECISIONS_FILE, "nonsense = [\n");
+    let err = format!("{:#}", attest(&bad, &[Family::Env], "x").unwrap_err());
+    assert!(err.contains(&format!("invalid {DECISIONS_FILE}")), "{err}");
+    assert!(!bad.join("rust/.rust-anything").exists());
 }
 
 #[test]

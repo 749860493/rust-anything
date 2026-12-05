@@ -188,11 +188,31 @@ impl World {
     /// The language is never forced: `lift` does not force it either.
     pub(super) fn load(repo: &Path) -> Result<Self> {
         let root = crate::walk::resolve_root(repo)?;
-        let mut decisions = decisions::read(&root)?;
+        let decisions = decisions::read(&root)?;
         let ledger = super::ledger(&root, None)?;
+        let sources = Sources::read(&root)?;
+        Self::assemble(root, decisions, ledger, sources)
+    }
+
+    /// What `listed` read. Under the lock of `waive` and `attest` the decisions are read again,
+    /// since the ones read before it may be stale.
+    pub(super) fn from_listed(listed: Listed, reread: bool) -> Result<Self> {
+        let decisions = if reread {
+            decisions::read(&listed.root)?
+        } else {
+            listed.decisions
+        };
+        Self::assemble(listed.root, decisions, listed.ledger, listed.sources)
+    }
+
+    fn assemble(
+        root: PathBuf,
+        mut decisions: Decisions,
+        ledger: Ledger,
+        sources: Sources,
+    ) -> Result<Self> {
         decisions.resolve_class_aliases(&ledger);
         let evidence = evidence::evidence(&root, &ledger)?;
-        let sources = Sources::read(&root)?;
         let wildcards = wildcard::scan(&root, &sources);
         // The stored file is read strictly: a fault is an error, never "nothing blocks".
         let stored = fallbacks::stored(&root)?;
@@ -448,16 +468,71 @@ pub(super) fn fnv16(bytes: &[u8]) -> String {
     fallbacks::entry::writer::fnv(bytes)
 }
 
+/// What `World::load` reads before the evidence, for `listed`.
+pub(super) struct Listed {
+    root: PathBuf,
+    decisions: Decisions,
+    ledger: Ledger,
+    sources: Sources,
+}
+
+/// What the repository `repo` holds for `verb` (attest, waive, check), refused when there is
+/// nothing to decide: no source to list and no recorded case, as in an empty folder or a mistyped
+/// path. Every family but `export` would then ask a person to sign for code that does not exist.
+/// An original with no source but with recorded cases (a binary) is not refused: its families can
+/// only be attested. Nor is a folder with a case that could not be read, stored fallbacks or
+/// bindings: the reads that follow report them. The decisions are read first, as `World::load`
+/// does, and nothing is written.
+pub(super) fn listed(repo: &Path, verb: &str) -> Result<Listed> {
+    let root = crate::walk::resolve_root(repo)?;
+    let decisions = decisions::read(&root)?;
+    let ledger = super::ledger(&root, None)?;
+    let sources = Sources::read(&root)?;
+    let decided_here = !sources.cli.is_empty()
+        || !sources.http.is_empty()
+        || !sources.refused.is_empty()
+        || [fallbacks::STORED_FILE, evidence::BINDINGS_FILE]
+            .iter()
+            .any(|file| root.join(file).symlink_metadata().is_ok());
+    if let Some(refusal) = ledger.nothing_to(verb, repo)
+        && !decided_here
+    {
+        anyhow::bail!("{refusal}, and no recorded case");
+    }
+    Ok(Listed {
+        root,
+        decisions,
+        ledger,
+        sources,
+    })
+}
+
 pub(crate) fn standing_and_bound(repo: &Path) -> Result<(Standing, Vec<String>)> {
-    let world = World::load(repo)?;
-    let bound = world
-        .evidence
-        .entries
-        .iter()
-        .filter(|e| e.state == crate::obligations::evidence::Link::Declared)
-        .map(|e| e.id.clone())
-        .collect();
-    Ok((world.standing(), bound))
+    Ok(World::load(repo)?.standing_and_bound())
+}
+
+/// `obligations --check` and the MCP `obligations_check`: the standing and the obligations bound
+/// by hand, refused in a folder with nothing to decide (see `listed`).
+pub(crate) fn check_and_bound(repo: &Path) -> Result<(Standing, Vec<String>)> {
+    Ok(World::from_listed(listed(repo, "check")?, false)?.standing_and_bound())
+}
+
+/// `obligations --check`: the standing, refused in a folder with nothing to decide.
+pub fn check(repo: &Path) -> Result<Standing> {
+    Ok(check_and_bound(repo)?.0)
+}
+
+impl World {
+    fn standing_and_bound(&self) -> (Standing, Vec<String>) {
+        let bound = self
+            .evidence
+            .entries
+            .iter()
+            .filter(|e| e.state == crate::obligations::evidence::Link::Declared)
+            .map(|e| e.id.clone())
+            .collect();
+        (self.standing(), bound)
+    }
 }
 
 pub(crate) fn write_in_repo(root: &Path, rel: &str, text: &str) -> Result<()> {

@@ -139,7 +139,8 @@ paths in what you commit. CI runs it on every file.
   - `tests/json_output.rs`: the CLI's JSON schemas, metadata and errors.
   - `tests/obligations.rs`: the obligation ledger built from the original's source, and
     `--write` in a folder with nothing to list.
-  - `tests/obligations_blocking.rs`: open obligations, attestations and waivers that control lift.
+  - `tests/obligations_blocking.rs`: open obligations, attestations and waivers that control lift,
+    and a folder with no source and no case that cannot be attested, waived or checked.
   - `tests/obligations_core_closure.rs`: import resolution, aliases and package closure.
   - `tests/obligations_core_packages.rs`: unclassified packages and linked source files.
   - `tests/obligations_core_stack.rs`: deep source trees and their diagnostic messages.

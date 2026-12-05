@@ -80,8 +80,10 @@ pub fn waive(repo: &Path, items: &[String], reason: &str) -> Result<Waived> {
     if items.is_empty() {
         bail!("nothing to waive: name at least one obligation");
     }
+    // Refused before the lock, which would create `rust/` in a folder with no source.
+    let listed = super::listed(repo, "waive")?;
     let _turn = lock(repo)?;
-    let world = World::load(repo)?;
+    let world = World::from_listed(listed, true)?;
     let decided = world.decisions.waived();
     let blocking: BTreeSet<&str> = world
         .waivable()
@@ -195,8 +197,9 @@ pub fn attest(repo: &Path, families: &[Family], reason: &str) -> Result<Attested
     if families.is_empty() {
         bail!("nothing to attest: name at least one family");
     }
+    let listed = super::listed(repo, "attest")?;
     let _turn = lock(repo)?;
-    let world = World::load(repo)?;
+    let world = World::from_listed(listed, true)?;
     let mut seen: BTreeSet<Family> = BTreeSet::new();
     let mut snapshots = Vec::new();
     let mut refusals: Vec<String> = Vec::new();

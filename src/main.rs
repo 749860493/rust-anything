@@ -615,7 +615,8 @@ enum Cmd {
         /// the ledger), an expected output file with a `...` line that matches any number of
         /// lines or that cannot be opened, and an entry of rust/obligations-fallbacks.jsonl that no
         /// recorded case, no registry entry and no waiver covers. It is an error when rust/obligations-bindings.toml or
-        /// rust/obligations-decisions.toml is invalid. With `--json` it prints the standing
+        /// rust/obligations-decisions.toml is invalid, and when the folder has no source of a
+        /// supported language, nothing listed and no recorded case. With `--json` it prints the standing
         /// (schema `rust-anything/standing@1`).
         #[arg(long, conflicts_with_all = ["write", "evidence"])]
         check: bool,
@@ -728,7 +729,9 @@ enum ObligationsCmd {
     /// rust/DECISIONS.md and an entry in rust/obligations-decisions.toml. An item is an exact id
     /// or a pattern with `*`, expanded now into the ids that block today. It refuses (and writes
     /// nothing) an item that is not blocking, that is already waived, or that names a file that
-    /// could not be opened, and a reason that is empty or on several lines.
+    /// could not be opened, and a reason that is empty or on several lines. A folder with no
+    /// source of a supported language, nothing listed and no recorded case is refused the same
+    /// way.
     Waive {
         /// Obligation ids (`export:src/a.ts#f`) or patterns with `*` (`export:src/*`).
         #[arg(required = true)]
@@ -743,7 +746,8 @@ enum ObligationsCmd {
     /// Attest families the ledger cannot prove complete, with the reason: it writes an ADR and an
     /// entry that holds the state and a fingerprint of the family, so it stops holding when the
     /// ledger of that family changes. It refuses a family that is complete, one already attested
-    /// with the current ledger, and an empty reason.
+    /// with the current ledger, and an empty reason; and, without writing anything, a folder with
+    /// no source of a supported language, nothing listed and no recorded case.
     Attest {
         /// Families: export, command, flag, route, env or error-path.
         #[arg(required = true)]
@@ -2513,7 +2517,7 @@ fn run() -> Result<ExitCode> {
                     );
                 }
             }
-            let standing = rust_anything::obligations::standing::standing(&repo)?;
+            let standing = rust_anything::obligations::standing::check(&repo)?;
             if json {
                 say!("{}", serde_json::to_string_pretty(&standing)?);
             } else {
