@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- C# bridge: captures `Console.Out.Write` and `Console.Out.WriteLine` in recorded cases just
+  like `Console.WriteLine`. Functions that use `Console.OpenStandardOutput` stay in C# because
+  the raw stream bypasses the recorder's writer (#1573).
 - C: when every export of a unit stays in C, `analyze` names the first one and the reason
   `bridge` gives, as for the other languages, if its signature crosses the C ABI fine: `int
   home_len(int x)` that reads `getenv` is told to pass what it reads in as a parameter, not to
