@@ -1242,7 +1242,7 @@ fn wants_json() -> bool {
 
 fn error_code(e: &anyhow::Error) -> &'static str {
     let text = format!("{e:#}");
-    if text.contains("recorded cases match; switch it on once they all do") {
+    if text.contains("recorded cases match") && text.contains("switch it on once they all do") {
         "cases_mismatch"
     } else if text.contains("run `rust-anything bridge` first") {
         "not_bridged"
@@ -3175,8 +3175,8 @@ fn rules_empty_hint(root: &std::path::Path, file: &std::path::Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        bench_summary_lines, diff_group_lines, fuzz_mismatch_lines, group_lines, recorded_summary,
-        rules_empty_hint,
+        bench_summary_lines, diff_group_lines, error_code, fuzz_mismatch_lines, group_lines,
+        recorded_summary, rules_empty_hint,
     };
     use rust_anything::harness::{BenchRow, DiffOutcome, verdict};
     use rust_anything::lang::Lang;
@@ -3440,6 +3440,35 @@ mod tests {
                 panic!("expected app front-door");
             };
             assert_eq!(commands, ["check", "fmt"]);
+        }
+    }
+
+    #[test]
+    fn a_folder_named_like_a_cases_note_keeps_the_not_found_error_code() {
+        assert_eq!(
+            error_code(&anyhow::anyhow!("no folder recorded cases match")),
+            "not_found"
+        );
+        assert_eq!(
+            error_code(&anyhow::anyhow!(
+                "no folder rust/x (run `rust-anything bridge` first)"
+            )),
+            "not_bridged"
+        );
+    }
+
+    #[test]
+    fn a_custom_batch_index_note_keeps_the_cases_mismatch_error_code() {
+        for note in [
+            "",
+            " (custom batch index differs)",
+            " (custom batch index check failed to run)",
+            " (custom batch index differs and check failed to run)",
+        ] {
+            let e = anyhow::anyhow!(
+                "1/2 recorded cases match{note}; switch it on once they all do (`rust-anything diff` shows them), or pass --partial / --only / --force"
+            );
+            assert_eq!(error_code(&e), "cases_mismatch", "{e}");
         }
     }
 }
