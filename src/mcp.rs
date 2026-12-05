@@ -552,12 +552,16 @@ fn error(id: Value, code: i64, message: &str) -> Value {
 }
 
 /// One kind of tool failure: a stable code, whether the same call may succeed when retried,
-/// and the next step, where `{path}` is the call's crate, repo or root.
+/// and the next step, where `{path}` is the call's crate, repo or root and `{app}` the
+/// `rust/app` folder inside a `repo`.
 struct FailureKind {
     code: &'static str,
     retryable: bool,
     matches: fn(&str) -> bool,
     next: Option<&'static str>,
+    /// The next step when the path came from `repo`: the app tools build `{app}`, which
+    /// `rust-anything build {path}` cannot build.
+    next_for_repo: Option<&'static str>,
 }
 
 /// Checked in order; the first match wins, `failed` otherwise.
@@ -587,6 +591,7 @@ const FAILURES: &[FailureKind] = &[
                     || t.contains("need profile"))
         },
         next: None,
+        next_for_repo: None,
     },
     // Before the other substantive rules: a refusal of `app_lift` also lists other blockers
     // (replay, gate) whose text could look like another entry; this one is recognised by the very
@@ -597,6 +602,7 @@ const FAILURES: &[FailureKind] = &[
         retryable: false,
         matches: |t| t.lines().any(lift::is_obligation_blocker),
         next: Some("rust-anything obligations {path} --check"),
+        next_for_repo: None,
     },
     FailureKind {
         code: "timed_out",
@@ -605,6 +611,7 @@ const FAILURES: &[FailureKind] = &[
         next: Some(
             "retry; if it times out again, restart the MCP server with RUST_ANYTHING_COMMAND_TIMEOUT set higher",
         ),
+        next_for_repo: None,
     },
     FailureKind {
         code: "no_recording",
@@ -614,48 +621,56 @@ const FAILURES: &[FailureKind] = &[
                 && t.contains("app record` first")
         },
         next: Some("rust-anything app record {path} -- <command that runs the original>"),
+        next_for_repo: None,
     },
     FailureKind {
         code: "no_recording",
         retryable: false,
         matches: |t| t.contains("no recorded cases"),
         next: Some("rust-anything record {path}"),
+        next_for_repo: None,
     },
     FailureKind {
         code: "stale_recording",
         retryable: false,
         matches: |t| t.contains("changed since it was recorded"),
         next: Some("rust-anything record {path}"),
+        next_for_repo: None,
     },
     FailureKind {
         code: "stale_build",
         retryable: false,
         matches: |t| t.contains("is older than the crate's sources"),
         next: Some("rust-anything build {path}"),
+        next_for_repo: None,
     },
     FailureKind {
         code: "missing_tool",
         retryable: false,
         matches: |t| t.contains("` not found") && t.contains("`rust-anything doctor`"),
         next: Some("rust-anything doctor"),
+        next_for_repo: None,
     },
     FailureKind {
         code: "build_failed",
         retryable: false,
         matches: |t| t.contains("cargo build") && t.contains("failed"),
         next: Some("fix the compiler errors in the message, then rust-anything build {path}"),
+        next_for_repo: Some("fix the compiler errors in the message; they are in {app}"),
     },
     FailureKind {
         code: "invalid_arguments",
         retryable: false,
         matches: |t| t.starts_with("missing `") && !t.contains('\n') && !t.contains(": "),
         next: None,
+        next_for_repo: None,
     },
     FailureKind {
         code: "unknown_tool",
         retryable: false,
         matches: |t| t.starts_with("unknown tool `"),
         next: Some("call tools/list for the tool names"),
+        next_for_repo: None,
     },
     FailureKind {
         code: "cases_mismatch",
@@ -666,6 +681,7 @@ const FAILURES: &[FailureKind] = &[
             t.contains("recorded cases match") && t.contains("switch it on once they all do")
         },
         next: Some("rust-anything diff {path}"),
+        next_for_repo: None,
     },
     // `Manifest::missing` ends both of its sentences with this hint, and `error_code` names them
     // `not_bridged` before it looks at `not_found`; `bench`, `report` and `refresh` reach them with
@@ -682,6 +698,7 @@ const FAILURES: &[FailureKind] = &[
         },
         // `bridge` takes the repository and a unit id; the hint names both (review of #1561).
         next: Some("rust-anything bridge <root> <unit>"),
+        next_for_repo: None,
     },
     // Last: "no folder" and "No such file or directory" are what is left when nothing more
     // specific recognised the message, so this entry goes after all of them (issue #1470).
@@ -690,21 +707,47 @@ const FAILURES: &[FailureKind] = &[
         retryable: false,
         matches: |t| t.starts_with("no folder") || t.contains("No such file or directory"),
         next: None,
+        next_for_repo: None,
     },
 ];
 
 /// The structuredContent of a failed tool call.
 fn failure(text: &str, args: &Value) -> Value {
     let kind = FAILURES.iter().find(|k| (k.matches)(text));
-    let path = ["crate", "repo", "root"]
+    // The call's path, from the first of the arguments that carry one.
+    let source = ["crate", "repo", "root"]
         .iter()
-        .find_map(|key| args[key].as_str())
-        .map_or_else(|| "<crate>".to_string(), crate::app::cli_path);
+        .find_map(|key| args[*key].as_str().map(|value| (*key, value)));
+    let path = source.map_or_else(
+        || "<crate>".to_string(),
+        |(_, value)| crate::app::cli_path(value),
+    );
+    // The app tools build the front door in `rust/app` of the repository they were given, so a
+    // hint that names `{app}` fits them where one naming the unit crate does not.
+    let app_dir = source
+        .filter(|(key, _)| *key == "repo")
+        .map_or_else(String::new, |(_, repo)| {
+            crate::app::cli_path(Path::new(repo).join("rust").join("app"))
+        });
+    let next = kind.and_then(|k| match source {
+        Some(("repo", _)) => k.next_for_repo.or(k.next),
+        _ => k.next,
+    });
     json!({
         "code": kind.map_or("failed", |k| k.code),
         "message": text,
         "retryable": kind.is_some_and(|k| k.retryable),
-        "next": kind.and_then(|k| k.next).map(|n| n.replace("{path}", &path)),
+        "next": next.map(|hint| {
+            // `{app}` only appears in the app tools' hint, so its replacement stays inside the
+            // `repo` branch: a crate path that happens to contain `{app}` keeps its text (review
+            // of #1552).
+            let hint = hint.replace("{path}", &path);
+            if app_dir.is_empty() {
+                hint
+            } else {
+                hint.replace("{app}", &app_dir)
+            }
+        }),
     })
 }
 
@@ -3309,6 +3352,39 @@ mod tests {
             }
         }
         assert!(failure("something else broke", &args)["next"].is_null());
+
+        // A call whose path is a repository builds the app in `rust/app`, which
+        // `rust-anything build` cannot build: the hint names the folder and the call instead.
+        let repo = json!({ "repo": "repo" });
+        let app = failure("cargo build in repo/rust/app failed:\nerror[E0308]", &repo);
+        assert_eq!(app["code"], "build_failed");
+        // The folder is spelled the way `cli_path` spells it, separators and quotes included, so
+        // the assertion holds on every platform (review of #1552).
+        let spelled = crate::app::cli_path(Path::new("repo").join("rust").join("app"));
+        assert_eq!(
+            app["next"],
+            format!("fix the compiler errors in the message; they are in {spelled}")
+        );
+        assert!(
+            !app["next"]
+                .as_str()
+                .unwrap()
+                .contains("rust-anything build")
+        );
+        // The folder is quoted with the repository it sits in, so a spaced path stays one word.
+        let spaced = failure(
+            "cargo build in /tmp/my app/rust/app failed:\nerror[E0308]",
+            &json!({ "repo": "/tmp/my app" }),
+        );
+        let spaced_dir = crate::app::cli_path(Path::new("/tmp/my app").join("rust").join("app"));
+        assert!(
+            spaced["next"].as_str().unwrap().contains(&spaced_dir),
+            "{spaced}"
+        );
+        assert!(
+            spaced_dir.contains("my app"),
+            "the folder stays one argument: {spaced_dir}"
+        );
 
         // The open registry: recognised by the texts `lift` writes (the read that fails, a
         // sentence of `lift_blockers`), not by copies; any other blocker stays `failed`.
