@@ -182,6 +182,10 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "os.hostname(",
             "os.tmpdir(",
             "os.userInfo(",
+            "process.pid",
+            "process.ppid",
+            "os.cpus(",
+            "os.availableParallelism(",
         ],
         Lang::Python => &[
             "os.environ",
@@ -800,7 +804,13 @@ fn is_ident(c: char) -> bool {
 const NOW_WITHOUT_ARGUMENTS: &[&str] = &["Time.new"];
 
 /// Members whose name is exactly this much: a longer identifier names another property.
-const WHOLE_MEMBERS: &[&str] = &["FileHandle.standardOutput", "FileHandle.standardError"];
+const WHOLE_MEMBERS: &[&str] = &[
+    "FileHandle.standardOutput",
+    "FileHandle.standardError",
+    // `process.pid` is not `process.pidfd` (#1565).
+    "process.pid",
+    "process.ppid",
+];
 
 /// Whether `rest`, the text right after such a call, passes it an argument: `(2000, 1, 1)`, or
 /// `2000, 1, 1` with no parentheses. `()`, `.year`, the end of the line and a keyword such as
@@ -858,7 +868,7 @@ fn find_all<'a>(lang: Lang, hay: &'a str, needle: &'a str) -> impl Iterator<Item
         Some(stem) if !stem.is_empty() => (stem, true),
         _ => (needle, false),
     };
-    // These two name a property, so a longer member such as FileHandle.standardOutputEnabled
+    // These name a property, so a longer member such as FileHandle.standardOutputEnabled
     // is a different one and does not print. Other qualified needles are effects whatever
     // follows them: Environment.TickCount64 still reads the clock.
     let whole = WHOLE_MEMBERS.contains(&needle);
@@ -935,8 +945,9 @@ const SYSTEM_NAMESPACES: &[&str] = &["System.IO.", "System.Diagnostics.", "Syste
 /// else.
 fn after_system_namespace(before: &str, whole_member: bool) -> bool {
     // `System.` is a .NET namespace, and no .NET type owns a `standardOutput` member: every
-    // whole-member needle is Swift's `FileHandle`, so a user-defined `System.FileHandle` there
-    // must not slip past the left-boundary check just because of the prefix.
+    // whole-member needle is Swift's `FileHandle` or Node's `process`, so a user-defined
+    // `System.FileHandle` there must not slip past the left-boundary check just because of the
+    // prefix.
     if whole_member {
         return false;
     }
@@ -2166,6 +2177,12 @@ mod tests {
             (Lang::Python, "def f(x):\n    return os.cpu_count() * x"),
             (Lang::Ts, "function f(x){ return process.env.HOME + x }"),
             (Lang::Ts, "function f(x){ return os.tmpdir() + x }"),
+            (Lang::Ts, "function f(x){ return process.pid + x }"),
+            (Lang::Ts, "function f(x){ return os.cpus().length * x }"),
+            (
+                Lang::Ts,
+                "function f(x){ return os.availableParallelism() * x }",
+            ),
             (
                 Lang::Go,
                 "func F(x string) string { return os.Getenv(\"HOME\") + x }",
@@ -2269,6 +2286,11 @@ mod tests {
                 "{lang:?}: {why:?}"
             );
         }
+        // A longer name is another member or variable (#1565).
+        assert_eq!(
+            reason(Lang::Ts, &[], "function f(x){ return process.pidfd + x }"),
+            None
+        );
         // The clock matters when nothing is passed: one recorded case is one moment.
         assert!(
             reason(

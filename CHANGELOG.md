@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- TS/JS: `process.pid`, `process.ppid`, `os.cpus(` and `os.availableParallelism(` count as
+  reading the environment, like `os.hostname(`, so `bridge` keeps a function that uses one in
+  TypeScript. `process.pid` is read as a whole member, so `process.pidfd` does not count (#1565).
 - Ruby: `Kernel.rand(` and `Kernel.puts` count as the global calls, as `Kernel::rand(` and
   `Kernel::puts` already did, so `bridge` keeps a function that rolls `Kernel.rand` in Ruby and
   gives one that prints with `Kernel.puts` a `stdout` parameter. `x.rand(`, `Foo.rand(` and
