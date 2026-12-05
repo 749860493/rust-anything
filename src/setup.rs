@@ -669,12 +669,20 @@ pub fn text(r: &Report) -> String {
         (false, false) => ("Set up", "for"),
     };
     let names: Vec<&str> = r.agents.iter().map(|a| a.name()).collect();
-    // Nothing to change: it was already set up, and "Set up ..." would say it had just been done.
+    // Nothing to change: it was already set up, or there was nothing to remove, and the
+    // usual header would say it had just been done.
     let already =
         !r.remove && !r.changes.is_empty() && r.changes.iter().all(|c| c.action == "unchanged");
+    let not_setup =
+        r.remove && !r.changes.is_empty() && r.changes.iter().all(|c| c.action == "absent");
     if already {
         out.push_str(&format!(
             "rust-anything is already set up for {}\n",
+            names.join(", ")
+        ));
+    } else if not_setup {
+        out.push_str(&format!(
+            "rust-anything is not set up for {}\n",
             names.join(", ")
         ));
     } else {
@@ -1262,6 +1270,19 @@ mod tests {
             "{removal}"
         );
         assert!(!removal.contains("Restart them"), "{removal}");
+        for dry_run in [false, true] {
+            let absent = text(&report(&["absent", "absent"], true, dry_run));
+            assert!(
+                absent.starts_with("rust-anything is not set up for Cursor\n"),
+                "{absent}"
+            );
+            assert!(!absent.contains("Restart them"), "{absent}");
+        }
+        let partial = text(&report(&["absent", "removed"], true, false));
+        assert!(
+            partial.starts_with("Removed rust-anything from Cursor\n"),
+            "{partial}"
+        );
     }
 
     #[test]
