@@ -869,8 +869,17 @@ fn find_all<'a>(lang: Lang, hay: &'a str, needle: &'a str) -> impl Iterator<Item
         // `$request->date(` or `ops->time(` (#1397).
         // A spread (`[...Date()]`) is not a member access.
         let spread = hay[..i].ends_with("...");
+        // Ruby's `Kernel.rand` and `Kernel.puts` are the global calls, as `Kernel::` is (#1569).
+        let kernel = lang == Lang::Ruby
+            && hay[..i].strip_suffix("Kernel.").is_some_and(|head| {
+                !head
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| is_ident(c) || c == '.')
+            });
         let continues = (before.is_some_and(|c| (is_ident(first) && is_ident(c)) || c == '.')
             && !spread
+            && !kernel
             || after_member_operator(lang, &hay[..i]))
             && !after_system_namespace(&hay[..i], whole);
         let rest = &hay[i + search.len()..];
@@ -2353,6 +2362,28 @@ mod tests {
             observed(Lang::Ruby, &[], "def self.say\n  Kernel::puts(1)\nend\n").prints,
             "Kernel::puts prints"
         );
+        assert!(reason(Lang::Ruby, &[], "def self.roll\n  Kernel.rand(6)\nend\n").is_some());
+        assert!(
+            observed(Lang::Ruby, &[], "def self.say\n  Kernel.puts(1)\nend\n").prints,
+            "Kernel.puts prints"
+        );
+        assert!(
+            observed(
+                Lang::Ruby,
+                &[],
+                "def self.say(w)\n  Kernel.puts w\n  w\nend\n"
+            )
+            .prints,
+            "Kernel.puts w prints"
+        );
+        // Another receiver is still not the global call.
+        for code in [
+            "def self.roll(x)\n  x.rand(6)\nend\n",
+            "def self.roll\n  Foo.rand(6)\nend\n",
+            "def self.roll\n  MyKernel.rand(6)\nend\n",
+        ] {
+            assert_eq!(reason(Lang::Ruby, &[], code), None, "{code}");
+        }
         assert!(
             reason(
                 Lang::Swift,

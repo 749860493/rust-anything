@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Ruby: `Kernel.rand(` and `Kernel.puts` count as the global calls, as `Kernel::rand(` and
+  `Kernel::puts` already did, so `bridge` keeps a function that rolls `Kernel.rand` in Ruby and
+  gives one that prints with `Kernel.puts` a `stdout` parameter. `x.rand(`, `Foo.rand(` and
+  `MyKernel.rand(` still do not count (#1569).
 - Java: a method that takes or returns `java.math.BigDecimal` or `BigInteger` still stays in Java,
   but its reason now calls it an immutable JDK value, suggests a `public static` seam that takes and
   returns its `toString()` text, and is no longer passed to its callers, so such a seam over money
