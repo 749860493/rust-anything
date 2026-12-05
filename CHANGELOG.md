@@ -56,6 +56,12 @@
   returns its `toString()` text, and is no longer passed to its callers, so such a seam over money
   code can be bridged. A method that also reads a singleton, a static field, the clock or the
   default locale keeps that reason, and callers inherit it as before.
+- `obligations --write` (also with `--evidence`) refuses a folder where `analyze` finds no
+  source of a supported language and nothing is listed (no obligation, no open site), and exits
+  2, instead of creating `rust/OBLIGATIONS.json` with empty families in a docs folder or a
+  mistyped path. A ledger written before is left as it was, and the error says so. A language
+  given with `--lang` or in `rust/obligations-source.toml` is listed as before (#1740 by
+  @Plastic-time).
 - `spec check`: an approved case that was edited since its approval but still passes counts as
   passing in "approved cases: N of M pass". Before, it counted in the total only, so the line named
   a failure that no `failing` line showed (#1671 by @XiaoBinGan).
