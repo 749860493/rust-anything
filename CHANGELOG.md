@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Python: `diff` compares a mutated keyword argument under its original name. A port that
+  sorts the same list passed as `itemList` now matches even when the binding calls it `item_list`.
+
 - Python recording and replay detect mutations that replace an integer with an equal boolean,
   such as changing a list element from `1` to `True`. Re-record Python cases that may have missed
   this change before comparing them with a port.
