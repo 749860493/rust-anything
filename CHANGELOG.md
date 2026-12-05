@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Python: `os.getlogin(`, `os.getuid(`, `os.getgid(`, `os.cpu_count(`,
+  `multiprocessing.cpu_count(` and `platform.node(` count as reading the environment, like
+  `getpass.getuser(`, `os.getpid(` and `socket.gethostname(`, so `bridge` keeps a function that
+  uses one in Python. Before, it was bridged and the recording held this machine's login name,
+  user id, core count or host name (#1567).
 - C# bridge: captures `Console.Out.Write` and `Console.Out.WriteLine` in recorded cases just
   like `Console.WriteLine`. Functions that use `Console.OpenStandardOutput` stay in C# because
   the raw stream bypasses the recorder's writer (#1573).

@@ -191,6 +191,12 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "getpass.getuser(",
             "tempfile.gettempdir(",
             "socket.gethostname(",
+            "os.getlogin(",
+            "os.getuid(",
+            "os.getgid(",
+            "os.cpu_count(",
+            "multiprocessing.cpu_count(",
+            "platform.node(",
         ],
         Lang::Go => &[
             "os.Getenv(",
@@ -2068,6 +2074,9 @@ mod tests {
                 "def f(x):\n    return getpass.getuser() + ':' + x",
             ),
             (Lang::Python, "def f(x):\n    return os.path.abspath(x)"),
+            (Lang::Python, "def f(x):\n    return os.getlogin() + x"),
+            (Lang::Python, "def f(x):\n    return platform.node() + x"),
+            (Lang::Python, "def f(x):\n    return os.cpu_count() * x"),
             (Lang::Ts, "function f(x){ return process.env.HOME + x }"),
             (Lang::Ts, "function f(x){ return os.tmpdir() + x }"),
             (
