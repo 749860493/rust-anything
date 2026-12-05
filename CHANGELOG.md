@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Go: `user.Current(`, `user.LookupId(` (`os/user`), `runtime.NumCPU(` and `runtime.GOMAXPROCS(`
+  count as reading the environment, like `os.Getpid(` and `os.Hostname(`, so `bridge` keeps a
+  function that uses one in Go. Before, it was bridged and the recording held this machine's user
+  or core count (#1563).
 - Docs: the risk table in how-it-works (and the website's Analyze page) names C in "Clock and
   random numbers" (`time`, `rand`, `clock_gettime`) and among the environment reads of "State
   outside the arguments", which `analyze` already reports for C (#1584).

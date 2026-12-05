@@ -223,6 +223,10 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "os.Getppid(",
             "os.Getuid(",
             "os.Getgid(",
+            "user.Current(",
+            "user.LookupId(",
+            "runtime.NumCPU(",
+            "runtime.GOMAXPROCS(",
         ],
         Lang::Java | Lang::Kotlin => &[
             "System.getenv(",
@@ -2137,6 +2141,14 @@ mod tests {
             (
                 Lang::Go,
                 "func F(x string) string { return strconv.Itoa(os.Getpid()) + x }",
+            ),
+            (
+                Lang::Go,
+                "func F(x int) int { return runtime.NumCPU() * x }",
+            ),
+            (
+                Lang::Go,
+                "func F(x string) string { u, _ := user.Current(); return u.Username + x }",
             ),
             (
                 Lang::Java,
