@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Python: a function with no return annotation that returns a `lambda` or a `def` of its own
+  (`return add`, `return (lambda x: x * k)`) stays in Python with "returns a function", as it
+  does with `-> Callable[...]`. Before, every case recorded the same `{"$object": "function"}`
+  and a port returning that constant passed `diff` and `gate`. A function that only calls a
+  `lambda` (`return sorted(xs, key=lambda x: -x)`) is still bridged (#1484, #1536 by @SPD-RYUK).
 - `app record` and `app drift` recognize documented invocations of the configured script,
   such as `python3 cli.py hello` or `node cli.js hello` (#1325).
 
