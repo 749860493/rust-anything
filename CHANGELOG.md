@@ -62,6 +62,11 @@
   notes (`languages/swift.md`) no longer list `bench` among what Swift lacks: `bench` has timed
   Swift crates since #1052. The Swift row of `docs/STATUS.md` names `bench` among what was tested in
   `tests/swift.rs` (#1462, #1518 by @Plastic-time).
+- Shadow: the MCP `shadow` tool, `docs/tools.md`, the Shadow page and the two `how-it-works`
+  tables now name the switch each language reads: `RUST_ANYTHING_MODE=old|shadow|new` for TS,
+  Python, Go and Ruby, `-Drust-anything.mode=old|shadow|new` (a JVM property) for Java and Kotlin,
+  and no switch for C, whose shadow always returns the original's result. The per-unit
+  `RUST_ANYTHING_UNIT_<NAME>=original` is documented for every shadow but C (#1465).
 - Ruby: `Dir.getwd`, `File.expand_path(`, `File.absolute_path(` and `$$` count as reading the
   environment, like `Dir.pwd` and `Process.pid`, so `bridge` keeps a function that uses one in
   Ruby and `analyze` lists it under "State outside the arguments". Before, such a function was
