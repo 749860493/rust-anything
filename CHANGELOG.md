@@ -12,6 +12,10 @@
   notes (`languages/swift.md`) no longer list `bench` among what Swift lacks: `bench` has timed
   Swift crates since #1052. The Swift row of `docs/STATUS.md` names `bench` among what was tested in
   `tests/swift.rs` (#1462, #1518 by @Plastic-time).
+- Ruby: `Dir.getwd`, `File.expand_path(`, `File.absolute_path(` and `$$` count as reading the
+  environment, like `Dir.pwd` and `Process.pid`, so `bridge` keeps a function that uses one in
+  Ruby and `analyze` lists it under "State outside the arguments". Before, such a function was
+  bridged and the recording held this machine's directory or process id (#1447).
 - `app wire` and `app lift` say that a CLI unit is reached through whole commands: `app wire`
   refuses a `rust/app/src/main.rs` that never calls `units::dispatch` (a command answered in Rust
   before it would never reach the unit), its "name the commands" error and lift's "no unit is

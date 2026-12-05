@@ -207,6 +207,7 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "ENV[",
             "ENV.",
             "Dir.pwd",
+            "Dir.getwd",
             "Dir.home",
             "Etc.",
             "Dir.tmpdir",
@@ -215,6 +216,9 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "Process.pid",
             "Process.uid",
             "Gem.user_home",
+            "File.expand_path(",
+            "File.absolute_path(",
+            "$$",
         ],
         Lang::Php => &[
             "getenv(",
@@ -1823,6 +1827,12 @@ mod tests {
             ),
             (Lang::Ruby, "def self.f(x)\n  ENV.fetch('HOME') + x\nend"),
             (Lang::Ruby, "def self.f(x)\n  File.join(Dir.tmpdir, x)\nend"),
+            (Lang::Ruby, "def self.f(x)\n  File.join(Dir.getwd, x)\nend"),
+            (
+                Lang::Ruby,
+                "def self.f(x)\n  File.expand_path(\"~/\" + x)\nend",
+            ),
+            (Lang::Ruby, "def self.f(x)\n  \"#{x}-#{$$}\"\nend"),
             (Lang::Ruby, "def self.f(x)\n  Socket.gethostname + x\nend"),
             (Lang::Php, "function f($x) { return getenv('HOME') . $x; }"),
             (
