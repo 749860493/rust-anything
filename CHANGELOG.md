@@ -71,6 +71,11 @@
   whose format has a time field but no date field (`'mm:ss'`, `'ss.fff'`) count as clock reads,
   since both take today's date, so `bridge` keeps such a function in PowerShell and `analyze` lists
   it (#1456 by @XiaoBinGan).
+- Python: `record` adds the Unicode regex traps to a file that imports `re` or `regex` in any
+  form: with CRLF line endings, in a list (`import os, re`), under an alias (`import re as rx`),
+  on the last line with no newline, or inside parentheses. `import requests`, `import result`,
+  `from re_utils import x` and imports written in comments or strings still do not count (#1306,
+  #1545 by @brixtonpham).
 - MCP `fuzz`, `go`, `bench` and `report` now validate zero numeric arguments before resolving paths, and report the tool argument name and value (for example, `` `cases` must be at least 1, not 0 ``) instead of CLI flags. `go` also reports a missing `agent` for `rounds` as `invalid_arguments` (#1310).
 - The tools reference no longer says `build`, `diff`, `shadow` and `spec_check` run the
   original's code: each open-world tool now names what it actually runs. `build` runs
