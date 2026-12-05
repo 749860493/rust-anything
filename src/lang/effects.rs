@@ -162,6 +162,7 @@ fn prints(lang: Lang) -> &'static [&'static str] {
             "out-host",
             "out-file",
             "[console]::",
+            "[system.console]::",
         ],
         // "FileHandle" is how a command line tool writes to standard output
         // and standard error; the recording keeps the return value only, so these print.
@@ -2179,6 +2180,54 @@ mod tests {
         ] {
             assert!(reason(Lang::C, &[], code).is_none(), "{code}");
         }
+    }
+
+    #[test]
+    fn powershell_prints_through_a_type_literal_named_in_full() {
+        // `[System.Console]::WriteLine(1)` and `[Console]::WriteLine(1)` are the same call;
+        // `record` sees neither, so each one keeps the function in PowerShell.
+        for code in [
+            "function F { [Console]::WriteLine(1); 2 }",
+            "function F { [System.Console]::WriteLine(1); 2 }",
+            "function F { [SYSTEM.CONSOLE]::WriteLine(1); 2 }",
+        ] {
+            let why = reason(Lang::Powershell, &[], code)
+                .unwrap_or_else(|| panic!("`[console]::` prints: {code}"));
+            assert!(why.contains("prints"), "{code}: {why}");
+        }
+        // Another type whose name starts with the same letters, a string that names the call, a
+        // variable called `$System`, and an element of an array are not prints.
+        for code in [
+            "function F { [System.ConsoleColor]::Red; 2 }",
+            "function F { \"[System.Console]::WriteLine(1)\" ; 2 }",
+            "function F { $System = @{}; $System.Console; 2 }",
+            "function F { $a = @(1); $a[$System.Index]; 2 }",
+        ] {
+            assert!(reason(Lang::Powershell, &[], code).is_none(), "{code}");
+        }
+        // `[console]::` names every static member of the type, `ReadLine` included.
+        assert!(
+            reason(
+                Lang::Powershell,
+                &[],
+                "function F { [Console]::ReadLine(); 2 }"
+            )
+            .is_some(),
+            "`[console]::` errs toward keeping the function in PowerShell"
+        );
+        // Every other language reads its own spelling.
+        assert!(
+            reason(
+                Lang::Csharp,
+                &[],
+                "int F() { System.Console.Out.WriteLine(1); return 2; }"
+            )
+            .is_some()
+        );
+        assert!(
+            reason(Lang::Powershell, &[], "function F { Write-Host 1; 2 }").is_some(),
+            "the short cmdlets keep working"
+        );
     }
 
     #[test]
