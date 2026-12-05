@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- PowerShell: `[System.Environment]::`, `$PID`, `[System.IO.Path]::GetTempPath(`,
+  `[IO.Path]::GetTempPath(` and `$PSHOME` count as reading the environment, like `$env:` and
+  `[Environment]::`, so `bridge` keeps a function that uses one in PowerShell. `$PID` is read as
+  a whole variable, so `$PidFile` does not count (#1576, #1685 by @breachato).
 - TS/JS: `record` and `fuzz` generate byte arrays for a `Uint8Array` parameter. Before, they
   passed general JSON values, so most cases only recorded the original throwing. A port that
   returns `Option` for a `Uint8Array | null` function now returns `null`, not `undefined`

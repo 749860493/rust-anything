@@ -309,7 +309,18 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "Environment.Is64BitProcess",
             "Environment.GetLogicalDrives",
         ],
-        Lang::Powershell => &["$env:", "[environment]::", "get-location", "$pwd", "$home"],
+        Lang::Powershell => &[
+            "$env:",
+            "[environment]::",
+            "get-location",
+            "$pwd",
+            "$home",
+            "[system.environment]::",
+            "$pid",
+            "[system.io.path]::gettemppath(",
+            "[io.path]::gettemppath(",
+            "$pshome",
+        ],
         Lang::Swift => &[
             "ProcessInfo",
             "FileManager.default.currentDirectoryPath",
@@ -735,6 +746,20 @@ fn interpolation_end(lang: Lang, quote: u8, b: &[u8], open: usize, at: usize) ->
         }
         Lang::Swift if quote == b'"' && rest.starts_with(b"\\(") => (at + 2, b')'),
         Lang::Powershell if quote == b'"' && rest.starts_with(b"$(") => (at + 2, b')'),
+        Lang::Powershell
+            if quote == b'"'
+                && rest.first() == Some(&b'$')
+                && rest
+                    .get(1)
+                    .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
+                && (at == 0 || b[at - 1] != b'`') =>
+        {
+            let name = rest[1..]
+                .iter()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b':'))
+                .count();
+            return Some(at + 1 + name);
+        }
         _ => return None,
     };
     let open_bracket = if close == b'}' { b'{' } else { b'(' };
@@ -813,6 +838,8 @@ const NOW_WITHOUT_ARGUMENTS: &[&str] = &["Time.new"];
 const WHOLE_MEMBERS: &[&str] = &[
     "FileHandle.standardOutput",
     "FileHandle.standardError",
+    // `$pid` is not `$pidfile` (#1576).
+    "$pid",
     // `process.pid` is not `process.pidfd` (#1565).
     "process.pid",
     "process.ppid",
@@ -874,8 +901,9 @@ fn find_all<'a>(lang: Lang, hay: &'a str, needle: &'a str) -> impl Iterator<Item
         Some(stem) if !stem.is_empty() => (stem, true),
         _ => (needle, false),
     };
-    // These name a property, so a longer member such as FileHandle.standardOutputEnabled
-    // is a different one and does not print. Other qualified needles are effects whatever
+    // These name a property or a variable, so a longer name such as
+    // FileHandle.standardOutputEnabled or $pidfile is a different one and does not count.
+    // Other qualified needles are effects whatever
     // follows them: Environment.TickCount64 still reads the clock.
     let whole = WHOLE_MEMBERS.contains(&needle);
     hay.match_indices(search).filter_map(move |(i, _)| {
@@ -951,9 +979,9 @@ const SYSTEM_NAMESPACES: &[&str] = &["System.IO.", "System.Diagnostics.", "Syste
 /// else.
 fn after_system_namespace(before: &str, whole_member: bool) -> bool {
     // `System.` is a .NET namespace, and no .NET type owns a `standardOutput` member: every
-    // whole-member needle is Swift's `FileHandle` or Node's `process`, so a user-defined
-    // `System.FileHandle` there must not slip past the left-boundary check just because of the
-    // prefix.
+    // whole-member needle is Swift's `FileHandle`, Node's `process` or PowerShell's `$pid`
+    // (which has no dot), so a user-defined `System.FileHandle` there must not slip past the
+    // left-boundary check just because of the prefix.
     if whole_member {
         return false;
     }
@@ -2280,6 +2308,16 @@ mod tests {
             ),
             (Lang::Powershell, "function F { param($X) $env:HOME + $X }"),
             (
+                Lang::Powershell,
+                "function F { param($X) [System.Environment]::GetEnvironmentVariable('HOME') + $X }",
+            ),
+            (Lang::Powershell, "function F { param($X) $X + $PID }"),
+            (Lang::Powershell, "function F { param($X) \"$X-$PID\" }"),
+            (
+                Lang::Powershell,
+                "function F { param($X) [IO.Path]::GetTempPath() + $X }",
+            ),
+            (
                 Lang::C,
                 "int f(int x) {\n    return getenv(\"HOME\") ? x : 0;\n}",
             ),
@@ -2303,6 +2341,24 @@ mod tests {
                 "{lang:?}: {why:?}"
             );
         }
+        // A longer name is another member or variable (#1576).
+        assert_eq!(
+            reason(
+                Lang::Powershell,
+                &[],
+                "function F { param($X) $PidFile + $X }"
+            ),
+            None
+        );
+        // An escaped `` `$PID `` in a string is text, not the variable.
+        assert_eq!(
+            reason(
+                Lang::Powershell,
+                &[],
+                "function F { param($X) \"$X-`$PID\" }"
+            ),
+            None
+        );
         // A longer name is another member or variable (#1565).
         assert_eq!(
             reason(Lang::Ts, &[], "function f(x){ return process.pidfd + x }"),
