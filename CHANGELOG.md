@@ -42,6 +42,10 @@
   `argparse` error) stops with "the workload failed", like the other runners. `python -m cProfile`
   swallowed the `SystemExit`, so the run was profiled as a success. `python3 -m module` workloads
   still work (#1656, #1681 by @Sinfinal).
+- TS/JS: an unannotated parameter whose default is a signed number (`by = -1`, `delta = -0.5`,
+  `bias = +2`) is typed `number`, like `by = 1`. Before, it fell to `unknown`, the port took an
+  `Option<serde_json::Value>`, and `record` passed it strings, arrays and objects (#1658, #1700 by
+  @Sinfinal).
 - HTTP recordings can opt into response bindings: capture a generated resource ID and use it
   in later request paths. Response references check that later requests reached the same resource;
   replaying one flow case includes its preceding state changes. Existing recordings are unchanged
