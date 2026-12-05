@@ -775,7 +775,13 @@ pub fn lookup(gem: &str) -> Option<CrateMatch> {
 pub fn yard_to_ts(types: &str) -> String {
     let parts = split_top(types, ',');
     if parts.len() > 1 {
-        let mapped: Vec<String> = parts.iter().map(|p| yard_to_ts(p)).collect();
+        let mut mapped = Vec::new();
+        for p in &parts {
+            let t = yard_to_ts(p);
+            if !mapped.contains(&t) {
+                mapped.push(t);
+            }
+        }
         return mapped.join(" | ");
     }
     let t = types.trim();
@@ -1403,6 +1409,10 @@ group :test {
         assert_eq!(yard_to_ts("String, nil"), "string | undefined");
         assert_eq!(yard_to_ts("Array<Integer>"), "int[]");
         assert_eq!(yard_to_ts("Hash{String => Integer}"), "Record<string, int>");
+        assert_eq!(yard_to_ts("true, false"), "boolean");
+        assert_eq!(yard_to_ts("TrueClass, FalseClass"), "boolean");
+        assert_eq!(yard_to_ts("Boolean, nil"), "boolean | undefined");
+        assert_eq!(yard_to_ts("true, false, nil"), "boolean | undefined");
     }
 
     #[test]

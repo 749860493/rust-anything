@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `bridge` on Ruby gives `bool` to a parameter or return typed the YARD way as `[true, false]` or
+  `[TrueClass, FalseClass]`, as it does for `[Boolean]`, and `record` calls it with `true` and
+  `false` only. Before, the parts mapped to `boolean | boolean`, the port took a
+  `serde_json::Value`, and the recording called it with values such as `0` and `{"a":"b"}`
+  (#1732, #1760 by @Sinfinal).
 - `bridge` on Kotlin names the reason a function that takes or returns `CharArray` stays in
   Kotlin: "uses `CharArray`, UTF-16 code units", as it does for `Char` and `Array<Char>`. Before,
   it said "uses the class `CharArray`", which read as a user class to port first (#1742, #1757 by
