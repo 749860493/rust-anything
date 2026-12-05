@@ -63,6 +63,9 @@
   `lambda` (`return sorted(xs, key=lambda x: -x)`) is still bridged (#1484, #1536 by @SPD-RYUK).
 - `app record` and `app drift` recognize documented invocations of the configured script,
   such as `python3 cli.py hello` or `node cli.js hello` (#1325).
+- The commands printed by `obligations <repo> --check` now target the repository you checked,
+  including when its path contains spaces (#1305). Rust callers must now pass that path to
+  `standing_text(&standing, repo)`. Use `standing_text(&standing, ".")` for the current directory.
 
 - Python bridge: a top-level `async def` stays in Python (`async: calling it returns a coroutine,
   not its result`, or the async-generator form) instead of being scaffolded into a crate that
