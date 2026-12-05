@@ -92,6 +92,10 @@
 - Go: `os.Getpid()`, `os.Getppid()`, `os.Getuid()` and `os.Getgid()` count as reading the
   environment, and `time.Until()` as reading the clock, the mirror of `time.Since()`, so `bridge`
   keeps a function that calls one in Go and `analyze` counts it (#1455).
+- On Windows, usage lines and errors name `rust-anything`, not `rust-anything.exe`, so
+  `website_cli_help_matches_the_binary` passes there and `UPDATE_CLI_HELP=1` or `npm run cli-help`
+  no longer writes `.exe` into `website/content/cli-help.json`. `npm run cli-help` finds the built
+  `rust-anything.exe` and the Windows CI job runs `tests/cli_help.rs` (#1527 by @Plastic-time).
 - Swift: `FileManager.default.temporaryDirectory`, `NSUserName()` and `NSFullUserName()` count as
   reading the environment, as `NSTemporaryDirectory()` and `NSHomeDirectory()` do, so `bridge` keeps
   a function that calls one in Swift and `analyze` lists it under "State outside the arguments"

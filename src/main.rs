@@ -25,6 +25,9 @@ use rust_anything::{
 #[derive(Parser)]
 #[command(
     name = "rust-anything",
+    // clap would otherwise print argv[0]'s file name, `rust-anything.exe` on Windows, in every
+    // usage line and error, and the saved website help would differ by platform.
+    bin_name = "rust-anything",
     version,
     about = "Rewrite TypeScript/JavaScript, Python, C, Go, Ruby, Java, Kotlin, PHP, C#, PowerShell or Swift apps in Rust, one verified piece at a time",
     after_help = "Loop per unit: analyze -> bridge -> record -> port src/port.rs -> build -> diff -> shadow (skip for PHP, C#, PowerShell, and Swift) -> gate\nOnly the slow part: go --agent claude -- <workload>, then enable/disable and report"
