@@ -54,6 +54,12 @@
 - A missing argument under `--json` names every missing argument in the error's message, as in
   `the following required arguments were not provided: <REPO>, <UNIT>`, where it stopped at the
   colon. Other usage errors keep their message (#1459, #1493 by @P-r-e-m-i-u-m).
+- `app lift`, when no unit is wired yet, gives the `app wire` command `app front-door` printed, with
+  the repository as it was given: `` `rust-anything app wire <repo> <unit> --command <name>` `` for
+  a CLI (the app's own name when only its root command was recorded), `--route` for a server and
+  `<unit crate>` for a library. Before, it said only `rust-anything app wire`, which fails on its
+  missing arguments. Both commands now come from one place, and on native Windows the server's route
+  is double-quoted, so cmd also reads it as one argument (#1324, #1523 by @Plastic-time).
 - `enable`'s refusal when recorded cases differ names the crate in the command it points at
   (`` `rust-anything diff <crate>` shows them ``), and `gate`'s fix for a failed `ported` check
   names the crate's `src/port.rs` and `rust-anything gate <crate>`. Before, both left the crate
