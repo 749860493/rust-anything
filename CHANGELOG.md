@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- MCP `fuzz`, `go`, `bench` and `report` now validate zero numeric arguments before resolving paths, and report the tool argument name and value (for example, `` `cases` must be at least 1, not 0 ``) instead of CLI flags. `go` also reports a missing `agent` for `rounds` as `invalid_arguments` (#1310).
 - The tools reference no longer says `build`, `diff`, `shadow` and `spec_check` run the
   original's code: each open-world tool now names what it actually runs. `build` runs
   cargo, `diff` replays recorded cases against the built port, `shadow` runs `gofmt` for
