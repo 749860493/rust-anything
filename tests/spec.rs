@@ -112,6 +112,31 @@ fn a_new_app_is_done_only_when_every_approved_case_passes_unchanged() {
     let removed = spec::check(&app, None).unwrap();
     assert!(!removed.done, "an approved case cannot be deleted away");
     assert_eq!(removed.removed, ["no-name"]);
+
+    // Issue #1490: with every case gone, `spec/cases` is empty and `spec approve` refuses it, so
+    // the advice has to be to write cases instead.
+    // Every case file goes; `rust-anything.json` in the same folder is the spec's own record.
+    for entry in std::fs::read_dir(app.join(spec::CASES)).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|e| e == "toml") {
+            std::fs::remove_file(&path).unwrap();
+        }
+    }
+    for entry in std::fs::read_dir(app.join(spec::CASES)).unwrap() {
+        let path = entry.unwrap().path();
+        if matches!(
+            path.extension().and_then(|e| e.to_str()),
+            Some("stdout" | "stderr" | "in" | "out")
+        ) {
+            std::fs::remove_file(&path).unwrap();
+        }
+    }
+    let empty = spec::check(&app, None).unwrap();
+    assert!(!empty.done, "removing every case is still not done");
+    let next = spec::text(&empty);
+    assert!(next.contains("write new cases in"), "{next}");
+    assert!(!next.contains("spec approve"), "{next}");
+    assert!(next.contains("approved cases: none yet"), "{next}");
 }
 
 #[test]
