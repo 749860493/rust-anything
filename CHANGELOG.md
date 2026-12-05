@@ -24,6 +24,10 @@
   `Grid.cell_count` next to `GridCell.count`, or `Box.area` next to `box_area`). Class helpers now
   live as associated functions inside an `impl <Class>` block instead of top-level functions; Python
   callers stay unchanged (#1502).
+- The website's `go` page says `go` runs `enable` only for TS/JS and Python ports. For Go, Java
+  and Ruby it stops once every case matches and the gate passes, and names `rust-anything shadow`
+  to switch the port in. Its `report` example names the report inside the crate,
+  `rust/dedupe-rs/report/REPORT.md`. The Tamil copy matches (#1378, #1559 by @NginxL).
 - `analyze`'s note for a unit whose exports all stay in the original writes the reason as
   `bridge` does (`` `walk` stays in Python: generator: returns a lazy iterator ``), and says "Pass
   what it reads in as a parameter" only when the export is kept for what it reads: the clock, the
