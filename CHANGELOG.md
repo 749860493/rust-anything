@@ -359,6 +359,9 @@
   `<unit crate>` for a library. Before, it said only `rust-anything app wire`, which fails on its
   missing arguments. Both commands now come from one place, and on native Windows the server's route
   is double-quoted, so cmd also reads it as one argument (#1324, #1523 by @Plastic-time).
+- A test runs `app lift` on a relative folder, so the `app wire` command in its "no unit is wired
+  yet" blocker is checked to keep the folder as it was given on every system, not only where the
+  temporary folder's path differs from its canonical form (#1705 by @Plastic-time).
 - `enable`'s refusal when recorded cases differ names the crate in the command it points at
   (`` `rust-anything diff <crate>` shows them ``), and `gate`'s fix for a failed `ported` check
   names the crate's `src/port.rs` and `rust-anything gate <crate>`. Before, both left the crate
