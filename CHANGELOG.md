@@ -25,6 +25,10 @@
   shapes a file might use. Before, `/\w/` in a `case` pattern left the port's `\w` untested
   (ASCII in Ruby, Unicode in Rust), so such a port could pass `diff` and `gate` while answering
   differently on `ſ` or `K`.
+- Obligations: a Python class that a package's `__init__.py` re-exports under its own name is
+  listed once, at the file that defines it (`export:src/textkit/stack.py#Stack`), the id `gate`'s
+  coverage check prints, so `obligations waive` accepts that id. Waivers and case bindings saved
+  with the old `__init__.py` id still count (#1317, #1594 by @athrvd77).
 - `enable` on a C crate gives the C steps instead of the shadow-module sentence written for
   TS/JS, Python and the others: link `target/release/lib<name>.a` in place of the C objects to
   switch to Rust, or run `rust-anything shadow`, compile the original C sources with the `-D`

@@ -39,7 +39,7 @@ pub mod surface;
 mod ts;
 mod ts_file;
 
-use facts::FileFacts;
+use facts::{FileFacts, PythonClass};
 use surface::{Found, Surface};
 
 /// Version of the registry format.
@@ -251,6 +251,14 @@ pub struct Ledger {
     pub families: Vec<FamilyReport>,
     pub obligations: Vec<Obligation>,
     pub unresolved: Vec<Unresolved>,
+    #[serde(skip)]
+    class_aliases: BTreeMap<String, String>,
+}
+
+impl Ledger {
+    fn canonical_id<'a>(&'a self, id: &'a str) -> &'a str {
+        self.class_aliases.get(id).map_or(id, String::as_str)
+    }
 }
 
 /// An obligation with its place in the sources, to sort it and remove duplicates.
@@ -291,6 +299,8 @@ struct Inventory {
     sites: Vec<Site>,
     /// The relative re-exports without a rename: (file, line, specifier).
     reexports: Vec<(String, u32, String)>,
+    python_classes: Vec<(String, PythonClass)>,
+    class_aliases: BTreeMap<String, String>,
     recognised: BTreeSet<(Family, String)>,
     /// The packages that the detector of the last file read cannot classify: (package, line).
     /// The closure takes them up at once, with the file's imports.
@@ -527,6 +537,7 @@ fn build(root: &Path, lang: Option<Lang>, injected: Option<Detector>) -> Result<
     }
     inventory.unknown_packages(foreign, &unfollowed);
     inventory.resolve_reexports(lang, &known, &bases);
+    inventory.resolve_python_class_aliases(&resolver, &units);
     inventory.add_gaps(gaps::find(&root, lang, &workspace, &inventoried, &read));
     inventory.add_gaps(entries.gaps);
     inventory.scan_lines(lang, &root, &units);
@@ -783,6 +794,12 @@ impl Reader<'_> {
             }
         }
         if exports {
+            inv.python_classes.extend(
+                facts
+                    .python_classes
+                    .into_iter()
+                    .map(|item| (path.to_string(), item)),
+            );
             for (line, reason) in facts.unresolved {
                 inv.site(Family::Export, path, line, &reason);
             }
@@ -1063,6 +1080,54 @@ impl Inventory {
         }
     }
 
+    fn resolve_python_class_aliases(
+        &mut self,
+        resolver: &closure::Resolver<'_>,
+        units: &HashMap<&str, &str>,
+    ) {
+        if self.python_classes.is_empty() {
+            return;
+        }
+        let definitions: HashMap<String, u32> = self
+            .python_classes
+            .iter()
+            .filter_map(|(file, item)| match item {
+                PythonClass::Definition { name, line } => Some((export_id(file, name), *line)),
+                PythonClass::Reexport { .. } => None,
+            })
+            .collect();
+        for (file, item) in std::mem::take(&mut self.python_classes) {
+            let PythonClass::Reexport { name, module } = item else {
+                continue;
+            };
+            let closure::Followed::File(origin) = resolver.follow(&file, &module, false) else {
+                continue;
+            };
+            let id = export_id(&origin, &name);
+            let Some(&line) = definitions.get(&id) else {
+                continue;
+            };
+            if origin == file {
+                continue;
+            }
+            self.class_aliases
+                .insert(export_id(&file, &name), id.clone());
+            self.exports.push(draft(
+                Family::Export,
+                id,
+                &name,
+                &origin,
+                line,
+                units.get(origin.as_str()).copied(),
+                Some("class".to_string()),
+            ));
+        }
+        // Gate and constructor cases use the defining ID. Saved waivers and bindings can still
+        // use the re-export ID without giving the class a second ledger entry.
+        self.exports
+            .retain(|d| !self.class_aliases.contains_key(&d.obligation.id));
+    }
+
     /// The error paths of the languages read line by line.
     fn scan_lines(&mut self, lang: Lang, root: &Path, units: &HashMap<&str, &str>) {
         if ast_errors(lang) || self.raisers.is_empty() {
@@ -1258,6 +1323,7 @@ fn assemble(inventory: Inventory, context: &App) -> Ledger {
         families,
         obligations,
         unresolved,
+        class_aliases: inventory.class_aliases,
     }
 }
 
