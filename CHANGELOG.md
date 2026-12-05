@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `--float-tolerance` compares a float with a whole value, which Python records as
+  `{"$float": "1.0"}`, like any other float. Before, `1.0` against `0.9999999999999999` failed
+  while `0.6000000000000001` against `0.6` passed (#1669).
 - `record --inputs` and `fuzz --generator` refuse a line with an integer that neither `i64` nor
   `u64` holds, naming `{"$int": "digits"}` for Python and Ruby. Before, it was read as the nearest
   float without a word, and the original's answer to that float was recorded (#1666).
