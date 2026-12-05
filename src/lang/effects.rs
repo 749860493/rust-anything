@@ -268,6 +268,16 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "getmyuid(",
             "get_current_user(",
             "php_uname(",
+            "realpath(",
+            "posix_getpid(",
+            "posix_getppid(",
+            "posix_getuid(",
+            "posix_geteuid(",
+            "posix_getgid(",
+            "posix_getlogin(",
+            "posix_uname(",
+            "getmygid(",
+            "date_default_timezone_get(",
         ],
         Lang::Csharp => &[
             "Environment.GetEnvironmentVariable",
@@ -2197,6 +2207,8 @@ mod tests {
                 "function f($x) { return sys_get_temp_dir() . $x; }",
             ),
             (Lang::Php, "function f($x) { return getmypid() . $x; }"),
+            (Lang::Php, "function f($x) { return realpath('.') . $x; }"),
+            (Lang::Php, "function f($x) { return posix_getpid() . $x; }"),
             (
                 Lang::Swift,
                 "public func f(_ x: String) -> String {\n    return FileManager.default.temporaryDirectory.path + x\n}",
@@ -2310,6 +2322,12 @@ mod tests {
             ),
             None
         );
+        for code in [
+            "function f($p) {\n    return $p->realpath('.');\n}\n",
+            "function f() {\n    return Files::realpath('.');\n}\n",
+        ] {
+            assert_eq!(reason(Lang::Php, &[], code), None, "{code}");
+        }
         // Ruby's `Kernel::` is the global function itself.
         assert!(reason(Lang::Ruby, &[], "def self.roll\n  Kernel::rand(6)\nend\n").is_some());
         assert!(

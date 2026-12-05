@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- PHP: `realpath(`, `posix_getpid(`, `posix_getppid(`, `posix_getuid(`, `posix_geteuid(`,
+  `posix_getgid(`, `posix_getlogin(`, `posix_uname(`, `getmygid(` and `date_default_timezone_get(`
+  count as reading the environment, like `getmypid(` and `php_uname(`, so `bridge` keeps a function
+  that uses one in PHP. `$path->realpath(` and `Foo::realpath(` still do not count (#1571).
 - C#: `Environment.ExpandEnvironmentVariables`, `Environment.CommandLine`,
   `Environment.SystemDirectory`, `Environment.Is64BitProcess` and `Environment.GetLogicalDrives`
   count as reading the environment, like `Environment.GetEnvironmentVariable` and
