@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `gate`'s `error cases` line says what it counts and names it: "the 1 function that raises an
+  error on purpose (`chunk`) has a recorded failing case", and up to three names, then "and N
+  more", when there are several. It no longer reads as if only one function can fail next to a
+  `panics` line that lists the others (#1460, #1548 by @MannXo).
 - TS/JS napi bridge: an export or method named like a Rust keyword, such as `move`, `match` or
   `loop`, gives a crate that builds. napi-derive builds helper names from the binding's Rust name,
   and `r#move_c_callback` is not an identifier, so the binding is now written as `move_` in Rust.
