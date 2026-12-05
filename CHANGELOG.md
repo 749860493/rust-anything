@@ -11,6 +11,9 @@
   key such as an email address that the failures already hid (#1703 by @XiaoBinGan).
 - PowerShell: `[System.Console]::` counts as printing, like `[Console]::`, so `bridge` keeps a
   function that writes through the full type name in PowerShell (#1694 by @XiaoBinGan).
+- `selftest --lang`: `--help` lists only `ts` and `python`, the languages with a built-in
+  original; the other values still fail with "no built-in original for ..." (#1304, #1704 by
+  @StatTark).
 - PowerShell: `[System.Environment]::`, `$PID`, `[System.IO.Path]::GetTempPath(`,
   `[IO.Path]::GetTempPath(` and `$PSHOME` count as reading the environment, like `$env:` and
   `[Environment]::`, so `bridge` keeps a function that uses one in PowerShell. `$PID` is read as
