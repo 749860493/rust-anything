@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `app shadow` hashes the JSON keys in the path of each mismatch, as `app replay --redact`
+  does. Before, a key such as an email address (`$["alice@example.com"].plan`) was written in
+  plain text to `rust/app-cases/shadow/mismatches.jsonl`, printed for each request and listed in
+  the distinct differences, though the log says it keeps shapes only (#1741, #1751 by
+  @Sinfinal).
 - `app record` with no command after `--` names the reason: `no rust-anything.json in <folder>`
   for a folder with no recording, or that `spec/cases/rust-anything.json` holds no `run` for an
   app started with `new`. Its example names the folder that was asked for. Before, it said to

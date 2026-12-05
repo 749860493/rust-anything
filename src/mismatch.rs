@@ -607,7 +607,7 @@ fn without_context(at: &Value) -> Value {
     at
 }
 
-fn redact_path(path: &str) -> String {
+pub(crate) fn redact_path(path: &str) -> String {
     let mut out = String::new();
     let mut rest = path;
     while let Some(at) = rest.find("[\"") {

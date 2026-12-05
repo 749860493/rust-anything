@@ -15,7 +15,7 @@ use serde::Serialize;
 use crate::app::{self, Config, Failure, Normalizers, Problem};
 use crate::effects::EffectsConfig;
 use crate::http::{self, Launch, Req, Resp, Server};
-use crate::mismatch::{At, Group, text_at};
+use crate::mismatch::{At, Group, redact_path, text_at};
 
 pub const SHADOW_DIR: &str = "shadow";
 pub const MISMATCHES_FILE: &str = "mismatches.jsonl";
@@ -88,6 +88,7 @@ fn sinks_for(saved: Option<&EffectsConfig>) -> EffectsConfig {
 /// A problem as its shape: where the answers part, with no value kept.
 fn shape(field: impl Into<String>, mut at: At) -> Problem {
     at.context = None;
+    at.path = at.path.as_deref().map(redact_path);
     let mut problem = Problem::new(field, String::new()).at(at);
     problem.detail = problem
         .at
@@ -407,6 +408,49 @@ mod tests {
             problems[2].detail,
             "body (text), line 1, column 4, char 3, length 16 expected, 14 got\n"
         );
+    }
+
+    #[test]
+    fn json_body_mismatch_hashes_quoted_keys_in_path_detail_and_groups() {
+        let norm = Normalizers::new(&config(&[])).unwrap();
+        let none = BTreeSet::new();
+        let original = resp(
+            200,
+            &[("content-type", "application/json")],
+            r#"{"alice@example.com":{"plan":"pro"}}"#,
+        );
+        let build = resp(
+            200,
+            &[("content-type", "application/json")],
+            r#"{"alice@example.com":{"plan":"free"}}"#,
+        );
+        let problems = compare(&norm, &none, &original, &build);
+        assert_eq!(fields(&problems), ["body"]);
+        let at = problems[0].at.as_ref().unwrap();
+        let expected_path = format!(
+            r##"$["#{}"].plan"##,
+            crate::mismatch::hash(&serde_json::Value::String("alice@example.com".into()))
+        );
+        assert_eq!(at.path.as_deref(), Some(expected_path.as_str()));
+        assert!(
+            problems[0].detail.contains(&expected_path),
+            "{}",
+            problems[0].detail
+        );
+        assert!(!format!("{problems:?}").contains("alice"), "{problems:?}");
+
+        let req = Req {
+            method: "GET".to_string(),
+            path: "/users".to_string(),
+            headers: BTreeMap::new(),
+            body: None,
+            body_base64: None,
+            body_file: None,
+        };
+        let groups = crate::mismatch::replay_groups(&[mismatch(&req, problems)]);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].path.as_deref(), Some(expected_path.as_str()));
+        assert!(!format!("{groups:?}").contains("alice"), "{groups:?}");
     }
 
     #[test]
