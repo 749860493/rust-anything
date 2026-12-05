@@ -12,6 +12,10 @@
 - `new` rejects the Cargo-reserved binary names `deps`, `examples`, `build` and `incremental` (as the folder name or `--name`) before writing a scaffold (#1537, #1538 by @isnaenihidayat).
 - `app wire` now identifies unsupported PHP, C#, PowerShell and Swift library units before running the gate and explains how to use the wrapper (#1467).
 
+- Ruby: `DateTime.now`, `Time.current` and `Process.clock_gettime` count as clock reads, also
+  written from the root (`::DateTime.now`), so `bridge` keeps a function that uses one in Ruby and
+  `analyze` lists it. Longer names (`Time.current_offset`, `DateTime.now?`) and calls on another
+  owner (`Foo::DateTime.now`, `MyTime.current`) do not count (#1307 by @brixtonpham).
 - `gate`'s `error cases` line says what it counts and names it: "the 1 function that raises an
   error on purpose (`chunk`) has a recorded failing case", and up to three names, then "and N
   more", when there are several. It no longer reads as if only one function can fail next to a
