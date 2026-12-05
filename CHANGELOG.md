@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `app record` and `app drift` recognize documented invocations of the configured script,
+  such as `python3 cli.py hello` or `node cli.js hello` (#1325).
+
 - Python bridge: a top-level `async def` stays in Python (`async: calling it returns a coroutine,
   not its result`, or the async-generator form) instead of being scaffolded into a crate that
   cannot build; a unit whose exports are all async is refused, and the TypeScript async note no
