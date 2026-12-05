@@ -1274,8 +1274,10 @@ fn version_json() -> String {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.len() == 2
-        && args.contains(&"--version".to_string())
-        && args.contains(&"--json".to_string())
+        && args
+            .iter()
+            .any(|arg| matches!(arg.as_str(), "--version" | "-V"))
+        && args.iter().any(|arg| arg == "--json")
     {
         println!("{}", version_json());
         return ExitCode::SUCCESS;

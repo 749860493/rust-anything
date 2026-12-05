@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- CLI: `-V --json` and `--json -V` now print the same version and schemas as `--version --json`
+  (#1664).
 - `--float-tolerance` compares a float with a whole value, which Python records as
   `{"$float": "1.0"}`, like any other float. Before, `1.0` against `0.9999999999999999` failed
   while `0.6000000000000001` against `0.6` passed (#1669).
