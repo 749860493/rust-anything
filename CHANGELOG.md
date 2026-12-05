@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `new` rejects the Cargo-reserved binary names `deps`, `examples`, `build` and `incremental` (as the folder name or `--name`) before writing a scaffold (#1537, #1538 by @isnaenihidayat).
 - `app wire` now identifies unsupported PHP, C#, PowerShell and Swift library units before running the gate and explains how to use the wrapper (#1467).
 
 - `gate`'s `error cases` line says what it counts and names it: "the 1 function that raises an
