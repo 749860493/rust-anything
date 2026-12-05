@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Python: `analyze` lists "State outside the arguments" for any use of `os.environ`, and for
+  `Path.home`, `Path.cwd`, `os.path.expanduser` and `socket.gethostname`, however they were
+  imported. `bridge` already kept such functions in Python, while `analyze` could call the unit
+  ready with readiness 100 (#1453 by @AyhamJo7).
 - Swift: `analyze` no longer counts a string join (`"a" + name`, `dir + "/" + file`) or
   arithmetic with a float literal (`x / 2.0`) as a runtime trap, since neither can trap, so such
   a unit's readiness no longer drops for them (#1454 by @AyhamJo7).
