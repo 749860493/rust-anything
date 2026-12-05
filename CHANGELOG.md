@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Java and Kotlin: `Runtime.getRuntime(` and `ProcessHandle.current(` count as reading the
+  environment, like `System.getenv(`, so `bridge` keeps a method that asks for the core count,
+  memory or process id in the source language. Before, it was bridged and the recording held this
+  machine's values (#1579).
 - Go: `user.Current(`, `user.LookupId(` (`os/user`), `runtime.NumCPU(` and `runtime.GOMAXPROCS(`
   count as reading the environment, like `os.Getpid(` and `os.Hostname(`, so `bridge` keeps a
   function that uses one in Go. Before, it was bridged and the recording held this machine's user

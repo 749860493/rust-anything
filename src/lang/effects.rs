@@ -237,6 +237,8 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "TimeZone.getDefault(",
             "ZoneId.systemDefault(",
             "Charset.defaultCharset(",
+            "Runtime.getRuntime(",
+            "ProcessHandle.current(",
         ],
         Lang::Ruby => &[
             "ENV[",
@@ -2153,6 +2155,14 @@ mod tests {
             (
                 Lang::Java,
                 "String f(String x){ return System.getenv(\"HOME\") + x; }",
+            ),
+            (
+                Lang::Java,
+                "int f(int x){ return Runtime.getRuntime().availableProcessors() * x; }",
+            ),
+            (
+                Lang::Java,
+                "long f(long x){ return ProcessHandle.current().pid() + x; }",
             ),
             (
                 Lang::Csharp,
