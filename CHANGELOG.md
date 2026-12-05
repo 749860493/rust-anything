@@ -174,6 +174,9 @@
   such a function in C# and `analyze` lists it. A string or format with a date, and
   `DateTimeStyles.NoCurrentDateDefault`, still compute from their arguments, as in PowerShell
   (#1560 by @XiaoBinGan).
+- C#: `TimeProvider.System` counts as reading the clock, so `bridge` keeps a function that takes
+  nothing and calls `GetUtcNow`, `GetLocalNow`, `GetTimestamp` or `LocalTimeZone` on it, and
+  `analyze` lists it. A `TimeProvider` passed in as a parameter still does not count (#1575).
 - `gate`'s `error cases` line says what it counts and names it: "the 1 function that raises an
   error on purpose (`chunk`) has a recorded failing case", and up to three names, then "and N
   more", when there are several. It no longer reads as if only one function can fail next to a
