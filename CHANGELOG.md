@@ -38,6 +38,10 @@
 - `report`: REPORT.md, `card.svg` and its `aria-label` all say "1 accepted as known difference"
   for one accepted case, and REPORT.md notes "error messages not compared: N checked by class only"
   when errors were matched on their class, as `diff` and `gate` already say (#1675 by @XiaoBinGan).
+- `profile`: a Python workload that ends with a non-zero `sys.exit` (a failed self-check, an
+  `argparse` error) stops with "the workload failed", like the other runners. `python -m cProfile`
+  swallowed the `SystemExit`, so the run was profiled as a success. `python3 -m module` workloads
+  still work (#1656, #1681 by @Sinfinal).
 - HTTP recordings can opt into response bindings: capture a generated resource ID and use it
   in later request paths. Response references check that later requests reached the same resource;
   replaying one flow case includes its preceding state changes. Existing recordings are unchanged
