@@ -495,6 +495,11 @@ fn nested_go_to_ts(t: &str, structs: &HashMap<String, String>) -> Result<String,
     if t == "error" {
         return Err("takes an `error` value".into());
     }
+    if matches!(t, "complex64" | "complex128") {
+        return Err(format!(
+            "uses the complex number type `{t}`, which JSON cannot carry"
+        ));
+    }
     if t.contains('.') {
         return Err(format!("uses `{t}` from another package"));
     }
@@ -1008,6 +1013,15 @@ mod tests {
         );
         assert!(go_to_ts("*Point", &none).is_err());
         assert!(go_to_ts("map[int]string", &none).is_err());
+        for (ty, name) in [("complex128", "complex128"), ("[]complex64", "complex64")] {
+            let reason = go_to_ts(ty, &none).unwrap_err();
+            assert!(
+                reason.contains("complex")
+                    && reason.contains(name)
+                    && !reason.contains("unexported"),
+                "{ty}: {reason}"
+            );
+        }
     }
 
     #[test]

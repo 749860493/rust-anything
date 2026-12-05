@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `bridge` on Go names the reason a function that takes or returns `complex64` or `complex128`
+  stays in Go: "uses the complex number type `complex128`, which JSON cannot carry". Before, it
+  said "uses the unexported type `complex128`", which sent the reader looking for a type
+  declaration to export (#1728, #1754 by @Sinfinal).
 - `app shadow` hashes the JSON keys in the path of each mismatch, as `app replay --redact`
   does. Before, a key such as an email address (`$["alice@example.com"].plan`) was written in
   plain text to `rust/app-cases/shadow/mismatches.jsonl`, printed for each request and listed in
