@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `app record` with no command after `--` names the reason: `no rust-anything.json in <folder>`
+  for a folder with no recording, or that `spec/cases/rust-anything.json` holds no `run` for an
+  app started with `new`. Its example names the folder that was asked for. Before, it said to
+  give the command with an example that used `.`, which recorded into the current folder, and a
+  new app ended at "empty command" (#1744 by @XiaoBinGan).
 - `map`, `rules` and `log` given a crate folder whose `rust-anything.json` no longer loads (a hand
   edit that drops a required field) still use the repository its `root` names, as they do for a
   manifest that loads. Before, `map` mapped the generated crate, listed its `index.cjs` wrapper as

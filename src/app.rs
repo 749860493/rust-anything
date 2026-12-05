@@ -2743,6 +2743,25 @@ fn custom_normalizer(spec: &str) -> Result<Option<(&str, &str)>> {
     Ok(Some((name, pattern)))
 }
 
+/// The refusal when `record` has no command that runs the original: `--` was not given and the
+/// recording holds none of its own. It names the file that holds no `run`, and spells the command
+/// with the folder it was asked to record. The sentence it replaces read as "you left out `--`"
+/// even for a folder that holds no recording, its `.` recorded into the folder `app record <repo>`
+/// was run from instead of the one named, and a config with an empty `run` (what `rust-anything
+/// new` writes) ended at "empty command" with no folder in it (review of #1702).
+fn no_recorded_command(repo: &Path, saved: Option<&Config>) -> String {
+    let dir = cases_dir(repo);
+    let why = match saved {
+        Some(_) => format!("{} holds no `run`", dir.join(CONFIG_FILE).display()),
+        None => format!("no {CONFIG_FILE} in {}", dir.display()),
+    };
+    format!(
+        "{why}: this folder has no command that runs the original, so give it after `--`, e.g. \
+         `rust-anything app record {} -- python3 cli.py`",
+        cli_path(repo)
+    )
+}
+
 pub fn record(opts: &RecordOptions) -> Result<RecordOutcome> {
     check_timeout(opts.timeout_secs)?;
     for n in opts.normalize {
@@ -2754,12 +2773,14 @@ pub fn record(opts: &RecordOptions) -> Result<RecordOutcome> {
     let previous_skips = crate::lift::previous_cases_test_skips(&repo, existing.as_ref());
     let run = if !opts.run.is_empty() {
         opts.run.to_vec()
-    } else if let Some(c) = &existing {
-        c.run.clone()
+    } else if let Some(run) = existing
+        .as_ref()
+        .map(|c| &c.run)
+        .filter(|run| !run.is_empty())
+    {
+        run.clone()
     } else {
-        bail!(
-            "give the command that runs the original after `--`, e.g. `rust-anything app record . -- python3 cli.py`"
-        );
+        bail!("{}", no_recorded_command(&repo, existing.as_ref()));
     };
     let mut normalize = existing
         .as_ref()
@@ -4814,6 +4835,104 @@ mod tests {
         assert!(
             missing_config.ends_with("or pass --build"),
             "{missing_config}"
+        );
+    }
+
+    #[test]
+    fn a_record_without_a_command_names_the_file_that_holds_none() {
+        // `app record <repo>` in a folder with no recording was refused with one fixed sentence,
+        // "give the command that runs the original after `--`, e.g. `app record . -- ...`". The
+        // reason the folder gave no command was that it holds no `rust/app-cases`, so the refusal
+        // said "argument missing" for a missing file; and the `.` it printed made the example
+        // record into the folder it was run from instead of the one it was given.
+        let cases = |repo: &str| Path::new(repo).join(CASES_DIR).display().to_string();
+        assert_eq!(
+            no_recorded_command(Path::new("."), None),
+            format!(
+                "no rust-anything.json in {}: this folder has no command that runs the original, \
+                 so give it after `--`, e.g. `rust-anything app record . -- python3 cli.py`",
+                cases(".")
+            )
+        );
+        assert_eq!(
+            no_recorded_command(Path::new("apps/one"), None),
+            format!(
+                "no rust-anything.json in {}: this folder has no command that runs the original, \
+                 so give it after `--`, e.g. `rust-anything app record apps/one -- python3 cli.py`",
+                cases("apps/one")
+            )
+        );
+        // The folder is quoted the way a shell needs it, so the example runs as printed.
+        let two_apps = if cfg!(windows) && std::env::var_os("MSYSTEM").is_none() {
+            "\"/tmp/two apps\""
+        } else {
+            "'/tmp/two apps'"
+        };
+        assert_eq!(
+            no_recorded_command(Path::new("/tmp/two apps"), None),
+            format!(
+                "no rust-anything.json in {}: this folder has no command that runs the original, \
+                 so give it after `--`, e.g. `rust-anything app record {two_apps} -- python3 cli.py`",
+                cases("/tmp/two apps")
+            )
+        );
+        // A recording whose `run` is empty (what `rust-anything new` writes) is the other state
+        // that gave `record` no command: it used to end at "empty command", with no folder in it.
+        assert_eq!(
+            no_recorded_command(Path::new("apps/two"), Some(&Config::new("app"))),
+            format!(
+                "{} holds no `run`: this folder has no command that runs the original, so give it \
+                 after `--`, e.g. `rust-anything app record apps/two -- python3 cli.py`",
+                Path::new("apps/two")
+                    .join(CASES_DIR)
+                    .join(CONFIG_FILE)
+                    .display()
+            )
+        );
+    }
+
+    #[test]
+    fn record_with_an_empty_saved_run_is_refused_by_file_not_as_an_empty_command() {
+        let repo = temp_dir("record-empty-run").unwrap();
+        let record_saved = |repo: &Path| {
+            record(&RecordOptions {
+                repo,
+                run: &[],
+                inputs: None,
+                normalize: &[],
+                name: None,
+                traps: false,
+                timeout_secs: None,
+                http: None,
+                server_args: None,
+                fresh: None,
+                pace_ms: None,
+                port: None,
+                float_tolerance: None,
+                float_files: &[],
+                effects: None,
+                ready_secs: None,
+                ready_request: None,
+                sandbox: false,
+            })
+            .unwrap_err()
+            .to_string()
+        };
+        let none = record_saved(&repo);
+        let dir = repo.join(CASES_DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(CONFIG_FILE),
+            serde_json::to_string(&Config::new("app")).unwrap(),
+        )
+        .unwrap();
+        let empty = record_saved(&repo);
+        let canonical = crate::walk::resolve_root(&repo).unwrap();
+        std::fs::remove_dir_all(&repo).unwrap();
+        assert_eq!(none, no_recorded_command(&canonical, None));
+        assert_eq!(
+            empty,
+            no_recorded_command(&canonical, Some(&Config::new("app")))
         );
     }
 
