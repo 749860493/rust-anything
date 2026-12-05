@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- C bridge: the note after `bridge` names the library and header under the crate folder
+  (`rust/add/target/release/libadd_rs.a`, `rust/add/include/add_rs.h`) instead of paths
+  relative to a folder the user is not in, and names the shared library this platform builds:
+  `.so`, `.dylib`, or `.dll` with its `.dll.lib` on Windows, where the static library is
+  `add_rs.lib` (#1586).
 - C: `write(1, ...)`, `write(STDOUT_FILENO, ...)` (and `2` / `STDERR_FILENO`) and the
   `<wchar.h>` prints (`wprintf`, `fwprintf`, `vwprintf`, `vfwprintf`, `putwchar`, `putwc`,
   `fputwc`, `fputws`) are seen as printing, so a function that calls them stays in C instead of
