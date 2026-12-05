@@ -1628,7 +1628,10 @@ fn lift_app_dir(opts: &LiftOptions) -> Result<LiftOutcome> {
     // With no front door and nothing recorded, the front door is not the step that comes first:
     // it needs the recording too, and refuses until there is one. Only a library needs neither,
     // and there `State::load` names the front door, which is what builds it.
-    if config.is_none() && !front_door::state_file(&repo).exists() && !reads_as_a_library(&repo) {
+    // `exists()` follows the link, so a state file that is a dangling symlink would read as absent
+    // and send a recorded app to `app record` (review of #1767).
+    let state_present = std::fs::symlink_metadata(front_door::state_file(&repo)).is_ok();
+    if config.is_none() && !state_present && !reads_as_a_library(&repo) {
         bail!("{NO_RECORDED_CASES}");
     }
     let mut state = State::load(&repo)?;
