@@ -352,6 +352,10 @@
 - Java `record`, `diff` and the other commands that compile the driver pass javac the source
   files in an argument file instead of on the command line, so a project with hundreds of
   sources no longer fails on Windows with `os error 206` (#1292 by @jakalijey).
+- Java and Kotlin bridges use positional parameter names inside generated JNI glue, and the
+  wrapper and `<Class>Shadow` methods name their own locals `raFx`, `raAfter`, `raExpected`,
+  `raActual` and `raErr`. Source parameters such as `env`, `e`, `slot`, `fx` or `expected` no
+  longer collide with generated bindings, so the crate builds and javac compiles the Java (#1334).
 - `diff` no longer calls a library stale on a file system that keeps only whole seconds (a crate
   on a Windows drive under WSL): a library dated on a whole second is compared with the sources
   by seconds, so the `Cargo.lock` its build wrote earlier in that second is not newer (#1293 by
