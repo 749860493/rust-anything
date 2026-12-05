@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Go: the built-in `print(` and `log/slog`'s top-level `slog.Info(`, `slog.Warn(`,
+  `slog.Error(`, `slog.Debug(` and `slog.Log(` count as printing, like `println(` and
+  `log.Print`, so `bridge` keeps a function that writes to standard error in Go (#1564).
 - TS/JS: `process.pid`, `process.ppid`, `os.cpus(` and `os.availableParallelism(` count as
   reading the environment, like `os.hostname(`, so `bridge` keeps a function that uses one in
   TypeScript. `process.pid` is read as a whole member, so `process.pidfd` does not count (#1565).
