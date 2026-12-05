@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Swift: `analyze` no longer counts a string join (`"a" + name`, `dir + "/" + file`) or
+  arithmetic with a float literal (`x / 2.0`) as a runtime trap, since neither can trap, so such
+  a unit's readiness no longer drops for them (#1454 by @AyhamJo7).
 - C#: `analyze` flags target-typed collection construction (`HashSet<string> seen = new();` and
   field declarations such as `private readonly Dictionary<string, int> counts = new();`) under
   hash iteration order, as it already does for `new HashSet<string>()` and
