@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- C#: `Environment.ExpandEnvironmentVariables`, `Environment.CommandLine`,
+  `Environment.SystemDirectory`, `Environment.Is64BitProcess` and `Environment.GetLogicalDrives`
+  count as reading the environment, like `Environment.GetEnvironmentVariable` and
+  `Environment.GetCommandLineArgs`, so `bridge` keeps a method that uses one in C# (#1574).
 - Java and Kotlin: `Runtime.getRuntime(` and `ProcessHandle.current(` count as reading the
   environment, like `System.getenv(`, so `bridge` keeps a method that asks for the core count,
   memory or process id in the source language. Before, it was bridged and the recording held this

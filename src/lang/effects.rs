@@ -283,6 +283,11 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "Environment.UserDomainName",
             "Environment.GetCommandLineArgs",
             "AppContext.BaseDirectory",
+            "Environment.ExpandEnvironmentVariables",
+            "Environment.CommandLine",
+            "Environment.SystemDirectory",
+            "Environment.Is64BitProcess",
+            "Environment.GetLogicalDrives",
         ],
         Lang::Powershell => &["$env:", "[environment]::", "get-location", "$pwd", "$home"],
         Lang::Swift => &[
@@ -2171,6 +2176,10 @@ mod tests {
             (
                 Lang::Csharp,
                 "public static string F(string x) => Path.Combine(AppContext.BaseDirectory, x);",
+            ),
+            (
+                Lang::Csharp,
+                "public static string F(string x) => Environment.ExpandEnvironmentVariables(\"%HOME%\") + x;",
             ),
             (Lang::Ruby, "def self.f(x)\n  ENV.fetch('HOME') + x\nend"),
             (Lang::Ruby, "def self.f(x)\n  File.join(Dir.tmpdir, x)\nend"),
