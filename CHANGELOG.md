@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `record --inputs` and `fuzz --generator` refuse a line with an integer that neither `i64` nor
+  `u64` holds, naming `{"$int": "digits"}` for Python and Ruby. Before, it was read as the nearest
+  float without a word, and the original's answer to that float was recorded (#1666).
 - Go: `record` keeps argument mutations and stdout from calls that panic, and `diff` checks
   both even when the port also panics. Re-record older Go cases that include panics to capture
   these effects (#1698).
