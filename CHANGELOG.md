@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Python: a class constructor or method parameter the binding renamed to snake_case (`maxLen`
+  -> `max_len`) is accepted under the original's keyword name in the generated package, whether
+  the class otherwise uses the plain native alias or the wrapper written for structured values.
+  Giving one parameter under both names still raises `TypeError` (#1443).
 - Python: `analyze` lists "State outside the arguments" for any use of `os.environ`, and for
   `Path.home`, `Path.cwd`, `os.path.expanduser` and `socket.gethostname`, however they were
   imported. `bridge` already kept such functions in Python, while `analyze` could call the unit
