@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- TS/JS bridge: an export named `run`, `panicMessage` or `wireIo`, or `area` next to `areaWire`
+  (napi) or `areaInner` (wasm), no longer makes `lib.rs` define the same function or `js_name`
+  twice. `lib.rs` has helpers and `<name>_wire` or `<name>_inner` functions of its own, so a
+  binding that would repeat one of those names is written with a trailing `_` in Rust (`run_`),
+  and a wire function whose `<name>Wire` is an export's name is registered as `<name>Wire_`.
+  Each export keeps its `js_name` (#1496, #1512 by @kolinabir).
 - TS/JS bridge: a class named `Box`, `String`, `Result`, `Vec`, `Option`, `JsError` or `JsValue`
   gives a crate that builds. The Rust struct would hide the standard or wasm-bindgen type for the
   rest of `port.rs` and `lib.rs`, so it is written as `BoxClass` and so on. JavaScript still sees
