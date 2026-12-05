@@ -463,6 +463,7 @@ fn kotlin_to_ts_inner(t: &str, in_param: bool) -> Result<String, String> {
             ));
         }
         "Char" => return Err("uses `Char`, a UTF-16 code unit".into()),
+        "CharArray" => return Err("uses `CharArray`, UTF-16 code units".into()),
         "Any" | "Any?" => return Err("takes or returns `Any`: values of any type".into()),
         "Set" | "MutableSet" | "HashSet" => {
             return Err(format!("uses `{head}`, an unordered collection"));
@@ -1558,7 +1559,9 @@ mod tests {
             assert!(!reason.contains("uses the class"), "{kotlin}: {reason}");
         }
         // `CharArray` is UTF-16 code units, like `Char`, and keeps that reason.
-        assert!(kotlin_to_ts("CharArray").is_err());
+        let reason = kotlin_to_ts("CharArray").unwrap_err();
+        assert!(reason.contains("UTF-16"), "CharArray: {reason}");
+        assert!(!reason.contains("uses the class"), "CharArray: {reason}");
     }
 
     #[test]

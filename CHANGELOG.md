@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `bridge` on Kotlin names the reason a function that takes or returns `CharArray` stays in
+  Kotlin: "uses `CharArray`, UTF-16 code units", as it does for `Char` and `Array<Char>`. Before,
+  it said "uses the class `CharArray`", which read as a user class to port first (#1742, #1757 by
+  @Sinfinal).
 - `bridge` on Go names the reason a function that takes or returns `complex64` or `complex128`
   stays in Go: "uses the complex number type `complex128`, which JSON cannot carry". Before, it
   said "uses the unexported type `complex128`", which sent the reader looking for a type

@@ -225,7 +225,7 @@ static field, the clock or the default locale keeps that reason, and a project c
 | `List<in String>` | refused | uses a projection |
 | `UInt`, `ULong` | refused | uses the class |
 | `ByteArray`, `ShortArray`, `FloatArray` | refused | which the Java wire cannot carry yet |
-| `Char` | refused | a UTF-16 code unit |
+| `Char`, `CharArray` | refused | UTF-16 code unit |
 | `Any` | refused | values of any type |
 | `Set<String>`, `MutableSet<String>` | refused | an unordered collection |
 | `Pair<Int, Int>` | refused | no tuple in the dialect |
