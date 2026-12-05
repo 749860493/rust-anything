@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Go: `record` keeps argument mutations and stdout from calls that panic, and `diff` checks
+  both even when the port also panics. Re-record older Go cases that include panics to capture
+  these effects (#1698).
 - Go: the built-in `print(` and `log/slog`'s top-level `slog.Info(`, `slog.Warn(`,
   `slog.Error(`, `slog.Debug(` and `slog.Log(` count as printing, like `println(` and
   `log.Print`, so `bridge` keeps a function that writes to standard error in Go (#1564).
