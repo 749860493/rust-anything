@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `obligations` is faster on large repositories, with the same ledger. For Python and TypeScript it
+  reads the files of the inventory on up to 8 threads and applies them in the same order. For the
+  languages with a line-based error-path reader, the error paths of all the functions of a file
+  are read from one reading of the file instead of one per function; a language with no error
+  paths (C) no longer opens its files for them; and a language without a tree reader no longer
+  scans for risks just to count syntax errors. Median of 3 runs: on django 5.9 s to 3.8 s, on
+  redis 11.4 s to 5.2 s (#1634 by @kolinabir).
 - Ruby: `record` gives a file's string parameters the Unicode regex traps when the file holds a
   regex literal anywhere: a `case` pattern (`when /\A[a-z]+\z/`), a `%r` with any delimiter
   (`%r[…]`, `%r!…!`), and a literal passed where the text check did not look (`s.grep(/re/)`,
