@@ -785,6 +785,22 @@ fn passes_arguments(rest: &str) -> bool {
     spaced.starts_with(|c: char| is_ident(c) || matches!(c, '"' | '\'' | ':' | '-' | '['))
 }
 
+/// The name a call needle looks for: `getenv(` searches for `getenv` and asks for the parenthesis
+/// after it, so `getenv ('HOME')` matches and `getenvx(` does not (#1499).
+fn call_name(needle: &str) -> &str {
+    needle
+        .strip_suffix('(')
+        .filter(|name| !name.is_empty())
+        .unwrap_or(needle)
+}
+
+/// The text after a call's `(`, or `None` when `rest` does not open one. Spaces and tabs before
+/// the parenthesis are allowed: PHP writes `getenv ('HOME')` and GNU C style writes
+/// `time (NULL)` (#1499).
+fn call_args(rest: &str) -> Option<&str> {
+    rest.trim_start_matches([' ', '\t']).strip_prefix('(')
+}
+
 /// Positions of `needle` in `hay` that do not continue a longer name before them, nor, for a
 /// method name such as `.sample` or a Ruby member call (`Time.current`), after them
 /// (`.sample_rate`, `Time.current_offset`). A needle ending in `(` also matches spaces or tabs
@@ -956,8 +972,8 @@ fn mutated_param(lang: Lang, params: &[&str], code: &str) -> Option<String> {
             if let Some(m) = member {
                 let end = m.find(|c: char| !is_ident(c)).unwrap_or(m.len());
                 let method = &m[..end];
-                let tail = &m[end..];
-                if tail.starts_with('(') || tail.starts_with('!') {
+                let tail = m[end..].trim_start_matches([' ', '\t']);
+                if call_args(tail).is_some() || tail.starts_with('!') {
                     let lower = method.to_ascii_lowercase();
                     let ruby_pure = lang == Lang::Ruby
                         && matches!(
@@ -1058,8 +1074,13 @@ fn mutated_param(lang: Lang, params: &[&str], code: &str) -> Option<String> {
         (Lang::Csharp, "Array.Copy("),
     ];
     for (_, f) in FUNCTIONS.iter().filter(|(l, _)| *l == lang) {
+        let name = call_name(f);
         for at in find_all(lang, code, f) {
-            let args = &code[at + f.len()..];
+            // The match starts at the name; step over it and any spaces or tabs before the
+            // parenthesis (`sort ($xs)`), then read the first argument (#1499).
+            let Some(args) = call_args(&code[at + name.len()..]) else {
+                continue;
+            };
             let first: String = args
                 .trim_start()
                 .trim_start_matches('&')
@@ -1184,12 +1205,10 @@ pub fn observed(lang: Lang, params: &[&str], code: &str) -> Observed {
     Observed { mutates, prints }
 }
 
-/// A Python `print(x, file=f)` goes where `f` says, not to standard output.
+/// A Python `print (x, file=f)` goes where `f` says, not to standard output.
 fn writes_elsewhere(lang: Lang, call: &str) -> bool {
     lang == Lang::Python
-        && call
-            .strip_prefix("print")
-            .is_some_and(|rest| rest.trim_start_matches([' ', '\t']).starts_with('('))
+        && call.strip_prefix("print").and_then(call_args).is_some()
         && call.contains("file=")
 }
 
@@ -1606,8 +1625,7 @@ pub fn called_param(lang: Lang, untyped: &[&str], code: &str) -> Option<String> 
         }
         let at = find_all(lang, &code, name).find(|&at| {
             let after = &code[at + name.len()..];
-            after.trim_start_matches([' ', '\t']).starts_with('(')
-                && !after.chars().next().is_some_and(is_ident)
+            call_args(after).is_some() && !after.chars().next().is_some_and(is_ident)
         })?;
         // `function f(plugin)` is the declaration, not a call.
         let line_start = code[..at].rfind('\n').map_or(0, |n| n + 1);

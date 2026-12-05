@@ -100,6 +100,11 @@
   environment, like `Dir.pwd` and `Process.pid`, so `bridge` keeps a function that uses one in
   Ruby and `analyze` lists it under "State outside the arguments". Before, such a function was
   bridged and the recording held this machine's directory or process id (#1447).
+- A mutator written with a space before its parenthesis (`Collections.sort (xs)`,
+  `xs.sort (null)`, C# `xs.Sort ()`) counts as changing its argument, as the same
+  spacing already counts for `getenv ('HOME')` and `time (NULL)` (#1503), so `bridge` keeps such a
+  function instead of bridging a port whose recording never compares the argument (#1499 by
+  @Bindles).
 - `app wire` and `app lift` say that a CLI unit is reached through whole commands: `app wire`
   refuses a `rust/app/src/main.rs` that never calls `units::dispatch` (a command answered in Rust
   before it would never reach the unit), its "name the commands" error and lift's "no unit is
