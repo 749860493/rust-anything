@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Python bridge: a top-level `async def` stays in Python (`async: calling it returns a coroutine,
+  not its result`, or the async-generator form) instead of being scaffolded into a crate that
+  cannot build; a unit whose exports are all async is refused, and the TypeScript async note no
+  longer appears for Python units (#1481).
 - Python: a class constructor or method parameter the binding renamed to snake_case (`maxLen`
   -> `max_len`) is accepted under the original's keyword name in the generated package, whether
   the class otherwise uses the plain native alias or the wrapper written for structured values.
