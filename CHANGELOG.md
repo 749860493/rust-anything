@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Python bridge: a class method or constructor helper can no longer clash with a top-level function
+  or another class (`Square.area` next to `square_area`, `Square.__init__` next to `square_new`,
+  `Grid.cell_count` next to `GridCell.count`, or `Box.area` next to `box_area`). Class helpers now
+  live as associated functions inside an `impl <Class>` block instead of top-level functions; Python
+  callers stay unchanged (#1502).
 - `analyze`'s note for a unit whose exports all stay in the original writes the reason as
   `bridge` does (`` `walk` stays in Python: generator: returns a lazy iterator ``), and says "Pass
   what it reads in as a parameter" only when the export is kept for what it reads: the clock, the
