@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Docs: the risk table in how-it-works (and the website's Analyze page) names C in "Clock and
+  random numbers" (`time`, `rand`, `clock_gettime`) and among the environment reads of "State
+  outside the arguments", which `analyze` already reports for C (#1584).
 - C bridge: the note after `bridge` names the library and header under the crate folder
   (`rust/add/target/release/libadd_rs.a`, `rust/add/include/add_rs.h`) instead of paths
   relative to a folder the user is not in, and names the shared library this platform builds:
