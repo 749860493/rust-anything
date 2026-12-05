@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- TS/JS napi bridge: an export or method named like a Rust keyword, such as `move`, `match` or
+  `loop`, gives a crate that builds. napi-derive builds helper names from the binding's Rust name,
+  and `r#move_c_callback` is not an identifier, so the binding is now written as `move_` in Rust.
+  JavaScript still calls `move`, through the unchanged `#[napi(js_name = "move")]`, and the
+  binding still calls `port::r#move` (#1483).
 - `analyze`, `map` and `obligations` scan the files of a repository on up to 8 threads instead of
   one, and the results come back in the same order. On django, `analyze` went from 2.3 s to 1.0 s
   and `obligations` from 5.9 s to 4.6 s; on redis, `analyze` went from 3.7 s to 2.3 s, and
