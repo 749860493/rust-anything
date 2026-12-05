@@ -147,7 +147,17 @@ fn prints(lang: Lang) -> &'static [&'static str] {
             "out-file",
             "[console]::",
         ],
-        Lang::Swift => &["print(", "debugPrint(", "dump(", "NSLog(", "fputs("],
+        // "FileHandle" is how a command line tool writes to standard output
+        // and standard error; the recording keeps the return value only, so these print.
+        Lang::Swift => &[
+            "print(",
+            "debugPrint(",
+            "dump(",
+            "NSLog(",
+            "fputs(",
+            "FileHandle.standardOutput",
+            "FileHandle.standardError",
+        ],
     }
 }
 
@@ -737,6 +747,9 @@ fn is_ident(c: char) -> bool {
 /// is a fixed date.
 const NOW_WITHOUT_ARGUMENTS: &[&str] = &["Time.new"];
 
+/// Members whose name is exactly this much: a longer identifier names another property.
+const WHOLE_MEMBERS: &[&str] = &["FileHandle.standardOutput", "FileHandle.standardError"];
+
 /// Whether `rest`, the text right after such a call, passes it an argument: `(2000, 1, 1)`, or
 /// `2000, 1, 1` with no parentheses. `()`, `.year`, the end of the line and a keyword such as
 /// `if` pass none.
@@ -768,6 +781,10 @@ fn passes_arguments(rest: &str) -> bool {
 fn find_all<'a>(hay: &'a str, needle: &'a str) -> impl Iterator<Item = usize> + 'a {
     let method = needle.starts_with('.') && needle.chars().next_back().is_some_and(is_ident);
     let now = NOW_WITHOUT_ARGUMENTS.contains(&needle);
+    // These two name a property, so a longer member such as FileHandle.standardOutputEnabled
+    // is a different one and does not print. Other qualified needles are effects whatever
+    // follows them: Environment.TickCount64 still reads the clock.
+    let whole = WHOLE_MEMBERS.contains(&needle);
     hay.match_indices(needle).filter_map(move |(i, _)| {
         let before = hay[..i].chars().next_back();
         let first = needle.chars().next().unwrap_or(' ');
@@ -775,9 +792,9 @@ fn find_all<'a>(hay: &'a str, needle: &'a str) -> impl Iterator<Item = usize> + 
         // `$request->date(` or `ops->time(` (#1397).
         let continues = (before.is_some_and(|c| (is_ident(first) && is_ident(c)) || c == '.')
             || after_member_operator(&hay[..i]))
-            && !after_system_namespace(&hay[..i]);
+            && !after_system_namespace(&hay[..i], whole);
         let rest = &hay[i + needle.len()..];
-        let longer = (method || now) && rest.starts_with(is_ident);
+        let longer = (method || now || whole) && rest.starts_with(is_ident);
         let fixed = now && passes_arguments(rest);
         ((!continues || needle.starts_with('$')) && !longer && !fixed).then_some(i)
     })
@@ -815,7 +832,13 @@ const SYSTEM_NAMESPACES: &[&str] = &["System.IO.", "System.Diagnostics.", "Syste
 /// `System.IO.`, `System.Diagnostics.`, `global::System.`): `System.DateTime.Now` is
 /// `DateTime.Now`, while `x.Now` and `obj.Random` after any other name are members of something
 /// else.
-fn after_system_namespace(before: &str) -> bool {
+fn after_system_namespace(before: &str, whole_member: bool) -> bool {
+    // `System.` is a .NET namespace, and no .NET type owns a `standardOutput` member: every
+    // whole-member needle is Swift's `FileHandle`, so a user-defined `System.FileHandle` there
+    // must not slip past the left-boundary check just because of the prefix.
+    if whole_member {
+        return false;
+    }
     SYSTEM_NAMESPACES.iter().any(|ns| {
         before.strip_suffix(ns).is_some_and(|head| {
             head.strip_suffix("global::").is_some()
@@ -1740,6 +1763,57 @@ mod tests {
         for (lang, param, code) in cases {
             assert_eq!(reason(*lang, &[param], code), None, "{lang:?} {code}");
         }
+    }
+
+    /// A Swift command line tool writes through FileHandle, which the recording does not
+    /// capture: such a function prints, so a port that writes nothing must not pass on its
+    /// return value alone.
+    #[test]
+    fn swift_file_handle_writes_are_prints() {
+        assert!(
+            reason(
+                Lang::Swift,
+                &[],
+                "func f() -> Int { FileHandle.standardOutput.write(Data()); return 2 }",
+            )
+            .is_some()
+        );
+        assert!(
+            reason(
+                Lang::Swift,
+                &[],
+                "func f() -> Int { FileHandle.standardError.write(Data()); return 2 }",
+            )
+            .is_some()
+        );
+        assert!(
+            reason(
+                Lang::Swift,
+                &[],
+                "func f() -> Int { _ = FileHandle.standardOutputEnabled; return 2 }",
+            )
+            .is_none()
+        );
+        // Reading is not writing, and `standardInput` shares the `FileHandle.standard` prefix
+        // with the two names above without being one of them.
+        assert!(
+            reason(
+                Lang::Swift,
+                &[],
+                "func f() -> Int { _ = FileHandle.standardInput; return 2 }",
+            )
+            .is_none()
+        );
+        // A user-defined `System.FileHandle` is not the standard library's, so the .NET
+        // namespace exemption must not apply to whole-member names.
+        assert!(
+            reason(
+                Lang::Swift,
+                &[],
+                "func f() -> Int { System.FileHandle.standardOutput.write(Data()); return 2 }",
+            )
+            .is_none()
+        );
     }
 
     #[test]
