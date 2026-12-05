@@ -304,6 +304,11 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "crypto.randomInt(",
             // Also `process.hrtime.bigint()`.
             "process.hrtime",
+            // Seconds since the process started.
+            "process.uptime(",
+            // `Date()` without `new` is the current time as a string. The name boundary skips
+            // `x.Date(` and `toDate(`.
+            "Date(",
         ],
         Lang::Python => &[
             "time.time(",
@@ -790,7 +795,10 @@ fn find_all<'a>(hay: &'a str, needle: &'a str) -> impl Iterator<Item = usize> + 
         let first = needle.chars().next().unwrap_or(' ');
         // `pprint(` is not `print(`, `x.print(` is not a global print, and neither are
         // `$request->date(` or `ops->time(` (#1397).
+        // A spread (`[...Date()]`) is not a member access.
+        let spread = hay[..i].ends_with("...");
         let continues = (before.is_some_and(|c| (is_ident(first) && is_ident(c)) || c == '.')
+            && !spread
             || after_member_operator(&hay[..i]))
             && !after_system_namespace(&hay[..i], whole);
         let rest = &hay[i + needle.len()..];
@@ -2140,7 +2148,33 @@ mod tests {
             let code = format!("def f():\n    return {body}\n");
             assert!(reason(Lang::Python, &[], &code).is_some(), "{body}");
         }
-        for body in ["process.hrtime.bigint()", "crypto.randomInt(6)"] {
+        // A method named `Date` on an object is not the global one. A `.` with spaces after it
+        // is not read as a member access: in PHP it joins strings (`'year: ' . date('Y')`).
+        for body in ["x.Date()", "toDate()"] {
+            let code = format!("export function f() {{\n  return {body}\n}}\n");
+            assert_eq!(reason(Lang::Ts, &[], &code), None, "{body}");
+        }
+        for code in [
+            "<?php
+function f(): string { return 'year: ' . date('Y'); }
+",
+            "<?php
+function f(): string {
+    return 'year: ' .
+        date('Y');
+}
+",
+        ] {
+            assert!(reason(Lang::Php, &[], code).is_some(), "{code}");
+        }
+        for body in [
+            "process.hrtime.bigint()",
+            "crypto.randomInt(6)",
+            // #1451
+            "Date().slice(4, 15)",
+            "[...Date()].length",
+            "Math.floor(process.uptime())",
+        ] {
             let code = format!("export function f() {{\n  return {body}\n}}\n");
             assert!(reason(Lang::Ts, &[], &code).is_some(), "{body}");
         }
