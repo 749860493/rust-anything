@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- C: when every export of a unit stays in C, `analyze` names the first one and the reason
+  `bridge` gives, as for the other languages, if its signature crosses the C ABI fine: `int
+  home_len(int x)` that reads `getenv` is told to pass what it reads in as a parameter, not to
+  bridge a wrapper with plain arguments. The C ABI note stays for exports that take a function
+  pointer, a pointer or a struct by value (#1583).
 - `obligations` is faster on large repositories, with the same ledger. For Python and TypeScript it
   reads the files of the inventory on up to 8 threads and applies them in the same order. For the
   languages with a line-based error-path reader, the error paths of all the functions of a file
