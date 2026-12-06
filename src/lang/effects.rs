@@ -1383,7 +1383,9 @@ fn mutated_param(lang: Lang, params: &[&str], code: &str) -> Option<String> {
 /// arguments after it, and what it wrote to standard output) and `diff` compares both with the
 /// port's. For these languages an in-place mutator or a printer is bridged; the others keep it in
 /// the source language ([`reason`]). A language is added here only with a test that plants a no-op
-/// port of a mutator and of a printer and expects `diff` to fail (`tests/post_call_state.rs`).
+/// port of a mutator and of a printer and expects `diff` to fail: `tests/post_call_state.rs` for
+/// TS, Python and Ruby, and the `*_changes_the_callers_*` tests in `tests/native.rs` for the native
+/// bridges (Go, Java, PHP, C#, Kotlin).
 pub fn observes(lang: Lang) -> bool {
     matches!(
         lang,

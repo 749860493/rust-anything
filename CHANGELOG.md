@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Source: the doc comment of `observes` in `src/lang/effects.rs` names both places a no-op port
+  of a mutator and of a printer is planted: `tests/post_call_state.rs` for TS, Python and Ruby,
+  and the `*_changes_the_callers_*` tests in `tests/native.rs` for Go, Java, PHP, C# and Kotlin.
+  Before, it named `tests/post_call_state.rs` only, which has no test for the native bridges
+  (#1445).
 - Docs: the switch table in how-it-works (and the website's "Switch on and off" page) says the
   `<NAME>` of `RUST_ANYTHING_UNIT_<NAME>` writes `-` and any other character that is not a letter
   or digit as `_`, so `fast-slug-rs` gives `RUST_ANYTHING_UNIT_FAST_SLUG`. Before, it said only
