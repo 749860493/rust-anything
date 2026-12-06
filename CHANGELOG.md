@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `bridge` on PHP gives a function that calls `vprintf(` a `stdout` parameter, and keeps in PHP one that
+  writes with `fwrite(STDOUT, ...)`, `fputs(STDERR, ...)` or `fprintf(STDOUT, ...)`, since the recording
+  does not see those streams. A write to a file handle such as `fwrite($fh, ...)` is not a print.
+  Before, none of them was seen as printing, so the port had no `stdout` and `diff` failed
+  (#1570, #1813 by @luciertanner).
 - `gate` says "1 known difference" for a single accepted case on the `behavior` row, the
   `accepted diffs` row and the `--accept-known-diffs` note, as the `comparison loosened` line does.
   Before, those three lines said "1 more accepted as known differences", "1 of 215 cases accepted
