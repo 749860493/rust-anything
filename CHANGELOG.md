@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `record`, `diff`, `fuzz`, `bench`, `report` and `gate` now refuse `--node-arg` on non-TS/JS
+  crates before running, and `record`, `fuzz`, `bench` and `report` refuse `--resolve-from` the
+  same way, matching `--module` (#1661).
 - `analyze` on a mixed folder counts only the files of another language that that language's own
   discovery finds, so it no longer points to `--lang` for Go files under a `_` folder, C# files
   under `obj/` or Kotlin files under `build/`. Before, it counted every file with the extension,
