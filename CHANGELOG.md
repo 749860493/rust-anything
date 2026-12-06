@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Docs: the example on the website's Diff page (in every language) shows what `diff` prints, in
+  its order: the `comparison:` line, the count, the distinct differences with a count and a short
+  id each, and the mismatch with its `at` line, and a sentence says what the last two are. Before,
+  it showed only the count and the mismatch (#1601).
 - Docs: the website's Doctor page names every runtime `doctor` checks, with the same minimums as
   the install guide: `kotlinc` for Kotlin, PHP 8+ with the FFI extension, the .NET SDK (`dotnet`)
   for C#, PowerShell 7.4+ (`pwsh`) and Swift 5.9+ (`swiftc`), and gives the install guide's

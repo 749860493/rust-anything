@@ -14,9 +14,15 @@ rust-anything diff <crate> --json
 `diff` replays `cases.jsonl` against the built Rust module, called the way the original's callers call it, and lists the mismatches. A mismatch is a behavior difference: fix the port, never the recording.
 
 ```
-198/200 cases match
+comparison: exact
+199/200 cases match
+1 distinct difference in 1 case:
+     1  5c1f3a90  fuzzyScore: return $ (value)
 - fuzzyScore("b😀", "a😀b😀c"): expected {"ok":1997}, got {"ok":1998}
+  at return $ (value): expected 1997, got 1998
 ```
+
+The `comparison:` line comes first and says how strictly the results were compared. Each distinct difference groups the failing cases that first differ at the same place, with how many cases it covers and a short id, so one fix often clears many cases; the `at` line under a mismatch says where in the result it first differs.
 
 ## Known diffs
 

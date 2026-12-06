@@ -14,9 +14,15 @@ rust-anything diff <crate> --json
 `diff` 會以原始版本呼叫端的呼叫方式，將 `cases.jsonl` 拿來重播比對建置好的 Rust 模組，並列出不一致之處。不一致就是行為差異：請修正移植版本，絕對不要修改錄製內容。
 
 ```
-198/200 cases match
+comparison: exact
+199/200 cases match
+1 distinct difference in 1 case:
+     1  5c1f3a90  fuzzyScore: return $ (value)
 - fuzzyScore("b😀", "a😀b😀c"): expected {"ok":1997}, got {"ok":1998}
+  at return $ (value): expected 1997, got 1998
 ```
+
+`comparison:` 行最先出現，說明結果比較得有多嚴格。每個 distinct difference 把在同一處首次出現差異的失敗案例歸為一組，並給出案例數和一個短 id，所以一次修正往往能解決很多案例；不相符下方的 `at` 行說明結果在哪裡首次出現差異。
 
 ## 已知差異
 

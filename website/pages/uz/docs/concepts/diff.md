@@ -14,9 +14,15 @@ rust-anything diff <crate> --json
 `diff` `cases.jsonl` ni build qilingan Rust moduliga qarshi, uni asl nusxa chaqiruvchilari chaqirgandek chaqirib, qayta ijro etadi va nomuvofiqliklarni ro'yxatlaydi. Nomuvofiqlik xatti-harakatdagi farqdir: portni tuzating, hech qachon yozuvni emas.
 
 ```
-198/200 cases match
+comparison: exact
+199/200 cases match
+1 distinct difference in 1 case:
+     1  5c1f3a90  fuzzyScore: return $ (value)
 - fuzzyScore("b😀", "a😀b😀c"): expected {"ok":1997}, got {"ok":1998}
+  at return $ (value): expected 1997, got 1998
 ```
+
+`comparison:` qatori birinchi keladi va natijalar qanchalik qat'iy solishtirilganini aytadi. Har bir distinct difference bir joyda birinchi farq qiladigan muvaffaqiyatsiz holatlarni guruhlaydi, nechta holatni qamrashini va qisqa id'ni ko'rsatadi, shuning uchun bitta tuzatish ko'pincha ko'p holatni hal qiladi; nomuvofiqlik ostidagi `at` qatori natijaning qayerida birinchi farq qilishini aytadi.
 
 ## Ma'lum farqlar
 

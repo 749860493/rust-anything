@@ -14,9 +14,15 @@ rust-anything diff <crate> --json
 `diff` spielt `cases.jsonl` gegen das gebaute Rust-Modul ab, aufgerufen so, wie die Aufrufer des Originals es aufrufen, und listet die Abweichungen. Eine Abweichung ist ein Verhaltensunterschied: Korrigiere die Portierung, nie die Aufzeichnung.
 
 ```
-198/200 cases match
+comparison: exact
+199/200 cases match
+1 distinct difference in 1 case:
+     1  5c1f3a90  fuzzyScore: return $ (value)
 - fuzzyScore("b😀", "a😀b😀c"): expected {"ok":1997}, got {"ok":1998}
+  at return $ (value): expected 1997, got 1998
 ```
+
+Die Zeile `comparison:` kommt zuerst und sagt, wie streng die Ergebnisse verglichen wurden. Jeder eindeutige Unterschied fasst die fehlschlagenden Fälle zusammen, die sich zuerst an derselben Stelle unterscheiden, mit der Zahl der Fälle und einer kurzen Id, sodass eine Korrektur oft viele Fälle behebt; die Zeile `at` unter einer Abweichung sagt, wo im Ergebnis sie zuerst abweicht.
 
 ## Bekannte Abweichungen
 

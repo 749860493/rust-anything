@@ -14,9 +14,15 @@ rust-anything diff <crate> --json
 `diff` rejoue `cases.jsonl` contre le module Rust compilé, appelé comme l'appellent les appelants de l'original, et liste les écarts. Un écart est une différence de comportement : corrigez le portage, jamais l'enregistrement.
 
 ```
-198/200 cases match
+comparison: exact
+199/200 cases match
+1 distinct difference in 1 case:
+     1  5c1f3a90  fuzzyScore: return $ (value)
 - fuzzyScore("b😀", "a😀b😀c"): expected {"ok":1997}, got {"ok":1998}
+  at return $ (value): expected 1997, got 1998
 ```
+
+La ligne `comparison:` vient en premier et dit avec quelle rigueur les résultats ont été comparés. Chaque différence distincte regroupe les cas en échec qui diffèrent d'abord au même endroit, avec le nombre de cas et un identifiant court, donc une seule correction en règle souvent beaucoup ; la ligne `at` sous un écart dit où, dans le résultat, il diffère d'abord.
 
 ## Différences connues
 

@@ -14,9 +14,15 @@ rust-anything diff <crate> --json
 `diff`, `cases.jsonl`'i derlenmiş Rust modülüne karşı, orijinali çağıranların çağırdığı şekilde yeniden oynatır ve uyuşmazlıkları listeler. Bir uyuşmazlık bir davranış farkıdır: kaydı değil, portu düzeltin.
 
 ```
-198/200 cases match
+comparison: exact
+199/200 cases match
+1 distinct difference in 1 case:
+     1  5c1f3a90  fuzzyScore: return $ (value)
 - fuzzyScore("b😀", "a😀b😀c"): expected {"ok":1997}, got {"ok":1998}
+  at return $ (value): expected 1997, got 1998
 ```
+
+`comparison:` satırı önce gelir ve sonuçların ne kadar sıkı karşılaştırıldığını söyler. Her ayrı fark, ilk olarak aynı yerde ayrışan başarısız durumları gruplar, kaç durumu kapsadığını ve kısa bir id'yi gösterir; bu yüzden tek bir düzeltme çoğu zaman birçok durumu çözer. Bir uyuşmazlığın altındaki `at` satırı, sonucun ilk nerede ayrıştığını söyler.
 
 ## Bilinen farklar
 

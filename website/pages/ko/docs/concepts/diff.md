@@ -14,9 +14,15 @@ rust-anything diff <crate> --json
 `diff`는 빌드된 Rust 모듈을 원본의 호출자가 호출하는 방식 그대로 호출해 `cases.jsonl`을 재생하고, 불일치 목록을 보여 줍니다. 불일치는 동작 차이입니다. 기록이 아니라 포트를 고치세요.
 
 ```
-198/200 cases match
+comparison: exact
+199/200 cases match
+1 distinct difference in 1 case:
+     1  5c1f3a90  fuzzyScore: return $ (value)
 - fuzzyScore("b😀", "a😀b😀c"): expected {"ok":1997}, got {"ok":1998}
+  at return $ (value): expected 1997, got 1998
 ```
+
+`comparison:` 줄이 먼저 나오며 결과를 얼마나 엄격하게 비교했는지 알려 줍니다. 각 distinct difference는 같은 곳에서 처음 달라지는 실패 케이스를 묶고, 몇 개의 케이스인지와 짧은 id를 보여 주므로 수정 하나로 많은 케이스가 해결되는 경우가 많습니다. 불일치 아래의 `at` 줄은 결과의 어디에서 처음 달라지는지 알려 줍니다.
 
 ## 알려진 차이
 
