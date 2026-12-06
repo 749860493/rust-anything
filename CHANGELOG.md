@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `spec check` speaks of one case when one is removed or not approved: "the approved case `bye` was
+  removed. Put it back, or ask the user to approve the spec without it" and "`bye` is not approved:
+  ..., or delete it if they reject it". Before, it said "approved cases were removed: bye. Put them
+  back" and "delete the ones they reject" for a single case (#1722, #1818 by @luciertanner).
 - The MCP `enable` tool names its own argument when a failing check stops it: "`force` switches
   it on anyway". Before, it was told about `--force`, a flag the tool does not have. The CLI
   keeps `--force` (#1617, #1817 by @luciertanner).
