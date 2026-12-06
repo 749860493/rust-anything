@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `bridge` and `analyze` on C# no longer read a name that starts with `Random` (`RandomSeed`,
+  `Randomized`, `RandomPick`) as a random number read. The list now has `Random(`, `Random.` and
+  `RandomNumberGenerator.`, so `new Random()`, `new System.Random()`, `Random.Shared` and
+  `RandomNumberGenerator.GetInt32` are still found. Before, a method that took nothing and read
+  `RandomSeed` stayed in C# for "reads the clock or randomness" (#1759 by @jakalijey).
 - `bridge` on Java and Kotlin keeps a function that calls `e.printStackTrace()` with no argument
   in the original: it prints to standard error, as `System.err.println(e)` does. Before, a `catch`
   that printed this way was bridged, and a port that printed nothing passed `diff`.
