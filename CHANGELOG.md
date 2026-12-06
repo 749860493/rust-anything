@@ -6,7 +6,7 @@
   `Date(timeIntervalSinceNow:)`, `Date.timeIntervalSinceReferenceDate`, `ContinuousClock.now`,
   `SuspendingClock.now` (also written `ContinuousClock().now`) or `time(nil)`. Before, only
   `Date()` and a few other calls counted, so these were bridged with one recorded moment
-  (#1578 by @luciertanner).
+  (#1578, #1828 by @luciertanner).
 - `bridge` on Ruby gives `bool` to a parameter or return typed the YARD way as `[true, false]` or
   `[TrueClass, FalseClass]`, as it does for `[Boolean]`, and `record` calls it with `true` and
   `false` only. Before, the parts mapped to `boolean | boolean`, the port took a
