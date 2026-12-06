@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `shadow` on a Java or Kotlin crate tells you to compile the shadow classes with the originals and
+  `<crate>/java/rustanything`, the folder `bridge` wrote. Before, it said `java/rust-anything`,
+  which does not exist (#1715, #1819 by @luciertanner).
 - `spec check` speaks of one case when one is removed or not approved: "the approved case `bye` was
   removed. Put it back, or ask the user to approve the spec without it" and "`bye` is not approved:
   ..., or delete it if they reject it". Before, it said "approved cases were removed: bye. Put them
