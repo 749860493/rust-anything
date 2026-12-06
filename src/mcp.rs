@@ -634,8 +634,9 @@ const FAILURES: &[FailureKind] = &[
         code: "no_recording",
         retryable: false,
         matches: |t| {
-            (t.contains("no recorded cases") || t.contains("no cases in"))
-                && t.contains("app record` first")
+            ((t.contains("no recorded cases") || t.contains("no cases in"))
+                && t.contains("app record` first"))
+                || (t.contains("rust-anything app record ") && t.contains(" -- <command>` first"))
         },
         next: Some("rust-anything app record {path} -- <command that runs the original>"),
         next_for_repo: None,
@@ -3526,6 +3527,12 @@ mod tests {
                 Some("rust-anything app record rust/slug -- <command that runs the original>"),
             ),
             (
+                "no rust-anything.json in app/rust/app-cases: run `rust-anything app record app -- <command>` first, or pass --build",
+                "no_recording",
+                false,
+                Some("rust-anything app record rust/slug -- <command that runs the original>"),
+            ),
+            (
                 "slug changed since it was recorded: re-run `rust-anything record rust/slug`",
                 "stale_recording",
                 false,
@@ -3678,6 +3685,31 @@ mod tests {
             failure("no recorded cases to compare", &json!({}))["next"],
             "rust-anything record <crate>"
         );
+    }
+
+    #[test]
+    fn app_replay_and_drift_on_an_unrecorded_folder_say_no_recording() {
+        let repo = std::env::temp_dir().join(format!("ra-mcp-norec-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(&repo).unwrap();
+        for tool in ["app_replay", "app_drift"] {
+            let response = handle(&json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": tool, "arguments": { "repo": repo } },
+            }))
+            .unwrap();
+            let s = &response["result"]["structuredContent"];
+            assert_eq!(s["code"], "no_recording", "{tool}: {s}");
+            assert_eq!(
+                s["next"],
+                format!(
+                    "rust-anything app record {} -- <command that runs the original>",
+                    crate::app::cli_path(&repo)
+                ),
+                "{tool}: {s}"
+            );
+        }
+        std::fs::remove_dir_all(&repo).unwrap();
     }
 
     #[test]

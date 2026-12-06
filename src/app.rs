@@ -4522,12 +4522,11 @@ fn report_body(outcome: &ReplayOutcome) -> String {
 }
 
 fn load_specs(dir: &Path) -> Result<Vec<Spec>> {
-    let no_cases = || {
-        format!(
-            "no cases in {}: run `rust-anything app record` first",
-            dir.display()
-        )
-    };
+    load_specs_or(dir, "rust-anything app record")
+}
+
+fn load_specs_or(dir: &Path, record: &str) -> Result<Vec<Spec>> {
+    let no_cases = || format!("no cases in {}: run `{record}` first", dir.display());
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => bail!("{}", no_cases()),
@@ -4702,13 +4701,22 @@ fn replay_cases(opts: &ReplayOptions) -> Result<ReplayOutcome> {
         );
         return crate::library::replay_unwritten(&repo, &state, opts.case);
     }
+    let record = format!(
+        "rust-anything app record {}{}",
+        cli_path(opts.repo),
+        if config.is_none() {
+            " -- <command>"
+        } else {
+            ""
+        }
+    );
     let command = match (opts.build, &config) {
         (Some(build), _) => shell_split(build)?,
         (None, Some(c)) => c.run.clone(),
         (None, None) => {
-            load_specs(&dir)?;
+            load_specs_or(&dir, &record)?;
             bail!(
-                "no {} in {}: run `rust-anything app record` first, or pass --build",
+                "no {} in {}: run `{record}` first, or pass --build",
                 CONFIG_FILE,
                 dir.display()
             );
@@ -4733,7 +4741,7 @@ fn replay_cases(opts: &ReplayOptions) -> Result<ReplayOutcome> {
             &repo, &config, &norm, &command, opts.port, opts.case, timeout,
         );
     }
-    let specs = only_case(load_specs(&dir)?, opts.case, |s| &s.name)?;
+    let specs = only_case(load_specs_or(&dir, &record)?, opts.case, |s| &s.name)?;
     let effects = config.effects.as_ref();
     let base = if config.fresh.is_empty() {
         None
@@ -4963,11 +4971,12 @@ mod tests {
         let empty = replay_error(None);
         std::fs::write(dir.join("first.toml"), "status = \"success\"\n").unwrap();
         let missing_config = replay_error(None);
-        std::fs::remove_dir_all(repo).unwrap();
+        std::fs::remove_dir_all(&repo).unwrap();
 
         let no_cases = format!(
-            "no cases in {}: run `rust-anything app record` first",
-            dir.display()
+            "no cases in {}: run `rust-anything app record {} -- <command>` first",
+            dir.display(),
+            cli_path(&repo)
         );
         assert_eq!(missing, no_cases);
         assert_eq!(missing_with_build, no_cases);

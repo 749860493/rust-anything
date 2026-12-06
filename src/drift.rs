@@ -74,9 +74,10 @@ pub fn drift(opts: &DriftOptions) -> Result<DriftOutcome> {
             );
         }
         bail!(
-            "no {} in {}: run `rust-anything app record` first",
+            "no {} in {}: run `rust-anything app record {} -- <command>` first",
             app::CONFIG_FILE,
-            dir.display()
+            dir.display(),
+            app::cli_path(opts.repo)
         );
     };
     let build = match opts.build {

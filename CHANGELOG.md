@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `app replay` and `app drift` on a folder that was never recorded name it and the command a
+  first recording needs: "run `rust-anything app record norec -- <command>` first", and the MCP
+  `app_replay` and `app_drift` tools answer `no_recording` with its next step. `app record` ends with
+  "run `rust-anything obligations cli --evidence` for candidates". Before, they said "run
+  `rust-anything app record` first" and "run `rust-anything obligations --evidence`", which ran on
+  the current folder, and the MCP tools answered `failed` with no next step (#1315).
 - `app drift` writes commands that run on the repository into `drift-report.md`: `rust-anything app
   record cli`, `rust-anything app front-door cli` and `rust-anything app drift cli`, with the
   repository as it was given (quoted when it has a space). Before, the report said `rust-anything app
