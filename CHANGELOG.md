@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `bridge` names the language's bridge for Go, Ruby, Java and Kotlin in its `Created ...` line and
+  in the generated crate README (`cgo`, `magnus`, `JNI`) instead of only "a JSON dispatcher"
+  (#1311).
 - `record` generates BigInt arguments for TypeScript `bigint` parameters, including zero,
   negative values and integers beyond 53 and 64 bits. Before, every call to a function such as
   `double(x: bigint) { return x * 2n }` threw because its generated arguments were ordinary JSON
