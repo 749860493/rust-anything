@@ -175,6 +175,11 @@
 - `diff` on a crate with batch indexes writes its generated batch test as one function per group
   of cases instead of one function for all of them. Before, a large recording (8,832 cases) gave a
   17 MB test with two giant functions, and rustc stalled on it for more than 11 minutes.
+- `bridge` on Swift keeps a function that takes no arguments in Swift when it reads the clock
+  through `Date(timeIntervalSinceNow:)`, `Date.timeIntervalSinceReferenceDate`,
+  `ContinuousClock.now` (also written `ContinuousClock().now`), `SuspendingClock.now` (also
+  written `SuspendingClock().now`) or `time(nil)`. Before, only `Date()` and a few other calls
+  counted, so these were bridged with one recorded moment (#1578, #1828 by @luciertanner).
 - `bridge` on Ruby gives `bool` to a parameter or return typed the YARD way as `[true, false]` or
   `[TrueClass, FalseClass]`, as it does for `[Boolean]`, and `record` calls it with `true` and
   `false` only. Before, the parts mapped to `boolean | boolean`, the port took a
