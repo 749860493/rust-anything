@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Docs: the website's Doctor page names every runtime `doctor` checks, with the same minimums as
+  the install guide: `kotlinc` for Kotlin, PHP 8+ with the FFI extension, the .NET SDK (`dotnet`)
+  for C#, PowerShell 7.4+ (`pwsh`) and Swift 5.9+ (`swiftc`), and gives the install guide's
+  `profile` wording for Node. The translated Doctor pages list the five runtimes too. Before, it
+  stopped at the first six languages. A test keeps the page's paragraph equal to the install
+  guide's (#1332).
 - Docs: the Record page (in every language) and the limits list in how-it-works say unit `record`
   runs each case once, so a result that depends on the clock or on random numbers is pinned with
   `record --pin-clock` (TS/JS with the napi bridge, and Python) or passed in as a parameter, and
