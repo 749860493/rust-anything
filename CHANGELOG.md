@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `app replay` writes each failing case's arguments in `replay-report.md` as one code span that a
+  backtick in an argument cannot close, as `app drift` does in `drift-report.md`, and both reports
+  say "Arguments: none" for a case with no arguments. Before, `replay-report.md` ended the span at
+  the backtick, and both reports printed an empty "``" (#1609, #1824 by @luciertanner).
 - `bridge` on PHP keeps a function that calls `strftime()`, `gmstrftime()`,
   `openssl_random_pseudo_bytes()` or `new \Random\Randomizer()` in PHP when it takes nothing,
   as it does for `date()` and `random_bytes()`. Before, such a function was bridged and its one
