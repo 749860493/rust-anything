@@ -28,6 +28,8 @@ pub enum Shape {
     LitBool(bool),
     Union(Vec<Shape>),
     Array(Box<Shape>),
+    Set(Box<Shape>),
+    Map(Box<Shape>, Box<Shape>),
     Tuple(Vec<Shape>),
     /// Named properties `(name, optional, shape)`, and the value shape of an index signature.
     Object(Vec<(String, bool, Shape)>, Option<Box<Shape>>),
@@ -53,8 +55,10 @@ pub fn parse(text: &str) -> Shape {
 /// The shape a named type stands for, from the types in scope.
 pub fn resolve(name: &str, args: &[Shape], types: &[LocalType]) -> Shape {
     match (name, args) {
-        ("Array" | "ReadonlyArray" | "Set" | "ReadonlySet", [item]) => {
-            Shape::Array(Box::new(item.clone()))
+        ("Array" | "ReadonlyArray", [item]) => Shape::Array(Box::new(item.clone())),
+        ("Set" | "ReadonlySet", [item]) => Shape::Set(Box::new(item.clone())),
+        ("Map" | "ReadonlyMap", [key, value]) => {
+            Shape::Map(Box::new(key.clone()), Box::new(value.clone()))
         }
         ("Record", [_, value]) => Shape::Object(Vec::new(), Some(Box::new(value.clone()))),
         ("Readonly" | "Promise" | "NonNullable", [inner]) => inner.clone(),
@@ -236,6 +240,14 @@ mod tests {
         );
         assert_eq!(resolve("Uint8Array", &[], &types), Shape::Bytes);
         assert_eq!(resolve("Date", &[], &types), Shape::Date);
+        assert_eq!(
+            resolve("Set", &[Shape::Str], &types),
+            Shape::Set(Box::new(Shape::Str))
+        );
+        assert_eq!(
+            resolve("Map", &[Shape::Str, Shape::Num], &types),
+            Shape::Map(Box::new(Shape::Str), Box::new(Shape::Num))
+        );
         let own = super::super::exports::local_types(
             "m.ts",
             "export interface Uint8Array { token: string }\n",

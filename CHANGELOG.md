@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `record` on TS/JS passes a `Set` to a parameter typed `Set`/`ReadonlySet` and a `Map` to one
+  typed `Map`/`ReadonlyMap`, without duplicate items or keys. Before, a `Set<string>` got arrays
+  and a `Map<string, number>` got plain objects (#1735).
 - `record` on TS/JS passes a `Date` to a parameter typed `Date`: the epoch, 1969-07-20, a leap
   day, a time with milliseconds and an invalid date. Before, it passed random JSON, so the
   recorded cases were "d.getUTCFullYear is not a function" (#1736).

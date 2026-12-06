@@ -872,6 +872,23 @@ fn conforms(v: &Value, shape: &Shape, types: &[LocalType], depth: usize) -> bool
         Shape::Array(item) => v
             .as_array()
             .is_some_and(|a| a.iter().all(|x| conforms(x, item, types, next))),
+        Shape::Set(item) => {
+            marker(v) == Some("set")
+                && v["$set"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().all(|x| conforms(x, item, types, next)))
+        }
+        Shape::Map(key, value) => {
+            marker(v) == Some("map")
+                && v["$map"].as_array().is_some_and(|a| {
+                    a.iter().all(|e| match e.as_array().map(Vec::as_slice) {
+                        Some([k, x]) => {
+                            conforms(k, key, types, next) && conforms(x, value, types, next)
+                        }
+                        _ => false,
+                    })
+                })
+        }
         Shape::Tuple(items) => v.as_array().is_some_and(|a| {
             a.iter()
                 .zip(items)

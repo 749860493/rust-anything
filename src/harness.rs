@@ -2883,6 +2883,27 @@ fn shaped(s: &Shape, types: &[LocalType], rng: &mut Rng, depth: usize) -> Value 
                 .map(|_| shaped(item, types, rng, depth + 1))
                 .collect(),
         ),
+        Shape::Set(item) if depth < 6 => {
+            let mut items = Vec::new();
+            for _ in 0..rng.below(4) {
+                let v = shaped(item, types, rng, depth + 1);
+                if !items.iter().any(|x| same_value_zero(x, &v)) {
+                    items.push(v);
+                }
+            }
+            json!({ "$set": items })
+        }
+        Shape::Map(key, item) if depth < 6 => {
+            let mut entries: Vec<(Value, Value)> = Vec::new();
+            for _ in 0..rng.below(4) {
+                let k = shaped(key, types, rng, depth + 1);
+                let v = shaped(item, types, rng, depth + 1);
+                if !entries.iter().any(|(x, _)| same_value_zero(x, &k)) {
+                    entries.push((k, v));
+                }
+            }
+            json!({ "$map": entries.into_iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>() })
+        }
         Shape::Tuple(items) => Value::Array(
             items
                 .iter()
@@ -2914,6 +2935,11 @@ fn shaped(s: &Shape, types: &[LocalType], rng: &mut Rng, depth: usize) -> Value 
         // Too deep, or empty: a leaf ends the recursion.
         _ => Value::Null,
     }
+}
+
+fn same_value_zero(a: &Value, b: &Value) -> bool {
+    let zero = |v: &Value| *v == json!({ "$num": "-0" }) || v.as_f64() == Some(0.0);
+    a == b || (zero(a) && zero(b))
 }
 
 pub(crate) fn value(t: &RType, rng: &mut Rng) -> Value {
@@ -4840,6 +4866,39 @@ assert(round(new Uint8Array([1])) instanceof Uint8Array, 'bytes stay bytes')
             })
             .count();
         assert!((70..100).contains(&hits), "{hits}");
+    }
+
+    #[test]
+    fn generates_sets_and_maps_as_markers() {
+        let cases = generate(
+            &f(&[
+                ("tags", "Set<number>"),
+                ("prices", "ReadonlyMap<string, number>"),
+            ]),
+            60,
+            &[],
+        );
+        let sets: Vec<&Vec<Value>> = cases
+            .iter()
+            .filter_map(|a| a[0]["$set"].as_array())
+            .collect();
+        let maps: Vec<&Vec<Value>> = cases
+            .iter()
+            .filter_map(|a| a[1]["$map"].as_array())
+            .collect();
+        assert!(sets.len() > 40 && maps.len() > 40, "{cases:?}");
+        assert!(sets.iter().any(|s| s.len() > 1));
+        assert!(sets.iter().all(|s| {
+            s.iter()
+                .filter(|x| x.as_f64() == Some(0.0) || **x == json!({ "$num": "-0" }))
+                .count()
+                < 2
+        }));
+        assert!(
+            maps.iter()
+                .flat_map(|m| m.iter())
+                .all(|e| e[0].is_string() && e.as_array().unwrap().len() == 2)
+        );
     }
 
     #[test]
