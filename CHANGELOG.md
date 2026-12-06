@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The website's Gate page lists the `batch` check (a custom `<Fn>Index` must match the recorded
+  cases through `run` and `rank`) and the `lifted` check (after `app lift`, gate skips `build`,
+  `api` and `behavior`). The Batches page says gate runs the index against the recording (#1588).
 - `bridge` names the language's bridge for Go, Ruby, Java and Kotlin in its `Created ...` line and
   in the generated crate README (`cgo`, `magnus`, `JNI`) instead of only "a JSON dispatcher"
   (#1311).
