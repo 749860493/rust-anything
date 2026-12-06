@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `bridge` on Kotlin keeps a function with a `vararg` parameter in Kotlin, as the types guide says.
+  Before, it read the modifier from the wrong node and bridged `vararg tags: String` as a single
+  value (#1652).
 - `bridge` on TS/JS keeps a function or arrow function with a rest parameter (`...xs`) in
   TypeScript/JavaScript with the reason "takes a rest parameter", as it does for a class method.
   Before, it was bridged, `record` passed whole arrays as single items, and the built port threw on
