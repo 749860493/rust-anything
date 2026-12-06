@@ -19,7 +19,7 @@
 <a href="https://www.npmjs.com/package/rust-anything"><img src="https://img.shields.io/npm/d18m/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=npm%20downloads" alt="npm downloads"></a>
 </p>
 
-**14.6K GitHub stars · 1.2K forks · 108 contributors** (read 2026-12-06) · #1 Rust repository of the day and the week on Trendshift
+**14.6K GitHub stars · 1.2K forks · 108 contributors** · #1 Rust repository of the day and the week on Trendshift
 
 > Rust Anything has no translator inside. Your coding agent writes the Rust. Rust Anything records what the original code does, replays every recorded case against the port, and only calls the port done when every case matches. [Docs](https://rustanything.ai/)
 
