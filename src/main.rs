@@ -1261,6 +1261,8 @@ fn error_code(e: &anyhow::Error) -> &'static str {
         "not_bridged"
     } else if text.contains("run `rust-anything record` first") {
         "not_recorded"
+    } else if text.contains("is older than the crate's sources") {
+        "stale_build"
     } else if text.starts_with("no folder") || text.contains("No such file or directory") {
         "not_found"
     } else {
@@ -3550,5 +3552,15 @@ mod tests {
             );
             assert_eq!(error_code(&e), "cases_mismatch", "{e}");
         }
+    }
+
+    #[test]
+    fn a_build_older_than_the_sources_is_a_stale_build_error_code() {
+        assert_eq!(
+            error_code(&anyhow::anyhow!(
+                "rust/x/python/x/_native.abi3.so is older than the crate's sources, so diff would test the previous port; run `rust-anything build rust/x` first"
+            )),
+            "stale_build"
+        );
     }
 }

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `diff --json` on a build older than the crate's sources reports `"code": "stale_build"`, the
+  code the MCP `diff` tool gives the same failure, so a script can tell "rebuild and run again"
+  from a real failure. Before, it reported `"code": "failed"` (#1607).
 - `analyze` on PowerShell lists a time-only `[datetime]::Parse(` or `ParseExact(` whose string is
   on a later line under "Clock and random numbers", on the line of `[datetime]`, as `bridge`
   already kept the function. Before, `analyze` read one line at a time and missed it (#1450).
