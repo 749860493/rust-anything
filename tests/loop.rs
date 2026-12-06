@@ -4566,6 +4566,71 @@ fn csharp_static_methods_bridge_record_and_diff() {
 }
 
 #[test]
+fn csharp_nullable_list_items_are_recorded_with_null() {
+    if !common::have("dotnet") {
+        return;
+    }
+    let root = common::Scratch::new(std::env::temp_dir().join(format!(
+        "rust-anything-csharp-nullable-items-{}",
+        std::process::id()
+    )));
+    std::fs::write(
+        root.join("Counts.csproj"),
+        "<Project Sdk=\"Microsoft.NET.Sdk\"></Project>\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("Counts.cs"),
+        "using System.Collections.Generic;\nusing System.Linq;\n\n\
+         public static class Counts\n{\n    \
+         public static int Filled(List<int?> xs) => xs.Count(x => x.HasValue);\n}\n",
+    )
+    .unwrap();
+    let dir = root.join("port");
+    bridge::bridge(&bridge::Options {
+        root: &root,
+        unit: "Counts.cs",
+        kind: None,
+        out: Some(dir.clone()),
+        name: None,
+        force: false,
+        keep: Vec::new(),
+        lang: None,
+        batch: Vec::new(),
+        as_json: Vec::new(),
+        allocator: Default::default(),
+    })
+    .unwrap();
+    let inputs = root.join("inputs.jsonl");
+    std::fs::write(
+        &inputs,
+        "{\"fn\": \"Filled\", \"args\": [[1, {\"$undefined\": true}, 3]]}\n\
+         {\"fn\": \"Filled\", \"args\": [[{\"$undefined\": true}]]}\n",
+    )
+    .unwrap();
+    let recorded = harness::record(&RecordOptions {
+        crate_dir: &dir,
+        count: 0,
+        inputs: Some(&inputs),
+        module: None,
+        resolve_from: None,
+        node_args: &[],
+        sandbox: false,
+    })
+    .unwrap();
+    let cases = std::fs::read_to_string(dir.join("cases.jsonl"))
+        .unwrap()
+        .replace(r#","post":true"#, "");
+    assert_eq!(recorded.cases, 2, "{recorded:?}\n{cases}");
+    for line in [
+        r#"{"fn":"Filled","args":[[1,{"$undefined":true},3]],"ok":2}"#,
+        r#"{"fn":"Filled","args":[[{"$undefined":true}]],"ok":0}"#,
+    ] {
+        assert!(cases.contains(line), "{line}\n{cases}");
+    }
+}
+
+#[test]
 fn python_float_subclass_records_as_its_float_value() {
     // NumPy 2's `repr(np.float64(0.0))` is "np.float64(0.0)"; a float subclass with that kind of
     // repr must record as the float it is, or a port returning a plain float can never match.

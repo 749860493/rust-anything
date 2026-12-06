@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `record` on C# reads a left-out item inside a `List<int?>` as `null`. Before, every generated
+  list with one was skipped as "do not fit", so a null item was never recorded (#1733).
 - `record` on Ruby passes `nil` to a required parameter typed `[Integer, nil]` where the input
   leaves it out, and leaves out only optional ones. Before, it left the argument out and recorded
   an `ArgumentError` (#1731).
