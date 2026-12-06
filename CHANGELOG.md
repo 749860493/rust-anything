@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `bridge` on PHP keeps a function that calls `strftime()`, `gmstrftime()`,
+  `openssl_random_pseudo_bytes()` or `new \Random\Randomizer()` in PHP when it takes nothing,
+  as it does for `date()` and `random_bytes()`. Before, such a function was bridged and its one
+  recorded case was one moment (#1572, #1823 by @luciertanner).
 - `spec check` names a failing stdout or stderr by where it first differs ("at stdout, line 2
   (lines missing), ..."), on the failing line and in `Next:`. Before, it showed the first line of
   the diff, which could be a line the app printed right, so the reader could not tell what was
