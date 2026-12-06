@@ -15,7 +15,7 @@ const HOW_DOCS = [
   [['Switch on and off', '/docs/concepts/switch'], ['Port a whole app', '/docs/whole-apps/overview']],
 ]
 
-function Head({ id, title, desc, locale, dark }: { id: string; title: string; desc: string; locale: string; dark?: boolean }) {
+export function Head({ id, title, desc, locale, dark }: { id: string; title: string; desc: string; locale: string; dark?: boolean }) {
   const cut = /^(.+?[.。!?])\s*([\s\S]+)$/.exec(desc)
   const short = !!cut && cut[1].length <= 34 && !cut[1].includes('`')
   const lead = short && cut ? cut[1] : ''
@@ -257,7 +257,7 @@ export default function Home({ hero, install, locale = 'en' }: { hero: React.Rea
       <section className="section" aria-labelledby="vs-title">
         <div className="wrap">
           <Head id="vs-title" title={m.vsTitle} desc={m.vsDesc} locale={locale} />
-          <div className="vs-wrap">
+          <div className="panel vs-panel">
             <table className="vs">
               <thead>
                 <tr>
