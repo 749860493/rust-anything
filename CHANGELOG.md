@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- MCP `record` with `count: 0` and neither `inputs` nor `test_command` is refused as
+  `invalid_arguments` before anything runs, with a message that names `count`, `inputs` and
+  `test_command`. Before, it came back as `failed` and told the client to pass `--count`,
+  `--inputs` or `--from-tests`, which an MCP client does not have (#1615, #1825 by @luciertanner).
 - `app replay` writes each failing case's arguments in `replay-report.md` as one code span that a
   backtick in an argument cannot close, as `app drift` does in `drift-report.md`, and both reports
   say "Arguments: none" for a case with no arguments. Before, `replay-report.md` ended the span at
