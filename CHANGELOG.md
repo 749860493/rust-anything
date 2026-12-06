@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `record` on Swift reads a left-out item inside an `[Int?]` as `nil`. Before, the item did not
+  decode and `record` failed with dropped inputs (#1726).
 - `record` on C# reads a left-out item inside a `List<int?>` as `null`. Before, every generated
   list with one was skipped as "do not fit", so a null item was never recorded (#1733).
 - `record` on Ruby passes `nil` to a required parameter typed `[Integer, nil]` where the input
