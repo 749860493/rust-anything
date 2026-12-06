@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `bridge` on C keeps an export that prints through a non-`static` helper of the same file in C
+  (``prints through helper `<name>` ``), as it already did for `static` helpers (#1727).
 - `record`, `diff`, `fuzz`, `bench`, `report` and `gate` now refuse `--node-arg` on non-TS/JS
   crates before running, and `record`, `fuzz`, `bench` and `report` refuse `--resolve-from` the
   same way, matching `--module` (#1661).
