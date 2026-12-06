@@ -154,3 +154,17 @@ fn website_record_replay_page_names_every_case_file_and_input() {
         path.display()
     );
 }
+
+#[test]
+fn website_lift_page_names_the_obligation_blockers() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("website/pages/en/docs/whole-apps/lift.md");
+    let text = std::fs::read_to_string(&path).unwrap();
+    for needle in ["obligations waive", "obligations attest", "--check"] {
+        assert!(
+            text.contains(needle),
+            "{} is missing {needle}",
+            path.display()
+        );
+    }
+}

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Docs: the website's Lift page (in every language) says `app lift` also refuses while an
+  obligation of the original is undecided, what an obligation is, and the commands that decide
+  one: `obligations waive`, `obligations attest`, and `obligations <repo> --check` to list what is
+  left. Before, it listed only the cases falling back, glue still a stub and units failing gate,
+  while the obligation lines are the first a fresh recording meets (#1331).
 - Docs: the website's "Record and replay" page (in every language) lists the `<case>.removed`
   (paths the case deleted) and `<case>.effects` (what reached the `--effects` sinks) case files,
   names the `"remove"` field of an `--inputs` line, and says `app record` works for an app in any
