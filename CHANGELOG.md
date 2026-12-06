@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- PowerShell: `$HOME`, `$PWD` and `$PSHOME` match whole variable names, so longer names such
+  as `$homeScore`, `$pwdLength` and `$pshomeBackup` no longer count as reading the environment.
+  Pure functions using these parameters can be bridged, and `analyze` no longer reports a
+  false state risk for them (#1745).
 - `shadow` names the folder it could not create and the file it could not write, as
   `analyze -o` does: `--out notes.txt/shout_shadow.py` under a file now says
   `creating notes.txt: File exists (os error 17)`. Before, it printed the OS error alone, which
