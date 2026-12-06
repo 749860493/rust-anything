@@ -149,7 +149,7 @@ liegt meist außerhalb der Aufzeichnung, also kenne die Grenzen:
   (`record --from-tests`) und deine eigenen `--inputs` sind die Obergrenze. Füge echte Eingaben hinzu (Produktionsbeispiele,
   Fehlerberichte); die Nutzereingabe, die die Produktion lahmlegt, ist selten eine, auf die ein Generator kommt.
 - **Ein Original, das sich weiterentwickelt hat.** `record` speichert einen Fingerabdruck der Dateien der Unit
-  (`recorded-from.json`); ändert sich das Original später, warnt `diff` und `gate` schlägt fehl, bis du
+  (`recorded-from.json`); ändert sich das Original später, meldet `diff` die veraltete Aufzeichnung und endet mit Exit-Code 1 (auch wenn jeder Fall passt), und `gate` schlägt fehl, bis du
   erneut aufzeichnest, statt gegen das zu bestehen, was das Original früher tat.
 - **Regexe.** Das Crate `regex` hat weder Lookaround noch Rückverweise, und selbst ein Muster, das
   kompiliert, kann `\w`, ``, `\d` und Groß-/Kleinschreibung ignorierendes Matching bei Nicht-ASCII-Text anders behandeln

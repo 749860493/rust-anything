@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Docs: the translated Diff, Record, Limits and "The loop" pages say `diff` reports a stale
+  recording and exits 1, even when every case matches, as the English pages do since #1801.
+  Before, they said `diff` only warns. A test runs `diff` after the original changed and checks
+  the exit code and the `Recording problem:` line (#1599).
 - Docs: the types guide, the website's PHP page and the skill's PHP notes say a PHP parameter
   taken by reference (`int &$n`) is bridged, and the port takes it as `&mut`. Before, they said a
   function with one stays in PHP, which `bridge` has not done since #1079 (#1600).

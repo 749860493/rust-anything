@@ -150,7 +150,7 @@ odatda yozuvdan tashqaridagi narsalar qiynaydi, shuning uchun chegaralar qayerda
   namunalari, xato hisobotlari); prod'ni buzadigan foydalanuvchi kiritmasi kamdan-kam hollarda generator o'ylab topadigan narsa bo'ladi.
 - **O'zgarib ketgan asl nusxa.** `record` birlik fayllarining barmoq izini saqlaydi
   (`recorded-from.json`); asl nusxa keyinroq o'zgarsa, asl nusxa avval nima qilganiga qarshi o'tib ketish o'rniga,
-  siz qayta yozib olmaguningizcha `diff` ogohlantiradi va `gate` muvaffaqiyatsiz bo'ladi.
+  siz qayta yozib olmaguningizcha `diff` eskirgan yozuv haqida xabar beradi va 1 kodi bilan tugaydi (barcha holatlar mos kelsa ham), va `gate` muvaffaqiyatsiz bo'ladi.
 - **Regex'lar.** `regex` crate'ida lookaround yoki backreference yo'q, hatto kompilyatsiya bo'ladigan
   pattern ham ASCII bo'lmagan matnda `\w`, `\b`, `\d` va registrdan mustaqil moslashtirishni JS, Python yoki Java'dan
   boshqacha talqin qilishi mumkin. `fancy-regex` ga almashtirish yoki pattern'ni qayta yozish har bir

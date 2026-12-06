@@ -13,7 +13,7 @@ vuran şeyler genellikle kaydın dışında yaşar, bu yüzden sınırların ner
   (production örnekleri, hata raporları); prod'u bozan kullanıcı girdisi nadiren bir üretecin aklına gelir.
 - **Değişmiş bir orijinal.** `record`, birimin dosyalarının bir parmak izini kaydeder
   (`recorded-from.json`); orijinal daha sonra değişirse, orijinalin eskiden yaptığına karşı geçmek
-  yerine, siz yeniden kaydedene kadar `diff` uyarır ve `gate` başarısız olur.
+  yerine, siz yeniden kaydedene kadar `diff` eskimiş kaydı bildirip 1 koduyla çıkar (tüm durumlar eşleşse bile) ve `gate` başarısız olur.
 - **Regex'ler.** `regex` crate'inde lookaround ya da geri başvuru yoktur ve derlenen bir desen bile
   ASCII olmayan metinde `\w`, `\b`, `\d` ve büyük/küçük harf duyarsız eşleşmeyi JS, Python veya
   Java'dan farklı ele alabilir. `fancy-regex`'e geçmek ya da deseni yeniden yazmak kaydedilen her

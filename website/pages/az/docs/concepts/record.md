@@ -41,7 +41,7 @@ Funksiyanın müqaviləsindən kənar C girişləri orijinalı çökdürə bilə
 
 ## Qeyd öz orijinalını xatırlayır
 
-`record` vahidin fayllarının barmaq izini saxlayır (`recorded-from.json`). Orijinal sonradan dəyişəndə `diff` xəbərdarlıq edir, `gate` isə siz yenidən qeydə alana qədər uğursuz olur, orijinalın əvvəllər etdiyinə qarşı keçmək əvəzinə. Bax [Diff](/docs/concepts/diff#stale-recordings).
+`record` vahidin fayllarının barmaq izini saxlayır (`recorded-from.json`). Orijinal sonradan dəyişəndə `diff` köhnəlmiş qeydi bildirir və 1 kodu ilə çıxır (bütün hallar uyğun gəlsə belə), `gate` isə siz yenidən qeydə alana qədər uğursuz olur, orijinalın əvvəllər etdiyinə qarşı keçmək əvəzinə. Bax [Diff](/docs/concepts/diff#stale-recordings).
 
 ## TypeScript xüsusiyyətləri
 

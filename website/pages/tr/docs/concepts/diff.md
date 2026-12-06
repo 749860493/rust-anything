@@ -31,7 +31,7 @@ Bazen portun farklı olması amaçlanır: kullanıcı, orijinaldeki bir hatayı 
 
 ## Eskimiş kayıtlar
 
-`record`, orijinal birimin dosyalarının bir parmak izini `recorded-from.json` içine kaydeder. Orijinal daha sonra değişirse, orijinalin eskiden yaptığına karşı geçmek yerine, siz yeniden kaydedene kadar `diff` uyarır ve `gate` başarısız olur. `gate` kaydın eskidiğini söylüyorsa, port etmeye devam etmeden önce yeniden kaydedin.
+`record`, orijinal birimin dosyalarının bir parmak izini `recorded-from.json` içine kaydeder. Orijinal daha sonra değişirse, orijinalin eskiden yaptığına karşı geçmek yerine, siz yeniden kaydedene kadar `diff` eskimiş kaydı bildirip 1 koduyla çıkar (tüm durumlar eşleşse bile) ve `gate` başarısız olur. `gate` kaydın eskidiğini söylüyorsa, port etmeye devam etmeden önce yeniden kaydedin.
 
 ## Port tıkandığında
 

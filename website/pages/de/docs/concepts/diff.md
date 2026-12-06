@@ -31,7 +31,7 @@ Kopiere `fn`, `args` und `actual` aus `diff --json`. Dieser Fall besteht dann nu
 
 ## Veraltete Aufzeichnungen
 
-`record` speichert einen Fingerabdruck der Dateien der ursprünglichen Unit in `recorded-from.json`. Ändert sich das Original später, warnt `diff` und `gate` schlägt fehl, bis du erneut aufzeichnest, statt gegen das zu bestehen, was das Original früher tat. Sagt `gate`, dass die Aufzeichnung veraltet ist, zeichne erneut auf, bevor du weiter portierst.
+`record` speichert einen Fingerabdruck der Dateien der ursprünglichen Unit in `recorded-from.json`. Ändert sich das Original später, meldet `diff` die veraltete Aufzeichnung und endet mit Exit-Code 1 (auch wenn jeder Fall passt), und `gate` schlägt fehl, bis du erneut aufzeichnest, statt gegen das zu bestehen, was das Original früher tat. Sagt `gate`, dass die Aufzeichnung veraltet ist, zeichne erneut auf, bevor du weiter portierst.
 
 ## Wenn die Portierung stockt
 

@@ -41,7 +41,7 @@ JSON 无法表达 `undefined`、NaN、Infinity、-0 或孤立代理项。结构�
 
 ## 录制结果会记住它的原实现
 
-`record` 会保存单元文件的指纹（`recorded-from.json`）。如果原实现之后发生变化，`diff` 会发出警告，`gate` 会失败，直到你重新录制，而不是对照原实现过去的行为通过。见 [Diff](/docs/concepts/diff#stale-recordings)。
+`record` 会保存单元文件的指纹（`recorded-from.json`）。如果原实现之后发生变化，`diff` 会报告录制已过期并以退出码 1 结束（即使每个用例都匹配），`gate` 会失败，直到你重新录制，而不是对照原实现过去的行为通过。见 [Diff](/docs/concepts/diff#stale-recordings)。
 
 ## TypeScript 的特殊之处
 

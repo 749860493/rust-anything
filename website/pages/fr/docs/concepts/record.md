@@ -41,7 +41,7 @@ Des entrées C hors du contrat d'une fonction peuvent faire planter l'original. 
 
 ## L'enregistrement se souvient de son original
 
-`record` sauvegarde une empreinte des fichiers de l'unité (`recorded-from.json`). Quand l'original change par la suite, `diff` avertit et `gate` échoue tant que vous n'avez pas réenregistré, au lieu de passer face à ce que faisait l'original auparavant. Voir [Diff](/docs/concepts/diff#stale-recordings).
+`record` sauvegarde une empreinte des fichiers de l'unité (`recorded-from.json`). Quand l'original change par la suite, `diff` signale l'enregistrement périmé et se termine avec le code 1 (même quand tous les cas correspondent), et `gate` échoue tant que vous n'avez pas réenregistré, au lieu de passer face à ce que faisait l'original auparavant. Voir [Diff](/docs/concepts/diff#stale-recordings).
 
 ## Spécificités de TypeScript
 

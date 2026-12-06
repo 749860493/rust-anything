@@ -41,7 +41,7 @@ Funksiya shartnomasidan tashqaridagi C kirish ma'lumotlari asl nusxani crash qil
 
 ## Yozuv o'z asl nusxasini eslab qoladi
 
-`record` birlik fayllarining barmoq izini saqlaydi (`recorded-from.json`). Asl nusxa keyinroq o'zgarsa, asl nusxa avval nima qilganiga qarshi o'tib ketish o'rniga, siz qayta yozib olmaguningizcha `diff` ogohlantiradi va `gate` muvaffaqiyatsiz bo'ladi. [Diff](/docs/concepts/diff#stale-recordings) sahifasiga qarang.
+`record` birlik fayllarining barmoq izini saqlaydi (`recorded-from.json`). Asl nusxa keyinroq o'zgarsa, asl nusxa avval nima qilganiga qarshi o'tib ketish o'rniga, siz qayta yozib olmaguningizcha `diff` eskirgan yozuv haqida xabar beradi va 1 kodi bilan tugaydi (barcha holatlar mos kelsa ham), va `gate` muvaffaqiyatsiz bo'ladi. [Diff](/docs/concepts/diff#stale-recordings) sahifasiga qarang.
 
 ## TypeScript xususiyatlari
 

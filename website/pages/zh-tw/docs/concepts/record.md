@@ -41,7 +41,7 @@ JSON 無法表示 `undefined`、NaN、Infinity、-0 或孤立代理字元。結�
 
 ## 錄製內容會記住它的原始版本
 
-`record` 會儲存單元檔案的指紋（`recorded-from.json`）。當原始版本之後有所變更，`diff` 會發出警告，而 `gate` 會失敗，直到你重新錄製為止，而不是拿原始版本過去的行為來判定通過。請參閱[比對](/docs/concepts/diff#stale-recordings)。
+`record` 會儲存單元檔案的指紋（`recorded-from.json`）。當原始版本之後有所變更，`diff` 會回報錄製內容已過期並以結束碼 1 結束（即使每個案例都相符），而 `gate` 會失敗，直到你重新錄製為止，而不是拿原始版本過去的行為來判定通過。請參閱[比對](/docs/concepts/diff#stale-recordings)。
 
 ## TypeScript 的特別之處
 

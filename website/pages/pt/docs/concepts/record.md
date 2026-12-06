@@ -41,7 +41,7 @@ O `record` executa o original duas vezes e separa o que diferiu entre as execuç
 
 ## O registo lembra-se do seu original
 
-O `record` guarda uma impressão digital dos ficheiros da unidade (`recorded-from.json`). Quando o original muda mais tarde, o `diff` avisa e o `gate` falha até registar de novo, em vez de passar contra o que o original costumava fazer. Consulte [Diff](/docs/concepts/diff#stale-recordings).
+O `record` guarda uma impressão digital dos ficheiros da unidade (`recorded-from.json`). Quando o original muda mais tarde, o `diff` assinala o registo desatualizado e termina com o código 1 (mesmo quando todos os casos coincidem), e o `gate` falha até registar de novo, em vez de passar contra o que o original costumava fazer. Consulte [Diff](/docs/concepts/diff#stale-recordings).
 
 ## Especificidades do TypeScript
 

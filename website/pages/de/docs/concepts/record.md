@@ -41,7 +41,7 @@ C-Eingaben außerhalb des Vertrags einer Funktion können das Original abstürze
 
 ## Die Aufzeichnung merkt sich ihr Original
 
-`record` speichert einen Fingerabdruck der Dateien der Unit (`recorded-from.json`). Ändert sich das Original später, warnt `diff` und `gate` schlägt fehl, bis du erneut aufzeichnest, statt gegen das zu bestehen, was das Original früher tat. Siehe [Diff](/docs/concepts/diff#stale-recordings).
+`record` speichert einen Fingerabdruck der Dateien der Unit (`recorded-from.json`). Ändert sich das Original später, meldet `diff` die veraltete Aufzeichnung und endet mit Exit-Code 1 (auch wenn jeder Fall passt), und `gate` schlägt fehl, bis du erneut aufzeichnest, statt gegen das zu bestehen, was das Original früher tat. Siehe [Diff](/docs/concepts/diff#stale-recordings).
 
 ## Besonderheiten bei TypeScript
 

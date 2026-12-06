@@ -31,7 +31,7 @@ rust-anything diff <crate> --json
 
 ## பழசான (stale) recordings {#stale-recordings}
 
-`record` original unit-ஓட files-க்கான ஒரு fingerprint-ஐ `recorded-from.json`-ல save பண்ணும். அப்புறம் original மாறுனா, பழையபடி original என்ன செஞ்சுதோ அதை வச்சு pass ஆகுறதுக்குப் பதிலா, நீங்க திரும்ப record பண்ற வரைக்கும் `diff` warn பண்ணும், `gate` fail ஆகும். Recording stale-ஆ இருக்குன்னு `gate` சொன்னா, மேற்கொண்டு port பண்றதுக்கு முன்னாடி திரும்ப record பண்ணுங்க.
+`record` original unit-ஓட files-க்கான ஒரு fingerprint-ஐ `recorded-from.json`-ல save பண்ணும். அப்புறம் original மாறுனா, பழையபடி original என்ன செஞ்சுதோ அதை வச்சு pass ஆகுறதுக்குப் பதிலா, நீங்க திரும்ப record பண்ற வரைக்கும் `diff` stale recording-ஐ report பண்ணி exit code 1-ஓட முடியும் (எல்லா cases-உம் match ஆனாலும்), `gate` fail ஆகும். Recording stale-ஆ இருக்குன்னு `gate` சொன்னா, மேற்கொண்டு port பண்றதுக்கு முன்னாடி திரும்ப record பண்ணுங்க.
 
 ## Port முன்னேறாம நின்னுட்டா (stalled)
 

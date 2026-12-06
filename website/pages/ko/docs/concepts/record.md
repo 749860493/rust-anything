@@ -41,7 +41,7 @@ JSON은 `undefined`, NaN, Infinity, -0, 짝 없는 서로게이트를 표현할 
 
 ## 기록은 원본을 기억합니다
 
-`record`는 유닛 파일의 지문(`recorded-from.json`)을 저장합니다. 나중에 원본이 바뀌면 `diff`는 경고하고 `gate`는 다시 기록할 때까지 실패합니다. 원본의 예전 동작을 기준으로 통과하는 일은 없습니다. [Diff](/docs/concepts/diff#stale-recordings)를 참고하세요.
+`record`는 유닛 파일의 지문(`recorded-from.json`)을 저장합니다. 나중에 원본이 바뀌면 `diff`는 오래된 기록을 알리고 종료 코드 1로 끝나며(모든 케이스가 일치해도) `gate`는 다시 기록할 때까지 실패합니다. 원본의 예전 동작을 기준으로 통과하는 일은 없습니다. [Diff](/docs/concepts/diff#stale-recordings)를 참고하세요.
 
 ## TypeScript 관련 사항
 

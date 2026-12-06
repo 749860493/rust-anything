@@ -12,7 +12,7 @@ zərər verən şey adətən qeydin xaricində olur, buna görə sərhədlərin 
   (`record --from-tests`) və sizin öz `--inputs` girişləriniz tavandır. Real girişlər əlavə edin (production
   nümunələri, xəta hesabatları); prod-u sındıran istifadəçi girişi nadir hallarda generatorun ağlına gələn olur.
 - **İrəliləmiş orijinal.** `record` vahidin fayllarının barmaq izini saxlayır
-  (`recorded-from.json`); orijinal sonradan dəyişəndə `diff` xəbərdarlıq edir, `gate` isə siz yenidən
+  (`recorded-from.json`); orijinal sonradan dəyişəndə `diff` köhnəlmiş qeydi bildirir və 1 kodu ilə çıxır (bütün hallar uyğun gəlsə belə), `gate` isə siz yenidən
   qeydə alana qədər uğursuz olur, orijinalın əvvəllər etdiyinə qarşı keçmək əvəzinə.
 - **Regex-lər.** `regex` crate-ində lookaround və backreference yoxdur, hətta kompilyasiya olunan
   pattern belə ASCII olmayan mətndə `\w`, `\b`, `\d` və hərf registrindən asılı olmayan uyğunluğu

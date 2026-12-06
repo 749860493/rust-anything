@@ -41,7 +41,7 @@ JSON は `undefined`、NaN、Infinity、-0、孤立サロゲートを表現で�
 
 ## 記録は元の実装を覚えている
 
-`record` はユニットのファイルのフィンガープリントを保存します（`recorded-from.json`）。後で元の実装が変わると、元の実装の以前の挙動に対して合格させるのではなく、`diff` が警告し、再度記録するまで `gate` が失敗します。[差分](/docs/concepts/diff#stale-recordings)を参照してください。
+`record` はユニットのファイルのフィンガープリントを保存します（`recorded-from.json`）。後で元の実装が変わると、元の実装の以前の挙動に対して合格させるのではなく、`diff` が古い記録を報告して終了コード 1 で終わり（すべてのケースが一致していても）、再度記録するまで `gate` が失敗します。[差分](/docs/concepts/diff#stale-recordings)を参照してください。
 
 ## TypeScript 固有の事項
 

@@ -149,7 +149,7 @@ se trouve en général hors de l'enregistrement, alors sachez où sont les limit
   (`record --from-tests`) et vos propres `--inputs` sont le plafond. Ajoutez de vraies entrées (échantillons
   de production, rapports de bugs) ; l'entrée utilisateur qui casse la prod est rarement celle à laquelle un générateur pense.
 - **Un original qui a évolué.** `record` sauvegarde une empreinte des fichiers de l'unité
-  (`recorded-from.json`) ; quand l'original change par la suite, `diff` avertit et `gate` échoue tant que vous
+  (`recorded-from.json`) ; quand l'original change par la suite, `diff` signale l'enregistrement périmé et se termine avec le code 1 (même quand tous les cas correspondent), et `gate` échoue tant que vous
   n'avez pas réenregistré, au lieu de passer face à ce que faisait l'original auparavant.
 - **Les regex.** La crate `regex` n'a ni lookaround ni références arrière, et même un motif qui
   compile peut traiter `\w`, `\b`, `\d` et la correspondance insensible à la casse sur du texte non ASCII autrement

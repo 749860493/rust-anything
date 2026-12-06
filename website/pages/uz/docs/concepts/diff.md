@@ -31,7 +31,7 @@ Ba'zan port ataylab farq qilishi kerak: foydalanuvchi u asl nusxadagi xatoni tuz
 
 ## Eskirgan yozuvlar
 
-`record` asl birlik fayllarining barmoq izini `recorded-from.json` ga saqlaydi. Asl nusxa keyinroq o'zgarsa, asl nusxa avval nima qilganiga qarshi o'tib ketish o'rniga, siz qayta yozib olmaguningizcha `diff` ogohlantiradi va `gate` muvaffaqiyatsiz bo'ladi. Agar `gate` yozuv eskirganini aytsa, port qilishni davom ettirishdan oldin qayta yozib oling.
+`record` asl birlik fayllarining barmoq izini `recorded-from.json` ga saqlaydi. Asl nusxa keyinroq o'zgarsa, asl nusxa avval nima qilganiga qarshi o'tib ketish o'rniga, siz qayta yozib olmaguningizcha `diff` eskirgan yozuv haqida xabar beradi va 1 kodi bilan tugaydi (barcha holatlar mos kelsa ham), va `gate` muvaffaqiyatsiz bo'ladi. Agar `gate` yozuv eskirganini aytsa, port qilishni davom ettirishdan oldin qayta yozib oling.
 
 ## Port to'xtab qolganda
 

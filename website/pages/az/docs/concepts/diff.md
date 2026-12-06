@@ -31,7 +31,7 @@ Bəzən port qəsdən fərqli olmalıdır: istifadəçi onun orijinaldakı bir x
 
 ## Köhnəlmiş qeydlər
 
-`record` orijinal vahidin fayllarının barmaq izini `recorded-from.json`-da saxlayır. Orijinal sonradan dəyişəndə `diff` xəbərdarlıq edir, `gate` isə siz yenidən qeydə alana qədər uğursuz olur, orijinalın əvvəllər etdiyinə qarşı keçmək əvəzinə. `gate` qeydin köhnəldiyini deyirsə, port etməyə davam etməzdən əvvəl yenidən qeydə alın.
+`record` orijinal vahidin fayllarının barmaq izini `recorded-from.json`-da saxlayır. Orijinal sonradan dəyişəndə `diff` köhnəlmiş qeydi bildirir və 1 kodu ilə çıxır (bütün hallar uyğun gəlsə belə), `gate` isə siz yenidən qeydə alana qədər uğursuz olur, orijinalın əvvəllər etdiyinə qarşı keçmək əvəzinə. `gate` qeydin köhnəldiyini deyirsə, port etməyə davam etməzdən əvvəl yenidən qeydə alın.
 
 ## Port ilişib qalanda
 

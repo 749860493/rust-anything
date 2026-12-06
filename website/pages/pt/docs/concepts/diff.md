@@ -31,7 +31,7 @@ Copie `fn`, `args` e `actual` do `diff --json`. Esse caso passa então apenas co
 
 ## Registos desatualizados
 
-O `record` guarda uma impressão digital dos ficheiros da unidade original em `recorded-from.json`. Quando o original muda mais tarde, o `diff` avisa e o `gate` falha até registar de novo, em vez de passar contra o que o original costumava fazer. Se o `gate` disser que o registo está desatualizado, registe de novo antes de continuar a migrar.
+O `record` guarda uma impressão digital dos ficheiros da unidade original em `recorded-from.json`. Quando o original muda mais tarde, o `diff` assinala o registo desatualizado e termina com o código 1 (mesmo quando todos os casos coincidem), e o `gate` falha até registar de novo, em vez de passar contra o que o original costumava fazer. Se o `gate` disser que o registo está desatualizado, registe de novo antes de continuar a migrar.
 
 ## Quando a migração estagna
 

@@ -31,7 +31,7 @@ Käwagt port bilkastlaýyn tapawutlanmaly: ulanyjy onuň asyl nusganyň ýalňy�
 
 ## Köne ýazgylar
 
-`record` asyl birligiň faýllarynyň barmak yzyny `recorded-from.json` içinde saklaýar. Asyl nusga soňra üýtgände, asyl nusganyň öň eden zadyna garşy geçmegiň ýerine, siz täzeden ýazga alýançaňyz `diff` duýduryş berýär we `gate` şowsuz bolýar. Eger `gate` ýazgynyň könedigini aýtsa, geçirmegi dowam etmezden öň täzeden ýazga alyň.
+`record` asyl birligiň faýllarynyň barmak yzyny `recorded-from.json` içinde saklaýar. Asyl nusga soňra üýtgände, asyl nusganyň öň eden zadyna garşy geçmegiň ýerine, siz täzeden ýazga alýançaňyz `diff` könelen ýazgy barada habar berýär we 1 kody bilen tamamlanýar (ähli ýagdaýlar gabat gelse-de), we `gate` şowsuz bolýar. Eger `gate` ýazgynyň könedigini aýtsa, geçirmegi dowam etmezden öň täzeden ýazga alyň.
 
 ## Port duranda
 

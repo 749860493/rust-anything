@@ -31,7 +31,7 @@ Copiez `fn`, `args` et `actual` depuis `diff --json`. Ce cas ne passe alors qu'a
 
 ## Enregistrements périmés
 
-`record` sauvegarde une empreinte des fichiers de l'unité d'origine dans `recorded-from.json`. Quand l'original change par la suite, `diff` avertit et `gate` échoue tant que vous n'avez pas réenregistré, au lieu de passer face à ce que faisait l'original auparavant. Si `gate` dit que l'enregistrement est périmé, réenregistrez avant d'aller plus loin dans le portage.
+`record` sauvegarde une empreinte des fichiers de l'unité d'origine dans `recorded-from.json`. Quand l'original change par la suite, `diff` signale l'enregistrement périmé et se termine avec le code 1 (même quand tous les cas correspondent), et `gate` échoue tant que vous n'avez pas réenregistré, au lieu de passer face à ce que faisait l'original auparavant. Si `gate` dit que l'enregistrement est périmé, réenregistrez avant d'aller plus loin dans le portage.
 
 ## Quand le portage stagne
 

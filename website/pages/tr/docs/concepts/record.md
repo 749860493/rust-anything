@@ -41,7 +41,7 @@ Bir fonksiyonun sözleşmesi dışındaki C girdileri orijinali çökertebilir. 
 
 ## Kayıt orijinalini hatırlar
 
-`record`, birimin dosyalarının bir parmak izini kaydeder (`recorded-from.json`). Orijinal daha sonra değişirse, orijinalin eskiden yaptığına karşı geçmek yerine, siz yeniden kaydedene kadar `diff` uyarır ve `gate` başarısız olur. Bkz. [Diff](/docs/concepts/diff#stale-recordings).
+`record`, birimin dosyalarının bir parmak izini kaydeder (`recorded-from.json`). Orijinal daha sonra değişirse, orijinalin eskiden yaptığına karşı geçmek yerine, siz yeniden kaydedene kadar `diff` eskimiş kaydı bildirip 1 koduyla çıkar (tüm durumlar eşleşse bile) ve `gate` başarısız olur. Bkz. [Diff](/docs/concepts/diff#stale-recordings).
 
 ## TypeScript'e özgü ayrıntılar
 

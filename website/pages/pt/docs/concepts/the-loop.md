@@ -151,7 +151,7 @@ estragar as reescritas está normalmente fora do registo, por isso conheça os l
   de produção, relatórios de bugs); a entrada do utilizador que parte a produção raramente é uma em que
   um gerador pense.
 - **Um original que evoluiu.** O `record` guarda uma impressão digital dos ficheiros da unidade
-  (`recorded-from.json`); quando o original muda mais tarde, o `diff` avisa e o `gate` falha até
+  (`recorded-from.json`); quando o original muda mais tarde, o `diff` assinala o registo desatualizado e termina com o código 1 (mesmo quando todos os casos coincidem), e o `gate` falha até
   registar de novo, em vez de passar contra o que o original costumava fazer.
 - **Regexes.** A crate `regex` não tem lookaround nem backreferences, e mesmo um padrão que
   compila pode tratar `\w`, `\b`, `\d` e a correspondência sem distinção de maiúsculas em texto não ASCII

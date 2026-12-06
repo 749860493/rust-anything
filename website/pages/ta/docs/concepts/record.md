@@ -41,7 +41,7 @@ JSON-ஆல `undefined`, NaN, Infinity, -0 அல்லது lone surrogates-�
 
 ## Original code-ஐ recording நினைவில் வச்சுக்கும்
 
-`record` unit-ஓட files-க்கான ஒரு fingerprint-ஐ (`recorded-from.json`) save பண்ணும். அப்புறம் original மாறுனா, பழையபடி original என்ன செஞ்சுதோ அதை வச்சு pass ஆகுறதுக்குப் பதிலா, நீங்க திரும்ப record பண்ற வரைக்கும் `diff` warn பண்ணும், `gate` fail ஆகும். பார்க்க: [Diff](/docs/concepts/diff#stale-recordings).
+`record` unit-ஓட files-க்கான ஒரு fingerprint-ஐ (`recorded-from.json`) save பண்ணும். அப்புறம் original மாறுனா, பழையபடி original என்ன செஞ்சுதோ அதை வச்சு pass ஆகுறதுக்குப் பதிலா, நீங்க திரும்ப record பண்ற வரைக்கும் `diff` stale recording-ஐ report பண்ணி exit code 1-ஓட முடியும் (எல்லா cases-உம் match ஆனாலும்), `gate` fail ஆகும். பார்க்க: [Diff](/docs/concepts/diff#stale-recordings).
 
 ## TypeScript-க்கான சிறப்பு விஷயங்கள்
 
