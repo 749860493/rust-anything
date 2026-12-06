@@ -30,6 +30,7 @@ fn shape_ty(s: &Shape, types: &[LocalType], depth: usize) -> Ty {
         | Shape::Any
         | Shape::Bytes
         | Shape::Path
+        | Shape::Date
         | Shape::Tuple(_) => Ty::Dyn,
         Shape::Array(item) => Ty::List {
             item: Box::new(shape_ty(item, types, depth + 1)),

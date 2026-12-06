@@ -2852,6 +2852,14 @@ const KEYS: &[&str] = &[
     "a", "b", "nav", "home", "title", "2", "10", "ünï", "😀", "a.b",
 ];
 
+const DATES: &[&str] = &[
+    "1970-01-01T00:00:00.000Z",
+    "1969-07-20T20:17:40.000Z",
+    "2024-02-29T12:00:00.000Z",
+    "2021-03-04T05:06:07.089Z",
+    "Invalid",
+];
+
 /// A value that fits a TS shape. Named types resolve against `types`; recursion stops at a depth.
 fn shaped(s: &Shape, types: &[LocalType], rng: &mut Rng, depth: usize) -> Value {
     match s {
@@ -2861,6 +2869,7 @@ fn shaped(s: &Shape, types: &[LocalType], rng: &mut Rng, depth: usize) -> Value 
         Shape::Bool => value(&RType::Bool, rng),
         Shape::Bytes => value(&RType::Bytes, rng),
         Shape::Path => value(&RType::Path, rng),
+        Shape::Date => json!({ "$date": DATES[rng.below(DATES.len())] }),
         Shape::Null => Value::Null,
         Shape::Undefined => json!({ "$undefined": true }),
         Shape::LitStr(text) => Value::String(text.clone()),

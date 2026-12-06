@@ -868,6 +868,7 @@ fn conforms(v: &Value, shape: &Shape, types: &[LocalType], depth: usize) -> bool
         Shape::LitStr(text) => v.as_str() == Some(text.as_str()),
         Shape::LitNum(n) => v.as_f64() == Some(*n),
         Shape::LitBool(b) => v.as_bool() == Some(*b),
+        Shape::Date => marker(v) == Some("date"),
         Shape::Array(item) => v
             .as_array()
             .is_some_and(|a| a.iter().all(|x| conforms(x, item, types, next))),

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `record` on TS/JS passes a `Date` to a parameter typed `Date`: the epoch, 1969-07-20, a leap
+  day, a time with milliseconds and an invalid date. Before, it passed random JSON, so the
+  recorded cases were "d.getUTCFullYear is not a function" (#1736).
 - `record` on TS/JS passes the literals of a parameter typed as a union of string literals
   (`'kb' | 'mb'`) most of the time, and an ordinary string the rest, so the error path is still
   recorded. Before, it drew random strings and almost never passed `'kb'` or `'mb'` (#1737).
