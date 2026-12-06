@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `record` on PHP passes `null` to a required nullable parameter (`?int $x`) where the input
+  leaves it out, and leaves out only optional ones. Before, it left the argument out and recorded
+  an `ArgumentCountError` (#1729).
 - `enable` on a crate with no `cases.jsonl` refuses with "no cases.jsonl: nothing was recorded",
   and `enable --force` logs that as the check it went past. Before, a crate that was never
   recorded said only "the recorded cases were not diffed first" (#1720).

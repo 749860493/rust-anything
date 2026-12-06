@@ -3975,6 +3975,65 @@ fn php_functions_bridge_record_and_diff() {
 }
 
 #[test]
+fn php_required_nullable_parameter_is_recorded_with_null() {
+    if !common::have("php") {
+        return;
+    }
+    let root = common::Scratch::new(
+        std::env::temp_dir().join(format!("rust-anything-php-nullable-{}", std::process::id())),
+    );
+    std::fs::write(
+        root.join("pick.php"),
+        "<?php\nfunction orZero(?int $x, int $add = 0): int\n{\n    return ($x ?? 0) + $add;\n}\n",
+    )
+    .unwrap();
+    let dir = root.join("rust/pick-rs");
+    bridge::bridge(&bridge::Options {
+        root: &root,
+        unit: "pick.php",
+        kind: None,
+        out: Some(dir.clone()),
+        name: None,
+        force: false,
+        keep: Vec::new(),
+        lang: None,
+        batch: Vec::new(),
+        as_json: Vec::new(),
+        allocator: Default::default(),
+    })
+    .unwrap();
+    let inputs = root.join("inputs.jsonl");
+    std::fs::write(
+        &inputs,
+        "{\"fn\": \"orZero\", \"args\": [{\"$undefined\": true}]}\n\
+         {\"fn\": \"orZero\", \"args\": [{\"$undefined\": true}, {\"$undefined\": true}]}\n\
+         {\"fn\": \"orZero\", \"args\": [{\"$undefined\": true}, 2]}\n",
+    )
+    .unwrap();
+    let recorded = harness::record(&RecordOptions {
+        crate_dir: &dir,
+        count: 0,
+        inputs: Some(&inputs),
+        module: None,
+        resolve_from: None,
+        node_args: &[],
+        sandbox: false,
+    })
+    .unwrap();
+    let cases = std::fs::read_to_string(dir.join("cases.jsonl"))
+        .unwrap()
+        .replace(r#","post":true"#, "");
+    assert_eq!((recorded.cases, recorded.errors), (3, 0), "{cases}");
+    for line in [
+        r#"{"fn":"orZero","args":[{"$undefined":true}],"ok":0}"#,
+        r#"{"fn":"orZero","args":[{"$undefined":true},{"$undefined":true}],"ok":0}"#,
+        r#"{"fn":"orZero","args":[{"$undefined":true},2],"ok":2}"#,
+    ] {
+        assert!(cases.contains(line), "{line}\n{cases}");
+    }
+}
+
+#[test]
 fn php_static_methods_bridge_record_and_diff() {
     if !common::have_with(
         "php",
