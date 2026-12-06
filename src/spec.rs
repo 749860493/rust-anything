@@ -231,6 +231,7 @@ pub struct Shown {
 
 #[derive(Debug, Serialize)]
 pub struct ApproveOutcome {
+    pub schema: String,
     pub file: PathBuf,
     pub approved: Vec<Shown>,
     pub unchanged: Vec<String>,
@@ -305,6 +306,7 @@ pub fn approve(dir: &Path, cases: &[String]) -> Result<ApproveOutcome> {
     std::fs::write(&file, serde_json::to_string_pretty(&approvals)? + "\n")
         .with_context(|| format!("writing {}", file.display()))?;
     Ok(ApproveOutcome {
+        schema: crate::state::schema("spec-approve"),
         file,
         approved,
         unchanged,
@@ -354,7 +356,13 @@ pub struct CheckOutcome {
 pub fn open_questions(dir: &Path) -> Vec<String> {
     let text = std::fs::read_to_string(dir.join(SPEC)).unwrap_or_default();
     text.lines()
-        .filter_map(|l| l.trim_start().strip_prefix("- [ ]"))
+        .filter_map(|l| {
+            // Markdown writes an unchecked task item with `-`, `*` or `+` (#1764).
+            let l = l.trim_start();
+            ["- [ ]", "* [ ]", "+ [ ]"]
+                .iter()
+                .find_map(|marker| l.strip_prefix(marker))
+        })
         .map(|q| q.trim().to_string())
         .filter(|q| !q.is_empty())
         .collect()

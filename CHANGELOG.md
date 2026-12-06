@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+- Python bridge: float defaults written without a leading zero (`.5`, `-.5`) now become
+  `0.5` and `-0.5` in PyO3 signatures, so the generated crate compiles (#1622).
+- `enable` on a Java or Kotlin crate says to run `rust-anything shadow` and call the generated
+  `<Class>Shadow` classes in place of the originals, switching with
+  `-Drust-anything.mode=old|shadow|new`, and on a Ruby crate says to run the command and require
+  the shadow file after the original files. Before, one sentence told every language it cannot switch
+  in place to set `RUST_ANYTHING_MODE`, which neither the Java nor the Kotlin shadow reads and which
+  is not how a Ruby shadow is installed (#1714).
+- `spec check` reads a SPEC.md question written `* [ ]` or `+ [ ]` as open, as it reads `- [ ]`:
+  Markdown writes an unchecked task item with any of the three. Before, an app with a question
+  written `* [ ]` was reported done and `spec check` exited 0 (#1764 by @jakalijey).
+- `bridge` and `analyze` on Ruby read `rand` without parentheses as randomness: `rand 1..6`,
+  `rand < 0.5`, `rand * 10` and a bare `rand`, as `rand(1..6)` was. A longer name (`brand`,
+  `rand_seed`), another receiver (`x.rand`, `Foo.rand 6`), a `rand:` keyword, a `:rand` symbol and
+  `def rand` are still not it. Before, a function that called `rand 1..6` was bridged and its
+  recording held one roll (#1748 by @jakalijey).
+- `bridge` and `analyze` on C# keep a function that reads `TimeZoneInfo.Local`,
+  `CultureInfo.CurrentCulture` or `CultureInfo.CurrentUICulture` in C#, also written in full
+  (`System.Globalization.CultureInfo.CurrentCulture`), as Java's `TimeZone.getDefault(` and
+  `Locale.getDefault(` are. Before, such a function was bridged and its recording held this
+  machine's UTC offset, currency format or UI language (#1747 by @jakalijey).
+- `bridge` and `analyze` on C# no longer read a name that starts with `Random` (`RandomSeed`,
+  `Randomized`, `RandomPick`) as a random number read. The list now has `Random(`, `Random.` and
+  `RandomNumberGenerator.`, so `new Random()`, `new System.Random()`, `Random.Shared` and
+  `RandomNumberGenerator.GetInt32` are still found. Before, a method that took nothing and read
+  `RandomSeed` stayed in C# for "reads the clock or randomness" (#1759 by @jakalijey).
+- `bridge` on Java and Kotlin keeps a function that calls `e.printStackTrace()` with no argument
+  in the original: it prints to standard error, as `System.err.println(e)` does. Before, a `catch`
+  that printed this way was bridged, and a port that printed nothing passed `diff`.
+  `e.printStackTrace(new PrintWriter(sw))` still prints nothing (#1755 by @jakalijey).
 - `record`, `gate`, `diff` and the other crate commands, run in a folder with crates under
   `rust/` (the repository root, where `bridge` ran), name those crates and the command to rerun:
   "no rust-anything.json in .../tally; the crate here is rust/tally-rs: pass the crate folder, as
@@ -275,6 +305,8 @@
   command that attests every family; `waive` refused every id there, but created
   `rust/.rust-anything/obligations.lock`. Now nothing is written. An original with recorded cases
   and no source, such as a binary, is decided as before (#1321, #1758 by @Plastic-time).
+- `spec approve --json` includes the `rust-anything/spec-approve@1` schema, also listed by
+  `--version --json`. The saved `spec/approved.json` still uses `spec-approved@1` (#1614).
 - `spec check`: an approved case that was edited since its approval but still passes counts as
   passing in "approved cases: N of M pass". Before, it counted in the total only, so the line named
   a failure that no `failing` line showed (#1671 by @XiaoBinGan).
@@ -712,6 +744,8 @@
 - C#: `DateTimeOffset.Now` and `DateTimeOffset.UtcNow` count as reading the clock, as `DateTime.Now`
   does. Before, a function that read the clock through `DateTimeOffset` was bridged as pure, and its
   one recorded case was one moment that `diff` never matched again (#1256 by @jakalijey).
+- `bridge -o` and `package -o` name the output directory when it cannot be read or created.
+  The error also includes the underlying filesystem error (#1756).
 - `package` takes `-o` for `--out`, as `analyze` and `bridge` do. Before, `package -o dir` was
   refused as an unknown argument (#1249 by @jakalijey).
 - PHP, Swift and C: when a unit has functions that stay in the original language (a variadic one,
