@@ -2671,6 +2671,7 @@ fn args_for(
     let mut args: Vec<Value> = Vec::new();
     // The arguments before this index belong to parameters a call cannot leave out.
     let mut required = 0;
+    let mut literal = Vec::new();
     for p in params {
         match p.ts_type.as_str() {
             t if t.starts_with("len:") => continue,
@@ -2732,6 +2733,11 @@ fn args_for(
             } else {
                 v
             });
+        } else if let Some(literals) = string_literals(&p.ts_type)
+            && rng.below(100) >= 15
+        {
+            literal.push(args.len());
+            args.push(shaped(&literals, types, rng, 0));
         } else {
             args.push(value(&t, rng));
         }
@@ -2744,7 +2750,7 @@ fn args_for(
     if strings.len() >= 2 && rng.below(10) < 5 {
         let from = strings[rng.below(strings.len())];
         let to = strings[rng.below(strings.len())];
-        if from != to {
+        if from != to && !literal.contains(&to) {
             let source: Vec<char> = args[from].as_str().unwrap_or_default().chars().collect();
             if !source.is_empty() {
                 let start = rng.below(source.len());
@@ -2767,6 +2773,24 @@ fn args_for(
         args.pop();
     }
     args
+}
+
+fn string_literals(ts_type: &str) -> Option<Shape> {
+    if !ts_type.contains(['\'', '"']) {
+        return None;
+    }
+    let s = shape::parse(ts_type);
+    let fits = match &s {
+        Shape::LitStr(_) => true,
+        Shape::Union(items) => {
+            items.iter().any(|i| matches!(i, Shape::LitStr(_)))
+                && items
+                    .iter()
+                    .all(|i| matches!(i, Shape::LitStr(_) | Shape::Undefined | Shape::Null))
+        }
+        _ => false,
+    };
+    fits.then_some(s)
 }
 
 /// Class scenarios: construct, then call a random sequence of methods.
@@ -4792,6 +4816,21 @@ assert(round(new Uint8Array([1])) instanceof Uint8Array, 'bytes stay bytes')
             a.iter()
                 .any(|args| args.to_string().contains('😀') || args.to_string().contains('👍'))
         );
+    }
+
+    #[test]
+    fn generates_string_literals_for_a_literal_union() {
+        let cases = generate(&f(&[("unit", "'kb' | 'mb'")]), 30, &[]);
+        assert!(cases.contains(&json!(["kb"])) && cases.contains(&json!(["mb"])));
+        let params = f(&[("unit", "'kb' | 'mb' | undefined")]).params;
+        let mut rng = Rng::new(7);
+        let hits = (0..100)
+            .filter(|_| {
+                let a = args_for(&params, &[], &mut rng)[0].clone();
+                a == "kb" || a == "mb" || a.get("$undefined").is_some()
+            })
+            .count();
+        assert!((70..100).contains(&hits), "{hits}");
     }
 
     #[test]

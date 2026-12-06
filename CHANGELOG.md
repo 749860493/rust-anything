@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `record` on TS/JS passes the literals of a parameter typed as a union of string literals
+  (`'kb' | 'mb'`) most of the time, and an ordinary string the rest, so the error path is still
+  recorded. Before, it drew random strings and almost never passed `'kb'` or `'mb'` (#1737).
 - `diff` on a crate with batch indexes writes its generated batch test as one function per group
   of cases instead of one function for all of them. Before, a large recording (8,832 cases) gave a
   17 MB test with two giant functions, and rustc stalled on it for more than 11 minutes.
