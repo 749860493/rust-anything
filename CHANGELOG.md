@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `bridge` on Java and Kotlin keeps a method that reads `Year.now()`, `YearMonth.now()`,
+  `MonthDay.now()`, `OffsetTime.now()`, `Clock.systemDefaultZone()` or `Clock.system(zone)` in
+  Java or Kotlin, with the reason "reads the clock", as it does for `LocalDate.now()`. Before, a
+  method with a parameter that read one of them was bridged, and a port that hard-coded the year
+  passed `diff` until New Year (#1580, #1815 by @luciertanner).
 - `record` names the full command when it refuses inputs it could not record, as in `rust-anything
   record rust/calc-rs --allow-dropped 14`, and says "The previous cases.jsonl was kept." only when
   there was one; on a first recording it says no `cases.jsonl` was written. With `--allow-dropped`
