@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `bridge` on TS/JS sees `console.dir` and `console.dirxml` as printing to standard output, so
+  the port gets the `stdout` parameter, and `console.count`, `console.group`,
+  `console.groupCollapsed`, `console.timeEnd`, `console.timeLog`, `console.trace` and
+  `console.assert` as printing a port cannot repeat (a counter, an indentation, a timing, standard
+  error), so the function stays in TypeScript. Before, a function that called one was bridged as if
+  it printed nothing, with neither the parameter nor a reason (#1566, #1827 by @luciertanner).
 - `app wire` and `app lift` in a folder where `app front-door` has not run say "no front door in
   hello/rust/app: run `rust-anything app front-door hello` first", and `--json` gives `code: failed`.
   Before, the line ended in "No such file or directory (os error 2)", `--json` gave `not_found`,
