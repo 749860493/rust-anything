@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Docs: the website has Kotlin, PowerShell and Swift pages under Languages (unit, bridge, what
+  works today and status, then what `analyze` and the bridge do), listed after C# in the sidebar
+  and linked from the overview's status table, the C# page and the Bridge page's per-language
+  table, which now has a row for every bridged language. Before, the C# page said these pages
+  existed when the site had none (#1604).
 - Docs: the example on the website's Diff page (in every language) shows what `diff` prints, in
   its order: the `comparison:` line, the count, the distinct differences with a count and a short
   id each, and the mismatch with its `at` line, and a sentence says what the last two are. Before,
