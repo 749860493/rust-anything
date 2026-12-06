@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Tests: the Python import resolver's speed test counts the paths it scans instead of timing
+  itself, at 250 and 1,000 files, so a loaded machine cannot fail it and a resolver that scans every
+  path per import still does. Before, it failed whenever 10,000 imports took more than 5 s (#1058).
 - `record` on TS/JS passes only dates, sets and maps to a parameter typed `Date`, `Set` or `Map`
   (or one of them or `null`): `year(d: Date)` records its 5 dates and no case throws. Before, one
   generated value in seven was random JSON, and once the 5 dates were used up the rest of the
