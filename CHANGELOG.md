@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `app drift` writes commands that run on the repository into `drift-report.md`: `rust-anything app
+  record cli`, `rust-anything app front-door cli` and `rust-anything app drift cli`, with the
+  repository as it was given (quoted when it has a space). Before, the report said `rust-anything app
+  record`, `app front-door` and `app drift`, which ran on the current folder, so copying them from
+  anywhere but the repository failed (#1322).
 - `bridge --batch` and `refresh --batch` on a Python unit refuse a batch that names a missing
   function or parameter, with "`add` has no parameter `zz` (parameters: a, b)", as they do for
   TS/JS, Go and Java: `bridge` writes nothing and `refresh` leaves `rust-anything.json` as it was.

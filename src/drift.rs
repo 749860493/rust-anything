@@ -173,7 +173,12 @@ pub fn drift(opts: &DriftOptions) -> Result<DriftOutcome> {
         new,
         report: dir.join(REPORT_FILE),
     };
-    let text = app::stable_paths(&report(&outcome, &original, port.as_ref()));
+    let text = app::stable_paths(&report(
+        &outcome,
+        &original,
+        port.as_ref(),
+        &app::cli_path(opts.repo),
+    ));
     std::fs::write(&outcome.report, text)
         .with_context(|| format!("writing {}", outcome.report.display()))?;
     Ok(outcome)
@@ -215,6 +220,7 @@ fn report(
     outcome: &DriftOutcome,
     original: &ReplayOutcome,
     port: Option<&ReplayOutcome>,
+    repo: &str,
 ) -> String {
     let mut out = String::from("# App drift\n\n");
     out += &format!(
@@ -230,18 +236,26 @@ fn report(
                 p.total
             )
         }
-        None => out += "Build: none (pass --build, or create rust/app with `app front-door`)\n\n",
+        None => {
+            out += &format!(
+                "Build: none (pass --build, or create rust/app with `rust-anything app front-door {repo}`)\n\n"
+            )
+        }
     }
     if !outcome.drifted {
         out += "No drift: the recording still describes the original, and every documented example is recorded.\n";
         return out;
     }
     if !outcome.changed.is_empty() {
-        out += "## Changed upstream\n\nThe original no longer gives what was recorded. If the change is intended, record again (`rust-anything app record`) and port it.\n";
+        out += &format!(
+            "## Changed upstream\n\nThe original no longer gives what was recorded. If the change is intended, record again (`rust-anything app record {repo}`) and port it.\n"
+        );
         diffs(&mut out, &outcome.changed, original);
     }
     if !outcome.recording.is_empty() {
-        out += "\n## Recording changed\n\nThese cases' files in the recording were edited, marked skipped or removed, so the original was not compared with what `record` wrote, and whether it changed upstream is not known. Restore the files and run `app drift` again, or record them again (`rust-anything app record`) after checking what the original gives.\n";
+        out += &format!(
+            "\n## Recording changed\n\nThese cases' files in the recording were edited, marked skipped or removed, so the original was not compared with what `record` wrote, and whether it changed upstream is not known. Restore the files and run `rust-anything app drift {repo}` again, or record them again (`rust-anything app record {repo}`) after checking what the original gives.\n"
+        );
         diffs(&mut out, &outcome.recording, original);
     }
     if let Some(p) = port
@@ -251,7 +265,9 @@ fn report(
         diffs(&mut out, &outcome.failing, p);
     }
     if !outcome.new.is_empty() {
-        out += "\n## New examples\n\nDocumented but not recorded; `rust-anything app record` adds them.\n\n";
+        out += &format!(
+            "\n## New examples\n\nDocumented but not recorded; `rust-anything app record {repo}` adds them.\n\n"
+        );
         for n in &outcome.new {
             out += &format!("- `{n}`\n");
         }
@@ -316,13 +332,16 @@ mod tests {
             &outcome(vec![], vec![], vec![]),
             &replay(&["node", "cli.js"], 3, vec![]),
             None,
+            "cli",
         );
         assert!(
             text.starts_with("# App drift\n\nOriginal: 3/3 cases match\n\n"),
             "{text}"
         );
         assert!(
-            text.contains("Build: none (pass --build, or create rust/app with `app front-door`)\n"),
+            text.contains(
+                "Build: none (pass --build, or create rust/app with `rust-anything app front-door cli`)\n"
+            ),
             "{text}"
         );
         assert!(
@@ -345,9 +364,13 @@ mod tests {
             2,
             vec![failure("greet", "-hello\n+hi\n")],
         );
-        let text = report(&out, &original, None);
+        let text = report(&out, &original, None, "cli");
         assert!(text.contains("## Recording changed\n"), "{text}");
         assert!(text.contains("### greet (recording edited)"), "{text}");
+        assert!(
+            text.contains("run `rust-anything app drift cli` again, or record them again (`rust-anything app record cli`)"),
+            "{text}"
+        );
         assert!(!text.contains("## Changed upstream"), "{text}");
     }
 
@@ -358,6 +381,7 @@ mod tests {
             &outcome(vec![], vec![], vec![]),
             &replay(&["node", "cli.js"], 3, vec![]),
             Some(&port),
+            "cli",
         );
         assert!(
             text.contains("Build: `target/app --flag`: 2/3 cases match\n"),
@@ -376,8 +400,13 @@ mod tests {
             &outcome(vec![drifted("greet")], vec![], vec![]),
             &original,
             None,
+            "cli",
         );
         assert!(text.contains("## Changed upstream\n"), "{text}");
+        assert!(
+            text.contains("record again (`rust-anything app record cli`) and port it"),
+            "{text}"
+        );
         assert!(
             text.contains("\n### greet (changed)\n\nArguments: `--name 'a b'`\n"),
             "{text}"
@@ -403,6 +432,7 @@ mod tests {
             &outcome(vec![], vec![drifted("greet")], vec![]),
             &original,
             Some(&port),
+            "cli",
         );
         assert!(!text.contains("## Changed upstream"), "{text}");
         assert!(text.contains("\n## Port failures\n"), "{text}");
@@ -415,8 +445,12 @@ mod tests {
             &outcome(vec![], vec![], vec!["cli --help", "cli greet x"]),
             &replay(&["node", "cli.js"], 3, vec![]),
             None,
+            "cli",
         );
-        assert!(text.contains("\n## New examples\n"), "{text}");
+        assert!(
+            text.contains("\n## New examples\n\nDocumented but not recorded; `rust-anything app record cli` adds them.\n"),
+            "{text}"
+        );
         assert!(
             text.contains("\n- `cli --help`\n- `cli greet x`\n"),
             "{text}"
@@ -435,6 +469,7 @@ mod tests {
             &outcome(vec![drifted("md")], vec![], vec![]),
             &original,
             None,
+            "cli",
         );
         let body = text.split("```diff\n").nth(1).unwrap();
         let (inside, _) = body.split_once("```\n").unwrap();
@@ -447,7 +482,7 @@ mod tests {
         let original = replay(&["node", "cli.js"], 2, vec![]);
         let mut case = drifted("md");
         case.args = vec!["a`b c".into()];
-        let text = report(&outcome(vec![case], vec![], vec![]), &original, None);
+        let text = report(&outcome(vec![case], vec![], vec![]), &original, None, "cli");
         assert!(text.contains("\nArguments: `` 'a`b c' ``\n"), "{text}");
     }
 
@@ -456,7 +491,7 @@ mod tests {
         let original = replay(&["node", "cli.js"], 2, vec![]);
         let mut case = drifted("md");
         case.args = Vec::new();
-        let text = report(&outcome(vec![case], vec![], vec![]), &original, None);
+        let text = report(&outcome(vec![case], vec![], vec![]), &original, None, "cli");
         assert!(text.contains("\nArguments: none\n"), "{text}");
         assert!(!text.contains("Arguments: ``\n"), "{text}");
     }
