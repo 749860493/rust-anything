@@ -851,6 +851,12 @@ const WHOLE_MEMBERS: &[&str] = &[
     // `process.pid` is not `process.pidfd` (#1565).
     "process.pid",
     "process.ppid",
+    // `ContinuousClock.now` is not `ContinuousClock.nowOffset`.
+    "ContinuousClock.now",
+    "ContinuousClock().now",
+    "SuspendingClock.now",
+    "SuspendingClock().now",
+    "Date.timeIntervalSinceReferenceDate",
 ];
 
 /// Whether `rest`, the text right after such a call, passes it an argument: `(2000, 1, 1)`, or
@@ -2418,6 +2424,10 @@ mod tests {
             "return when.timeIntervalSinceReferenceDate",
             "return someDate.timeIntervalSinceReferenceDate",
             "return runtime(nil)",
+            // A longer name a project gives itself is not the clock.
+            "return ContinuousClock.nowOffset",
+            "return SuspendingClock().nowish",
+            "return Date.timeIntervalSinceReferenceDateCached",
         ] {
             let code = format!("public func f() -> Double {{\n    {body}\n}}");
             assert_eq!(reason(Lang::Swift, &[], &code), None, "{body}");
