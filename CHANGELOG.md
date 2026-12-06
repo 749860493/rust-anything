@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The MCP `app_front_door` tool description says a CLI or server needs `app_record` first and a
+  library does not, and `docs/tools.md` says the same. Before, it said every front door needs
+  `app_record` first, so a client porting a library recorded something with no command to run
+  (#1620).
 - The MCP `app_front_door` tool names its own argument when it refuses `commands`: "`commands`
   `add now` must be a word" and "`commands` only applies to CLI front doors, not libraries" (or
   "not HTTP servers"), and `commands` with a library or a server recording is `code:

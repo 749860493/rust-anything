@@ -319,6 +319,20 @@ fn app_record_and_front_door_help_name_servers_and_libraries_like_the_mcp_tools(
     for named in ["a CLI, server or library", "axum", "library gets a crate"] {
         assert!(door.contains(named), "`{named}` missing: {door}");
     }
+    let tools = tools();
+    let front_door = tools
+        .iter()
+        .find(|t| t["name"] == "app_front_door")
+        .unwrap();
+    let description = front_door["description"].as_str().unwrap();
+    assert!(
+        description.contains("A CLI or server needs app_record first; a library does not"),
+        "{description}"
+    );
+    assert!(
+        !description.contains("Needs app_record first"),
+        "{description}"
+    );
 }
 
 #[test]
