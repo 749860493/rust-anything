@@ -346,6 +346,45 @@ fn the_agents_page_names_every_tool_the_mcp_server_lists() {
 }
 
 #[test]
+fn the_install_guide_names_every_file_of_the_skill() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let install = std::fs::read_to_string(root.join("docs/install.md")).unwrap();
+    let agents = install
+        .split("\n## Agents\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n### ").next())
+        .expect("docs/install.md has an Agents section");
+    let resources = install
+        .split("\n\n")
+        .find(|p| p.contains("`resources/read` returns"))
+        .expect("docs/install.md says what resources/read returns");
+    let mut files: Vec<String> = std::fs::read_dir(skill_dir())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".md"))
+        .collect();
+    files.sort();
+    assert!(files.len() >= 3, "{files:?}");
+    for file in &files {
+        let named = format!("`{file}`");
+        assert!(
+            agents.contains(&named),
+            "the Agents section of docs/install.md does not name {named}: {agents}"
+        );
+        assert!(
+            resources.contains(&named),
+            "docs/install.md does not list {named} among what resources/read returns: {resources}"
+        );
+    }
+    let page =
+        std::fs::read_to_string(root.join("website/pages/en/docs/introduction/agents.md")).unwrap();
+    assert!(
+        page.contains("`new-app.md`"),
+        "the agents page does not name new-app.md"
+    );
+}
+
+#[test]
 fn the_languages_shadow_refuses_are_named_where_the_docs_tell_you_to_run_it() {
     let dir = std::env::temp_dir().join(format!("ra-shadow-refusals-{}", std::process::id()));
     let skill = std::fs::read_to_string(skill_dir().join("SKILL.md")).unwrap();

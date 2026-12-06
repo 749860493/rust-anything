@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Docs: the install guide (and the website's Install page) names `new-app.md` with `SKILL.md`,
+  `whole-app.md` and the `languages/` files, both where it says what the skill is made of and
+  among what the MCP server's `resources/read` returns, and the agents page says the skill follows
+  `new-app.md` for a new app. Before, both left out the file `setup` has copied since #1153. A test
+  checks that the install guide names every top-level file of the skill (#1598).
 - Docs: the translated Diff, Record, Limits and "The loop" pages say `diff` reports a stale
   recording and exits 1, even when every case matches, as the English pages do since #1801.
   Before, they said `diff` only warns. A test runs `diff` after the original changed and checks
