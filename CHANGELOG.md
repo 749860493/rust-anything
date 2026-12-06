@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `bridge` on TS/JS maps a template literal type such as `` `user-${number}` `` to `String`, as it
+  does for a quoted string literal. Before, the port took a `serde_json::Value` and `record` passed
+  it objects and arrays, never a string (#1739).
 - `record` on TS/JS passes a `Set` to a parameter typed `Set`/`ReadonlySet` and a `Map` to one
   typed `Map`/`ReadonlyMap`, without duplicate items or keys. Before, a `Set<string>` got arrays
   and a `Map<string, number>` got plain objects (#1735).
