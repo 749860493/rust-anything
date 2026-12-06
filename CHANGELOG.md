@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `app wire` and `app lift` in a folder where `app front-door` has not run say "no front door in
+  hello/rust/app: run `rust-anything app front-door hello` first", and `--json` gives `code: failed`.
+  Before, the line ended in "No such file or directory (os error 2)", `--json` gave `not_found`,
+  and the hint left out the folder, so it scaffolded the wrong one (#1721, #1826 by @luciertanner).
 - MCP `record` with `count: 0` and neither `inputs` nor `test_command` is refused as
   `invalid_arguments` before anything runs, with a message that names `count`, `inputs` and
   `test_command`. Before, it came back as `failed` and told the client to pass `--count`,
