@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `record` on Swift counts inputs that do not fit a `UInt8`, `Int8`, `Int16` or `UInt32`
+  parameter as not applicable, as Go, Java and C# do. Before, it counted them as dropped and
+  `record` failed (#1662).
 - `record` on Swift reads a left-out item inside an `[Int?]` as `nil`. Before, the item did not
   decode and `record` failed with dropped inputs (#1726).
 - `record` on C# reads a left-out item inside a `List<int?>` as `null`. Before, every generated

@@ -342,6 +342,58 @@ fn an_array_of_optionals_records_its_left_out_items_as_nil() {
 }
 
 #[test]
+fn inputs_out_of_a_small_integer_range_are_inapplicable_not_dropped() {
+    if !common::have("swiftc") {
+        return;
+    }
+    let root =
+        std::env::temp_dir().join(format!("rust-anything-swift-uint8-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("Sources/Levels")).unwrap();
+    std::fs::write(
+        root.join("Package.swift"),
+        "// swift-tools-version:5.9\nimport PackageDescription\n\n\
+         let package = Package(name: \"Levels\", targets: [.target(name: \"Levels\")])\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("Sources/Levels/Levels.swift"),
+        "public func louder(_ level: UInt8) -> UInt8 {\n    \
+         return level == 255 ? 255 : level + 1\n}\n",
+    )
+    .unwrap();
+    let dir = root.join("rust/levels");
+    bridge::bridge(&bridge::Options {
+        unit: "Sources/Levels/Levels.swift",
+        name: Some("levels-rs".into()),
+        ..options(&root, &dir, Vec::new())
+    })
+    .unwrap();
+    let inputs = dir.join("inputs.jsonl");
+    std::fs::write(
+        &inputs,
+        "{\"fn\": \"louder\", \"args\": [-7]}\n\
+         {\"fn\": \"louder\", \"args\": [256]}\n\
+         {\"fn\": \"louder\", \"args\": [3]}\n",
+    )
+    .unwrap();
+    let recorded = harness::record(&RecordOptions {
+        crate_dir: &dir,
+        count: 5,
+        inputs: Some(&inputs),
+        module: None,
+        resolve_from: None,
+        node_args: &[],
+        sandbox: false,
+    })
+    .unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(recorded.inapplicable >= 2, "{recorded:?}");
+    assert!(recorded.dropped.is_empty(), "{recorded:?}");
+    assert!(recorded.cases > 0, "{recorded:?}");
+}
+
+#[test]
 fn a_swift_crate_is_benched_with_a_row_per_function() {
     // Issue #1052: `bench` used to refuse Swift outright.
     if !common::have("swiftc") {
