@@ -669,6 +669,13 @@ const FAILURES: &[FailureKind] = &[
         next_for_repo: None,
     },
     FailureKind {
+        code: "not_built",
+        retryable: false,
+        matches: |t| t.contains("no built library in") && t.contains("run `rust-anything build"),
+        next: Some("rust-anything build {path}"),
+        next_for_repo: None,
+    },
+    FailureKind {
         code: "missing_tool",
         retryable: false,
         matches: |t| t.contains("` not found") && t.contains("`rust-anything doctor`"),
@@ -3447,6 +3454,12 @@ mod tests {
                 "missing_tool",
                 false,
                 Some("rust-anything doctor"),
+            ),
+            (
+                "no built library in rust/slug/target/release (run `rust-anything build rust/slug` first)",
+                "not_built",
+                false,
+                Some("rust-anything build rust/slug"),
             ),
             (
                 "cargo build failed (exit status: 101):\nerror[E0308]",

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The MCP `diff`, `fuzz` and `bench` tools on a crate that was never built answer `code:
+  not_built` with `next: "rust-anything build <crate>"`, as they do for a build older than the
+  sources. Before, they answered `code: failed` with no next step (#1616).
 - `diff --json` on a build older than the crate's sources reports `"code": "stale_build"`, the
   code the MCP `diff` tool gives the same failure, so a script can tell "rebuild and run again"
   from a real failure. Before, it reported `"code": "failed"` (#1607).
