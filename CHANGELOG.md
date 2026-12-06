@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The MCP `shadow` tool describes `out` as the module's file, with each language's default file
+  name (`<crate>/shadow/<name>_shadow.py` for Python), and a folder only for Java and Kotlin, as
+  `shadow --help` does; `docs/tools.md` says the same. Before, it called `out` a folder for every
+  language, so a client that passed one got "No such file or directory" or a module with no file
+  extension (#1328).
 - The MCP `app_front_door` tool description says a CLI or server needs `app_record` first and a
   library does not, and `docs/tools.md` says the same. Before, it said every front door needs
   `app_record` first, so a client porting a library recorded something with no command to run

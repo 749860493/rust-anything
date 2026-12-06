@@ -376,6 +376,22 @@ fn bridge_as_json_scope_agrees_in_help_and_for_a_c_source_file() {
 }
 
 #[test]
+fn shadow_out_says_it_is_the_module_file_in_help_and_in_the_tool() {
+    let out = common::cli().args(["shadow", "--help"]).output().unwrap();
+    let help = String::from_utf8(out.stdout).unwrap();
+    let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    let tools = tools();
+    let shadow = tools.iter().find(|t| t["name"] == "shadow").unwrap();
+    let mcp = shadow["inputSchema"]["properties"]["out"]["description"]
+        .as_str()
+        .unwrap();
+    for named in ["<name>_shadow.py", "a folder, `<crate>/java/`"] {
+        assert!(help.contains(named), "`{named}` missing: {help}");
+        assert!(mcp.contains(named), "`{named}` missing: {mcp}");
+    }
+}
+
+#[test]
 fn replay_timeout_says_its_default_is_the_one_record_saved() {
     // Replay falls back to the timeout `app record` saved, not to a fixed 30 seconds.
     let out = common::cli()
