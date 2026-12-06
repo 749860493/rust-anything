@@ -1535,6 +1535,12 @@ mod tests {
     }
 
     #[test]
+    fn the_kill_switch_is_the_crate_name_upper_cased_with_underscores() {
+        assert_eq!(kill_switch("dedupe-rs"), "RUST_ANYTHING_UNIT_DEDUPE");
+        assert_eq!(kill_switch("fast-slug-rs"), "RUST_ANYTHING_UNIT_FAST_SLUG");
+    }
+
+    #[test]
     fn the_wire_hint_has_a_form_for_each_kind_of_app() {
         // Issue #1324: front-door and lift print these, so a copied command has every argument.
         let repo = Path::new("my app");

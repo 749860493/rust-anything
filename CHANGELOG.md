@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Docs: the switch table in how-it-works (and the website's "Switch on and off" page) says the
+  `<NAME>` of `RUST_ANYTHING_UNIT_<NAME>` writes `-` and any other character that is not a letter
+  or digit as `_`, so `fast-slug-rs` gives `RUST_ANYTHING_UNIT_FAST_SLUG`. Before, it said only
+  "the crate name without `-rs`, upper case", which gave a name no shell can set (#1603).
 - The MCP `shadow` tool describes `out` as the module's file, with each language's default file
   name (`<crate>/shadow/<name>_shadow.py` for Python), and a folder only for Java and Kotlin, as
   `shadow --help` does; `docs/tools.md` says the same. Before, it called `out` a folder for every
