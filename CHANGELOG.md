@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `analyze` on PHP, Ruby and PowerShell words "Insertion-ordered maps and object keys" for the
+  language's own ordered type and remove: PHP arrays and `unset($a[$k])`, a Ruby `Hash` and
+  `Hash#delete`, a PowerShell `[ordered]` table and `.Remove(key)`, each with `shift_remove`.
+  Before, it spoke of JS `Map`, JS `delete`, `js::sort` and V8's sort (#1346).
 - `analyze` on Go, Ruby, Java, Kotlin, C, C#, PHP, PowerShell and Swift gives "Clock and random
   numbers" its own text: `bridge` keeps a function that takes nothing and reads the clock or
   randomness in the source language, and the fix is to pass the time and the seed in as

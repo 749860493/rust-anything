@@ -580,4 +580,46 @@ mod tests {
             assert!(text.contains("as parameters"), "{lang:?}: {text}");
         }
     }
+
+    #[test]
+    fn ordered_collections_guide_names_the_languages_own_remove() {
+        let php = risk_guide(
+            &[
+                (
+                    "composer.json",
+                    "{\"name\":\"x/tally\",\"require\":{\"php\":\">=8.1\"}}\n",
+                ),
+                (
+                    "tally.php",
+                    "<?php\n\nfunction tally(array $words): array {\n    $counts = [];\n    \
+                     foreach ($words as $w) {\n        $counts[$w] = ($counts[$w] ?? 0) + 1;\n    \
+                     }\n    unset($counts['']);\n    return $counts;\n}\n",
+                ),
+            ],
+            Lang::Php,
+        );
+        let ruby = risk_guide(
+            &[(
+                "tally.rb",
+                "def tally(words)\n  counts = {}\n  words.each { |w| counts[w] = counts.fetch(w, 0) + 1 }\n  \
+                 counts.delete('')\n  counts\nend\n",
+            )],
+            Lang::Ruby,
+        );
+        for (guide, remove) in [(&php, "unset"), (&ruby, "Hash#delete")] {
+            let ordered = entry(guide, "Insertion-ordered maps and object keys");
+            assert!(ordered.contains(remove), "{ordered}");
+            assert!(ordered.contains("shift_remove"), "{ordered}");
+            for js in ["JS", "V8", "js::sort"] {
+                assert!(!ordered.contains(js), "{js} in {ordered}");
+            }
+        }
+        let ps = Risk::OrderedCollections.guidance_for(Lang::Powershell);
+        assert!(ps.contains("[ordered]") && ps.contains(".Remove("), "{ps}");
+        assert!(!ps.contains("JS") && !ps.contains("V8"), "{ps}");
+        assert_eq!(
+            Risk::OrderedCollections.guidance_for(Lang::Ts),
+            Risk::OrderedCollections.guidance()
+        );
+    }
 }
