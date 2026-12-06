@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `analyze` on a mixed folder counts only the files of another language that that language's own
+  discovery finds, so it no longer points to `--lang` for Go files under a `_` folder, C# files
+  under `obj/` or Kotlin files under `build/`. Before, it counted every file with the extension,
+  and `--lang` then found no source (#1771).
 - The Port and Diff pages, the FAQ and the skill say that in a Swift crate a panic is a trap and
   matches a recorded trap, and only a trap. Before, they said a Rust panic never matches a
   recorded error, which is not what Swift crates do (#1655).
