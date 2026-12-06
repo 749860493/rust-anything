@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `enable` on a Java or Kotlin crate says to run `rust-anything shadow` and call the generated
+  `<Class>Shadow` classes in place of the originals, switching with
+  `-Drust-anything.mode=old|shadow|new`, and on a Ruby crate says to run the command and require
+  the shadow file after the original files. Before, one sentence told every language it cannot switch
+  in place to set `RUST_ANYTHING_MODE`, which neither the Java nor the Kotlin shadow reads and which
+  is not how a Ruby shadow is installed (#1714).
 - `spec check` reads a SPEC.md question written `* [ ]` or `+ [ ]` as open, as it reads `- [ ]`:
   Markdown writes an unchecked task item with any of the three. Before, an app with a question
   written `* [ ]` was reported done and `spec check` exited 0 (#1764 by @jakalijey).
