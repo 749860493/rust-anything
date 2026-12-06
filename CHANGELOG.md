@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The Port and Diff pages, the FAQ and the skill say that in a Swift crate a panic is a trap and
+  matches a recorded trap, and only a trap. Before, they said a Rust panic never matches a
+  recorded error, which is not what Swift crates do (#1655).
 - `bridge` on PHP keeps a function whose default names a constant of its file (`$max = LIMIT`)
   or an imported one in PHP, and names the constant in the reason. Before, it was bridged and the
   wrapper threw "Undefined constant" when the argument was left out (#1657).

@@ -39,7 +39,7 @@ Copy `fn`, `args` and `actual` from `diff --json`. That case then passes only wi
 
 ## Errors
 
-Both sides throwing counts as a match when the error classes agree; a Rust panic never matches a recorded error. The message is compared too only for a crate recorded with `--messages`, and otherwise `diff` says how many recorded errors were checked by class only. See [Record](/docs/concepts/record#error-messages).
+Both sides throwing counts as a match when the error classes agree; a Rust panic never matches a recorded error, except in a Swift crate, where a panic is a trap and matches a recorded trap (and only a trap). The message is compared too only for a crate recorded with `--messages`, and otherwise `diff` says how many recorded errors were checked by class only. See [Record](/docs/concepts/record#error-messages).
 
 ## Float tolerance
 
