@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `gate` says "1 known difference" for a single accepted case on the `behavior` row, the
+  `accepted diffs` row and the `--accept-known-diffs` note, as the `comparison loosened` line does.
+  Before, those three lines said "1 more accepted as known differences", "1 of 215 cases accepted
+  as known differences" and "1 known differences accepted" (#1710, #1812 by @luciertanner).
 - `go` says "1 of 225 cases is accepted as a known difference" and "1 accepted as a known
   difference" for one case, and its stop message gives the crate folder in the commands to run:
   `rust-anything gate rust/score-rs --accept-known-diffs 1` and
