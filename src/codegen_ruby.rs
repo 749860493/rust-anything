@@ -383,32 +383,32 @@ end
       return {ret}
     end
 
-    copies = begin
+    ra_copies = begin
       Marshal.load(Marshal.dump([{args}]))
     rescue StandardError
       nil
     end
-    printed = StringIO.new
-    raised = nil
-    expected = nil
+    ra_printed = StringIO.new
+    ra_raised = nil
+    ra_expected = nil
     begin
-      expected = RustAnythingStdout.printed(printed, true) {{ super }}
+      ra_expected = RustAnythingStdout.printed(ra_printed, true) {{ super }}
     rescue StandardError => e
-      raised = e
+      ra_raised = e
     end
-    if copies && RustAnythingShadow::MODE != \"old\"
+    if ra_copies && RustAnythingShadow::MODE != \"old\"
       {ret}, {after}, {text}, {failure} = begin
-        {call}.{fname}(*copies)
+        {call}.{fname}(*ra_copies)
       rescue StandardError => e
         [nil, [], \"\", e.message]
       end
-      want = [raised ? {{ \"error\" => true }} : {{ \"ok\" => expected }}, [{wanted}], printed.string]
+      want = [ra_raised ? {{ \"error\" => true }} : {{ \"ok\" => ra_expected }}, [{wanted}], ra_printed.string]
       got = [{failure} ? {{ \"error\" => true }} : {{ \"ok\" => {ret} }}, [{got}], {text}]
       RustAnythingShadow.compare(\"{recv}.{name}\", want, got)
     end
-    raise raised if raised
+    raise ra_raised if ra_raised
 
-    expected
+    ra_expected
   end
 end)
 ",
@@ -425,16 +425,16 @@ end)
   def {name}({sig})
     return {call}.{fname}({args}) if RustAnythingShadow::MODE == \"new\"
 
-    expected = super
+    ra_expected = super
     unless RustAnythingShadow::MODE == \"old\"
-      actual = begin
+      ra_actual = begin
         {call}.{fname}({args})
       rescue StandardError => e
         e
       end
-      RustAnythingShadow.compare(\"{recv}.{name}\", expected, actual)
+      RustAnythingShadow.compare(\"{recv}.{name}\", ra_expected, ra_actual)
     end
-    expected
+    ra_expected
   end
 end)
 ",
@@ -1217,19 +1217,122 @@ Tiny::Calc.singleton_class.prepend(Module.new do
   def add(a, b)
     return RustAnythingNativeTinyRs.add(a, b) if RustAnythingShadow::MODE == \"new\"
 
-    expected = super
+    ra_expected = super
     unless RustAnythingShadow::MODE == \"old\"
-      actual = begin
+      ra_actual = begin
         RustAnythingNativeTinyRs.add(a, b)
       rescue StandardError => e
         e
       end
-      RustAnythingShadow.compare(\"Tiny::Calc.add\", expected, actual)
+      RustAnythingShadow.compare(\"Tiny::Calc.add\", ra_expected, ra_actual)
     end
-    expected
+    ra_expected
   end
 end)";
         assert_eq!(block, expected);
+    }
+
+    #[test]
+    fn the_shadow_calls_the_original_with_parameters_named_like_its_locals() {
+        let param = |name: &str| crate::ts::exports::Param {
+            name: name.into(),
+            ..Default::default()
+        };
+        let m = Manifest {
+            schema: String::new(),
+            root: std::path::PathBuf::new(),
+            root_written: None,
+            unit: "lib/check.rb".into(),
+            language: crate::lang::Lang::Ruby,
+            kind: crate::bridge::Kind::Ffi,
+            crate_name: "check-rs".into(),
+            exports: vec![
+                crate::ts::exports::ExportedFn {
+                    name: "report".into(),
+                    prototype: Some("Check.report(expected, actual)".into()),
+                    params: vec![param("expected"), param("actual")],
+                    prints: true,
+                    ..Default::default()
+                },
+                crate::ts::exports::ExportedFn {
+                    name: "seen".into(),
+                    prototype: Some("Check.seen(copies, printed, raised)".into()),
+                    params: vec![param("copies"), param("printed"), param("raised")],
+                    prints: true,
+                    ..Default::default()
+                },
+                crate::ts::exports::ExportedFn {
+                    name: "near".into(),
+                    prototype: Some("Check.near(expected, actual)".into()),
+                    params: vec![param("expected"), param("actual")],
+                    ..Default::default()
+                },
+            ],
+            classes: Vec::new(),
+            js_only: Vec::new(),
+            batches: Vec::new(),
+            allocator: Default::default(),
+            float_tolerance: None,
+            ignore_key_order: false,
+            messages: false,
+            end_state: None,
+        };
+        let rb = shadow(&m, "check_native");
+        let report = &rb[rb.find("def report(").unwrap()..];
+        let report = &report[..report.find("super").unwrap()];
+        for local in ["expected", "actual", "copies", "printed", "raised"] {
+            assert!(!report.contains(&format!("\n    {local} =")), "{report}");
+        }
+        if !have_ruby() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "rust-anything-ruby-shadow-locals-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("check.rb"),
+            "module Check\n  def self.report(expected, actual)\n    puts \"want #{expected}, got #{actual}\"\n    \
+             expected == actual\n  end\n\n  def self.seen(copies, printed, raised)\n    puts copies\n    \
+             [copies, printed, raised]\n  end\n\n  def self.near(expected, actual)\n    expected - actual\n  end\nend\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("check_native.rb"),
+            "module RustAnythingNativeCheckRs\n  def self.report(expected, actual)\n    \
+             [expected == actual, [], \"want #{expected}, got #{actual}\\n\", nil]\n  end\n\n  \
+             def self.seen(copies, printed, raised)\n    [[copies, printed, raised], [], \"#{copies}\\n\", nil]\n  end\n\n  \
+             def self.near(expected, actual)\n    expected - actual\n  end\nend\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("check_shadow.rb"), &rb).unwrap();
+        for mode in ["old", "shadow"] {
+            let out = std::process::Command::new("ruby")
+                .args([
+                    "-e",
+                    "require ARGV[0]\nrequire ARGV[1]\np Check.report(1, 1)\np Check.seen(1, 2, 3)\n\
+                     p Check.near(5, 2)\np RustAnythingShadow.mismatches\n",
+                ])
+                .arg(dir.join("check.rb"))
+                .arg(dir.join("check_shadow.rb"))
+                .env("RUST_ANYTHING_MODE", mode)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout),
+                "want 1, got 1\ntrue\n1\n[1, 2, 3]\n3\n0\n",
+                "{mode}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn run_shadow(name: &str, script: &str) -> serde_json::Value {

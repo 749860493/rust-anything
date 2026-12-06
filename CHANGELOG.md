@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `shadow` on Ruby names its own locals `ra_copies`, `ra_printed`, `ra_raised`, `ra_expected` and
+  `ra_actual`, so a method with a parameter named `expected`, `actual`, `printed`, `raised` or
+  `copies` runs the original and the port on the arguments the caller passed. Before, a printing
+  `Check.report(expected, actual)` had its `expected` set to `nil` before the bare `super`, so with
+  the shadow loaded it printed "want , got 1" and returned `false`, even under
+  `RUST_ANYTHING_MODE=old`, and a method without output passed its own result to the port in
+  place of an `expected` argument (#1624).
 - `shadow` on Go names each function's parameters `raArg0`, `raArg1`, ... as the wrapper does,
   so a parameter named `port`, `orig` or `mode` no longer hides the shadow's own names. Before,
   `Join(host string, port int)` gave a shadow package that did not build ("port.Join undefined"),
