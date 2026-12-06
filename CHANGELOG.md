@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `diff` on a crate with batch indexes writes its generated batch test as one function per group
+  of cases instead of one function for all of them. Before, a large recording (8,832 cases) gave a
+  17 MB test with two giant functions, and rustc stalled on it for more than 11 minutes.
 - `bridge` on Ruby gives `bool` to a parameter or return typed the YARD way as `[true, false]` or
   `[TrueClass, FalseClass]`, as it does for `[Boolean]`, and `record` calls it with `true` and
   `false` only. Before, the parts mapped to `boolean | boolean`, the port took a
