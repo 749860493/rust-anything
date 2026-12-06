@@ -430,8 +430,8 @@ fn kotlin_to_ts_inner(t: &str, in_param: bool) -> Result<String, String> {
         "Float" | "Double" => "number".into(),
         "Boolean" => "boolean".into(),
         "Unit" | "Nothing" => "void".into(),
-        "List" | "MutableList" | "Collection" | "Iterable" | "Array" | "IntArray" | "LongArray"
-        | "DoubleArray" | "BooleanArray" => {
+        "List" | "MutableList" | "ArrayList" | "Collection" | "Iterable" | "Array" | "IntArray"
+        | "LongArray" | "DoubleArray" | "BooleanArray" | "LinkedHashSet" => {
             let inner = if head.ends_with("Array") && !matches!(head, "Array") {
                 match head {
                     "IntArray" | "LongArray" => "int".into(),
@@ -448,7 +448,7 @@ fn kotlin_to_ts_inner(t: &str, in_param: bool) -> Result<String, String> {
                 format!("{inner}[]")
             }
         }
-        "Map" | "MutableMap" | "LinkedHashMap" => {
+        "Map" | "MutableMap" | "LinkedHashMap" | "HashMap" => {
             if arg(0)? != "string" {
                 return Err(format!("`{t}`: JSON object keys are strings"));
             }
@@ -540,6 +540,8 @@ fn kotlin_to_java_inner(t: &str, in_param: bool) -> Option<String> {
         "Boolean" => "boolean".into(),
         "Unit" | "Nothing" => "void".into(),
         "List" | "MutableList" | "Collection" | "Iterable" => format!("List<{}>", arg(0)?),
+        "ArrayList" | "LinkedHashSet" => format!("{head}<{}>", arg(0)?),
+        "HashMap" => format!("HashMap<{}, {}>", arg(0)?, arg(1)?),
         "Map" | "MutableMap" | "LinkedHashMap" => {
             format!("Map<{}, {}>", arg(0)?, arg(1)?)
         }
@@ -1627,6 +1629,15 @@ mod tests {
         assert!(kotlin_to_ts("Char").is_err());
         assert!(kotlin_to_ts("Any").is_err());
         assert!(kotlin_to_ts("Set<String>").is_err());
+        assert_eq!(kotlin_to_ts("ArrayList<Int>").unwrap(), "int[]");
+        assert_eq!(
+            kotlin_to_ts("HashMap<String, Int>").unwrap(),
+            "Record<string, int>"
+        );
+        assert!(kotlin_to_ts("HashMap<Int, Int>").is_err());
+        assert_eq!(kotlin_to_ts("LinkedHashSet<String>").unwrap(), "string[]");
+        assert!(kotlin_to_ts("HashSet<String>").is_err());
+        assert!(kotlin_to_ts("MutableSet<String>").is_err());
     }
 
     #[test]
@@ -1642,6 +1653,19 @@ mod tests {
         assert_eq!(kotlin_to_java("Unit").unwrap(), "void");
         assert!(kotlin_to_java("Char").is_none());
         assert!(kotlin_to_java("Foo").is_none());
+        assert_eq!(
+            kotlin_to_java("ArrayList<Int>").unwrap(),
+            "ArrayList<Integer>"
+        );
+        assert_eq!(
+            kotlin_to_java("HashMap<String, Int>").unwrap(),
+            "HashMap<String, Integer>"
+        );
+        assert_eq!(
+            kotlin_to_java("LinkedHashSet<String>").unwrap(),
+            "LinkedHashSet<String>"
+        );
+        assert!(kotlin_to_java("HashSet<String>").is_none());
     }
 
     #[test]

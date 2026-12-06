@@ -2180,12 +2180,12 @@ public final class RustAnythingWire {
             return s;
         }
 
-        public <T> List<T> list(Supplier<T> item) {
+        public <T> ArrayList<T> list(Supplier<T> item) {
             if (tag() == 0) {
                 return null;
             }
             int n = len();
-            List<T> out = new ArrayList<>(n);
+            ArrayList<T> out = new ArrayList<>(n);
             for (int k = 0; k < n; k++) {
                 out.add(item.get());
             }
@@ -2232,12 +2232,12 @@ public final class RustAnythingWire {
             return items == null ? null : items.toArray(make.apply(items.size()));
         }
 
-        public <T> Map<String, T> map(Supplier<T> item) {
+        public <T> LinkedHashMap<String, T> map(Supplier<T> item) {
             if (tag() == 0) {
                 return null;
             }
             int n = len();
-            Map<String, T> out = new LinkedHashMap<>();
+            LinkedHashMap<String, T> out = new LinkedHashMap<>();
             for (int k = 0; k < n; k++) {
                 String key = str();
                 out.put(key, item.get());
@@ -2743,6 +2743,77 @@ public class Sets {
             f.native_return = Some("int".into());
         }
         assert_eq!(imports_of(&only_list), "import java.util.List;\n\n");
+    }
+
+    #[test]
+    fn kotlin_concrete_collections_compile_in_the_native_class() {
+        let src = "package calc\n\nfun total(xs: ArrayList<Int>): Int = xs.sum()\n\n\
+                   fun counts(words: List<String>): HashMap<String, Int> = HashMap()\n\n\
+                   fun uniq(words: List<String>): LinkedHashSet<String> = LinkedHashSet(words)\n\n\
+                   fun evens(xs: List<Int>): ArrayList<Int> = ArrayList(xs)\n";
+        let exports = crate::lang::kotlin::exports("src/main/kotlin/Calc.kt", src);
+        assert!(exports.iter().all(|f| f.blocker.is_none()), "{exports:?}");
+        let manifest = Manifest {
+            schema: String::new(),
+            root: std::path::PathBuf::new(),
+            root_written: None,
+            unit: "src/main/kotlin/Calc.kt".into(),
+            language: crate::lang::Lang::Kotlin,
+            kind: crate::bridge::Kind::Ffi,
+            crate_name: "calc-rs".into(),
+            exports,
+            classes: vec![],
+            js_only: vec![],
+            batches: vec![],
+            allocator: Default::default(),
+            float_tolerance: None,
+            ignore_key_order: false,
+            messages: false,
+            end_state: None,
+        };
+        let mut api = crate::codegen::parse_port(&crate::codegen::port_rs(&manifest));
+        crate::bridge::match_export_names(&manifest, &mut api);
+        let native = native_class(&manifest, &api);
+        assert!(
+            native
+                .contains("public static HashMap<String, Integer> call_counts(List<String> arg0)"),
+            "{native}"
+        );
+        if !std::process::Command::new("javac")
+            .arg("-version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "rust-anything-kotlin-collections-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let pkg = dir.join("rustanything");
+        std::fs::create_dir_all(&pkg).unwrap();
+        std::fs::write(pkg.join("CalcRsNative.java"), &native).unwrap();
+        std::fs::write(pkg.join("RustAnythingWire.java"), WIRE_JAVA).unwrap();
+        std::fs::write(pkg.join("RustAnythingError.java"), ERROR_JAVA).unwrap();
+        std::fs::write(pkg.join("RustAnythingJson.java"), JSON_JAVA).unwrap();
+        let out = std::process::Command::new("javac")
+            .current_dir(&dir)
+            .args(["-d", "out"])
+            .args([
+                "rustanything/CalcRsNative.java",
+                "rustanything/RustAnythingWire.java",
+                "rustanything/RustAnythingError.java",
+                "rustanything/RustAnythingJson.java",
+            ])
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 
     #[test]

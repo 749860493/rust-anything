@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `bridge` on Kotlin bridges a function that takes or returns `ArrayList`, `HashMap` (string keys)
+  or `LinkedHashSet`, as Java does, and the generated Java wrapper keeps the concrete types
+  (`ArrayList<Integer>`, `HashMap<String, Integer>`, `LinkedHashSet<String>`). The binary wire's
+  reader now hands back an `ArrayList` and a `LinkedHashMap`, so a Java or Kotlin function that
+  returns `ArrayList` or `HashMap` gets a native class that compiles. `HashSet` and `MutableSet`
+  still stay in Kotlin as unordered collections. Before, `total(xs: ArrayList<Int>)` stayed in
+  Kotlin with "uses the class `ArrayList`", and a Java `HashMap<String, Integer>` result failed
+  `javac` with "incompatible types" (#1318).
 - `bridge` on Swift keeps a function whose default is not a literal in Swift, with the reason "has
   a default that names `defaultWidth`, which the wrapper cannot see" (or "has a default
   (`Double.pi * 2`) that is not a literal, which the wrapper cannot copy"), as C# does. Numbers,

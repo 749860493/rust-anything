@@ -220,18 +220,19 @@ static field, the clock or the default locale keeps that reason, and a project c
 | `Boolean` | `bool` | |
 | `Unit` | refused | returns nothing: the recording only compares return values, so a port that does nothing would pass |
 | `String?` | `Option<String>` | |
-| `List<Int>`, `MutableList<Int>`, `Array<Int>`, `IntArray`, `LongArray` | `Vec<i64>` | |
+| `List<Int>`, `MutableList<Int>`, `ArrayList<Int>`, `Array<Int>`, `IntArray`, `LongArray` | `Vec<i64>` | |
 | `List<Int?>` | `Vec<Option<i64>>` | |
 | `DoubleArray` | `Vec<f64>` | |
 | `BooleanArray` | `Vec<bool>` | |
-| `Map<String, Int>` | `serde_json::Value` | |
+| `Map<String, Int>`, `HashMap<String, Int>` | `serde_json::Value` | |
+| `LinkedHashSet<String>` | `Vec<String>` | in the set's order; repeated elements are a mismatch |
 | `List<out CharSequence>` | `Vec<String>` | in a parameter; refused in a result |
 | `List<in String>` | refused | uses a projection |
 | `UInt`, `ULong` | refused | uses the class |
 | `ByteArray`, `ShortArray`, `FloatArray` | refused | which the Java wire cannot carry yet |
 | `Char`, `CharArray` | refused | UTF-16 code unit |
 | `Any` | refused | values of any type |
-| `Set<String>`, `MutableSet<String>` | refused | an unordered collection |
+| `Set<String>`, `MutableSet<String>`, `HashSet<String>` | refused | an unordered collection |
 | `Pair<Int, Int>` | refused | no tuple in the dialect |
 | `(Int) -> Int` | refused | takes or returns a function |
 | `Sequence<Int>` | refused | a lazy sequence |
