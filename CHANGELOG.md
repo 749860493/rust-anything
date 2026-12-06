@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Python bridge: float defaults written without a leading zero (`.5`, `-.5`) now become
+  `0.5` and `-0.5` in PyO3 signatures, so the generated crate compiles (#1622).
 - `enable` on a Java or Kotlin crate says to run `rust-anything shadow` and call the generated
   `<Class>Shadow` classes in place of the originals, switching with
   `-Drust-anything.mode=old|shadow|new`, and on a Ruby crate says to run the command and require
