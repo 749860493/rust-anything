@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `enable` on a crate with no `cases.jsonl` refuses with "no cases.jsonl: nothing was recorded",
+  and `enable --force` logs that as the check it went past. Before, a crate that was never
+  recorded said only "the recorded cases were not diffed first" (#1720).
 - `bridge` on Kotlin keeps a function with a `vararg` parameter in Kotlin, as the types guide says.
   Before, it read the modifier from the wrong node and bridged `vararg tags: String` as a single
   value (#1652).
