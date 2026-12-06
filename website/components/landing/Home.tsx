@@ -254,6 +254,37 @@ export default function Home({ hero, install, locale = 'en' }: { hero: React.Rea
         </div>
       </section>
 
+      <section className="section" aria-labelledby="vs-title">
+        <div className="wrap">
+          <Head id="vs-title" title={m.vsTitle} desc={m.vsDesc} locale={locale} />
+          <div className="vs-wrap">
+            <table className="vs">
+              <thead>
+                <tr>
+                  {m.vsHead.map((h, i) => (
+                    <th key={i} scope="col">{h}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {m.vsRows.map(([k, a, b]) => (
+                  <tr key={k}>
+                    <th scope="row">{k}</th>
+                    <td data-label={m.vsHead[1]}>{a}</td>
+                    <td data-label={m.vsHead[2]}>
+                      <Rich text={b} locale={locale} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="vs-more">
+            <a href={L('/verify')}>{m.vsLink}</a>
+          </p>
+        </div>
+      </section>
+
       <section className="section" aria-labelledby="demo-title">
         <div className="wrap">
           <Head id="demo-title" title={m.demoTitle} desc={m.demoDesc} locale={locale} />

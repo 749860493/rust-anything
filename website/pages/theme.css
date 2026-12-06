@@ -398,3 +398,76 @@
 .void-md td:first-child > img + img {
   margin-inline-start: -2px;
 }
+
+.verify-table {
+  width: 100%;
+  min-width: 860px;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+.verify-table th,
+.verify-table td {
+  padding: 14px 14px 14px 0;
+  text-align: start;
+  vertical-align: top;
+  border-bottom: 1px solid var(--line);
+}
+.verify-table thead th {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--muted);
+  border-bottom-color: var(--fg);
+}
+.verify-table tbody th {
+  width: 17%;
+  font-weight: 600;
+}
+.verify-table tbody th a {
+  color: var(--rust);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.verify-table tbody th span {
+  display: block;
+  margin-top: 4px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.verify-table td.result {
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  color: var(--good);
+}
+@media (max-width: 640px) {
+  .verify-table {
+    min-width: 0;
+  }
+  .verify-table thead {
+    display: none;
+  }
+  .verify-table tbody tr {
+    display: block;
+    padding: 16px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .verify-table tbody th,
+  .verify-table tbody td {
+    display: block;
+    width: auto;
+    padding: 0;
+    border: 0;
+    background: none;
+  }
+  .verify-table tbody td {
+    margin-top: 10px;
+  }
+  .verify-table tbody td::before {
+    content: attr(data-label);
+    display: block;
+    font-family: var(--font-sans);
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--muted);
+  }
+}
