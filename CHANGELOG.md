@@ -214,6 +214,9 @@
   counted, so these were bridged with one recorded moment (#1578, #1828 by @luciertanner).
 - `enable` prints a loosened comparison once in its text output. The same line is still kept in
   the notes `--json`, `rust/audit.jsonl` and `log` report (#1713).
+- `setup --remove` says `rust-anything is not set up for <agents>` when every removal result is
+  `absent`, including a dry run, instead of `Removed rust-anything from <agents>`; a run that
+  removes at least one file still says `Removed ...` (#1659).
 - `bridge` on Ruby gives `bool` to a parameter or return typed the YARD way as `[true, false]` or
   `[TrueClass, FalseClass]`, as it does for `[Boolean]`, and `record` calls it with `true` and
   `false` only. Before, the parts mapped to `boolean | boolean`, the port took a
