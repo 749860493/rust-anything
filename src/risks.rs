@@ -502,6 +502,17 @@ impl Risk {
                     lang = lang.name(),
                 ))
             }
+            (Self::ClockAndRandom, lang) if !matches!(lang, Lang::Ts | Lang::Python) => {
+                Cow::Owned(format!(
+                    "Results that depend on the time or on random numbers differ on every run, so \
+                     a recording cannot pin them down, and `record` cannot fix the clock or the \
+                     seed of a {lang} original. `bridge` keeps a function that takes nothing and \
+                     reads the clock or randomness in {lang}, since its one recorded case is one \
+                     moment. For the others, pass the time and the seed in as parameters, so the \
+                     same arguments give the same result in the original and in the port.",
+                    lang = lang.name(),
+                ))
+            }
             _ => Cow::Borrowed(self.guidance()),
         }
     }

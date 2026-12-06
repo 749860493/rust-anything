@@ -554,4 +554,30 @@ mod tests {
         let neutral = Risk::DivisionSemantics.guidance_for(Lang::Swift);
         assert_eq!(neutral, Risk::DivisionSemantics.guidance());
     }
+
+    #[test]
+    fn only_languages_pin_clock_covers_are_told_to_use_it() {
+        for lang in [Lang::Ts, Lang::Python] {
+            let text = Risk::ClockAndRandom.guidance_for(lang);
+            assert!(text.contains("--pin-clock"), "{lang:?}: {text}");
+        }
+        for lang in [
+            Lang::Go,
+            Lang::Ruby,
+            Lang::Java,
+            Lang::Kotlin,
+            Lang::C,
+            Lang::Csharp,
+            Lang::Php,
+            Lang::Powershell,
+            Lang::Swift,
+        ] {
+            let text = Risk::ClockAndRandom.guidance_for(lang);
+            for js in ["--pin-clock", "Date.now()", "time.time"] {
+                assert!(!text.contains(js), "{lang:?}: {js} in {text}");
+            }
+            assert!(text.contains("takes nothing"), "{lang:?}: {text}");
+            assert!(text.contains("as parameters"), "{lang:?}: {text}");
+        }
+    }
 }

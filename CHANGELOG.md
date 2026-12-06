@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `analyze` on Go, Ruby, Java, Kotlin, C, C#, PHP, PowerShell and Swift gives "Clock and random
+  numbers" its own text: `bridge` keeps a function that takes nothing and reads the clock or
+  randomness in the source language, and the fix is to pass the time and the seed in as
+  parameters. Before, it told every language to record with `record --pin-clock`, which refuses
+  anything but TS/JS with the napi bridge and Python, and named `Date.now()` and `time.time`
+  (#1345).
 - Source: the doc comment of `observes` in `src/lang/effects.rs` names both places a no-op port
   of a mutator and of a printer is planted: `tests/post_call_state.rs` for TS, Python and Ruby,
   and the `*_changes_the_callers_*` tests in `tests/native.rs` for Go, Java, PHP, C# and Kotlin.
