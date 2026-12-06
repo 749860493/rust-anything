@@ -294,8 +294,14 @@ pub(crate) fn generate_cases_salted(
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
+        let unsigned = if manifest.language == crate::lang::Lang::Swift {
+            swift_unsigned_traps(&f.params, &base)
+        } else {
+            Vec::new()
+        };
         for args in trap_args(&f.params, &base, regex)
             .into_iter()
+            .chain(unsigned)
             .filter(|_| salt == 0)
         {
             let args = Value::Array(args);
@@ -2468,6 +2474,52 @@ pub(crate) fn trap_values(t: &RType) -> Vec<Value> {
     }
 }
 
+/// Values above `i64::MAX` for each Swift `UInt` or `UInt64` parameter, one at a time, then in all
+/// of them at once, the other arguments as in `base`: the generator draws only `i64` values.
+pub fn swift_unsigned_traps(
+    params: &[crate::ts::exports::Param],
+    base: &[Value],
+) -> Vec<Vec<Value>> {
+    let wide: Vec<usize> = params
+        .iter()
+        .enumerate()
+        .filter(|(i, p)| {
+            *i < base.len()
+                && p.native_type
+                    .as_deref()
+                    .and_then(crate::codegen_swift::unsigned_port_type)
+                    .as_deref()
+                    == Some("u64")
+        })
+        .map(|(i, _)| i)
+        .collect();
+    let values = [
+        1u64 << 63,
+        (1u64 << 63) + 1,
+        12_345_678_901_234_567_890,
+        u64::MAX - 1,
+        u64::MAX,
+    ];
+    let mut out = Vec::new();
+    for &i in &wide {
+        for v in values {
+            let mut args = base.to_vec();
+            args[i] = json!(v);
+            out.push(args);
+        }
+    }
+    if wide.len() > 1 {
+        for v in [u64::MAX, (1u64 << 63) + 1] {
+            let mut args = base.to_vec();
+            for &i in &wide {
+                args[i] = json!(v);
+            }
+            out.push(args);
+        }
+    }
+    out
+}
+
 /// Every trap value in every parameter, one at a time, the other arguments as in `base`.
 /// Structured parameters (objects with a known shape) are left as generated.
 pub fn trap_args(
@@ -4325,6 +4377,56 @@ writeFileSync(outPath, JSON.stringify(summary, null, 2))
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn swift_unsigned_parameters_get_values_above_i64_max() {
+        let param = |name: &str, native: &str| crate::ts::exports::Param {
+            name: name.into(),
+            ts_type: "int".into(),
+            native_type: Some(native.into()),
+            ..Default::default()
+        };
+        let params = vec![
+            param("a", "UInt64"),
+            param("b", "Swift.UInt"),
+            param("c", "Int"),
+        ];
+        let base = vec![
+            serde_json::json!(1),
+            serde_json::json!(2),
+            serde_json::json!(3),
+        ];
+        let traps = super::swift_unsigned_traps(&params, &base);
+        for v in [
+            serde_json::json!(9_223_372_036_854_775_808u64),
+            serde_json::json!(u64::MAX),
+        ] {
+            for i in 0..2 {
+                assert!(
+                    traps
+                        .iter()
+                        .any(|t| t[i] == v && t[2] == serde_json::json!(3)),
+                    "{v} in slot {i}: {traps:?}"
+                );
+            }
+            assert!(
+                traps.iter().all(|t| t[2] == serde_json::json!(3)),
+                "{traps:?}"
+            );
+        }
+        assert!(
+            traps
+                .iter()
+                .any(|t| t[0].as_u64() > Some(i64::MAX as u64)
+                    && t[1].as_u64() > Some(i64::MAX as u64)),
+            "{traps:?}"
+        );
+        let signed = vec![param("c", "Int"), param("d", "UInt32")];
+        assert!(
+            super::swift_unsigned_traps(&signed, &[serde_json::json!(1), serde_json::json!(2)])
+                .is_empty()
+        );
+    }
+
     #[test]
     fn the_dropped_inputs_message_reads_as_one_sentence() {
         let dropped = [super::DroppedCase {

@@ -394,6 +394,81 @@ fn inputs_out_of_a_small_integer_range_are_inapplicable_not_dropped() {
 }
 
 #[test]
+fn unsigned_parameters_record_and_diff_above_i64_max() {
+    if !common::have("swiftc") {
+        return;
+    }
+    let root = common::Scratch::new(
+        std::env::temp_dir().join(format!("rust-anything-swift-mix-{}", std::process::id())),
+    );
+    std::fs::create_dir_all(root.join("Sources/Mix")).unwrap();
+    std::fs::write(
+        root.join("Package.swift"),
+        "// swift-tools-version:5.9\nimport PackageDescription\n\n\
+         let package = Package(name: \"Mix\", targets: [.target(name: \"Mix\")])\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("Sources/Mix/Mix.swift"),
+        "public func mix(_ a: UInt64, _ b: UInt64) -> UInt64 {\n    return a &+ b &* 31\n}\n",
+    )
+    .unwrap();
+    let dir = root.join("rust/mix-rs");
+    bridge::bridge(&bridge::Options {
+        unit: "Sources/Mix/Mix.swift",
+        name: Some("mix-rs".into()),
+        ..options(&root, &dir, Vec::new())
+    })
+    .unwrap();
+    let recorded = harness::record(&RecordOptions {
+        crate_dir: &dir,
+        count: 10,
+        inputs: None,
+        module: None,
+        resolve_from: None,
+        node_args: &[],
+        sandbox: false,
+    })
+    .unwrap();
+    assert!(recorded.dropped.is_empty(), "{recorded:?}");
+    let cases = std::fs::read_to_string(dir.join("cases.jsonl")).unwrap();
+    let wide: Vec<serde_json::Value> = cases
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+        .filter(|c| {
+            c["args"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|v| v.as_u64() > Some(i64::MAX as u64)))
+        })
+        .collect();
+    assert!(!wide.is_empty(), "{recorded:?}\n{cases}");
+    for c in &wide {
+        let a = c["args"][0].as_u64().unwrap();
+        let b = c["args"][1].as_u64().unwrap();
+        assert_eq!(
+            c["ok"].as_u64(),
+            Some(a.wrapping_add(b.wrapping_mul(31))),
+            "{c}"
+        );
+    }
+    port(
+        &dir,
+        "pub fn mix(a: u64, b: u64) -> Result<u64, String> {\n    Ok(a.wrapping_add(b.wrapping_mul(31)))\n}\n",
+    );
+    let out = diff(&dir);
+    assert_eq!(out.failed, 0, "{:?}", out.mismatches);
+    port(
+        &dir,
+        "pub fn mix(a: u64, b: u64) -> Result<u64, String> {\n    \
+         let a = i64::try_from(a).map_err(|e| e.to_string())?;\n    \
+         let b = i64::try_from(b).map_err(|e| e.to_string())?;\n    \
+         Ok(a.wrapping_add(b.wrapping_mul(31)) as u64)\n}\n",
+    );
+    let out = diff(&dir);
+    assert!(out.failed >= wide.len(), "{out:?}");
+}
+
+#[test]
 fn a_swift_crate_is_benched_with_a_row_per_function() {
     // Issue #1052: `bench` used to refuse Swift outright.
     if !common::have("swiftc") {

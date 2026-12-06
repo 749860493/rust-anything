@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `record` on Swift sends values above `i64::MAX` (`2^63`, `2^63 + 1`, `u64::MAX` and others) to
+  each `UInt` and `UInt64` parameter, one parameter at a time and then all of them at once, so the
+  recording holds the upper half of their range and a port that works in `i64` inside fails
+  `diff`. Before, record drew only `i64` values, and a port that turned its `u64` arguments into
+  `i64` matched every case (#1045).
 - `bridge` on Kotlin bridges a function that takes or returns `ArrayList`, `HashMap` (string keys)
   or `LinkedHashSet`, as Java does, and the generated Java wrapper keeps the concrete types
   (`ArrayList<Integer>`, `HashMap<String, Integer>`, `LinkedHashSet<String>`). The binary wire's
