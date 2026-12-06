@@ -1487,7 +1487,7 @@ fn run() -> Result<ExitCode> {
             );
             anyhow::ensure!(
                 !sandbox || !from_tests,
-                rust_anything::from_tests::NOT_SANDBOXED
+                rust_anything::from_tests::not_sandboxed("--sandbox", "--from-tests")
             );
             anyhow::ensure!(
                 from_tests || test_command.is_empty(),

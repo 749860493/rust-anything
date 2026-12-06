@@ -587,6 +587,8 @@ const FAILURES: &[FailureKind] = &[
                 && (t.contains("` must be ")
                     || t.contains("` needs `")
                     || t.contains("cannot be combined with")
+                    || t.contains("` does not combine with `")
+                    || t.contains("` covers ")
                     || t.contains("needs profile")
                     || t.contains("need profile"))
         },
@@ -1604,7 +1606,7 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             );
             anyhow::ensure!(
                 !sandbox || test_command.is_empty(),
-                crate::from_tests::NOT_SANDBOXED
+                crate::from_tests::not_sandboxed("sandbox", "test_command")
             );
             let mut _run_inputs = crate::from_tests::RunInputsGuard::new(&crate_dir);
             let mut captured_inputs = None;
@@ -1661,7 +1663,7 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                     manifest.save(&crate_dir)?;
                 }
                 let helper = match pin_clock {
-                    Some(on) => crate::pin::set(&crate_dir, on)?,
+                    Some(on) => crate::pin::set_as(&crate_dir, on, "pin_clock")?,
                     None => None,
                 };
                 let opts = harness::RecordOptions {
@@ -2465,6 +2467,31 @@ mod tests {
             assert_eq!(s["code"], "invalid_arguments", "{tool}: {s}");
             assert_eq!(s["retryable"], false, "{tool}: {s}");
         }
+    }
+
+    #[test]
+    fn record_refusals_of_sandbox_and_pin_clock_name_the_tool_arguments() {
+        let dir =
+            std::env::temp_dir().join(format!("ra-mcp-record-refusals-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let manifest = r#"{"schema": "rust-anything/bridge@1", "root": ".", "unit": "tally.go", "language": "go", "kind": "ffi", "crate_name": "tally-rs", "exports": []}"#;
+        std::fs::write(dir.join(bridge::MANIFEST), manifest).unwrap();
+        for arguments in [
+            json!({ "crate": &dir, "pin_clock": true }),
+            json!({ "crate": &dir, "sandbox": true, "test_command": ["go", "test"] }),
+        ] {
+            let s = &tool_call("record", arguments.clone())["structuredContent"];
+            let message = s["message"].as_str().unwrap_or_default();
+            assert_eq!(s["code"], "invalid_arguments", "{arguments}: {s}");
+            assert!(!message.contains("--"), "{arguments}: {s}");
+            for (key, _) in arguments.as_object().unwrap() {
+                if key != "crate" {
+                    assert!(message.contains(&format!("`{key}`")), "{arguments}: {s}");
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3488,6 +3515,18 @@ mod tests {
             ),
             (
                 "`port` must be a non-negative integer, not \"8080\"",
+                "invalid_arguments",
+                false,
+                None,
+            ),
+            (
+                "`sandbox` does not combine with `test_command`: the project's own test suite would run outside the sandbox (and TS/JS capture edits the unit's files for the run). Use one or the other",
+                "invalid_arguments",
+                false,
+                None,
+            ),
+            (
+                "`pin_clock` covers TS/JS units with the napi bridge and Python units; this crate is Go with a JSON dispatcher bridge",
                 "invalid_arguments",
                 false,
                 None,

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The MCP `record` tool refuses `sandbox` with `test_command`, and `pin_clock` on a crate it
+  does not cover, as `code: invalid_arguments`, naming its own arguments: "`sandbox` does not
+  combine with `test_command`" and "`pin_clock` covers TS/JS units with the napi bridge and Python
+  units". Before, both came back as `code: failed` and named the CLI flags `--sandbox`,
+  `--from-tests` and `--pin-clock`, which the tool does not have. The CLI keeps its flag names
+  (#1587).
 - The MCP `diff`, `fuzz` and `bench` tools on a crate that was never built answer `code:
   not_built` with `next: "rust-anything build <crate>"`, as they do for a build older than the
   sources. Before, they answered `code: failed` with no next step (#1616).

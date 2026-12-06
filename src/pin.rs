@@ -66,6 +66,12 @@ pub fn load(crate_dir: &Path) -> Result<Option<Pin>> {
 /// Turns pinning on (keeping values already chosen) or off. Turning it on writes the port's
 /// helper when the crate has none yet, and returns its path then.
 pub fn set(crate_dir: &Path, on: bool) -> Result<Option<PathBuf>> {
+    set_as(crate_dir, on, "--pin-clock")
+}
+
+/// `set`, naming the option as the caller spells it: `--pin-clock` on the command line,
+/// `pin_clock` for the MCP tool.
+pub fn set_as(crate_dir: &Path, on: bool, flag: &str) -> Result<Option<PathBuf>> {
     let path = crate_dir.join(FILE);
     if !on {
         if path.exists() {
@@ -81,7 +87,7 @@ pub fn set(crate_dir: &Path, on: bool) -> Result<Option<PathBuf>> {
             Kind::Napi | Kind::Wasm | Kind::Pyo3 => format!("the {label}"),
         };
         bail!(
-            "`--pin-clock` covers TS/JS units with the napi bridge and Python units; this crate is {} with {} bridge",
+            "`{flag}` covers TS/JS units with the napi bridge and Python units; this crate is {} with {} bridge",
             manifest.language.name(),
             bridge
         );
