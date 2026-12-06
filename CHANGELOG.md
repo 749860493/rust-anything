@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `app record` publishes a recording in one step: it writes the case files, `rust-anything.json`,
+  the `--fresh` snapshot and the case metadata into a copy of the cases folder, then swaps that copy
+  in. A failure on the way (a full disk, a file it cannot write) leaves the previous recording as it
+  was, a failed refresh of the lifted app's test puts the previous recording back, and if that fails
+  too the error names the folder that holds each recording. Before, each part was published on its
+  own, so a failure between them left a recording that mixed two runs (#1118).
 - Tests: the Python import resolver's speed test counts the paths it scans instead of timing
   itself, at 250 and 1,000 files, so a loaded machine cannot fail it and a resolver that scans every
   path per import still does. Before, it failed whenever 10,000 imports took more than 5 s (#1058).

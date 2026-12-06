@@ -2001,6 +2001,7 @@ pub(crate) fn record(
     norm: &Normalizers,
     opts: &RecordOptions,
     files: Option<&Path>,
+    cases: &Path,
 ) -> Result<RecordOutcome> {
     let skipped_lines = std::cell::RefCell::new(Vec::new());
     let examples = app::scan_examples(repo, |line, doc_dir| {
@@ -2093,7 +2094,7 @@ pub(crate) fn record(
     let one = run_all(&config.run, &launch, repo, fixed, &reqs, timeout)?;
     let two = run_all(&config.run, &launch, repo, fixed, &reqs, timeout)?;
 
-    let dir = app::cases_dir(repo).join(HTTP_DIR);
+    let dir = cases.join(HTTP_DIR);
     let mut outcome = RecordOutcome {
         trycmd_test: None,
         dir: dir.clone(),
