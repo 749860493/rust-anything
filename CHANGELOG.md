@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `enable` notes "1 of 215 cases accepted as a known difference" when one case is accepted
+  through `known-diffs.jsonl`, and keeps "known differences" for two or more. Before, it said
+  "known differences" for one case on the terminal, in `enable --json`'s `notes` and in
+  `rust/audit.jsonl` (#1712).
 - `record`'s message for generated inputs missing from the recording reads "so no port is ever
   checked against them:" with one space. Before, ten spaces sat in the middle of the sentence, in
   the error and in the `--allow-dropped` warning (#1716).
