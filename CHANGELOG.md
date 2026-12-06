@@ -912,6 +912,10 @@
   @iyazici00).
 - Python replay observes changes to dictionary insertion order in arguments. Re-record Python
   cases that only changed key order. `--ignore-key-order` still permits a different order.
+- A Python bridge raises a port's `Err("KeyError: 'D'")` as `KeyError('D')`, so its message is
+  `'D'`, as the original's is. Before, the bridge passed the quoted text on and Python quoted it
+  again, so after `record --messages` every recorded `KeyError` failed `diff` with `"'D'"`
+  (#1859).
 
 ## 5.1.1 (2026-12-02)
 
