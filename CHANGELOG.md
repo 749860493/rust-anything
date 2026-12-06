@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `spec check` names a failing stdout or stderr by where it first differs ("at stdout, line 2
+  (lines missing), ..."), on the failing line and in `Next:`. Before, it showed the first line of
+  the diff, which could be a line the app printed right, so the reader could not tell what was
+  wrong (#1718, #1821 by @luciertanner).
 - `obligations waive` and `obligations attest` write the ADR in the singular for one item and in the
   plural for two or more: "no longer stops on it ... make it block again", "this family", and "the
   families as they are listed today ... the ledger of any of them". Before, a waive of one
