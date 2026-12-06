@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `obligations waive` and `obligations attest` write the ADR in the singular for one item and in the
+  plural for two or more: "no longer stops on it ... make it block again", "this family", and "the
+  families as they are listed today ... the ledger of any of them". Before, a waive of one
+  obligation said "them" and an attest of one family said "these families", while an attest of two
+  or more said "the family" (#1724, #1820 by @luciertanner).
 - `shadow` on a Java or Kotlin crate tells you to compile the shadow classes with the originals and
   `<crate>/java/rustanything`, the folder `bridge` wrote. Before, it said `java/rust-anything`,
   which does not exist (#1715, #1819 by @luciertanner).
