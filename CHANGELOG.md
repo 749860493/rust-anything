@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `shadow` on Go names each function's parameters `raArg0`, `raArg1`, ... as the wrapper does,
+  so a parameter named `port`, `orig` or `mode` no longer hides the shadow's own names. Before,
+  `Join(host string, port int)` gave a shadow package that did not build ("port.Join undefined"),
+  and `Label(mode string, ...)` built but read its argument as the switch, so `Label("new", x)` ran
+  only the port whatever `RUST_ANYTHING_MODE` said (#1626).
 - `app record` publishes a recording in one step: it writes the case files, `rust-anything.json`,
   the `--fresh` snapshot and the case metadata into a copy of the cases folder, then swaps that copy
   in. A failure on the way (a full disk, a file it cannot write) leaves the previous recording as it
