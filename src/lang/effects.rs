@@ -518,6 +518,13 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "CFAbsoluteTimeGetCurrent(",
             "DispatchTime.now(",
             "mach_absolute_time(",
+            "Date(timeIntervalSinceNow:",
+            "Date.timeIntervalSinceReferenceDate",
+            "ContinuousClock.now",
+            "ContinuousClock().now",
+            "SuspendingClock.now",
+            "SuspendingClock().now",
+            "time(nil)",
         ],
         Lang::C => &[
             "time(",
@@ -2389,6 +2396,31 @@ mod tests {
                 why.as_deref().is_some_and(|w| w.contains("environment")),
                 "{lang:?}: {why:?}"
             );
+        }
+        // The Swift clock: now plus an offset, the reference-date property, the Swift 5.7
+        // clocks and the C `time(nil)` (#1578).
+        for body in [
+            "return Date(timeIntervalSinceNow: 60).timeIntervalSince1970",
+            "return Date.timeIntervalSinceReferenceDate",
+            "return String(describing: ContinuousClock.now)",
+            "return String(describing: ContinuousClock().now)",
+            "return String(describing: SuspendingClock.now)",
+            "return String(describing: SuspendingClock().now)",
+            "return time(nil)",
+        ] {
+            let code = format!("public func f() -> Double {{\n    {body}\n}}");
+            assert!(reason(Lang::Swift, &[], &code).is_some(), "{body}");
+        }
+        // A fixed date from the argument, and an instance property, are not the clock.
+        for body in [
+            "return Date(timeIntervalSince1970: x).timeIntervalSince1970",
+            "return Date(timeIntervalSinceReferenceDate: x).timeIntervalSince1970",
+            "return when.timeIntervalSinceReferenceDate",
+            "return someDate.timeIntervalSinceReferenceDate",
+            "return runtime(nil)",
+        ] {
+            let code = format!("public func f() -> Double {{\n    {body}\n}}");
+            assert_eq!(reason(Lang::Swift, &[], &code), None, "{body}");
         }
         // A longer name is another member or variable (#1576).
         assert_eq!(
