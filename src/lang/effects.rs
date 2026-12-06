@@ -1511,6 +1511,14 @@ pub fn reason(lang: Lang, params: &[&str], code: &str) -> Option<String> {
 /// from the clock (#1404). `code` is `raw` blanked and lowered byte for byte, so a quote seen in
 /// `code` opens the literal at the same place in `raw`.
 fn powershell_time_only(raw: &str, code: &str) -> Option<String> {
+    powershell_time_only_at(raw, code)
+        .into_iter()
+        .next()
+        .map(|(_, what)| what)
+}
+
+fn powershell_time_only_at(raw: &str, code: &str) -> Vec<(usize, String)> {
+    let mut hits = Vec::new();
     // Arguments may continue on the next line after `(` or `,`.
     let ws = |s: &str| s.trim_start_matches(char::is_whitespace).len();
     for ty in ["[system.datetime]", "[datetime]"] {
@@ -1570,11 +1578,11 @@ fn powershell_time_only(raw: &str, code: &str) -> Option<String> {
                 is_time_only(value)
             };
             if time_only {
-                return Some(what);
+                hits.push((i, what));
             }
         }
     }
-    None
+    hits
 }
 
 /// `DateTime.Parse("09:00")` and `DateTimeOffset.Parse("09:00")`: a .NET parse of a string with a
@@ -1896,6 +1904,14 @@ pub fn scan_risks(lang: Lang, source: &str, facts: &mut crate::ts::scan::FileFac
     } else {
         ""
     };
+    let powershell_time_only_lines: Vec<usize> = if lang == Lang::Powershell {
+        powershell_time_only_at(source, &code)
+            .into_iter()
+            .map(|(at, _)| code[..at].matches('\n').count())
+            .collect()
+    } else {
+        Vec::new()
+    };
     for (n, line) in code.lines().enumerate() {
         let line_no = u32::try_from(n + 1).unwrap_or(u32::MAX);
         let (hay, prefix_len) = if lang == Lang::Powershell {
@@ -1907,9 +1923,7 @@ pub fn scan_risks(lang: Lang, source: &str, facts: &mut crate::ts::scan::FileFac
             (line, line.len())
         };
         let time_only = match lang {
-            Lang::Powershell => {
-                powershell_time_only(raw_lines.get(n).copied().unwrap_or(""), line).is_some()
-            }
+            Lang::Powershell => powershell_time_only_lines.contains(&n),
             Lang::Csharp => {
                 csharp_time_only(raw_lines.get(n).copied().unwrap_or(""), line).is_some()
             }
@@ -3971,6 +3985,24 @@ function f(): string {
             )
             .is_some_and(|r| r.contains("clock"))
         );
+        let facts = crate::lang::scan(
+            Lang::Powershell,
+            "x.ps1",
+            "function F {\n  [datetime]::Parse(\n    '09:00')\n}\n",
+        );
+        assert_eq!(facts.risks.get(&Risk::ClockAndRandom), Some(&vec![2]));
+        let facts = crate::lang::scan(
+            Lang::Powershell,
+            "Hours.psm1",
+            "function Get-Opening {\n    return [datetime]::Parse(\n        '09:00').Ticks\n}\n\nfunction Get-Closing {\n    return [datetime]::Parse('17:30').Ticks\n}\n\nfunction Get-Double {\n    param([int]$X)\n    return $X * 2\n}\n",
+        );
+        assert_eq!(facts.risks.get(&Risk::ClockAndRandom), Some(&vec![2, 7]));
+        let facts = crate::lang::scan(
+            Lang::Powershell,
+            "x.ps1",
+            "function F {\n  [datetime]::ParseExact(\n    '0900',\n    'HHmm', $null)\n}\n",
+        );
+        assert_eq!(facts.risks.get(&Risk::ClockAndRandom), Some(&vec![2]));
         // A time with no date takes today's date, and a space after `::` is the same member (#1404).
         for code in [
             "function F { [datetime]::Parse('09:00') }\n",

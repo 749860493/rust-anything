@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `analyze` on PowerShell lists a time-only `[datetime]::Parse(` or `ParseExact(` whose string is
+  on a later line under "Clock and random numbers", on the line of `[datetime]`, as `bridge`
+  already kept the function. Before, `analyze` read one line at a time and missed it (#1450).
 - `bridge` on Ruby gives a function that calls `printf`, `putc` or `p` a `stdout` parameter, as it
   does for `puts`, with or without parentheses. `p` counts only as a call (`p x`, `p(x)`): a local
   named `p` (`p = 1`, `p.name`, `p == q`, `for p in ps`) is not a print. Before, the port of such a
