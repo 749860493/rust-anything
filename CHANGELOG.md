@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The MCP `bridge` and `refresh` tools refuse a `batch` they cannot take as `code:
+  invalid_arguments`, naming their own argument: "`batch` `Add` must be written as
+  function:param" and "`batch` is not available for PHP units yet". Before, both came back as
+  `code: failed` and named `--batch`, a flag the tools do not have. The CLI keeps `--batch`, and
+  says "`--batch` `Add` must be written as function:param" where it said "`--batch Add`: write it
+  as function:param" (#1619).
 - The MCP `record` tool refuses `sandbox` with `test_command`, and `pin_clock` on a crate it
   does not cover, as `code: invalid_arguments`, naming its own arguments: "`sandbox` does not
   combine with `test_command`" and "`pin_clock` covers TS/JS units with the napi bridge and Python

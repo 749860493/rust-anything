@@ -589,6 +589,7 @@ const FAILURES: &[FailureKind] = &[
                     || t.contains("cannot be combined with")
                     || t.contains("` does not combine with `")
                     || t.contains("` covers ")
+                    || t.contains("` is not available for ")
                     || t.contains("needs profile")
                     || t.contains("need profile"))
         },
@@ -1559,7 +1560,7 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             let allocator = allocator_arg(args)?;
             let end_state = end_state_arg(args)?;
             let force = opt_bool(args, "force")?.unwrap_or(false);
-            let outcome = bridge::bridge(&bridge::Options {
+            let options = bridge::Options {
                 root: &root,
                 unit: &req_string(args, "unit")?,
                 kind,
@@ -1571,7 +1572,8 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 batch: strings("batch")?,
                 as_json: strings("as_json")?,
                 allocator,
-            })?;
+            };
+            let outcome = bridge::bridge_as(&options, "batch")?;
             if let Some(end_state) = end_state {
                 bridge::set_end_state(&outcome.crate_dir, end_state)?;
             }
@@ -1706,7 +1708,7 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             serde_json::to_value(if batch.is_empty() {
                 bridge::refresh(&crate_dir)?
             } else {
-                bridge::add_batches(&crate_dir, &batch)?
+                bridge::add_batches_as(&crate_dir, &batch, "batch")?
             })?
         }
         "profile" => {
@@ -2586,6 +2588,43 @@ mod tests {
             assert_eq!(s["retryable"], false, "{s}");
             assert_eq!(s["message"], "`keep` must be an array of strings", "{s}");
         }
+    }
+
+    #[test]
+    fn a_batch_the_tool_refuses_names_batch_and_is_invalid_arguments() {
+        let dir = std::env::temp_dir().join(format!("ra-mcp-batch-name-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (go, php, calc) = (dir.join("tally-rs"), dir.join("calc-rs"), dir.join("calc"));
+        for crate_dir in [&go, &php, &calc] {
+            std::fs::create_dir_all(crate_dir).unwrap();
+        }
+        let manifest = |unit: &str, language: &str| {
+            format!(
+                r#"{{"schema": "rust-anything/bridge@1", "root": ".", "unit": "{unit}", "language": "{language}", "kind": "ffi", "crate_name": "x-rs", "exports": []}}"#
+            )
+        };
+        std::fs::write(go.join(bridge::MANIFEST), manifest("tally.go", "go")).unwrap();
+        std::fs::write(php.join(bridge::MANIFEST), manifest("calc.php", "php")).unwrap();
+        std::fs::write(
+            calc.join("calc.php"),
+            "<?php\nfunction add(int $a, int $b): int { return $a + $b; }\n",
+        )
+        .unwrap();
+        for (tool, arguments) in [
+            ("refresh", json!({ "crate": &go, "batch": ["Add"] })),
+            ("refresh", json!({ "crate": &php, "batch": ["add:a"] })),
+            (
+                "bridge",
+                json!({ "root": &calc, "unit": "calc.php", "batch": ["add:a"] }),
+            ),
+        ] {
+            let s = &tool_call(tool, arguments.clone())["structuredContent"];
+            let message = s["message"].as_str().unwrap_or_default();
+            assert_eq!(s["code"], "invalid_arguments", "{tool} {arguments}: {s}");
+            assert!(message.starts_with("`batch`"), "{tool} {arguments}: {s}");
+            assert!(!message.contains("--"), "{tool} {arguments}: {s}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

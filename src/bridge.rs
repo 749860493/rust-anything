@@ -1855,19 +1855,19 @@ fn js_lib_rs(m: &Manifest, api: &codegen::PortApi, modules: &codegen::Modules) -
     ) + &crate::codegen_tswire::napi_rs(m, api))
 }
 
-fn parse_batches(specs: &[String]) -> Result<Vec<crate::codegen_batch::Batch>> {
+fn parse_batches(specs: &[String], flag: &str) -> Result<Vec<crate::codegen_batch::Batch>> {
     specs
         .iter()
         .map(|s| {
             crate::codegen_batch::Batch::parse(s)
-                .with_context(|| format!("`--batch {s}`: write it as function:param"))
+                .with_context(|| format!("`{flag}` `{s}` must be written as function:param"))
         })
         .collect()
 }
 
 /// Fails when `lang` or `kind` has no batch generator yet, so `bridge` and `refresh --batch`
-/// refuse `--batch` in one place with the same message.
-fn ensure_batch_support(lang: crate::lang::Lang, kind: Kind) -> Result<()> {
+/// refuse `--batch` in one place with the same message, naming it `flag`.
+fn ensure_batch_support(lang: crate::lang::Lang, kind: Kind, flag: &str) -> Result<()> {
     use crate::lang::Lang;
     let unsupported = match lang {
         Lang::C | Lang::Php | Lang::Csharp | Lang::Powershell | Lang::Swift => Some(lang.name()),
@@ -1875,20 +1875,26 @@ fn ensure_batch_support(lang: crate::lang::Lang, kind: Kind) -> Result<()> {
         _ => None,
     };
     if let Some(name) = unsupported {
-        bail!("`--batch` is not available for {name} units yet");
+        bail!("`{flag}` is not available for {name} units yet");
     }
     Ok(())
 }
 
 /// Adds batch classes to a bridged crate, then regenerates its bindings.
 pub fn add_batches(crate_dir: &Path, specs: &[String]) -> Result<Refreshed> {
+    add_batches_as(crate_dir, specs, "--batch")
+}
+
+/// `add_batches`, naming the option as the caller spells it: `--batch` on the command line,
+/// `batch` for the MCP tool.
+pub fn add_batches_as(crate_dir: &Path, specs: &[String], flag: &str) -> Result<Refreshed> {
     let path = crate_dir.join(MANIFEST);
     let before = std::fs::read_to_string(&path).with_context(|| format!("{}", path.display()))?;
     let mut manifest = Manifest::load(crate_dir)?;
     if !specs.is_empty() {
-        ensure_batch_support(manifest.language, manifest.kind)?;
+        ensure_batch_support(manifest.language, manifest.kind, flag)?;
     }
-    for b in parse_batches(specs)? {
+    for b in parse_batches(specs, flag)? {
         if !manifest.batches.contains(&b) {
             manifest.batches.push(b);
         }
@@ -2253,6 +2259,12 @@ fn default_crate_name(stem: &str) -> String {
 }
 
 pub fn bridge(opts: &Options) -> Result<Outcome> {
+    bridge_as(opts, "--batch")
+}
+
+/// `bridge`, naming `batch` as the caller spells it: `--batch` on the command line, `batch` for
+/// the MCP tool.
+pub fn bridge_as(opts: &Options, batch_flag: &str) -> Result<Outcome> {
     let explicit_name = opts.name.as_deref().map(validate_crate_name).transpose()?;
     let root = crate::walk::resolve_root(opts.root)?;
     let lang = opts
@@ -2330,7 +2342,7 @@ pub fn bridge(opts: &Options) -> Result<Outcome> {
         _ => Kind::Napi,
     });
     if !opts.batch.is_empty() {
-        ensure_batch_support(lang, kind)?;
+        ensure_batch_support(lang, kind, batch_flag)?;
     }
 
     let mut exports = Vec::new();
@@ -2599,7 +2611,7 @@ pub fn bridge(opts: &Options) -> Result<Outcome> {
         exports: exports.clone(),
         classes: classes.clone(),
         js_only: js_only.clone(),
-        batches: parse_batches(&opts.batch)?,
+        batches: parse_batches(&opts.batch, batch_flag)?,
         allocator: opts.allocator,
         float_tolerance: None,
         ignore_key_order: false,
