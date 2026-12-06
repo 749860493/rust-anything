@@ -323,8 +323,9 @@ A declared type wins, except `array` and `mixed`, where a phpdoc type is used wh
 | `int\|string` | `serde_json::Value` | |
 | `array{a: int}` | `serde_json::Value` | a shape is not read |
 
-A parameter with no type takes the type of its default, else `serde_json::Value`. A declared
-`callable` or class type, a parameter by reference, `...$args` and generators are refused. A
+A parameter with no type takes the type of its default, else `serde_json::Value`. A parameter
+taken by reference (`int &$n`) becomes `&mut T` in the port, and `record` keeps its value after the
+call. A declared `callable` or class type, `...$args` and generators are refused. A
 function whose default names a constant the file declares with `const`, or one imported with
 `use const`, stays in PHP: the wrapper copies neither.
 

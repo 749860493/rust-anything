@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Docs: the types guide, the website's PHP page and the skill's PHP notes say a PHP parameter
+  taken by reference (`int &$n`) is bridged, and the port takes it as `&mut`. Before, they said a
+  function with one stays in PHP, which `bridge` has not done since #1079 (#1600).
 - Docs: the Batches page (in every language) and the skill say a batch is built with
   `new FnBatch(items)` in TS and Java and with `FnBatch(items)` in Python and Kotlin. Before, they
   gave `new FnBatch(items)` for Python, a syntax error, and left Kotlin out (#1602).

@@ -1522,6 +1522,21 @@ eval('1;');
     }
 
     #[test]
+    fn a_parameter_by_reference_is_bridged_as_a_changed_argument() {
+        let fns = exports(
+            "lib.php",
+            "<?php\nfunction bump(int &$n): int { $n += 1; return $n; }\n\
+             function push_one(array &$xs): int { $xs[] = 1; return count($xs); }\n",
+        );
+        assert_eq!(fns.len(), 2);
+        assert_eq!(fns[0].name, "bump");
+        assert!(fns[0].blocker.is_none(), "{:?}", fns[0].blocker);
+        assert_eq!(fns[0].mutates, ["n"]);
+        assert!(fns[1].blocker.is_none(), "{:?}", fns[1].blocker);
+        assert_eq!(fns[1].mutates, ["xs"]);
+    }
+
+    #[test]
     fn a_class_is_bridged_only_when_its_public_members_are_static_methods() {
         let sources: [(&str, &str); 13] = [
             (
