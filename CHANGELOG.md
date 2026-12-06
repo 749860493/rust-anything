@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `spec check` reads a SPEC.md question written `* [ ]` or `+ [ ]` as open, as it reads `- [ ]`:
+  Markdown writes an unchecked task item with any of the three. Before, an app with a question
+  written `* [ ]` was reported done and `spec check` exited 0 (#1764 by @jakalijey).
 - `bridge` and `analyze` on Ruby read `rand` without parentheses as randomness: `rand 1..6`,
   `rand < 0.5`, `rand * 10` and a bare `rand`, as `rand(1..6)` was. A longer name (`brand`,
   `rand_seed`), another receiver (`x.rand`, `Foo.rand 6`), a `rand:` keyword, a `:rand` symbol and
