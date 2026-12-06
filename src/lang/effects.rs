@@ -493,6 +493,15 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "get-date",
             "get-random",
             "new-guid",
+            "[guid]::newguid(",
+            "[system.guid]::newguid(",
+            "[random]::new(",
+            "[system.random]::new(",
+            "new-object system.random",
+            "[diagnostics.stopwatch]::gettimestamp(",
+            "[system.diagnostics.stopwatch]::gettimestamp(",
+            "[diagnostics.stopwatch]::startnew(",
+            "[system.diagnostics.stopwatch]::startnew(",
             "[datetime]::now",
             "[datetime]::utcnow",
             "[datetime]::today",
@@ -831,9 +840,13 @@ fn is_ident(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 
-/// Calls that read the clock only with no arguments: Ruby's `Time.new` is now, `Time.new(2000, 1, 1)`
-/// is a fixed date.
-const NOW_WITHOUT_ARGUMENTS: &[&str] = &["Time.new"];
+/// Calls with a clock or random default that an explicit date or seed replaces.
+const NOW_WITHOUT_ARGUMENTS: &[&str] = &[
+    "Time.new",
+    "[random]::new(",
+    "[system.random]::new(",
+    "new-object system.random",
+];
 
 /// Members whose name is exactly this much: a longer identifier names another property.
 const WHOLE_MEMBERS: &[&str] = &[
@@ -2747,6 +2760,44 @@ function f(): string {
             ),
             None
         );
+    }
+
+    #[test]
+    fn powershell_dotnet_clock_and_random_reads() {
+        use crate::risks::Risk;
+
+        let cases = [
+            ("[GUID]:: NewGuid()", true),
+            ("[System.Guid]::NewGuid()", true),
+            ("[Random]::new().Next(6)", true),
+            ("[System.Random]::new().Next(6)", true),
+            ("(New-Object System.Random).Next(6)", true),
+            ("[Diagnostics.Stopwatch]::StartNew()", true),
+            ("[System.Diagnostics.Stopwatch]::GetTimestamp()", true),
+            ("[System.Random]::new(42).Next(6)", false),
+            ("(New-Object System.Random -ArgumentList 42).Next(6)", false),
+            ("[Diagnostics.Stopwatch]::IsHighResolution", false),
+            ("New-Object System.Randomizer", false),
+            ("'[GUID]::NewGuid()'", false),
+        ];
+        for (expression, reads) in cases {
+            let code = format!("function F {{ return {expression} }}");
+            let why = reason(Lang::Powershell, &[], &code);
+            assert_eq!(
+                why.as_deref()
+                    .is_some_and(|s| s.contains("clock or randomness")),
+                reads,
+                "{expression}: {why:?}"
+            );
+
+            let mut facts = crate::ts::scan::FileFacts::default();
+            scan_risks(Lang::Powershell, &code, &mut facts);
+            assert_eq!(
+                facts.risks.contains_key(&Risk::ClockAndRandom),
+                reads,
+                "{expression}"
+            );
+        }
     }
 
     /// The same risk written the way each language spells it: listed, not silent.
