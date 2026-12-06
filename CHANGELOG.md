@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Docs: the Batches page (in every language) and the skill say a batch is built with
+  `new FnBatch(items)` in TS and Java and with `FnBatch(items)` in Python and Kotlin. Before, they
+  gave `new FnBatch(items)` for Python, a syntax error, and left Kotlin out (#1602).
 - `analyze` on PHP, Ruby and PowerShell words "Insertion-ordered maps and object keys" for the
   language's own ordered type and remove: PHP arrays and `unset($a[$k])`, a Ruby `Hash` and
   `Hash#delete`, a PowerShell `[ordered]` table and `.Remove(key)`, each with `shift_remove`.

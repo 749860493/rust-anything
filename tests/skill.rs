@@ -541,3 +541,31 @@ fn the_docs_name_every_language_bridge_refuses_batches_for() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_docs_build_a_python_or_kotlin_batch_without_new() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    for path in [
+        "skills/rust-anything/SKILL.md",
+        "website/pages/en/docs/concepts/batches.md",
+    ] {
+        let text = std::fs::read_to_string(root.join(path))
+            .unwrap()
+            .replace('\n', " ");
+        let after_new = text
+            .split("`new FnBatch(items)` (")
+            .nth(1)
+            .and_then(|rest| rest.split(')').next())
+            .unwrap_or_else(|| panic!("{path} says how TS builds a batch"));
+        for language in ["Python", "Kotlin"] {
+            assert!(
+                !after_new.contains(language),
+                "{path} pairs `new FnBatch` with {language}: {after_new}"
+            );
+        }
+        assert!(
+            text.contains("`FnBatch(items)` (Python, Kotlin)"),
+            "{path} does not say Python and Kotlin call `FnBatch(items)`"
+        );
+    }
+}

@@ -159,9 +159,10 @@ rust-anything bridge <repo> <unit> --batch fn:param    # or: rust-anything refre
 ```
 
 This generates a class that takes the `param` values once and keeps them in Rust:
-`new FnBatch(items)` (TS, Python, Java), `Mod::FnBatch.new(items)` (Ruby), `NewFnBatch(items)`
-(Go). Per query, `run(<other args>)` returns every result as one array, and `rank(<other args>,
-min)` returns the item indexes, best first. It runs on all cores, and errors are the original's.
+`new FnBatch(items)` (TS, Java), `FnBatch(items)` (Python, Kotlin), `Mod::FnBatch.new(items)`
+(Ruby), `NewFnBatch(items)` (Go). Per query, `run(<other args>)` returns every result as one
+array, and `rank(<other args>, min)` returns the item indexes, best first. It runs on all cores,
+and errors are the original's.
 Close the batch when done in Go and Java (finalizers are only a fallback).
 
 - Make the caller build the batch once, not per query. Map returned indexes back to items with a
