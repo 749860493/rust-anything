@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `bridge` and `analyze` on Ruby read `rand` without parentheses as randomness: `rand 1..6`,
+  `rand < 0.5`, `rand * 10` and a bare `rand`, as `rand(1..6)` was. A longer name (`brand`,
+  `rand_seed`), another receiver (`x.rand`, `Foo.rand 6`), a `rand:` keyword, a `:rand` symbol and
+  `def rand` are still not it. Before, a function that called `rand 1..6` was bridged and its
+  recording held one roll (#1748 by @jakalijey).
 - `bridge` and `analyze` on C# keep a function that reads `TimeZoneInfo.Local`,
   `CultureInfo.CurrentCulture` or `CultureInfo.CurrentUICulture` in C#, also written in full
   (`System.Globalization.CultureInfo.CurrentCulture`), as Java's `TimeZone.getDefault(` and
