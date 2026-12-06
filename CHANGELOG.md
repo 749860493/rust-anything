@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `diff` says "1 more accepted as a known difference" for one accepted case and keeps "2 more
+  accepted as known differences" for two. Before, it said "1 more accepted as known differences"
+  (#1709, #1808 by @luciertanner).
 - `enable` notes "1 of 215 cases accepted as a known difference" when one case is accepted
   through `known-diffs.jsonl`, and keeps "known differences" for two or more. Before, it said
   "known differences" for one case on the terminal, in `enable --json`'s `notes` and in
