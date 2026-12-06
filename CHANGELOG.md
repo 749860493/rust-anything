@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The MCP `enable` tool names its own argument when a failing check stops it: "`force` switches
+  it on anyway". Before, it was told about `--force`, a flag the tool does not have. The CLI
+  keeps `--force` (#1617, #1817 by @luciertanner).
 - `obligations` counts the files it does not read with the right verb: "1 .pyx file is not read" and
   "2 .pyx files are not read", the same for symlinked, UI, other-language and `testing/` files, and
   "holds 1 file" for a folder skipped by name. Before, it said "1 .pyx file(s) are not read" and
