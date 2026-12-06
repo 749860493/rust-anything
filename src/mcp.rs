@@ -646,9 +646,10 @@ const FAILURES: &[FailureKind] = &[
         // step where the CLI has said `not_recorded` all along. Matching the hint covers every site
         // that writes it, the three above included.
         matches: |t| {
-            // The hint is parenthesised in the message, so a crate path that happens to contain
-            // the sentence is not mistaken for it (review of #1645).
-            t.contains("no recorded cases") || t.contains("(run `rust-anything record` first)")
+            // The hint ends the message, so a crate path that happens to read like it is not
+            // mistaken for it (reviews of #1645 and #1766).
+            t.contains("no recorded cases")
+                || t.trim_end().ends_with("(run `rust-anything record` first)")
         },
         next: Some("rust-anything record {path}"),
         next_for_repo: None,
@@ -1237,7 +1238,7 @@ fn tool_schemas() -> Value {
         },
         {
             "name": "obligations_check",
-            "description": "Say what blocks app_lift in a repository: obligations no recorded case exercises, families that are not complete and that nobody attested, expected-output files with a `...` line, and fallbacks no case or registry entry explains. Returns the standing (rust-anything/standing@1) plus `clear`, `lift_blockers` (one sentence per group, with the command that unblocks it) and `closed_by_binding`: the obligations a person closed by hand in rust/obligations-bindings.toml, with no ADR and whatever case they named (report them next to `waived` and `attested`). An open registry is the normal answer, not an error; a decisions or bindings file that cannot be read is an error, and so is a folder with no source of a supported language, nothing listed and no recorded case. Read-only. `clear: true` means no listed blocker is left, not that the original was listed in full (an attestation is a person's word) nor that the port is right. Waiving an obligation, attesting a family and binding cases to an obligation by hand are decisions for a person, so there is no tool for them: ask the user, and never run `rust-anything obligations waive` or `attest`, or write a binding, on your own to make this clear.",
+            "description": "Say what blocks app_lift in a repository: obligations no recorded case exercises, families that are not complete and that nobody attested, expected-output files with a `...` line, and fallbacks no case or registry entry explains. Returns the standing (rust-anything/standing@1) plus `clear`, `lift_blockers` (one sentence per group, with the command that unblocks it) and `closed_by_binding`: the obligations a person closed by hand in rust/obligations-bindings.toml, with no ADR and whatever case they named (report them next to `waived` and `attested`). An open registry is the normal answer, not an error; a decisions or bindings file that cannot be read is an error, and so is a folder with no source of a supported language, nothing listed and nothing recorded (no case, no stored fallback and no bindings file). Read-only. `clear: true` means no listed blocker is left, not that the original was listed in full (an attestation is a person's word) nor that the port is right. Waiving an obligation, attesting a family and binding cases to an obligation by hand are decisions for a person, so there is no tool for them: ask the user, and never run `rust-anything obligations waive` or `attest`, or write a binding, on your own to make this clear.",
             "inputSchema": { "type": "object", "properties": {
                 "repo": { "type": "string", "description": "Repository root." },
             }, "required": ["repo"] },
@@ -1532,7 +1533,9 @@ fn call(name: &str, args: &Value) -> Result<Value> {
     };
     Ok(match name {
         "analyze" => {
-            let root = path("root")?;
+            // The folder `analyze` plans: a crate folder stands for its repository, as it does
+            // for the plan itself, the CLI title and `map` (#1743).
+            let root = crate::rules::repo_of(&path("root")?);
             let lang = lang_arg(args)?;
             let whole_app = opt_bool(args, "whole_app")?.unwrap_or(false);
             let mut report = analyze::analyze_opts(&root, lang)?;
@@ -3573,6 +3576,13 @@ mod tests {
             &json!({ "crate": "rust/slug" }),
         );
         assert_ne!(odd["code"], "no_recording", "{odd}");
+        // A path that reads like the hint inside its own parentheses is the harder shape: the
+        // message ends with the bridge hint there (review of #1766).
+        let harder = failure(
+            "no folder /tmp/(run `rust-anything record` first (run `rust-anything bridge` first)",
+            &json!({ "crate": "rust/slug" }),
+        );
+        assert_ne!(harder["code"], "no_recording", "{harder}");
         let plain = failure(
             "no cases.jsonl in rust/slug (run `rust-anything record` first)",
             &json!({ "crate": "rust/slug" }),
