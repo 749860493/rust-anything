@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Docs: the website's "Record and replay" page (in every language) lists the `<case>.removed`
+  (paths the case deleted) and `<case>.effects` (what reached the `--effects` sinks) case files,
+  names the `"remove"` field of an `--inputs` line, and says `app record` works for an app in any
+  language. Before, it left out the two files and the field and spoke of "six languages" (#1377).
 - Docs: the install guide (and the website's Install page) names `new-app.md` with `SKILL.md`,
   `whole-app.md` and the `languages/` files, both where it says what the skill is made of and
   among what the MCP server's `resources/read` returns, and the agents page says the skill follows

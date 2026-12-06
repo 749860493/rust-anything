@@ -135,3 +135,22 @@ fn website_gate_page_names_all_checks() {
         );
     }
 }
+
+#[test]
+fn website_record_replay_page_names_every_case_file_and_input() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("website/pages/en/docs/whole-apps/record-replay.md");
+    let text = std::fs::read_to_string(&path).unwrap();
+    for needle in ["`<case>.removed`", "`<case>.effects`", "\"remove\""] {
+        assert!(
+            text.contains(needle),
+            "{} is missing {needle}",
+            path.display()
+        );
+    }
+    assert!(
+        !text.contains("six languages"),
+        "{} still says six languages",
+        path.display()
+    );
+}
