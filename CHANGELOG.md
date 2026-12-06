@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `bridge` on Java and Kotlin keeps a function that calls `e.printStackTrace()` with no argument
+  in the original: it prints to standard error, as `System.err.println(e)` does. Before, a `catch`
+  that printed this way was bridged, and a port that printed nothing passed `diff`.
+  `e.printStackTrace(new PrintWriter(sw))` still prints nothing (#1755 by @jakalijey).
 - `record`, `gate`, `diff` and the other crate commands, run in a folder with crates under
   `rust/` (the repository root, where `bridge` ran), name those crates and the command to rerun:
   "no rust-anything.json in .../tally; the crate here is rust/tally-rs: pass the crate folder, as
