@@ -968,6 +968,32 @@ mod tests {
     }
 
     #[test]
+    fn removal_from_an_existing_config_without_the_entry_says_not_set_up() {
+        let home = temp_home("existing-config-without-entry");
+        let cursor = home.join(".cursor/mcp.json");
+        std::fs::create_dir_all(cursor.parent().unwrap()).unwrap();
+        let pristine = r#"{"mcpServers":{"other":{"command":"x"}}}"#;
+        std::fs::write(&cursor, pristine).unwrap();
+
+        let mut options = opts(&home, vec![Agent::Cursor]);
+        options.remove = true;
+        let report = setup(&options).unwrap();
+        assert!(!report.changes.is_empty());
+        assert!(
+            report.changes.iter().all(|c| c.action == "absent"),
+            "{:?}",
+            report.changes
+        );
+        assert!(
+            text(&report).starts_with("rust-anything is not set up for Cursor\n"),
+            "{}",
+            text(&report)
+        );
+        assert_eq!(std::fs::read_to_string(&cursor).unwrap(), pristine);
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
     fn reinstall_preserves_custom_options_for_the_same_server() {
         let home = temp_home("custom-entry");
         let cursor = home.join(".cursor/mcp.json");
