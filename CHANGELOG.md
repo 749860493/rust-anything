@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `profile` ends its advice for a hot exported function with `rust-anything bench <repo>/rust/<crate>`,
+  the folder `bridge` creates for that unit (also the `advice` of `profile --json`). Before, it
+  said a bare `rust-anything bench`, which looks for a crate in the current folder and fails with
+  `no rust-anything.json` (#1610, #1809 by @luciertanner).
 - `diff` says "1 more accepted as a known difference" for one accepted case and keeps "2 more
   accepted as known differences" for two. Before, it said "1 more accepted as known differences"
   (#1709, #1808 by @luciertanner).
