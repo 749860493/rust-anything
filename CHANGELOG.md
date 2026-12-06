@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `bridge` on PHP keeps a function whose default names a constant of its file (`$max = LIMIT`)
+  or an imported one in PHP, and names the constant in the reason. Before, it was bridged and the
+  wrapper threw "Undefined constant" when the argument was left out (#1657).
 - `record` on Swift counts inputs that do not fit a `UInt8`, `Int8`, `Int16` or `UInt32`
   parameter as not applicable, as Go, Java and C# do. Before, it counted them as dropped and
   `record` failed (#1662).

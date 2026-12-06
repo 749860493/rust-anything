@@ -320,7 +320,9 @@ A declared type wins, except `array` and `mixed`, where a phpdoc type is used wh
 | `array{a: int}` | `serde_json::Value` | a shape is not read |
 
 A parameter with no type takes the type of its default, else `serde_json::Value`. A declared
-`callable` or class type, a parameter by reference, `...$args` and generators are refused.
+`callable` or class type, a parameter by reference, `...$args` and generators are refused. A
+function whose default names a constant the file declares with `const`, or one imported with
+`use const`, stays in PHP: the wrapper copies neither.
 
 A public static method of a class crosses the bridge like a function only when the wrapper can
 replace the class's file: one declaration, no top-level code (a `define`, a `require` or a side
