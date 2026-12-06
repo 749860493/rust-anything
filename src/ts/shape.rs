@@ -13,6 +13,7 @@ use super::exports::LocalType;
 pub enum Shape {
     Str,
     Num,
+    BigInt,
     /// `int` in the type dialect.
     Int,
     Bool,
@@ -91,6 +92,7 @@ fn convert(ty: &TSType) -> Shape {
     match ty {
         TSType::TSStringKeyword(_) => Shape::Str,
         TSType::TSNumberKeyword(_) => Shape::Num,
+        TSType::TSBigIntKeyword(_) => Shape::BigInt,
         TSType::TSBooleanKeyword(_) => Shape::Bool,
         TSType::TSNullKeyword(_) => Shape::Null,
         TSType::TSUndefinedKeyword(_) | TSType::TSVoidKeyword(_) => Shape::Undefined,
@@ -182,6 +184,7 @@ mod tests {
 
     #[test]
     fn parses_shapes() {
+        assert_eq!(parse("bigint"), Shape::BigInt);
         assert_eq!(
             parse("{ readonly key: string, n?: number, kind: 'a' | 'b' }"),
             Shape::Object(
