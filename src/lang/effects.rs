@@ -148,8 +148,8 @@ fn prints(lang: Lang) -> &'static [&'static str] {
             ".printStackTrace()",
         ],
         Lang::Ruby => &[
-            "puts ", "puts(", "print ", "print(", "$stdout", "$stderr", "STDOUT", "STDERR",
-            "warn ", "warn(", "pp ", "pp(",
+            "puts ", "puts(", "print ", "print(", "printf ", "printf(", "putc ", "putc(", "p",
+            "$stdout", "$stderr", "STDOUT", "STDERR", "warn ", "warn(", "pp ", "pp(",
         ],
         Lang::Php => &[
             "echo ",
@@ -955,6 +955,18 @@ const WHOLE_MEMBERS: &[&str] = &[
     "Calendar.autoupdatingCurrent",
 ];
 
+const RUBY_CALLS_WITH_ARGUMENTS: &[&str] = &["p"];
+
+fn ruby_call_with_arguments(before: &str, rest: &str) -> bool {
+    let spaced = rest.trim_start_matches([' ', '\t']);
+    let word = spaced.split(|c: char| !is_ident(c)).next();
+    !after_def(before)
+        && !before.ends_with('@')
+        && word != Some("in")
+        && (passes_arguments(Lang::Ruby, rest)
+            || (spaced.len() < rest.len() && spaced.starts_with('@')))
+}
+
 /// Whether `rest`, the text right after such a call, passes it an argument: `(2000, 1, 1)`, or
 /// `2000, 1, 1` with no parentheses. `()`, `.year`, the end of the line and a keyword such as
 /// `if` pass none.
@@ -1029,6 +1041,7 @@ fn find_all_in_prefix<'a>(
         lang == Lang::Ruby && !needle.starts_with('.') && needle.contains('.') && ends_ident;
     let now = NOW_WITHOUT_ARGUMENTS.contains(&needle);
     let bare = lang == Lang::Ruby && RUBY_BARE_CALLS.contains(&needle);
+    let with_arguments = lang == Lang::Ruby && RUBY_CALLS_WITH_ARGUMENTS.contains(&needle);
     let (search, call_open) = match needle.strip_suffix('(') {
         Some(stem) if !stem.is_empty() => (stem, true),
         _ => (needle, false),
@@ -1039,47 +1052,52 @@ fn find_all_in_prefix<'a>(
     // follows them: Environment.TickCount64 still reads the clock.
     let whole = WHOLE_MEMBERS.contains(&needle);
     let powershell_variable = lang == Lang::Powershell && whole && needle.starts_with('$');
-    hay[..prefix_len].match_indices(search).filter_map(move |(i, _)| {
-        let before = hay[..i].chars().next_back();
-        let first = needle.chars().next().unwrap_or(' ');
-        // `pprint(` is not `print(`, `x.print(` is not a global print, and neither are
-        // `$request->date(` or `ops->time(` (#1397).
-        // A spread (`[...Date()]`) is not a member access.
-        let spread = hay[..i].ends_with("...");
-        // Ruby's `Kernel.rand` and `Kernel.puts` are the global calls, as `Kernel::` is (#1569).
-        let kernel = lang == Lang::Ruby
-            && hay[..i].strip_suffix("Kernel.").is_some_and(|head| {
-                !head
-                    .chars()
-                    .next_back()
-                    .is_some_and(|c| is_ident(c) || c == '.')
-            });
-        let continues = (before.is_some_and(|c| (is_ident(first) && is_ident(c)) || c == '.')
-            && !spread
-            && !kernel
-            || after_member_operator(lang, &hay[..i]))
-            && !after_system_namespace(&hay[..i], whole);
-        let rest = &hay[i + search.len()..];
-        let call_ok = !call_open || rest.trim_start_matches([' ', '\t']).starts_with('(');
-        let ruby_suffix = rest.starts_with(is_ident)
-            || rest.starts_with('?')
-            || (rest.starts_with('!') && !rest.starts_with("!=") && !rest.starts_with("!~"));
-        // In PowerShell, another `$` starts a new variable rather than continuing the name.
-        let longer_name = rest.starts_with(|c| is_ident(c) && !(powershell_variable && c == '$'));
-        let longer = ((method || now || whole) && longer_name) || (ruby_member && ruby_suffix);
-        let fixed = now && passes_arguments(lang, rest);
-        // A Ruby call written without parentheses is the name alone: not `rand_seed`, `rand?`,
-        // a `rand:` keyword, a `:rand` symbol, `@rand`, `$rand` or `def rand`.
-        let not_call = bare
-            && (ruby_suffix
+    hay[..prefix_len]
+        .match_indices(search)
+        .filter_map(move |(i, _)| {
+            let before = hay[..i].chars().next_back();
+            let first = needle.chars().next().unwrap_or(' ');
+            // `pprint(` is not `print(`, `x.print(` is not a global print, and neither are
+            // `$request->date(` or `ops->time(` (#1397).
+            // A spread (`[...Date()]`) is not a member access.
+            let spread = hay[..i].ends_with("...");
+            // Ruby's `Kernel.rand` and `Kernel.puts` are the global calls, as `Kernel::` is (#1569).
+            let kernel = lang == Lang::Ruby
+                && hay[..i].strip_suffix("Kernel.").is_some_and(|head| {
+                    !head
+                        .chars()
+                        .next_back()
+                        .is_some_and(|c| is_ident(c) || c == '.')
+                });
+            let continues = (before.is_some_and(|c| (is_ident(first) && is_ident(c)) || c == '.')
+                && !spread
+                && !kernel
+                || after_member_operator(lang, &hay[..i]))
+                && !after_system_namespace(&hay[..i], whole);
+            let rest = &hay[i + search.len()..];
+            let call_ok = !call_open || rest.trim_start_matches([' ', '\t']).starts_with('(');
+            let ruby_suffix = rest.starts_with(is_ident)
+                || rest.starts_with('?')
+                || (rest.starts_with('!') && !rest.starts_with("!=") && !rest.starts_with("!~"));
+            // In PowerShell, another `$` starts a new variable rather than continuing the name.
+            let longer_name =
+                rest.starts_with(|c| is_ident(c) && !(powershell_variable && c == '$'));
+            let longer = ((method || now || whole) && longer_name)
+                || ((ruby_member || with_arguments) && ruby_suffix);
+            let fixed = (now && passes_arguments(lang, rest))
+                || (with_arguments && !ruby_call_with_arguments(&hay[..i], rest));
+            // A Ruby call written without parentheses is the name alone: not `rand_seed`, `rand?`,
+            // a `rand:` keyword, a `:rand` symbol, `@rand`, `$rand` or `def rand`.
+            let not_call = bare
+                && (ruby_suffix
                 || (rest.starts_with(':') && !rest.starts_with("::"))
                 // A symbol has no `(` after it; `cond ? 0:rand(6)` is a call.
                 || (before == Some(':') && !hay[..i].ends_with("::") && !rest.starts_with('('))
                 || matches!(before, Some('@' | '$'))
                 || after_def(&hay[..i]));
-        ((!continues || needle.starts_with('$')) && call_ok && !longer && !fixed && !not_call)
-            .then_some(i)
-    })
+            ((!continues || needle.starts_with('$')) && call_ok && !longer && !fixed && !not_call)
+                .then_some(i)
+        })
 }
 
 /// Whether `before` ends with the keyword `def` and spaces: `def rand`, not `mydef rand(6)`.
@@ -1405,7 +1423,8 @@ fn stdout_printers(lang: Lang) -> &'static [&'static str] {
         Lang::Python => &["print(", "sys.stdout.write("],
         // `STDOUT` is the constant, which swapping `$stdout` does not reach: it stays unseen.
         Lang::Ruby => &[
-            "puts ", "puts(", "print ", "print(", "pp ", "pp(", "$stdout",
+            "puts ", "puts(", "print ", "print(", "printf ", "printf(", "putc ", "putc(", "p",
+            "pp ", "pp(", "$stdout",
         ],
         // `fmt.Fprint*` goes where its writer says, `log` and `println` to standard error.
         Lang::Go => &["fmt.Print"],
@@ -2389,6 +2408,34 @@ mod tests {
         );
         assert!(reason(Lang::Go, &[], "func F() int { x.print(1); return 2 }").is_none());
         assert!(reason(Lang::Ruby, &[], "def f\n  puts 1\n  2\nend").is_some());
+        for code in [
+            "def f\n  printf(\"%d\", 1)\n  2\nend",
+            "def f\n  printf \"%d\", 1\n  2\nend",
+            "def f\n  putc \"*\"\n  2\nend",
+            "def f\n  putc(42)\n  2\nend",
+            "def f\n  p 1\n  2\nend",
+            "def f(x)\n  p(x)\n  2\nend",
+            "def f(x)\n  p x, 1\n  2\nend",
+            "def f\n  p :done\n  2\nend",
+        ] {
+            assert!(reason(Lang::Ruby, &[], code).is_some(), "{code}");
+            assert!(observed(Lang::Ruby, &[], code).prints, "{code}");
+        }
+        for code in [
+            "def f\n  p = 1\n  p + 2\nend",
+            "def f(p)\n  p.name\nend",
+            "def f(p, q)\n  p == q\nend",
+            "def f(ps)\n  for p in ps\n    return p\n  end\nend",
+            "def f(ps)\n  ps.map { |p| p * 2 }\nend",
+            "def f(x)\n  x.printf(1)\nend",
+            "def f(x)\n  x.p 1\nend",
+            "def f(x)\n  go(p: x)\nend",
+            "def p(x)\n  x + 1\nend",
+            "def f(p)\n  return p if p\nend",
+        ] {
+            assert!(reason(Lang::Ruby, &[], code).is_none(), "{code}");
+            assert!(!observed(Lang::Ruby, &[], code).prints, "{code}");
+        }
         assert!(reason(Lang::Php, &[], "function f() { echo 1; return 2; }").is_some());
         for code in [
             "function f($a) { vprintf('%d', [$a]); return 2; }",

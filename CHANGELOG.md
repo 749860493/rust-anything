@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `bridge` on Ruby gives a function that calls `printf`, `putc` or `p` a `stdout` parameter, as it
+  does for `puts`, with or without parentheses. `p` counts only as a call (`p x`, `p(x)`): a local
+  named `p` (`p = 1`, `p.name`, `p == q`, `for p in ps`) is not a print. Before, the port of such a
+  function had nowhere to write what the original printed (#1568).
 - `bridge` and `analyze` on Swift keep a function that reads `TimeZone.current`,
   `Locale.current` or `Calendar.current` (or their `autoupdatingCurrent` forms) in Swift, as
   Java's `TimeZone.getDefault(` and `Locale.getDefault(` are. Before, such a function was bridged
