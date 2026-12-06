@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `go` names the caller in its advice when the port matches but is slower as its caller calls it:
+  "run the same `rust-anything go` with `--function BenchmarkScore`". Before, it said
+  `rust-anything go --function <name>`, with a placeholder for a name it already had and no
+  workload, which is a usage error as written (#1723, #1810 by @luciertanner).
 - `profile` ends its advice for a hot exported function with `rust-anything bench <repo>/rust/<crate>`,
   the folder `bridge` creates for that unit (also the `advice` of `profile --json`). Before, it
   said a bare `rust-anything bench`, which looks for a crate in the current folder and fails with
