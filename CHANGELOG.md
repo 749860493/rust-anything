@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `bridge` on Swift keeps a function whose default is not a literal in Swift, with the reason "has
+  a default that names `defaultWidth`, which the wrapper cannot see" (or "has a default
+  (`Double.pi * 2`) that is not a literal, which the wrapper cannot copy"), as C# does. Numbers,
+  strings without interpolation, `true`, `false`, `nil`, `[]` and `[:]` are still bridged. Before,
+  `pad(_ s: String, width: Int = defaultWidth)` was bridged and the wrapper, which copies the
+  prototype in place of the original file, failed with "cannot find 'defaultWidth' in scope" (#1628).
 - `shadow` on Ruby names its own locals `ra_copies`, `ra_printed`, `ra_raised`, `ra_expected` and
   `ra_actual`, so a method with a parameter named `expected`, `actual`, `printed`, `raised` or
   `copies` runs the original and the port on the arguments the caller passed. Before, a printing
