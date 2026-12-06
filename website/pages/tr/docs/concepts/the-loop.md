@@ -158,10 +158,10 @@ vuran şeyler genellikle kaydın dışında yaşar, bu yüzden sınırların ner
   vakayı geçip yine de Türkçedeki noktasız `ı` veya bir zero-width joiner üzerinde farklı davranabilir. `record`,
   regex kullanan bir dosyadaki her fonksiyona regex tuzakları ekler (bunlar, Kelvin işareti, uzun s,
   Arap-Hint rakamları, satır ayırıcıları, son sigma), ama gerçek desenlerinizi gerçek metne karşı da fuzz edin.
-- **Çalıştırmalar arasında değişenler.** `record` orijinali iki kez çalıştırır ve farklı olanları
+- **Çalıştırmalar arasında değişenler.** `app record` orijinali iki kez çalıştırır ve farklı olanları
   ayıklar: değişen değerler (zamanlar, id'ler) joker olur; başka bir sırayla gelen aynı satırlar
   (hash map'ler, eşzamanlılık) herhangi bir sırada karşılaştırılır, yani bir port yine de tam olarak
-  o satırları üretmelidir; farklı sayıda satır `...` olur ve her şeyle eşleşir. `record` her türü
+  o satırları üretmelidir; farklı sayıda satır `...` olur ve her şeyle eşleşir. `app record` her türü
   listeler: her birine bakın, çünkü hash sırası veya eşzamanlılık farkı tam olarak bir portta
   gerçekten değişebilecek şeydir.
 - **Float'lar.** Sayıdan metne biçimlendirme diller arasında farklıdır (`1e21`, `-0`, basamak

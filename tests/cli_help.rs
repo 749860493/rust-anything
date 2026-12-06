@@ -168,3 +168,18 @@ fn website_lift_page_names_the_obligation_blockers() {
         );
     }
 }
+
+#[test]
+fn unit_record_is_not_said_to_run_the_original_twice() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    for page in [
+        "website/pages/en/docs/concepts/record.md",
+        "docs/how-it-works.md",
+    ] {
+        let text = std::fs::read_to_string(root.join(page)).unwrap();
+        assert!(
+            !text.contains("`record` runs the original twice"),
+            "{page} says unit `record` runs the original twice; only `app record` does"
+        );
+    }
+}

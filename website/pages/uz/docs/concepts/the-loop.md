@@ -157,10 +157,10 @@ odatda yozuvdan tashqaridagi narsalar qiynaydi, shuning uchun chegaralar qayerda
   yozib olingan holatdan o'tishi va baribir turkcha nuqtasiz `ı` yoki zero-width joiner'da farq qilishi mumkin. `record`
   regex'lar ishlatiladigan fayldagi har bir funksiyaga regex tuzoqlarini (yuqoridagilar, Kelvin belgisi, uzun s, arab-hind raqamlari, qator ajratgichlari, so'z oxiridagi sigma)
   qo'shadi, lekin haqiqiy pattern'laringizni haqiqiy matnga qarshi fuzz ham qiling.
-- **Ishga tushirishlar orasida o'zgaradigan narsalar.** `record` asl nusxani ikki marta ishga tushiradi va nima farq qilganini ajratadi:
+- **Ishga tushirishlar orasida o'zgaradigan narsalar.** `app record` asl nusxani ikki marta ishga tushiradi va nima farq qilganini ajratadi:
   o'zgargan qiymatlar (vaqtlar, id'lar) wildcard'larga aylanadi; boshqa tartibdagi bir xil qatorlar (hash map'lar,
   parallellik) istalgan tartibda solishtiriladi, shuning uchun port baribir aynan o'sha qatorlarni chiqarishi kerak;
-  qatorlar sonining farqi istalgan narsaga mos keladigan `...` ga aylanadi. `record` har bir turni ro'yxatlaydi:
+  qatorlar sonining farqi istalgan narsaga mos keladigan `...` ga aylanadi. `app record` har bir turni ro'yxatlaydi:
   har birini ko'rib chiqing, chunki hash tartibi yoki parallellik farqi aynan portda haqiqatan o'zgarishi
   mumkin bo'lgan narsa.
 - **Float'lar.** Sonni matnga formatlash tillar orasida farq qiladi (`1e21`, `-0`, raqamlar soni).

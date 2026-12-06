@@ -20,10 +20,10 @@ liegt meist außerhalb der Aufzeichnung, also kenne die Grenzen:
   aufgezeichneten Fall bestehen und trotzdem bei einem türkischen punktlosen `ı` oder einem Zero-Width-Joiner abweichen. `record` fügt
   Regex-Fallen (diese, das Kelvin-Zeichen, das lange s, arabisch-indische Ziffern, Zeilentrenner, finales Sigma)
   zu jeder Funktion in einer Datei hinzu, die Regexe nutzt, aber fuzze deine echten Muster auch gegen echten Text.
-- **Was sich zwischen Läufen ändert.** `record` führt das Original zweimal aus und sortiert, was sich unterschied:
+- **Was sich zwischen Läufen ändert.** `app record` führt das Original zweimal aus und sortiert, was sich unterschied:
   Geänderte Werte (Zeiten, IDs) werden zu Platzhaltern; dieselben Zeilen in anderer Reihenfolge (Hash-Maps,
   Nebenläufigkeit) werden in beliebiger Reihenfolge verglichen, sodass eine Portierung trotzdem genau diese Zeilen erzeugen muss; eine
-  andere Anzahl von Zeilen wird zu `...`, das auf alles passt. `record` listet jede Art auf:
+  andere Anzahl von Zeilen wird zu `...`, das auf alles passt. `app record` listet jede Art auf:
   Sieh dir jeden Fall an, denn ein Unterschied durch Hash-Reihenfolge oder Nebenläufigkeit ist genau das, was sich
   in einer Portierung tatsächlich ändern kann.
 - **Floats.** Die Umwandlung von Zahlen in Text unterscheidet sich zwischen Sprachen (`1e21`, `-0`, Anzahl der Ziffern).

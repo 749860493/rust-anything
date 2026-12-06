@@ -157,10 +157,10 @@ se trouve en général hors de l'enregistrement, alors sachez où sont les limit
   cas enregistré et pourtant différer sur un `ı` turc sans point ou un zero-width joiner. `record` ajoute
   des pièges regex (ceux-là, le signe Kelvin, le s long, les chiffres arabes-indiens, les séparateurs de ligne, le sigma final)
   à chaque fonction d'un fichier qui utilise des regex, mais testez aussi vos vrais motifs par fuzzing sur du texte réel.
-- **Ce qui change d'une exécution à l'autre.** `record` exécute l'original deux fois et trie ce qui a différé :
+- **Ce qui change d'une exécution à l'autre.** `app record` exécute l'original deux fois et trie ce qui a différé :
   les valeurs changeantes (heures, identifiants) deviennent des jokers ; les mêmes lignes dans un autre ordre (tables de hachage,
   concurrence) sont comparées dans n'importe quel ordre, donc un portage doit quand même produire exactement ces lignes ; un
-  nombre de lignes différent devient `...`, qui correspond à tout. `record` liste chaque type :
+  nombre de lignes différent devient `...`, qui correspond à tout. `app record` liste chaque type :
   examinez-les tous, car une différence d'ordre de hachage ou de concurrence est justement ce qui peut changer
   pour de vrai dans un portage.
 - **Les flottants.** La conversion de nombre en texte diffère selon les langages (`1e21`, `-0`, nombre de chiffres).

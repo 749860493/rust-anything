@@ -20,10 +20,10 @@ adatça ýazgynyň daşynda bolýar, şonuň üçin çäkleriň nirededigini bil
   ýagdaýdan geçip, şonda-da türk nokatsyz `ı` ýa-da zero-width joiner-de tapawutlanyp biler. `record`
   regex ulanýan faýldaky her funksiýa regex duzaklaryny (şolar, Kelvin belgisi, uzyn s, arap-hindi sifrleri, setir aýyryjylar, soňky sigma)
   goşýar, ýöne hakyky nusgalaryňyzy hakyky tekstde hem fuzz ediň.
-- **Işletmeleriň arasynda üýtgeýän zatlar.** `record` asyl nusgany iki gezek işledýär we tapawutlanan zatlary saýlaýar:
+- **Işletmeleriň arasynda üýtgeýän zatlar.** `app record` asyl nusgany iki gezek işledýär we tapawutlanan zatlary saýlaýar:
   üýtgän bahalar (wagtlar, id-ler) wildcard bolýar; başga tertipdäki şol bir setirler (hash map-ler,
   bäsdeşlik) islendik tertipde deňeşdirilýär, şonuň üçin port henizem edil şol setirleri öndürmeli;
-  setirleriň başga sany `...` bolýar, ol islendik zada gabat gelýär. `record` her görnüşi sanaýar:
+  setirleriň başga sany `...` bolýar, ol islendik zada gabat gelýär. `app record` her görnüşi sanaýar:
   olaryň her birine serediň, sebäbi hash tertibi ýa-da bäsdeşlik tapawudy portda hakykatdan
   üýtgäp bilýän zatdyr.
 - **Float-lar.** Sanlary tekste öwürmek diller arasynda tapawutlanýar (`1e21`, `-0`, sifrleriň sany).

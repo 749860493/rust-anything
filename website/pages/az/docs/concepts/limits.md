@@ -20,10 +20,10 @@ zərər verən şey adətən qeydin xaricində olur, buna görə sərhədlərin 
   hər haldan keçə və yenə də türk nöqtəsiz `ı`-sında və ya zero-width joiner-də fərqlənə bilər. `record`
   regex istifadə edən fayldakı hər funksiyaya regex tələləri (bunlar, Kelvin işarəsi, uzun s, ərəb-hind rəqəmləri,
   sətir ayırıcıları, son sigma) əlavə edir, amma real pattern-lərinizi real mətnə qarşı da fuzz edin.
-- **İşləmələr arasında dəyişənlər.** `record` orijinalı iki dəfə işə salır və fərqlənəni ayırır:
+- **İşləmələr arasında dəyişənlər.** `app record` orijinalı iki dəfə işə salır və fərqlənəni ayırır:
   dəyişən dəyərlər (vaxtlar, id-lər) wildcard-a çevrilir; başqa ardıcıllıqdakı eyni sətirlər (hash map-lər,
   paralellik) istənilən ardıcıllıqla müqayisə olunur, buna görə port yenə də məhz həmin sətirləri çıxarmalıdır;
-  fərqli sayda sətir isə istənilən şeyə uyğun gələn `...`-a çevrilir. `record` hər növü siyahıya alır:
+  fərqli sayda sətir isə istənilən şeyə uyğun gələn `...`-a çevrilir. `app record` hər növü siyahıya alır:
   hər birinə baxın, çünki hash ardıcıllığı və ya paralellik fərqi məhz portda həqiqətən dəyişə bilən şeydir.
 - **Float-lar.** Rəqəmdən mətnə formatlama dillər arasında fərqlənir (`1e21`, `-0`, rəqəm sayları).
   Tələlər bu dəyərləri əhatə edir və onlar dəqiq uyğun gəlməlidir; `--float-tolerance` yalnız

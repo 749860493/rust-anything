@@ -35,9 +35,9 @@ JSON `undefined`, NaN, Infinity, -0 yoki yolg'iz surrogatlarni ifodalay olmaydi.
 
 Funksiya shartnomasidan tashqaridagi C kirish ma'lumotlari asl nusxani crash qilishi mumkin. C drayveri har bir holatni fork qilingan child jarayonda ishga tushiradi va `crash: SIGSEGV` ni yozib oladi; `diff` u yerda portning istalgan xatti-harakatini qabul qiladi, chunki C'niki aniqlanmagan.
 
-## Ikki ishga tushirish va nima farq qiladi
+## Har bir holat uchun bitta ishga tushirish
 
-`record` asl nusxani ikki marta ishga tushiradi va ishga tushirishlar orasida nima farq qilganini ajratadi: o'zgargan qiymatlar (vaqtlar, id'lar) wildcard'larga aylanadi; boshqa tartibdagi bir xil qatorlar (hash map'lar, parallellik) istalgan tartibda solishtiriladi; qatorlar sonining farqi istalgan narsaga mos keladigan `...` ga aylanadi. `record` har bir turni ro'yxatlaydi. Har birini ko'rib chiqing, chunki hash tartibi yoki parallellik farqi aynan portda haqiqatan o'zgarishi mumkin bo'lgan narsa.
+`record` asl nusxani har bir holat uchun bir marta ishga tushiradi va olgan qiymatini saqlaydi. Har ishga tushirishda o'zgaradigan natija (soat, tasodifiy sonlar) qanday chiqsa shunday saqlanadi va hech bir port unga mos kela olmaydi: `record --pin-clock` bilan yozib oling (napi bridge bilan TS/JS va Python), u record, diff va gate paytida vaqt va tasodifiy sonlarni qotiradi, yoki vaqt va seed'ni parametr sifatida bering. Har bir holatni ikki marta ishga tushirib, farqni wildcard'ga aylantirish butun ilova uchun `app record` ishi: [Yozib olish va qayta o'ynatish](/docs/whole-apps/record-replay) sahifasiga qarang.
 
 ## Yozuv o'z asl nusxasini eslab qoladi
 

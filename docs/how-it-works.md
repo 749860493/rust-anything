@@ -559,12 +559,15 @@ usually lives outside the recording, so know where the edges are:
   recorded case and still differ on a Turkish dotless `ı` or a zero-width joiner. `record` adds
   regex traps (those, the Kelvin sign, long s, Arabic-Indic digits, line separators, final sigma)
   to every function in a file that uses regexes, but fuzz your real patterns against real text too.
-- **What changes between runs.** `record` runs the original twice and sorts out what differed:
-  changed values (times, ids) become wildcards; the same lines in another order (hash maps,
-  concurrency) are compared in any order, so a port still has to produce exactly those lines; a
-  different number of lines becomes `...`, which matches anything. `record` lists each kind:
-  look at every one, since a hash-order or concurrency difference is exactly what can change for
-  real in a port.
+- **What changes between runs.** Unit `record` runs each case once and saves the value it got,
+  so a result that depends on the clock or on random numbers can never match: record with
+  `record --pin-clock` (TS/JS with the napi bridge, and Python), or pass the time and the seed in
+  as parameters. `app record` runs the original twice and sorts out what differed: changed values
+  (times, ids) become wildcards; the same lines in another order (hash maps, concurrency) are
+  compared in any order, so a port still has to produce exactly those lines; a different number
+  of lines becomes `...`, which matches anything. `app record` lists each kind: look at every
+  one, since a hash-order or concurrency difference is exactly what can change for real in a
+  port.
 - **Floats.** Number-to-text formatting differs between languages (`1e21`, `-0`, digit counts).
   The traps include those values, and they must match exactly; `--float-tolerance` forgives
   rounding only, never formatting.

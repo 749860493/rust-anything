@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Docs: the Record page (in every language) and the limits list in how-it-works say unit `record`
+  runs each case once, so a result that depends on the clock or on random numbers is pinned with
+  `record --pin-clock` (TS/JS with the napi bridge, and Python) or passed in as a parameter, and
+  that running each case twice and turning what differs into wildcards is `app record`. Before,
+  they said `record` runs the original twice and turns changed values into wildcards (#1330).
 - Docs: the website's Lift page (in every language) says `app lift` also refuses while an
   obligation of the original is undecided, what an obligation is, and the commands that decide
   one: `obligations waive`, `obligations attest`, and `obligations <repo> --check` to list what is
