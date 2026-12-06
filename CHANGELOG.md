@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `bridge` on TS/JS keeps a function or arrow function with a rest parameter (`...xs`) in
+  TypeScript/JavaScript with the reason "takes a rest parameter", as it does for a class method.
+  Before, it was bridged, `record` passed whole arrays as single items, and the built port threw on
+  `total(1, 2, 3)` (#1653).
 - `bridge` on TS/JS maps a template literal type such as `` `user-${number}` `` to `String`, as it
   does for a quoted string literal. Before, the port took a `serde_json::Value` and `record` passed
   it objects and arrays, never a string (#1739).
