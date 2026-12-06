@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `record`'s message for generated inputs missing from the recording reads "so no port is ever
+  checked against them:" with one space. Before, ten spaces sat in the middle of the sentence, in
+  the error and in the `--allow-dropped` warning (#1716).
 - PowerShell: `$HOME`, `$PWD` and `$PSHOME` match whole variable names, so longer names such
   as `$homeScore`, `$pwdLength` and `$pshomeBackup` no longer count as reading the environment.
   Pure functions using these parameters can be bridged, and `analyze` no longer reports a
