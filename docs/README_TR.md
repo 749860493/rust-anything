@@ -115,7 +115,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 > [!WARNING]
 > Kayıt, orijinalin gerçek kodunu çalıştırır. Bir kopya üzerinde çalışın ve sunucuyu bir test veritabanına yönlendirin.
-> `record --sandbox` ve `app record --sandbox` onu ağ erişimi olmadan, repo salt okunur hâlde ve CPU ile bellek sınırlarıyla çalıştırır (Linux'ta bubblewrap, macOS'te sandbox-exec; `doctor` bunun olup olmadığını kontrol eder).
+> `record --sandbox` ve `app record --sandbox` onu ağ erişimi olmadan, repo salt okunur hâlde ve bir CPU sınırıyla çalıştırır (macOS'te sandbox-exec, Linux'ta bubblewrap; `doctor` bunun olup olmadığını kontrol eder). macOS'te bellek sınırı yoktur ve Linux yolu henüz çalıştırılmadı (bkz. [STATUS.md](STATUS.md)).
 
 > [!TIP]
 > **Ajanlar:** kurulum adımları, tüm komutlar ve port etme akışı için [rustanything.ai/llms.txt](https://rustanything.ai/llms.txt) dosyasını okuyun.
@@ -150,7 +150,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **Kararları siz verirsiniz.** Portun davranışını düzelttiğinizde `rules --add "<rule>"` bunu saklar ve sonraki her ajan istemi onu içerir. rust-anything'in yazdığı her şey `<repo>/rust/` içinde durur.
 
-**Rapor mu, taşıma mı, siz seçin.** `analyze` ve `profile` yalnızca rapor verir: neyin port edileceğine dair sıralı bir plan ve gerçek bir iş yükü altında neyin sıcak olduğu. Bunlar düz komutlardır, bu yüzden rapor hiç token harcamaz. `go` bir birimi taşır: en sıcak fonksiyon için köprü kurar, onu kaydeder, portu ajanınıza verir, sonra derler, karşılaştırır ve `gate`'ten geçirir; yalnızca her şey eşleşirse devreye alır (TS/JS, Python ve PowerShell; `disable` yeniden kapatır).
+**Rapor mu, taşıma mı, siz seçin.** `analyze` ve `profile` yalnızca rapor verir: neyin port edileceğine dair sıralı bir plan ve gerçek bir iş yükü altında neyin sıcak olduğu. Bunlar düz komutlardır, bu yüzden rapor hiç token harcamaz. `go` bir birimi taşır: en sıcak fonksiyon için köprü kurar, onu kaydeder, portu ajanınıza verir, sonra derler, karşılaştırır ve `gate`'ten geçirir; yalnızca her şey eşleşirse devreye alır. `go` için `profile` gerekir, bu yüzden TS/JS, Python, Go, Ruby ve Java için çalışır; TS/JS ve Python'da birimi yerinde devreye alır (`disable` yeniden kapatır), diğerlerinde `gate` ve `bench`'ten sonra durur. PowerShell birimleri `bridge`, `record`, `diff`, `gate` ve `enable` adımlarından elle geçer: `profile` PowerShell çalıştırmaz.
 
 **Bir çalıştırma ne kadar sürer.** Bir `go` çalıştırması bir birimi port eder ve en fazla `--rounds` ajan turu kullanır (varsayılan 3): biri port için, sonra başarısız her diff ya da gate için bir tane. Bütün bir uygulama birim başına bir çalıştırmadır, yani herhangi birinden sonra durabilirsiniz.
 
@@ -170,7 +170,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 | C | Doğrulandı | ffmpeg'in libavutil'i, glibc |
 | C# | Doğrulandı | Google.Protobuf (2,941/2,941) |
 | PHP | Doğrulandı | PEAR `XML_Util` (1,838/1,838) |
-| Kotlin | Test edildi | bu reponun fixture'ları, Android dahil |
+| Kotlin | Test edildi | bu reponun fixture'ları; bir TV'de Android, 291 vakanın 279'u eşleşti, 12'si henüz incelenmedi |
 | PowerShell | Test edildi | bu reponun fixture'ları |
 | Swift | Test edildi | bu reponun fixture'ları |
 

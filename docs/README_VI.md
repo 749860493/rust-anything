@@ -115,7 +115,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 > [!WARNING]
 > Việc ghi sẽ chạy code thật của bản gốc. Hãy làm trên một bản sao, và trỏ server vào một cơ sở dữ liệu thử nghiệm.
-> `record --sandbox` và `app record --sandbox` chạy nó không có mạng, repo ở chế độ chỉ đọc, kèm giới hạn CPU và bộ nhớ (bubblewrap trên Linux, sandbox-exec trên macOS; `doctor` kiểm tra xem có sẵn chưa).
+> `record --sandbox` và `app record --sandbox` chạy nó không có mạng, repo ở chế độ chỉ đọc, kèm giới hạn CPU (sandbox-exec trên macOS, bubblewrap trên Linux; `doctor` kiểm tra xem có sẵn chưa). Trên macOS không có giới hạn bộ nhớ, và đường chạy trên Linux chưa được chạy thử (xem [STATUS.md](STATUS.md)).
 
 > [!TIP]
 > **Agent:** đọc [rustanything.ai/llms.txt](https://rustanything.ai/llms.txt) để xem các bước cài đặt, mọi lệnh và quy trình chuyển đổi.
@@ -150,7 +150,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **Bạn là người quyết định.** Khi bạn sửa hành vi của bản port, `rules --add "<rule>"` giữ lại điều đó, và mọi prompt sau này cho agent đều kèm theo nó. Mọi thứ rust-anything ghi ra đều nằm trong `<repo>/rust/`.
 
-**Báo cáo hay chuyển đổi, bạn chọn.** `analyze` và `profile` chỉ báo cáo: một kế hoạch xếp hạng những gì nên port, và phần nào nóng dưới tải thực. Đây là các lệnh thường, nên báo cáo không tốn token nào. `go` chuyển đổi một unit: tạo cầu nối cho hàm nóng nhất, ghi lại nó, giao bản port cho agent của bạn, rồi build, diff và chạy `gate`, và chỉ bật nó lên khi mọi thứ khớp (TS/JS, Python và PowerShell; `disable` tắt nó đi).
+**Báo cáo hay chuyển đổi, bạn chọn.** `analyze` và `profile` chỉ báo cáo: một kế hoạch xếp hạng những gì nên port, và phần nào nóng dưới tải thực. Đây là các lệnh thường, nên báo cáo không tốn token nào. `go` chuyển đổi một unit: tạo cầu nối cho hàm nóng nhất, ghi lại nó, giao bản port cho agent của bạn, rồi build, diff và chạy `gate`, và chỉ bật nó lên khi mọi thứ khớp. `go` cần `profile`, nên nó chạy cho TS/JS, Python, Go, Ruby và Java; với TS/JS và Python nó bật unit ngay tại chỗ (`disable` tắt nó đi), còn với các ngôn ngữ khác nó dừng sau `gate` và `bench`. Các unit PowerShell đi qua `bridge`, `record`, `diff`, `gate` và `enable` bằng tay: `profile` không chạy PowerShell.
 
 **Một lần chạy mất bao lâu.** Một lần chạy `go` port một unit, với tối đa `--rounds` lượt agent (mặc định 3): một lượt cho bản port, rồi một lượt cho mỗi diff hoặc gate thất bại. Cả ứng dụng là một lần chạy cho mỗi unit, nên bạn có thể dừng sau bất kỳ lần nào.
 
@@ -170,7 +170,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 | C | Đã xác minh | libavutil của ffmpeg, glibc |
 | C# | Đã xác minh | Google.Protobuf (2,941/2,941) |
 | PHP | Đã xác minh | PEAR `XML_Util` (1,838/1,838) |
-| Kotlin | Đã kiểm thử | fixture của repo này, gồm cả Android |
+| Kotlin | Đã kiểm thử | fixture của repo này; Android trên một TV, khớp 279 trên 291 case, 12 case chưa được điều tra |
 | PowerShell | Đã kiểm thử | fixture của repo này |
 | Swift | Đã kiểm thử | fixture của repo này |
 

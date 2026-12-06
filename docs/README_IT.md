@@ -115,7 +115,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 > [!WARNING]
 > La registrazione esegue il codice reale dell'originale. Lavora su una copia e punta un server a un database di test.
-> `record --sandbox` e `app record --sandbox` lo eseguono senza rete, con il repository in sola lettura e con limiti di CPU e memoria (bubblewrap su Linux, sandbox-exec su macOS; `doctor` controlla che ci sia).
+> `record --sandbox` e `app record --sandbox` lo eseguono senza rete, con il repository in sola lettura e con un limite di CPU (sandbox-exec su macOS, bubblewrap su Linux; `doctor` controlla che ci sia). Su macOS non c'è limite di memoria, e il percorso Linux non è ancora stato eseguito (vedi [STATUS.md](STATUS.md)).
 
 > [!TIP]
 > **Agenti:** leggete [rustanything.ai/llms.txt](https://rustanything.ai/llms.txt) per i passi di installazione, tutti i comandi e il flusso di porting.
@@ -150,7 +150,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **Decidi tu.** Quando correggi il comportamento del port, `rules --add "<rule>"` lo conserva, e ogni prompt successivo per l'agente lo include. Tutto ciò che rust-anything scrive sta in `<repo>/rust/`.
 
-**Report o migrazione, scegli tu.** `analyze` e `profile` si limitano a riferire: un piano ordinato di cosa portare e di cosa è caldo sotto un carico reale. Sono comandi normali, quindi il report non costa token. `go` migra un'unità: crea il ponte verso la funzione più calda, la registra, passa il port al tuo agente, poi lo compila, lo confronta e lo fa passare da `gate`, e lo attiva solo quando tutto corrisponde (TS/JS, Python e PowerShell; `disable` lo disattiva di nuovo).
+**Report o migrazione, scegli tu.** `analyze` e `profile` si limitano a riferire: un piano ordinato di cosa portare e di cosa è caldo sotto un carico reale. Sono comandi normali, quindi il report non costa token. `go` migra un'unità: crea il ponte verso la funzione più calda, la registra, passa il port al tuo agente, poi lo compila, lo confronta e lo fa passare da `gate`, e lo attiva solo quando tutto corrisponde. `go` ha bisogno di `profile`, quindi funziona per TS/JS, Python, Go, Ruby e Java; per TS/JS e Python attiva l'unità sul posto (`disable` la disattiva di nuovo), per gli altri si ferma dopo `gate` e `bench`. Le unità PowerShell passano a mano da `bridge`, `record`, `diff`, `gate` ed `enable`: `profile` non esegue PowerShell.
 
 **Quanto dura un'esecuzione.** Un'esecuzione di `go` porta un'unità, con al massimo `--rounds` turni dell'agente (3 di default): uno per il port, poi uno per ogni diff o gate fallito. Un'intera applicazione è un'esecuzione per unità, quindi puoi fermarti dopo una qualsiasi.
 
@@ -170,7 +170,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 | C | Verificato | libavutil di ffmpeg, glibc |
 | C# | Verificato | Google.Protobuf (2,941/2,941) |
 | PHP | Verificato | PEAR `XML_Util` (1,838/1,838) |
-| Kotlin | Testato | le fixture di questo repository, Android incluso |
+| Kotlin | Testato | le fixture di questo repository; Android su un televisore, 279 casi su 291 corrispondono, 12 non ancora esaminati |
 | PowerShell | Testato | le fixture di questo repository |
 | Swift | Testato | le fixture di questo repository |
 

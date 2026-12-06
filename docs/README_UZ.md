@@ -115,7 +115,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 > [!WARNING]
 > Yozib olish asl dasturning haqiqiy kodini ishga tushiradi. Nusxa ustida ishlang va serverni test ma'lumotlar bazasiga yo'naltiring.
-> `record --sandbox` va `app record --sandbox` uni tarmoqsiz, repozitoriyni faqat o'qish rejimida va CPU hamda xotira cheklovlari bilan ishga tushiradi (Linux'da bubblewrap, macOS'da sandbox-exec; `doctor` u bor-yo'qligini tekshiradi).
+> `record --sandbox` va `app record --sandbox` uni tarmoqsiz, repozitoriyni faqat o'qish rejimida va CPU cheklovi bilan ishga tushiradi (macOS'da sandbox-exec, Linux'da bubblewrap; `doctor` u bor-yo'qligini tekshiradi). macOS'da xotira cheklovi yo'q, Linux yo'li esa hali ishga tushirilmagan (qarang: [STATUS.md](STATUS.md)).
 
 > [!TIP]
 > **Agentlar:** o'rnatish qadamlari, barcha buyruqlar va portlash jarayoni uchun [rustanything.ai/llms.txt](https://rustanything.ai/llms.txt) ni o'qing.
@@ -150,7 +150,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **Qarorni siz qabul qilasiz.** Portning xatti-harakatini tuzatganingizda, `rules --add "<rule>"` uni saqlaydi va keyingi har bir agent prompti uni o'z ichiga oladi. rust-anything yozadigan hamma narsa `<repo>/rust/` ichida turadi.
 
-**Hisobot yoki migratsiya, o'zingiz tanlaysiz.** `analyze` va `profile` faqat hisobot beradi: nimani portlash kerakligi bo'yicha tartiblangan reja va real yuklama ostida nima eng ko'p vaqt olishi. Bular oddiy buyruqlar, shuning uchun hisobot hech qanday token sarflamaydi. `go` bitta birlikni ko'chiradi: eng qaynoq funksiya uchun ko'prik quradi, uni yozib oladi, portni agentingizga beradi, so'ng yig'adi, solishtiradi va `gate` orqali o'tkazadi, hammasi mos kelgandagina yoqadi (TS/JS, Python va PowerShell; `disable` uni qayta o'chiradi).
+**Hisobot yoki migratsiya, o'zingiz tanlaysiz.** `analyze` va `profile` faqat hisobot beradi: nimani portlash kerakligi bo'yicha tartiblangan reja va real yuklama ostida nima eng ko'p vaqt olishi. Bular oddiy buyruqlar, shuning uchun hisobot hech qanday token sarflamaydi. `go` bitta birlikni ko'chiradi: eng qaynoq funksiya uchun ko'prik quradi, uni yozib oladi, portni agentingizga beradi, so'ng yig'adi, solishtiradi va `gate` orqali o'tkazadi, hammasi mos kelgandagina yoqadi. `go` uchun `profile` kerak, shuning uchun u TS/JS, Python, Go, Ruby va Java uchun ishlaydi; TS/JS va Python'da birlikni joyida yoqadi (`disable` uni qayta o'chiradi), qolganlarida esa `gate` va `bench`'dan keyin to'xtaydi. PowerShell birliklari `bridge`, `record`, `diff`, `gate` va `enable` bosqichlaridan qo'lda o'tadi: `profile` PowerShell'ni ishga tushirmaydi.
 
 **Bitta ishga tushirish qancha davom etadi.** Bitta `go` ishga tushirishi bitta birlikni portlaydi, ko'pi bilan `--rounds` agent navbati bilan (standart 3): biri port uchun, so'ng har bir muvaffaqiyatsiz diff yoki gate uchun bittadan. Butun ilova har bir birlik uchun bitta ishga tushirishdan iborat, shuning uchun istalganidan keyin to'xtashingiz mumkin.
 
@@ -170,7 +170,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 | C | Tasdiqlangan | ffmpeg'ning libavutil'i, glibc |
 | C# | Tasdiqlangan | Google.Protobuf (2,941/2,941) |
 | PHP | Tasdiqlangan | PEAR `XML_Util` (1,838/1,838) |
-| Kotlin | Sinalgan | ushbu repozitoriyning fixture'lari, Android ham |
+| Kotlin | Sinalgan | ushbu repozitoriyning fixture'lari; bitta televizordagi Android, 291 holatdan 279 tasi mos keldi, 12 tasi hali tekshirilmagan |
 | PowerShell | Sinalgan | ushbu repozitoriyning fixture'lari |
 | Swift | Sinalgan | ushbu repozitoriyning fixture'lari |
 

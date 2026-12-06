@@ -119,7 +119,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 > [!WARNING]
 > Recording உங்க original-ஓட real code-ஐ run பண்ணும். ஒரு copy-ல வேலை செய்யுங்க, server-ஐ test database கூட connect பண்ணுங்க.
-> `record --sandbox` மற்றும் `app record --sandbox` internet இல்லாம, repo-வை read-only-ஆ வச்சு, CPU மற்றும் memory limits-ஓட run ஆகும் (Linux-ல bubblewrap, macOS-ல sandbox-exec; `doctor` இதை check பண்ணும்).
+> `record --sandbox` மற்றும் `app record --sandbox` internet இல்லாம, repo-வை read-only-ஆ வச்சு, CPU limit-ஓட run ஆகும் (macOS-ல sandbox-exec, Linux-ல bubblewrap; `doctor` இதை check பண்ணும்). macOS-ல memory limit இல்ல, Linux path இன்னும் run பண்ணிப் பார்க்கல (பாருங்க [STATUS.md](STATUS.md)).
 
 > [!TIP]
 > **Agents:** install steps, எல்லா commands மற்றும் porting workflow-க்கு [rustanything.ai/llms.txt](https://rustanything.ai/llms.txt) படிங்க.
@@ -154,7 +154,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **நீங்க தான் முடிவு பண்றீங்க.** நீங்க port-ஓட behavior-ஐ திருத்தும்போது `rules --add "<rule>"` அதை save பண்ணி வச்சுக்கும், அதுக்கு அப்புறம் வர்ற ஒவ்வொரு agent prompt-லயும் அது சேர்ந்துக்கும். rust-anything எழுதுற எல்லாமே `<repo>/rust/`-ல இருக்கும்.
 
-**Report இல்ல migration, நீங்க choose பண்ணுங்க.** `analyze` மற்றும் `profile` report மட்டும் தான் கொடுக்கும்: எதை port பண்ணணும்ங்கிற ranked plan, மற்றும் real workload-ல எங்க நேரம் போகுதுன்னு காட்டும். இவை normal commands, அதனால report-க்கு எந்த token-உம் செலவாகாது. `go` ஒரு unit-ஐ migrate பண்ணும்: ரொம்ப slow-ஆ இருக்கிற function-க்கு bridge போட்டு, record பண்ணி, port-ஐ உங்க agent கிட்ட கொடுத்து, அப்புறம் build, diff, gate எல்லாம் பண்ணி, எல்லாம் match ஆனா மட்டும் அதை on பண்ணும் (TS/JS, Python மற்றும் PowerShell; `disable` அதைத் திருப்பி off பண்ணும்).
+**Report இல்ல migration, நீங்க choose பண்ணுங்க.** `analyze` மற்றும் `profile` report மட்டும் தான் கொடுக்கும்: எதை port பண்ணணும்ங்கிற ranked plan, மற்றும் real workload-ல எங்க நேரம் போகுதுன்னு காட்டும். இவை normal commands, அதனால report-க்கு எந்த token-உம் செலவாகாது. `go` ஒரு unit-ஐ migrate பண்ணும்: ரொம்ப slow-ஆ இருக்கிற function-க்கு bridge போட்டு, record பண்ணி, port-ஐ உங்க agent கிட்ட கொடுத்து, அப்புறம் build, diff, gate எல்லாம் பண்ணி, எல்லாம் match ஆனா மட்டும் அதை on பண்ணும். `go`-க்கு `profile` வேணும், அதனால TS/JS, Python, Go, Ruby, Java-க்கு மட்டும் run ஆகும்; TS/JS, Python-ல unit-ஐ அங்கேயே on பண்ணும் (`disable` அதைத் திருப்பி off பண்ணும்), மத்ததுக்கு `gate`, `bench` முடிஞ்சதும் நின்னுடும். PowerShell units `bridge`, `record`, `diff`, `gate`, `enable` எல்லாத்தையும் கையால தான் போகணும்: `profile` PowerShell-ஐ run பண்ணாது.
 
 **ஒரு run எவ்வளவு நேரம் எடுக்கும்.** ஒரு `go` run ஒரு unit-ஐ port பண்ணும், அதிகபட்சமா `--rounds` agent turns-ல (default 3): port-க்கு ஒண்ணு, அப்புறம் fail ஆகுற ஒவ்வொரு diff இல்ல gate-க்கும் ஒண்ணு. ஒரு முழு app-ங்கிறது ஒவ்வொரு unit-க்கும் ஒரு run, அதனால எதுக்கு அப்புறம் வேணாலும் நீங்க நிறுத்திக்கலாம்.
 
@@ -174,7 +174,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 | C | Verified | ffmpeg-ஓட libavutil, glibc |
 | C# | Verified | Google.Protobuf (2,941/2,941) |
 | PHP | Verified | PEAR `XML_Util` (1,838/1,838) |
-| Kotlin | Tested | Android உட்பட இந்த repo-வோட fixtures |
+| Kotlin | Tested | இந்த repo-வோட fixtures; ஒரு TV-ல Android, 291 cases-ல 279 match ஆச்சு, 12 இன்னும் investigate பண்ணல |
 | PowerShell | Tested | இந்த repo-வோட fixtures |
 | Swift | Tested | இந்த repo-வோட fixtures |
 

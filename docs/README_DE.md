@@ -115,7 +115,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 > [!WARNING]
 > Die Aufzeichnung führt den echten Code des Originals aus. Arbeite an einer Kopie und richte einen Server auf eine Testdatenbank.
-> `record --sandbox` und `app record --sandbox` führen ihn ohne Netzwerk, mit schreibgeschütztem Repository und mit CPU- und Speicherlimits aus (bubblewrap unter Linux, sandbox-exec unter macOS; `doctor` prüft, ob es vorhanden ist).
+> `record --sandbox` und `app record --sandbox` führen ihn ohne Netzwerk, mit schreibgeschütztem Repository und mit CPU-Limit aus (sandbox-exec unter macOS, bubblewrap unter Linux; `doctor` prüft, ob es vorhanden ist). Unter macOS gibt es kein Speicherlimit, und der Linux-Weg ist noch nicht gelaufen (siehe [STATUS.md](STATUS.md)).
 
 > [!TIP]
 > **Agenten:** Lies [rustanything.ai/llms.txt](https://rustanything.ai/llms.txt) für die Installationsschritte, alle Befehle und den Portierungsablauf.
@@ -150,7 +150,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **Du triffst die Entscheidungen.** Wenn du das Verhalten der Portierung korrigierst, behält `rules --add "<rule>"` es, und jeder spätere Agenten-Prompt enthält es. Alles, was rust-anything schreibt, liegt in `<repo>/rust/`.
 
-**Bericht oder Migration, du entscheidest.** `analyze` und `profile` berichten nur: ein priorisierter Plan, was portiert werden sollte, und was unter echter Last heiß ist. Es sind normale Befehle, der Bericht kostet also keine Tokens. `go` migriert eine Einheit: Es baut eine Brücke zur heißesten Funktion, zeichnet sie auf, übergibt die Portierung an deinen Agenten, kompiliert und vergleicht sie dann, lässt `gate` laufen und schaltet sie erst ein, wenn alles übereinstimmt (TS/JS, Python und PowerShell; `disable` schaltet sie wieder ab).
+**Bericht oder Migration, du entscheidest.** `analyze` und `profile` berichten nur: ein priorisierter Plan, was portiert werden sollte, und was unter echter Last heiß ist. Es sind normale Befehle, der Bericht kostet also keine Tokens. `go` migriert eine Einheit: Es baut eine Brücke zur heißesten Funktion, zeichnet sie auf, übergibt die Portierung an deinen Agenten, kompiliert und vergleicht sie dann, lässt `gate` laufen und schaltet sie erst ein, wenn alles übereinstimmt. `go` braucht `profile` und läuft daher für TS/JS, Python, Go, Ruby und Java; für TS/JS und Python schaltet es die Einheit direkt ein (`disable` schaltet sie wieder ab), für die anderen hört es nach `gate` und `bench` auf. PowerShell-Einheiten gehen von Hand durch `bridge`, `record`, `diff`, `gate` und `enable`: `profile` führt kein PowerShell aus.
 
 **Wie lange ein Lauf dauert.** Ein `go`-Lauf portiert eine Einheit, mit höchstens `--rounds` Agentenrunden (standardmäßig 3): eine für die Portierung, dann eine pro fehlgeschlagenem Diff oder Gate. Eine ganze App ist ein Lauf pro Einheit, du kannst also nach jedem aufhören.
 
@@ -170,7 +170,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 | C | Verifiziert | libavutil aus ffmpeg, glibc |
 | C# | Verifiziert | Google.Protobuf (2,941/2,941) |
 | PHP | Verifiziert | PEAR `XML_Util` (1,838/1,838) |
-| Kotlin | Getestet | Fixtures dieses Repositorys, einschließlich Android |
+| Kotlin | Getestet | Fixtures dieses Repositorys; Android auf einem Fernseher, 279 von 291 Fällen stimmten überein, 12 noch nicht untersucht |
 | PowerShell | Getestet | Fixtures dieses Repositorys |
 | Swift | Getestet | Fixtures dieses Repositorys |
 

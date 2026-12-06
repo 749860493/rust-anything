@@ -115,7 +115,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 > [!WARNING]
 > 錄製會真正執行原始程式。請在副本上操作，並讓伺服器連到測試資料庫。
-> `record --sandbox` 和 `app record --sandbox` 會在無網路、儲存庫唯讀、限制 CPU 和記憶體的環境中執行它（Linux 上用 bubblewrap，macOS 上用 sandbox-exec；`doctor` 會檢查它是否可用）。
+> `record --sandbox` 和 `app record --sandbox` 會在無網路、儲存庫唯讀、限制 CPU 的環境中執行它（macOS 上用 sandbox-exec，Linux 上用 bubblewrap；`doctor` 會檢查它是否可用）。macOS 上沒有記憶體限制，Linux 的路徑也還沒實際跑過（見 [STATUS.md](STATUS.md)）。
 
 > [!TIP]
 > **代理：**閱讀 [rustanything.ai/llms.txt](https://rustanything.ai/llms.txt)，了解安裝步驟、所有指令和移植流程。
@@ -150,7 +150,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **由你做決定。** 當你修正移植的行為時，`rules --add "<rule>"` 會保存它，之後每個代理提示都會包含它。rust-anything 寫入的所有內容都在 `<repo>/rust/` 裡。
 
-**只看報告還是直接遷移，由你決定。** `analyze` 和 `profile` 只產生報告：一份依優先順序排列的移植計畫，以及真實負載下哪些程式碼最熱。它們是一般指令，所以報告不耗費 token。`go` 遷移一個單元：為最熱的函式建立橋接，錄製它，把移植交給你的代理，接著建置、比對並執行 `gate`，只有全部相符時才啟用（TS/JS、Python 和 PowerShell；`disable` 可以再關閉）。
+**只看報告還是直接遷移，由你決定。** `analyze` 和 `profile` 只產生報告：一份依優先順序排列的移植計畫，以及真實負載下哪些程式碼最熱。它們是一般指令，所以報告不耗費 token。`go` 遷移一個單元：為最熱的函式建立橋接，錄製它，把移植交給你的代理，接著建置、比對並執行 `gate`，只有全部相符時才啟用。`go` 需要 `profile`，所以適用於 TS/JS、Python、Go、Ruby 和 Java；在 TS/JS 和 Python 中會就地啟用單元（`disable` 可以再關閉），其他語言則在 `gate` 和 `bench` 之後停下。PowerShell 單元要手動走過 `bridge`、`record`、`diff`、`gate` 和 `enable`：`profile` 不會執行 PowerShell。
 
 **一次執行要多久。** 一次 `go` 執行移植一個單元，最多 `--rounds` 輪代理互動（預設 3）：一輪用於移植，之後每次 diff 或 gate 失敗各一輪。整個應用程式就是每個單元執行一次，所以你可以在任何一次之後停下。
 
@@ -170,7 +170,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 | C | 已驗證 | ffmpeg 的 libavutil、glibc |
 | C# | 已驗證 | Google.Protobuf (2,941/2,941) |
 | PHP | 已驗證 | PEAR `XML_Util` (1,838/1,838) |
-| Kotlin | 已測試 | 本儲存庫的測試 fixture，包括 Android |
+| Kotlin | 已測試 | 本儲存庫的測試 fixture；Android 在一台電視上，291 個案例中 279 個相符，12 個尚未調查 |
 | PowerShell | 已測試 | 本儲存庫的測試 fixture |
 | Swift | 已測試 | 本儲存庫的測試 fixture |
 

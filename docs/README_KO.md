@@ -115,7 +115,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 > [!WARNING]
 > 기록은 원본의 실제 코드를 실행합니다. 복사본에서 작업하고, 서버는 테스트 데이터베이스를 가리키게 하세요.
-> `record --sandbox`와 `app record --sandbox`는 네트워크 없이, 저장소는 읽기 전용으로, CPU와 메모리 제한을 걸고 실행합니다 (Linux에서는 bubblewrap, macOS에서는 sandbox-exec; `doctor`가 있는지 확인합니다).
+> `record --sandbox`와 `app record --sandbox`는 네트워크 없이, 저장소는 읽기 전용으로, CPU 제한을 걸고 실행합니다 (macOS에서는 sandbox-exec, Linux에서는 bubblewrap; `doctor`가 있는지 확인합니다). macOS에는 메모리 제한이 없고, Linux 경로는 아직 실행해 보지 않았습니다 ([STATUS.md](STATUS.md) 참고).
 
 > [!TIP]
 > **에이전트:** 설치 단계, 모든 명령, 포팅 흐름은 [rustanything.ai/llms.txt](https://rustanything.ai/llms.txt)를 읽으세요.
@@ -150,7 +150,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **결정은 여러분이 합니다.** 포팅의 동작을 바로잡으면 `rules --add "<rule>"`가 그것을 보관하고, 이후의 모든 에이전트 프롬프트에 포함됩니다. rust-anything이 쓰는 모든 것은 `<repo>/rust/`에 있습니다.
 
-**보고서 또는 마이그레이션, 선택은 여러분의 몫.** `analyze`와 `profile`은 보고만 합니다: 무엇을 포팅할지 순위를 매긴 계획과, 실제 워크로드에서 무엇이 뜨거운지. 일반 명령이므로 보고서에는 토큰이 들지 않습니다. `go`는 한 유닛을 마이그레이션합니다: 가장 뜨거운 함수를 브리지하고, 기록하고, 포팅을 에이전트에 넘긴 뒤, 빌드하고 diff로 비교하고 `gate`를 실행하며, 모든 것이 일치할 때만 켭니다 (TS/JS, Python, PowerShell; `disable`로 다시 끌 수 있습니다).
+**보고서 또는 마이그레이션, 선택은 여러분의 몫.** `analyze`와 `profile`은 보고만 합니다: 무엇을 포팅할지 순위를 매긴 계획과, 실제 워크로드에서 무엇이 뜨거운지. 일반 명령이므로 보고서에는 토큰이 들지 않습니다. `go`는 한 유닛을 마이그레이션합니다: 가장 뜨거운 함수를 브리지하고, 기록하고, 포팅을 에이전트에 넘긴 뒤, 빌드하고 diff로 비교하고 `gate`를 실행하며, 모든 것이 일치할 때만 켭니다. `go`는 `profile`이 필요하므로 TS/JS, Python, Go, Ruby, Java에서 실행됩니다. TS/JS와 Python에서는 그 자리에서 유닛을 켜고(`disable`로 다시 끌 수 있습니다), 나머지 언어에서는 `gate`와 `bench` 뒤에 멈춥니다. PowerShell 유닛은 `bridge`, `record`, `diff`, `gate`, `enable`을 직접 거칩니다. `profile`은 PowerShell을 실행하지 않습니다.
 
 **한 번 실행에 걸리는 시간.** `go`를 한 번 실행하면 한 유닛을 포팅하며, 에이전트 턴은 최대 `--rounds`번(기본값 3)입니다: 포팅에 한 번, 그 뒤 실패한 diff나 gate마다 한 번. 앱 전체는 유닛마다 한 번씩 실행하므로, 어느 실행 뒤에든 멈출 수 있습니다.
 
@@ -170,7 +170,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 | C | 검증됨 | ffmpeg의 libavutil, glibc |
 | C# | 검증됨 | Google.Protobuf (2,941/2,941) |
 | PHP | 검증됨 | PEAR `XML_Util` (1,838/1,838) |
-| Kotlin | 테스트됨 | 이 저장소의 픽스처, Android 포함 |
+| Kotlin | 테스트됨 | 이 저장소의 픽스처; TV 한 대의 Android에서 291개 케이스 중 279개 일치, 12개는 아직 조사하지 않음 |
 | PowerShell | 테스트됨 | 이 저장소의 픽스처 |
 | Swift | 테스트됨 | 이 저장소의 픽스처 |
 

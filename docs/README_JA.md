@@ -115,7 +115,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 > [!WARNING]
 > 記録はオリジナルの実際のコードを実行します。コピーで作業し、サーバーはテスト用データベースに向けてください。
-> `record --sandbox` と `app record --sandbox` は、ネットワークなし、リポジトリは読み取り専用、CPU とメモリの制限付きで実行します（Linux では bubblewrap、macOS では sandbox-exec。`doctor` がその有無を確認します）。
+> `record --sandbox` と `app record --sandbox` は、ネットワークなし、リポジトリは読み取り専用、CPU の制限付きで実行します（macOS では sandbox-exec、Linux では bubblewrap。`doctor` がその有無を確認します）。macOS にはメモリ制限がなく、Linux の経路はまだ実行されていません（[STATUS.md](STATUS.md) を参照）。
 
 > [!TIP]
 > **エージェント向け:** インストール手順、すべてのコマンド、移植の流れは [rustanything.ai/llms.txt](https://rustanything.ai/llms.txt) を読んでください。
@@ -150,7 +150,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **判断するのはあなたです。** 移植版の振る舞いを直したら、`rules --add "<rule>"` がそれを保存し、以降のすべてのエージェントプロンプトに含めます。rust-anything が書くものはすべて `<repo>/rust/` にあります。
 
-**レポートか移行か、選べます。** `analyze` と `profile` はレポートだけを出します。何を移植すべきかの優先順位付きプランと、実際のワークロードで何がホットかです。普通のコマンドなので、レポートにトークンはかかりません。`go` は 1 つのユニットを移行します。最もホットな関数をブリッジし、記録し、移植をエージェントに渡し、ビルド、diff、`gate` を実行して、すべて一致したときだけ有効にします（TS/JS、Python、PowerShell。`disable` で再び無効にできます）。
+**レポートか移行か、選べます。** `analyze` と `profile` はレポートだけを出します。何を移植すべきかの優先順位付きプランと、実際のワークロードで何がホットかです。普通のコマンドなので、レポートにトークンはかかりません。`go` は 1 つのユニットを移行します。最もホットな関数をブリッジし、記録し、移植をエージェントに渡し、ビルド、diff、`gate` を実行して、すべて一致したときだけ有効にします。`go` は `profile` を必要とするため、TS/JS、Python、Go、Ruby、Java で動きます。TS/JS と Python ではその場でユニットを有効にし（`disable` で再び無効にできます）、それ以外では `gate` と `bench` のあとで止まります。PowerShell のユニットは `bridge`、`record`、`diff`、`gate`、`enable` を手動で進めます。`profile` は PowerShell を実行しません。
 
 **1 回の実行にかかる時間。** `go` の 1 回の実行で 1 つのユニットを移植し、エージェントのターンは最大 `--rounds` 回（デフォルト 3）です。移植に 1 回、その後は失敗した diff や gate ごとに 1 回です。アプリ全体はユニットごとに 1 回の実行なので、どの実行の後でも止められます。
 
@@ -170,7 +170,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 | C | 検証済み | ffmpeg の libavutil、glibc |
 | C# | 検証済み | Google.Protobuf (2,941/2,941) |
 | PHP | 検証済み | PEAR `XML_Util` (1,838/1,838) |
-| Kotlin | テスト済み | このリポジトリのフィクスチャ（Android を含む） |
+| Kotlin | テスト済み | このリポジトリのフィクスチャ。Android は 1 台のテレビで 291 ケース中 279 ケースが一致、12 ケースは未調査 |
 | PowerShell | テスト済み | このリポジトリのフィクスチャ |
 | Swift | テスト済み | このリポジトリのフィクスチャ |
 

@@ -115,7 +115,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 > [!WARNING]
 > Ýazga almak asyl programmanyň hakyky kodyny işledýär. Göçürmäniň üstünde işläň we serweri synag maglumat bazasyna gönükdiriň.
-> `record --sandbox` we `app record --sandbox` ony torsuz, repozitoriýi diňe okalýan ýagdaýda we CPU hem-de ýat çäklendirmeleri bilen işledýär (Linux-da bubblewrap, macOS-da sandbox-exec; `doctor` onuň bardygyny barlaýar).
+> `record --sandbox` we `app record --sandbox` ony torsuz, repozitoriýi diňe okalýan ýagdaýda we CPU çäklendirmesi bilen işledýär (macOS-da sandbox-exec, Linux-da bubblewrap; `doctor` onuň bardygyny barlaýar). macOS-da ýat çäklendirmesi ýok, Linux ýoly bolsa entek işledilmedi (seret: [STATUS.md](STATUS.md)).
 
 > [!TIP]
 > **Agentler üçin:** gurnamak ädimleri, ähli buýruklar we portlamak tertibi üçin [rustanything.ai/llms.txt](https://rustanything.ai/llms.txt) okaň.
@@ -150,7 +150,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **Kararlary siz berýärsiňiz.** Portuň özüni alyp barşyny düzedeniňizde, `rules --add "<rule>"` ony saklaýar we soňky her agent prompty ony öz içine alýar. rust-anything-iň ýazýan ähli zady `<repo>/rust/` içinde ýerleşýär.
 
-**Hasabat ýa-da geçiş, özüňiz saýlaň.** `analyze` we `profile` diňe hasabat berýär: nämäni portlamalydygynyň tertipleşdirilen meýilnamasy we hakyky ýük astynda nämäniň iň köp wagt alýandygy. Bular ýönekeý buýruklar, şonuň üçin hasabat hiç hili token sarp etmeýär. `go` bir birligi geçirýär: iň gyzgyn funksiýa üçin köpri gurýar, ony ýazga alýar, porty agentiňize berýär, soňra ýygnaýar, deňeşdirýär we `gate` arkaly geçirýär, diňe hemme zat gabat gelende ony işe goýberýär (TS/JS, Python we PowerShell; `disable` ony ýene öçürýär).
+**Hasabat ýa-da geçiş, özüňiz saýlaň.** `analyze` we `profile` diňe hasabat berýär: nämäni portlamalydygynyň tertipleşdirilen meýilnamasy we hakyky ýük astynda nämäniň iň köp wagt alýandygy. Bular ýönekeý buýruklar, şonuň üçin hasabat hiç hili token sarp etmeýär. `go` bir birligi geçirýär: iň gyzgyn funksiýa üçin köpri gurýar, ony ýazga alýar, porty agentiňize berýär, soňra ýygnaýar, deňeşdirýär we `gate` arkaly geçirýär, diňe hemme zat gabat gelende ony işe goýberýär. `go` üçin `profile` gerek, şonuň üçin ol TS/JS, Python, Go, Ruby we Java üçin işleýär; TS/JS we Python-da birligi öz ýerinde işe goýberýär (`disable` ony ýene öçürýär), beýlekilerde bolsa `gate` we `bench`-den soň durýar. PowerShell birlikleri `bridge`, `record`, `diff`, `gate` we `enable` ädimlerinden el bilen geçýär: `profile` PowerShell-i işletmeýär.
 
 **Bir işletmek näçe wagt alýar.** Bir `go` işletmesi bir birligi portlaýar, iň köp `--rounds` agent aýlawy bilen (adaty ýagdaýda 3): biri port üçin, soňra şowsuz her diff ýa-da gate üçin birden. Tutuş programma her birlik üçin bir işletmeden ybarat, şonuň üçin islendik birinden soň durup bilersiňiz.
 
@@ -170,7 +170,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 | C | Tassyklanan | ffmpeg-iň libavutil-i, glibc |
 | C# | Tassyklanan | Google.Protobuf (2,941/2,941) |
 | PHP | Tassyklanan | PEAR `XML_Util` (1,838/1,838) |
-| Kotlin | Synalan | bu repozitoriýiň fixture-leri, Android hem goşulyp |
+| Kotlin | Synalan | bu repozitoriýiň fixture-leri; bir telewizordaky Android, 291 ýagdaýdan 279-sy gabat geldi, 12-si entek derňelmedi |
 | PowerShell | Synalan | bu repozitoriýiň fixture-leri |
 | Swift | Synalan | bu repozitoriýiň fixture-leri |
 
