@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `obligations` counts the files it does not read with the right verb: "1 .pyx file is not read" and
+  "2 .pyx files are not read", the same for symlinked, UI, other-language and `testing/` files, and
+  "holds 1 file" for a folder skipped by name. Before, it said "1 .pyx file(s) are not read" and
+  "1 files are not read". The attestation of a family is tied to this text, so a family attested
+  over a site whose text changed (a count of one, or an old "file(s)") needs `obligations attest`
+  again (#1654, #1816 by @luciertanner).
 - `bridge` on Java and Kotlin keeps a method that reads `Year.now()`, `YearMonth.now()`,
   `MonthDay.now()`, `OffsetTime.now()`, `Clock.systemDefaultZone()` or `Clock.system(zone)` in
   Java or Kotlin, with the reason "reads the clock", as it does for `LocalDate.now()`. Before, a
