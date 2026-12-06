@@ -896,6 +896,12 @@ pub struct FrontDoorOutcome {
 }
 
 pub fn front_door(opts: &FrontDoorOptions) -> Result<FrontDoorOutcome> {
+    front_door_as(opts, "--command")
+}
+
+/// `front_door`, naming `commands` as the caller spells it: `--command` on the command line,
+/// `commands` for the MCP tool.
+pub fn front_door_as(opts: &FrontDoorOptions, command_flag: &str) -> Result<FrontDoorOutcome> {
     let repo = crate::walk::resolve_root(opts.repo)?;
     let dir = repo.join(APP_DIR);
     ensure!(
@@ -906,7 +912,7 @@ pub fn front_door(opts: &FrontDoorOptions) -> Result<FrontDoorOutcome> {
     for command in opts.commands {
         ensure!(
             app::is_word(command),
-            "`--command` `{command}` must be a word (letters, digits, `-`, `_`)"
+            "`{command_flag}` `{command}` must be a word (letters, digits, `-`, `_`)"
         );
     }
     let config = app::Config::load(&repo)?;
@@ -915,7 +921,7 @@ pub fn front_door(opts: &FrontDoorOptions) -> Result<FrontDoorOutcome> {
         _ => {
             ensure!(
                 opts.commands.is_empty(),
-                "`--command` only applies to CLI front doors, not libraries"
+                "`{command_flag}` only applies to CLI front doors, not libraries"
             );
             let report = crate::analyze::analyze(&repo)?;
             let shape = crate::whole_app::whole_app(&repo, &report).shape;
@@ -931,7 +937,7 @@ pub fn front_door(opts: &FrontDoorOptions) -> Result<FrontDoorOutcome> {
     if let Some(http) = &config.http {
         ensure!(
             opts.commands.is_empty(),
-            "`--command` only applies to CLI front doors, not HTTP servers"
+            "`{command_flag}` only applies to CLI front doors, not HTTP servers"
         );
         ensure!(
             http.port.is_none(),

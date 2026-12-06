@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The MCP `app_front_door` tool names its own argument when it refuses `commands`: "`commands`
+  `add now` must be a word" and "`commands` only applies to CLI front doors, not libraries" (or
+  "not HTTP servers"), and `commands` with a library or a server recording is `code:
+  invalid_arguments`. Before, all three named `--command`, a flag the tool does not have, and the
+  last two came back as `code: failed`. The CLI keeps `--command` (#1618).
 - The MCP `bridge` and `refresh` tools refuse a `batch` they cannot take as `code:
   invalid_arguments`, naming their own argument: "`batch` `Add` must be written as
   function:param" and "`batch` is not available for PHP units yet". Before, both came back as

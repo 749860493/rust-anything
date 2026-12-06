@@ -590,6 +590,7 @@ const FAILURES: &[FailureKind] = &[
                     || t.contains("` does not combine with `")
                     || t.contains("` covers ")
                     || t.contains("` is not available for ")
+                    || t.contains("` only applies to ")
                     || t.contains("needs profile")
                     || t.contains("need profile"))
         },
@@ -2089,12 +2090,15 @@ fn call(name: &str, args: &Value) -> Result<Value> {
         "app_front_door" => {
             let repo = path("repo")?;
             let commands = strings("commands")?;
-            serde_json::to_value(front_door::front_door(&front_door::FrontDoorOptions {
-                repo: &repo,
-                library: opt_bool(args, "library")?.unwrap_or(false),
-                check: opt_bool(args, "check")?.unwrap_or(true),
-                commands: &commands,
-            })?)?
+            serde_json::to_value(front_door::front_door_as(
+                &front_door::FrontDoorOptions {
+                    repo: &repo,
+                    library: opt_bool(args, "library")?.unwrap_or(false),
+                    check: opt_bool(args, "check")?.unwrap_or(true),
+                    commands: &commands,
+                },
+                "commands",
+            )?)?
         }
         "app_wire" => {
             let repo = path("repo")?;
@@ -2469,6 +2473,24 @@ mod tests {
             assert_eq!(s["code"], "invalid_arguments", "{tool}: {s}");
             assert_eq!(s["retryable"], false, "{tool}: {s}");
         }
+    }
+
+    #[test]
+    fn front_door_refusals_of_commands_name_commands_and_are_invalid_arguments() {
+        let dir = std::env::temp_dir().join(format!("ra-mcp-front-door-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for arguments in [
+            json!({ "repo": &dir, "library": true, "commands": ["add"] }),
+            json!({ "repo": &dir, "commands": ["add now"] }),
+        ] {
+            let s = &tool_call("app_front_door", arguments.clone())["structuredContent"];
+            let message = s["message"].as_str().unwrap_or_default();
+            assert_eq!(s["code"], "invalid_arguments", "{arguments}: {s}");
+            assert!(message.starts_with("`commands`"), "{arguments}: {s}");
+            assert!(!message.contains("--"), "{arguments}: {s}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
