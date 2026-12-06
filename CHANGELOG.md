@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Without cargo on PATH, `spec check`, `app front-door`, `app wire`, `app lift` and `app drift`
+  say "`cargo` not found on PATH" with how to install it, like the other commands, and `spec
+  check`'s next step is to install cargo or run `rust-anything doctor` rather than "fix the
+  build". Before, the build said only "running cargo: No such file or directory (os error 2)".
+  The front door's build also gets the same time limit as other builds (#1585).
 - The website's Gate page lists the `batch` check (a custom `<Fn>Index` must match the recorded
   cases through `run` and `rank`) and the `lifted` check (after `app lift`, gate skips `build`,
   `api` and `behavior`). The Batches page says gate runs the index against the recording (#1588).
