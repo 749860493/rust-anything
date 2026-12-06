@@ -21,8 +21,6 @@
 เขียนแอปของคุณใหม่ด้วย Rust และพิสูจน์ว่าพฤติกรรมการทำงานยังคงเหมือนเดิมทุกประการ
 </p>
 
-<p align="center">🚀 <b>Rust Anything เปิดตัวบน Product Hunt วันนี้</b> ถ้ามันช่วยให้คุณไม่ต้องเขียนใหม่ <a href="https://www.producthunt.com/products/rust-anything?launch=rust-anything">แวะมาทักทายกันได้</a></p>
-
 <p align="center">
 <a href="https://trendshift.io/repositories/363468" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/363468/daily?language=Rust" alt="erkamyaman/rust-anything: #1 Rust repository of the day on Trendshift" width="250" height="55"/></a>
 <a href="https://trendshift.io/repositories/363468" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/363468/weekly?language=Rust" alt="erkamyaman/rust-anything: #1 Rust repository of the week on Trendshift" width="250" height="55"/></a>
@@ -197,6 +195,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 | `rust-anything enable` / `disable <crate>` | สลับผู้เรียกไปใช้ Rust หรือสลับกลับ |
 | `rust-anything report <crate>` | `REPORT.md` และการ์ดสำหรับ pull request |
 | `rust-anything app record` / `front-door` / `wire` / `replay` / `lift` / `drift` | พอร์ตทั้ง CLI หรือทั้งเซิร์ฟเวอร์ |
+| `rust-anything obligations <repo>` | สิ่งที่ต้นฉบับมีให้ และเมื่อใช้ `--check` จะบอกว่าอะไรยังขวาง `app lift` อยู่ |
 | `rust-anything rules <repo> --add "<rule>"` | พฤติกรรมที่คุณแก้ไว้ ถูกเก็บไว้ในการพอร์ตทุกครั้งหลังจากนั้น |
 | `rust-anything map <repo>` | ทุกยูนิต พร้อม crate เคส และ diff ล่าสุด |
 | `rust-anything log <repo>` | ทุกการเปิดหรือปิด และผลของ wire, lift และ gate ทุกครั้ง จาก `rust/audit.jsonl` |

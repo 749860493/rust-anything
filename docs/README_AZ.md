@@ -21,8 +21,6 @@
 Tətbiqinizi Rust-da yenidən yazın və onun hələ də eyni davrandığını sübut edin.
 </p>
 
-<p align="center">🚀 <b>Rust Anything bu gün Product Hunt-dadır.</b> Sizi yenidən yazmaqdan xilas edibsə, <a href="https://www.producthunt.com/products/rust-anything?launch=rust-anything">gəlin salam deyin</a>.</p>
-
 <p align="center">
 <a href="https://trendshift.io/repositories/363468" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/363468/daily?language=Rust" alt="erkamyaman/rust-anything: #1 Rust repository of the day on Trendshift" width="250" height="55"/></a>
 <a href="https://trendshift.io/repositories/363468" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/363468/weekly?language=Rust" alt="erkamyaman/rust-anything: #1 Rust repository of the week on Trendshift" width="250" height="55"/></a>
@@ -195,6 +193,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 | `rust-anything enable` / `disable <crate>` | Çağıranları Rust-a keçirir, ya da geri qaytarır |
 | `rust-anything report <crate>` | `REPORT.md` və pull request üçün kart |
 | `rust-anything app record` / `front-door` / `wire` / `replay` / `lift` / `drift` | Bütöv CLI və ya serveri portlayır |
+| `rust-anything obligations <repo>` | Orijinalın təqdim etdiklərini, `--check` ilə isə `app lift` qarşısında hələ nəyin maneə olduğunu sadalayır |
 | `rust-anything rules <repo> --add "<rule>"` | Düzəltdiyiniz davranış, sonrakı hər port tərəfindən saxlanılır |
 | `rust-anything map <repo>` | Hər vahid, onun crate-i, halları və son diff-i |
 | `rust-anything log <repo>` | Hər işə salma və ya söndürmə, hər wire, lift və gate nəticəsi, `rust/audit.jsonl`-dən |

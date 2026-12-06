@@ -21,8 +21,6 @@
 Қолданбаңызды Rust тілінде қайта жазып, оның бұрынғыдай жұмыс істейтінін дәлелдеңіз.
 </p>
 
-<p align="center">🚀 <b>Rust Anything бүгін Product Hunt-та.</b> Егер ол сізді қайта жазудан құтқарса, <a href="https://www.producthunt.com/products/rust-anything?launch=rust-anything">келіп сәлем беріңіз</a>.</p>
-
 <p align="center">
 <a href="https://trendshift.io/repositories/363468" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/363468/daily?language=Rust" alt="erkamyaman/rust-anything: #1 Rust repository of the day on Trendshift" width="250" height="55"/></a>
 <a href="https://trendshift.io/repositories/363468" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/363468/weekly?language=Rust" alt="erkamyaman/rust-anything: #1 Rust repository of the week on Trendshift" width="250" height="55"/></a>
@@ -195,6 +193,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 | `rust-anything enable` / `disable <crate>` | Шақырушыларды Rust-қа ауыстырады немесе кері қайтарады |
 | `rust-anything report <crate>` | `REPORT.md` және pull request үшін карта |
 | `rust-anything app record` / `front-door` / `wire` / `replay` / `lift` / `drift` | Тұтас CLI-ды немесе серверді порттайды |
+| `rust-anything obligations <repo>` | Түпнұсқаның ұсынатыны, `--check` арқылы `app lift` алдында әлі не кедергі болып тұрғаны |
 | `rust-anything rules <repo> --add "<rule>"` | Сіз түзеткен мінез-құлық, кейінгі әр порт сақтайды |
 | `rust-anything map <repo>` | Әр бірлік, оның crate-і, жағдайлары және соңғы diff |
 | `rust-anything log <repo>` | Әр қосу немесе өшіру, әр wire, lift және gate нәтижесі, `rust/audit.jsonl` ішінен |

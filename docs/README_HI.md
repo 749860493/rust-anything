@@ -21,8 +21,6 @@
 अपने ऐप को Rust में दोबारा लिखें, और साबित करें कि वह अब भी ठीक वैसे ही चलता है।
 </p>
 
-<p align="center">🚀 <b>Rust Anything आज Product Hunt पर है।</b> अगर इसने आपको दोबारा लिखने से बचाया, <a href="https://www.producthunt.com/products/rust-anything?launch=rust-anything">तो आकर नमस्ते कहिए</a>।</p>
-
 <p align="center">
 <a href="https://trendshift.io/repositories/363468" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/363468/daily?language=Rust" alt="erkamyaman/rust-anything: #1 Rust repository of the day on Trendshift" width="250" height="55"/></a>
 <a href="https://trendshift.io/repositories/363468" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/363468/weekly?language=Rust" alt="erkamyaman/rust-anything: #1 Rust repository of the week on Trendshift" width="250" height="55"/></a>
@@ -195,6 +193,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 | `rust-anything enable` / `disable <crate>` | कॉल करने वालों को Rust पर ले जाता है, या वापस |
 | `rust-anything report <crate>` | `REPORT.md` और pull request के लिए एक कार्ड |
 | `rust-anything app record` / `front-door` / `wire` / `replay` / `lift` / `drift` | पूरी CLI या सर्वर पोर्ट करता है |
+| `rust-anything obligations <repo>` | मूल कोड क्या-क्या देता है, और `--check` के साथ `app lift` को अब भी क्या रोक रहा है |
 | `rust-anything rules <repo> --add "<rule>"` | आपका सुधारा हुआ व्यवहार, बाद के हर पोर्ट में रखा जाता है |
 | `rust-anything map <repo>` | हर यूनिट, उसका crate, केस और आख़िरी diff |
 | `rust-anything log <repo>` | हर चालू या बंद करना, हर wire, lift और gate नतीजा, `rust/audit.jsonl` से |

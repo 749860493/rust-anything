@@ -21,8 +21,6 @@
 Schreibe deine App in Rust neu und beweise, dass sie sich weiterhin genauso verhält.
 </p>
 
-<p align="center">🚀 <b>Rust Anything ist heute auf Product Hunt.</b> Wenn es dir eine Neuschreibung erspart hat, <a href="https://www.producthunt.com/products/rust-anything?launch=rust-anything">sag dort Hallo</a>.</p>
-
 <p align="center">
 <a href="https://trendshift.io/repositories/363468" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/363468/daily?language=Rust" alt="erkamyaman/rust-anything: #1 Rust repository of the day on Trendshift" width="250" height="55"/></a>
 <a href="https://trendshift.io/repositories/363468" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/363468/weekly?language=Rust" alt="erkamyaman/rust-anything: #1 Rust repository of the week on Trendshift" width="250" height="55"/></a>
@@ -195,6 +193,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 | `rust-anything enable` / `disable <crate>` | Aufrufer auf Rust umschalten, oder zurück |
 | `rust-anything report <crate>` | `REPORT.md` und eine Karte für einen Pull Request |
 | `rust-anything app record` / `front-door` / `wire` / `replay` / `lift` / `drift` | Eine ganze CLI oder einen ganzen Server portieren |
+| `rust-anything obligations <repo>` | Was das Original anbietet, und mit `--check`, was `app lift` noch blockiert |
 | `rust-anything rules <repo> --add "<rule>"` | Verhalten, das du korrigiert hast, von jeder späteren Portierung beibehalten |
 | `rust-anything map <repo>` | Jede Einheit, ihr Crate, ihre Fälle und der letzte Diff |
 | `rust-anything log <repo>` | Jedes Ein- oder Ausschalten, jedes wire-, lift- und gate-Ergebnis, aus `rust/audit.jsonl` |

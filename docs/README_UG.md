@@ -23,8 +23,6 @@
 ئەپىڭىزنى Rust دا قايتا يېزىڭ، ھەمدە ئۇنىڭ يەنىلا ئوخشاش ئىشلەيدىغانلىقىنى ئىسپاتلاڭ.
 </p>
 
-<p align="center">🚀 <b>Rust Anything بۈگۈن Product Hunt دا.</b> ئەگەر ئۇ سىزنى قايتا يېزىشتىن قۇتقۇزغان بولسا، <a href="https://www.producthunt.com/products/rust-anything?launch=rust-anything">كېلىپ سالام قىلىڭ</a>.</p>
-
 <p align="center">
 <a href="https://trendshift.io/repositories/363468" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/363468/daily?language=Rust" alt="erkamyaman/rust-anything: #1 Rust repository of the day on Trendshift" width="250" height="55"/></a>
 <a href="https://trendshift.io/repositories/363468" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/363468/weekly?language=Rust" alt="erkamyaman/rust-anything: #1 Rust repository of the week on Trendshift" width="250" height="55"/></a>
@@ -196,6 +194,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 | `rust-anything enable` / `disable <crate>` | چاقىرغۇچىلارنى Rust قا ئالماشتۇرىدۇ، ياكى قايتۇرىدۇ |
 | `rust-anything report <crate>` | `REPORT.md` ۋە pull request ئۈچۈن كارتا |
 | `rust-anything app record` / `front-door` / `wire` / `replay` / `lift` / `drift` | پۈتۈن بىر CLI ياكى مۇلازىمېتىرنى كۆچۈرىدۇ |
+| `rust-anything obligations <repo>` | ئەسلىي پروگرامما تەمىنلىگەن نەرسىلەر، `--check` بىلەن `app lift` نى يەنە نېمىنىڭ توسۇۋاتقانلىقى |
 | `rust-anything rules <repo> --add "<rule>"` | سىز تۈزەتكەن ھەرىكەت، كېيىنكى ھەر بىر كۆچۈرمىدە ساقلىنىدۇ |
 | `rust-anything map <repo>` | ھەر بىر بىرلىك، ئۇنىڭ crate ى، ئەھۋاللىرى ۋە ئاخىرقى diff |
 | `rust-anything log <repo>` | ھەر بىر قوزغىتىش ياكى تاقاش، ھەر بىر wire، lift ۋە gate نەتىجىسى، `rust/audit.jsonl` دىن |

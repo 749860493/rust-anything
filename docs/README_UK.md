@@ -21,8 +21,6 @@
 Перепишіть свій застосунок на Rust і доведіть, що він поводиться так само.
 </p>
 
-<p align="center">🚀 <b>Rust Anything сьогодні на Product Hunt.</b> Якщо він позбавив вас переписування, <a href="https://www.producthunt.com/products/rust-anything?launch=rust-anything">завітайте й привітайтеся</a>.</p>
-
 <p align="center">
 <a href="https://trendshift.io/repositories/363468" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/363468/daily?language=Rust" alt="erkamyaman/rust-anything: #1 Rust repository of the day on Trendshift" width="250" height="55"/></a>
 <a href="https://trendshift.io/repositories/363468" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/363468/weekly?language=Rust" alt="erkamyaman/rust-anything: #1 Rust repository of the week on Trendshift" width="250" height="55"/></a>
@@ -195,6 +193,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 | `rust-anything enable` / `disable <crate>` | Перемикає код, що викликає, на Rust або назад |
 | `rust-anything report <crate>` | `REPORT.md` і картка для pull request |
 | `rust-anything app record` / `front-door` / `wire` / `replay` / `lift` / `drift` | Портує цілий CLI або сервер |
+| `rust-anything obligations <repo>` | Що пропонує оригінал, а з `--check` що ще блокує `app lift` |
 | `rust-anything rules <repo> --add "<rule>"` | Виправлена вами поведінка, яку зберігає кожен наступний порт |
 | `rust-anything map <repo>` | Кожен модуль, його крейт, випадки й останній diff |
 | `rust-anything log <repo>` | Кожне вмикання чи вимикання, кожен результат wire, lift і gate, з `rust/audit.jsonl` |

@@ -21,8 +21,6 @@
 用 Rust 重寫你的應用程式，並證明它的行為依然完全相同。
 </p>
 
-<p align="center">🚀 <b>Rust Anything 今天登上 Product Hunt。</b>如果它幫你省下一次重寫，<a href="https://www.producthunt.com/products/rust-anything?launch=rust-anything">歡迎來打個招呼</a>。</p>
-
 <p align="center">
 <a href="https://trendshift.io/repositories/363468" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/363468/daily?language=Rust" alt="erkamyaman/rust-anything: #1 Rust repository of the day on Trendshift" width="250" height="55"/></a>
 <a href="https://trendshift.io/repositories/363468" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/363468/weekly?language=Rust" alt="erkamyaman/rust-anything: #1 Rust repository of the week on Trendshift" width="250" height="55"/></a>
@@ -195,6 +193,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 | `rust-anything enable` / `disable <crate>` | 把呼叫端切換到 Rust，或切回去 |
 | `rust-anything report <crate>` | `REPORT.md` 和一張用於 pull request 的卡片 |
 | `rust-anything app record` / `front-door` / `wire` / `replay` / `lift` / `drift` | 移植整個 CLI 或伺服器 |
+| `rust-anything obligations <repo>` | 原始程式提供的東西，加上 `--check` 時說明還有什麼在擋住 `app lift` |
 | `rust-anything rules <repo> --add "<rule>"` | 你修正過的行為，之後每次移植都會保留 |
 | `rust-anything map <repo>` | 每個單元、它的 crate、案例和最近一次 diff |
 | `rust-anything log <repo>` | 每一次啟用或關閉，以及每個 wire、lift 和 gate 的結果，來自 `rust/audit.jsonl` |

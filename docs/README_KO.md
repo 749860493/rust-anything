@@ -21,8 +21,6 @@
 앱을 Rust로 다시 작성하고, 여전히 똑같이 동작함을 증명하세요.
 </p>
 
-<p align="center">🚀 <b>Rust Anything가 오늘 Product Hunt에 올라왔습니다.</b> 다시 작성하는 수고를 덜었다면 <a href="https://www.producthunt.com/products/rust-anything?launch=rust-anything">들러서 인사해 주세요</a>.</p>
-
 <p align="center">
 <a href="https://trendshift.io/repositories/363468" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/363468/daily?language=Rust" alt="erkamyaman/rust-anything: #1 Rust repository of the day on Trendshift" width="250" height="55"/></a>
 <a href="https://trendshift.io/repositories/363468" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/363468/weekly?language=Rust" alt="erkamyaman/rust-anything: #1 Rust repository of the week on Trendshift" width="250" height="55"/></a>
@@ -195,6 +193,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 | `rust-anything enable` / `disable <crate>` | 호출자를 Rust로, 또는 다시 원래대로 전환 |
 | `rust-anything report <crate>` | `REPORT.md`와 풀 리퀘스트용 카드 |
 | `rust-anything app record` / `front-door` / `wire` / `replay` / `lift` / `drift` | CLI나 서버 전체를 포팅 |
+| `rust-anything obligations <repo>` | 원본이 제공하는 것, `--check`로는 아직 `app lift`를 막고 있는 것 |
 | `rust-anything rules <repo> --add "<rule>"` | 여러분이 바로잡은 동작, 이후 모든 포팅에서 유지 |
 | `rust-anything map <repo>` | 모든 유닛과 그 크레이트, 케이스, 마지막 diff |
 | `rust-anything log <repo>` | 모든 켜기와 끄기, wire, lift, gate 결과를 `rust/audit.jsonl`에서 보여 줌 |

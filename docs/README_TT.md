@@ -21,8 +21,6 @@
 Кушымтагызны Rust телендә яңадан языгыз һәм аның элеккечә эшләвен исбатлагыз.
 </p>
 
-<p align="center">🚀 <b>Rust Anything бүген Product Hunt'та.</b> Әгәр ул сезне яңадан язудан коткарса, <a href="https://www.producthunt.com/products/rust-anything?launch=rust-anything">килеп сәлам бирегез</a>.</p>
-
 <p align="center">
 <a href="https://trendshift.io/repositories/363468" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/363468/daily?language=Rust" alt="erkamyaman/rust-anything: #1 Rust repository of the day on Trendshift" width="250" height="55"/></a>
 <a href="https://trendshift.io/repositories/363468" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/363468/weekly?language=Rust" alt="erkamyaman/rust-anything: #1 Rust repository of the week on Trendshift" width="250" height="55"/></a>
@@ -195,6 +193,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 | `rust-anything enable` / `disable <crate>` | Чакыручыларны Rust'ка күчерә яки кире кайтара |
 | `rust-anything report <crate>` | `REPORT.md` һәм pull request өчен карта |
 | `rust-anything app record` / `front-door` / `wire` / `replay` / `lift` / `drift` | Бөтен CLI'ны яки серверны портлый |
+| `rust-anything obligations <repo>` | Оригинал тәкъдим иткән нәрсәләр, `--check` белән `app lift` алдында әле нәрсә киртә булып торганы |
 | `rust-anything rules <repo> --add "<rule>"` | Сез төзәткән тотыш, киләсе һәр порт саклый |
 | `rust-anything map <repo>` | Һәр берәмлек, аның crate'ы, очраклары һәм соңгы diff |
 | `rust-anything log <repo>` | Һәр кабызу яки сүндерү, һәр wire, lift һәм gate нәтиҗәсе, `rust/audit.jsonl` эченнән |

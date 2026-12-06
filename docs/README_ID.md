@@ -21,8 +21,6 @@
 Tulis ulang aplikasi Anda dalam Rust, dan buktikan perilakunya tetap sama.
 </p>
 
-<p align="center">🚀 <b>Rust Anything hari ini tayang di Product Hunt.</b> Kalau alat ini menyelamatkan Anda dari menulis ulang, <a href="https://www.producthunt.com/products/rust-anything?launch=rust-anything">mampir dan sapa kami</a>.</p>
-
 <p align="center">
 <a href="https://trendshift.io/repositories/363468" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/363468/daily?language=Rust" alt="erkamyaman/rust-anything: #1 Rust repository of the day on Trendshift" width="250" height="55"/></a>
 <a href="https://trendshift.io/repositories/363468" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/363468/weekly?language=Rust" alt="erkamyaman/rust-anything: #1 Rust repository of the week on Trendshift" width="250" height="55"/></a>
@@ -197,6 +195,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 | `rust-anything enable` / `disable <crate>` | Mengalihkan pemanggil ke Rust, atau kembali |
 | `rust-anything report <crate>` | `REPORT.md` dan kartu untuk pull request |
 | `rust-anything app record` / `front-door` / `wire` / `replay` / `lift` / `drift` | Mem-port seluruh CLI atau server |
+| `rust-anything obligations <repo>` | Apa yang ditawarkan versi asli, dan dengan `--check` apa yang masih memblokir `app lift` |
 | `rust-anything rules <repo> --add "<rule>"` | Perilaku yang Anda koreksi, dipertahankan oleh setiap port berikutnya |
 | `rust-anything map <repo>` | Setiap unit, crate-nya, kasusnya, dan diff terakhirnya |
 | `rust-anything log <repo>` | Setiap pengaktifan atau penonaktifan, serta setiap hasil wire, lift, dan gate, dari `rust/audit.jsonl` |

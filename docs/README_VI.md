@@ -21,8 +21,6 @@
 Viết lại ứng dụng bằng Rust, và chứng minh nó vẫn hoạt động y như cũ.
 </p>
 
-<p align="center">🚀 <b>Rust Anything ra mắt trên Product Hunt hôm nay.</b> Nếu nó giúp bạn khỏi phải viết lại, <a href="https://www.producthunt.com/products/rust-anything?launch=rust-anything">hãy ghé qua chào nhé</a>.</p>
-
 <p align="center">
 <a href="https://trendshift.io/repositories/363468" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/363468/daily?language=Rust" alt="erkamyaman/rust-anything: #1 Rust repository of the day on Trendshift" width="250" height="55"/></a>
 <a href="https://trendshift.io/repositories/363468" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/363468/weekly?language=Rust" alt="erkamyaman/rust-anything: #1 Rust repository of the week on Trendshift" width="250" height="55"/></a>
@@ -195,6 +193,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 | `rust-anything enable` / `disable <crate>` | Chuyển bên gọi sang Rust, hoặc chuyển lại |
 | `rust-anything report <crate>` | `REPORT.md` và một thẻ cho pull request |
 | `rust-anything app record` / `front-door` / `wire` / `replay` / `lift` / `drift` | Port cả một CLI hoặc server |
+| `rust-anything obligations <repo>` | Những gì bản gốc cung cấp, và với `--check` thì điều gì vẫn đang chặn `app lift` |
 | `rust-anything rules <repo> --add "<rule>"` | Hành vi bạn đã sửa, được giữ trong mọi bản port sau này |
 | `rust-anything map <repo>` | Mọi unit, crate của nó, các case và diff gần nhất |
 | `rust-anything log <repo>` | Mọi lần bật hoặc tắt, mọi kết quả wire, lift và gate, từ `rust/audit.jsonl` |

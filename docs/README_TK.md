@@ -21,8 +21,6 @@
 Programmaňyzy Rust-da täzeden ýazyň we onuň henizem öňküsi ýaly işleýändigini subut ediň.
 </p>
 
-<p align="center">🚀 <b>Rust Anything şu gün Product Hunt-da.</b> Eger ol sizi täzeden ýazmakdan halas eden bolsa, <a href="https://www.producthunt.com/products/rust-anything?launch=rust-anything">gelip salam beriň</a>.</p>
-
 <p align="center">
 <a href="https://trendshift.io/repositories/363468" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/363468/daily?language=Rust" alt="erkamyaman/rust-anything: #1 Rust repository of the day on Trendshift" width="250" height="55"/></a>
 <a href="https://trendshift.io/repositories/363468" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/363468/weekly?language=Rust" alt="erkamyaman/rust-anything: #1 Rust repository of the week on Trendshift" width="250" height="55"/></a>
@@ -195,6 +193,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 | `rust-anything enable` / `disable <crate>` | Çagyryjylary Rust-a geçirýär ýa-da yzyna gaýtarýar |
 | `rust-anything report <crate>` | `REPORT.md` we pull request üçin kart |
 | `rust-anything app record` / `front-door` / `wire` / `replay` / `lift` / `drift` | Tutuş CLI-ni ýa-da serweri portlaýar |
+| `rust-anything obligations <repo>` | Asyl programmanyň hödürleýän zatlary, `--check` bilen bolsa `app lift` üçin entek nämäniň päsgel bolup durýandygy |
 | `rust-anything rules <repo> --add "<rule>"` | Siziň düzeden özüni alyp barşyňyz, soňky her portda saklanýar |
 | `rust-anything map <repo>` | Her birlik, onuň crate-i, ýagdaýlary we soňky diff |
 | `rust-anything log <repo>` | Her işe goýbermek ýa-da öçürmek, her wire, lift we gate netijesi, `rust/audit.jsonl` içinden |

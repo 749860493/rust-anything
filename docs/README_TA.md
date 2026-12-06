@@ -21,8 +21,6 @@
 உங்க app-ஐ Rust-ல மாற்றி எழுதுங்க, அது பழைய மாதிரியே வேலை செய்யுதுன்னு நிரூபிங்க.
 </p>
 
-<p align="center">🚀 <b>Rust Anything இன்று Product Hunt-இல் உள்ளது.</b> இது உங்களை மீண்டும் எழுதுவதிலிருந்து காப்பாற்றியிருந்தால், <a href="https://www.producthunt.com/products/rust-anything?launch=rust-anything">வந்து வணக்கம் சொல்லுங்கள்</a>.</p>
-
 <p align="center">
 <a href="https://trendshift.io/repositories/363468" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/363468/daily?language=Rust" alt="erkamyaman/rust-anything: #1 Rust repository of the day on Trendshift" width="250" height="55"/></a>
 <a href="https://trendshift.io/repositories/363468" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/363468/weekly?language=Rust" alt="erkamyaman/rust-anything: #1 Rust repository of the week on Trendshift" width="250" height="55"/></a>
@@ -199,6 +197,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 | `rust-anything enable` / `disable <crate>` | Callers-ஐ Rust-க்கு மாத்தும், இல்ல திருப்பிப் பழையபடி ஆக்கும் |
 | `rust-anything report <crate>` | `REPORT.md` மற்றும் pull request-க்கான ஒரு card |
 | `rust-anything app record` / `front-door` / `wire` / `replay` / `lift` / `drift` | ஒரு முழு CLI இல்ல server-ஐ port பண்ணும் |
+| `rust-anything obligations <repo>` | original என்னென்ன கொடுக்குது, `--check` கூட இன்னும் `app lift`-ஐ எது block பண்ணுது |
 | `rust-anything rules <repo> --add "<rule>"` | நீங்க திருத்துன behavior, அப்புறம் வர்ற எல்லா ports-லயும் இருக்கும் |
 | `rust-anything map <repo>` | ஒவ்வொரு unit, அதோட crate, cases மற்றும் கடைசி diff |
 | `rust-anything log <repo>` | `rust/audit.jsonl`-ல இருந்து ஒவ்வொரு on/off, wire, lift மற்றும் gate result |
