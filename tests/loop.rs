@@ -384,6 +384,48 @@ fn bridge_refuses_a_js_kind_for_a_unit_in_another_language() {
 }
 
 #[test]
+fn python_batches_that_name_a_missing_parameter_are_refused() {
+    let root = std::env::temp_dir().join(format!("rust-anything-pybatch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(
+        root.join("calc.py"),
+        "def add(a: int, b: int) -> int:\n    return a + b\n",
+    )
+    .unwrap();
+    let options = |batch: Vec<String>| bridge::Options {
+        root: &root,
+        unit: "calc.py",
+        kind: None,
+        out: None,
+        name: None,
+        force: false,
+        keep: Vec::new(),
+        lang: None,
+        batch,
+        as_json: Vec::new(),
+        allocator: Default::default(),
+    };
+    let missing = "`add` has no parameter `zz` (parameters: a, b)";
+    let err = bridge::bridge(&options(vec!["add:zz".into()])).unwrap_err();
+    assert!(format!("{err:#}").contains(missing), "{err:#}");
+    assert!(!root.join("rust").exists(), "nothing is written");
+
+    let dir = bridge::bridge(&options(Vec::new())).unwrap().crate_dir;
+    let manifest = dir.join("rust-anything.json");
+    let lib = dir.join("src/lib.rs");
+    let before = std::fs::read_to_string(&manifest).unwrap();
+    let lib_before = std::fs::read_to_string(&lib).unwrap();
+    let err = bridge::add_batches(&dir, &["add:zz".into()]).unwrap_err();
+    assert!(format!("{err:#}").contains(missing), "{err:#}");
+    assert_eq!(std::fs::read_to_string(&manifest).unwrap(), before);
+    assert!(Manifest::load(&dir).unwrap().batches.is_empty());
+    assert_eq!(std::fs::read_to_string(&lib).unwrap(), lib_before);
+    assert!(!lib_before.contains("compile_error!"), "{lib_before}");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn diff_rejects_an_empty_recording() {
     if !common::have("node") {
         return;

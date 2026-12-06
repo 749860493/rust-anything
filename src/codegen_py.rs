@@ -720,7 +720,7 @@ fn original_packages(m: &Manifest) -> Vec<String> {
     packages.into_iter().collect()
 }
 
-pub fn lib_rs(m: &Manifest, api: &PortApi, modules: &Modules) -> String {
+pub fn lib_rs(m: &Manifest, api: &PortApi, modules: &Modules) -> Result<String, String> {
     let mut out = format!(
         "//! Python bindings for `{}`: generated from the signatures in `port.rs` by rust-anything.\n\
          //! Regenerate with `rust-anything refresh` after changing them.\n\n\
@@ -909,16 +909,10 @@ pub fn lib_rs(m: &Manifest, api: &PortApi, modules: &Modules) -> String {
         registrations.push(format!("    m.add_class::<crate::{name}>()?;"));
     }
     if !m.batches.is_empty() {
-        match crate::codegen_batch::py_rs(m, api) {
-            Ok((code, classes)) => {
-                out.push_str(&code);
-                for c in classes {
-                    registrations.push(format!("    m.add_class::<crate::{c}>()?;"));
-                }
-            }
-            Err(e) => {
-                let _ = writeln!(out, "\ncompile_error!({e:?});");
-            }
+        let (code, classes) = crate::codegen_batch::py_rs(m, api)?;
+        out.push_str(&code);
+        for c in classes {
+            registrations.push(format!("    m.add_class::<crate::{c}>()?;"));
         }
     }
     let _ = writeln!(
@@ -926,7 +920,7 @@ pub fn lib_rs(m: &Manifest, api: &PortApi, modules: &Modules) -> String {
         "\n#[cfg(feature = \"python-module\")]\n#[pymodule]\n#[pyo3(name = \"_native\")]\nfn native_module(m: &Bound<'_, PyModule>) -> PyResult<()> {{\n{}\n    Ok(())\n}}",
         registrations.join("\n")
     );
-    out
+    Ok(out)
 }
 
 /// Passes keyword arguments named as in the original (`maxLen=5`) under the binding's
@@ -2148,7 +2142,7 @@ mod tests {
             utf16: false,
             js: false,
         };
-        let lib = lib_rs(&verdict_manifest(), &api, &modules);
+        let lib = lib_rs(&verdict_manifest(), &api, &modules).unwrap();
         assert!(
             lib.contains("#[cfg(feature = \"python-module\")]\n#[pymodule]"),
             "{lib}"
@@ -2281,7 +2275,8 @@ mod tests {
                 ..Default::default()
             },
             &modules,
-        );
+        )
+        .unwrap();
         assert!(
             lib.contains(
                 "fn render_py(py_: Python<'_>, py: Bound<'_, PyAny>, #[pyo3(from_py_with = crate::py_str::one_error)] error: String) -> PyResult<Py<PyAny>>"
@@ -2343,7 +2338,8 @@ mod tests {
                 ..Default::default()
             },
             &modules,
-        );
+        )
+        .unwrap();
         assert!(
             lib.contains("fn wrap_inner(inner_: &port::Node, inner: i64)"),
             "{lib}"
@@ -2732,7 +2728,7 @@ print('ok')
             utf16: false,
             js: false,
         };
-        let lib = lib_rs(&verdict_manifest(), &api, &modules);
+        let lib = lib_rs(&verdict_manifest(), &api, &modules).unwrap();
         assert!(
             lib.contains("m.add_function(wrap_pyfunction!(crate::verdict_py, m)?)?;"),
             "{lib}"
@@ -2805,7 +2801,7 @@ print('ok')
             utf16: false,
             js: false,
         };
-        let lib = lib_rs(&verdict_manifest(), &api, &modules);
+        let lib = lib_rs(&verdict_manifest(), &api, &modules).unwrap();
         let mut names: Vec<&str> = lib
             .lines()
             .filter_map(|l| l.strip_prefix("fn ").or_else(|| l.strip_prefix("pub mod ")))
@@ -2880,7 +2876,7 @@ print('ok')
             utf16: false,
             js: false,
         };
-        let lib = lib_rs(&verdict_manifest(), &api, &modules);
+        let lib = lib_rs(&verdict_manifest(), &api, &modules).unwrap();
         assert!(
             lib.contains("#![allow(clippy::too_many_arguments)]"),
             "{lib}"
@@ -2915,7 +2911,7 @@ print('ok')
             utf16: false,
             js: false,
         };
-        let lib = lib_rs(&manifest, &api, &modules);
+        let lib = lib_rs(&manifest, &api, &modules).unwrap();
         assert!(
             lib.contains("#[pyo3(name = \"verdict\", signature = (readings, thresholds=None))]"),
             "{lib}"
@@ -2976,7 +2972,7 @@ print('ok')
             utf16: false,
             js: false,
         };
-        let lib = lib_rs(&manifest, &api, &modules);
+        let lib = lib_rs(&manifest, &api, &modules).unwrap();
         assert!(
             lib.contains("fn crc_inner(data: Bound<'_, PyAny>) -> Result<Vec<u8>, String>"),
             "{lib}"
@@ -3030,7 +3026,7 @@ print('ok')
             utf16: false,
             js: false,
         };
-        let lib = lib_rs(&manifest, &api, &modules);
+        let lib = lib_rs(&manifest, &api, &modules).unwrap();
         for expected in [
             "#[pyo3(from_py_with = crate::py_str::one_a)] a: String",
             "#[pyo3(from_py_with = crate::py_str::list_tags)] tags: Vec<String>",

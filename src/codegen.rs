@@ -732,9 +732,6 @@ pub struct Modules {
 }
 
 pub fn lib_rs(m: &Manifest, api: &PortApi, modules: &Modules) -> String {
-    if m.kind == Kind::Pyo3 {
-        return crate::codegen_py::lib_rs(m, api, modules);
-    }
     let mut out = format!(
         "//! JS bindings for `{}`: generated from the signatures in `port.rs` by rust-anything.\n\
          //! Regenerate with `rust-anything refresh` after changing them.\n\n",

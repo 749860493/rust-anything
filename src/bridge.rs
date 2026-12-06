@@ -1841,7 +1841,12 @@ fn format_wrapper(crate_dir: &Path) {
 
 /// `lib.rs` of a JS crate: the bindings, and the binary wire when functions use it.
 fn js_lib_rs(m: &Manifest, api: &codegen::PortApi, modules: &codegen::Modules) -> Result<String> {
-    let mut lib = with_allocator(m, codegen::lib_rs(m, api, modules));
+    let lib = if m.kind == Kind::Pyo3 {
+        crate::codegen_py::lib_rs(m, api, modules).map_err(anyhow::Error::msg)?
+    } else {
+        codegen::lib_rs(m, api, modules)
+    };
+    let mut lib = with_allocator(m, lib);
     if m.kind != Kind::Pyo3 && !m.batches.is_empty() {
         lib.push_str(&crate::codegen_batch::js_rs(m, api).map_err(anyhow::Error::msg)?);
     }

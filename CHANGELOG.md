@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `bridge --batch` and `refresh --batch` on a Python unit refuse a batch that names a missing
+  function or parameter, with "`add` has no parameter `zz` (parameters: a, b)", as they do for
+  TS/JS, Go and Java: `bridge` writes nothing and `refresh` leaves `rust-anything.json` as it was.
+  Before, they said "Created" and "Regenerated", kept the batch in the manifest and wrote a
+  `compile_error!` into `src/lib.rs`, so the mistake only showed up in `cargo build` (#1611).
 - `record` on Swift sends values above `i64::MAX` (`2^63`, `2^63 + 1`, `u64::MAX` and others) to
   each `UInt` and `UInt64` parameter, one parameter at a time and then all of them at once, so the
   recording holds the upper half of their range and a port that works in `i64` inside fails
