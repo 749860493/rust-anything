@@ -119,6 +119,7 @@ paths in what you commit. CI runs it on every file.
   - `tests/java_lone_surrogate.rs`: Java strings holding a lone UTF-16 surrogate, recorded and
     replayed as `{"$utf16": [...]}`.
   - `tests/ruby_recording.rs`: Ruby results that cannot be encoded.
+  - `tests/php_record_autoload.rs`: a PHP unit whose functions use the project's other classes is recorded with the same class map `diff` uses;
   - `tests/powershell.rs`: a PowerShell module bridged, recorded, diffed, gated and enabled;
     skipped without `pwsh` 7.4+.
   - `tests/swift.rs`: a SwiftPM target bridged, recorded (an overflow trap and thrown errors

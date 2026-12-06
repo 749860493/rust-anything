@@ -855,6 +855,7 @@ mod tests {
 
     fn approve_line(args: &[&str]) -> String {
         approve_text(&ApproveOutcome {
+            schema: crate::state::schema("spec-approve"),
             file: PathBuf::from("spec.json"),
             approved: vec![Shown {
                 name: "case".into(),
