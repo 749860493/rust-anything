@@ -2769,7 +2769,7 @@ fn args_for(
         // that does not, so error paths get recorded too.
         let structured = |rng: &mut Rng| {
             let s = shape::parse(&p.ts_type);
-            if s != Shape::BigInt && rng.below(100) < 15 {
+            if s != Shape::BigInt && !built_in_class(&s, types, 0) && rng.below(100) < 15 {
                 value(&RType::Json, rng)
             } else {
                 shaped(&s, types, rng, 0)
@@ -2830,6 +2830,22 @@ fn args_for(
         args.pop();
     }
     args
+}
+
+fn built_in_class(s: &Shape, types: &[LocalType], depth: usize) -> bool {
+    match s {
+        Shape::Date | Shape::Set(_) | Shape::Map(..) => true,
+        Shape::Ref(name, args) => {
+            depth < 6 && built_in_class(&shape::resolve(name, args, types), types, depth + 1)
+        }
+        Shape::Union(items) => {
+            items.iter().any(|i| built_in_class(i, types, depth))
+                && items.iter().all(|i| {
+                    matches!(i, Shape::Null | Shape::Undefined) || built_in_class(i, types, depth)
+                })
+        }
+        _ => false,
+    }
 }
 
 fn string_literals(ts_type: &str) -> Option<Shape> {
@@ -5040,6 +5056,35 @@ assert(round(new Uint8Array([1])) instanceof Uint8Array, 'bytes stay bytes')
                 .flat_map(|m| m.iter())
                 .all(|e| e[0].is_string() && e.as_array().unwrap().len() == 2)
         );
+    }
+
+    #[test]
+    fn generates_only_dates_sets_and_maps_for_those_parameters() {
+        let types = crate::ts::exports::local_types("m.ts", "type Prices = Map<string, number>;\n");
+        let year = generate(&f(&[("d", "Date")]), 200, &[]);
+        assert_eq!(year.len(), DATES.len(), "{year:?}");
+        assert!(year.iter().all(|a| a[0]["$date"].is_string()), "{year:?}");
+        let maybe = generate(&f(&[("d", "Date | null")]), 200, &[]);
+        assert!(
+            maybe
+                .iter()
+                .all(|a| a[0]["$date"].is_string() || a[0].is_null()),
+            "{maybe:?}"
+        );
+        let cases = generate(
+            &f(&[("tags", "Set<string>"), ("prices", "Prices")]),
+            200,
+            &types,
+        );
+        assert!(cases.len() > 150, "{}", cases.len());
+        assert!(
+            cases
+                .iter()
+                .all(|a| a[0]["$set"].is_array() && a[1]["$map"].is_array()),
+            "{cases:?}"
+        );
+        let shapes = generate(&f(&[("o", "{ a: string }")]), 200, &[]);
+        assert!(shapes.iter().any(|a| !a[0].is_object()), "{shapes:?}");
     }
 
     #[test]

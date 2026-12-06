@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `record` on TS/JS passes only dates, sets and maps to a parameter typed `Date`, `Set` or `Map`
+  (or one of them or `null`): `year(d: Date)` records its 5 dates and no case throws. Before, one
+  generated value in seven was random JSON, and once the 5 dates were used up the rest of the
+  recording was too, so 9 of 14 cases were "d.getUTCFullYear is not a function" and a `Set`
+  parameter got arrays whose `.size` is `undefined` (#1735, #1736).
 - Docs: the website has Kotlin, PowerShell and Swift pages under Languages (unit, bridge, what
   works today and status, then what `analyze` and the bridge do), listed after C# in the sidebar
   and linked from the overview's status table, the C# page and the Bridge page's per-language
