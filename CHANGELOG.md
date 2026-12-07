@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `analyze`, `obligations` and `bridge` are faster on large C repositories, with the same output.
+  The typedefs and structs of the project were read by parsing every `.c` and `.h` file one after
+  the other before the scan; they are now parsed on up to 8 threads and applied in the same order.
+  Median of 3 runs on redis: `obligations` 5.4 s to 3.5 s, `analyze --whole-app` 3.3 s to 1.6 s
+  (#1870 by @kolinabir).
 - The MCP tools `analyze`, `obligations` and `obligations_check` answer with their summary view
   when the complete result's compact JSON is over 32,768 bytes, with `delivery` facts: the sizes,
   what each list left out (`omitted`, every listed item carrying `at`, its JSON pointer), the
