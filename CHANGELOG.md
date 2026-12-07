@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `obligations` on a Python repository is 11 to 20% faster, with the same ledger: each file is
+  parsed once and the facts, the surface and the imports read from that tree, instead of four
+  times, and the tree walks no longer allocate a list per node. django 6.1.4 and sympy 1.14.0 give
+  byte-identical `obligations --json` and `--evidence` output (#1878 by @kolinabir).
 - `analyze` no longer runs files in languages other than TypeScript through the TypeScript type
   scanner, and on a Python project it reads each unit's exports on up to 8 threads. The output is
   byte-identical. Median of 5 runs: on django `analyze` went from 1.27 s to 0.85 s, on sympy from
