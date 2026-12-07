@@ -19,6 +19,21 @@
   parsed once and the facts, the surface and the imports read from that tree, instead of four
   times, and the tree walks no longer allocate a list per node. django 6.1.4 and sympy 1.14.0 give
   byte-identical `obligations --json` and `--evidence` output (#1878 by @kolinabir).
+- The binary wire of JS crates carries a `Date` as its time value, both ways, and the port sees the
+  marker the JSON path gives it (`{"$date": "2024-01-01T00:00:00.000Z"}`, or `"Invalid"`); a `Date`
+  whose `getTime` or `toISOString` was replaced still goes as JSON text. Before, every `Date` went as
+  JSON text through `enc` and `revive`. In the Maskito port, built both ways and timed in one
+  process, a call that moves one `Date` takes 0.55 to 0.83 µs less, and `parseDate` with `min` and
+  `max`, which moves three, 3.32 to 3.41 µs instead of 5.29 to 5.53 µs. Go, Java and Kotlin crates
+  keep the wire as it was.
+- Maskito case study: the port follows the local time zone as V8 does, with ICU's zone data and
+  rules and the host's zone found as ICU finds it, where it read local time as UTC and matched
+  Maskito only with `TZ=UTC`. Checked against Node 24.22.3 on Linux x86_64: V8's offsets and local
+  times for the 639 zone IDs ICU knows and 13 other `TZ` values, 1,193,600 probes with 0
+  differences, 13 setups of `/etc/localtime`, Maskito recorded and replayed in 28 `TZ` settings with
+  inputs at each change of offset (617,128 of 617,157 cases the same; the 29 others are V8's offset
+  cache in Noronha's week of summer time of 2000, not copied), and the dates Maskito makes when its
+  module loads kept in that zone after `process.env.TZ` changes (56,480 calls).
 - `analyze` no longer runs files in languages other than TypeScript through the TypeScript type
   scanner, and on a Python project it reads each unit's exports on up to 8 threads. The output is
   byte-identical. Median of 5 runs: on django `analyze` went from 1.27 s to 0.85 s, on sympy from
