@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `spec check` and the MCP `spec_check` tool report the path when `spec/SPEC.md`
+  cannot be read, including invalid UTF-8. The CLI exits with status 2 (#1875 by @tridev-tej).
 - `analyze` names source of another language that ignore rules exclude, such as an ignored
   `tool.py` in a folder analyzed as TypeScript: "no TypeScript/JavaScript source file was
   analyzed, and 1 file of Python under . is excluded by ignore rules (...)". Before, it said the
