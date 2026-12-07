@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `analyze` no longer runs files in languages other than TypeScript through the TypeScript type
+  scanner, and on a Python project it reads each unit's exports on up to 8 threads. The output is
+  byte-identical. Median of 5 runs: on django `analyze` went from 1.27 s to 0.85 s, on sympy from
+  3.15 s to 1.60 s (#1871 by @kolinabir).
 - `analyze`, `obligations` and `bridge` are faster on large C repositories, with the same output.
   The typedefs and structs of the project were read by parsing every `.c` and `.h` file one after
   the other before the scan; they are now parsed on up to 8 threads and applied in the same order.
