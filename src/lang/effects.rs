@@ -213,6 +213,15 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "os.userInfo(",
             "process.pid",
             "process.ppid",
+            // The five identity calls of `process`, the whole set Node documents beside `pid`
+            // (`getuid`, `geteuid`, `getgid`, `getegid`, `getgroups`). Each reads which process is
+            // running rather than what it was given, so the recording holds this machine's ids;
+            // on Windows they throw, which is no more the caller's.
+            "process.getuid(",
+            "process.geteuid(",
+            "process.getgid(",
+            "process.getegid(",
+            "process.getgroups(",
             "os.cpus(",
             "os.availableParallelism(",
         ],
@@ -3527,6 +3536,57 @@ function f(): string {
             ),
             None
         );
+    }
+
+    /// Node's `process` reads the running process's identity in five calls beside `pid`:
+    /// `getuid`, `geteuid`, `getgid`, `getegid` and `getgroups`. A recording holds this machine's
+    /// ids, so an export that reads one stays in TypeScript, as one reading `process.pid` does.
+    #[test]
+    fn a_typescript_export_that_reads_the_process_identity_is_not_portable() {
+        for call in ["getuid", "geteuid", "getgid", "getegid", "getgroups"] {
+            let code =
+                format!("function f(x: number): number {{\n  return process.{call}() + x\n}}\n");
+            let why = reason(Lang::Ts, &[], &code).unwrap_or_else(|| panic!("{call}: {code}"));
+            assert!(why.contains(&format!("`process.{call}`")), "{call}: {why}");
+        }
+        // Another member of the same object, another call name, and a `process` of the code's own
+        // are not the running process.
+        for code in [
+            "function f(x){ return process.pidfd + x }",
+            "function f(x){ return process.getuidAll() + x }",
+            "function f(x){ return handler.process.getuid() + x }",
+            "function f(x){ return registry.process.gid + x }",
+        ] {
+            assert_eq!(reason(Lang::Ts, &[], code), None, "{code}");
+        }
+    }
+
+    /// `bridge` keeps an export for a call [`environment`] lists, and `analyze` lists the same
+    /// call as a risk through the TypeScript scan. The two names one call, so they cannot drift:
+    /// every `process.` needle is a shared-state risk, as written (a property or a call).
+    #[test]
+    fn every_typescript_process_call_bridge_keeps_is_a_risk_in_the_scan() {
+        use crate::risks::Risk;
+
+        let mut checked = 0;
+        for needle in environment(Lang::Ts) {
+            let Some(name) = needle.strip_prefix("process.") else {
+                continue;
+            };
+            let call = match name.strip_suffix('(') {
+                Some(name) => format!("process.{name}()"),
+                None => format!("process.{name}"),
+            };
+            let code = format!("export const a = () => {call}");
+            let facts = crate::ts::scan::scan("t.ts", &code);
+            assert!(
+                facts.risks.contains_key(&Risk::SharedState),
+                "{code}: {:?}",
+                facts.risks
+            );
+            checked += 1;
+        }
+        assert!(checked > 0, "no `process.` needle left to check");
     }
 
     #[test]

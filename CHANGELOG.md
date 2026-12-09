@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- TS/JS: an export that calls `process.getuid()`, `geteuid()`, `getgid()`, `getegid()` or
+  `getgroups()` stays in TypeScript, and `analyze` lists it as reading shared state. Before, such an
+  export came out ready and `bridge` scaffolded it, so the port would read the deploying machine's
+  ids (#2017 by @XiaoBinGan).
 - `gate` saves the tests baseline (`.rust-anything/tests.json`) through a copy renamed over it.
   Before, a run stopped mid-write (Ctrl-C, a CI timeout, a full disk) left the file empty, the next
   gate read that as no baseline and saved new counts, so tests removed in between were never
