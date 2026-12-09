@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- C: `getppid`, `geteuid`, `getgid` and `getegid` count as reading the process, as `getpid` and
+  `getuid` already did, in `analyze` and `bridge` (#1929, #1937 by @MannXo).
 - Python `record` keeps a call that writes an empty string (`sys.stdout.write("")`), alone or
   beside printed text, as `stdout_empty` beside the printed text (an empty `stdout` when it
   printed nothing). `diff` says how many cases made the write: a port's `stdout` string holds
