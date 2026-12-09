@@ -119,6 +119,7 @@ fn parse_pom(text: &str) -> (Option<String>, Vec<String>, Vec<String>) {
 /// Comments do not count: a commented-out `<dependency>` or `implementation("a:b:1")` is not one
 /// the project declares.
 pub(crate) fn dependencies(text: &str) -> (Vec<String>, Vec<String>) {
+    let text = super::without_bom(text);
     let (_, mut deps, mut dev) = parse_pom(text);
     static GRADLE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let gradle = GRADLE.get_or_init(|| {
