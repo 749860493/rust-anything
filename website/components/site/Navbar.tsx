@@ -130,6 +130,13 @@ export default function Navbar({
       </a>
       <div className="ms-auto flex items-center gap-0.5 sm:gap-1">
         <nav className="me-3 hidden items-center gap-1 border-line pe-3 lg:flex lg:border-e" aria-label={ui.docs}>
+          <a
+            href="/pro"
+            className="me-2 whitespace-nowrap rounded-md border-2 border-rust px-2 py-0.5 text-sm font-semibold leading-tight text-rust hover:bg-rust/10"
+            aria-current={currentPath.endsWith('/pro') ? 'page' : undefined}
+          >
+            Pro
+          </a>
           {LINKS.map((l) => (
             <a
               key={l.href}
@@ -188,6 +195,9 @@ export default function Navbar({
             </div>
             <nav className="thin-scrollbar flex-1 overflow-y-auto px-3 py-4" aria-label={ui.docs}>
               <div className="mb-4 flex flex-col md:hidden">
+                <a href="/pro" className="mb-1 self-start rounded-md border-2 border-rust px-2 py-0.5 text-sm font-semibold text-rust">
+                  Pro
+                </a>
                 {LINKS.map((l) => (
                   <a key={l.href} href={l.href} className="rounded-md px-2 py-1.5 text-sm font-semibold">
                     {l.title}
