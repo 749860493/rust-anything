@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Java and Kotlin printing through method references such as `System.err::println` and
+  `Throwable::printStackTrace` keeps the function in its source language. `System.out::println`
+  is recognized as captured standard output (#1998).
+
 - The effects scan (`bridge`, `analyze`, `profile`) reads a Swift raw string (`#"..."#`,
   `##"""..."""##`) to the quote and `#`s that close it, and its `\#(...)` interpolation as code.
   Before, a quote inside one, or a backslash before its end, left a string open to the end of the
