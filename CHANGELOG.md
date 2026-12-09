@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The MCP `new` tool with `dir` `.` or `./` names the app after the folder the server runs in, as
+  `rust-anything new .` does. Before, it refused an empty folder with "`` is not a crate name" and
+  wrote nothing.
 - Python: a dict that reads like a recording marker, such as the MongoDB update
   `{"$set": {"name": "x"}}` or a dict `{"$tuple": [1, 2]}`, stays a dict. `record` wrote it as it
   was, then read it back as the value the marker stands for: a recorded call got a set where the
