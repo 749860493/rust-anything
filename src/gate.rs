@@ -2366,7 +2366,7 @@ fn recording_check(
     })
 }
 
-fn lifted_checks(crate_dir: &Path, app: &str) -> Result<GateOutcome> {
+fn lifted_checks(crate_dir: &Path, app: &str, opts: &GateOptions) -> Result<GateOutcome> {
     let target = crate::cache::target_for(crate_dir)?.dir;
     let mut checks =
         crate::batch_check::without_generated_test(crate_dir, || rust_checks(crate_dir, &target));
@@ -2380,13 +2380,7 @@ fn lifted_checks(crate_dir: &Path, app: &str) -> Result<GateOutcome> {
         ran.push(crate::anneal::NAME);
     }
     if let Ok(manifest) = Manifest::load(crate_dir) {
-        static_checks(
-            crate_dir,
-            &manifest,
-            &GateOptions::default(),
-            &mut checks,
-            &mut notes,
-        );
+        static_checks(crate_dir, &manifest, opts, &mut checks, &mut notes);
         ran.extend([
             "size",
             "literals",
@@ -2396,8 +2390,7 @@ fn lifted_checks(crate_dir: &Path, app: &str) -> Result<GateOutcome> {
             "error cases",
             "panics",
         ]);
-        if let Some(c) = recording_check(crate_dir, &manifest, &GateOptions::default(), &mut notes)
-        {
+        if let Some(c) = recording_check(crate_dir, &manifest, opts, &mut notes) {
             ran.push("recording");
             checks.push(c);
         }
@@ -2441,7 +2434,7 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
     }
     let _lock = crate::fuzz::RecordingLock::take_recovered(crate_dir)?;
     if let Some(app) = lifted_into(crate_dir) {
-        return lifted_checks(crate_dir, &app);
+        return lifted_checks(crate_dir, &app, opts);
     }
     let manifest = Manifest::load(crate_dir)?;
     harness::check_node_flags(None, None, node_args, &manifest)?;
@@ -5008,7 +5001,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(dir.join("src/lib.rs"), "pub fn f(a:u8)->u8{a}\n").unwrap();
-        let outcome = super::lifted_checks(&dir, "tool").unwrap();
+        let outcome = super::lifted_checks(&dir, "tool", &super::GateOptions::default()).unwrap();
         let fmt = outcome.checks.iter().find(|c| c.name == "fmt");
         let shown = format!("{fmt:?}");
         let (failed, fix) = fmt.map_or((false, None), |c| (!c.passed, c.fix.clone()));
@@ -6466,6 +6459,57 @@ mod guard_tests {
             );
             assert!(findings.is_empty(), "{inside}: {findings:?}");
         }
+    }
+
+    #[test]
+    fn a_lifted_crate_honors_accept_missing_baseline() {
+        let (repo, dir) = unit_repo("gate-lifted-options", &[]);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"unit\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("src/lib.rs"), "").unwrap();
+        crate::state::save(
+            &dir,
+            crate::state::LAST_GATE,
+            &serde_json::json!({"passed": true}),
+        );
+
+        let refused = super::lifted_checks(&dir, "tool", &super::GateOptions::default()).unwrap();
+        let opts = super::GateOptions {
+            accept_missing_baseline: Some("moved the crate".into()),
+            ..super::GateOptions::default()
+        };
+        let accepted = super::lifted_checks(&dir, "tool", &opts).unwrap();
+        std::fs::remove_dir_all(repo).unwrap();
+
+        assert!(
+            refused
+                .checks
+                .iter()
+                .any(|check| check.name == "tests baseline" && !check.passed),
+            "{:?}",
+            refused.checks
+        );
+        assert!(
+            accepted
+                .checks
+                .iter()
+                .all(|check| check.name != "tests baseline"),
+            "{:?}",
+            accepted.checks
+        );
+        assert!(
+            accepted
+                .notes
+                .iter()
+                .any(|note| note
+                    .contains("accepted with --accept-missing-baseline: moved the crate")),
+            "{:?}",
+            accepted.notes
+        );
     }
 }
 
