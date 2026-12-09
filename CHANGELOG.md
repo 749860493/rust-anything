@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The effects scan (`bridge`, `analyze`, `profile`) reads a Swift raw string (`#"..."#`,
+  `##"""..."""##`) to the quote and `#`s that close it, and its `\#(...)` interpolation as code.
+  Before, a quote inside one, or a backslash before its end, left a string open to the end of the
+  line, so a `print` after it was not seen and the function was bridged; `\(...)` inside one,
+  which is text, was read as code.
 - The effects scan (`bridge`, `analyze`, `profile`) reads a Kotlin block comment that holds another
   one to its own end, as Kotlin does. Before, the first `*/` ended it, and a print or environment
   read after the inner comment was taken for code, so the function was kept in Kotlin.
