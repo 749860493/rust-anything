@@ -142,6 +142,10 @@ pub(crate) fn spec_with<'a>(
     api: &'a PortApi,
     dynamic: bool,
 ) -> Result<Spec<'a>, String> {
+    spec_of(b, api, dynamic).map_err(|e| format!("batch `{}:{}`: {e}", b.function, b.param))
+}
+
+fn spec_of<'a>(b: &Batch, api: &'a PortApi, dynamic: bool) -> Result<Spec<'a>, String> {
     let f = api
         .functions
         .iter()
@@ -187,8 +191,8 @@ pub(crate) fn spec_with<'a>(
         return Err(format!(
             "batch results must be numbers, booleans or strings (`String` or `Vec<u16>`); `{}` returns `{}`; \
              drop the batch: leave out `--batch`, or, if the crate already has it, run \
-             `rust-anything refresh <crate> --no-batch` to drop every batch of the crate",
-            b.function, f.ret
+             `rust-anything refresh <crate> --no-batch {}`",
+            b.function, f.ret, b.function
         ));
     }
     let base = pascal(&f.js_name);
@@ -1007,6 +1011,7 @@ mod tests {
             ignore_key_order: false,
             messages: false,
             end_state: None,
+            domain: Default::default(),
         }
     }
 

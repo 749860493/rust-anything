@@ -1063,6 +1063,7 @@ pub fn real_after_tests(v: Option<i64>) -> i64 {
             ignore_key_order: false,
             messages: false,
             end_state: None,
+            domain: Default::default(),
         };
 
         // 1 function that fails: recorded

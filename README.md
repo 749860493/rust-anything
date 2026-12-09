@@ -106,7 +106,7 @@ Rust is not automatically faster. A small function called across a bridge one ca
 
 **What counts as done.** Behavior, not your tests. `record` runs the original on generated and given inputs and saves what each call returns, throws and prints. A port is done when `gate` passes: every recorded case matches (including error types), and fmt, clippy, `cargo test`, the `unsafe` check, the stub check and the check for recorded answers pasted into the port all pass. Error messages are ignored by default. `record --messages` compares them in every later `diff` and `gate`. Go and Swift compare messages with or without `--messages`, except for Swift traps. Your own tests run too.
 
-**Your tests become cases.** `record --from-tests -- npx jest` (or `pytest`) runs the original's own suite and records the calls it makes to the unit. `--pin-clock` fixes the clock and random numbers on both sides (TS/JS with the napi bridge, and Python), so date-dependent code can match. Calls whose arguments include a function, a symbol, a cycle, a RegExp or an Error are left out of what `--from-tests` records.
+**Your tests become cases.** `record --from-tests -- npx jest` (or `pytest`) runs the original's own suite and records the calls it makes to the unit. `--pin-clock` fixes the clock and random numbers on both sides (TS/JS with the napi bridge, and Python), so date-dependent code can match. Calls whose arguments include a function, a symbol, a cycle or an Error are left out of what `--from-tests` records.
 
 <p align="center">
   <picture>
@@ -173,7 +173,7 @@ Rust is not automatically faster. A small function called across a bridge one ca
 | `rust-anything result <id>` | Read part of a result too large to give whole (`--detail summary` or `auto` keeps it), by JSON pointer, `--match` and pages |
 | `rust-anything rules <repo> --add "<rule>"` | Behavior you corrected, kept by every later port |
 | `rust-anything map <repo>` | Every unit, its crate, cases and last diff |
-| `rust-anything cases <crate>` | Per function: cases, share that threw, value kinds per parameter and result |
+| `rust-anything cases <crate>` | Per function: cases, share that threw, top errors; `--stats` adds value kinds per argument and result |
 | `rust-anything log <repo>` | Every switch on or off, wire, lift and gate result, from `rust/audit.jsonl` |
 | `rust-anything setup` / `doctor` / `mcp` | Install for agents, check runtimes, MCP server |
 

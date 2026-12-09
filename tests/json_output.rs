@@ -373,7 +373,7 @@ fn cases_summarizes_a_recording_per_function() {
         ),
     )
     .unwrap();
-    let out = run(&["cases", "--json"], Some(&dir));
+    let out = run(&["cases", "--json", "--stats"], Some(&dir));
     assert!(
         out.status.success(),
         "{}",
@@ -387,12 +387,14 @@ fn cases_summarizes_a_recording_per_function() {
         (Some("f"), Some(1))
     );
     assert_eq!(
-        f["params"][0],
+        v["stats"][0]["args"][0],
         serde_json::json!({"string": 1, "$utf16": 1})
     );
     let text = run(&["cases"], Some(&dir));
     let text = String::from_utf8_lossy(&text.stdout);
     assert!(text.contains("f: 2 cases, 1 threw (50%)"), "{text}");
-    assert!(text.contains("arg 0: $utf16 1, string 1"), "{text}");
+    let text = run(&["cases", "--stats"], Some(&dir));
+    let text = String::from_utf8_lossy(&text.stdout);
+    assert!(text.contains("args[0]: $utf16 1, string 1"), "{text}");
     let _ = std::fs::remove_dir_all(&dir);
 }

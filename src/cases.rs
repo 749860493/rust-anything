@@ -1,432 +1,529 @@
-//! `cases`: what a recording holds, per function. Count, how many threw, the kinds of value each
-//! parameter took and the kinds of result, so nobody has to script over `cases.jsonl` to see
-//! what the generator drew or which markers (`$utf16`, `$bigint`, `$date`) the recording uses.
-
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::path::Path;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::harness::{CASES, parse_deep};
+const TOP_ERRORS: usize = 3;
+const MIN_CASES: usize = 5;
+const MESSAGE_CHARS: usize = 120;
 
-/// How often each kind of value was recorded: `string`, `number`, `bool`, `null`, `array`,
-/// `array<string|number>`, `object`, or a marker such as `$utf16`.
-pub type Kinds = BTreeMap<String, usize>;
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ErrorCount {
+    pub error: String,
+    pub cases: usize,
+}
 
-#[derive(Debug, Default, Clone, Serialize, PartialEq)]
-pub struct FunctionStats {
-    /// A function, a class (its constructor arguments are the parameters) or a method, `Class.method`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Summary {
     pub name: String,
     pub cases: usize,
-    /// Calls that ended in an error or a panic. For a class entry that is a constructor that
-    /// threw; a method that threw counts under `Class.method`.
     pub threw: usize,
-    /// One map per parameter position, in order.
-    pub params: Vec<Kinds>,
-    /// Keyword arguments by name (Python and Ruby; Python keyword-only parameters are recorded here).
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub kwargs: BTreeMap<String, Kinds>,
-    pub results: Kinds,
+    pub top_errors: Vec<ErrorCount>,
 }
 
-#[derive(Debug, Serialize)]
-pub struct Stats {
-    pub file: String,
-    /// Recorded lines (a class scenario is one, however many calls it makes).
-    pub cases: usize,
-    /// The last line did not parse, as when a recording is in progress, and was skipped.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub torn: bool,
-    pub functions: Vec<FunctionStats>,
-}
-
-/// The markers the encoders write (`$object` is not one: it wraps a plain object that looks like
-/// a marker). Shortcut: a list kept by hand, so a marker added to an encoder reads as `object`
-/// here until it is added.
-const MARKERS: [&str; 35] = [
-    "$undefined",
-    "$utf16",
-    "$num",
-    "$bigint",
-    "$date",
-    "$bytes",
-    "$buffer",
-    "$map",
-    "$set",
-    "$typed",
-    "$function",
-    "$symbol",
-    "$regexp",
-    "$error",
-    "$resource",
-    "$tuple",
-    "$int",
-    "$dict",
-    "$path",
-    "$codepoints",
-    "$cycle",
-    "$sym",
-    "$hash",
-    "$repr",
-    "$sha256",
-    "$float",
-    "$uuid",
-    "$timedelta",
-    "$time",
-    "$range",
-    "$numpy",
-    "$fraction",
-    "$decimal",
-    "$datetime",
-    "$complex",
-];
-
-/// The kind of one recorded value: a marker is an object with one key from [`MARKERS`].
-fn kind(v: &Value) -> String {
-    match v {
-        Value::Null => "null".into(),
-        Value::Bool(_) => "bool".into(),
-        Value::Number(_) => "number".into(),
-        Value::String(_) => "string".into(),
-        Value::Object(o) => match o.keys().next() {
-            Some(k) if o.len() == 1 && MARKERS.contains(&k.as_str()) => k.clone(),
-            _ => "object".into(),
-        },
-        Value::Array(items) => {
-            let mut inner: Vec<String> = items
-                .iter()
-                .map(|i| match i {
-                    Value::Array(_) => "array".to_string(),
-                    other => kind(other),
-                })
-                .collect();
-            inner.sort();
-            inner.dedup();
-            if inner.is_empty() {
-                "array".into()
-            } else {
-                format!("array<{}>", inner.join("|"))
-            }
-        }
-    }
-}
-
-/// Counts one call: its arguments by position and by keyword, whether it threw, and the kind of
-/// what it returned.
-fn count(s: &mut FunctionStats, args: Option<&Vec<Value>>, kwargs: &Value, outcome: &Value) {
-    s.cases += 1;
-    for (n, arg) in args.into_iter().flatten().enumerate() {
-        if s.params.len() <= n {
-            s.params.resize_with(n + 1, Kinds::new);
-        }
-        *s.params[n].entry(kind(arg)).or_default() += 1;
-    }
-    for (name, v) in kwargs.as_object().into_iter().flatten() {
-        *s.kwargs
-            .entry(name.clone())
-            .or_default()
-            .entry(kind(v))
-            .or_default() += 1;
-    }
-    if outcome.get("error").is_some() || outcome.get("panic").is_some() {
-        s.threw += 1;
-    }
-    if let Some(ok) = outcome.get("ok") {
-        *s.results.entry(kind(ok)).or_default() += 1;
-    }
-}
-
-/// Statistics over the lines of a `cases.jsonl`, by function. A class is one entry for its
-/// constructor (`results[0]`), and each method is its own entry, `Class.method`, from `calls`
-/// and the steps after the constructor. A last line that does not parse is a recording in
-/// progress and is skipped.
-pub fn stats(text: &str) -> Result<Vec<FunctionStats>> {
-    Ok(scan(text.as_bytes())?.0)
-}
-
-/// [`stats`], the number of recorded lines, and whether a torn last line was skipped. It reads
-/// bytes: a write cut inside a multibyte character leaves a last line that is not UTF-8 either.
-fn scan(bytes: &[u8]) -> Result<(Vec<FunctionStats>, usize, bool)> {
-    let (mut recorded, mut torn) = (0, false);
-    let mut by_name: BTreeMap<String, FunctionStats> = BTreeMap::new();
-    let lines: Vec<(usize, &[u8])> = bytes
-        .split(|&b| b == b'\n')
+pub fn read(crate_dir: &Path) -> Result<Vec<Value>> {
+    let path = crate_dir.join(crate::harness::CASES);
+    let text = std::fs::read_to_string(&path).with_context(|| {
+        format!(
+            "reading {} (run `rust-anything record {}` first)",
+            path.display(),
+            crate::app::cli_path(crate_dir)
+        )
+    })?;
+    text.lines()
         .enumerate()
-        .filter(|(_, l)| !l.trim_ascii().is_empty())
-        .collect();
-    for (at, &(i, line)) in lines.iter().enumerate() {
-        let parsed = std::str::from_utf8(line)
-            .map_err(anyhow::Error::from)
-            .and_then(|l| parse_deep(l).map_err(anyhow::Error::from));
-        let case = match parsed {
-            Ok(case) => case,
-            Err(_) if at + 1 == lines.len() => {
-                torn = true;
-                break;
-            }
-            Err(e) => return Err(e).with_context(|| format!("{CASES} line {}", i + 1)),
+        .filter(|(_, l)| !l.trim().is_empty())
+        .map(|(i, line)| crate::harness::parse_recorded(&path, i + 1, line))
+        .collect()
+}
+
+fn owner(case: &Value) -> (&str, bool) {
+    match case["class"].as_str() {
+        Some(class) => (class, true),
+        None => (case["fn"].as_str().unwrap_or("?"), false),
+    }
+}
+
+fn thrown(case: &Value) -> Option<String> {
+    let error = |v: &Value| -> Option<String> {
+        let message = match v.get("error").or_else(|| v.get("panic"))? {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
         };
-        recorded += 1;
-        if let Some(name) = case["fn"].as_str() {
-            let s = by_name.entry(name.to_string()).or_default();
-            s.name = name.to_string();
-            count(s, case["args"].as_array(), &case["kwargs"], &case);
-        } else if let Some(class) = case["class"].as_str() {
-            let steps = case["results"].as_array();
-            let step = |n: usize| steps.and_then(|r| r.get(n)).unwrap_or(&Value::Null);
-            let s = by_name.entry(class.to_string()).or_default();
-            s.name = class.to_string();
-            let ctor = step(0);
-            count(s, case["ctor"].as_array(), &Value::Null, ctor);
-            // The constructor's `{ok: true}` is no result worth a kind.
-            s.results.clear();
-            for (n, call) in case["calls"].as_array().into_iter().flatten().enumerate() {
-                let (Some(method), Some(outcome)) =
-                    (call["method"].as_str(), steps.and_then(|r| r.get(n + 1)))
-                else {
-                    continue;
-                };
-                let name = format!("{class}.{method}");
-                let m = by_name.entry(name.clone()).or_default();
-                m.name = name;
-                count(m, call["args"].as_array(), &call["kwargs"], outcome);
-            }
+        Some(match v["error_type"].as_str() {
+            Some(class) if !message.starts_with(class) => format!("{class}: {message}"),
+            _ => message,
+        })
+    };
+    error(case).or_else(|| case["results"].as_array()?.iter().find_map(error))
+}
+
+fn cut(text: &str) -> String {
+    let line = text.lines().next().unwrap_or_default();
+    if line.chars().count() > MESSAGE_CHARS || line.len() < text.len() {
+        let kept: String = line.chars().take(MESSAGE_CHARS).collect();
+        format!("{kept}...")
+    } else {
+        line.to_string()
+    }
+}
+
+pub fn summaries(cases: &[Value]) -> Vec<Summary> {
+    let mut by_name: BTreeMap<&str, (usize, BTreeMap<String, usize>)> = BTreeMap::new();
+    for case in cases {
+        let (name, _) = owner(case);
+        let entry = by_name.entry(name).or_default();
+        entry.0 += 1;
+        if let Some(error) = thrown(case) {
+            *entry.1.entry(cut(&error)).or_default() += 1;
         }
     }
-    Ok((by_name.into_values().collect(), recorded, torn))
+    by_name
+        .into_iter()
+        .map(|(name, (n, errors))| {
+            let threw = errors.values().sum();
+            let mut top: Vec<ErrorCount> = errors
+                .into_iter()
+                .map(|(error, cases)| ErrorCount { error, cases })
+                .collect();
+            top.sort_by(|a, b| b.cases.cmp(&a.cases).then_with(|| a.error.cmp(&b.error)));
+            top.truncate(TOP_ERRORS);
+            Summary {
+                name: name.to_string(),
+                cases: n,
+                threw,
+                top_errors: top,
+            }
+        })
+        .collect()
 }
 
-pub fn read(crate_dir: &Path) -> Result<Stats> {
-    if !crate_dir.is_dir() {
-        bail!(
-            "no folder {} (run `rust-anything bridge` first)",
-            crate_dir.display()
-        );
+fn percent(part: usize, whole: usize) -> String {
+    if whole == 0 {
+        return "0%".into();
     }
-    let path = crate_dir.join(CASES);
-    if !path.exists() {
-        bail!(
-            "no {CASES} in {} (run `rust-anything record` first)",
-            crate_dir.display()
-        );
-    }
-    let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-    let (functions, cases, torn) = scan(&bytes)?;
-    Ok(Stats {
-        file: path.display().to_string(),
-        cases,
-        torn,
-        functions,
-    })
+    let share = part as f64 * 100.0 / whole as f64;
+    format!("{share:.0}%")
 }
 
-fn kinds_text(k: &Kinds) -> String {
-    let mut sorted: Vec<_> = k.iter().collect();
-    sorted.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
-    sorted
+pub fn summary_lines(summaries: &[Summary]) -> Vec<String> {
+    let mut lines = Vec::new();
+    for s in summaries {
+        let noun = if s.cases == 1 { "case" } else { "cases" };
+        if s.threw == 0 {
+            lines.push(format!("  {}: {} {noun}, none threw", s.name, s.cases));
+            continue;
+        }
+        lines.push(format!(
+            "  {}: {} {noun}, {} threw ({})",
+            s.name,
+            s.cases,
+            s.threw,
+            percent(s.threw, s.cases)
+        ));
+        for e in &s.top_errors {
+            lines.push(format!("    {} x {}", e.cases, e.error));
+        }
+    }
+    lines
+}
+
+pub fn throw_warnings(summaries: &[Summary]) -> Vec<String> {
+    summaries
         .iter()
-        .map(|(kind, n)| format!("{kind} {n}"))
+        .filter(|s| s.cases >= MIN_CASES && s.threw * 3 > s.cases)
+        .map(|s| {
+            let most = s
+                .top_errors
+                .first()
+                .map(|e| format!(", most often `{}`", e.error))
+                .unwrap_or_default();
+            format!(
+                "`{}` threw on {} of its {} recorded cases ({}){most}: the generated inputs \
+                 probably do not fit its parameters, so its cases mostly check error paths. Give \
+                 real inputs with --inputs, narrow the parameter types, or record the original's \
+                 own tests with --from-tests",
+                s.name,
+                s.threw,
+                s.cases,
+                percent(s.threw, s.cases)
+            )
+        })
+        .collect()
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+pub struct Placed {
+    pub args: usize,
+    pub results: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Stats {
+    pub name: String,
+    pub kind: &'static str,
+    pub cases: usize,
+    pub threw: usize,
+    pub args: Vec<BTreeMap<String, usize>>,
+    pub items: Vec<BTreeMap<String, usize>>,
+    pub results: BTreeMap<String, usize>,
+    pub errors: BTreeMap<String, usize>,
+    pub top_errors: Vec<ErrorCount>,
+    pub markers: BTreeMap<String, Placed>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub methods: BTreeMap<String, usize>,
+}
+
+fn marker(v: &Value) -> Option<&str> {
+    let object = v.as_object()?;
+    let (key, _) = object.iter().next()?;
+    (object.len() == 1 && key.starts_with('$')).then_some(key.as_str())
+}
+
+fn kind(v: &Value) -> String {
+    if let Some(m) = marker(v) {
+        return m.to_string();
+    }
+    match v {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(n) if n.is_i64() || n.is_u64() => "integer",
+        Value::Number(_) => "float",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+    .to_string()
+}
+
+fn count_markers(v: &Value, found: &mut BTreeMap<String, usize>) {
+    if let Some(m) = marker(v) {
+        *found.entry(m.to_string()).or_default() += 1;
+    }
+    match v {
+        Value::Array(items) => items.iter().for_each(|x| count_markers(x, found)),
+        Value::Object(fields) => fields.values().for_each(|x| count_markers(x, found)),
+        _ => {}
+    }
+}
+
+fn error_class(v: &Value) -> Option<String> {
+    v.get("error").or_else(|| v.get("panic"))?;
+    Some(
+        v["error_type"]
+            .as_str()
+            .map_or_else(|| "error".to_string(), str::to_string),
+    )
+}
+
+pub fn stats(cases: &[Value]) -> Vec<Stats> {
+    let summaries: BTreeMap<String, Summary> = summaries(cases)
+        .into_iter()
+        .map(|s| (s.name.clone(), s))
+        .collect();
+    let mut by_name: BTreeMap<String, Stats> = BTreeMap::new();
+    for case in cases {
+        let (name, class) = owner(case);
+        let s = by_name.entry(name.to_string()).or_insert_with(|| Stats {
+            name: name.to_string(),
+            kind: if class { "class" } else { "function" },
+            cases: summaries.get(name).map_or(0, |s| s.cases),
+            threw: summaries.get(name).map_or(0, |s| s.threw),
+            args: Vec::new(),
+            items: Vec::new(),
+            results: BTreeMap::new(),
+            errors: BTreeMap::new(),
+            top_errors: summaries
+                .get(name)
+                .map(|s| s.top_errors.clone())
+                .unwrap_or_default(),
+            markers: BTreeMap::new(),
+            methods: BTreeMap::new(),
+        });
+        let args = if class { &case["ctor"] } else { &case["args"] };
+        let mut in_args = BTreeMap::new();
+        let mut in_results = BTreeMap::new();
+        for (i, arg) in args.as_array().into_iter().flatten().enumerate() {
+            if s.args.len() <= i {
+                s.args.resize_with(i + 1, BTreeMap::new);
+                s.items.resize_with(i + 1, BTreeMap::new);
+            }
+            *s.args[i].entry(kind(arg)).or_default() += 1;
+            if let Value::Array(items) = arg {
+                for item in items {
+                    *s.items[i].entry(kind(item)).or_default() += 1;
+                }
+            }
+            count_markers(arg, &mut in_args);
+        }
+        if let Some(kwargs) = case.get("kwargs") {
+            count_markers(kwargs, &mut in_args);
+        }
+        let results: Vec<&Value> = if class {
+            for call in case["calls"].as_array().into_iter().flatten() {
+                if let Some(method) = call["method"].as_str() {
+                    *s.methods.entry(method.to_string()).or_default() += 1;
+                }
+                for arg in call["args"].as_array().into_iter().flatten() {
+                    count_markers(arg, &mut in_args);
+                }
+            }
+            case["results"].as_array().into_iter().flatten().collect()
+        } else {
+            vec![case]
+        };
+        for r in results {
+            if let Some(class) = error_class(r) {
+                *s.errors.entry(class).or_default() += 1;
+            } else if let Some(ok) = r.get("ok") {
+                *s.results.entry(kind(ok)).or_default() += 1;
+                count_markers(ok, &mut in_results);
+            }
+        }
+        for (m, n) in in_args {
+            s.markers.entry(m).or_default().args += n;
+        }
+        for (m, n) in in_results {
+            s.markers.entry(m).or_default().results += n;
+        }
+    }
+    by_name.into_values().collect()
+}
+
+fn counted(map: &BTreeMap<String, usize>) -> String {
+    let mut pairs: Vec<(&String, &usize)> = map.iter().collect();
+    pairs.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+    pairs
+        .iter()
+        .map(|(k, n)| format!("{k} {n}"))
         .collect::<Vec<_>>()
         .join(", ")
 }
 
-pub fn text(s: &Stats) -> String {
-    let mut out = format!(
-        "{}: {} {}\n",
-        s.file,
-        s.cases,
-        if s.cases == 1 { "case" } else { "cases" }
-    );
-    if s.torn {
-        out.push_str("skipped a torn last line\n");
+pub fn stats_lines(stats: &[Stats]) -> Vec<String> {
+    let mut lines = Vec::new();
+    for s in stats {
+        let threw = if s.threw == 0 {
+            "none threw".to_string()
+        } else {
+            format!("{} threw ({})", s.threw, percent(s.threw, s.cases))
+        };
+        lines.push(format!(
+            "{} ({}): {} cases, {threw}",
+            s.name, s.kind, s.cases
+        ));
+        let what = if s.kind == "class" {
+            "constructor args"
+        } else {
+            "args"
+        };
+        for (i, kinds) in s.args.iter().enumerate() {
+            lines.push(format!("  {what}[{i}]: {}", counted(kinds)));
+            if let Some(items) = s.items.get(i).filter(|m| !m.is_empty()) {
+                lines.push(format!("  {what}[{i}] items: {}", counted(items)));
+            }
+        }
+        if !s.methods.is_empty() {
+            lines.push(format!("  calls: {}", counted(&s.methods)));
+        }
+        if !s.results.is_empty() {
+            lines.push(format!("  results: {}", counted(&s.results)));
+        }
+        if !s.errors.is_empty() {
+            lines.push(format!("  errors: {}", counted(&s.errors)));
+        }
+        for e in &s.top_errors {
+            lines.push(format!("    {} x {}", e.cases, e.error));
+        }
+        if !s.markers.is_empty() {
+            let markers: Vec<String> = s
+                .markers
+                .iter()
+                .map(|(m, p)| format!("{m} {} in args, {} in results", p.args, p.results))
+                .collect();
+            lines.push(format!("  markers: {}", markers.join("; ")));
+        }
     }
-    for f in &s.functions {
-        let share = f.threw * 100 / f.cases.max(1);
-        let _ = writeln!(
-            out,
-            "\n{}: {} {}, {} threw ({share}%)",
-            f.name,
-            f.cases,
-            if f.cases == 1 { "case" } else { "cases" },
-            f.threw
-        );
-        for (n, p) in f.params.iter().enumerate() {
-            let _ = writeln!(out, "  arg {n}: {}", kinds_text(p));
-        }
-        for (name, k) in &f.kwargs {
-            let _ = writeln!(out, "  kwarg {name}: {}", kinds_text(k));
-        }
-        if !f.results.is_empty() {
-            let _ = writeln!(out, "  result: {}", kinds_text(&f.results));
-        }
-    }
-    out
+    lines
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
-    // The shape `runScenario` records: `results[0]` is the constructor, then one step per call.
-    const LINES: &str = concat!(
-        r#"{"fn":"f","args":["a",1,[1,"x"]],"ok":-1}"#,
-        "\n",
-        r#"{"fn":"f","args":[{"$utf16":[55357]},null,[]],"error":"boom"}"#,
-        "\n",
-        r#"{"fn":"f","args":["b",{"$bigint":"1"},{"k":1}],"ok":{"$date":"x"}}"#,
-        "\n",
-        r#"{"class":"C","ctor":[true],"calls":[{"method":"inc","args":[2]},{"method":"inc","args":["x"]}],"results":[{"ok":true},{"ok":3},{"error":"e"}]}"#,
-        "\n",
-    );
-
-    fn find<'a>(all: &'a [FunctionStats], name: &str) -> &'a FunctionStats {
-        all.iter().find(|f| f.name == name).unwrap()
+    fn cases() -> Vec<Value> {
+        let mut cases = vec![
+            json!({"fn": "parse", "args": ["1"], "ok": 1}),
+            json!({"fn": "parse", "args": [{"$utf16": [55357]}], "ok": {"$num": "NaN"}}),
+            json!({"fn": "parse", "args": [null], "error": "bad input", "error_type": "TypeError"}),
+            json!({"fn": "parse", "args": [["a", 2]], "error": "bad input", "error_type": "TypeError"}),
+            json!({"fn": "parse", "args": ["x"], "error": "Invalid regular expression: /x(/", "error_type": "SyntaxError"}),
+            json!({"fn": "chunk", "args": [[1, 2.5, "a"], 2], "ok": [[1, 2.5], ["a"]]}),
+            json!({"class": "Cache", "ctor": [3], "calls": [{"method": "get", "args": ["k"]}, {"method": "set", "args": ["k", {"$bigint": "1"}]}], "results": [{"ok": null}, {"error": "full"}]}),
+        ];
+        for _ in 0..3 {
+            cases.push(json!({"fn": "chunk", "args": [[], 0], "error": "ValueError: size must be positive"}));
+        }
+        cases
     }
 
     #[test]
-    fn counts_throws_and_kinds_per_parameter() {
-        let all = stats(LINES).unwrap();
-        let f = find(&all, "f");
-        assert_eq!((f.cases, f.threw), (3, 1));
+    fn summaries_count_cases_throws_and_the_most_frequent_errors() {
+        let s = summaries(&cases());
+        let names: Vec<&str> = s.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["Cache", "chunk", "parse"]);
+        assert_eq!((s[0].cases, s[0].threw), (1, 1));
+        assert_eq!(s[0].top_errors[0].error, "full");
+        assert_eq!((s[1].cases, s[1].threw), (4, 3));
         assert_eq!(
-            f.params[0],
-            Kinds::from([("string".into(), 2), ("$utf16".into(), 1)])
+            s[1].top_errors[0].error,
+            "ValueError: size must be positive"
         );
-        assert_eq!(f.params[1].get("$bigint"), Some(&1));
+        assert_eq!((s[2].cases, s[2].threw), (5, 3));
         assert_eq!(
-            f.params[2],
-            Kinds::from([
-                ("array<number|string>".into(), 1),
+            s[2].top_errors,
+            [
+                ErrorCount {
+                    error: "TypeError: bad input".into(),
+                    cases: 2
+                },
+                ErrorCount {
+                    error: "SyntaxError: Invalid regular expression: /x(/".into(),
+                    cases: 1
+                },
+            ]
+        );
+        let lines = summary_lines(&s);
+        assert!(
+            lines.contains(&"  parse: 5 cases, 3 threw (60%)".to_string()),
+            "{lines:?}"
+        );
+        assert!(
+            lines.contains(&"    2 x TypeError: bad input".to_string()),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_function_that_throws_on_more_than_a_third_of_its_cases_is_warned_about() {
+        let mut s = summaries(&cases());
+        let warnings = throw_warnings(&s);
+        assert_eq!(
+            warnings.len(),
+            1,
+            "chunk has 4 cases, too few: {warnings:?}"
+        );
+        assert!(
+            warnings[0].starts_with(
+                "`parse` threw on 3 of its 5 recorded cases (60%), most often `TypeError: bad input`"
+            ),
+            "{warnings:?}"
+        );
+        s[2].threw = 1;
+        s[2].cases = 3;
+        assert!(throw_warnings(&s).is_empty());
+        let third = Summary {
+            name: "f".into(),
+            cases: 6,
+            threw: 2,
+            top_errors: Vec::new(),
+        };
+        assert!(throw_warnings(std::slice::from_ref(&third)).is_empty());
+        let over = Summary { threw: 3, ..third };
+        assert_eq!(throw_warnings(&[over]).len(), 1);
+    }
+
+    #[test]
+    fn a_long_or_multiline_error_is_cut() {
+        let long = "x".repeat(300);
+        let s = summaries(&[json!({"fn": "f", "args": [], "error": long})]);
+        assert_eq!(s[0].top_errors[0].error.chars().count(), MESSAGE_CHARS + 3);
+        let s = summaries(&[json!({"fn": "f", "args": [], "error": "first\nsecond"})]);
+        assert_eq!(s[0].top_errors[0].error, "first...");
+    }
+
+    #[test]
+    fn stats_count_argument_kinds_items_results_errors_and_markers() {
+        let stats = stats(&cases());
+        let parse = stats.iter().find(|s| s.name == "parse").unwrap();
+        assert_eq!(
+            parse.args[0],
+            BTreeMap::from([
+                ("string".into(), 2),
+                ("$utf16".into(), 1),
+                ("null".into(), 1),
                 ("array".into(), 1),
-                ("object".into(), 1)
             ])
         );
         assert_eq!(
-            f.results,
-            Kinds::from([("number".into(), 1), ("$date".into(), 1)])
+            parse.items[0],
+            BTreeMap::from([("string".into(), 1), ("integer".into(), 1)])
         );
-    }
-
-    #[test]
-    fn a_class_gets_its_constructor_and_one_entry_per_method() {
-        let all = stats(LINES).unwrap();
-        let c = find(&all, "C");
-        assert_eq!((c.cases, c.threw), (1, 0));
-        assert_eq!(c.params[0].get("bool"), Some(&1));
-        assert!(c.results.is_empty(), "the constructor's ok is no result");
-        let inc = find(&all, "C.inc");
-        assert_eq!((inc.cases, inc.threw), (2, 1));
         assert_eq!(
-            inc.params[0],
-            Kinds::from([("number".into(), 1), ("string".into(), 1)])
+            parse.results,
+            BTreeMap::from([("integer".into(), 1), ("$num".into(), 1)])
         );
-        assert_eq!(inc.results, Kinds::from([("number".into(), 1)]));
-    }
-
-    #[test]
-    fn only_real_markers_are_markers() {
         assert_eq!(
-            kind(&serde_json::json!({"$object": {"$utf16": 1}})),
-            "object"
+            parse.errors,
+            BTreeMap::from([("TypeError".into(), 2), ("SyntaxError".into(), 1)])
         );
-        assert_eq!(kind(&serde_json::json!({"$ref": "#/a"})), "object");
-        for m in ["$function", "$symbol", "$regexp", "$error", "$resource"] {
-            assert_eq!(kind(&serde_json::json!({ m: "x" })), m);
-        }
-        assert_eq!(kind(&serde_json::json!({"$utf16": [1]})), "$utf16");
-    }
-
-    #[test]
-    fn a_torn_last_line_is_skipped_but_an_earlier_one_is_an_error() {
-        let torn = "{\"fn\":\"f\",\"args\":[],\"ok\":1}\n{\"fn\":\"f\",\"ar";
-        assert_eq!(stats(torn).unwrap()[0].cases, 1);
-        assert!(stats("{\"fn\":\"f\",\"ar\n{\"fn\":\"f\"}\n").is_err());
-    }
-
-    #[test]
-    fn keyword_arguments_are_counted_by_name() {
-        let all = stats(concat!(
-            r#"{"fn":"scale","args":[3],"kwargs":{"by":10},"ok":30}"#,
-            "\n",
-            r#"{"fn":"scale","args":[4],"kwargs":{"by":"x"},"error":"e"}"#,
-            "\n",
-            r#"{"fn":"plain","args":[1],"ok":1}"#,
-            "\n",
-        ))
-        .unwrap();
-        let f = find(&all, "scale");
-        assert_eq!(f.params[0].get("number"), Some(&2));
         assert_eq!(
-            f.kwargs["by"],
-            Kinds::from([("number".into(), 1), ("string".into(), 1)])
+            parse.markers,
+            BTreeMap::from([
+                (
+                    "$utf16".into(),
+                    Placed {
+                        args: 1,
+                        results: 0
+                    }
+                ),
+                (
+                    "$num".into(),
+                    Placed {
+                        args: 0,
+                        results: 1
+                    }
+                ),
+            ])
         );
-        assert!(find(&all, "plain").kwargs.is_empty());
-        let s = Stats {
-            file: "c".into(),
-            cases: 3,
-            torn: false,
-            functions: all,
-        };
+        let chunk = stats.iter().find(|s| s.name == "chunk").unwrap();
+        assert_eq!(
+            chunk.items[0],
+            BTreeMap::from([
+                ("integer".into(), 1),
+                ("float".into(), 1),
+                ("string".into(), 1)
+            ])
+        );
+        assert_eq!(chunk.errors, BTreeMap::from([("error".into(), 3)]));
+        let cache = stats.iter().find(|s| s.name == "Cache").unwrap();
+        assert_eq!(cache.kind, "class");
+        assert_eq!(
+            cache.methods,
+            BTreeMap::from([("get".into(), 1), ("set".into(), 1)])
+        );
+        assert_eq!(
+            cache.markers["$bigint"],
+            Placed {
+                args: 1,
+                results: 0
+            }
+        );
+        assert_eq!(cache.results, BTreeMap::from([("null".into(), 1)]));
+        let lines = stats_lines(&stats);
         assert!(
-            text(&s).contains("  kwarg by: number 1, string 1\n"),
-            "{}",
-            text(&s)
+            lines.contains(&"  args[0]: string 2, $utf16 1, array 1, null 1".to_string()),
+            "{lines:?}"
         );
-    }
-
-    #[test]
-    fn a_tail_torn_inside_a_multibyte_character_is_skipped() {
-        let mut bytes =
-            b"{\"fn\":\"f\",\"args\":[\"a\"],\"ok\":1}\n{\"fn\":\"f\",\"args\":[\"".to_vec();
-        bytes.extend_from_slice(&"é".as_bytes()[..1]);
-        let (all, lines, torn) = scan(&bytes).unwrap();
-        assert_eq!((lines, torn, all[0].cases), (1, true, 1));
-        // `read` gets there too, instead of failing on the whole file.
-        let dir = std::env::temp_dir().join(format!("ra-cases-torn-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(CASES), &bytes).unwrap();
-        let read_back = read(&dir);
-        std::fs::remove_dir_all(&dir).unwrap();
-        let s = read_back.unwrap();
-        assert_eq!((s.cases, s.torn), (1, true));
-        // The same bytes anywhere but the last line are an error that names the line.
-        bytes.extend_from_slice(b"\n{\"fn\":\"f\",\"args\":[],\"ok\":1}\n");
-        let err = format!("{:#}", scan(&bytes).unwrap_err());
-        assert!(err.contains("line 2"), "{err}");
-    }
-
-    #[test]
-    fn the_header_counts_recorded_lines_not_method_calls() {
-        let (all, lines, torn) = scan(LINES.as_bytes()).unwrap();
-        assert_eq!((lines, torn), (4, false));
-        assert!(all.iter().map(|f| f.cases).sum::<usize>() > lines);
-        let (_, lines, torn) = scan(format!("{LINES}{{\"fn\"").as_bytes()).unwrap();
-        assert_eq!((lines, torn), (4, true));
-        let s = Stats {
-            file: "c".into(),
-            cases: lines,
-            torn,
-            functions: all,
-        };
-        assert!(text(&s).starts_with("c: 4 cases\nskipped a torn last line\n"));
-    }
-
-    #[test]
-    fn text_shows_the_share_that_threw() {
-        let s = Stats {
-            file: "cases.jsonl".into(),
-            cases: 3,
-            torn: false,
-            functions: stats(LINES).unwrap(),
-        };
         assert!(
-            text(&s).contains("f: 3 cases, 1 threw (33%)"),
-            "{}",
-            text(&s)
+            lines.contains(
+                &"  markers: $num 0 in args, 1 in results; $utf16 1 in args, 0 in results"
+                    .to_string()
+            ),
+            "{lines:?}"
         );
-        assert!(text(&s).contains("C: 1 case, 0 threw (0%)"), "{}", text(&s));
     }
 }

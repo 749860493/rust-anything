@@ -2507,6 +2507,7 @@ func Json(raw uint64) uint64 { return raw }"#,
             ignore_key_order: false,
             messages: false,
             end_state: None,
+            domain: Default::default(),
         };
         let mut api = crate::codegen::parse_port(&crate::codegen::port_rs(&manifest));
         crate::bridge::match_export_names(&manifest, &mut api);
@@ -2549,6 +2550,7 @@ func Label(mode string, orig string) string { return mode + orig }"#,
             ignore_key_order: false,
             messages: false,
             end_state: None,
+            domain: Default::default(),
         };
         let s = shadow(&manifest, "example.com/addr");
         assert!(
@@ -2628,6 +2630,7 @@ func Lookup(id int) (string, error) {
             ignore_key_order: false,
             messages: false,
             end_state: None,
+            domain: Default::default(),
         };
         let mut api = crate::codegen::parse_port(&crate::codegen::port_rs(&manifest));
         crate::bridge::match_export_names(&manifest, &mut api);
@@ -2724,6 +2727,7 @@ func Lookup(id int) (string, error) {
             ignore_key_order: false,
             messages: false,
             end_state: None,
+            domain: Default::default(),
         };
         let drv = driver(&manifest, "example.com/app/store");
         std::fs::write(dir.join("drv/main.go"), drv).unwrap();
@@ -2802,6 +2806,7 @@ func Echo(s string) (string, error) { return s, nil }
             ignore_key_order: false,
             messages: false,
             end_state: None,
+            domain: Default::default(),
         };
         let mut api = crate::codegen::parse_port(
             "pub fn pong() -> Result<String, String> { Ok(\"pong\".into()) }\n\
@@ -2860,6 +2865,7 @@ func Check(items []Item) {
             ignore_key_order: false,
             messages: false,
             end_state: None,
+            domain: Default::default(),
         };
         std::fs::create_dir_all(dir.join("check")).unwrap();
         std::fs::write(
@@ -3028,6 +3034,7 @@ func Sum32(xs []float32) float64 {
             ignore_key_order: false,
             messages: false,
             end_state: None,
+            domain: Default::default(),
         };
         std::fs::write(
             dir.join("drv/main.go"),

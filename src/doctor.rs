@@ -27,6 +27,7 @@ pub enum Status {
     /// It runs, but its version could not be read, so nothing says it is new enough. Not a pass:
     /// a required check in this state fails `doctor` as `outdated` would.
     Unknown,
+    Warn,
 }
 
 impl Status {
@@ -37,6 +38,7 @@ impl Status {
             Status::Outdated => "outdated",
             Status::Foreign => "foreign",
             Status::Unknown => "unknown",
+            Status::Warn => "warn",
         }
     }
 }
@@ -245,6 +247,11 @@ pub fn run() -> Report {
         let build_tools = s.spawn(android_build_tools);
         let mcp = s.spawn(|| mcp_self_test(&exe));
         let sandbox = s.spawn(sandbox);
+        let project = s.spawn(|| {
+            let dir = std::env::current_dir().ok()?;
+            node_project_check(&dir, probe("node", &["--version"]).as_deref())
+        });
+        let environment = s.spawn(|| environment_check(|name| std::env::var(name).ok(), is_root()));
         let mut checks: Vec<Check> = probes
             .into_iter()
             .map(|p| p.join().expect("a runtime probe panicked"))
@@ -259,11 +266,10 @@ pub fn run() -> Report {
         checks.push(adb.join().expect("the adb probe panicked"));
         checks.push(build_tools.join().expect("the build-tools probe panicked"));
         checks.push(mcp.join().expect("the MCP self-test panicked"));
-        checks.push(mcp_on_path(
-            which(&format!("{NAME}{}", std::env::consts::EXE_SUFFIX)),
-            Platform::HERE,
-        ));
+        checks.push(path_check(&exe, std::env::var_os("PATH"), Platform::HERE));
         checks.extend(sandbox.join().expect("the sandbox probe panicked"));
+        checks.extend(project.join().expect("the project's Node check panicked"));
+        checks.push(environment.join().expect("the environment check panicked"));
         checks
     });
     checks.extend(agents(&exe));
@@ -616,6 +622,180 @@ fn is_executable(_: &Path) -> bool {
     true
 }
 
+/// Whether `rust-anything`, which the plugin's MCP config launches from PATH, is on PATH and is
+/// this binary. Not required: the self-test above runs this very binary, which may sit outside
+/// PATH.
+fn path_check(exe: &Path, path: Option<std::ffi::OsString>, platform: Platform) -> Check {
+    let program = format!("{NAME}{}", std::env::consts::EXE_SUFFIX);
+    let (install, dirs) = match platform {
+        Platform::Windows => (
+            "scoop bucket add erkamyaman https://github.com/erkamyaman/scoop-bucket, then \
+             scoop install erkamyaman/rust-anything  (or cargo install rust-anything; npm's \
+             `.cmd` shim does not start from the plugin's MCP config)",
+            "cargo's bin",
+        ),
+        _ => (
+            "npm install -g rust-anything  (or cargo install rust-anything; in a cloud \
+             environment, put it in the setup script)",
+            "cargo's bin, npm's global bin",
+        ),
+    };
+    let install = format!(
+        "{install}. If it is installed, put its directory ({dirs}, or {}) on the PATH the plugin \
+         runs with",
+        exe.parent().map_or_else(|| quoted(exe), quoted)
+    );
+    let (status, detail, fix) = match path.and_then(|p| which_in(&p, &program)) {
+        None => (
+            Status::Missing,
+            format!(
+                "`{NAME}` is not on PATH, so an MCP config that starts `{NAME} mcp` by name (the \
+                 Claude Code plugin's `plugin/.mcp.json`, a cloud session's) cannot start the server"
+            ),
+            Some(install),
+        ),
+        Some(found) if found.canonical().ok().as_deref() == Some(exe) => (
+            Status::Ok,
+            format!("`{NAME}` on PATH is this binary ({})", found.display()),
+            None,
+        ),
+        Some(found) => (
+            Status::Warn,
+            format!(
+                "`{NAME}` on PATH is {}, not this binary ({}): an MCP config that starts `{NAME} \
+                 mcp` by name runs that one",
+                found.display(),
+                exe.display()
+            ),
+            Some(install),
+        ),
+    };
+    Check {
+        name: "mcp on PATH".into(),
+        status,
+        required: false,
+        detail,
+        fix,
+    }
+}
+
+fn node_project_check(dir: &Path, node: Option<&str>) -> Option<Check> {
+    let node = node?;
+    let wanted = crate::node_engines::requirements(dir);
+    if wanted.is_empty() {
+        return None;
+    }
+    let named = |r: &crate::node_engines::Requirement| {
+        format!("`{}` ({} in {})", r.spec, r.source, r.file.display())
+    };
+    let mut missed = Vec::new();
+    let mut unread = Vec::new();
+    let mut met = Vec::new();
+    for r in &wanted {
+        match crate::node_engines::satisfies(node, &r.spec) {
+            Some(true) => met.push(named(r)),
+            Some(false) => missed.push(named(r)),
+            None => unread.push(named(r)),
+        }
+    }
+    let (status, detail, fix) = if !missed.is_empty() {
+        (
+            Status::Warn,
+            format!(
+                "node {node}, the first on PATH and the one `record`, `diff`, `gate` and `bench` \
+                 start, does not match {}",
+                missed.join(", ")
+            ),
+            Some(
+                "put a matching Node first on PATH (`nvm use`, `fnm use`, `mise use node@...`), \
+                 then record again so the recording is made under it"
+                    .to_string(),
+            ),
+        )
+    } else if !unread.is_empty() {
+        (
+            Status::Unknown,
+            format!("node {node}: could not read {}", unread.join(", ")),
+            Some(format!(
+                "check by hand that node {node} is the one the project asks for"
+            )),
+        )
+    } else {
+        (
+            Status::Ok,
+            format!("node {node} matches {}", met.join(", ")),
+            None,
+        )
+    };
+    Some(Check {
+        name: "node for this project".into(),
+        status,
+        required: false,
+        detail,
+        fix,
+    })
+}
+
+fn is_root() -> bool {
+    cfg!(unix) && probe("id", &["-u"]).as_deref() == Some("0")
+}
+
+fn environment_check(var: impl Fn(&str) -> Option<String>, root: bool) -> Check {
+    let mut traits = Vec::new();
+    let mut fixes = Vec::new();
+    if root {
+        traits.push(
+            "running as root: the tests that need a read-only file or folder skip".to_string(),
+        );
+        fixes.push("run the tests as a user other than root".to_string());
+    }
+    let java: Vec<&str> = ["JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS"]
+        .into_iter()
+        .filter(|name| var(name).is_some())
+        .collect();
+    if !java.is_empty() {
+        traits.push(format!(
+            "{} set: the JVM prints `Picked up ...` and the Java CLI tests record it as the \
+             program's stderr",
+            java.join(", ")
+        ));
+        fixes.push(format!("unset {}", java.join(" ")));
+    }
+    if cfg!(all(unix, not(target_os = "macos"))) {
+        let locale = ["LC_ALL", "LC_CTYPE", "LANG"]
+            .into_iter()
+            .find_map(|name| var(name).filter(|v| !v.is_empty()));
+        if locale.as_deref().is_none_or(|l| matches!(l, "C" | "POSIX")) {
+            traits.push(format!(
+                "the locale is {} (LC_ALL, LC_CTYPE and LANG): the JVM decodes arguments as \
+                 ASCII and the Java CLI tests fail on non-ASCII text",
+                locale.as_deref().unwrap_or("POSIX")
+            ));
+            fixes.push("export LANG=C.UTF-8".to_string());
+        }
+    }
+    let (status, detail) = if traits.is_empty() {
+        (
+            Status::Ok,
+            "nothing known to make rust-anything's own tests fail".to_string(),
+        )
+    } else {
+        (Status::Warn, traits.join("; "))
+    };
+    Check {
+        name: "test environment".into(),
+        status,
+        required: false,
+        detail,
+        fix: (!fixes.is_empty()).then(|| {
+            format!(
+                "only for rust-anything's own `cargo test`: {}",
+                fixes.join("; ")
+            )
+        }),
+    }
+}
+
 /// Whether `php -m` lists the `FFI` extension.
 pub fn php_has_ffi(modules: &str) -> bool {
     modules
@@ -923,49 +1103,6 @@ fn mcp_self_test(exe: &Path) -> Check {
             format!(
                 "run `{} mcp` by hand and look at what it prints; reinstall with `cargo install rust-anything`",
                 quoted(exe)
-            )
-        }),
-    }
-}
-
-/// Whether `rust-anything`, which the plugin's MCP config launches from PATH, is on PATH. Not
-/// required: the self-test above runs this very binary, which may sit outside PATH.
-fn mcp_on_path(found: Option<PathBuf>, platform: Platform) -> Check {
-    let (status, detail) = match &found {
-        Some(path) => (
-            Status::Ok,
-            format!("{NAME} is on PATH at {}", path.display()),
-        ),
-        None => (
-            Status::Missing,
-            format!(
-                "{NAME} is not on PATH, so the plugin's MCP config (`plugin/.mcp.json`) cannot start `{NAME} mcp`"
-            ),
-        ),
-    };
-    Check {
-        name: "mcp on PATH".into(),
-        status,
-        required: false,
-        detail,
-        fix: (status != Status::Ok).then(|| {
-            let (install, dirs) = match platform {
-                // npm's Windows shim is a .cmd; a bare spawn of rust-anything does not run it.
-                Platform::Windows => (
-                    "scoop bucket add erkamyaman https://github.com/erkamyaman/scoop-bucket, then \
-                     scoop install erkamyaman/rust-anything  (or cargo install rust-anything; npm's \
-                     `.cmd` shim does not start from the plugin's MCP config)",
-                    "cargo's bin",
-                ),
-                _ => (
-                    "npm install -g rust-anything  (or cargo install rust-anything; in a cloud \
-                     environment, put it in the setup script)",
-                    "cargo's bin, npm's global bin",
-                ),
-            };
-            format!(
-                "{install}. If it is installed, put its directory ({dirs}) on the PATH the plugin \
-                 runs with"
             )
         }),
     }
@@ -1291,6 +1428,128 @@ pub fn text(r: &Report) -> String {
 mod tests {
     use super::*;
 
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ra-doctor-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.canonical().unwrap()
+    }
+
+    #[test]
+    fn doctor_says_when_the_mcp_binary_is_not_on_path() {
+        let dir = scratch("path");
+        let (ours, other) = (dir.join("ours"), dir.join("other"));
+        std::fs::create_dir_all(&ours).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let program = format!("{NAME}{}", std::env::consts::EXE_SUFFIX);
+        for dir in [&ours, &other] {
+            std::fs::write(dir.join(&program), "").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(
+                    dir.join(&program),
+                    std::fs::Permissions::from_mode(0o755),
+                )
+                .unwrap();
+            }
+        }
+        let exe = ours.join(&program);
+        let path = |dirs: &[&Path]| Some(std::env::join_paths(dirs).unwrap());
+        let missing = path_check(&exe, path(&[&dir]), Platform::Other);
+        assert_eq!(missing.status, Status::Missing, "{missing:?}");
+        assert!(!missing.required);
+        assert!(missing.detail.contains("is not on PATH"), "{missing:?}");
+        assert!(
+            missing.fix.as_deref().unwrap().contains("cargo install"),
+            "{missing:?}"
+        );
+        assert_eq!(
+            path_check(&exe, None, Platform::Other).status,
+            Status::Missing
+        );
+        let found = path_check(&exe, path(&[&dir, &ours]), Platform::Other);
+        assert_eq!(found.status, Status::Ok, "{found:?}");
+        assert!(found.fix.is_none());
+        let shadowed = path_check(&exe, path(&[&other, &ours]), Platform::Other);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(shadowed.status, Status::Warn, "{shadowed:?}");
+        assert!(shadowed.detail.contains("not this binary"), "{shadowed:?}");
+    }
+
+    #[test]
+    fn doctor_warns_when_node_does_not_match_what_the_project_asks_for() {
+        let dir = scratch("engines");
+        std::fs::write(
+            dir.join("package.json"),
+            r#"{"engines": {"node": ">= 24.16.0"}}"#,
+        )
+        .unwrap();
+        let sub = dir.join("rust").join("unit");
+        std::fs::create_dir_all(&sub).unwrap();
+        let old = node_project_check(&sub, Some("v22.23.5")).expect("a check");
+        assert_eq!(old.status, Status::Warn, "{old:?}");
+        assert!(!old.required);
+        assert!(
+            old.detail.contains("node v22.23.5")
+                && old.detail.contains("`>= 24.16.0` (engines.node in"),
+            "{old:?}"
+        );
+        assert!(old.fix.is_some());
+        let new = node_project_check(&sub, Some("v24.16.0")).expect("a check");
+        assert_eq!(new.status, Status::Ok, "{new:?}");
+        assert!(node_project_check(&sub, None).is_none());
+        std::fs::write(dir.join(".nvmrc"), "lts/iron\n").unwrap();
+        let alias = node_project_check(&sub, Some("v24.16.0")).expect("a check");
+        assert_eq!(alias.status, Status::Unknown, "{alias:?}");
+        std::fs::write(dir.join(".nvmrc"), "22\n").unwrap();
+        let both = node_project_check(&sub, Some("v24.16.0")).expect("a check");
+        assert_eq!(both.status, Status::Warn, "{both:?}");
+        assert!(both.detail.contains("`22` (.nvmrc in"), "{both:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn doctor_lists_environment_traits_that_make_the_tests_fail() {
+        let clean = |name: &str| (name == "LANG").then(|| "C.UTF-8".to_string());
+        let ok = environment_check(clean, false);
+        assert_eq!(ok.status, Status::Ok, "{ok:?}");
+        assert!(ok.fix.is_none());
+        let root = environment_check(clean, true);
+        assert_eq!(root.status, Status::Warn, "{root:?}");
+        assert!(root.detail.contains("running as root"), "{root:?}");
+        let java = environment_check(
+            |name: &str| match name {
+                "LANG" => Some("C.UTF-8".into()),
+                "JAVA_TOOL_OPTIONS" | "_JAVA_OPTIONS" => Some("-Dx=1".into()),
+                _ => None,
+            },
+            false,
+        );
+        assert_eq!(java.status, Status::Warn, "{java:?}");
+        assert!(
+            java.detail
+                .starts_with("JAVA_TOOL_OPTIONS, _JAVA_OPTIONS set"),
+            "{java:?}"
+        );
+        assert!(
+            java.fix
+                .as_deref()
+                .unwrap()
+                .contains("unset JAVA_TOOL_OPTIONS _JAVA_OPTIONS"),
+            "{java:?}"
+        );
+        let posix = environment_check(|name: &str| (name == "LANG").then(|| "C".into()), false);
+        if cfg!(all(unix, not(target_os = "macos"))) {
+            assert_eq!(posix.status, Status::Warn, "{posix:?}");
+            assert!(posix.detail.contains("the locale is C"), "{posix:?}");
+            let unset = environment_check(|_: &str| None, false);
+            assert!(unset.detail.contains("the locale is POSIX"), "{unset:?}");
+        } else {
+            assert_eq!(posix.status, Status::Ok, "{posix:?}");
+        }
+    }
+
     #[test]
     fn install_command_is_doctor_fix_for_a_runtime() {
         let ruby = RUNTIMES.iter().find(|r| r.name == "ruby").unwrap();
@@ -1589,31 +1848,29 @@ mod tests {
     }
 
     #[test]
-    fn mcp_on_path_is_ok_when_found_and_says_how_to_install_when_not() {
-        let found = mcp_on_path(
-            Some(PathBuf::from("/usr/bin/rust-anything")),
-            Platform::Other,
-        );
-        assert_eq!(found.status, Status::Ok);
-        assert!(found.fix.is_none() && !found.required);
-        let missing = mcp_on_path(None, Platform::Other);
+    fn path_check_says_how_to_install_when_missing() {
+        let exe = Path::new("/opt/ra/rust-anything");
+        let missing = path_check(exe, None, Platform::Other);
         assert_eq!(missing.status, Status::Missing);
         assert!(missing.detail.contains("not on PATH"));
+        assert!(missing.detail.contains("plugin/.mcp.json"), "{missing:?}");
         let fix = missing.fix.unwrap();
         assert!(fix.contains("npm install -g rust-anything"));
         assert!(fix.contains("npm's global bin"), "{fix}");
+        assert!(fix.contains("/opt/ra"), "{fix}");
     }
 
     #[test]
-    fn mcp_on_path_does_not_suggest_npm_on_windows() {
-        let fix = mcp_on_path(None, Platform::Windows).fix.unwrap();
+    fn path_check_does_not_suggest_npm_on_windows() {
+        let exe = Path::new("/opt/ra/rust-anything");
+        let fix = path_check(exe, None, Platform::Windows).fix.unwrap();
         assert!(!fix.contains("npm install"), "{fix}");
         assert!(
             fix.contains("scoop install") && fix.contains("cargo install"),
             "{fix}"
         );
         assert!(fix.contains("scoop bucket add erkamyaman"), "{fix}");
-        assert!(fix.contains("(cargo's bin)"), "{fix}");
+        assert!(fix.contains("(cargo's bin"), "{fix}");
         assert!(!fix.contains("npm's global bin"), "{fix}");
     }
 
