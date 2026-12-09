@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `explore` and the MCP `explore` tool name their own flags when a bound stops exploration:
+  "stopped at 3 states (`--states`)". Before, they named `record`'s `--explore-states` and
+  `--explore-depth`, which `explore` refuses (#1930 by @ifaizk5).
 - C: `getppid`, `geteuid`, `getgid` and `getegid` count as reading the process, as `getpid` and
   `getuid` already did, in `analyze` and `bridge` (#1929, #1937 by @MannXo).
 - Python `record` keeps a call that writes an empty string (`sys.stdout.write("")`), alone or
