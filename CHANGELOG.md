@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `record` names a class scenario it left out for running past the per-case limit by its class,
+  constructor arguments and calls, as `diff` names a class case that differs:
+  `Spin([[],[{"method":"run","args":[123456789]}]])`. The MCP `record` tool's `timed_out` gives it
+  as `{"fn": "Spin", "args": [ctor, calls]}`. Before, it printed `?(null)` and gave `null` for both.
 - `app replay` and the MCP `app_replay` tool refuse `--port` and `--timeout` for a library, as they
   already refused `--build`: its cases replay through each unit's bindings, so neither applies.
   Before, both were accepted and ignored, and the outcome was the one without them.
