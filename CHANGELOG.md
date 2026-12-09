@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `cases <crate>` and the MCP `cases` tool summarize a recording per function: cases, how many
+  threw, the kinds of value each parameter took (string, number, bool, null, array with its item
+  kinds, object, or a marker such as `$utf16`, `$bigint`, `$date`) and the kinds of result, with
+  a `Class.method` entry for each method of a class and `--json` (#1900 by @kolinabir).
 - `diff` keeps the first 20 mismatches in `.rust-anything/last-diff.json` and enough more that
   every difference group has up to 3, so a group the first 20 do not reach can be read from the
   file. Before, it kept the first 20 mismatches only (#1898 by @kolinabir).
