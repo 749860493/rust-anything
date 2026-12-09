@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `diff` keeps the first 20 mismatches in `.rust-anything/last-diff.json` and enough more that
+  every difference group has up to 3, so a group the first 20 do not reach can be read from the
+  file. Before, it kept the first 20 mismatches only (#1898 by @kolinabir).
 - `analyze`, `obligations` and `map` on a Java repository are 2.9 to 8x faster, with the same
   output: an import that names no file no longer scans every path of the workspace for its
   folder's first file; a table built once answers it. Guava (median of 3, busy macOS machine):
