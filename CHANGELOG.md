@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The effects scan (`bridge`, `analyze`, `profile`) reads a Kotlin block comment that holds another
+  one to its own end, as Kotlin does. Before, the first `*/` ended it, and a print or environment
+  read after the inner comment was taken for code, so the function was kept in Kotlin.
 - `explore` and the MCP `explore` tool name their own flags when a bound stops exploration:
   "stopped at 3 states (`--states`)". Before, they named `record`'s `--explore-states` and
   `--explore-depth`, which `explore` refuses (#1930 by @ifaizk5).
