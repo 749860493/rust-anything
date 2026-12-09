@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `doctor` checks that `rust-anything` is on PATH, where the plugin's MCP config
+  (`plugin/.mcp.json`) starts it, and says to `npm install -g rust-anything` when it is not; the
+  install docs say to put that line in a cloud environment's setup script. On Windows it points to
+  Scoop or Cargo, since the plugin cannot start npm's `.cmd` shim, and a file on PATH that is not
+  executable does not count (#1901 by @kolinabir).
 - `cases <crate>` and the MCP `cases` tool summarize a recording per function: cases, how many
   threw, the kinds of value each parameter took (string, number, bool, null, array with its item
   kinds, object, or a marker such as `$utf16`, `$bigint`, `$date`) and the kinds of result, with
