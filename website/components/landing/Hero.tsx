@@ -144,6 +144,11 @@ export default function Hero({ t, locale = 'en' }: { t: Messages['hero']; locale
           <a className="announce" href="/pro">
             <span className="announce-tag">Pro</span>
             <span className="announce-text">{t.announce}</span>
+            <span className="announce-go" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+                <path d="M6 3.5 10.5 8 6 12.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </span>
           </a>
           <h1 id="hero-title">
             {t.title1}
@@ -162,6 +167,7 @@ export default function Hero({ t, locale = 'en' }: { t: Messages['hero']; locale
           <div className="agent-prompt">
             <span className="agent-trail" aria-hidden>
               <svg>
+                <rect className="tail" pathLength={100} />
                 <rect pathLength={100} />
               </svg>
               <span className="walker">
