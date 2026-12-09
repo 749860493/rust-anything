@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The library function `tolerance::apply` compares `panic` fields as plain strings again, as
+  documented. Since #1699 it counted two different panic messages as a match for every language;
+  that relaxation now applies only to Go replay (`tolerance::apply_go`), where `diff` and `gate`
+  behave as before.
 - `doctor` checks that `rust-anything` is on PATH, where the plugin's MCP config
   (`plugin/.mcp.json`) starts it, and says to `npm install -g rust-anything` when it is not; the
   install docs say to put that line in a cloud environment's setup script. On Windows it points to
