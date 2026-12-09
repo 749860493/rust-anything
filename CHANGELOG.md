@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Python: a dict that reads like a recording marker, such as the MongoDB update
+  `{"$set": {"name": "x"}}` or a dict `{"$tuple": [1, 2]}`, stays a dict. `record` wrote it as it
+  was, then read it back as the value the marker stands for: a recorded call got a set where the
+  caller passed the dict, the bridge gave the app `set()` for a correct port's `{"$set": {...}}`, and
+  a port whose bridged function returned the tuple `(1, 2)` matched a recorded dict. Such a dict is
+  now written under `{"$object": ...}` in the recording and on the bridge, both ways; a port that
+  takes or returns `serde_json::Value` sees it so; a type of the port's own (a struct, a
+  `BTreeMap`) is read and written as before. Re-record Python units whose values hold such dicts,
+  and escape such a dict in a hand-written `--inputs` file.
 - The library function `tolerance::apply` compares `panic` fields as plain strings again, as
   documented. Since #1699 it counted two different panic messages as a match for every language;
   that relaxation now applies only to Go replay (`tolerance::apply_go`), where `diff` and `gate`
