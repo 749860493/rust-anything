@@ -358,6 +358,12 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "[system.io.path]::gettemppath(",
             "[io.path]::gettemppath(",
             "$pshome",
+            // Machine culture and time zone (#1926).
+            "get-culture",
+            "get-uiculture",
+            "get-timezone",
+            "$psculture",
+            "$psuiculture",
         ],
         Lang::Swift => &[
             "ProcessInfo",
@@ -949,11 +955,13 @@ const NOW_WITHOUT_ARGUMENTS: &[&str] = &[
 const WHOLE_MEMBERS: &[&str] = &[
     "FileHandle.standardOutput",
     "FileHandle.standardError",
-    // PowerShell automatic variables match whole names (#1576, #1745).
+    // PowerShell automatic variables match whole names (#1576, #1745, #1926).
     "$pid",
     "$home",
     "$pwd",
     "$pshome",
+    "$psculture",
+    "$psuiculture",
     // `process.pid` is not `process.pidfd` (#1565).
     "process.pid",
     "process.ppid",
@@ -2820,6 +2828,17 @@ mod tests {
             (Lang::Powershell, "function F { param($X) $HOME + $X }"),
             (Lang::Powershell, "function F { param($X) $PWD.Path }"),
             (Lang::Powershell, "function F { param($X) $PSHOME }"),
+            (Lang::Powershell, "function F { (Get-Culture).Name }"),
+            (Lang::Powershell, "function F { (Get-UICulture).Name }"),
+            (Lang::Powershell, "function F { Get-TimeZone }"),
+            (
+                Lang::Powershell,
+                "function F { param($X) \"$PSCulture/$X\" }",
+            ),
+            (
+                Lang::Powershell,
+                "function F { param($X) \"$PSUICulture/$X\" }",
+            ),
             (
                 Lang::Powershell,
                 "function F { param($X) Join-Path $HOME 'x' }",
@@ -2828,6 +2847,14 @@ mod tests {
             (Lang::Powershell, "function F { param($X) \"$HOME$X\" }"),
             (Lang::Powershell, "function F { param($X) \"$PWD$X\" }"),
             (Lang::Powershell, "function F { param($X) \"$PSHOME$X\" }"),
+            (
+                Lang::Powershell,
+                "function F { param($X) \"$PSCulture$X\" }",
+            ),
+            (
+                Lang::Powershell,
+                "function F { param($X) \"$PSUICulture$X\" }",
+            ),
             (Lang::Powershell, "function F { param($X) \"$PID$X\" }"),
             (
                 Lang::Powershell,
@@ -2918,6 +2945,22 @@ mod tests {
                 Lang::Powershell,
                 &[],
                 "function F { param($pshomeBackup) $pshomeBackup }"
+            ),
+            None
+        );
+        assert_eq!(
+            reason(
+                Lang::Powershell,
+                &[],
+                "function F { param($PSCultureName) $PSCultureName }"
+            ),
+            None
+        );
+        assert_eq!(
+            reason(
+                Lang::Powershell,
+                &[],
+                "function F { param($PSUICultureName) $PSUICultureName }"
             ),
             None
         );
