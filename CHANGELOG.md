@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `app replay` and the MCP `app_replay` tool refuse `--port` and `--timeout` for a library, as they
+  already refused `--build`: its cases replay through each unit's bindings, so neither applies.
+  Before, both were accepted and ignored, and the outcome was the one without them.
 - `app record` and `obligations --evidence` on a repository whose ledger lists no obligation
   point to the ledger of that repository, quoted when its path has a space: "run `rust-anything
   obligations '../my app'` to see which families could not be enumerated". `obligations --evidence
