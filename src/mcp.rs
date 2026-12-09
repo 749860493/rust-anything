@@ -1106,6 +1106,9 @@ fn tool_schemas() -> Value {
                 "fn": { "type": "array", "items": { "type": "string" }, "description": "Compare only the recorded cases of these functions or classes; `left_out` counts the rest. Leaves last-diff.json alone." },
                 "group": { "type": "string", "description": "Return the mismatches of one distinct difference, by the id in `groups`." },
                 "show": { "type": "integer", "description": "How many mismatches of `group` to return (default 5)." },
+                "all": { "type": "boolean", "description": "Return every mismatch, not only the first 20 (`groups` always count them all, each with its likely cause and one example)." },
+                "write_known_failures": { "type": "boolean", "description": "List every case that fails now in known-failures.txt, replacing it, so diff and gate count those as known failures (`progress.known_failing`) while the port is under way." },
+                "prune_known_failures": { "type": "boolean", "description": "Delete the entries of known-failures.txt that no longer fail." },
             }, "required": ["crate"] },
         },
         {
@@ -1185,13 +1188,18 @@ fn tool_schemas() -> Value {
                 "generator": { "type": "string", "description": "Command that prints each round's inputs in record's --inputs format ({\"fn\": .., \"args\": [..]}, kwargs and class lines), in place of the built-in generator; it runs with RUST_ANYTHING_SEED and RUST_ANYTHING_CASES set, so a seed replays it. A non-zero exit or a bad line fails the run." },
                 "explore_states": { "type": "integer", "description": "TS/JS and Python classes: in every round, explore up to this many distinct states of each class as record does, with argument values drawn from the round's seed (default 100; 0 explores nothing). Every transition is run followed by the calls that tell the state it reaches from every other state. The result's `explored` counts the fresh cases that came from it." },
                 "explore_depth": { "type": "integer", "description": "The longest call sequence state exploration follows (default 8)." },
+                "journal": { "type": "string", "description": "A shadow module's mismatch journal (the file RUST_ANYTHING_SHADOW_JOURNAL named): replay its calls in place of generated inputs (no generator, seed or time with it). Each call runs twice through the original and is compared only when both answers agree; `keep` appends the ones the port still gets wrong. The result's `journal` counts the lines, the new calls, and those not compared because the original answered differently twice." },
                 "node_args": { "type": "array", "items": { "type": "string" }, "description": "Extra arguments for node, e.g. [\"--import=tsx\"]." },
             }, "required": ["crate"] },
         },
         {
             "name": "shadow",
-            "description": "Generate a drop-in shadow (a TS or Python module, Go package, Ruby file, Java classes or C file) that runs the original and the Rust port side by side and reports mismatches. TS, Python, Go and Ruby read RUST_ANYTHING_MODE=old|shadow|new at runtime; Java and Kotlin read the JVM property -Drust-anything.mode=old|shadow|new; a C shadow has no switch and always returns the original's result. RUST_ANYTHING_UNIT_<NAME>=original sends one unit to the original, in every shadow but C.",
-            "inputSchema": { "type": "object", "properties": { "crate": crate_dir, "out": { "type": "string", "description": "Where to write the module. The default depends on the language: `<crate>/shadow/<name>.shadow.ts` (TypeScript), `<crate>/shadow/<name>_shadow.py` (Python), `<crate>/shadow/<name>_shadow.c` (C), `<crate>/go/shadow/<pkg>.go` (Go), `<crate>/ruby/<lib>_shadow.rb` (Ruby), and a folder, `<crate>/java/`, for Java and Kotlin. PHP, C#, PowerShell and Swift have no shadow module yet and stop with an error." } }, "required": ["crate"] },
+            "description": "Generate a drop-in shadow (a TS or Python module, Go package, Ruby file, Java classes or C file) that runs the original and the Rust port side by side and reports mismatches. TS, Python, Go and Ruby read RUST_ANYTHING_MODE=old|shadow|new at runtime; Java and Kotlin read the JVM property -Drust-anything.mode=old|shadow|new; a C shadow has no switch and always returns the original's result. RUST_ANYTHING_UNIT_<NAME>=original sends one unit to the original, in every shadow but C. TS/JS and Python shadows append each mismatching call to the file RUST_ANYTHING_SHADOW_JOURNAL names, which fuzz's `journal` turns into cases.",
+            "inputSchema": { "type": "object", "properties": { "crate": crate_dir, "out": { "type": "string", "description": "Where to write the module. The default depends on the language: `<crate>/shadow/<name>.shadow.ts` (TypeScript), `<crate>/shadow/<name>_shadow.py` (Python), `<crate>/shadow/<name>_shadow.c` (C), `<crate>/go/shadow/<pkg>.go` (Go), `<crate>/ruby/<lib>_shadow.rb` (Ruby), and a folder, `<crate>/java/`, for Java and Kotlin. PHP, C#, PowerShell and Swift have no shadow module yet and stop with an error." },
+                "sample": { "type": "number", "description": "TS/JS and Python: compare this share of calls (above 0, at most 1); the rest run the original alone. Every call when omitted." },
+                "until": { "type": "string", "description": "TS/JS and Python: compare until the end of this UTC day (YYYY-MM-DD); after it the original runs alone." },
+                "side_effects": { "type": "array", "items": { "type": "string" }, "description": "TS/JS and Python: exports or classes with side effects (writes, sends, charges). The original runs alone for them and the port is never called." }
+            }, "required": ["crate"] },
         },
         {
             "name": "map",
@@ -1210,10 +1218,11 @@ fn tool_schemas() -> Value {
         },
         {
             "name": "cases",
-            "description": "What a recording holds, per function or class: cases, how many threw and the errors thrown most, warnings for a function that mostly throws, and with `stats` the kinds of value each argument took (string, integer, float, boolean, null, array, object, or a marker such as `$utf16`, `$bigint`, `$date`), the items of array arguments, the kinds of result, the error classes and where markers appear. Read-only; use it instead of scripting over cases.jsonl.",
+            "description": "What a recording holds, per function or class: cases, how many threw and the errors thrown most, where the cases came from (`sources`: generated, inputs, tests, fuzz), warnings for a function that mostly throws, and with `stats` the kinds of value each argument took (string, integer, float, boolean, null, array, object, or a marker such as `$utf16`, `$bigint`, `$date`), the items of array arguments, the kinds of result, the error classes and where markers appear. Read-only; use it instead of scripting over cases.jsonl. With `minimize`, lists the cases that add nothing new (exact duplicates, and generated cases whose argument shapes and outcome another case has) without changing anything; `rust-anything cases --minimize --write` drops them.",
             "inputSchema": { "type": "object", "properties": {
                 "crate": crate_dir,
-                "stats": { "type": "boolean", "description": "Also count, per function, the kinds of each argument, the items of array arguments, the kinds of the results, the error classes and where codec markers appear." }
+                "stats": { "type": "boolean", "description": "Also count, per function, the kinds of each argument, the items of array arguments, the kinds of the results, the error classes and where codec markers appear." },
+                "minimize": { "type": "boolean", "description": "List the cases a minimized recording would drop, and why. Writes nothing." },
             }, "required": ["crate"] },
         },
         {
@@ -1240,7 +1249,7 @@ fn tool_schemas() -> Value {
         },
         {
             "name": "gate",
-            "description": "Definition of done: fmt, clippy -D warnings, cargo test, unsafe with SAFETY comments only, no unimplemented functions, build, API present, recorded behavior matches, held-out inputs (fresh ones from a new seed, recorded ones with one change, and each TS/JS or Python class explored again with values drawn from the seed) match the original (TypeScript/JavaScript napi and Python PyO3 ports; other languages skip the check with a note, and `held_out_cases: 0` turns it off), no recorded values hard-coded in the port, the port neither runs the original, starts any other program nor reads the recording, no tests or assertions removed since the last passing gate, and a recording that is the one `record` wrote (fingerprint present, original unchanged, no case edited, removed, dropped or missing for an export). `comparison` and `notes` say what the verdict leaned on (float tolerance, key order, known differences, accept_* flags, escape-hatch comments). A failed gate sets isError and `verdict: \"fail\"`.",
+            "description": "Definition of done: fmt, clippy -D warnings, cargo test, unsafe with SAFETY comments only, no unimplemented functions, build, API present, recorded behavior matches, held-out inputs (fresh ones from a new seed, recorded ones with one change, and each TS/JS or Python class explored again with values drawn from the seed) match the original (TypeScript/JavaScript napi and Python PyO3 ports; other languages skip the check with a note, and `held_out_cases: 0` turns it off), no recorded values hard-coded in the port, the port neither runs the original, starts any other program nor reads the recording, no tests or assertions removed since the last passing gate, and a recording that is the one `record` wrote (fingerprint present, original unchanged, no case edited, removed, dropped or missing for an export). `comparison` and `notes` say what the verdict leaned on (float tolerance, key order, known differences, known failures, accept_* flags, escape-hatch comments). `progress` counts passing, known-failing (listed in known-failures.txt) and failing cases; a listed case that no longer fails fails the gate with the line to delete. A failed gate sets isError and `verdict: \"fail\"`.",
             "inputSchema": { "type": "object", "properties": {
                 "crate": crate_dir,
                 "node_args": { "type": "array", "items": { "type": "string" }, "description": "Extra arguments for node, e.g. [\"--import=tsx\"]." },
@@ -1249,6 +1258,9 @@ fn tool_schemas() -> Value {
                 "accept_dropped": { "type": "integer", "description": "record could not record this many generated cases and you have looked at them." },
                 "held_out_cases": { "type": "integer", "minimum": 0, "description": "Fresh inputs per function (and as many perturbed recorded ones) the held-out check runs after behavior passes (default 50); 0 turns it off." },
                 "held_out_seed": { "type": "integer", "minimum": 0, "description": "Draw the held-out inputs from this seed to replay a failing run (the failure prints it); the clock otherwise, on every run." },
+                "accept_known_failures": { "type": "integer", "minimum": 0, "description": "Number of entries added to known-failures.txt since the last passing gate. Without it, those fail the gate: a case that starts failing is a regression." },
+                "accept_missing_baseline": { "type": "string", "description": "The tests baseline (.rust-anything/tests.json) is gone although the last gate here passed, for this reason, which goes into the verdict and the audit log." },
+                "history": { "type": "boolean", "description": "Return the passing, known-failing and failing counts of the last gate runs (.rust-anything/progress.jsonl) instead of running the gate." },
             }, "required": ["crate"] },
         },
         {
@@ -1909,6 +1921,22 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             // Before the harness, which would otherwise say "run record first" for a crate that is
             // not there: the CLI's `diff` loads the manifest first for exactly this reason, and
             // `bench`, `report` and `refresh` reach the same decision through their own load.
+            let update = match (
+                opt_bool(args, "write_known_failures")?.unwrap_or(false),
+                opt_bool(args, "prune_known_failures")?.unwrap_or(false),
+            ) {
+                (true, true) => {
+                    anyhow::bail!("`write_known_failures` and `prune_known_failures`: pick one")
+                }
+                (true, false) => crate::known_failures::Update::Write,
+                (false, true) => crate::known_failures::Update::Prune,
+                (false, false) => crate::known_failures::Update::Read,
+            };
+            if profile == Profile::Android && update != crate::known_failures::Update::Read {
+                anyhow::bail!(
+                    "`write_known_failures` and `prune_known_failures` need profile `host`"
+                );
+            }
             crate::bridge::Manifest::load(&crate_dir)?;
             let functions = strings("fn")?;
             let group = opt_string(args, "group")?;
@@ -1916,24 +1944,34 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             if show.is_some() && group.is_none() {
                 anyhow::bail!("`show` needs `group`");
             }
-            let mut d = match profile {
-                Profile::Host => harness::diff_keeping_all(&opts, &functions)?,
+            let (mut d, known, updated) = match profile {
+                Profile::Host => {
+                    let (d, p, said) =
+                        crate::known_failures::diff_updating(&opts, update, &functions)?;
+                    (d, Some(p), said)
+                }
                 Profile::Android => {
                     if !functions.is_empty() || group.is_some() {
                         anyhow::bail!("`fn` and `group` need profile `host`");
                     }
-                    harness::diff_android(
-                        &opts,
-                        device.as_deref(),
-                        jni_libs.as_deref().map(Path::new),
-                    )?
+                    (
+                        harness::diff_android(
+                            &opts,
+                            device.as_deref(),
+                            jni_libs.as_deref().map(Path::new),
+                        )?,
+                        None,
+                        None,
+                    )
                 }
             };
             let picked = match &group {
                 Some(id) => Some(harness::group_examples(&d, id, show.unwrap_or(5))?),
                 None => None,
             };
-            harness::shown_only(&mut d);
+            if !opt_bool(args, "all")?.unwrap_or(false) {
+                harness::shown_only(&mut d);
+            }
             if let Some((_, examples)) = &picked {
                 d.mismatches = examples.clone();
             }
@@ -1971,6 +2009,12 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 value["messages_line"] = json!(line);
             }
             value["recording"] = serde_json::to_value(&verified)?;
+            if let Some(p) = &known {
+                value["progress"] = serde_json::to_value(p)?;
+            }
+            if let Some(said) = updated {
+                value["known_failures_updated"] = json!(said);
+            }
             value
         }
         "bench" => {
@@ -2055,27 +2099,45 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                     states: opt_usize(args, "explore_states")?.unwrap_or(100),
                     depth: opt_usize(args, "explore_depth")?.unwrap_or(8),
                 },
+                journal: opt_path("journal")?.as_deref(),
             })?)?
         }
         "shadow" => {
             let out = opt_path("out")?;
-            serde_json::to_value(shadow::shadow(&path("crate")?, out.as_deref())?)?
+            serde_json::to_value(shadow::shadow_with(
+                &path("crate")?,
+                out.as_deref(),
+                &shadow::Mirror {
+                    sample: opt_f64(args, "sample")?,
+                    until: opt_string(args, "until")?,
+                    side_effects: strings("side_effects")?,
+                },
+            )?)?
         }
         "map" => {
             let crates: Vec<std::path::PathBuf> =
                 strings("crates")?.into_iter().map(Into::into).collect();
             serde_json::to_value(crate::port_map::map(&path("repo")?, &crates)?)?
         }
+        "cases" if opt_bool(args, "minimize")?.unwrap_or(false) => {
+            serde_json::to_value(crate::cases::minimize(&path("crate")?, false)?)?
+        }
         "cases" => {
-            let cases = crate::cases::read(&path("crate")?)?;
-            let summaries = crate::cases::summaries(&cases);
+            let crate_dir = path("crate")?;
+            let cases = crate::cases::read(&crate_dir)?;
+            let mut summaries = crate::cases::summaries(&cases);
+            crate::cases::count_sources(
+                &mut summaries,
+                &cases,
+                crate::recording::sources_kept(&crate_dir),
+            );
             let mut report = json!({
                 "cases": cases.len(),
                 "warnings": crate::cases::throw_warnings(&summaries),
                 "functions": summaries,
             });
             if opt_bool(args, "stats")?.unwrap_or(false) {
-                report["stats"] = serde_json::to_value(crate::cases::stats(&cases))?;
+                report["stats"] = serde_json::to_value(crate::cases::stats(&cases, &summaries))?;
             }
             report
         }
@@ -2219,6 +2281,11 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 progress: None,
             })?)?
         }
+        "gate" if opt_bool(args, "history")?.unwrap_or(false) => {
+            let crate_dir = path("crate")?;
+            bridge::Manifest::load(&crate_dir)?;
+            serde_json::to_value(crate::known_failures::history_report(&crate_dir))?
+        }
         "gate" => serde_json::to_value(gate::gate_with(
             Path::new(&path("crate")?),
             &strings("node_args")?,
@@ -2229,6 +2296,8 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 accept_dropped: opt_u64(args, "accept_dropped")?,
                 held_out_cases: opt_usize(args, "held_out_cases")?.unwrap_or(gate::HELD_OUT_CASES),
                 held_out_seed: opt_u64(args, "held_out_seed")?,
+                accept_known_failures: opt_usize(args, "accept_known_failures")?,
+                accept_missing_baseline: opt_string(args, "accept_missing_baseline")?,
             },
         )?)?,
         "app_record" => {

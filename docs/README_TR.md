@@ -156,6 +156,17 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **Ajanlar.** `rust-anything setup` onu Claude Code, Codex, Cursor, Gemini CLI ve OpenCode'a ekler. Diğer MCP istemcileri `rust-anything mcp` çalıştırabilir; skill ayrıca `npx skills add erkamyaman/rust-anything` ile tek başına da kurulur (bkz. [kurulum](install.md)).
 
+## Shopify bunu nasıl yaptı
+
+Shopify, Storefront Renderer'ını yaklaşık 90 günde, Black Friday'e yetişecek şekilde Ruby'den Rust'a yeniden yazdı. Rust'ı ajanlar yazdı, Ruby davranışının kaydedilmiş örnekleri (onlar bunlara spec diyor) her değişikliği değerlendirdi: [90 days to Black Friday](https://shopify.engineering/rust) (Logan Martel, Aralık 2026). Makaledeki rakamlarla:
+
+- ilk gün 20 spec geçti, sonunda 34,000'den fazlası;
+- Black Friday'e kadar 20,000'e yakın PR merge edildi;
+- Ruby'nin yarısı kadar CPU ve yarısı kadar medyan yanıt süresi; medyan sunucu yanıt süresi %48 düştü;
+- Black Friday ve Cyber Monday'in beş gününde yaklaşık 350 milyar istek, tek bir incident yaşanmadan.
+
+Shopify, Rust Anything kullanmadı. Yaklaşım aynı, sizin uygulamanız için paketlenmiş hali: kaydedilen case'ler spec'lerdir, `diff`, `gate` ve `app replay` her değişikliği yerelde değerlendirir, `fuzz --keep`, `shadow` ve `app shadow --keep` kimsenin yazmadığı case'leri bulur, front door da bir kill switch ile her seferinde bir birimi taşır. Yazılarının öğrettikleri ve her parçayı hangi komutun yaptığı: [porting rehberi](porting-guide.md) ve [rollout](rollout.md).
+
 ## Diller
 
 | Dil | Durum | Nerede denendi |
@@ -196,6 +207,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 | `rust-anything result <id>` | Tamamı verilemeyecek kadar büyük bir sonucun bir kısmını okur (`--detail summary` ya da `auto` onu saklar): JSON pointer, `--match` ve sayfalarla |
 | `rust-anything rules <repo> --add "<rule>"` | Düzelttiğiniz davranış, sonraki her portta korunur |
 | `rust-anything map <repo>` | Her birim, crate'i, vakaları ve son diff'i |
+| `rust-anything cases <crate>` | Fonksiyon başına: vakalar, hata fırlatanların oranı, en sık hatalar; `--stats` argüman ve sonuç başına değer türlerini ekler; `--minimize` yeni bir şey katmayan vakaları listeler |
 | `rust-anything log <repo>` | Her devreye alma ya da kapatma, her wire, lift ve gate sonucu, `rust/audit.jsonl` dosyasından |
 | `rust-anything setup` / `doctor` / `mcp` | Ajanlar için kurulum, çalışma ortamı kontrolü, MCP sunucusu |
 

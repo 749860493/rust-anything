@@ -3,9 +3,9 @@
 //! `gate`, `diff` and `report` each save their last result under `<crate>/.rust-anything/`
 //! (`last-gate.json`, `last-diff.json`) or next to the card (`report.json`), stamped with the
 //! time and the port version they ran on. The port version is a hash of what decides the port's
-//! behavior: `src/`, `Cargo.toml`, `cases.jsonl`, `known-diffs.jsonl` and `rust-anything.json`. A
-//! saved result whose `port` differs from [`port_version`] now was made on another version of
-//! the port.
+//! behavior: `src/`, `Cargo.toml`, `cases.jsonl`, `known-diffs.jsonl`, `known-failures.txt` and
+//! `rust-anything.json`. A saved result whose `port` differs from [`port_version`] now was made
+//! on another version of the port.
 
 use std::path::Path;
 
@@ -29,7 +29,7 @@ pub fn schema(command: &str) -> String {
 }
 
 /// The commands whose JSON carries a `schema`, for `--version --json`.
-pub const SCHEMAS: [&str; 18] = [
+pub const SCHEMAS: [&str; 19] = [
     "map",
     "gate",
     "diff",
@@ -48,15 +48,17 @@ pub const SCHEMAS: [&str; 18] = [
     "standing",
     "fallbacks",
     "explore",
+    "minimize",
 ];
 
 pub const LAST_GATE: &str = ".rust-anything/last-gate.json";
 pub const LAST_DIFF: &str = ".rust-anything/last-diff.json";
 
-const INPUTS: [&str; 4] = [
+const INPUTS: [&str; 5] = [
     "Cargo.toml",
     "cases.jsonl",
     "known-diffs.jsonl",
+    crate::known_failures::FILE,
     crate::bridge::MANIFEST,
 ];
 

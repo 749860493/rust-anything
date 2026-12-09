@@ -246,8 +246,9 @@ enum Cmd {
         #[arg(long)]
         again: bool,
     },
-    /// What the recording holds: per function, its cases, how many threw and the errors thrown
-    /// most.
+    /// What the recording holds: per function, its cases, how many threw, the errors thrown
+    /// most and where the cases came from (generated, inputs, tests, fuzz). Read-only, except
+    /// `--minimize --write`.
     Cases {
         /// Crate folder made by `bridge`.
         #[arg(default_value = ".", value_parser = absolute)]
@@ -257,6 +258,14 @@ enum Cmd {
         /// `$num`, ...) appear.
         #[arg(long)]
         stats: bool,
+        /// List the cases that add nothing new: exact duplicates, and generated cases whose
+        /// argument shapes and outcome another case already has. Cases from tests, inputs files and
+        /// fuzz finds stay. Writes nothing without `--write`.
+        #[arg(long, conflicts_with = "stats")]
+        minimize: bool,
+        /// With `--minimize`: drop those cases from cases.jsonl.
+        #[arg(long, requires = "minimize")]
+        write: bool,
         /// Print the machine-readable report as JSON.
         #[arg(long)]
         json: bool,
@@ -324,6 +333,16 @@ enum Cmd {
         /// How many mismatches of `--group` to print.
         #[arg(long, value_name = "N", default_value_t = 5, requires = "group")]
         show: usize,
+        /// List every mismatch, not only the first 20 (the groups always count them all).
+        #[arg(long)]
+        all: bool,
+        /// List every case that fails now in known-failures.txt, replacing it, so `diff` and
+        /// `gate` count those as known failures while the port is under way.
+        #[arg(long, conflicts_with = "prune_known_failures")]
+        write_known_failures: bool,
+        /// Delete the entries of known-failures.txt that no longer fail.
+        #[arg(long)]
+        prune_known_failures: bool,
         /// Print the machine-readable report as JSON.
         #[arg(long)]
         json: bool,
@@ -405,6 +424,12 @@ enum Cmd {
         /// The longest call sequence state exploration follows.
         #[arg(long, value_name = "N", default_value_t = 8)]
         explore_depth: usize,
+        /// Replay the calls a shadow module journaled (the file `RUST_ANYTHING_SHADOW_JOURNAL`
+        /// named) in place of generated inputs. Each call runs twice through the original and is
+        /// compared only when both answers agree; `--keep` appends the ones the port still gets
+        /// wrong. The journal holds real inputs: keep it where such data may be kept.
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["generator", "seed", "time"])]
+        journal: Option<PathBuf>,
         /// Print the machine-readable report as JSON.
         #[arg(long)]
         json: bool,
@@ -585,6 +610,18 @@ enum Cmd {
         /// Kotlin. PHP, C#, PowerShell and Swift have no shadow module yet and stop with an error.
         #[arg(long, short)]
         out: Option<PathBuf>,
+        /// TS/JS and Python: compare this share of calls (above 0, at most 1); the rest run the
+        /// original alone. Every call when omitted.
+        #[arg(long, value_name = "SHARE")]
+        sample: Option<f64>,
+        /// TS/JS and Python: compare until the end of this UTC day (YYYY-MM-DD); after it the
+        /// original runs alone, so a forgotten shadow stops costing calls.
+        #[arg(long, value_name = "YYYY-MM-DD")]
+        until: Option<String>,
+        /// TS/JS and Python: exports or classes with side effects (writes, sends, charges). The
+        /// original runs alone for them and the port is never called, so nothing happens twice.
+        #[arg(long, value_name = "NAME", value_delimiter = ',')]
+        side_effects: Vec<String>,
     },
     /// 5. Check the definition of done for a port.
     Gate {
@@ -618,6 +655,18 @@ enum Cmd {
         /// `record` could not record this many generated cases, and you have looked at them.
         #[arg(long, value_name = "N")]
         accept_dropped: Option<u64>,
+        /// Number of entries added to known-failures.txt since the last passing gate. Without
+        /// it, those fail the gate: a case that starts failing is a regression.
+        #[arg(long, value_name = "N")]
+        accept_known_failures: Option<usize>,
+        /// The tests baseline (.rust-anything/tests.json) is gone although the last gate here
+        /// passed, for this reason, which goes into the verdict and the audit log.
+        #[arg(long, value_name = "REASON")]
+        accept_missing_baseline: Option<String>,
+        /// Print the passing, known-failing and failing counts of the last gate runs
+        /// (.rust-anything/progress.jsonl) instead of running the gate.
+        #[arg(long, conflicts_with = "json_events")]
+        history: bool,
     },
     /// Check the checking: plant deliberately wrong ports (and tamper with the recording) against
     /// a tiny built-in original in a scratch folder, and require `diff` or `gate` to refuse
@@ -1260,6 +1309,9 @@ fn group_lines(groups: &[rust_anything::mismatch::Group], cases: usize) -> Vec<S
     )];
     for g in groups {
         lines.push(format!("  {:>4}  {}  {}", g.cases, g.id, g.label()));
+        if !g.example.is_null() && g.example != serde_json::json!({}) {
+            lines.push(format!("              {}", g.example_line()));
+        }
     }
     lines
 }
@@ -2017,13 +2069,33 @@ fn run() -> Result<ExitCode> {
         }
         Cmd::Cases {
             crate_dir,
+            minimize: true,
+            write,
+            json,
+            ..
+        } => {
+            let report = rust_anything::cases::minimize(&crate_dir, write)?;
+            if json {
+                say!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                say_raw!("{}", rust_anything::cases::minimize_text(&report));
+            }
+        }
+        Cmd::Cases {
+            crate_dir,
             stats,
             json,
+            ..
         } => {
             let cases = rust_anything::cases::read(&crate_dir)?;
-            let summaries = rust_anything::cases::summaries(&cases);
+            let mut summaries = rust_anything::cases::summaries(&cases);
+            rust_anything::cases::count_sources(
+                &mut summaries,
+                &cases,
+                rust_anything::recording::sources_kept(&crate_dir),
+            );
             let warnings = rust_anything::cases::throw_warnings(&summaries);
-            let stats = stats.then(|| rust_anything::cases::stats(&cases));
+            let stats = stats.then(|| rust_anything::cases::stats(&cases, &summaries));
             if json {
                 let mut report = serde_json::json!({
                     "cases": cases.len(),
@@ -2139,6 +2211,9 @@ fn run() -> Result<ExitCode> {
             functions,
             group,
             show,
+            all,
+            write_known_failures,
+            prune_known_failures,
             json,
             node_args,
         } => {
@@ -2156,25 +2231,45 @@ fn run() -> Result<ExitCode> {
                 node_args: &node_args,
                 float_tolerance,
             };
-            let mut d = match profile {
+            let update = if write_known_failures {
+                rust_anything::known_failures::Update::Write
+            } else if prune_known_failures {
+                rust_anything::known_failures::Update::Prune
+            } else {
+                rust_anything::known_failures::Update::Read
+            };
+            let (mut d, known, updated) = match profile {
                 Profile::Host => {
                     if device.is_some() || jni_libs.is_some() {
                         anyhow::bail!("`--device` and `--jni-libs` need `--profile android`");
                     }
-                    harness::diff_keeping_all(&opts, &functions)?
+                    let (d, p, said) =
+                        rust_anything::known_failures::diff_updating(&opts, update, &functions)?;
+                    (d, Some(p), said)
                 }
                 Profile::Android => {
                     if !functions.is_empty() || group.is_some() {
                         anyhow::bail!("`--fn` and `--group` need `--profile host`");
                     }
-                    harness::diff_android(&opts, device.as_deref(), jni_libs.as_deref())?
+                    if update != rust_anything::known_failures::Update::Read {
+                        anyhow::bail!(
+                            "`--write-known-failures` and `--prune-known-failures` need `--profile host`"
+                        );
+                    }
+                    (
+                        harness::diff_android(&opts, device.as_deref(), jni_libs.as_deref())?,
+                        None,
+                        None,
+                    )
                 }
             };
             let picked = match &group {
                 Some(id) => Some(harness::group_examples(&d, id, show)?),
                 None => None,
             };
-            harness::shown_only(&mut d);
+            if !all {
+                harness::shown_only(&mut d);
+            }
             if let Some((_, examples)) = picked.as_ref() {
                 d.mismatches = examples.clone();
             }
@@ -2215,6 +2310,12 @@ fn run() -> Result<ExitCode> {
                 }
                 report["comparison"] = serde_json::to_value(&loosening)?;
                 report["recording"] = serde_json::to_value(&verified)?;
+                if let Some(p) = &known {
+                    report["progress"] = serde_json::to_value(p)?;
+                }
+                if let Some(said) = &updated {
+                    report["known_failures_updated"] = said.clone().into();
+                }
                 say!("{}", serde_json::to_string_pretty(&report)?);
             } else {
                 say!("{}", loosening.line());
@@ -2236,6 +2337,15 @@ fn run() -> Result<ExitCode> {
                 }
                 if let Some(line) = harness::marker_line(&d.groups) {
                     say!("{line}");
+                }
+                if let Some(said) = &updated {
+                    say!("{said}");
+                }
+                if let Some(p) = known.as_ref().filter(|p| p.listed > 0) {
+                    say!("Progress: {}", p.line());
+                    for line in p.fixed_lines() {
+                        say!("{line}");
+                    }
                 }
                 for b in &d.batches {
                     say!("{}", rust_anything::batch_check::diff_line(b));
@@ -2287,7 +2397,12 @@ fn run() -> Result<ExitCode> {
                         );
                     } else {
                         say!(
-                            "- {}({}): expected {}, got {}",
+                            "- {}{}({}): expected {}, got {}",
+                            if m["known_failure"] == true {
+                                "(known failure) "
+                            } else {
+                                ""
+                            },
                             m["fn"].as_str().unwrap_or_default(),
                             m["args"]
                                 .as_array()
@@ -2306,6 +2421,12 @@ fn run() -> Result<ExitCode> {
                     {
                         say!("  {}", at.describe());
                     }
+                    if let Some(from) = m.get(rust_anything::recording::FROM) {
+                        say!(
+                            "  from {}",
+                            rust_anything::recording::source_label(Some(from), true)
+                        );
+                    }
                 }
             }
             if d.failed > 0 || d.batches.iter().any(|b| !b.ok()) || !verified.ok() {
@@ -2323,6 +2444,7 @@ fn run() -> Result<ExitCode> {
             generator,
             explore_states,
             explore_depth,
+            journal,
             json,
             node_args,
         } => {
@@ -2354,9 +2476,14 @@ fn run() -> Result<ExitCode> {
                     states: explore_states,
                     depth: explore_depth,
                 },
+                journal: journal.as_deref(),
             })?;
             if json {
                 say!("{}", serde_json::to_string_pretty(&f)?);
+            } else if let Some(lines) = rust_anything::fuzz::journal_lines(&f) {
+                for line in lines.iter().chain(&fuzz_mismatch_lines(&f)) {
+                    say!("{line}");
+                }
             } else {
                 say!("Seed {} (replay with --seed {})", f.seed, f.seed);
                 if generator.is_none()
@@ -2770,8 +2897,22 @@ fn run() -> Result<ExitCode> {
                 );
             }
         }
-        Cmd::Shadow { crate_dir, out } => {
-            let outcome = shadow::shadow(&crate_dir, out.as_deref())?;
+        Cmd::Shadow {
+            crate_dir,
+            out,
+            sample,
+            until,
+            side_effects,
+        } => {
+            let outcome = shadow::shadow_with(
+                &crate_dir,
+                out.as_deref(),
+                &shadow::Mirror {
+                    sample,
+                    until,
+                    side_effects,
+                },
+            )?;
             say!(
                 "Wrote {} ({})",
                 outcome.path.display(),
@@ -2797,6 +2938,11 @@ fn run() -> Result<ExitCode> {
             } else {
                 say!(
                     "Import it in place of the original. RUST_ANYTHING_MODE=old|shadow|new switches at runtime."
+                );
+                say!(
+                    "{}=<file> appends each mismatching call to <file>; `rust-anything fuzz {} --journal <file> --keep` turns the ones that reproduce into cases.",
+                    shadow::JOURNAL_ENV,
+                    rust_anything::app::cli_path(&crate_dir)
                 );
             }
         }
@@ -2855,7 +3001,20 @@ fn run() -> Result<ExitCode> {
             accept_known_diffs,
             accept_smaller_recording,
             accept_dropped,
+            accept_known_failures,
+            accept_missing_baseline,
+            history,
         } => {
+            if history {
+                rust_anything::bridge::Manifest::load(&crate_dir)?;
+                let h = rust_anything::known_failures::history_report(&crate_dir);
+                if json {
+                    say!("{}", serde_json::to_string_pretty(&h)?);
+                } else {
+                    say_raw!("{}", rust_anything::known_failures::history_text(&h));
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
             gate::set_events(json_events);
             let outcome = gate::gate_with(
                 &crate_dir,
@@ -2866,6 +3025,8 @@ fn run() -> Result<ExitCode> {
                     accept_dropped,
                     held_out_cases,
                     held_out_seed,
+                    accept_known_failures,
+                    accept_missing_baseline,
                 },
             )?;
             if json_events {
@@ -3791,6 +3952,7 @@ mod tests {
             channel: "return vs throw".into(),
             path: None,
             kind: "type".into(),
+            cause: None,
             cases,
             example: json!({}),
         }
@@ -3813,6 +3975,7 @@ mod tests {
             recording: Path::new("cases.jsonl").to_path_buf(),
             dropped: 0,
             explored: 0,
+            journal: None,
         }
         };
         let lines = fuzz_mismatch_lines(&outcome(20, 49));

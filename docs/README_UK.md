@@ -156,6 +156,17 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **Агенти.** `rust-anything setup` додає його до Claude Code, Codex, Cursor, Gemini CLI і OpenCode. Будь-який інший MCP-клієнт може запустити `rust-anything mcp`, а навичка також встановлюється окремо через `npx skills add erkamyaman/rust-anything` (див. [встановлення](install.md)).
 
+## Як це зробила Shopify
+
+Shopify переписала свій Storefront Renderer з Ruby на Rust приблизно за 90 днів, до Black Friday. Rust писали агенти, а збережені приклади поведінки Ruby (вони називають їх specs) оцінювали кожну зміну: [90 days to Black Friday](https://shopify.engineering/rust) (Logan Martel, грудень 2026). Цифри зі статті:
+
+- 20 specs пройшли в перший день, наприкінці їх було понад 34,000;
+- майже 20,000 PR змерджено до Black Friday;
+- удвічі менше CPU і вдвічі менший медіанний час відповіді, ніж у Ruby; медіанний час відповіді сервера знизився на 48%;
+- близько 350 мільярдів запитів за п'ять днів Black Friday і Cyber Monday без жодного інциденту.
+
+Shopify не використовувала Rust Anything. Це той самий підхід, запакований для вашого застосунку: записані case і є specs, `diff`, `gate` і `app replay` перевіряють кожну зміну локально, `fuzz --keep`, `shadow` і `app shadow --keep` знаходять case, яких ніхто не написав, а front door переносить по одному модулю за раз, з kill switch. Чого вчить їхня стаття і яка команда робить кожну частину: [посібник з портування](porting-guide.md) і [rollout](rollout.md).
+
 ## Мови
 
 | Мова | Статус | На чому перевірено |
@@ -196,6 +207,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 | `rust-anything result <id>` | Читає частину результату, завеликого, щоб видати його цілим (`--detail summary` або `auto` зберігає його), за JSON pointer, `--match` і сторінками |
 | `rust-anything rules <repo> --add "<rule>"` | Виправлена вами поведінка, яку зберігає кожен наступний порт |
 | `rust-anything map <repo>` | Кожен модуль, його крейт, випадки й останній diff |
+| `rust-anything cases <crate>` | Для кожної функції: випадки, частка з винятком, найчастіші помилки; `--stats` додає типи значень за аргументами й результатами; `--minimize` перелічує випадки, що не додають нічого нового |
 | `rust-anything log <repo>` | Кожне вмикання чи вимикання, кожен результат wire, lift і gate, з `rust/audit.jsonl` |
 | `rust-anything setup` / `doctor` / `mcp` | Встановлення для агентів, перевірка середовищ виконання, MCP-сервер |
 

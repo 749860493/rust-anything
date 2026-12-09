@@ -156,6 +156,17 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **Agentes.** `rust-anything setup` adiciona-o ao Claude Code, Codex, Cursor, Gemini CLI e OpenCode. Qualquer outro cliente MCP pode executar `rust-anything mcp`, e a skill também se instala sozinha com `npx skills add erkamyaman/rust-anything` (veja [instalação](install.md)).
 
+## Como a Shopify fez
+
+A Shopify reescreveu o seu Storefront Renderer de Ruby para Rust em cerca de 90 dias, a tempo da Black Friday. Agentes escreveram o Rust, e exemplos guardados do comportamento do Ruby (a que chamam specs) julgaram cada alteração: [90 days to Black Friday](https://shopify.engineering/rust) (Logan Martel, dezembro de 2026). Os números do artigo:
+
+- 20 specs a passar no primeiro dia, mais de 34,000 no fim;
+- quase 20,000 PRs integrados até à Black Friday;
+- metade do CPU e metade do tempo de resposta mediano do Ruby, com o tempo de resposta mediano do servidor 48% mais baixo;
+- cerca de 350 mil milhões de pedidos nos cinco dias da Black Friday e da Cyber Monday, sem um único incidente.
+
+A Shopify não usou o Rust Anything. É a mesma abordagem, empacotada para a sua app: os cases gravados são as specs, `diff`, `gate` e `app replay` julgam cada alteração localmente, `fuzz --keep`, `shadow` e `app shadow --keep` encontram os cases que ninguém escreveu, e o front door move uma unidade de cada vez, com um kill switch. O que o artigo deles ensina e que comando faz cada parte: [guia de porting](porting-guide.md) e [rollout](rollout.md).
+
 ## Linguagens
 
 | Linguagem | Estado | Validado em |
@@ -196,6 +207,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 | `rust-anything result <id>` | Lê parte de um resultado grande demais para ser dado inteiro (`--detail summary` ou `auto` o guarda), por JSON pointer, `--match` e páginas |
 | `rust-anything rules <repo> --add "<rule>"` | Comportamento que corrigiu, mantido por cada migração posterior |
 | `rust-anything map <repo>` | Cada unidade, o seu crate, casos e último diff |
+| `rust-anything cases <crate>` | Por função: casos, parcela que lançou erro, erros mais frequentes; `--stats` acrescenta os tipos de valor por argumento e resultado; `--minimize` lista os casos que não acrescentam nada de novo |
 | `rust-anything log <repo>` | Cada ativação ou desativação, cada resultado de wire, lift e gate, a partir de `rust/audit.jsonl` |
 | `rust-anything setup` / `doctor` / `mcp` | Instalação para agentes, verificação de runtimes, servidor MCP |
 

@@ -1412,6 +1412,86 @@ pub struct VerifyOptions {
     pub runtime: bool,
 }
 
+/// Every top-level field a recorder writes on a line of `cases.jsonl`, in any language and any
+/// version: a function case (`fn`, `args`, `kwargs`), a class scenario (`class`, `ctor`, `calls`,
+/// `results`, `state`), the outcome (`ok`, `error`, `error_type`, Go's `panic`, `sentinel` and
+/// `missing`) and what the call did besides (`post`, `args_after`, `kwargs_after`, `stdout`,
+/// `stdout_empty`, and `output` from PHP, C# and PowerShell), and [`FROM`], where the case came
+/// from.
+pub const CASE_FIELDS: [&str; 21] = [
+    "fn",
+    "args",
+    "kwargs",
+    "class",
+    "ctor",
+    "calls",
+    "results",
+    "state",
+    "ok",
+    "error",
+    "error_type",
+    "post",
+    "args_after",
+    "kwargs_after",
+    "stdout",
+    "stdout_empty",
+    "output",
+    "panic",
+    "sentinel",
+    "missing",
+    FROM,
+];
+
+/// The fields of one step in a class scenario's `results`.
+pub const STEP_FIELDS: [&str; 3] = ["ok", "error", "error_type"];
+
+/// The first field of a recorded case that no recorder writes, as `` `name` `` or
+/// `` `results[2].name` ``: a misspelled field is never compared, so the case would check less than
+/// it says.
+pub fn unknown_case_field(case: &Value) -> Option<String> {
+    let fields = case.as_object()?;
+    if let Some(k) = fields.keys().find(|k| !CASE_FIELDS.contains(&k.as_str())) {
+        return Some(format!("`{k}`"));
+    }
+    for (n, step) in case["results"].as_array().into_iter().flatten().enumerate() {
+        if let Some(k) = step
+            .as_object()
+            .and_then(|o| o.keys().find(|k| !STEP_FIELDS.contains(&k.as_str())))
+        {
+            return Some(format!("`results[{n}].{k}`"));
+        }
+    }
+    None
+}
+
+/// What to say about a case field no recorder writes, after where it is.
+pub fn unknown_field_message(field: &str) -> String {
+    format!(
+        "unknown field {field}: no recorder writes it, so it is never compared (a typo, or a \
+         recording from a newer rust-anything: update it)"
+    )
+}
+
+/// The lines of `cases.jsonl` that hold a field no recorder writes, at most `limit` of them.
+fn unknown_fields(text: &str, limit: usize) -> Vec<String> {
+    text.lines()
+        .enumerate()
+        .filter(|(_, l)| !l.trim().is_empty())
+        .filter_map(|(i, l)| {
+            let case = crate::harness::parse_deep(l).ok()?;
+            unknown_case_field(&case).map(|field| {
+                format!(
+                    "{} line {}: {}",
+                    crate::harness::CASES,
+                    i + 1,
+                    unknown_field_message(&field)
+                )
+            })
+        })
+        .take(limit)
+        .collect()
+}
+
 /// Marks a recording made before `recorded-from.json` kept fingerprints: `"legacy_recording":
 /// true` in `rust-anything.json`. The recording is then used as it is and every verdict says so.
 fn legacy_marked(crate_dir: &Path) -> bool {
@@ -1459,6 +1539,7 @@ pub fn verify(crate_dir: &Path, m: &Manifest, opts: VerifyOptions) -> Verificati
     };
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     v.cases = lines.len();
+    v.problems.extend(unknown_fields(&text, 3));
     let dir = crate::app::cli_path(crate_dir);
     let legacy = legacy_marked(crate_dir);
     let saved: Option<Value> = std::fs::read_to_string(crate_dir.join(RECORDED_FROM))
@@ -1689,6 +1770,9 @@ pub struct Loosening {
     pub unchecked_messages: usize,
     /// Entries in `known-diffs.jsonl`.
     pub known_diffs: usize,
+    /// Entries in `known-failures.txt`: cases the port is allowed to fail for now.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub known_failures: usize,
     /// Generated inputs `record` could not record (`recorded-from.json`): nothing compared them.
     pub dropped: usize,
 }
@@ -1713,6 +1797,7 @@ impl Loosening {
                 0
             },
             known_diffs: known_diffs(crate_dir).map_or(0, |e| e.len()),
+            known_failures: crate::known_failures::read(crate_dir).map_or(0, |e| e.len()),
             dropped: std::fs::read_to_string(crate_dir.join(RECORDED_FROM))
                 .ok()
                 .and_then(|t| serde_json::from_str::<Value>(&t).ok())
@@ -1725,6 +1810,7 @@ impl Loosening {
         self.float_tolerance.is_none()
             && !self.ignore_key_order
             && self.known_diffs == 0
+            && self.known_failures == 0
             && self.dropped == 0
     }
 
@@ -1746,6 +1832,13 @@ impl Loosening {
                 crate::report::count(self.known_diffs, "known difference")
             ));
         }
+        if self.known_failures > 0 {
+            parts.push(format!(
+                "{} in {}",
+                crate::report::count(self.known_failures, "known failure"),
+                crate::known_failures::FILE
+            ));
+        }
         if self.dropped > 0 {
             parts.push(format!(
                 "{} left out of the recording",
@@ -1765,6 +1858,10 @@ impl Loosening {
             )
         })
     }
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// Recorded cases that end in an error, a class scenario counting once when any step threw.
@@ -2031,9 +2128,211 @@ pub fn listed(entry: &Value) -> Value {
     }
 }
 
+/// The key on a case line that says where the case came from: `{"source": "inputs", "file",
+/// "line"}`, `{"source": "tests", "test", "file", "line"}`, `{"source": "fuzz", "seed",
+/// "round"}`, or what a journal wrote. Optional: a line without it was generated by `record`
+/// when `recorded-from.json` has [`SOURCES_KEPT`], and has no known source before that.
+pub const FROM: &str = "from";
+
+/// Set in `recorded-from.json` by a `record` that puts [`FROM`] on every case it did not
+/// generate.
+pub const SOURCES_KEPT: &str = "sources";
+
+/// `line`, one JSON object, with `"from": from` as its last key, unless it has a `from` already.
+/// The line is not printed again from parsed JSON, so its numbers and escapes stay as written.
+pub fn with_from(line: &str, from: &Value) -> String {
+    let trimmed = line.trim_end();
+    let Some(body) = trimmed.strip_suffix('}') else {
+        return line.to_string();
+    };
+    let parsed = crate::harness::parse_deep(trimmed).ok();
+    if !parsed.as_ref().is_some_and(Value::is_object)
+        || parsed.is_some_and(|v| v.get(FROM).is_some())
+    {
+        return line.to_string();
+    }
+    let sep = if body.trim_end().ends_with('{') {
+        ""
+    } else {
+        ","
+    };
+    format!("{body}{sep}\"{FROM}\":{from}}}")
+}
+
+/// The lines of `text` (what a driver recorded from `inputs`, in their order) with the `from` of
+/// the input each one recorded. A driver leaves some inputs out (timed out, not encodable), so
+/// each line is matched to the next input with the same call, or to the next input of the same
+/// function. `None` when no input has a `from`.
+pub(crate) fn stamp_sources(text: &str, inputs: &[Value]) -> Option<String> {
+    if !inputs.iter().any(|c| c.get(FROM).is_some()) {
+        return None;
+    }
+    let ids: Vec<String> = inputs.iter().map(crate::fuzz::case_id).collect();
+    let name = |c: &Value| {
+        c["fn"]
+            .as_str()
+            .or_else(|| c["class"].as_str())
+            .map(str::to_string)
+    };
+    let mut next = 0;
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        let mut stamped = None;
+        if let Ok(case) = crate::harness::parse_deep(line) {
+            let id = crate::fuzz::case_id(&case);
+            let end = (next + 256).min(inputs.len());
+            let at = (next..end).find(|&j| ids[j] == id).or_else(|| {
+                (next < inputs.len() && name(&inputs[next]) == name(&case)).then_some(next)
+            });
+            if let Some(j) = at {
+                next = j + 1;
+                stamped = inputs[j].get(FROM).map(|from| with_from(line, from));
+            }
+        }
+        out.push_str(stamped.as_deref().unwrap_or(line));
+        out.push('\n');
+    }
+    Some(out)
+}
+
+/// Puts the `from` of each input on the lines of the recording at `out`, in place.
+pub(crate) fn stamp_recording(out: &Path, inputs: &[Value]) -> Result<()> {
+    let text =
+        std::fs::read_to_string(out).with_context(|| format!("reading {}", out.display()))?;
+    if let Some(stamped) = stamp_sources(&text, inputs) {
+        std::fs::write(out, stamped).with_context(|| format!("writing {}", out.display()))?;
+    }
+    Ok(())
+}
+
+/// Whether the last `record` put a `from` on every case it did not generate, so a line without
+/// one is a generated case.
+pub fn sources_kept(crate_dir: &Path) -> bool {
+    std::fs::read_to_string(crate_dir.join(RECORDED_FROM))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .is_some_and(|v| v[SOURCES_KEPT] == json!(true))
+}
+
+/// The source of a case: `generated`, `inputs`, `tests`, `fuzz`, what a journal wrote, or
+/// `unknown` for a line of a recording made before sources were kept.
+pub fn source_kind(from: Option<&Value>, kept: bool) -> String {
+    match from.and_then(|f| f["source"].as_str()) {
+        Some(source) => source.to_string(),
+        None if from.is_none() && kept => "generated".to_string(),
+        None => "unknown".to_string(),
+    }
+}
+
+/// `tests "adds two" (test/add.test.ts:12)`, `inputs (cases.txt:3)`, `fuzz seed 7 round 2`,
+/// `generated`: where a case came from, in one line.
+pub fn source_label(from: Option<&Value>, kept: bool) -> String {
+    let mut out = source_kind(from, kept);
+    let Some(from) = from else {
+        return out;
+    };
+    if let Some(test) = from["test"].as_str() {
+        out += &format!(" {test:?}");
+    }
+    for key in ["seed", "round"] {
+        if let Some(n) = from[key].as_u64() {
+            out += &format!(" {key} {n}");
+        }
+    }
+    match (from["file"].as_str(), from["line"].as_u64()) {
+        (Some(file), Some(line)) => out += &format!(" ({file}:{line})"),
+        (Some(file), None) => out += &format!(" ({file})"),
+        (None, Some(line)) => out += &format!(" (line {line})"),
+        (None, None) => {}
+    }
+    out
+}
+
+/// A `from` without the test name, which can hold values; the source, file, line, seed and round
+/// stay.
+pub fn redact_from(from: &Value) -> Value {
+    let mut out = from.clone();
+    if let Some(map) = out.as_object_mut() {
+        map.retain(|k, _| matches!(k.as_str(), "source" | "file" | "line" | "seed" | "round"));
+    }
+    out
+}
+
+/// Saves the hash of `cases.jsonl` as it is now in `recorded-from.json`, with `note` under
+/// `minimized`, after `cases --minimize --write` rewrote it. A recording made before cases were
+/// hashed stays without a hash.
+pub(crate) fn rehash_cases(crate_dir: &Path, note: Value) -> Result<()> {
+    let path = crate_dir.join(RECORDED_FROM);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Ok(());
+    };
+    let mut saved: Value =
+        serde_json::from_str(&text).with_context(|| format!("reading {}", path.display()))?;
+    if saved.get("cases_hash").is_some() {
+        let cases = std::fs::read_to_string(crate_dir.join(crate::harness::CASES))?;
+        let n = cases.lines().count();
+        saved["cases"] = json!(n);
+        saved["cases_hash"] = json!(cases_hash(&cases, n));
+    }
+    saved["minimized"] = note;
+    let tmp = crate_dir.join(format!(".{RECORDED_FROM}.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, serde_json::to_string_pretty(&saved)? + "\n")
+        .with_context(|| format!("writing {}", tmp.display()))?;
+    std::fs::rename(&tmp, &path).with_context(|| format!("writing {}", path.display()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_field_a_recorder_writes_is_known_and_a_misspelled_one_is_named() {
+        for line in [
+            json!({"fn": "f", "args": [1], "ok": 1}),
+            json!({"fn": "f", "args": [1], "error": "e", "error_type": "TypeError", "post": true, "args_after": [2], "stdout": "x"}),
+            json!({"fn": "f", "args": [], "kwargs": {"k": 1}, "ok": null, "post": true, "kwargs_after": {"k": 2}, "stdout_empty": true}),
+            json!({"fn": "f", "args": [], "ok": 1, "output": "x", "post": true}),
+            json!({"fn": "f", "args": [], "panic": "boom", "sentinel": "io.EOF", "missing": true}),
+            json!({"fn": "f", "args": [1], "ok": 1, "from": {"source": "tests", "test": "adds", "file": "t.rb", "line": 3}}),
+            json!({"class": "C", "ctor": [], "calls": [{"method": "m", "args": [], "anything": 1}], "results": [{"ok": true}, {"error": "e", "error_type": "E"}], "state": {"x": 1}}),
+        ] {
+            assert_eq!(unknown_case_field(&line), None, "{line}");
+        }
+        assert_eq!(
+            unknown_case_field(&json!({"fn": "f", "args": [], "ok": 1, "args_afer": [1]}))
+                .as_deref(),
+            Some("`args_afer`")
+        );
+        assert_eq!(
+            unknown_case_field(&json!({"class": "C", "ctor": [], "calls": [], "results": [{"ok": 1}, {"eror": "e"}]})).as_deref(),
+            Some("`results[1].eror`")
+        );
+    }
+
+    #[test]
+    fn the_manifest_refuses_a_misspelled_setting_and_keeps_the_legacy_mark() {
+        let dir = std::path::Path::new(".");
+        let base = json!({
+            "schema": crate::bridge::SCHEMA,
+            "root": ".",
+            "unit": "a.ts",
+            "kind": "napi",
+            "crate_name": "a-rs",
+            "exports": [],
+        });
+        Manifest::parse(&base.to_string(), dir).unwrap();
+        let mut legacy = base.clone();
+        legacy["legacy_recording"] = json!(true);
+        Manifest::parse(&legacy.to_string(), dir).unwrap();
+        let mut typo = base.clone();
+        typo["mesages"] = json!(true);
+        let err = format!("{:#}", Manifest::parse(&typo.to_string(), dir).unwrap_err());
+        assert!(
+            err.contains("unknown field `mesages`") && err.contains(crate::bridge::MANIFEST),
+            "{err}"
+        );
+        assert!(err.contains("newer rust-anything"), "{err}");
+    }
 
     #[test]
     fn the_diff_line_says_difference_for_one_accepted_case() {
@@ -2414,6 +2713,25 @@ mod tests {
 #[cfg(test)]
 mod verify_tests {
     use super::*;
+
+    #[test]
+    fn verify_names_the_line_with_an_unknown_field() {
+        let (dir, m) = recorded("verify-unknown-field");
+        std::fs::write(
+            dir.join(crate::harness::CASES),
+            "{\"fn\":\"f\",\"args\":[1],\"ok\":1}\n\n{\"fn\":\"f\",\"args\":[2],\"okk\":2}\n",
+        )
+        .unwrap();
+        let v = verify(&dir, &m, VerifyOptions::default());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            v.problems
+                .iter()
+                .any(|p| p.starts_with("cases.jsonl line 3: unknown field `okk`")),
+            "{:?}",
+            v.problems
+        );
+    }
 
     #[test]
     fn inputs_left_out_of_the_recording_are_named_on_the_comparison_line() {
@@ -3545,5 +3863,114 @@ mod verify_tests {
         m.language = crate::lang::Lang::Go;
         m.save(&dir).unwrap();
         assert_eq!(Loosening::read(&dir).messages_line(), None);
+    }
+}
+
+#[cfg(test)]
+mod source_tests {
+    use super::*;
+
+    #[test]
+    fn from_goes_last_and_an_existing_one_stays() {
+        let from = json!({ "source": "inputs", "line": 3 });
+        assert_eq!(
+            with_from(r#"{"fn":"f","args":[1.0],"ok":1e21}"#, &from),
+            r#"{"fn":"f","args":[1.0],"ok":1e21,"from":{"source":"inputs","line":3}}"#
+        );
+        let had = r#"{"fn":"f","args":[],"from":{"source":"tests"}}"#;
+        assert_eq!(with_from(had, &from), had);
+        assert_eq!(
+            with_from("{}", &from),
+            r#"{"from":{"source":"inputs","line":3}}"#
+        );
+        assert_eq!(with_from("[1]", &from), "[1]");
+        assert_eq!(with_from("{not json}", &from), "{not json}");
+    }
+
+    #[test]
+    fn each_recorded_line_gets_the_source_of_its_input() {
+        let inputs = vec![
+            json!({ "fn": "f", "args": [1], "module": "m" }),
+            json!({ "fn": "f", "args": [2], "module": "m", "from": { "source": "tests", "test": "a" } }),
+            json!({ "fn": "f", "args": [3], "module": "m", "from": { "source": "inputs", "line": 1 } }),
+            json!({ "fn": "f", "args": [4], "module": "m", "from": { "source": "inputs", "line": 2 } }),
+        ];
+        // The driver left out input 2 and wrote the arguments of input 3 as floats.
+        let text = "{\"fn\":\"f\",\"args\":[1],\"ok\":1}\n{\"fn\":\"f\",\"args\":[2],\"ok\":2}\n{\"fn\":\"f\",\"args\":[4.0],\"ok\":4}\n";
+        let stamped = stamp_sources(text, &inputs).unwrap();
+        let lines: Vec<&str> = stamped.lines().collect();
+        assert_eq!(lines[0], r#"{"fn":"f","args":[1],"ok":1}"#);
+        assert!(
+            lines[1].ends_with(r#","from":{"source":"tests","test":"a"}}"#),
+            "{}",
+            lines[1]
+        );
+        assert!(
+            lines[2].ends_with(r#","from":{"source":"inputs","line":2}}"#),
+            "{}",
+            lines[2]
+        );
+        assert_eq!(stamp_sources(text, &inputs[..1]), None);
+    }
+
+    #[test]
+    fn a_source_reads_as_one_line_and_redacts_its_test_name() {
+        let tests =
+            json!({ "source": "tests", "test": "adds two", "file": "t.test.ts", "line": 12 });
+        assert_eq!(
+            source_label(Some(&tests), true),
+            r#"tests "adds two" (t.test.ts:12)"#
+        );
+        assert_eq!(
+            source_label(
+                Some(&json!({ "source": "fuzz", "seed": 7, "round": 2 })),
+                true
+            ),
+            "fuzz seed 7 round 2"
+        );
+        assert_eq!(source_label(None, true), "generated");
+        assert_eq!(source_label(None, false), "unknown");
+        assert_eq!(
+            redact_from(&tests),
+            json!({ "source": "tests", "file": "t.test.ts", "line": 12 })
+        );
+    }
+
+    #[test]
+    fn rehashing_keeps_a_rewritten_recording_trusted() {
+        let dir = std::env::temp_dir().join(format!("ra-rehash-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cases = dir.join(crate::harness::CASES);
+        std::fs::write(
+            &cases,
+            "{\"fn\":\"f\",\"args\":[1],\"ok\":1}\n{\"fn\":\"f\",\"args\":[2],\"ok\":1}\n",
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(&cases).unwrap();
+        std::fs::write(
+            dir.join(RECORDED_FROM),
+            json!({ "cases": 2, "cases_hash": cases_hash(&text, 2), "sources": true }).to_string(),
+        )
+        .unwrap();
+        assert!(sources_kept(&dir));
+        std::fs::write(&cases, "{\"fn\":\"f\",\"args\":[1],\"ok\":1}\n").unwrap();
+        let edited = cases_tampered(&dir);
+        rehash_cases(&dir, json!({ "dropped": 1 })).unwrap();
+        let after = cases_tampered(&dir);
+        let saved: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join(RECORDED_FROM)).unwrap())
+                .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(edited.is_some());
+        assert_eq!(after, None);
+        assert_eq!(
+            (
+                saved["cases"].clone(),
+                saved["minimized"]["dropped"].clone()
+            ),
+            (json!(1), json!(1))
+        );
+        assert_eq!(saved["sources"], json!(true));
     }
 }

@@ -156,6 +156,17 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **Agentlər.** `rust-anything setup` onu Claude Code, Codex, Cursor, Gemini CLI və OpenCode-a əlavə edir. İstənilən digər MCP müştərisi `rust-anything mcp` işlədə bilər, skill isə `npx skills add erkamyaman/rust-anything` ilə ayrıca da quraşdırılır ([quraşdırma](install.md) bölməsinə baxın).
 
+## Shopify bunu necə etdi
+
+Shopify Storefront Renderer-ini təxminən 90 gündə, Black Friday-ə çatdıraraq, Ruby-dən Rust-a yenidən yazdı. Rust-ı agentlər yazdı, Ruby davranışının saxlanmış nümunələri (onlar bunlara spec deyir) hər dəyişikliyi qiymətləndirdi: [90 days to Black Friday](https://shopify.engineering/rust) (Logan Martel, dekabr 2026). Məqalədəki rəqəmlər:
+
+- ilk gün 20 spec keçdi, sonda 34,000-dən çox;
+- Black Friday-ə qədər 20,000-ə yaxın PR merge edildi;
+- Ruby ilə müqayisədə yarı CPU və yarı median cavab müddəti, median server cavab müddəti 48% azaldı;
+- Black Friday və Cyber Monday-in beş günündə təxminən 350 milyard sorğu, bir dənə də incident olmadan.
+
+Shopify Rust Anything istifadə etməyib. Bu, eyni yanaşmadır, sizin tətbiqiniz üçün hazırlanmış formada: qeydə alınmış case-lər spec-lərdir, `diff`, `gate` və `app replay` hər dəyişikliyi lokal qiymətləndirir, `fuzz --keep`, `shadow` və `app shadow --keep` heç kimin yazmadığı case-ləri tapır, front door isə kill switch ilə hər dəfə bir vahidi köçürür. Onların yazısının öyrətdikləri və hər hissəni hansı əmrin etdiyi: [porting bələdçisi](porting-guide.md) və [rollout](rollout.md).
+
 ## Dillər
 
 | Dil | Status | Harada yoxlanılıb |
@@ -196,6 +207,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 | `rust-anything result <id>` | Tam verilə bilməyəcək qədər böyük nəticənin bir hissəsini oxuyur (`--detail summary` və ya `auto` onu saxlayır): JSON pointer, `--match` və səhifələrlə |
 | `rust-anything rules <repo> --add "<rule>"` | Düzəltdiyiniz davranış, sonrakı hər port tərəfindən saxlanılır |
 | `rust-anything map <repo>` | Hər vahid, onun crate-i, halları və son diff-i |
+| `rust-anything cases <crate>` | Hər funksiya üzrə: hallar, xəta atanların payı, ən çox rast gəlinən xətalar; `--stats` hər arqument və nəticə üçün dəyər növlərini əlavə edir; `--minimize` yeni heç nə əlavə etməyən halları sadalayır |
 | `rust-anything log <repo>` | Hər işə salma və ya söndürmə, hər wire, lift və gate nəticəsi, `rust/audit.jsonl`-dən |
 | `rust-anything setup` / `doctor` / `mcp` | Agentlər üçün quraşdırma, runtime yoxlaması, MCP server |
 

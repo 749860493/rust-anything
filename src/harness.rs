@@ -421,7 +421,13 @@ pub(crate) fn generate_cases_salted(
     if let Some(path) = opts.inputs.filter(|_| salt == 0) {
         let text =
             std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        for case in parse_inputs(opts, manifest, &text, |n| format!("{}:{n}", path.display()))? {
+        for mut case in parse_inputs(opts, manifest, &text, |n| format!("{}:{n}", path.display()))?
+        {
+            if case[crate::recording::FROM]["source"] == "inputs"
+                && case[crate::recording::FROM].get("file").is_none()
+            {
+                case[crate::recording::FROM]["file"] = json!(path.display().to_string());
+            }
             if case.get("class").is_none() {
                 inputs.push(case.clone());
             }
@@ -441,6 +447,9 @@ pub(crate) fn generate_cases_salted(
             continue;
         };
         case["module"] = Value::String(module_for(&f.file)?);
+        if let Some(map) = case.as_object_mut() {
+            map.remove(crate::recording::FROM);
+        }
         cases.push(case);
         nested += 1;
     }
@@ -482,6 +491,10 @@ pub(crate) fn module_path(opts: &RecordOptions, manifest: &Manifest, file: &str)
     Ok(path.to_string_lossy().into_owned())
 }
 
+/// Fields an input line may hold besides the ones a recorded case has: what exploration and
+/// `fuzz --generator` pass through, and the module `parse_inputs` adds.
+const INPUT_FIELDS: [&str; 3] = ["snapshot", "ignore", "module"];
+
 /// Cases from lines in the `record --inputs` format (`{"fn": .., "args": [..]}`, `kwargs`, and
 /// `class` lines), each checked against the unit and given its module. `at(n)` names line `n`
 /// (from 1) in errors. `fuzz --generator` reads its command's output with this too.
@@ -508,10 +521,30 @@ pub(crate) fn parse_inputs(
                 at(i + 1)
             )
         })?;
+        if !case[crate::recording::FROM].is_object()
+            && let Some(map) = case.as_object_mut()
+        {
+            map.insert(
+                crate::recording::FROM.into(),
+                json!({ "source": "inputs", "line": i + 1 }),
+            );
+        }
         if let Some(n) = oversized_integer(line) {
             bail!(
                 "{}: {n} is an integer beyond 64 bits and would be read as a float: write \
                  {{\"$int\": \"{n}\"}} for a Python or Ruby integer, or {n}.0 for the float",
+                at(i + 1)
+            );
+        }
+        if let Some(k) = case.as_object().and_then(|o| {
+            o.keys().find(|k| {
+                !INPUT_FIELDS.contains(&k.as_str())
+                    && !crate::recording::CASE_FIELDS.contains(&k.as_str())
+            })
+        }) {
+            bail!(
+                "{}: unknown field `{k}`: an input line has `fn`, `args` and `kwargs`, or `class`, \
+                 `ctor` and `calls` (a line of a recording is read too)",
                 at(i + 1)
             );
         }
@@ -833,6 +866,7 @@ pub fn record_exploring(
         );
     }
     refuse_recorded_secrets(&out, previous, unicode_env())?;
+    crate::recording::stamp_recording(&out, &cases)?;
     let explored = crate::explore::recorded_summaries(
         &graphs,
         &std::fs::read_to_string(&out).unwrap_or_default(),
@@ -871,6 +905,7 @@ pub fn record_exploring(
             "dropped": dropped.len(),
             "inapplicable": inapplicable.len(),
             "explored": explored,
+            "sources": true,
         });
         if !ran.is_empty() {
             counts[crate::recording::RAN] =
@@ -1046,6 +1081,7 @@ pub fn record_android(opts: &RecordOptions, device: Option<&str>) -> Result<Reco
     } = generate_cases(opts, &manifest)?;
     let _ = std::fs::remove_file(opts.crate_dir.join(WORK_DIR).join(TIMED_OUT));
     let out = crate::android_device::record(opts.crate_dir, &manifest, &cases, device)?;
+    crate::recording::stamp_recording(&out, &cases)?;
     if let Some(fingerprint) = &fingerprint {
         // The original ran in the device's zone, which this machine's says nothing about.
         crate::recording::save_recorded_from(
@@ -1053,7 +1089,7 @@ pub fn record_android(opts: &RecordOptions, device: Option<&str>) -> Result<Reco
             &manifest,
             fingerprint,
             None,
-            serde_json::json!({ "time_zone": null, "locale": null }),
+            serde_json::json!({ "time_zone": null, "locale": null, "sources": true }),
         )?;
     }
     let mut outcome = summarize(opts, &out, traps, regex_functions, None)?;
@@ -1869,6 +1905,7 @@ pub fn bench_with(opts: &BenchOptions, counts: bool) -> Result<Vec<BenchRow>> {
     }
     let crate_dir = std::path::absolute(opts.crate_dir)?;
     let _lock = crate::fuzz::RecordingLock::take_recovered(&crate_dir)?;
+    let stamp = crate::state::Stamp::new(&crate_dir, "bench");
     let manifest = Manifest::load(&crate_dir);
     if let Ok(manifest) = &manifest {
         check_node_flags(None, opts.resolve_from, opts.node_args, manifest)?;
@@ -1905,6 +1942,7 @@ pub fn bench_with(opts: &BenchOptions, counts: bool) -> Result<Vec<BenchRow>> {
     for row in &mut rows {
         row.failing = failing(&row.name, &outcome, &counts);
     }
+    crate::gate_settings::save_bench(&crate_dir, stamp, &rows);
     Ok(rows)
 }
 
@@ -2577,10 +2615,10 @@ pub(crate) fn settle(opts: &DiffOptions, exact: DiffOutcome) -> Result<DiffOutco
             outcome.not_rerun
         ));
     }
-    Ok(crate::recording::apply_known(
-        outcome,
-        &crate::recording::known_diffs(opts.crate_dir)?,
-    ))
+    let mut outcome =
+        crate::recording::apply_known(outcome, &crate::recording::known_diffs(opts.crate_dir)?);
+    crate::mismatch::attach_sources(&mut outcome.mismatches, opts.crate_dir);
+    Ok(outcome)
 }
 
 pub(crate) fn diff_exact(opts: &DiffOptions) -> Result<DiffOutcome> {
@@ -6379,6 +6417,46 @@ mod unknown_name_tests {
             unknown_function(&m, "whisper"),
             "`whisper` stays in the original, so it is not recorded"
         );
+    }
+
+    #[test]
+    fn an_input_line_with_a_field_nothing_reads_is_refused_with_its_line() {
+        let m = unit(&["scale"], &["Counter"], &[]);
+        let opts = RecordOptions {
+            crate_dir: Path::new("."),
+            count: 0,
+            inputs: None,
+            module: None,
+            resolve_from: None,
+            node_args: &[],
+            sandbox: false,
+        };
+        let at = |n: usize| format!("inputs.jsonl:{n}");
+        let err = format!(
+            "{:#}",
+            parse_inputs(
+                &opts,
+                &m,
+                "{\"fn\":\"scale\",\"args\":[1]}\n{\"fn\":\"scale\",\"args\":[2],\"kwarg\":{}}\n",
+                at
+            )
+            .unwrap_err()
+        );
+        assert!(
+            err.starts_with("inputs.jsonl:2: unknown field `kwarg`"),
+            "{err}"
+        );
+        let err = format!(
+            "{:#}",
+            parse_inputs(
+                &opts,
+                &m,
+                "{\"class\":\"Counter\",\"ctor\":[],\"calls\":[],\"cals\":[]}\n",
+                at
+            )
+            .unwrap_err()
+        );
+        assert!(err.contains("unknown field `cals`"), "{err}");
     }
 
     #[test]

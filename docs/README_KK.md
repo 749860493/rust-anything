@@ -156,6 +156,17 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **Агенттер.** `rust-anything setup` оны Claude Code, Codex, Cursor, Gemini CLI және OpenCode-қа қосады. Кез келген басқа MCP клиенті `rust-anything mcp` іске қоса алады, ал skill `npx skills add erkamyaman/rust-anything` арқылы бөлек те орнатылады ([орнату](install.md) бөлімін қараңыз).
 
+## Shopify мұны қалай жасады
+
+Shopify өзінің Storefront Renderer-ін шамамен 90 күнде, Black Friday-ге үлгеріп, Ruby-ден Rust-қа қайта жазды. Rust-ты агенттер жазды, ал Ruby мінез-құлқының сақталған мысалдары (олар оларды spec деп атайды) әр өзгерісті бағалады: [90 days to Black Friday](https://shopify.engineering/rust) (Logan Martel, 2026 жылғы желтоқсан). Мақаладағы сандар:
+
+- бірінші күні 20 spec өтті, соңында 34,000-нан астам;
+- Black Friday-ге дейін 20,000-ға жуық PR merge жасалды;
+- Ruby-мен салыстырғанда CPU жартысы және медиандық жауап уақытының жартысы, сервердің медиандық жауап уақыты 48%-ға азайды;
+- Black Friday мен Cyber Monday-дің бес күнінде шамамен 350 миллиард сұраныс, бірде-бір incident-сіз.
+
+Shopify Rust Anything-ті қолданған жоқ. Бұл сол тәсіл, сіздің қолданбаңызға арнап жиналған: жазылған case-тер spec болып табылады, `diff`, `gate` және `app replay` әр өзгерісті жергілікті түрде бағалайды, `fuzz --keep`, `shadow` және `app shadow --keep` ешкім жазбаған case-терді табады, ал front door kill switch арқылы бір уақытта бір бірлікті көшіреді. Олардың мақаласы нені үйретеді және әр бөлікті қай команда орындайды: [porting нұсқаулығы](porting-guide.md) және [rollout](rollout.md).
+
 ## Тілдер
 
 | Тіл | Мәртебе | Немен тексерілді |
@@ -196,6 +207,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 | `rust-anything result <id>` | Толық беруге тым үлкен нәтиженің бір бөлігін оқиды (`--detail summary` не `auto` оны сақтайды): JSON pointer, `--match` және беттер арқылы |
 | `rust-anything rules <repo> --add "<rule>"` | Сіз түзеткен мінез-құлық, кейінгі әр порт сақтайды |
 | `rust-anything map <repo>` | Әр бірлік, оның crate-і, жағдайлары және соңғы diff |
+| `rust-anything cases <crate>` | Әр функция бойынша: жағдайлар, қате лақтырғандардың үлесі, жиі кездесетін қателер; `--stats` әр аргумент пен нәтиже бойынша мән түрлерін қосады; `--minimize` жаңа ештеңе қоспайтын жағдайларды тізеді |
 | `rust-anything log <repo>` | Әр қосу немесе өшіру, әр wire, lift және gate нәтижесі, `rust/audit.jsonl` ішінен |
 | `rust-anything setup` / `doctor` / `mcp` | Агенттерге орнату, орындау орталарын тексеру, MCP сервері |
 

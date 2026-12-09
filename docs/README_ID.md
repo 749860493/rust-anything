@@ -158,6 +158,17 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **Agen.** `rust-anything setup` menambahkannya ke Claude Code, Codex, Cursor, Gemini CLI, dan OpenCode. Klien MCP lain bisa menjalankan `rust-anything mcp`, dan skill-nya juga bisa dipasang sendiri dengan `npx skills add erkamyaman/rust-anything` (lihat [instalasi](install.md)).
 
+## Bagaimana Shopify melakukannya
+
+Shopify menulis ulang Storefront Renderer-nya dari Ruby ke Rust dalam sekitar 90 hari, tepat waktu untuk Black Friday. Agen menulis Rust-nya, dan contoh tersimpan dari perilaku Ruby (mereka menyebutnya spec) menilai setiap perubahan: [90 days to Black Friday](https://shopify.engineering/rust) (Logan Martel, Desember 2026). Angka dari artikelnya:
+
+- 20 spec lolos di hari pertama, lebih dari 34,000 di akhir;
+- hampir 20,000 PR di-merge sebelum Black Friday;
+- separuh CPU dan separuh waktu respons median dibanding Ruby, dengan waktu respons median server turun 48%;
+- sekitar 350 miliar request selama lima hari Black Friday dan Cyber Monday, tanpa satu incident pun.
+
+Shopify tidak memakai Rust Anything. Ini pendekatan yang sama, dikemas untuk aplikasi Anda: case yang direkam adalah spec-nya, `diff`, `gate` dan `app replay` menilai setiap perubahan secara lokal, `fuzz --keep`, `shadow` dan `app shadow --keep` menemukan case yang tidak ditulis siapa pun, dan front door memindahkan satu unit setiap kali, dengan kill switch. Apa yang diajarkan tulisan mereka, dan perintah mana yang mengerjakan tiap bagian: [panduan porting](porting-guide.md) dan [rollout](rollout.md).
+
 ## Bahasa
 
 | Bahasa | Status | Diperiksa pada |
@@ -198,6 +209,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 | `rust-anything result <id>` | Membaca sebagian hasil yang terlalu besar untuk diberikan utuh (`--detail summary` atau `auto` menyimpannya), lewat JSON pointer, `--match` dan halaman |
 | `rust-anything rules <repo> --add "<rule>"` | Perilaku yang Anda koreksi, dipertahankan oleh setiap port berikutnya |
 | `rust-anything map <repo>` | Setiap unit, crate-nya, kasusnya, dan diff terakhirnya |
+| `rust-anything cases <crate>` | Per fungsi: kasus, porsi yang melempar error, error yang paling sering; `--stats` menambahkan jenis nilai per argumen dan hasil; `--minimize` mendaftar kasus yang tidak menambah hal baru |
 | `rust-anything log <repo>` | Setiap pengaktifan atau penonaktifan, serta setiap hasil wire, lift, dan gate, dari `rust/audit.jsonl` |
 | `rust-anything setup` / `doctor` / `mcp` | Instalasi untuk agen, pemeriksaan runtime, server MCP |
 

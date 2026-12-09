@@ -191,6 +191,80 @@
 - Python: an unannotated parameter with a signed number default (`n=-1`, `scale=-0.5`, `step=+2`)
   is typed `int` or `number` instead of `unknown`. Plain integer defaults (`flags=0xFF`, big ints)
   stay `int`; imaginary and out-of-range float defaults stay `unknown` (#1965 by @m3lonxd).
+- Docs: a porting guide (`docs/porting-guide.md`, and a new Guides section on the website) with
+  what Shopify's Ruby to Rust rewrite teaches about a port: exact output and Hyrum's law, errors
+  that keep their cause, finding new cases as a lane of its own, behavior beyond output
+  (concurrency limits, admission control, memory, retries and timeouts), patterns that make the
+  wrong port hard to write (no silent defaults, typed stages, declared inputs, batched IO), and
+  when to port a whole path. The README and every translation have a short "How Shopify did it"
+  section.
+- Docs: a rollout page (`docs/rollout.md`): the router as a strangler fig, every move undoable,
+  sessions pinned to one side, the kill switch exercised before anything moves, a failover
+  rehearsal, mirroring before moving traffic, and a table of the ways a defect ships with the
+  check that stops each.
+- Skill: fixing failing cases and finding new ones are separate steps; a different model or a
+  fresh agent reviews the port before a set of cases is called done; a port defines conversions,
+  truthiness, equality and iteration for each type or fails with the original's error, never a
+  silent default; and claims in `rust/MAP.md` name their cases and paths, inform without locking,
+  and lapse after two hours unless renewed.
+- Each recorded case keeps where it came from as an optional `from` field: the `--inputs` file and
+  line, the test name and test file:line for `--from-tests`, the seed and round of the `fuzz
+  --keep` run that found it, or the journal file and line of a call `fuzz --journal --keep` kept. A line without one is a generated case. `diff` shows it next to each
+  mismatch (text and JSON) and `cases` counts each function's cases by source. Older recordings
+  load as before.
+- `record --from-tests` captures Ruby test suites (RSpec, Minitest or any runner, e.g.
+  `-- bundle exec rspec`), with keyword arguments. TS/JS captures keep the Jest or Vitest test name,
+  Python captures keep pytest's test id or the unittest method.
+- `diff` groups mismatches by likely cause as well as by function and place: float rounding, int vs
+  float, number as text, null vs undefined, undefined vs missing, whitespace, letter case, unicode,
+  error class or error message. Each group prints one example case with its source, largest group
+  first. `diff --all` (MCP `all`) lists every mismatch instead of the first 20.
+- `cases --minimize` lists the cases that add nothing new: exact duplicates, and generated cases
+  whose argument shapes and outcome another case already has. Cases from tests, inputs files and
+  fuzz finds stay, and so does any case `known-diffs.jsonl` names. `--write` drops them
+  and keeps the recording trusted by `diff` and `gate`. JSON schema `rust-anything/minimize@1`.
+- `known-failures.txt` in a crate lists the recorded cases a port does not match yet, one
+  `<function> <case>` per line (the case is the hash `diff --redact` prints). `diff` and `gate` count
+  a listed case that fails as a known failure, so a port can land a function at a time. A listed
+  case that no longer fails fails the gate and names the line to delete, and entries added since
+  the last passing gate fail until `gate --accept-known-failures N`. `diff --write-known-failures`
+  lists every case failing now and `diff --prune-known-failures` deletes the lines that pass; the
+  MCP `diff` and `gate` tools take the same options.
+- `gate` prints and returns `progress`: passing, known-failing and failing cases out of the total.
+  Each gate appends those counts, the time and the commit to `.rust-anything/progress.jsonl` (the
+  last 100 runs), and `gate --history` (MCP `gate` with `history`) prints them without running
+  the gate.
+- `gate` fails when `.rust-anything/tests.json` is gone although the last gate in that folder
+  passed: tests removed since then would not be noticed. `--accept-missing-baseline "<reason>"`
+  lets it pass and writes the reason into the verdict and the audit log.
+- A field nothing reads is refused instead of skipped: a `cases.jsonl` line with a field no
+  recorder writes fails the recording check of `diff` and `gate` and `cases` names its line, a
+  `record --inputs` line with an unknown field is refused with its line, and `rust-anything.json`
+  and `pinned.json` refuse a field they do not know. Every field the recorders write today is
+  accepted, and so is the `legacy_recording` mark.
+
+- `shadow --sample SHARE --until YYYY-MM-DD --side-effects NAME,...` (TS/JS and Python): compare a
+  share of calls, stop comparing after a day, and never call the port for exports with side
+  effects. With `RUST_ANYTHING_SHADOW_JOURNAL=<file>` set, the shadow appends each mismatching call
+  to that file in `record --inputs` format.
+- `fuzz --journal <file>` replays the calls a shadow journaled. Each runs twice through the
+  original and is compared only when both answers agree; `--keep` appends the ones the port still
+  gets wrong to `cases.jsonl`, so mismatches seen in production or staging become recorded cases.
+- Python: an export that calls `warnings.warn` or the `logging` module's functions
+  (`logging.warning(...)` and the other levels) stays in Python, as one that prints to standard
+  error does; TS/JS does the same for `process.emitWarning`. Before, the port dropped the warning or
+  log line and every case still matched.
+- `gate` checks performance budgets from `gate-settings.json` in the crate
+  (`{"budgets": {"slugify": {"max_times_original": 1.5, "max_ms": 0.05}, "*": {...}}}`) against the
+  last `bench` of the same port version, which `bench` now saves in
+  `.rust-anything/last-bench.json`. Gate never runs `bench` itself: without a current run it says
+  the budgets were not checked. A misspelled field or a budget for a function the unit does not
+  port fails the check.
+- `gate` lists hand-written copies of standard-library routines the original calls (file
+  extension and basename splitting, path joining, whitespace trimming, case-insensitive compare,
+  URL encoding, integer parsing with a radix) as notes with the port's file:line, the original's
+  call and the inputs where such copies usually differ. `"block_stdlib_copies": true` in
+  `gate-settings.json` makes them fail the `stdlib copies` check.
 - C: `exports` and `analyze` find functions inside include guards, `#if 1` and `extern "C"`
   blocks. Functions under any other `#if`/`#ifdef` are listed with a blocker, since the recorded
   library may not compile them, and a `main` there (such as an `#ifdef TEST_MAIN` self-test) no

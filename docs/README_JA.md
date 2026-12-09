@@ -156,6 +156,17 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **エージェント。** `rust-anything setup` は Claude Code、Codex、Cursor、Gemini CLI、OpenCode に追加します。その他の MCP クライアントは `rust-anything mcp` を実行でき、スキルは `npx skills add erkamyaman/rust-anything` で単体でもインストールできます（[インストール](install.md)を参照）。
 
+## Shopify はどうやったか
+
+Shopify は Storefront Renderer を約 90 日で Ruby から Rust に書き直し、Black Friday に間に合わせました。Rust はエージェントが書き、Ruby の振る舞いを保存した例（彼らは spec と呼びます）がすべての変更を判定しました: [90 days to Black Friday](https://shopify.engineering/rust)（Logan Martel、2026 年 12 月）。記事の数字は次のとおりです。
+
+- 初日に 20 の spec が通り、最終的には 34,000 を超えた
+- Black Friday までに 20,000 近い PR がマージされた
+- Ruby に比べて CPU は半分、レスポンスタイムの中央値も半分で、サーバーのレスポンスタイムの中央値は 48% 下がった
+- Black Friday と Cyber Monday の 5 日間で約 3,500 億リクエストを処理し、incident は 1 件もなかった
+
+Shopify は Rust Anything を使っていません。同じやり方を、あなたのアプリ向けにまとめたものです。記録した case が spec にあたり、`diff`、`gate`、`app replay` がすべての変更をローカルで判定し、`fuzz --keep`、`shadow`、`app shadow --keep` が誰も書かなかった case を見つけ、front door が kill switch 付きでユニットを 1 つずつ移します。彼らの記事から学べることと、各部分をどのコマンドが担うか: [porting ガイド](porting-guide.md)と [rollout](rollout.md)。
+
 ## 言語
 
 | 言語 | 状態 | 確認対象 |
@@ -196,6 +207,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 | `rust-anything result <id>` | 大きすぎて丸ごと返せない結果の一部を読む（`--detail summary` または `auto` が保存）。JSON pointer、`--match`、ページ単位で |
 | `rust-anything rules <repo> --add "<rule>"` | あなたが直した振る舞い、以降のすべての移植で保持 |
 | `rust-anything map <repo>` | すべてのユニット、そのクレート、ケース、最後の diff |
+| `rust-anything cases <crate>` | 関数ごと: ケース数、例外を投げた割合、多いエラー。`--stats` は引数と結果ごとの値の種類を追加し、`--minimize` は何も新しく加えないケースを一覧にする |
 | `rust-anything log <repo>` | すべての有効化と無効化、wire、lift、gate の結果を `rust/audit.jsonl` から表示 |
 | `rust-anything setup` / `doctor` / `mcp` | エージェント向けインストール、ランタイム確認、MCP サーバー |
 

@@ -156,6 +156,17 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **Агентлар.** `rust-anything setup` аны Claude Code, Codex, Cursor, Gemini CLI һәм OpenCode'ка өсти. Теләсә кайсы башка MCP клиенты `rust-anything mcp` эшләтә ала, ә skill `npx skills add erkamyaman/rust-anything` ярдәмендә аерым да урнаштырыла ([урнаштыру](install.md) бүлеген карагыз).
 
+## Shopify моны ничек эшләде
+
+Shopify үзенең Storefront Renderer'ын якынча 90 көндә, Black Friday'га өлгереп, Ruby'дан Rust'ка яңадан язды. Rust'ны агентлар язды, ә Ruby тәртибенең сакланган мисаллары (алар аларны spec дип атый) һәр үзгәрешне бәяләде: [90 days to Black Friday](https://shopify.engineering/rust) (Logan Martel, 2026 елның декабре). Мәкаләдәге саннар:
+
+- беренче көнне 20 spec үтте, ахырда 34,000 нән артык;
+- Black Friday'га кадәр 20,000 гә якын PR merge ителде;
+- Ruby белән чагыштырганда CPU ның яртысы һәм медиана җавап вакытының яртысы, серверның медиана җавап вакыты 48% ка кимеде;
+- Black Friday һәм Cyber Monday'ның биш көнендә якынча 350 миллиард сорау, бер генә incident'сыз.
+
+Shopify Rust Anything кулланмады. Бу шул ук алым, сезнең кушымта өчен җыелган: язылган case'лар spec'лар булып тора, `diff`, `gate` һәм `app replay` һәр үзгәрешне җирле бәяли, `fuzz --keep`, `shadow` һәм `app shadow --keep` беркем дә язмаган case'ларны таба, ә front door kill switch белән бер тапкырда бер берәмлекне күчерә. Аларның мәкаләсе нәрсәгә өйрәтә һәм һәр өлешне кайсы боерык башкара: [porting кулланмасы](porting-guide.md) һәм [rollout](rollout.md).
+
 ## Телләр
 
 | Тел | Халәт | Нәрсәдә тикшерелде |
@@ -196,6 +207,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 | `rust-anything result <id>` | Тулысынча бирергә артык зур нәтиҗәнең бер өлешен укый (`--detail summary` яки `auto` аны саклый): JSON pointer, `--match` һәм битләр белән |
 | `rust-anything rules <repo> --add "<rule>"` | Сез төзәткән тотыш, киләсе һәр порт саклый |
 | `rust-anything map <repo>` | Һәр берәмлек, аның crate'ы, очраклары һәм соңгы diff |
+| `rust-anything cases <crate>` | Һәр функция буенча: очраклар, хата ыргытканнарның өлеше, иң еш хаталар; `--stats` һәр аргумент һәм нәтиҗә өчен кыйммәт төрләрен өсти; `--minimize` яңа бернәрсә дә өстәмәгән очракларны күрсәтә |
 | `rust-anything log <repo>` | Һәр кабызу яки сүндерү, һәр wire, lift һәм gate нәтиҗәсе, `rust/audit.jsonl` эченнән |
 | `rust-anything setup` / `doctor` / `mcp` | Агентлар өчен урнаштыру, эшләү мохитләрен тикшерү, MCP сервер |
 

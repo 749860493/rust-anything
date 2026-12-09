@@ -156,6 +156,17 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **Agenten.** `rust-anything setup` fügt es zu Claude Code, Codex, Cursor, Gemini CLI und OpenCode hinzu. Jeder andere MCP-Client kann `rust-anything mcp` ausführen, und der Skill lässt sich auch eigenständig mit `npx skills add erkamyaman/rust-anything` installieren (siehe [Installation](install.md)).
 
+## Wie Shopify es gemacht hat
+
+Shopify hat seinen Storefront Renderer in etwa 90 Tagen von Ruby nach Rust neu geschrieben, rechtzeitig zum Black Friday. Agents schrieben das Rust, und gespeicherte Beispiele des Ruby-Verhaltens (dort Specs genannt) beurteilten jede Änderung: [90 days to Black Friday](https://shopify.engineering/rust) (Logan Martel, Dezember 2026). Die Zahlen aus dem Artikel:
+
+- 20 Specs bestanden am ersten Tag, am Ende mehr als 34,000;
+- fast 20,000 PRs bis zum Black Friday gemergt;
+- halbe CPU-Last und halbe mediane Antwortzeit im Vergleich zu Ruby, die mediane Server-Antwortzeit sank um 48 %;
+- etwa 350 Milliarden Requests in den fünf Tagen von Black Friday und Cyber Monday, ohne einen einzigen Incident.
+
+Shopify hat Rust Anything nicht verwendet. Es ist derselbe Ansatz, verpackt für deine App: aufgezeichnete Cases sind die Specs, `diff`, `gate` und `app replay` beurteilen jede Änderung lokal, `fuzz --keep`, `shadow` und `app shadow --keep` finden die Cases, die niemand geschrieben hat, und die Front Door verschiebt eine Unit nach der anderen, mit einem Kill Switch. Was ihr Bericht lehrt und welcher Befehl welchen Teil übernimmt: [Porting-Leitfaden](porting-guide.md) und [Rollout](rollout.md).
+
 ## Sprachen
 
 | Sprache | Status | Geprüft an |
@@ -196,6 +207,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 | `rust-anything result <id>` | Liest einen Teil eines Ergebnisses, das zu groß ist, um es ganz auszugeben (`--detail summary` oder `auto` bewahrt es auf), per JSON Pointer, `--match` und seitenweise |
 | `rust-anything rules <repo> --add "<rule>"` | Verhalten, das du korrigiert hast, von jeder späteren Portierung beibehalten |
 | `rust-anything map <repo>` | Jede Einheit, ihr Crate, ihre Fälle und der letzte Diff |
+| `rust-anything cases <crate>` | Pro Funktion: Fälle, Anteil mit Fehlern, häufigste Fehler; `--stats` ergänzt Wertarten pro Argument und Ergebnis; `--minimize` listet Fälle, die nichts Neues hinzufügen |
 | `rust-anything log <repo>` | Jedes Ein- oder Ausschalten, jedes wire-, lift- und gate-Ergebnis, aus `rust/audit.jsonl` |
 | `rust-anything setup` / `doctor` / `mcp` | Installation für Agenten, Laufzeiten prüfen, MCP-Server |
 

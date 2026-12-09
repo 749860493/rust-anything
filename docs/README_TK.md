@@ -156,6 +156,17 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **Agentler.** `rust-anything setup` ony Claude Code, Codex, Cursor, Gemini CLI we OpenCode-a goşýar. Islendik beýleki MCP müşderisi `rust-anything mcp` işledip biler, skill bolsa `npx skills add erkamyaman/rust-anything` arkaly aýratyn hem gurnalýar ([gurnamak](install.md) bölümine serediň).
 
+## Shopify muny nähili etdi
+
+Shopify özüniň Storefront Renderer-ini takmynan 90 günde, Black Friday-e ýetişdirip, Ruby-den Rust-a täzeden ýazdy. Rust-y agentler ýazdy, Ruby-niň özüni alyp barşynyň saklanan mysallary (olar muňa spec diýýärler) her üýtgeşmäni bahalandyrdy: [90 days to Black Friday](https://shopify.engineering/rust) (Logan Martel, 2026-njy ýylyň dekabry). Makaladaky sanlar:
+
+- ilkinji gün 20 spec geçdi, ahyrynda 34,000-den gowrak;
+- Black Friday-e çenli 20,000-e golaý PR merge edildi;
+- Ruby bilen deňeşdirilende CPU-nyň ýarysy we median jogap wagtynyň ýarysy, serweriň median jogap wagty 48% azaldy;
+- Black Friday we Cyber Monday-iň bäş gününde takmynan 350 milliard haýyş, ýekeje-de incident bolmazdan.
+
+Shopify Rust Anything ulanmady. Bu şol bir çemeleşme, siziň programmaňyz üçin taýýarlanan görnüşde: ýazga alnan case-ler spec-lerdir, `diff`, `gate` we `app replay` her üýtgeşmäni ýerli bahalandyrýar, `fuzz --keep`, `shadow` we `app shadow --keep` hiç kimiň ýazmadyk case-lerini tapýar, front door bolsa kill switch bilen her gezek bir birligi göçürýär. Olaryň makalasynyň öwredýän zatlary we her bölegi haýsy buýrugyň ýerine ýetirýändigi: [porting gollanmasy](porting-guide.md) we [rollout](rollout.md).
+
 ## Diller
 
 | Dil | Derejesi | Nämede barlanyldy |
@@ -196,6 +207,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 | `rust-anything result <id>` | Doly bermek üçin örän uly netijäniň bir bölegini okaýar (`--detail summary` ýa-da `auto` ony saklaýar): JSON pointer, `--match` we sahypalar bilen |
 | `rust-anything rules <repo> --add "<rule>"` | Siziň düzeden özüni alyp barşyňyz, soňky her portda saklanýar |
 | `rust-anything map <repo>` | Her birlik, onuň crate-i, ýagdaýlary we soňky diff |
+| `rust-anything cases <crate>` | Her funksiýa boýunça: ýagdaýlar, ýalňyşlyk zyňanlaryň paýy, iň köp duşýan ýalňyşlyklar; `--stats` her argument we netije boýunça baha görnüşlerini goşýar; `--minimize` täze hiç zat goşmaýan ýagdaýlary sanaýar |
 | `rust-anything log <repo>` | Her işe goýbermek ýa-da öçürmek, her wire, lift we gate netijesi, `rust/audit.jsonl` içinden |
 | `rust-anything setup` / `doctor` / `mcp` | Agentler üçin gurnama, işleýiş gurşawlaryny barlamak, MCP serweri |
 
