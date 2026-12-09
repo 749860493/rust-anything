@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Python `record` keeps a call that writes an empty string (`sys.stdout.write("")`), alone or
+  beside printed text, as `stdout_empty` beside the printed text (an empty `stdout` when it
+  printed nothing). `diff` says how many cases made the write: a port's `stdout` string holds
+  text, not the calls that wrote it, so the write leaves nothing to compare and the generated
+  wrapper does not perform it for a caller whose replaced stream would see it — a stream that
+  raises on the write behaved differently from the original under a port, with no word (#1907
+  by @SPD-RYUK). The generated Python shadow counts the calls that made an empty write it could
+  not compare in `stats["uncompared_empty_writes"]` (one call counts once) and names the
+  function on stderr. Make a Python recording again to have the writes in it detected: one made
+  before this can hold post-call state yet omit them.
 - `record` names a class scenario it left out for running past the per-case limit by its class,
   constructor arguments and calls, as `diff` names a class case that differs:
   `Spin([[],[{"method":"run","args":[123456789]}]])`. The MCP `record` tool's `timed_out` gives it
