@@ -247,10 +247,16 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "os.UserConfigDir(",
             "os.UserCacheDir(",
             "os.Executable(",
+            // The six identity calls of `os`, the whole set `go doc os` lists: `Getpid`,
+            // `Getppid`, `Getuid`, `Geteuid`, `Getgid` and `Getegid`. Each reads which process is
+            // running rather than what it was given, so the recording holds this machine's ids
+            // (on Windows it returns -1, which is no more the caller's).
             "os.Getpid(",
             "os.Getppid(",
             "os.Getuid(",
+            "os.Geteuid(",
             "os.Getgid(",
+            "os.Getegid(",
             "user.Current(",
             "user.LookupId(",
             "runtime.NumCPU(",
