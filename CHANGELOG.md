@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Python `record` keeps stdout with a lone surrogate as U+FFFD, as the JS recorder does, so the
+  call is not dropped and a port's Rust `String` can match it; literal text such as `\udfff`
+  remains distinct (#1906).
 - The MCP `new` tool with `dir` `.` or `./` names the app after the folder the server runs in, as
   `rust-anything new .` does. Before, it refused an empty folder with "`` is not a crate name" and
   wrote nothing.
