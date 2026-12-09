@@ -28,6 +28,8 @@
   Without Anneal, gate notes that it exists. `RUST_ANYTHING_ANNEAL` names another program to run.
   The README and the FAQ say how the two differ: Anneal proves Rust code against a spec, Rust
   Anything checks that a port matches the original program.
+- Swift ports preserve call-site argument labels and compile their generated wrappers when a
+  parameter has no internal binding, such as `func pick(_: Int, _ value: Int)` (#2035).
 - New crate `crates/js-compat`: the JS semantics a TS port needs, gathered from the Maskito port
   with their tests. `jsre`, a regex engine that matches V8 (0 differences on 657,180 generated
   cases), and `regexp`, a cached `RegExp` object over it; `string` (UTF-16 `String.prototype`,
