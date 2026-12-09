@@ -11,6 +11,10 @@
   `--throw-deprecation` throws a `DeprecationWarning`. The notes are in `analyze --json`, the MCP
   `analyze` result and `bridge`'s notes. Printing to standard error, reading the environment and the
   other reasons a function stays in the original are unchanged.
+- Python: an export that calls `os.getppid()`, `os.geteuid()`, `os.getegid()` or
+  `os.getgroups()` stays in Python, and `analyze` lists it as reading shared state. Before, such an
+  export came out ready and `bridge` scaffolded it, so the port would read the deploying machine's
+  ids.
 - `gate` runs [Anneal](https://github.com/google/anneal) on a crate that keeps `unsafe` (#2000).
   When `cargo anneal` is installed, the machine is x86-64 Linux and the crate has
   `anneal/request.json` with its spec and proof, an `anneal` line after `unsafe` says `verified`,
