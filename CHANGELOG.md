@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `refresh --no-batch` drops a crate's batches and regenerates its bindings without them, where a
+  refused batch needed a hand edit of `rust-anything.json`. The refusal "batch results must be
+  numbers, booleans or strings" now says how to drop the batch. The MCP `refresh` tool drops them
+  with `batch: []`. Dropping says that the global allocator batches install goes too, and
+  removes the Java and Kotlin batch classes the batches wrote (#1896 by @kolinabir).
 - `bench` names the load average and, for TS/JS, the Node version it ran under, below its table,
   and warns when the load is at least the core count (the timings include other work) or when
   `node` is outside `engines.node` in the original's `package.json` (else `.nvmrc`), since the
