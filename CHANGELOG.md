@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `analyze` stops on a C++ codebase instead of reading it as C. A folder with more C++ files
+  (`.cpp`, `.cc`, `.hpp`, `.mm` and the like) than `.c` files was detected as C because of its
+  `.h` headers, and the C adapter failed on almost every file and planned around the errors
+  (JavaScriptCore: 1,992 of 2,014 files). It now says there is no C++ adapter yet and points at
+  `app record`/`app replay`; `--lang c` still analyzes the `.c` and `.h` files, with that warning
+  (#2078).
 - `bridge` keeps a Go function in Go when it takes or returns a struct with an unexported field or a
   `json:"-"` field, and the reason names the field. The wrapper writes only the visible fields, so
   the port never saw the hidden value and a port that ignored it matched every recorded case (#2034).
