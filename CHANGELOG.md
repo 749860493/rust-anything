@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Python: `bridge` and `analyze` count `time.process_time`, `time.thread_time`,
+  `time.clock_gettime` and their `_ns` forms as clock reads, as they already did `time.monotonic`
+  and `time.perf_counter`. Before, an export that took nothing and returned one of them came out
+  ready and `bridge` scaffolded it, though its one recorded case is one moment.
 - A comment inside a Go, PHP, Ruby or C# parameter list is no longer read as a parameter. Go
   read it as a parameter of an empty type, PHP and Ruby as an unknown parameter kind and C# as
   `params`, so the function stayed in its language; a C# record or constructor with such a
