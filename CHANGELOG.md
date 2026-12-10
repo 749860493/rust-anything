@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- TypeScript/JavaScript: an export that calls `path.resolve()`, `path.posix.resolve()` or
+  `path.win32.resolve()` stays in JS/TS, and `analyze` lists it as reading shared state, as
+  `process.cwd()` already did. Before, such an export came out ready and `bridge` scaffolded it,
+  so the recording held this machine's working directory for relative paths.
+
 ## 5.3.1 (2026-12-10)
 
 - A port that fails on the same inputs as the original, with other error text, is now told so.

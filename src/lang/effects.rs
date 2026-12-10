@@ -208,6 +208,10 @@ fn environment(lang: Lang) -> &'static [&'static str] {
         Lang::Ts => &[
             "process.env",
             "process.cwd(",
+            // Resolves relative segments against `process.cwd()` (and returns it with no args).
+            "path.resolve(",
+            "path.posix.resolve(",
+            "path.win32.resolve(",
             "os.homedir(",
             "os.hostname(",
             "os.tmpdir(",
@@ -3018,6 +3022,9 @@ mod tests {
                 Lang::Ts,
                 "function f(x){ return os.availableParallelism() * x }",
             ),
+            (Lang::Ts, "function f(x){ return path.resolve(x) }"),
+            (Lang::Ts, "function f(x){ return path.posix.resolve(x) }"),
+            (Lang::Ts, "function f(x){ return path.win32.resolve(x) }"),
             (
                 Lang::Go,
                 "func F(x string) string { return os.Getenv(\"HOME\") + x }",

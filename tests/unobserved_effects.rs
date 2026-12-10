@@ -113,6 +113,25 @@ fn typescript_keeps_a_class_with_a_rest_parameter() {
 }
 
 #[test]
+fn typescript_keeps_a_working_directory_read_through_path_resolve() {
+    assert_split(
+        Lang::Ts,
+        "paths.ts",
+        "import path from 'node:path'\n\
+         export function abs(p: string): string { return path.resolve(p) }\n\
+         export function absPosix(p: string): string { return path.posix.resolve(p) }\n\
+         export function absWin32(p: string): string { return path.win32.resolve(p) }\n\
+         export function base(p: string): string { return path.basename(p) }\n",
+        "base",
+        &[
+            ("abs", "reads the environment"),
+            ("absPosix", "reads the environment"),
+            ("absWin32", "reads the environment"),
+        ],
+    );
+}
+
+#[test]
 fn python_bridges_mutators_and_printers_and_keeps_what_it_cannot_see() {
     let (exports, kept) = bridge_one(
         Lang::Python,

@@ -524,6 +524,16 @@ fn is_process_hrtime(expr: &Expression) -> bool {
     )
 }
 
+/// Whether `expr` is `path.posix` or `path.win32`, the object of `path.posix.resolve()`.
+fn is_path_platform(expr: &Expression) -> bool {
+    matches!(
+        expr,
+        Expression::StaticMemberExpression(m)
+            if identifier(&m.object) == Some("path")
+                && matches!(m.property.name.as_str(), "posix" | "win32")
+    )
+}
+
 fn string_arg(arg: Option<&Argument>) -> Option<String> {
     match arg {
         Some(Argument::StringLiteral(s)) => Some(s.value.display().to_string()),
@@ -609,6 +619,7 @@ impl<'a> Visit<'a> for Collector {
                     // What `bridge` keeps for reading the environment (`lang::effects`), so
                     // `analyze` does not call the unit ready over the same calls.
                     (Some("process"), "cwd")
+                    | (Some("path"), "resolve")
                     | (
                         Some("os"),
                         "homedir"
@@ -618,6 +629,10 @@ impl<'a> Visit<'a> for Collector {
                         | "cpus"
                         | "availableParallelism",
                     ) => {
+                        self.add(Risk::SharedState, it.span);
+                    }
+                    // `path.posix.resolve()` and `path.win32.resolve()`.
+                    (None, "resolve") if is_path_platform(&member.object) => {
                         self.add(Risk::SharedState, it.span);
                     }
                     (Some("Math"), "round")
@@ -1031,6 +1046,18 @@ mod tests {
                 Risk::SharedState,
             ),
             ("export const a = () => process.cwd()", Risk::SharedState),
+            (
+                "export const a = (p: string) => path.resolve(p)",
+                Risk::SharedState,
+            ),
+            (
+                "export const a = (p: string) => path.posix.resolve(p)",
+                Risk::SharedState,
+            ),
+            (
+                "export const a = (p: string) => path.win32.resolve(p)",
+                Risk::SharedState,
+            ),
             ("export const a = () => process.pid", Risk::SharedState),
             ("export const a = () => process.ppid", Risk::SharedState),
             ("export const a = () => process.getuid()", Risk::SharedState),
