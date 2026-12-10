@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A comment inside a Go, PHP, Ruby or C# parameter list is no longer read as a parameter. Go
+  read it as a parameter of an empty type, PHP and Ruby as an unknown parameter kind and C# as
+  `params`, so the function stayed in its language; a C# record or constructor with such a
+  comment was refused too. The PHP and Ruby wrappers leave the comment out of the signature they
+  copy (#2033).
 - Python: `analyze` and `bridge` also warn about a function that logs or warns through a renamed
   import. `import logging as lg` (`lg.warning(...)`, `lg.getLogger(...)` loggers),
   `from logging import info, warning`, `import warnings as w` (`w.warn(...)`) and
