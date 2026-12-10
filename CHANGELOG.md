@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Python: `analyze` and `bridge` also warn about a function that logs or warns through a renamed
+  import. `import logging as lg` (`lg.warning(...)`, `lg.getLogger(...)` loggers),
+  `from logging import info, warning`, `import warnings as w` (`w.warn(...)`) and
+  `from warnings import warn` are read like `logging.info` and `warnings.warn`. Before, a function
+  that used them was ported with no note. A logger imported from another module, a logger
+  used in a class method, and `from logging import *` (or `from warnings import *`) are still not
+  recognised.
 - `shadow` now says that a class method or constructor mismatch is printed but not journaled, and a
   unit that exports only classes no longer gets the `fuzz --journal` hint it could never use. The
   `shadow` output, the MCP `shadow` description, the generated modules' comments, the Shadow page,
