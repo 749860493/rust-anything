@@ -503,7 +503,7 @@ def standard_value(v, stack):
     return None
 
 
-def dec(v):
+def dec(v, hashable=False):
     if isinstance(v, list):
         return [dec(x) for x in v]
     if not isinstance(v, dict):
@@ -519,9 +519,10 @@ def dec(v):
         if key == "$int":
             return int(inner)
         if key == "$tuple":
-            return tuple(dec(x) for x in inner)
+            return tuple(dec(x, hashable) for x in inner)
         if key == "$set":
-            return {dec(x) for x in inner}
+            items = (dec(x, True) for x in inner)
+            return frozenset(items) if hashable else set(items)
         if key == "$bytes":
             return bytes(inner)
         if key == "$path":
@@ -529,7 +530,7 @@ def dec(v):
                 return pathlib.Path(os.fsdecode(bytes(inner["$bytes"])))
             return pathlib.Path(inner)
         if key == "$dict":
-            return {dec(k): dec(x) for k, x in inner}
+            return {dec(k, True): dec(x) for k, x in inner}
         if key == "$object" and isinstance(inner, dict):
             return {k: dec(x) for k, x in inner.items()}
         if key == "$utf16" and isinstance(inner, list) and all(isinstance(u, int) and not isinstance(u, bool) and 0 <= u <= 0xFFFF for u in inner):
@@ -539,7 +540,23 @@ def dec(v):
     if set(v) == {"$object", "attrs"} and isinstance(v["attrs"], dict):
         cls = dataclass_named(v["$object"])
         if cls is not None:
-            return cls(**{k: dec(x) for k, x in v["attrs"].items()})
+            hashed = set()
+            hash_owner = next(owner for owner in cls.__mro__ if "__hash__" in owner.__dict__)
+            params = getattr(hash_owner, "__dataclass_params__", None)
+            generated_hash = (
+                hash_owner is not object
+                and hash_owner.__dict__["__hash__"] is not None
+                and params is not None
+                and (params.unsafe_hash or params.eq and params.frozen)
+            )
+            if hashable and generated_hash:
+                # A frozen eq dataclass with a custom __hash__ is indistinguishable here.
+                hashed = {
+                    field.name
+                    for field in dataclasses.fields(hash_owner)
+                    if field.hash is True or field.hash is None and field.compare
+                }
+            return cls(**{k: dec(x, k in hashed) for k, x in v["attrs"].items()})
     return {k: dec(x) for k, x in v.items()}
 
 
@@ -1249,6 +1266,7 @@ mod tests {
         std::fs::write(&driver, DRIVER_PY).unwrap();
         let script = r#"
 import sys, importlib.util, json, decimal, datetime, fractions, io, types, uuid
+from dataclasses import dataclass, field
 spec = importlib.util.spec_from_file_location("driver", sys.argv[1])
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
@@ -1285,6 +1303,66 @@ out["surrogate_pair_of_code_points_marker"] = m.enc(pair) == {"$codepoints": [0x
 out["surrogate_pair_of_code_points_decodes"] = m.dec(m.enc(pair)) == pair and m.dec(m.enc(astral)) == astral
 out["surrogate_codepoints_out_of_range_stays_dict"] = m.dec({"$codepoints": [0x110000]}) == {"$codepoints": [0x110000]}
 out["surrogate_dict_key"] = surr_dict == {"$dict": [[encoded, encoded]]} and m.dec(surr_dict) == {surr: surr}
+nested_frozen = frozenset({("k", frozenset({"a"}))})
+decoded_frozen = m.dec(m.enc(nested_frozen))
+out["nested_frozenset_round_trip"] = decoded_frozen == nested_frozen
+out["nested_set_element_is_frozenset"] = isinstance(next(iter(decoded_frozen))[1], frozenset)
+out["set_dict_key"] = m.dec({"$dict": [[{"$set": ["a"]}, "value"]]}) == {frozenset({"a"}): "value"}
+out["top_level_set_is_mutable"] = type(m.dec({"$set": ["a"]})) is set
+out["old_nested_set_recording"] = m.dec({"$set": [{"$set": ["a"]}]}) == {frozenset({"a"})}
+@dataclass(frozen=True)
+class P:
+    tags: frozenset
+frozen_objects = {P(frozenset({"a"}))}
+out["frozen_dataclass_in_set"] = m.dec(m.enc(frozen_objects)) == frozen_objects
+@dataclass(frozen=True)
+class Base:
+    tags: frozenset
+@dataclass(frozen=True, eq=False)
+class Child(Base):
+    pass
+inherited_objects = {Child(frozenset({"a"}))}
+inherited = next(iter(m.dec(m.enc(inherited_objects))))
+out["inherited_hash_dataclass_field_is_frozenset"] = type(inherited.tags) is frozenset
+@dataclass(frozen=True)
+class Mixed:
+    key: frozenset
+    tags: set = field(compare=False, hash=False)
+mixed = next(iter(m.dec(m.enc({Mixed(frozenset({"a"}), {"tag"})}))))
+out["hashed_dataclass_field_is_frozenset"] = type(mixed.key) is frozenset
+out["hash_excluded_dataclass_field_is_mutable"] = type(mixed.tags) is set
+@dataclass(eq=False)
+class Identity:
+    tags: set
+identity = next(iter(m.dec(m.enc({Identity({"tag"})}))))
+out["identity_hashed_dataclass_field_is_mutable"] = type(identity.tags) is set
+@dataclass(frozen=True)
+class CustomHash:
+    tags: set
+    def __hash__(self):
+        return 0
+custom_hash = next(iter(m.dec(m.enc({CustomHash({"tag"})}))))
+out["custom_hash_compare_field_is_frozenset"] = type(custom_hash.tags) is frozenset
+@dataclass(frozen=True)
+class Guarded:
+    tags: frozenset
+    def __post_init__(self):
+        if type(self.tags) is not frozenset:
+            raise TypeError("tags must be frozenset")
+guarded_objects = {Guarded(frozenset({"a"}))}
+guarded_decoded = m.dec(m.enc(guarded_objects))
+out["guarded_dataclass_in_set"] = guarded_decoded == guarded_objects
+counted_constructions = 0
+@dataclass(frozen=True)
+class Counted:
+    tags: frozenset
+    def __post_init__(self):
+        global counted_constructions
+        counted_constructions += 1
+counted_objects = {Counted(frozenset({"a"}))}
+counted_constructions = 0
+m.dec(m.enc(counted_objects))
+out["dataclass_constructed_once"] = counted_constructions == 1
 stdout, _ = m.post_state([], {}, {"args_after": [], "kwargs_after": {}}, m.Capture(chr(0xDFFF)))
 out["surrogate_stdout_well_formed"] = stdout["stdout"] == "\ufffd"
 literal_stdout, _ = m.post_state([], {}, {"args_after": [], "kwargs_after": {}}, m.Capture(r"\udfff"))
