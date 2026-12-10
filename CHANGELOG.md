@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 5.3.0 (2026-12-10)
+
 - Python: an export that calls `os.getcwdb()` or `os.path.realpath()` stays in Python, and
   `analyze` lists it as reading shared state, as `os.getcwd()` and `os.path.abspath()` already
   did. Before, such an export came out ready and `bridge` scaffolded it, so the recording held
@@ -845,6 +847,16 @@
 - Gate literal scanning ignores fixed numeric bridge tokens such as `Infinity`. It still checks recorded data and strings in escaped objects (#2068).
 - `gate-settings.json` accepts class names in performance budgets and checks the saved class
   benchmark rows. The `*` budget covers functions and classes without their own budget (#2029).
+- Thanks to everyone whose pull requests are in this release: @XiaoBinGan (#1868, #1869, #1872,
+  #1873, #1903, #1904, #1936, #2018, #2019, #2020, #2021, #2022, #2059, #2061, #2062, #2065, #2079,
+  #2081, #2086, #2088, #2090, #2097), @kolinabir (#1870, #1871, #1878, #1895, #1896, #1897, #1898,
+  #1900, #1901, #2098, #2101), @tridev-tej (#1875, #1912, #1916, #2046, #2060, #2063, #2070, #2076,
+  #2077, #2089), @m3lonxd (#1939, #1948, #1960, #1961, #1966, #1969, #1970, #1981, #1982),
+  @rjaysolamo (#1892, #1899, #2047, #2050, #2051, #2054, #2055, #2057), @leninworld (#1902, #1913,
+  #2064, #2071, #2073, #2087), @nmnhut0208 (#2099, #2100, #2102, #2103), @bhesaniaaarish (#2091,
+  #2092, #2104), @draarivpatel-ui (#2048, #2049), @Erfouni (#2058, #2074), @jakezwang (#1893,
+  #2052), @l1ve709 (#1909, #1911), @luciertanner (#2083, #2085), @76avcil-netizen (#2075), @AyhamJo7
+  (#1995), @chenhonggang-dev (#2003), @goul4rt (#2056), @Plastic-time (#1874).
 
 ## 5.2.0 (2026-12-06)
 
