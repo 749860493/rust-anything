@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Swift, Kotlin and Go bridge functions whose signatures use same-file type aliases. Alias chains
+  and aliases nested in collections or optionals are resolved; unsupported targets, generic aliases
+  and cycles stay in the original with a reason that names the alias (#2038).
 - Python: `bridge` and `analyze` count `time.process_time`, `time.thread_time`,
   `time.clock_gettime` and their `_ns` forms as clock reads, as they already did `time.monotonic`
   and `time.perf_counter`. Before, an export that took nothing and returned one of them came out
