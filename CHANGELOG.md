@@ -19,6 +19,13 @@
 - Batch checks decode Python's `{"$float": "1.0"}` marker. A unit whose recorded results are
   all whole-valued floats made `batch_check`'s `decode_f64` skip every case, so `go` and `gate`
   failed with "0 recorded cases matched" while `diff` matched them all (#2072).
+- `gate`'s `literals` check recognizes a number the original writes in hexadecimal, octal,
+  binary or with digit separators as the same value written into the port, including uppercase
+  radix prefixes and operands after Python `//`, and preserves unary signs after keywords such
+  as `return` using short sets of reserved words that cannot be identifiers. It ignores hexadecimal
+  floating-point tokens instead of treating their mantissas or exponent digits as integers.
+  Integer literals are compared exactly instead of through floating-point values. Before, the
+  check searched only for the port literal's normalized decimal spelling (#2067).
 - `diff` names a numeric mismatch as `float rounding` only when the values are within a few ULPs,
   and never for two exact whole numbers below 2^53. Before, its relative `1e-9` threshold could
   label an off-by-one timestamp, id or byte count as floating-point rounding (#2040).
