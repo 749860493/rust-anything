@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `bridge` keeps a Go function in Go when it takes or returns a struct with an unexported field or a
+  `json:"-"` field, and the reason names the field. The wrapper writes only the visible fields, so
+  the port never saw the hidden value and a port that ignored it matched every recorded case (#2034).
 - Go, PHP and C: an export that calls `os.Getgroups()`, `posix_getgroups()` or `getgroups()`
   stays in its language, and `analyze` lists it as reading shared state, as Node's
   `process.getgroups()`, Python's `os.getgroups()` and Ruby's `Process.groups` already did.
