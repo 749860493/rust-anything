@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Python: an export that calls `os.getcwdb()` or `os.path.realpath()` stays in Python, and
+  `analyze` lists it as reading shared state, as `os.getcwd()` and `os.path.abspath()` already
+  did. Before, such an export came out ready and `bridge` scaffolded it, so the recording held
+  this machine's working directory and a port that returns it matched every case. `bridge`
+  also keeps an export that calls one of the functions it checks through an imported name
+  (`from os.path import realpath`, `from os import *`, `import os.path as osp`), which `analyze`
+  already resolved.
 - Swift, Kotlin and Go bridge functions whose signatures use same-file type aliases. Alias chains
   and aliases nested in collections or optionals are resolved; unsupported targets, generic aliases
   and cycles stay in the original with a reason that names the alias (#2038).

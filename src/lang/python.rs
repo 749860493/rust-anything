@@ -381,8 +381,10 @@ const READ_BY_NAME: &[(&str, &str)] = &[
     ("os", "getegid"),
     ("os", "getgroups"),
     ("os", "cpu_count"),
+    ("os", "getcwdb"),
     ("os.path", "expanduser"),
     ("os.path", "abspath"),
+    ("os.path", "realpath"),
     ("pathlib", "Path"),
     ("socket", "gethostname"),
     ("getpass", "getuser"),
@@ -653,9 +655,11 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
                 // `os.environ` itself is read below, however it is used.
                 "os.getenv"
                 | "os.getcwd"
+                | "os.getcwdb"
                 | "getenv"
                 | "os.path.expanduser"
                 | "os.path.abspath"
+                | "os.path.realpath"
                 | "os.getpid"
                 | "os.getppid"
                 | "os.getlogin"
@@ -1352,6 +1356,9 @@ pub fn exports_in(
                 let Some(mut f) = function(path, definition, source, &decorators, false) else {
                     continue;
                 };
+                if f.blocker.is_none() {
+                    f.blocker = imported_environment_read(definition, source, &aliases);
+                }
                 f.warnings = function_warnings(definition, source, &loggers, &aliases);
                 let parser = definition
                     .child_by_field_name("return_type")
@@ -1508,6 +1515,40 @@ pub fn dataclass_types(source: &str) -> Vec<crate::ts::exports::LocalType> {
         });
     }
     out
+}
+
+/// The first call in `definition` of a name imported from a module that reads the environment
+/// (`from os import getcwdb`, `from os.path import *` then `realpath(p)`), which the text check of
+/// [`super::effects::function_reason`] cannot see: it reads the qualified spellings only.
+fn imported_environment_read(
+    definition: Node,
+    source: &str,
+    module_aliases: &HashMap<String, String>,
+) -> Option<String> {
+    // The function's own imports, over the module's.
+    let local = import_aliases(definition, source, &|_| true);
+    let merged;
+    let aliases = if local.is_empty() {
+        module_aliases
+    } else {
+        merged = module_aliases.clone().into_iter().chain(local).collect();
+        &merged
+    };
+    let mut found = None;
+    syntax::walk(definition, |n| {
+        if found.is_none()
+            && n.kind() == "call"
+            && let Some(f) = n.child_by_field_name("function")
+            && matches!(f.kind(), "identifier" | "attribute")
+        {
+            let callee = text(f, source);
+            let resolved = resolve_alias(callee, aliases);
+            if resolved != callee {
+                found = super::effects::environment_call_reason(super::Lang::Python, &resolved);
+            }
+        }
+    });
+    found
 }
 
 pub(crate) fn is_main_guard(statement: Node, source: &str) -> bool {
@@ -3292,6 +3333,14 @@ mod tests {
                 Risk::SharedState,
             ),
             (
+                "import os\ndef f(p):\n    return os.path.realpath(p)\n",
+                Risk::SharedState,
+            ),
+            (
+                "import os\ndef f():\n    return os.getcwdb()\n",
+                Risk::SharedState,
+            ),
+            (
                 "import uuid\ndef f():\n    return uuid.uuid1()\n",
                 Risk::ClockAndRandom,
             ),
@@ -3306,6 +3355,8 @@ mod tests {
             "from socket import *\ndef f():\n    return gethostname()\n",
             "from os import *\ndef f():\n    return geteuid()\n",
             "from os import *\ndef f():\n    return getgroups()\n",
+            "from os.path import *\ndef f(p):\n    return realpath(p)\n",
+            "from os import *\ndef f():\n    return getcwdb()\n",
         ] {
             let facts = scan(code);
             assert!(

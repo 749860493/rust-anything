@@ -167,6 +167,84 @@ fn python_keeps_process_identity_reads() {
     assert_eq!(exports, ["join", "twice"], "kept {kept:?}");
 }
 
+/// `os.getcwdb()` is `os.getcwd()` as bytes, and `os.path.realpath()` resolves a relative path
+/// against the working directory as `os.path.abspath()` does, so each export stays in Python.
+#[test]
+fn python_keeps_working_directory_reads() {
+    let (exports, kept) = bridge_one(
+        Lang::Python,
+        "cwd.py",
+        "import os\n\n\
+         def cwd_bytes() -> bytes:\n    return os.getcwdb()\n\n\
+         def real(p: str) -> str:\n    return os.path.realpath(p)\n\n\
+         def cwd() -> str:\n    return os.getcwd()\n\n\
+         def absolute(p: str) -> str:\n    return os.path.abspath(p)\n\n\
+         def twice(n: int) -> int:\n    return n * 2\n",
+    );
+    for name in ["cwd_bytes", "real", "cwd", "absolute"] {
+        assert!(
+            kept.iter().any(|k| {
+                k.starts_with(&format!("{name}: ")) && k.contains("reads the environment")
+            }),
+            "{name}: {kept:?}"
+        );
+    }
+    assert_eq!(exports, ["twice"], "kept {kept:?}");
+}
+
+/// The same reads through an imported name: the function's text holds only `realpath(p)` or
+/// `getcwdb()`, so the bridge resolves it through the file's imports, as `analyze` does.
+#[test]
+fn python_keeps_working_directory_reads_through_imported_names() {
+    for (file, source) in [
+        (
+            "star.py",
+            "from os.path import *\nfrom os import *\n\n\
+             def real(p: str) -> str:\n    return realpath(p)\n\n\
+             def cwd_bytes() -> bytes:\n    return getcwdb()\n\n\
+             def twice(n: int) -> int:\n    return n * 2\n",
+        ),
+        (
+            "named.py",
+            "from os.path import realpath as rp\nfrom os import getcwdb\nimport os.path as osp\n\n\
+             def real(p: str) -> str:\n    return rp(p)\n\n\
+             def cwd_bytes() -> bytes:\n    return getcwdb()\n\n\
+             def real2(p: str) -> str:\n    return osp.realpath(p)\n\n\
+             def twice(n: int) -> int:\n    return n * 2\n",
+        ),
+    ] {
+        let (exports, kept) = bridge_one(Lang::Python, file, source);
+        assert_eq!(exports, ["twice"], "{file}: kept {kept:?}");
+        assert!(
+            kept.iter()
+                .filter(|k| !k.starts_with("twice"))
+                .all(|k| k.contains("reads the environment")),
+            "{file}: {kept:?}"
+        );
+    }
+}
+
+/// An import inside one function binds its name in that function only: `pure` calls the
+/// module's own `normalize`, not the `realpath` that `_unrelated` imports under that name. An
+/// import in the function's own body still counts.
+#[test]
+fn python_reads_a_function_local_import_only_in_its_function() {
+    let (exports, kept) = bridge_one(
+        Lang::Python,
+        "scoped.py",
+        "def _unrelated():\n    from os.path import realpath as normalize\n\n\
+         def normalize(p: str) -> str:\n    return p\n\n\
+         def pure(p: str) -> str:\n    return normalize(p)\n\n\
+         def real(p: str) -> str:\n    from os.path import realpath\n    return realpath(p)\n",
+    );
+    assert_eq!(exports, ["normalize", "pure"], "kept {kept:?}");
+    assert!(
+        kept.iter()
+            .any(|k| k.starts_with("real: ") && k.contains("reads the environment")),
+        "{kept:?}"
+    );
+}
+
 #[test]
 fn a_method_that_changes_an_argument_or_prints_stays_with_its_class() {
     // The recording follows the arguments of functions, not of methods.
