@@ -40,6 +40,8 @@
   JSON and MCP output, and keeps the known-failure mark on remaining mismatches. Before,
   fixed entries could expose arguments and redacted mismatches lost their known-failure mark
   (#2028).
+- `gate` and `enable` recognize case reductions made by a hash-verified `cases --minimize --write`.
+  Unexplained reductions still need explicit acceptance (#2026).
 - Ruby: an export that calls `Process.ppid`, `Process.euid`, `Process.gid`, `Process.egid` or
   `Process.groups` stays in Ruby, and `analyze` lists it as reading shared state. Before, such an
   export came out ready and `bridge` scaffolded it, so the port would read the deploying machine's
