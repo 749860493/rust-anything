@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 5.3.1 (2026-12-10)
+
 - A port that fails on the same inputs as the original, with other error text, is now told so.
   Go, C and Swift compare an error's text by default, and a Go port with other wording failed
   every error case under a bare `throw $ (value, error message)`, with a generic fix that
