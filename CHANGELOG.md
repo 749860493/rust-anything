@@ -803,6 +803,7 @@
   `app lift` said "run `app record` first", with no folder, and `app wire` said to run
   `app front-door`, which then sent you back to `app record`. A folder that reads as a library
   still names `app front-door`, which builds a library's front door without a recording.
+- Gate literal scanning ignores fixed numeric bridge tokens such as `Infinity`. It still checks recorded data and strings in escaped objects (#2068).
 - `gate-settings.json` accepts class names in performance budgets and checks the saved class
   benchmark rows. The `*` budget covers functions and classes without their own budget (#2029).
 
