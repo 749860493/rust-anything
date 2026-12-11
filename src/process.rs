@@ -528,12 +528,15 @@ fn kill(child: &mut Child) {
 /// the process `pgid` and its descendants.
 pub(crate) fn kill_group(pgid: u32) {
     #[cfg(unix)]
-    let _ = Command::new("/bin/kill")
-        .args(["-KILL", "--", &format!("-{pgid}")])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    {
+        use rustix::process::{Pid, Signal, kill_process_group};
+
+        if let Ok(raw_pgid) = i32::try_from(pgid)
+            && let Some(pgid) = Pid::from_raw(raw_pgid)
+        {
+            let _ = kill_process_group(pgid, Signal::KILL);
+        }
+    }
     #[cfg(windows)]
     let _ = Command::new("taskkill")
         .args(["/T", "/F", "/PID", &pgid.to_string()])
@@ -784,19 +787,24 @@ mod tests {
     #[cfg(unix)]
     impl Drop for KillOnDrop {
         fn drop(&mut self) {
-            let _ = std::process::Command::new("kill")
-                .args(["-9", &self.0.to_string()])
-                .status();
+            use rustix::process::{Pid, Signal, kill_process};
+
+            if let Ok(raw_pid) = i32::try_from(self.0)
+                && let Some(pid) = Pid::from_raw(raw_pid)
+            {
+                let _ = kill_process(pid, Signal::KILL);
+            }
         }
     }
 
     #[cfg(unix)]
     fn pid_alive(pid: u32) -> bool {
-        std::process::Command::new("kill")
-            .args(["-0", &pid.to_string()])
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false)
+        use rustix::process::{Pid, test_kill_process};
+
+        i32::try_from(pid)
+            .ok()
+            .and_then(Pid::from_raw)
+            .is_some_and(|pid| test_kill_process(pid).is_ok())
     }
 
     #[cfg(unix)]
@@ -1049,6 +1057,40 @@ mod tests {
         .unwrap_or_default();
         assert!(err.contains("still running"), "{err}");
         assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kill_group_stops_a_child_and_its_descendants_without_an_external_utility() {
+        use std::io::BufRead as _;
+
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 30 & echo $!; wait"])
+            .stdout(Stdio::piped());
+        let (mut child, _tracked) = spawn(&mut cmd).unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let mut reader = std::io::BufReader::new(stdout);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let pid = line.trim().parse::<u32>().unwrap();
+        let _reap = KillOnDrop(pid);
+
+        let start = Instant::now();
+        kill_group(child.id());
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if start.elapsed() > Duration::from_secs(3) {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("the process group was not terminated promptly");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+
+        assert!(!status.success(), "the process group leader was not killed");
+        assert!(wait_until_gone(pid), "descendant {pid} is still running");
     }
 
     #[cfg(unix)]

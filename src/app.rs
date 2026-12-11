@@ -874,13 +874,7 @@ fn run_in(
             }
         }
         if start.elapsed() > timeout || crate::mcp::cancelled() {
-            #[cfg(unix)]
-            {
-                let _ = Command::new("/bin/kill")
-                    .args(["-KILL", "--", &format!("-{}", child.id())])
-                    .stderr(Stdio::null())
-                    .status();
-            }
+            crate::process::kill_group(child.id());
             let _ = child.kill();
             let _ = child.wait();
             break Status::Timeout;
@@ -5386,21 +5380,26 @@ mod tests {
     #[cfg(unix)]
     impl Drop for KillOnDrop {
         fn drop(&mut self) {
-            let _ = std::process::Command::new("kill")
-                .args(["-9", &self.0.to_string()])
-                .status();
+            use rustix::process::{Pid, Signal, kill_process};
+
+            if let Ok(raw_pid) = i32::try_from(self.0)
+                && let Some(pid) = Pid::from_raw(raw_pid)
+            {
+                let _ = kill_process(pid, Signal::KILL);
+            }
         }
     }
 
     #[cfg(unix)]
     fn wait_until_gone(pid: u32) -> bool {
+        use rustix::process::{Pid, test_kill_process};
+
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(3) {
-            let alive = std::process::Command::new("kill")
-                .args(["-0", &pid.to_string()])
-                .status()
-                .map(|status| status.success())
-                .unwrap_or(false);
+            let alive = i32::try_from(pid)
+                .ok()
+                .and_then(Pid::from_raw)
+                .is_some_and(|pid| test_kill_process(pid).is_ok());
             if !alive {
                 return true;
             }
@@ -7140,7 +7139,7 @@ mod tests {
         .unwrap();
         let recorded = record(&RecordOptions {
             repo: &repo,
-            run: &["/bin/echo".into()],
+            run: &["echo".into()],
             inputs: Some(&inputs),
             normalize: &[],
             name: None,
