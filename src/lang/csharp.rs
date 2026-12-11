@@ -2,7 +2,7 @@
 //! package-to-crate table, and `public static` methods of public classes with C# types mapped
 //! into the TS-like type dialect. A unit is a folder.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use anyhow::Result;
@@ -243,6 +243,25 @@ pub fn discover(root: &Path) -> Result<Workspace> {
         })
         .collect();
     Ok(Workspace { packages, files })
+}
+
+/// The non-test sources in the projects that own `unit_files`. The generated C# driver compiles
+/// this same set, so project-wide declarations such as `global using` are visible to its wrapper.
+pub(crate) fn driver_source_files(workspace: &Workspace, unit_files: &[String]) -> Vec<String> {
+    let mut packages = Vec::new();
+    for file in unit_files {
+        if let Some(source) = workspace.files.iter().find(|source| &source.path == file)
+            && !packages.contains(&source.package)
+        {
+            packages.push(source.package);
+        }
+    }
+    workspace
+        .files
+        .iter()
+        .filter(|source| source.kind == FileKind::Source && packages.contains(&source.package))
+        .map(|source| source.path.clone())
+        .collect()
 }
 
 // ---- risks and imports -----------------------------------------------------------------------
@@ -536,6 +555,397 @@ pub fn using_directives(source: &str) -> Vec<String> {
     out
 }
 
+/// A same-file `using Name = Type;` declaration. `using static` imports members rather than
+/// naming a type, so it is deliberately not an alias. `global using` has the same meaning for
+/// this file and is kept: the generated wrapper is compiled in the same project and can see it.
+fn using_alias(node: Node<'_>, source: &str) -> Option<super::TypeAlias> {
+    alias_from_directive(text(node, source))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UsingDirective {
+    pub global: bool,
+    pub alias: Option<(String, String)>,
+}
+
+fn strip_keyword<'a>(text: &'a str, keyword: &str) -> Option<&'a str> {
+    let rest = text.strip_prefix(keyword)?;
+    rest.chars()
+        .next()
+        .is_some_and(char::is_whitespace)
+        .then(|| rest.trim_start())
+}
+
+/// Classifies a parsed C# `using` directive, accepting any whitespace between its keywords.
+pub(crate) fn parse_using_directive(directive: &str) -> Option<UsingDirective> {
+    let original = directive;
+    let mut directive = directive.trim().trim_end_matches(';').trim();
+    let global = if let Some(rest) = strip_keyword(directive, "global") {
+        directive = rest;
+        true
+    } else {
+        false
+    };
+    directive = strip_keyword(directive, "using")?;
+    if strip_keyword(directive, "static").is_some() {
+        return Some(UsingDirective {
+            global,
+            alias: None,
+        });
+    }
+    let alias = if let Some((_, target)) = directive.split_once('=') {
+        let (_, name) = potential_using_alias_name(original)?;
+        let target = target.trim();
+        if target.is_empty() {
+            return None;
+        }
+        Some((name, target.into()))
+    } else {
+        None
+    };
+    Some(UsingDirective { global, alias })
+}
+
+/// Recovers the normalized name from an alias-shaped directive even when its target is malformed,
+/// so callers can fail closed instead of treating it as an ordinary namespace import.
+fn potential_using_alias_name(directive: &str) -> Option<(bool, String)> {
+    let mut directive = directive.trim().trim_end_matches(';').trim();
+    let global = if let Some(rest) = strip_keyword(directive, "global") {
+        directive = rest;
+        true
+    } else {
+        false
+    };
+    directive = strip_keyword(directive, "using")?;
+    if strip_keyword(directive, "static").is_some() {
+        return None;
+    }
+    let (written, _) = directive.split_once('=')?;
+    let raw_name = written.trim().split('<').next()?.trim();
+    let name = raw_name.strip_prefix('@').unwrap_or(raw_name);
+    (!name.is_empty()
+        && name
+            .chars()
+            .enumerate()
+            .all(|(i, c)| c == '_' || c.is_alphanumeric() && (i > 0 || c.is_alphabetic())))
+    .then(|| (global, name.to_string()))
+}
+
+fn alias_from_directive(directive: &str) -> Option<super::TypeAlias> {
+    let parsed = parse_using_directive(directive)?;
+    let (name, target) = parsed.alias?;
+    Some(super::TypeAlias {
+        generic: directive
+            .split_once('=')
+            .is_some_and(|(written, _)| written.contains('<')),
+        name,
+        target,
+    })
+}
+
+fn compilation_unit_aliases(root: Node<'_>, source: &str) -> Vec<super::TypeAlias> {
+    let mut aliases = Vec::new();
+    for child in named_children(root) {
+        if matches!(
+            child.kind(),
+            "namespace_declaration" | "file_scoped_namespace_declaration"
+        ) {
+            break;
+        }
+        if child.kind() == "using_directive"
+            && let Some(alias) = using_alias(child, source)
+        {
+            aliases.push(alias);
+        }
+    }
+    aliases
+}
+
+fn compilation_unit_non_global_alias_names(source: &str) -> HashSet<String> {
+    let Some(tree) = syntax::parse(&language(), source) else {
+        return HashSet::new();
+    };
+    let mut names = HashSet::new();
+    for child in named_children(tree.root_node()) {
+        if matches!(
+            child.kind(),
+            "namespace_declaration" | "file_scoped_namespace_declaration"
+        ) {
+            break;
+        }
+        if child.kind() == "using_directive"
+            && let Some(parsed) = parse_using_directive(text(child, source))
+            && !parsed.global
+            && let Some((name, _)) = parsed.alias
+        {
+            names.insert(name);
+        }
+    }
+    names
+}
+
+/// Global alias names in each project, collected once for callers that inspect several units.
+pub(crate) struct ProjectGlobalAliases {
+    by_package: HashMap<usize, HashSet<String>>,
+    package_by_file: HashMap<String, usize>,
+}
+
+pub(crate) fn project_global_aliases(root: &Path, workspace: &Workspace) -> ProjectGlobalAliases {
+    let mut aliases = HashMap::<usize, HashSet<String>>::new();
+    let package_by_file = workspace
+        .files
+        .iter()
+        .map(|file| (file.path.clone(), file.package))
+        .collect();
+    for file in workspace
+        .files
+        .iter()
+        .filter(|file| file.kind == FileKind::Source)
+    {
+        let Ok(source) = std::fs::read_to_string(root.join(&file.path)) else {
+            continue;
+        };
+        for directive in using_directives(&source) {
+            match parse_using_directive(&directive) {
+                Some(parsed) if parsed.global => {
+                    if let Some((name, _)) = parsed.alias {
+                        aliases.entry(file.package).or_default().insert(name);
+                    }
+                }
+                None => {
+                    if let Some((true, name)) = potential_using_alias_name(&directive) {
+                        aliases.entry(file.package).or_default().insert(name);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    ProjectGlobalAliases {
+        by_package: aliases,
+        package_by_file,
+    }
+}
+
+pub(crate) fn unit_global_aliases(
+    project_aliases: &ProjectGlobalAliases,
+    files: &[String],
+) -> HashSet<String> {
+    files
+        .iter()
+        .filter_map(|file| project_aliases.package_by_file.get(file))
+        .filter_map(|package| project_aliases.by_package.get(package))
+        .flatten()
+        .cloned()
+        .collect()
+}
+
+#[derive(Default)]
+pub(crate) struct UnitAliasCollisions {
+    unit_wide: HashSet<String>,
+    by_file: std::collections::HashMap<String, HashSet<String>>,
+    wrapper: HashSet<String>,
+}
+
+impl UnitAliasCollisions {
+    pub(crate) fn for_file(&self, file: &str) -> HashSet<String> {
+        let mut collisions = self.unit_wide.clone();
+        if let Some(file_collisions) = self.by_file.get(file) {
+            collisions.extend(file_collisions.iter().cloned());
+        }
+        collisions
+    }
+
+    pub(crate) fn wrapper(&self) -> &HashSet<String> {
+        &self.wrapper
+    }
+
+    fn insert_unit_wide(&mut self, name: String) {
+        self.wrapper.insert(name.clone());
+        self.unit_wide.insert(name);
+    }
+
+    fn insert_for_file(&mut self, file: &str, name: &str) {
+        self.wrapper.insert(name.to_string());
+        self.by_file
+            .entry(file.to_string())
+            .or_default()
+            .insert(name.to_string());
+    }
+}
+
+/// Whether an ordinary alias would be hoisted into the generated wrapper: one of the retained
+/// exports from the file that declares it uses the alias as an unqualified type name.
+pub(crate) fn alias_needed_by_exports(file: &str, name: &str, exports: &[ExportedFn]) -> bool {
+    exports
+        .iter()
+        .filter(|function| function.file == file)
+        .any(|function| {
+            function
+                .params
+                .iter()
+                .filter_map(|param| param.native_type.as_deref())
+                .chain(function.native_return.as_deref())
+                .any(|ty| type_uses_unqualified_name(ty, name))
+        })
+}
+
+/// Alias names whose non-global declarations conflict across `files` or with a global alias in a
+/// source file compiled by the driver. Cross-file capture applies only to an alias-declaring file
+/// whose retained export needs the alias; the wrapper still omits that alias entirely.
+pub(crate) fn unit_alias_collisions(
+    root: &Path,
+    files: &[String],
+    global_aliases: &HashSet<String>,
+) -> UnitAliasCollisions {
+    let mut targets = std::collections::HashMap::<String, String>::new();
+    let mut collisions = UnitAliasCollisions::default();
+    let mut sources = Vec::new();
+    for file in files {
+        let Ok(source) = std::fs::read_to_string(root.join(file)) else {
+            continue;
+        };
+        // Only compilation-unit aliases govern every exported signature in this file. A
+        // namespace-scoped alias elsewhere in the file must not exempt an unrelated signature
+        // from cross-file capture detection.
+        let declared = compilation_unit_non_global_alias_names(&source);
+        for directive in using_directives(&source) {
+            let Some(parsed) = parse_using_directive(&directive) else {
+                if let Some((_, name)) = potential_using_alias_name(&directive) {
+                    collisions.insert_unit_wide(name);
+                }
+                continue;
+            };
+            let Some((name, target)) = parsed.alias.filter(|_| !parsed.global) else {
+                continue;
+            };
+            if global_aliases.contains(&name) {
+                collisions.insert_unit_wide(name.clone());
+            }
+            match targets.get(&name) {
+                Some(previous) if previous != &target => {
+                    collisions.insert_unit_wide(name);
+                }
+                Some(_) => {}
+                None => {
+                    targets.insert(name, target);
+                }
+            }
+        }
+        let bridgeable = exports(file, &source)
+            .into_iter()
+            .filter(|function| crate::bridge::js_only_reason(function, &[]).is_none())
+            .collect::<Vec<_>>();
+        sources.push((file, declared, bridgeable));
+    }
+    // Only an alias needed by a bridgeable export in its declaring file would be copied to the
+    // wrapper. If that would capture another file's otherwise bridgeable signature, keep the
+    // alias-using export in C# while leaving the other file's export eligible for the bridge.
+    for name in targets.keys() {
+        if sources.iter().any(|(file, declared, exported)| {
+            !declared.contains(name) && alias_needed_by_exports(file, name, exported)
+        }) {
+            for (file, declared, exported) in &sources {
+                if declared.contains(name) && alias_needed_by_exports(file, name, exported) {
+                    collisions.insert_for_file(file, name);
+                }
+            }
+        }
+    }
+    collisions
+}
+
+/// Collision discovery for callers that inspect one unit.
+pub(crate) fn discover_unit_alias_collisions(root: &Path, files: &[String]) -> UnitAliasCollisions {
+    let global_aliases = discover(root).map_or_else(
+        |_| {
+            let workspace = Workspace {
+                packages: Vec::new(),
+                files: files
+                    .iter()
+                    .enumerate()
+                    .map(|(package, path)| SourceFile {
+                        path: path.clone(),
+                        package,
+                        kind: FileKind::Source,
+                    })
+                    .collect(),
+            };
+            project_global_aliases(root, &workspace)
+                .by_package
+                .into_values()
+                .flatten()
+                .collect()
+        },
+        |workspace| {
+            let project_aliases = project_global_aliases(root, &workspace);
+            unit_global_aliases(&project_aliases, files)
+        },
+    );
+    unit_alias_collisions(root, files, &global_aliases)
+}
+
+fn namespace_scoped_alias_names(root: Node<'_>, source: &str) -> std::collections::HashSet<String> {
+    let mut names = std::collections::HashSet::new();
+    let mut after_namespace = false;
+    for child in named_children(root) {
+        if matches!(
+            child.kind(),
+            "namespace_declaration" | "file_scoped_namespace_declaration"
+        ) {
+            after_namespace = true;
+        } else if after_namespace
+            && child.kind() == "using_directive"
+            && let Some(alias) = using_alias(child, source)
+        {
+            names.insert(alias.name);
+        }
+    }
+    syntax::walk(root, |node| {
+        if node.kind() == "using_directive"
+            && node.parent() != Some(root)
+            && let Some(alias) = using_alias(node, source)
+        {
+            names.insert(alias.name);
+        }
+    });
+    names
+}
+
+/// Type names declared by this compilation unit. C# resolves such a name as the declared type,
+/// not as a same-file alias in every context; leaving it to the old mapping path is safer than
+/// silently selecting the alias.
+fn declared_type_names(root: Node<'_>, source: &str) -> std::collections::HashSet<String> {
+    let mut names = std::collections::HashSet::new();
+    collect_declared_type_names(root, source, &mut names);
+    names
+}
+
+fn known_project_type_names() -> std::collections::HashSet<String> {
+    let mut names = PROJECT_TYPE_NAMES.with(|declared| declared.borrow().clone());
+    SHAPES.with(|shapes| names.extend(shapes.borrow().keys().cloned()));
+    names
+}
+
+fn unambiguous_aliases(
+    aliases: Vec<super::TypeAlias>,
+    declared: &std::collections::HashSet<String>,
+    project_type_names: &std::collections::HashSet<String>,
+) -> Vec<super::TypeAlias> {
+    let mut counts = std::collections::HashMap::new();
+    for alias in &aliases {
+        *counts.entry(alias.name.clone()).or_insert(0usize) += 1;
+    }
+    aliases
+        .into_iter()
+        .filter(|alias| {
+            !declared.contains(&alias.name)
+                && first_name_in_type(&alias.target, project_type_names).is_none()
+                && counts[&alias.name] == 1
+        })
+        .collect()
+}
+
 /// The folder a namespace names, relative to a project: `Acme.Textkit.Text` in the project
 /// `Acme.Textkit` is its `Text/` folder.
 fn namespace_dir(namespace: &str, project: &str) -> String {
@@ -652,6 +1062,8 @@ type Members = Option<Vec<(String, String)>>;
 thread_local! {
     static SHAPES: std::cell::RefCell<HashMap<String, Members>> =
         std::cell::RefCell::new(HashMap::new());
+    static PROJECT_TYPE_NAMES: std::cell::RefCell<std::collections::HashSet<String>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
 }
 
 fn shape_members(node: Node, source: &str) -> Members {
@@ -752,11 +1164,33 @@ fn collect_shapes(
     }
 }
 
-/// Makes `exports` read the project's records and plain classes (public auto-properties, no
-/// constructor arguments) on this thread, so methods taking or returning them can cross as JSON
-/// objects.
+fn collect_declared_type_names(
+    root: Node<'_>,
+    source: &str,
+    out: &mut std::collections::HashSet<String>,
+) {
+    syntax::walk(root, |node| {
+        if matches!(
+            node.kind(),
+            "class_declaration"
+                | "struct_declaration"
+                | "interface_declaration"
+                | "record_declaration"
+                | "enum_declaration"
+                | "delegate_declaration"
+        ) && let Some(name) = node.child_by_field_name("name")
+        {
+            out.insert(text(name, source).trim_start_matches('@').to_string());
+        }
+    });
+}
+
+/// Makes `exports` read the project's declared type names plus records and plain classes (public
+/// auto-properties, no constructor arguments) on this thread, so alias collisions are refused and
+/// methods taking or returning supported shapes can cross as JSON objects.
 pub fn use_shapes(root: &Path) {
     let mut shapes = HashMap::new();
+    let mut type_names = std::collections::HashSet::new();
     if let Ok(ws) = discover(root) {
         for file in ws.files.iter().filter(|f| f.kind == FileKind::Source) {
             let Ok(source) = std::fs::read_to_string(root.join(&file.path)) else {
@@ -764,10 +1198,12 @@ pub fn use_shapes(root: &Path) {
             };
             if let Some(tree) = syntax::parse(&language(), &source) {
                 collect_shapes(tree.root_node(), &source, &mut shapes);
+                collect_declared_type_names(tree.root_node(), &source, &mut type_names);
             }
         }
     }
     SHAPES.with(|s| *s.borrow_mut() = shapes);
+    PROJECT_TYPE_NAMES.with(|names| *names.borrow_mut() = type_names);
 }
 
 fn shape_ts(name: &str, depth: usize) -> Option<Result<String, String>> {
@@ -1064,15 +1500,38 @@ fn reads_static_field(
     hit
 }
 
-fn method_export(
-    method: Node,
-    qualified: &str,
-    class: &str,
-    path: &str,
-    source: &str,
-    fields: &[String],
-    out: &mut Vec<ExportedFn>,
-) {
+struct ExportScope<'a> {
+    qualified: &'a str,
+    class: &'a str,
+    path: &'a str,
+    source: &'a str,
+    fields: &'a [String],
+    aliases: &'a [super::TypeAlias],
+    project_alias_collisions: &'a std::collections::HashSet<String>,
+}
+
+fn class_type_parameters(method: Node<'_>, source: &str) -> std::collections::HashSet<String> {
+    let mut names = std::collections::HashSet::new();
+    let mut ancestor = method.parent();
+    while let Some(node) = ancestor {
+        if node.kind() == "class_declaration"
+            && let Some(parameters) = named_children(node)
+                .into_iter()
+                .find(|child| child.kind() == "type_parameter_list")
+        {
+            syntax::walk(parameters, |parameter| {
+                if parameter.kind() == "identifier" {
+                    names.insert(text(parameter, source).trim_start_matches('@').to_string());
+                }
+            });
+        }
+        ancestor = node.parent();
+    }
+    names
+}
+
+fn method_export(method: Node, scope: &ExportScope<'_>, out: &mut Vec<ExportedFn>) {
+    let source = scope.source;
     let mods = modifiers(method, source);
     if !(mods.iter().any(|m| m == "public") && mods.iter().any(|m| m == "static")) {
         return;
@@ -1087,6 +1546,13 @@ fn method_export(
     if method.child_by_field_name("type_parameters").is_some() {
         blocker = Some("generic".to_string());
     }
+    let hidden = class_type_parameters(method, source);
+    let aliases: Vec<_> = scope
+        .aliases
+        .iter()
+        .filter(|alias| !hidden.contains(&alias.name))
+        .cloned()
+        .collect();
     let mut params = Vec::new();
     let mut signature = Vec::new();
     if let Some(list) = method.child_by_field_name("parameters") {
@@ -1117,10 +1583,11 @@ fn method_export(
                 .child_by_field_name("name")
                 .map_or("", |n| text(n, source))
                 .to_string();
-            let ts_type = csharp_to_ts(&ty).unwrap_or_else(|reason| {
-                blocker.get_or_insert(reason);
-                "unknown".into()
-            });
+            let ts_type = mapped_type_in_scope(&ty, &aliases, scope.project_alias_collisions)
+                .unwrap_or_else(|reason| {
+                    blocker.get_or_insert(reason);
+                    "unknown".into()
+                });
             let after = p
                 .child_by_field_name("name")
                 .map_or(usize::MAX, |n| n.end_byte());
@@ -1157,26 +1624,56 @@ fn method_export(
         .child_by_field_name("returns")
         .map_or("void", |t| text(t, source))
         .to_string();
-    let returns = csharp_to_ts(&ret).unwrap_or_else(|reason| {
-        blocker.get_or_insert(reason);
-        "unknown".into()
-    });
+    let returns = mapped_type_in_scope(&ret, &aliases, scope.project_alias_collisions)
+        .unwrap_or_else(|reason| {
+            blocker.get_or_insert(reason);
+            "unknown".into()
+        });
     if blocker.is_none() {
-        blocker = reads_static_field(method, source, class, fields);
+        blocker = reads_static_field(method, source, scope.class, scope.fields);
     }
     if blocker.is_none() {
         let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
         blocker =
             super::effects::function_reason(super::Lang::Csharp, &names, text(method, source));
     }
-    let (mutates, prints) =
-        crate::ts::exports::observed_effects(super::Lang::Csharp, &params, text(method, source));
+    // Effect classification needs the type the alias denotes, while the manifest and generated
+    // wrapper must retain the spelling from the source signature.
+    let mut effect_params = params.clone();
+    for param in &mut effect_params {
+        if let Some(native) = param.native_type.as_deref()
+            && let Ok(resolved) = resolved_type(native, &aliases)
+            && !resolved.expansions.is_empty()
+        {
+            let resolved_text = resolved.text.trim_start();
+            if !resolved_text
+                .chars()
+                .next()
+                .is_some_and(|c| c == '@' || c == '_' || c.is_alphabetic())
+            {
+                continue;
+            }
+            let generic = resolved_text.find('<').unwrap_or(resolved_text.len());
+            let base = &resolved_text[..generic];
+            let short = base.rsplit('.').next().unwrap_or(base);
+            param.native_type = Some(format!("{short}{}", &resolved_text[generic..]));
+        }
+    }
+    let (mutates, prints) = crate::ts::exports::observed_effects(
+        super::Lang::Csharp,
+        &effect_params,
+        text(method, source),
+    );
     out.push(ExportedFn {
         mutates,
         prints,
-        prototype: Some(format!("{qualified}.{name}({})", signature.join(", "))),
+        prototype: Some(format!(
+            "{}.{name}({})",
+            scope.qualified,
+            signature.join(", ")
+        )),
         name,
-        file: path.to_string(),
+        file: scope.path.to_string(),
         line: syntax::line(method),
         params,
         returns,
@@ -1186,8 +1683,290 @@ fn method_export(
     });
 }
 
-fn collect(node: Node, namespace: &str, path: &str, source: &str, out: &mut Vec<ExportedFn>) {
+fn mapped_type(t: &str, aliases: &[super::TypeAlias]) -> Result<String, String> {
+    // Preserve the old path exactly for every file without usable aliases.
+    if aliases.is_empty() {
+        return csharp_to_ts(t);
+    }
+    let resolved = resolved_type(t, aliases)?;
+    csharp_to_ts(&resolved.text).map_err(|reason| {
+        super::alias_mapping_reason(&resolved, reason, |target| csharp_to_ts(target).err())
+    })
+}
+
+fn resolved_type(t: &str, aliases: &[super::TypeAlias]) -> Result<super::ResolvedAlias, String> {
+    let (protected, replacements) = protect_non_type_identifiers(t, aliases);
+    let protected = normalize_verbatim_alias_uses(&protected, aliases);
+    // A C# using-alias target is bound where it is declared. Other aliases from the same
+    // compilation unit are not in scope there, although all aliases are visible at the use site.
+    let mut resolved = super::resolve_type_aliases_at_use(&protected, aliases, &[])?;
+    for (placeholder, original) in replacements {
+        resolved.text = resolved.text.replace(&placeholder, &original);
+    }
+    resolved.text = normalize_qualified_type_whitespace(&resolved.text);
+    Ok(resolved)
+}
+
+/// C#'s `@Name` and `Name` spell the same identifier. Alias names are stored bare, so normalize
+/// escaped uses before the language-neutral alias expander sees them.
+fn normalize_verbatim_alias_uses(t: &str, aliases: &[super::TypeAlias]) -> String {
+    let mut out = String::with_capacity(t.len());
+    for (start, ch) in t.char_indices() {
+        if ch == '@' {
+            let rest = &t[start + ch.len_utf8()..];
+            let end = rest
+                .char_indices()
+                .take_while(|(_, next)| next.is_alphanumeric() || *next == '_')
+                .map(|(at, next)| at + next.len_utf8())
+                .last()
+                .unwrap_or(0);
+            if aliases.iter().any(|alias| alias.name == rest[..end]) {
+                continue;
+            }
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn normalize_qualified_type_whitespace(t: &str) -> String {
+    let mut out = String::with_capacity(t.len());
+    let mut chars = t.char_indices().peekable();
+    while let Some((start, ch)) = chars.next() {
+        if !ch.is_whitespace() {
+            out.push(ch);
+            continue;
+        }
+        let mut end = start + ch.len_utf8();
+        while let Some(&(at, next)) = chars.peek() {
+            if !next.is_whitespace() {
+                break;
+            }
+            chars.next();
+            end = at + next.len_utf8();
+        }
+        let next = chars.peek().map(|(_, next)| *next);
+        if !out.ends_with(['.', ':']) && !matches!(next, Some('.' | ':')) {
+            out.push_str(&t[start..end]);
+        }
+    }
+    out
+}
+
+fn mapped_type_in_scope(
+    t: &str,
+    aliases: &[super::TypeAlias],
+    project_alias_collisions: &std::collections::HashSet<String>,
+) -> Result<String, String> {
+    if let Some(name) = simple_name_in_type(t, project_alias_collisions) {
+        return Err(format!("uses the type `{name}`"));
+    }
+    mapped_type(t, aliases)
+}
+
+fn tuple_element_name(t: &str, start: usize, end: usize) -> bool {
+    let next = t[end..].trim_start().chars().next();
+    if !matches!(next, Some(',' | ')'))
+        || !t[..start]
+            .chars()
+            .next_back()
+            .is_some_and(char::is_whitespace)
+    {
+        return false;
+    }
+    let mut angle = 0usize;
+    let mut paren = 0usize;
+    let mut bracket = 0usize;
+    let mut boundary = 0usize;
+    for (at, ch) in t[..start].char_indices().rev() {
+        match ch {
+            '>' => angle += 1,
+            '<' if angle > 0 => angle -= 1,
+            '<' => return false,
+            ')' => paren += 1,
+            '(' if paren > 0 => paren -= 1,
+            ']' => bracket += 1,
+            '[' if bracket > 0 => bracket -= 1,
+            ',' | '(' if angle == 0 && paren == 0 && bracket == 0 => {
+                boundary = at + ch.len_utf8();
+                break;
+            }
+            _ => {}
+        }
+    }
+    !t[boundary..start].trim().is_empty()
+}
+
+fn simple_name_in_type<'a>(
+    t: &str,
+    names: &'a std::collections::HashSet<String>,
+) -> Option<&'a str> {
+    let mut chars = t.char_indices().peekable();
+    while let Some((start, ch)) = chars.next() {
+        if !(ch.is_alphabetic() || ch == '_') {
+            continue;
+        }
+        let mut end = start + ch.len_utf8();
+        while let Some(&(at, next)) = chars.peek() {
+            if !(next.is_alphanumeric() || next == '_') {
+                break;
+            }
+            chars.next();
+            end = at + next.len_utf8();
+        }
+        let word = &t[start..end];
+        if let Some(name) = names.get(word)
+            && !t[..start].ends_with(['.', ':'])
+            && !t[end..].trim_start().starts_with('<')
+            && !tuple_element_name(t, start, end)
+        {
+            return Some(name);
+        }
+    }
+    None
+}
+
+/// The first identifier in a type, including qualified components and generic arguments, that
+/// names a project-declared type. Alias targets are bound in the project's C# namespace context;
+/// conservatively leaving any such target on the old path avoids mapping a project type as a
+/// framework type with the same short name.
+fn first_name_in_type<'a>(
+    t: &str,
+    names: &'a std::collections::HashSet<String>,
+) -> Option<&'a str> {
+    let mut chars = t.char_indices().peekable();
+    while let Some((start, ch)) = chars.next() {
+        if !(ch.is_alphabetic() || ch == '_') {
+            continue;
+        }
+        let mut end = start + ch.len_utf8();
+        while let Some(&(at, next)) = chars.peek() {
+            if !(next.is_alphanumeric() || next == '_') {
+                break;
+            }
+            chars.next();
+            end = at + next.len_utf8();
+        }
+        if let Some(name) = names.get(&t[start..end]) {
+            return Some(name);
+        }
+    }
+    None
+}
+
+pub(crate) fn type_uses_unqualified_name(t: &str, name: &str) -> bool {
+    let mut chars = t.char_indices().peekable();
+    while let Some((start, ch)) = chars.next() {
+        let (token_start, word_start, first) = if ch == '@' {
+            let Some(&(at, next)) = chars.peek() else {
+                continue;
+            };
+            if !(next.is_alphabetic() || next == '_') {
+                continue;
+            }
+            chars.next();
+            (start, at, next)
+        } else if ch.is_alphabetic() || ch == '_' {
+            (start, start, ch)
+        } else {
+            continue;
+        };
+        let mut end = word_start + first.len_utf8();
+        while let Some(&(at, next)) = chars.peek() {
+            if !(next.is_alphanumeric() || next == '_') {
+                break;
+            }
+            chars.next();
+            end = at + next.len_utf8();
+        }
+        let prefix = t[..token_start].trim_end();
+        if &t[word_start..end] == name
+            && !prefix.ends_with('.')
+            && !prefix.ends_with("::")
+            && !tuple_element_name(t, token_start, end)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn protect_non_type_identifiers(
+    t: &str,
+    aliases: &[super::TypeAlias],
+) -> (String, Vec<(String, String)>) {
+    let mut out = String::with_capacity(t.len());
+    let mut replacements = Vec::new();
+    let mut next_placeholder = 0usize;
+    let mut chars = t.char_indices().peekable();
+    while let Some((start, ch)) = chars.next() {
+        let (token_start, word_start, first) = if ch == '@' {
+            let Some(&(at, next)) = chars.peek() else {
+                out.push(ch);
+                continue;
+            };
+            if !(next.is_alphabetic() || next == '_') {
+                out.push(ch);
+                continue;
+            }
+            chars.next();
+            (start, at, next)
+        } else if ch.is_alphabetic() || ch == '_' {
+            (start, start, ch)
+        } else {
+            out.push(ch);
+            continue;
+        };
+        let mut end = word_start + first.len_utf8();
+        while let Some(&(at, next)) = chars.peek() {
+            if !(next.is_alphanumeric() || next == '_') {
+                break;
+            }
+            chars.next();
+            end = at + next.len_utf8();
+        }
+        let word = &t[word_start..end];
+        let token = &t[token_start..end];
+        let is_generic_use = aliases.iter().any(|alias| alias.name == word)
+            && t[end..].trim_start().starts_with('<');
+        let prefix = t[..token_start].trim_end();
+        if prefix.ends_with('.')
+            || prefix.ends_with("::")
+            || tuple_element_name(t, token_start, end)
+            || is_generic_use
+        {
+            let placeholder = loop {
+                let candidate = format!("__rust_anything_csharp_protected_{next_placeholder}__");
+                next_placeholder += 1;
+                if !t.contains(&candidate)
+                    && !aliases
+                        .iter()
+                        .any(|alias| alias.name == candidate || alias.target.contains(&candidate))
+                {
+                    break candidate;
+                }
+            };
+            out.push_str(&placeholder);
+            replacements.push((placeholder, token.to_string()));
+        } else {
+            out.push_str(token);
+        }
+    }
+    (out, replacements)
+}
+
+fn collect(
+    node: Node,
+    namespace: &str,
+    path: &str,
+    source: &str,
+    file_aliases: &[super::TypeAlias],
+    project_alias_collisions: &std::collections::HashSet<String>,
+    out: &mut Vec<ExportedFn>,
+) {
     let mut namespace = namespace.to_string();
+    let mut active_aliases = file_aliases.to_vec();
+    let mut active_project_alias_collisions = project_alias_collisions.clone();
     for child in named_children(node) {
         match child.kind() {
             "file_scoped_namespace_declaration" => {
@@ -1205,7 +1984,21 @@ fn collect(node: Node, namespace: &str, path: &str, source: &str, out: &mut Vec<
                     format!("{namespace}.{name}")
                 };
                 if let Some(body) = child.child_by_field_name("body") {
-                    collect(body, &inner, path, source, out);
+                    collect(
+                        body,
+                        &inner,
+                        path,
+                        source,
+                        &active_aliases,
+                        &active_project_alias_collisions,
+                        out,
+                    );
+                }
+            }
+            "using_directive" if !namespace.is_empty() => {
+                if let Some(alias) = using_alias(child, source) {
+                    active_aliases.retain(|file_alias| file_alias.name != alias.name);
+                    active_project_alias_collisions.insert(alias.name);
                 }
             }
             "class_declaration" => {
@@ -1227,7 +2020,19 @@ fn collect(node: Node, namespace: &str, path: &str, source: &str, out: &mut Vec<
                     let fields = static_mutable_fields(body, source);
                     for member in named_children(body) {
                         if member.kind() == "method_declaration" {
-                            method_export(member, &qualified, &class, path, source, &fields, out);
+                            method_export(
+                                member,
+                                &ExportScope {
+                                    qualified: &qualified,
+                                    class: &class,
+                                    path,
+                                    source,
+                                    fields: &fields,
+                                    aliases: &active_aliases,
+                                    project_alias_collisions: &active_project_alias_collisions,
+                                },
+                                out,
+                            );
                         }
                     }
                 }
@@ -1267,14 +2072,44 @@ fn literal_default(node: Node) -> bool {
 /// `public static` methods of the file's public classes. `prototype` holds the declaring class's
 /// fully qualified name and the signature: `Acme.Text.Slug.Slugify(string text)`.
 pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
+    exports_with_alias_collisions(path, source, &std::collections::HashSet::new())
+}
+
+pub fn exports_with_alias_collisions(
+    path: &str,
+    source: &str,
+    unit_alias_collisions: &std::collections::HashSet<String>,
+) -> Vec<ExportedFn> {
     if !path.ends_with(".cs") {
         return Vec::new();
     }
     let Some(tree) = syntax::parse(&language(), source) else {
         return Vec::new();
     };
+    let root = tree.root_node();
+    let mut project_type_names = declared_type_names(root, source);
+    project_type_names.extend(known_project_type_names());
+    let mut declared = project_type_names.clone();
+    declared.extend(namespace_scoped_alias_names(root, source));
+    declared.extend(unit_alias_collisions.iter().cloned());
+    let candidates = compilation_unit_aliases(root, source);
+    let mut project_alias_collisions: std::collections::HashSet<String> = candidates
+        .iter()
+        .filter(|alias| declared.contains(&alias.name))
+        .map(|alias| alias.name.clone())
+        .collect();
+    project_alias_collisions.extend(unit_alias_collisions.iter().cloned());
+    let aliases = unambiguous_aliases(candidates, &declared, &project_type_names);
     let mut out = Vec::new();
-    collect(tree.root_node(), "", path, source, &mut out);
+    collect(
+        root,
+        "",
+        path,
+        source,
+        &aliases,
+        &project_alias_collisions,
+        &mut out,
+    );
     // The Rust side names each export by its name alone: an overload would pick one signature.
     // Block every overload of a method, not just the later declaration, as Java and Kotlin do.
     // Methods are told apart by class (the prototype up to `(`), so `Json.Parse` and
@@ -1298,6 +2133,1111 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_file_using_aliases_map_like_their_targets() {
+        let src = "global using Row = System.Collections.Generic.List<int>;\n\
+                   using System.Collections.Generic;\n\
+                   using Qualified = System.Collections.Generic.List<int>;\n\
+                   using Rows = List<int>;\n\
+                   using @Text = System.String;\n\
+                   using MaybeInt = int?;\n\
+                   using RowArray = System.Collections.Generic.List<int>[];\n\
+                   namespace Demo {\n\
+                   public static class Api {\n\
+                   public static Row Echo(Row row) => row;\n\
+                   public static Qualified QualifiedEcho(Qualified row) => row;\n\
+                   public static Rows Nested(Rows rows) => rows;\n\
+                   public static @Text Escaped(@Text text) => text;\n\
+                   public static Row? MaybeRow(Row? row) => row;\n\
+                   public static MaybeInt MaybeIntEcho(MaybeInt value) => value;\n\
+                   public static RowArray Array(RowArray rows) => rows;\n\
+                   } }";
+        let fns = exports("Api.cs", src);
+        let function = |name: &str| fns.iter().find(|f| f.name == name).unwrap();
+        for name in ["Echo", "QualifiedEcho", "Nested"] {
+            let f = function(name);
+            assert_eq!(f.params[0].ts_type, "int[]", "{name}: {f:?}");
+            assert_eq!(f.returns, "int[]", "{name}: {f:?}");
+            assert_eq!(f.blocker, None, "{name}: {f:?}");
+        }
+        let array = function("Array");
+        assert_eq!(array.params[0].ts_type, "int[][]");
+        assert_eq!(array.returns, "int[][]");
+        assert_eq!(array.blocker, None);
+        let maybe = function("MaybeRow");
+        assert_eq!(maybe.params[0].ts_type, "int[] | undefined");
+        assert_eq!(maybe.returns, "int[] | undefined");
+        assert_eq!(maybe.blocker, None);
+        let maybe_int = function("MaybeIntEcho");
+        assert_eq!(maybe_int.params[0].ts_type, "int | undefined");
+        assert_eq!(maybe_int.returns, "int | undefined");
+        assert_eq!(maybe_int.blocker, None);
+        let escaped = function("Escaped");
+        assert_eq!(escaped.params[0].ts_type, "string");
+        assert_eq!(escaped.returns, "string");
+        assert_eq!(escaped.blocker, None);
+        assert!(type_uses_unqualified_name("@Text", "Text"));
+    }
+
+    #[test]
+    fn escaped_using_alias_names_are_stored_bare() {
+        assert_eq!(
+            parse_using_directive("using @Row = System.String;"),
+            Some(UsingDirective {
+                global: false,
+                alias: Some(("Row".into(), "System.String".into())),
+            })
+        );
+        assert_eq!(parse_using_directive("using @Row = ;"), None);
+        assert_eq!(
+            potential_using_alias_name("using @Row = ;"),
+            Some((false, "Row".into()))
+        );
+
+        let root = crate::app::temp_dir("csharp-malformed-using-alias").unwrap();
+        std::fs::write(
+            root.join("Api.cs"),
+            "using @Row = ;\npublic static class Api { public static int One(int x) => x; }\n",
+        )
+        .unwrap();
+        let collisions =
+            unit_alias_collisions(&root, &["Api.cs".into()], &std::collections::HashSet::new());
+        assert!(collisions.wrapper().contains("Row"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn namespace_scoped_aliases_keep_the_old_refusal() {
+        let block = "using System.Collections.Generic;\n\
+                     namespace Demo { using Rows = List<int>;\n\
+                     public static class Api { public static Rows Echo(Rows rows) => rows; } }";
+        let f = &exports("Api.cs", block)[0];
+        assert_eq!(f.params[0].ts_type, "unknown");
+        assert_eq!(f.returns, "unknown");
+        assert!(f.blocker.as_deref().is_some_and(|r| r.contains("`Rows`")));
+
+        let file_scoped = "namespace Demo;\n\
+                           using Rows = System.Collections.Generic.List<int>;\n\
+                           public static class Api { public static Rows Echo(Rows rows) => rows; }";
+        let f = &exports("Api.cs", file_scoped)[0];
+        assert_eq!(f.params[0].ts_type, "unknown");
+        assert_eq!(f.returns, "unknown");
+    }
+
+    #[test]
+    fn namespace_alias_hides_same_named_compilation_unit_alias() {
+        let block = "using Row = System.Collections.Generic.List<int>;\n\
+                     namespace Demo { using Row = System.Collections.Generic.List<string>;\n\
+                     public static class Api { public static Row Echo(Row row) => row; } }";
+        let f = &exports("Api.cs", block)[0];
+        assert_eq!(f.params[0].ts_type, "unknown");
+        assert_eq!(f.returns, "unknown");
+        assert!(f.blocker.as_deref().is_some_and(|r| r.contains("`Row`")));
+
+        let file_scoped = "using Row = System.Collections.Generic.List<int>;\n\
+                           namespace Demo;\n\
+                           using Row = System.Collections.Generic.List<string>;\n\
+                           public static class Api { public static Row Echo(Row row) => row; }";
+        let f = &exports("Api.cs", file_scoped)[0];
+        assert_eq!(f.params[0].ts_type, "unknown");
+        assert_eq!(f.returns, "unknown");
+    }
+
+    #[test]
+    fn sibling_namespace_alias_hides_compilation_unit_alias_everywhere() {
+        let src = "using Row = System.Collections.Generic.List<int>;\n\
+                   namespace A {\n\
+                   public static class Api { public static Row Echo(Row row) => row; }\n\
+                   }\n\
+                   namespace B { using Row = System.Collections.Generic.List<string>; }";
+        let f = &exports("Api.cs", src)[0];
+        assert_eq!(f.params[0].ts_type, "unknown");
+        assert_eq!(f.returns, "unknown");
+        assert!(f.blocker.as_deref().is_some_and(|r| r.contains("`Row`")));
+    }
+
+    #[test]
+    fn alias_name_with_type_arguments_uses_the_generic_type() {
+        let alias = super::super::TypeAlias {
+            name: "IEnumerable".into(),
+            target: "System.Collections.Generic.List<string>".into(),
+            generic: false,
+        };
+        for ty in ["IEnumerable<int>", "IEnumerable <int>"] {
+            assert_eq!(
+                mapped_type(ty, std::slice::from_ref(&alias)),
+                csharp_to_ts(ty)
+            );
+        }
+    }
+
+    #[test]
+    fn many_protected_tuple_names_restore_without_prefix_collisions() {
+        let aliases: Vec<_> = (0..12)
+            .map(|i| super::super::TypeAlias {
+                name: format!("Row{i}"),
+                target: "System.Collections.Generic.List<int>".into(),
+                generic: false,
+            })
+            .collect();
+        let ty = "((int Row0, int Row1, int Row2, int Row3, int Row4, int Row5), \
+                  (int Row6, int Row7, int Row8, int Row9, int Row10, int Row11))";
+        assert_eq!(mapped_type(ty, &aliases), csharp_to_ts(ty));
+    }
+
+    #[test]
+    fn alias_after_spaced_generic_open_is_not_a_tuple_label() {
+        let alias = super::super::TypeAlias {
+            name: "Key".into(),
+            target: "System.String".into(),
+            generic: false,
+        };
+        assert_eq!(
+            mapped_type("Dictionary< Key, int>", std::slice::from_ref(&alias)),
+            mapped_type("Dictionary<Key, int>", std::slice::from_ref(&alias))
+        );
+        assert_eq!(
+            mapped_type("(int Key, int Width)", std::slice::from_ref(&alias)),
+            csharp_to_ts("(int Key, int Width)")
+        );
+    }
+
+    #[test]
+    fn protected_placeholders_do_not_collide_with_alias_targets() {
+        let aliases = [
+            super::super::TypeAlias {
+                name: "Label".into(),
+                target: "int".into(),
+                generic: false,
+            },
+            super::super::TypeAlias {
+                name: "Value".into(),
+                target: "__rust_anything_csharp_protected_0__".into(),
+                generic: false,
+            },
+        ];
+        let (_, replacements) = protect_non_type_identifiers("(int Label, Value)", &aliases);
+        assert_eq!(replacements[0].0, "__rust_anything_csharp_protected_1__");
+    }
+
+    #[test]
+    fn qualified_type_components_are_not_expanded_as_aliases() {
+        let aliases = [super::super::TypeAlias {
+            name: "String".into(),
+            target: "System.Int32".into(),
+            generic: false,
+        }];
+        for ty in ["System. @String", "global::@String", "System.@String"] {
+            assert_eq!(
+                resolved_type(ty, &aliases).unwrap().text,
+                ty.replace(". ", ".")
+            );
+        }
+        assert_eq!(
+            resolved_type("global:: String", &aliases).unwrap().text,
+            "global::String"
+        );
+        assert!(!type_uses_unqualified_name("System.@String", "String"));
+        assert!(!type_uses_unqualified_name("global::@String", "String"));
+        let src = "using String = System.Int32;\n\
+                   public static class Api {\n\
+                   public static System. String Echo(System. String value) => value;\n\
+                   }";
+        let f = &exports("Api.cs", src)[0];
+        assert_eq!(f.params[0].ts_type, "string", "{f:?}");
+        assert_eq!(f.returns, "string", "{f:?}");
+        assert_eq!(f.blocker, None, "{f:?}");
+    }
+
+    #[test]
+    fn alias_targets_do_not_see_same_scope_aliases() {
+        let src = "using A = int;\nusing B = A;\n\
+                   public static class Api { public static B Echo(B value) => value; }";
+        let f = &exports("Api.cs", src)[0];
+        assert_eq!(f.params[0].ts_type, "unknown");
+        assert_eq!(f.returns, "unknown");
+        assert!(f.blocker.as_deref().is_some_and(|r| r.contains("type `A`")));
+    }
+
+    #[test]
+    fn tuple_element_names_and_alias_qualified_names_are_not_expanded() {
+        let alias = super::super::TypeAlias {
+            name: "Row".into(),
+            target: "System.Collections.Generic.List<int>".into(),
+            generic: false,
+        };
+        assert_eq!(
+            resolved_type("(int @Row, int Width)", std::slice::from_ref(&alias))
+                .unwrap()
+                .text,
+            "(int @Row, int Width)"
+        );
+        let src = "using Row = System.Collections.Generic.List<int>;\n\
+                   public static class Api {\n\
+                   public static (int Row, int Width) Size((int Row, int Width) value) => value;\n\
+                   public static (int @Row, int Width) Escaped((int @Row, int Width) value) => value;\n\
+                   public static global::Row Qualified(global::Row value) => value;\n\
+                   }";
+        let fns = exports("Api.cs", src);
+        let tuple = fns.iter().find(|f| f.name == "Size").unwrap();
+        assert_eq!(tuple.params[0].ts_type, "unknown");
+        assert_eq!(tuple.returns, "unknown");
+        assert_eq!(tuple.blocker, None, "{tuple:?}");
+        let escaped = fns.iter().find(|f| f.name == "Escaped").unwrap();
+        assert_eq!(escaped.params[0].ts_type, "unknown");
+        assert_eq!(escaped.returns, "unknown");
+        assert_eq!(escaped.blocker, None, "{escaped:?}");
+        let qualified = fns.iter().find(|f| f.name == "Qualified").unwrap();
+        assert_eq!(qualified.params[0].ts_type, "unknown");
+        assert_eq!(qualified.returns, "unknown");
+        assert!(
+            qualified
+                .blocker
+                .as_deref()
+                .is_some_and(|r| r.contains("global::Row"))
+        );
+    }
+
+    #[test]
+    fn enclosing_class_type_parameters_hide_aliases() {
+        let src = "using Row = System.Collections.Generic.List<int>;\n\
+                   public static class Box<Row> { public static Row Echo(Row value) => value; }";
+        let f = &exports("Api.cs", src)[0];
+        assert_eq!(f.params[0].ts_type, "unknown");
+        assert_eq!(f.returns, "unknown");
+        assert!(
+            f.blocker
+                .as_deref()
+                .is_some_and(|r| r.contains("type `Row`"))
+        );
+    }
+
+    #[test]
+    fn known_project_type_names_hide_compilation_unit_aliases() {
+        SHAPES.with(|shapes| {
+            shapes
+                .borrow_mut()
+                .insert("Row".into(), Some(vec![("Value".into(), "int".into())]));
+        });
+        let src = "using Row = System.Collections.Generic.List<int>;\n\
+                   public static class Api { public static Row Echo(Row value) => value; }";
+        let f = &exports("Api.cs", src)[0];
+        assert_eq!(f.params[0].ts_type, "unknown");
+        assert_eq!(f.returns, "unknown");
+        assert_eq!(f.blocker.as_deref(), Some("uses the type `Row`"));
+        SHAPES.with(|shapes| shapes.borrow_mut().clear());
+    }
+
+    #[test]
+    fn project_type_names_in_alias_targets_keep_the_old_refusal() {
+        let custom_generic = "using Row = List<int>;\n\
+                              public sealed class List<T> {}\n\
+                              public static class Api { public static Row Echo(Row row) => row; }";
+        let f = &exports("Api.cs", custom_generic)[0];
+        assert_eq!(f.params[0].ts_type, "unknown");
+        assert_eq!(f.returns, "unknown");
+        assert_eq!(f.blocker.as_deref(), Some("uses the type `Row`"));
+
+        let custom_argument = "using Rows = System.Collections.Generic.List<Point>;\n\
+             public sealed class Point { public Point(int value) {} }\n\
+             public static class Api { public static Rows Echo(Rows rows) => rows; }";
+        let f = &exports("Api.cs", custom_argument)[0];
+        assert_eq!(f.params[0].ts_type, "unknown");
+        assert_eq!(f.returns, "unknown");
+        assert_eq!(f.blocker.as_deref(), Some("uses the type `Rows`"));
+    }
+
+    #[test]
+    fn every_project_type_kind_hides_compilation_unit_aliases() {
+        let root = crate::app::temp_dir("csharp-project-type-names").unwrap();
+        std::fs::write(
+            root.join("Types.csproj"),
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("Types.cs"),
+            "namespace Demo { public enum EnumRow { A } public interface InterfaceRow {} public delegate int DelegateRow(int value); }",
+        )
+        .unwrap();
+        use_shapes(&root);
+
+        let src = "using EnumRow = System.Collections.Generic.List<int>;\n\
+                   using InterfaceRow = System.Collections.Generic.List<int>;\n\
+                   using DelegateRow = System.Collections.Generic.List<int>;\n\
+                   namespace Demo { public static class Api {\n\
+                   public static EnumRow EnumEcho(EnumRow row) => row;\n\
+                   public static InterfaceRow InterfaceEcho(InterfaceRow row) => row;\n\
+                   public static DelegateRow DelegateEcho(DelegateRow row) => row;\n\
+                   } }";
+        let fns = exports("Api.cs", src);
+        for name in ["EnumEcho", "InterfaceEcho", "DelegateEcho"] {
+            let f = fns.iter().find(|f| f.name == name).unwrap();
+            assert_eq!(f.params[0].ts_type, "unknown", "{name}: {f:?}");
+            assert_eq!(f.returns, "unknown", "{name}: {f:?}");
+            assert!(f.blocker.is_some(), "{name}: {f:?}");
+        }
+
+        SHAPES.with(|shapes| shapes.borrow_mut().clear());
+        PROJECT_TYPE_NAMES.with(|names| names.borrow_mut().clear());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ambiguous_or_unsupported_using_aliases_keep_the_old_refusal() {
+        let shadowed = "using System.Collections.Generic;\n\
+                        using Row = List<int>;\n\
+                        public class Row { private Row() {} }\n\
+                        public static class Api { public static Row Echo(Row row) => row; }";
+        let f = &exports("Api.cs", shadowed)[0];
+        assert_eq!(f.params[0].ts_type, "unknown");
+        assert_eq!(f.returns, "unknown");
+        assert!(
+            f.blocker
+                .as_deref()
+                .is_some_and(|reason| reason.contains("type `Row`")),
+            "{f:?}"
+        );
+
+        let static_only = "using System.Collections.Generic;\n\
+                           using static Demo.Tools;\n\
+                           namespace Demo;\n\
+                           public static class Tools {}\n\
+                           public static class Api { public static List<int> Echo(List<int> row) => row; }";
+        let f = &exports("Api.cs", static_only)[0];
+        assert_eq!(f.params[0].ts_type, "int[]");
+        assert_eq!(f.returns, "int[]");
+        assert_eq!(f.blocker, None);
+
+        let generic = super::super::TypeAlias {
+            name: "L".into(),
+            target: "List<int>".into(),
+            generic: true,
+        };
+        assert_eq!(
+            mapped_type("L", &[generic]).unwrap_err(),
+            "generic type alias `L` is not supported"
+        );
+        let cycle = [
+            super::super::TypeAlias {
+                name: "A".into(),
+                target: "B".into(),
+                generic: false,
+            },
+            super::super::TypeAlias {
+                name: "B".into(),
+                target: "A".into(),
+                generic: false,
+            },
+        ];
+        assert_eq!(
+            mapped_type("A", &cycle).unwrap_err(),
+            "type alias `A` resolves to `B`: uses the type `B`"
+        );
+    }
+
+    #[test]
+    fn refused_alias_target_names_the_alias_and_no_alias_uses_the_old_path() {
+        let src = "using Money = decimal;\n\
+                   public static class Api { public static Money Echo(Money value) => value; }";
+        let f = &exports("Api.cs", src)[0];
+        assert_eq!(f.params[0].ts_type, "unknown");
+        assert_eq!(f.returns, "unknown");
+        assert_eq!(
+            f.blocker.as_deref(),
+            Some(
+                "type alias `Money` resolves to `decimal`: uses `decimal`, a 128-bit decimal no JSON number keeps exactly"
+            )
+        );
+
+        for ty in ["List<int>", "int?", "decimal", "Dictionary<string, int>"] {
+            assert_eq!(mapped_type(ty, &[]), csharp_to_ts(ty), "{ty}");
+        }
+    }
+
+    #[test]
+    fn csharp_bridge_resolves_a_same_file_using_alias() {
+        let tuple_exports = exports(
+            "TupleDemo.cs",
+            "using System.Collections.Generic;\nusing Row = System.Collections.Generic.List<int>;\n\
+             public static class Tuples {\n\
+             public static void Alias((Row Items, int Count) t) { t.Count = 1; }\n\
+             public static void Direct((List<int> Items, int Count) t) { t.Count = 1; }\n\
+             }",
+        );
+        let alias = tuple_exports.iter().find(|f| f.name == "Alias").unwrap();
+        let direct = tuple_exports.iter().find(|f| f.name == "Direct").unwrap();
+        assert_eq!(alias.mutates, direct.mutates);
+        assert!(alias.mutates.is_empty());
+
+        let root = crate::app::temp_dir("csharp-using-alias").unwrap();
+        std::fs::write(
+            root.join("AliasDemo.csproj"),
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("AliasDemo.cs"),
+            "using System.Collections.Generic;\nusing Row = System.Collections.Generic.List<int>;\n\nnamespace AliasDemo;\n\npublic static class Rows\n{\n    public static Row Echo(Row row) => row;\n    public static int Add(Row row) { row.Add(1); return row.Count; }\n    public static int DirectAdd(List<int> row) { row.Add(1); return row.Count; }\n}\n",
+        )
+        .unwrap();
+
+        let report = crate::analyze::analyze_lang(&root, super::super::Lang::Csharp).unwrap();
+        let unit = report
+            .units
+            .iter()
+            .find(|unit| unit.files.iter().any(|file| file == "AliasDemo.cs"))
+            .unwrap();
+        assert_eq!((unit.exports, unit.bridgeable), (3, 3), "{unit:?}");
+        assert_eq!(unit.status, crate::analyze::Status::Ready, "{unit:?}");
+
+        let out = root.join("out");
+        let outcome = crate::bridge::bridge(&crate::bridge::Options {
+            root: &root,
+            unit: "AliasDemo.cs",
+            kind: None,
+            out: Some(out.clone()),
+            name: Some("csharp-alias-rs".into()),
+            force: false,
+            keep: Vec::new(),
+            lang: None,
+            batch: Vec::new(),
+            as_json: Vec::new(),
+            allocator: crate::bridge::Allocator::default(),
+        })
+        .unwrap();
+        assert_eq!(outcome.exports, ["Echo", "Add", "DirectAdd"]);
+        let manifest = crate::bridge::Manifest::load(&out).unwrap();
+        let echo = manifest.exports.iter().find(|f| f.name == "Echo").unwrap();
+        assert_eq!(echo.params[0].ts_type, "int[]");
+        assert_eq!(echo.params[0].native_type.as_deref(), Some("Row"));
+        assert_eq!(echo.returns, "int[]");
+        assert_eq!(echo.native_return.as_deref(), Some("Row"));
+        let add = manifest.exports.iter().find(|f| f.name == "Add").unwrap();
+        let direct = manifest
+            .exports
+            .iter()
+            .find(|f| f.name == "DirectAdd")
+            .unwrap();
+        assert_eq!(add.mutates, direct.mutates);
+        assert_eq!(add.mutates, ["row"]);
+        let port = std::fs::read_to_string(out.join("src/port.rs")).unwrap();
+        assert!(
+            port.contains("pub fn echo(row: Vec<i64>) -> Result<Vec<i64>, String>"),
+            "{port}"
+        );
+        assert!(port.contains("pub fn add(row: &mut Vec<i64>)"), "{port}");
+        let wrapper =
+            std::fs::read_to_string(out.join(crate::codegen_csharp::wrapper_path(&manifest)))
+                .unwrap();
+        assert!(
+            wrapper.contains("using Row = System.Collections.Generic.List<int>;")
+                && wrapper.contains("public static Row Echo(Row row)")
+                && wrapper.contains("WriteBack(row,"),
+            "{wrapper}"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn csharp_bridge_refuses_conflicting_aliases_across_unit_files() {
+        let root = crate::app::temp_dir("csharp-conflicting-unit-aliases").unwrap();
+        std::fs::write(
+            root.join("Aliases.csproj"),
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>\n",
+        )
+        .unwrap();
+        std::fs::create_dir(root.join("Api")).unwrap();
+        std::fs::write(
+            root.join("Api/A.cs"),
+            "using Row = System.Collections.Generic.List<int>;\n\
+             public static class A {\n\
+             public static Row EchoInts(Row row) => row;\n\
+             public static int One(int value) => value;\n\
+             }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("Api/B.cs"),
+            "using Row = System.Collections.Generic.List<string>;\n\
+             public static class B {\n\
+             public static Row EchoStrings(Row row) => row;\n\
+             public static int Two(int value) => value;\n\
+             }\n",
+        )
+        .unwrap();
+
+        let report = crate::analyze::analyze_lang(&root, super::super::Lang::Csharp).unwrap();
+        let unit = report
+            .units
+            .iter()
+            .find(|unit| unit.files.iter().any(|file| file == "Api/A.cs"))
+            .unwrap();
+        assert_eq!((unit.exports, unit.bridgeable), (4, 2), "{unit:?}");
+
+        let out = root.join("out");
+        let outcome = crate::bridge::bridge(&crate::bridge::Options {
+            root: &root,
+            unit: &unit.id,
+            kind: None,
+            out: Some(out.clone()),
+            name: Some("csharp-aliases-rs".into()),
+            force: false,
+            keep: Vec::new(),
+            lang: None,
+            batch: Vec::new(),
+            as_json: Vec::new(),
+            allocator: crate::bridge::Allocator::default(),
+        })
+        .unwrap();
+        assert_eq!(outcome.exports, ["One", "Two"]);
+        let manifest = crate::bridge::Manifest::load(&out).unwrap();
+        let wrapper =
+            std::fs::read_to_string(out.join(crate::codegen_csharp::wrapper_path(&manifest)))
+                .unwrap();
+        assert_eq!(wrapper.matches("using Row =").count(), 0, "{wrapper}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn csharp_bridge_keeps_file_alias_scope_separate_in_merged_wrapper() {
+        let root = crate::app::temp_dir("csharp-file-alias-scope").unwrap();
+        std::fs::write(
+            root.join("Aliases.csproj"),
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>\n",
+        )
+        .unwrap();
+        std::fs::create_dir(root.join("Api")).unwrap();
+        std::fs::write(
+            root.join("Api/A.cs"),
+            "using Row = System.Collections.Generic.List<int>;\n\
+             using String = System.Int32;\n\
+             public static class A { public static Row EchoRow(Row x) => x; }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("Api/B.cs"),
+            "using System;\n\
+             public static class B { public static String EchoString(String x) => x; }\n",
+        )
+        .unwrap();
+
+        let report = crate::analyze::analyze_lang(&root, super::super::Lang::Csharp).unwrap();
+        let unit = report
+            .units
+            .iter()
+            .find(|unit| unit.files.iter().any(|file| file == "Api/A.cs"))
+            .unwrap();
+        assert_eq!((unit.exports, unit.bridgeable), (2, 2), "{unit:?}");
+
+        let out = root.join("out");
+        let outcome = crate::bridge::bridge(&crate::bridge::Options {
+            root: &root,
+            unit: &unit.id,
+            kind: None,
+            out: Some(out.clone()),
+            name: Some("csharp-aliases-rs".into()),
+            force: false,
+            keep: Vec::new(),
+            lang: None,
+            batch: Vec::new(),
+            as_json: Vec::new(),
+            allocator: crate::bridge::Allocator::default(),
+        })
+        .unwrap();
+        assert_eq!(outcome.exports, ["EchoRow", "EchoString"]);
+        let manifest = crate::bridge::Manifest::load(&out).unwrap();
+        let wrapper =
+            std::fs::read_to_string(out.join(crate::codegen_csharp::wrapper_path(&manifest)))
+                .unwrap();
+        assert!(wrapper.contains("using Row ="), "{wrapper}");
+        assert!(!wrapper.contains("using String ="), "{wrapper}");
+
+        std::fs::remove_dir_all(&out).unwrap();
+        std::fs::write(
+            root.join("Api/A.cs"),
+            "using Row = System.Collections.Generic.List<int>;\n\
+             using String = System.Int32;\n\
+             public static class A {\n\
+             public static Row EchoRow(Row x) => x;\n\
+             public static String Width(Row x) => x.Count;\n\
+             }\n",
+        )
+        .unwrap();
+
+        let report = crate::analyze::analyze_lang(&root, super::super::Lang::Csharp).unwrap();
+        let unit = report
+            .units
+            .iter()
+            .find(|unit| unit.files.iter().any(|file| file == "Api/A.cs"))
+            .unwrap();
+        assert_eq!((unit.exports, unit.bridgeable), (3, 2), "{unit:?}");
+
+        let outcome = crate::bridge::bridge(&crate::bridge::Options {
+            root: &root,
+            unit: &unit.id,
+            kind: None,
+            out: Some(out.clone()),
+            name: Some("csharp-aliases-rs".into()),
+            force: false,
+            keep: Vec::new(),
+            lang: None,
+            batch: Vec::new(),
+            as_json: Vec::new(),
+            allocator: crate::bridge::Allocator::default(),
+        })
+        .unwrap();
+        assert_eq!(outcome.exports, ["EchoRow", "EchoString"]);
+        let manifest = crate::bridge::Manifest::load(&out).unwrap();
+        let wrapper =
+            std::fs::read_to_string(out.join(crate::codegen_csharp::wrapper_path(&manifest)))
+                .unwrap();
+        assert!(wrapper.contains("using Row ="), "{wrapper}");
+        assert!(!wrapper.contains("using String ="), "{wrapper}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn namespace_alias_does_not_exempt_unrelated_file_signature_from_capture() {
+        let root = crate::app::temp_dir("csharp-namespace-alias-capture").unwrap();
+        std::fs::write(
+            root.join("Aliases.csproj"),
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>\n",
+        )
+        .unwrap();
+        std::fs::create_dir(root.join("Api")).unwrap();
+        std::fs::write(
+            root.join("Api/A.cs"),
+            "using String = System.Int32;\n\
+             public static class A { public static String Width(String x) => x; }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("Api/B.cs"),
+            "using System;\n\
+             public static class B { public static String Echo(String x) => x; }\n\
+             namespace N { using String = System.Int32; }\n",
+        )
+        .unwrap();
+
+        let report = crate::analyze::analyze_lang(&root, super::super::Lang::Csharp).unwrap();
+        let unit = report
+            .units
+            .iter()
+            .find(|unit| unit.files.iter().any(|file| file == "Api/A.cs"))
+            .unwrap();
+        assert_eq!((unit.exports, unit.bridgeable), (2, 1), "{unit:?}");
+
+        let out = root.join("out");
+        let outcome = crate::bridge::bridge(&crate::bridge::Options {
+            root: &root,
+            unit: &unit.id,
+            kind: None,
+            out: Some(out.clone()),
+            name: Some("csharp-aliases-rs".into()),
+            force: false,
+            keep: Vec::new(),
+            lang: None,
+            batch: Vec::new(),
+            as_json: Vec::new(),
+            allocator: crate::bridge::Allocator::default(),
+        })
+        .unwrap();
+        assert_eq!(outcome.exports, ["Echo"]);
+        let manifest = crate::bridge::Manifest::load(&out).unwrap();
+        let echo = manifest.exports.iter().find(|f| f.name == "Echo").unwrap();
+        assert_eq!(echo.params[0].ts_type, "string");
+        assert_eq!(echo.returns, "string");
+        let wrapper =
+            std::fs::read_to_string(out.join(crate::codegen_csharp::wrapper_path(&manifest)))
+                .unwrap();
+        assert!(!wrapper.contains("using String ="), "{wrapper}");
+        assert!(
+            wrapper.contains("public static String Echo(String x)"),
+            "{wrapper}"
+        );
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn csharp_bridge_refuses_alias_conflicting_with_namespace_alias_in_another_file() {
+        let root = crate::app::temp_dir("csharp-conflicting-namespace-aliases").unwrap();
+        std::fs::write(
+            root.join("Aliases.csproj"),
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>\n",
+        )
+        .unwrap();
+        std::fs::create_dir(root.join("Api")).unwrap();
+        std::fs::write(
+            root.join("Api/A.cs"),
+            "using Row = System.Collections.Generic.List<int>;\n\
+             public static class A { public static Row Echo(Row row) => row; }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("Api/B.cs"),
+            "namespace Demo {\n\
+             using Row = System.Collections.Generic.List<string>;\n\
+             public static class B { public static int One(int value) => value; }\n\
+             }\n",
+        )
+        .unwrap();
+
+        let report = crate::analyze::analyze_lang(&root, super::super::Lang::Csharp).unwrap();
+        let unit = report
+            .units
+            .iter()
+            .find(|unit| unit.files.iter().any(|file| file == "Api/A.cs"))
+            .unwrap();
+        assert_eq!((unit.exports, unit.bridgeable), (2, 1), "{unit:?}");
+
+        let out = root.join("out");
+        let outcome = crate::bridge::bridge(&crate::bridge::Options {
+            root: &root,
+            unit: &unit.id,
+            kind: None,
+            out: Some(out),
+            name: Some("csharp-aliases-rs".into()),
+            force: false,
+            keep: Vec::new(),
+            lang: None,
+            batch: Vec::new(),
+            as_json: Vec::new(),
+            allocator: crate::bridge::Allocator::default(),
+        })
+        .unwrap();
+        assert_eq!(outcome.exports, ["One"]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn csharp_bridge_refuses_alias_conflicting_with_project_global_alias() {
+        let root = crate::app::temp_dir("csharp-global-alias-collision").unwrap();
+        std::fs::write(
+            root.join("Aliases.csproj"),
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("Globals.cs"),
+            "global using Row = System.Int32;\n",
+        )
+        .unwrap();
+        std::fs::create_dir(root.join("Api")).unwrap();
+        std::fs::write(
+            root.join("Api/B.cs"),
+            "using Values = System.Collections.Generic.List<int>;\n\
+             namespace Demo {\n\
+             using Row = System.String;\n\
+             public static class B {\n\
+             public static Values Echo(Values xs) => xs;\n\
+             public static Row Keep(Row value) => value;\n\
+             } }\n",
+        )
+        .unwrap();
+
+        let report = crate::analyze::analyze_lang(&root, super::super::Lang::Csharp).unwrap();
+        let unit = report
+            .units
+            .iter()
+            .find(|unit| unit.files.iter().any(|file| file == "Api/B.cs"))
+            .unwrap();
+        assert_eq!((unit.exports, unit.bridgeable), (2, 1), "{unit:?}");
+
+        let out = root.join("out");
+        let outcome = crate::bridge::bridge(&crate::bridge::Options {
+            root: &root,
+            unit: &unit.id,
+            kind: None,
+            out: Some(out.clone()),
+            name: Some("csharp-aliases-rs".into()),
+            force: false,
+            keep: Vec::new(),
+            lang: None,
+            batch: Vec::new(),
+            as_json: Vec::new(),
+            allocator: crate::bridge::Allocator::default(),
+        })
+        .unwrap();
+        assert_eq!(outcome.exports, ["Echo"]);
+        let manifest = crate::bridge::Manifest::load(&out).unwrap();
+        let wrapper =
+            std::fs::read_to_string(out.join(crate::codegen_csharp::wrapper_path(&manifest)))
+                .unwrap();
+        assert!(wrapper.contains("using Values ="), "{wrapper}");
+        assert!(!wrapper.contains("using Row ="), "{wrapper}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn csharp_bridge_refuses_escaped_alias_conflicting_with_project_global_alias() {
+        let root = crate::app::temp_dir("csharp-escaped-global-alias-collision").unwrap();
+        std::fs::write(
+            root.join("Aliases.csproj"),
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("Globals.cs"),
+            "global using Row = System.Int32;\n",
+        )
+        .unwrap();
+        std::fs::create_dir(root.join("Api")).unwrap();
+        std::fs::write(
+            root.join("Api/B.cs"),
+            "using Values = System.Collections.Generic.List<int>;\n\
+             namespace Demo {\n\
+             using @Row = System.String;\n\
+             public static class B {\n\
+             public static Values Echo(Values xs) => xs;\n\
+             public static @Row Keep(@Row value) => value;\n\
+             } }\n",
+        )
+        .unwrap();
+
+        let report = crate::analyze::analyze_lang(&root, super::super::Lang::Csharp).unwrap();
+        let unit = report
+            .units
+            .iter()
+            .find(|unit| unit.files.iter().any(|file| file == "Api/B.cs"))
+            .unwrap();
+        assert_eq!((unit.exports, unit.bridgeable), (2, 1), "{unit:?}");
+
+        let out = root.join("out");
+        let outcome = crate::bridge::bridge(&crate::bridge::Options {
+            root: &root,
+            unit: &unit.id,
+            kind: None,
+            out: Some(out.clone()),
+            name: Some("csharp-aliases-rs".into()),
+            force: false,
+            keep: Vec::new(),
+            lang: None,
+            batch: Vec::new(),
+            as_json: Vec::new(),
+            allocator: crate::bridge::Allocator::default(),
+        })
+        .unwrap();
+        assert_eq!(outcome.exports, ["Echo"]);
+        let manifest = crate::bridge::Manifest::load(&out).unwrap();
+        let wrapper =
+            std::fs::read_to_string(out.join(crate::codegen_csharp::wrapper_path(&manifest)))
+                .unwrap();
+        assert!(wrapper.contains("using Values ="), "{wrapper}");
+        assert!(!wrapper.contains("using @Row ="), "{wrapper}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn csharp_bridge_parses_whitespace_between_using_keywords() {
+        let root = crate::app::temp_dir("csharp-whitespace-alias-collision").unwrap();
+        std::fs::write(
+            root.join("Aliases.csproj"),
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>\n",
+        )
+        .unwrap();
+        std::fs::create_dir(root.join("Api")).unwrap();
+        std::fs::write(
+            root.join("Api/A.cs"),
+            "global\tusing Shared = System.Int32;\n\
+             using ValuesA = System.Collections.Generic.List<int>;\n\
+             namespace Alpha {\n\
+             using Row = System.Int32;\n\
+             public static class A { public static ValuesA Echo(ValuesA xs) => xs; }\n\
+             }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("Api/B.cs"),
+            "using ValuesB = System.Collections.Generic.List<int>;\n\
+             namespace Demo {\n\
+             using\tRow = System.String;\n\
+             public static class B { public static ValuesB ValuesEcho(ValuesB xs) => xs; }\n\
+             }\n",
+        )
+        .unwrap();
+
+        let report = crate::analyze::analyze_lang(&root, super::super::Lang::Csharp).unwrap();
+        let unit = report
+            .units
+            .iter()
+            .find(|unit| unit.files.iter().any(|file| file == "Api/A.cs"))
+            .unwrap();
+        assert_eq!((unit.exports, unit.bridgeable), (2, 2), "{unit:?}");
+
+        let out = root.join("out");
+        let outcome = crate::bridge::bridge(&crate::bridge::Options {
+            root: &root,
+            unit: &unit.id,
+            kind: None,
+            out: Some(out.clone()),
+            name: Some("csharp-aliases-rs".into()),
+            force: false,
+            keep: Vec::new(),
+            lang: None,
+            batch: Vec::new(),
+            as_json: Vec::new(),
+            allocator: crate::bridge::Allocator::default(),
+        })
+        .unwrap();
+        assert_eq!(outcome.exports, ["Echo", "ValuesEcho"]);
+        let manifest = crate::bridge::Manifest::load(&out).unwrap();
+        let wrapper =
+            std::fs::read_to_string(out.join(crate::codegen_csharp::wrapper_path(&manifest)))
+                .unwrap();
+        assert!(wrapper.contains("using ValuesA ="), "{wrapper}");
+        assert!(wrapper.contains("using ValuesB ="), "{wrapper}");
+        assert!(!wrapper.contains("global\tusing Shared"), "{wrapper}");
+        assert!(!wrapper.contains("using Row ="), "{wrapper}");
+        assert!(!wrapper.contains("using\tRow ="), "{wrapper}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn csharp_bridge_accepts_identical_aliases_across_unit_files() {
+        let root = crate::app::temp_dir("csharp-identical-unit-aliases").unwrap();
+        std::fs::write(
+            root.join("Aliases.csproj"),
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>\n",
+        )
+        .unwrap();
+        std::fs::create_dir(root.join("Api")).unwrap();
+        for (file, class, method, alias) in [
+            (
+                "A.cs",
+                "A",
+                "EchoA",
+                "using Row = System.Collections.Generic.List<int>;",
+            ),
+            (
+                "B.cs",
+                "B",
+                "EchoB",
+                "using Row=System.Collections.Generic.List<int>;",
+            ),
+        ] {
+            std::fs::write(
+                root.join("Api").join(file),
+                format!(
+                    "{alias}\n\
+                     public static class {class} {{ public static Row {method}(Row row) => row; }}\n"
+                ),
+            )
+            .unwrap();
+        }
+
+        let report = crate::analyze::analyze_lang(&root, super::super::Lang::Csharp).unwrap();
+        let unit = report
+            .units
+            .iter()
+            .find(|unit| unit.files.iter().any(|file| file == "Api/A.cs"))
+            .unwrap();
+        assert_eq!((unit.exports, unit.bridgeable), (2, 2), "{unit:?}");
+
+        let out = root.join("out");
+        let outcome = crate::bridge::bridge(&crate::bridge::Options {
+            root: &root,
+            unit: &unit.id,
+            kind: None,
+            out: Some(out.clone()),
+            name: Some("csharp-aliases-rs".into()),
+            force: false,
+            keep: Vec::new(),
+            lang: None,
+            batch: Vec::new(),
+            as_json: Vec::new(),
+            allocator: crate::bridge::Allocator::default(),
+        })
+        .unwrap();
+        assert_eq!(outcome.exports, ["EchoA", "EchoB"]);
+        let manifest = crate::bridge::Manifest::load(&out).unwrap();
+        let wrapper =
+            std::fs::read_to_string(out.join(crate::codegen_csharp::wrapper_path(&manifest)))
+                .unwrap();
+        assert_eq!(
+            wrapper
+                .lines()
+                .filter(|line| line.starts_with("using Row"))
+                .count(),
+            1,
+            "{wrapper}"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn csharp_bridge_deduplicates_escaped_and_bare_identical_aliases() {
+        let root = crate::app::temp_dir("csharp-identical-escaped-unit-aliases").unwrap();
+        std::fs::write(
+            root.join("Aliases.csproj"),
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>\n",
+        )
+        .unwrap();
+        std::fs::create_dir(root.join("Api")).unwrap();
+        for (file, class, method, alias) in [
+            (
+                "A.cs",
+                "A",
+                "EchoA",
+                "using Row = System.Collections.Generic.List<int>;",
+            ),
+            (
+                "B.cs",
+                "B",
+                "EchoB",
+                "using @Row=System.Collections.Generic.List<int>;",
+            ),
+        ] {
+            std::fs::write(
+                root.join("Api").join(file),
+                format!(
+                    "{alias}\n\
+                     public static class {class} {{ public static @Row {method}(@Row row) => row; }}\n"
+                ),
+            )
+            .unwrap();
+        }
+
+        let report = crate::analyze::analyze_lang(&root, super::super::Lang::Csharp).unwrap();
+        let unit = report
+            .units
+            .iter()
+            .find(|unit| unit.files.iter().any(|file| file == "Api/A.cs"))
+            .unwrap();
+        assert_eq!((unit.exports, unit.bridgeable), (2, 2), "{unit:?}");
+
+        let out = root.join("out");
+        let outcome = crate::bridge::bridge(&crate::bridge::Options {
+            root: &root,
+            unit: &unit.id,
+            kind: None,
+            out: Some(out.clone()),
+            name: Some("csharp-aliases-rs".into()),
+            force: false,
+            keep: Vec::new(),
+            lang: None,
+            batch: Vec::new(),
+            as_json: Vec::new(),
+            allocator: crate::bridge::Allocator::default(),
+        })
+        .unwrap();
+        assert_eq!(outcome.exports, ["EchoA", "EchoB"]);
+        let manifest = crate::bridge::Manifest::load(&out).unwrap();
+        let wrapper =
+            std::fs::read_to_string(out.join(crate::codegen_csharp::wrapper_path(&manifest)))
+                .unwrap();
+        assert_eq!(
+            wrapper
+                .lines()
+                .filter(|line| line.starts_with("using Row"))
+                .count(),
+            1,
+            "{wrapper}"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn a_nested_or_named_tuple_element_keeps_its_type() {
