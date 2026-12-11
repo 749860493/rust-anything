@@ -84,7 +84,7 @@ export default function Pricing() {
               'Every private skill, and new ones as they ship',
               'Fixes for the output mismatches diff finds',
               'Claude Code, Codex and any MCP client',
-              '14-day money-back guarantee',
+              '7 days free, then 14-day money-back guarantee',
             ]}
           />
           <div className="mt-auto pt-7">
