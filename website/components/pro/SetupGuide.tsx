@@ -49,6 +49,23 @@ const TABS: { key: Client; label: string }[] = [
   { key: 'vscode', label: 'VS Code' },
 ]
 
+function agentPrompt(key: string) {
+  return `Set up the Rust Anything Pro MCP server for me.
+
+- Name: rust-anything-pro
+- Transport: streamable HTTP
+- URL: ${MCP_URL}
+- Header: Authorization: Bearer ${key}
+
+Add it with your own MCP setup, for every project (user scope), not just this folder:
+- Claude Code: claude mcp add --transport http --scope user rust-anything-pro ${MCP_URL} --header "Authorization: Bearer ${key}"
+- Codex: put the key in RUST_ANYTHING_PRO_KEY in my shell profile, then: codex mcp add rust-anything-pro --url ${MCP_URL} --bearer-token-env-var RUST_ANYTHING_PRO_KEY
+- Cursor: add it under mcpServers in ~/.cursor/mcp.json
+- VS Code: add it under servers in my user MCP configuration, with type "http"
+
+Keep any servers that are already there. Do not commit the key to git. When it is added, tell me if I need to restart you, then call crate_lookup for the npm package express and show me what it returns.`
+}
+
 const CHECK_PROMPT = 'Use rust-anything-pro to look up the npm package express.'
 const KEY_SHAPE = /^RA_PRO-[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/i
 
@@ -69,6 +86,30 @@ function Step({ n, title, done, last, children }: { n: number; title: string; do
         <div className="mt-3">{children}</div>
       </div>
     </li>
+  )
+}
+
+function PromptButton({ text, disabled }: { text: string; disabled: boolean }) {
+  const [copied, setCopied] = useState(false)
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      title={disabled ? 'Paste your key in step 1 first' : undefined}
+      onClick={() =>
+        navigator.clipboard?.writeText(text).then(
+          () => {
+            setCopied(true)
+            setTimeout(() => setCopied(false), 1800)
+          },
+          () => {},
+        )
+      }
+      className="inline-flex w-full items-center justify-center gap-1.5 rounded-[3px] bg-rust px-3.5 py-2 sm:w-auto text-sm font-semibold text-white hover:bg-rust/85 disabled:cursor-not-allowed disabled:opacity-40 dark:text-[#160a04]"
+    >
+      {copied ? <CheckIcon /> : <CopyIcon />}
+      {copied ? 'Copied' : disabled ? 'Add your key first' : 'Copy prompt'}
+    </button>
   )
 }
 
@@ -126,6 +167,16 @@ export default function SetupGuide() {
       </Step>
 
       <Step n={2} title="Add the server to your agent">
+        <div className="mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-rust/50 bg-rust/5 px-4 py-3">
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-semibold">Easiest: let your agent do it</p>
+            <p className="mt-0.5 text-xs text-muted">
+              Copy this prompt into Claude Code, Codex, Cursor or VS Code. It adds the server with your key and checks it works.
+            </p>
+          </div>
+          <PromptButton text={agentPrompt(trimmed || PLACEHOLDER)} disabled={!valid} />
+        </div>
+        <p className="mb-2 text-xs text-muted">Or set it up yourself:</p>
         <div className="overflow-hidden rounded-lg border border-line bg-screen text-screen-fg">
           <div className="flex flex-wrap items-center gap-1 border-b border-white/10 px-2 py-1.5" role="tablist" aria-label="Your agent">
             {TABS.map((t) => (
