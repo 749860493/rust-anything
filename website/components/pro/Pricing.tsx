@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { CHECKOUT_URL } from '../../lib/pro'
 
 type Billing = 'monthly' | 'yearly'
 
@@ -105,14 +106,14 @@ export default function Pricing() {
           />
           <div className="mt-auto pt-7">
             <a
-              href="#pro"
+              href={CHECKOUT_URL}
               className="block rounded-[3px] bg-rust px-4 py-2.5 text-center text-sm font-semibold text-white hover:bg-rust/85 dark:text-[#160a04]"
             >
-              Join the Pro waitlist
+              Get Pro
             </a>
             <p className="mt-3 text-center text-xs text-muted">
               Waitlist price: <s>${PRO.monthly}</s> <span className="font-semibold text-fg">${EARLY} a month</span> for as
-              long as you stay subscribed.
+              long as you stay subscribed. Use the code from your waitlist email.
             </p>
           </div>
         </div>

@@ -1,6 +1,7 @@
 import Navbar from '../../components/site/Navbar' with { island: 'load' }
 import WaitlistForm from '../../components/pro/WaitlistForm' with { island: 'visible' }
 import Pricing from '../../components/pro/Pricing' with { island: 'visible' }
+import { CHECKOUT_URL, MCP_URL, PORTAL_URL } from '../../lib/pro'
 import LookupDemo from '../../components/pro/LookupDemo'
 import Faq from '../../components/pro/Faq'
 import Footer from '../../components/site/Footer'
@@ -43,8 +44,8 @@ export default function Pro() {
                 and open source.
               </p>
               <div className="mt-7 flex flex-wrap gap-3">
-                <a href="#pro" className={primaryButton}>
-                  Join the Pro waitlist
+                <a href={CHECKOUT_URL} className={primaryButton}>
+                  Get Pro
                 </a>
                 <a href="#pricing-title" className={secondaryButton}>
                   See pricing
@@ -56,14 +57,52 @@ export default function Pro() {
 
           <Pricing />
 
+          <section aria-labelledby="after-title" className="mt-16">
+            <h2 id="after-title" className="font-display text-2xl font-semibold tracking-[-0.01em]">
+              After you buy
+            </h2>
+            <ol className="mt-6 grid gap-6 md:grid-cols-[1fr_1.5fr_1fr]">
+              <li>
+                <p className="font-semibold">1. Copy your key</p>
+                <p className="mt-1.5 text-sm text-muted">
+                  It starts with <code className="font-mono text-fg">RA_PRO-</code>. You see it right after checkout, and
+                  any time in the{' '}
+                  <a className="underline hover:text-fg" href={PORTAL_URL}>
+                    customer portal
+                  </a>
+                  .
+                </p>
+              </li>
+              <li>
+                <p className="font-semibold">2. Add the server once</p>
+                <p className="mt-1.5 text-sm text-muted">One command in Claude Code, with your key in place of the placeholder:</p>
+                <pre className="mt-2 overflow-x-auto rounded-[3px] bg-screen px-3 py-2.5 font-mono text-xs leading-relaxed text-screen-fg">
+                  {`claude mcp add --transport http \\\n  --scope user rust-anything-pro \\\n  ${MCP_URL} \\\n  --header "Authorization: Bearer RA_PRO-…"`}
+                </pre>
+                <p className="mt-2 text-sm text-muted">
+                  <a className="underline hover:text-fg" href="/pro/setup">
+                    Setup for Codex, Cursor and VS Code
+                  </a>
+                </p>
+              </li>
+              <li>
+                <p className="font-semibold">3. Port as usual</p>
+                <p className="mt-1.5 text-sm text-muted">
+                  Keep using the free Rust Anything CLI. Your agent now asks the Pro server which crate to use and what
+                  behaves differently before it writes each unit.
+                </p>
+              </li>
+            </ol>
+          </section>
+
           <div className="mt-16 grid gap-6 md:grid-cols-[1.4fr_1fr]">
             <section id="pro" aria-labelledby="pro-title" className="scroll-mt-24 flex flex-col rounded-xl border border-line bg-card p-6 sm:p-7">
               <h2 id="pro-title" className="font-display text-2xl font-semibold">
                 Join the Pro waitlist
               </h2>
               <p className="mt-2 mb-5 text-sm text-muted">
-                Waitlist members get Pro at $9 a month for as long as they stay subscribed. One email when it opens,
-                nothing else.
+                Waitlist members get Pro at $9 a month for as long as they stay subscribed. Join and we'll email you the
+                code, nothing else.
               </p>
               <div className="mt-auto">
                 <WaitlistForm
@@ -71,7 +110,7 @@ export default function Pro() {
                   noteLabel="What are you porting?"
                   notePlaceholder="A Node CLI, a Python service…"
                   button="Join the Pro waitlist"
-                  done="You're on the Pro waitlist. We'll email you once when it opens."
+                  done="You're on the Pro waitlist. We'll email you the $9 code."
                 />
               </div>
             </section>
@@ -100,7 +139,11 @@ export default function Pro() {
           <Faq />
 
           <p className="mt-8 text-sm text-muted">
-            No payment now. Your email is only used to tell you when Pro opens. Questions:{' '}
+            Joining a waitlist costs nothing; your email is only used for that one message. Bought Pro?{' '}
+            <a className="underline hover:text-fg" href="/pro/setup">
+              Set it up here
+            </a>
+            . Questions:{' '}
             <a className="underline hover:text-fg" href="mailto:hello@rustanything.ai">
               hello@rustanything.ai
             </a>

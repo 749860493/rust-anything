@@ -13,7 +13,7 @@ const FAQ = [
   },
   {
     q: 'Is VAT included?',
-    a: 'Prices are before tax. VAT or sales tax for your country is added at checkout. Payments are handled by Polar, which sends the invoice.',
+    a: 'Yes. The price you see includes VAT or sales tax for your country. Payments are handled by Polar, which sends the invoice.',
   },
   {
     q: 'I maintain an open-source project. Is Pro free?',
