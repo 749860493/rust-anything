@@ -383,6 +383,7 @@ const READ_BY_NAME: &[(&str, &str)] = &[
     ("os", "cpu_count"),
     ("os", "getcwdb"),
     ("os.path", "expanduser"),
+    ("os.path", "expandvars"),
     ("os.path", "abspath"),
     ("os.path", "realpath"),
     ("pathlib", "Path"),
@@ -658,6 +659,7 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
                 | "os.getcwdb"
                 | "getenv"
                 | "os.path.expanduser"
+                | "os.path.expandvars"
                 | "os.path.abspath"
                 | "os.path.realpath"
                 | "os.getpid"
@@ -4950,6 +4952,14 @@ class Reader:
                 Risk::SharedState,
             ),
             (
+                "import os\ndef f(p):\n    return os.path.expandvars(p)\n",
+                Risk::SharedState,
+            ),
+            (
+                "from os.path import expandvars\ndef f(p):\n    return expandvars(p)\n",
+                Risk::SharedState,
+            ),
+            (
                 "import os\ndef f():\n    return os.getcwdb()\n",
                 Risk::SharedState,
             ),
@@ -4969,6 +4979,7 @@ class Reader:
             "from os import *\ndef f():\n    return geteuid()\n",
             "from os import *\ndef f():\n    return getgroups()\n",
             "from os.path import *\ndef f(p):\n    return realpath(p)\n",
+            "from os.path import *\ndef f(p):\n    return expandvars(p)\n",
             "from os import *\ndef f():\n    return getcwdb()\n",
         ] {
             let facts = scan(code);
@@ -4983,6 +4994,7 @@ class Reader:
             "def f(request):\n    return request.environ['PATH_INFO']\n",
             "def f(environ):\n    return environ['PATH_INFO']\n",
             "import os\ndef f(p):\n    return os.path.join(p, 'a')\n",
+            "def expandvars(p):\n    return p\n\ndef f(p):\n    return expandvars(p)\n",
             "from os import environ\ndef f(r):\n    return r.render(environ={})\n",
             "from os import environ\ndef f(r):\n    match r:\n        case Request(environ=v):\n            return v\n",
         ] {

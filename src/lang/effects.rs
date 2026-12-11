@@ -243,6 +243,8 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "Path.cwd(",
             "expanduser(",
             "os.path.expanduser(",
+            // Substitutes variables from `os.environ` (`$VAR`, `${VAR}`, `%VAR%` on Windows).
+            "os.path.expandvars(",
             "os.path.abspath(",
             // A relative path resolves against the working directory, as with `abspath`.
             "os.path.realpath(",

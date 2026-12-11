@@ -264,6 +264,56 @@ fn python_reads_a_function_local_import_only_in_its_function() {
     );
 }
 
+/// `os.path.expandvars` substitutes environment variables from `os.environ`, as Go's
+/// `os.ExpandEnv` and C#'s `Environment.ExpandEnvironmentVariables` do, so every direct or
+/// imported call stays in Python while a local pure `expandvars` helper and `os.path.normpath`
+/// still bridge.
+#[test]
+fn python_keeps_os_path_expandvars_reads() {
+    let (exports, kept) = bridge_one(
+        Lang::Python,
+        "expand.py",
+        "import os\n\n\
+         def expand(p: str) -> str:\n    return os.path.expandvars(p)\n\n\
+         def norm(p: str) -> str:\n    return os.path.normpath(p)\n\n\
+         def expandvars(p: str) -> str:\n    return p.strip()\n",
+    );
+    assert!(
+        kept.iter()
+            .any(|k| k.starts_with("expand: ") && k.contains("reads the environment")),
+        "{kept:?}"
+    );
+    assert_eq!(exports, ["norm", "expandvars"], "kept {kept:?}");
+
+    for (file, source) in [
+        (
+            "star.py",
+            "from os.path import *\n\n\
+             def expand(p: str) -> str:\n    return expandvars(p)\n\n\
+             def twice(n: int) -> int:\n    return n * 2\n",
+        ),
+        (
+            "named.py",
+            "from os.path import expandvars as ev\n\
+             from os import path\n\
+             import os.path as osp\n\n\
+             def by_alias(p: str) -> str:\n    return ev(p)\n\n\
+             def by_path(p: str) -> str:\n    return path.expandvars(p)\n\n\
+             def by_module(p: str) -> str:\n    return osp.expandvars(p)\n\n\
+             def twice(n: int) -> int:\n    return n * 2\n",
+        ),
+    ] {
+        let (exports, kept) = bridge_one(Lang::Python, file, source);
+        assert_eq!(exports, ["twice"], "{file}: kept {kept:?}");
+        assert!(
+            kept.iter()
+                .filter(|k| !k.starts_with("twice"))
+                .all(|k| k.contains("reads the environment")),
+            "{file}: {kept:?}"
+        );
+    }
+}
+
 #[test]
 fn a_method_that_changes_an_argument_or_prints_stays_with_its_class() {
     // The recording follows the arguments of functions, not of methods.

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Python: an export that calls `os.path.expandvars()` (directly or through an import such as
+  `from os.path import expandvars` or `from os.path import *`) stays in Python, and `analyze` lists
+  it as reading shared state, as `os.path.expanduser()` and `os.getenv()` already did. Before,
+  `bridge` scaffolded such an export, so the recording held this machine's environment-expanded
+  path.
 - TypeScript/JavaScript: an export that calls `path.resolve()`, `path.posix.resolve()` or
   `path.win32.resolve()` stays in JS/TS, and `analyze` lists it as reading shared state, as
   `process.cwd()` already did. Before, such an export came out ready and `bridge` scaffolded it,
