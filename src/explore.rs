@@ -747,7 +747,11 @@ pub fn explore(class: &str, domain: Domain, bounds: Bounds, run: &mut Runner) ->
         let lines = run(&cases)?;
         if lines.len() != cases.len() {
             let case_word = if cases.len() == 1 { "case" } else { "cases" };
-            let res_word = if lines.len() == 1 { "result" } else { "results" };
+            let res_word = if lines.len() == 1 {
+                "result"
+            } else {
+                "results"
+            };
             bail!(
                 "state exploration of {class}: {} {case_word} run, {} {res_word} read back",
                 cases.len(),

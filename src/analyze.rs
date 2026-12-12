@@ -2310,7 +2310,12 @@ mod tests {
             .lines()
             .find(|l| l.starts_with("- **Status**"))
             .expect("missing Status bullet in docs/how-it-works.md");
-        for status in [Status::Ready, Status::Caution, Status::Blocked, Status::Keep] {
+        for status in [
+            Status::Ready,
+            Status::Caution,
+            Status::Blocked,
+            Status::Keep,
+        ] {
             let label = format!("`{}`", status.label());
             assert!(
                 bullet.contains(&label),

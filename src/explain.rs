@@ -342,7 +342,11 @@ fn brief(crate_dir: &Path) -> Result<String> {
     }
     for class in &m.classes {
         let methods: Vec<&str> = class.methods.iter().map(|f| f.name.as_str()).collect();
-        let noun = if methods.len() == 1 { "method" } else { "methods" };
+        let noun = if methods.len() == 1 {
+            "method"
+        } else {
+            "methods"
+        };
         let _ = writeln!(
             out,
             "  class {} ({} {noun}: {})   {}:{}",
@@ -673,7 +677,10 @@ mod tests {
         .unwrap();
         let text = brief(&crate_dir).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
-        assert!(text.contains("exports (1):\n  class Counter (1 method: bump)"), "{text}");
+        assert!(
+            text.contains("exports (1):\n  class Counter (1 method: bump)"),
+            "{text}"
+        );
     }
 
     #[test]

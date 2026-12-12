@@ -3241,7 +3241,9 @@ fn map_type(hint: &str, assume_typing_names: bool) -> String {
     };
     match head {
         "str" => "string".into(),
-        "Text" if typing_qualified.is_some() || (abc_qualified.is_none() && assume_typing_names) => {
+        "Text"
+            if typing_qualified.is_some() || (abc_qualified.is_none() && assume_typing_names) =>
+        {
             "string".into()
         }
         "int" => "int".into(),
@@ -4210,10 +4212,7 @@ def mixed(x: Early) -> Later: return x
             "Record<string, int>"
         );
         assert!(to_ts_type("collections.abc.Callable[[int], str]").contains("=>"));
-        assert_eq!(
-            to_ts_type("collections.abc.Text"),
-            "collections.abc.Text"
-        );
+        assert_eq!(to_ts_type("collections.abc.Text"), "collections.abc.Text");
 
         let src = r#"import collections.abc
 

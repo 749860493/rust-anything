@@ -3235,7 +3235,10 @@ mod tests {
             (Lang::Ts, "function f(x){ return process.pid + x }"),
             (Lang::Ts, "function f(x){ return process.argv[1] + x }"),
             (Lang::Ts, "function f(x){ return process.argv0 + x }"),
-            (Lang::Ts, "function f(x){ return process.execArgv.length + x }"),
+            (
+                Lang::Ts,
+                "function f(x){ return process.execArgv.length + x }",
+            ),
             (Lang::Ts, "function f(x){ return process.execPath + x }"),
             (Lang::Ts, "function f(x){ return os.cpus().length * x }"),
             (
