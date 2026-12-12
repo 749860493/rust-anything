@@ -250,12 +250,18 @@ fn agent_settings_with_comments_are_read_and_a_broken_file_is_named() {
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(home.join(".gemini")).unwrap();
     std::fs::create_dir_all(home.join(".config/opencode")).unwrap();
+    std::fs::create_dir_all(home.join(".codex")).unwrap();
     std::fs::write(
         home.join(".gemini/settings.json"),
         "{\n  // my theme\n  \"theme\": \"Dracula\",\n  \"mcpServers\": {\"rust-anything\": {\"command\": \"/old/rust-anything\", \"args\": [\"mcp\"]}},\n}\n",
     )
     .unwrap();
     std::fs::write(home.join(".config/opencode/opencode.json"), "{ \"theme\": ").unwrap();
+    std::fs::write(
+        home.join(".codex/config.toml"),
+        "[mcp_servers.other]\ncommand = \"x\"\nargs = [\"a\",\n",
+    )
+    .unwrap();
     let out = common::cli()
         .args(["doctor", "--json"])
         .env("HOME", &home)
@@ -291,6 +297,21 @@ fn agent_settings_with_comments_are_read_and_a_broken_file_is_named() {
     assert!(
         fix.starts_with("fix the syntax error in ") && fix.contains("setup --agent opencode"),
         "{opencode}"
+    );
+    let codex = row("Codex mcp");
+    assert_eq!(codex["status"], "unknown", "{codex}");
+    let detail = codex["detail"].as_str().unwrap();
+    assert!(!detail.contains('\n'), "{codex}");
+    assert!(
+        detail.starts_with("can't read ")
+            && detail.contains("line 3, column 13")
+            && detail.contains("unclosed array"),
+        "{codex}"
+    );
+    let fix = codex["fix"].as_str().unwrap();
+    assert!(
+        fix.starts_with("fix the syntax error in ") && fix.contains("setup --agent codex"),
+        "{codex}"
     );
 }
 

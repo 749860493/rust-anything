@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `doctor` prints a broken Codex `config.toml` as one line in the `Codex mcp` row, the position and
+  the message (`TOML parse error at line 3, column 13: unclosed array`), so the table and the `fix:`
+  line stay in place. `--json` carries the same line (#2262).
 - `doctor` and `build --profile android` name `ANDROID_NDK_HOME` (or `ANDROID_NDK_ROOT`) when it
   points at a folder that is not a usable NDK, and say to point it at an installed NDK or unset it.
   Before, the error named only the path (#2261).

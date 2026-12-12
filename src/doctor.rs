@@ -1846,11 +1846,11 @@ fn read_entry(agent: Agent, path: &Path) -> Result<Option<Entry>, Unreadable> {
         return Ok(None);
     }
     if agent == Agent::Codex {
-        let doc: toml_edit::DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| {
+        let doc: toml_edit::DocumentMut = text.parse().map_err(|e| {
             Unreadable::Syntax(format!(
                 "can't read {}: {}",
                 path.display(),
-                e.to_string().trim()
+                flatten_error(&e)
             ))
         })?;
         let Some(server) = doc
@@ -1926,6 +1926,21 @@ fn read_entry(agent: Agent, path: &Path) -> Result<Option<Entry>, Unreadable> {
         url: server.get("url").is_some(),
         disabled: false,
     }))
+}
+
+/// One-line summary of a multi-line `toml_edit` error: position and trailing message.
+fn flatten_error(e: &toml_edit::TomlError) -> String {
+    let raw = e.to_string();
+    let lines: Vec<&str> = raw
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    match (lines.first(), lines.last()) {
+        (Some(first), Some(last)) if lines.len() > 1 => format!("{first}: {last}"),
+        (Some(only), _) => (*only).to_string(),
+        (None, _) => String::new(),
+    }
 }
 
 /// The report for people: one line per check, the fix under each problem.
