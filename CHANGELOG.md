@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Kotlin: a function that takes or returns `UInt`, `ULong`, `UShort` or `UByte` stays in Kotlin
+  because "it uses `UInt`, an unsigned type the Java wire cannot carry", not because it "uses the
+  class `UInt`". A function that calls it with an `Int`, such as `low(x.toUInt())`, is now bridged,
+  as a caller of a `Char` function already was. Before, the class reason kept every caller in
+  Kotlin too (#2242).
 - How it works' "Switch a port on and off" names C with PHP, C# and Swift as the languages `enable`
   explains a manual switch for, and its table has a row for running a C unit in Rust alone: link
   the crate's static library in place of the C objects (#2238).

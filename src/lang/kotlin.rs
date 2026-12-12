@@ -469,6 +469,13 @@ fn kotlin_to_ts_inner(t: &str, in_param: bool) -> Result<String, String> {
                 "uses `{head}`, which the Java wire cannot carry yet"
             ));
         }
+        // Kotlin compiles a function that takes or returns an unsigned type under a mangled JVM
+        // name, which the Java wire does not call.
+        "UInt" | "ULong" | "UShort" | "UByte" => {
+            return Err(format!(
+                "uses `{head}`, an unsigned type the Java wire cannot carry"
+            ));
+        }
         "Char" => return Err("uses `Char`, a UTF-16 code unit".into()),
         "CharArray" => return Err("uses `CharArray`, UTF-16 code units".into()),
         "Any" | "Any?" => return Err("takes or returns `Any`: values of any type".into()),
@@ -2258,6 +2265,14 @@ fun stamp(n: Long): Long = System.nanoTime() + n
         for kotlin in ["ByteArray", "ShortArray", "FloatArray"] {
             let reason = kotlin_to_ts(kotlin).unwrap_err();
             assert!(reason.contains("Java wire"), "{kotlin}: {reason}");
+            assert!(!reason.contains("uses the class"), "{kotlin}: {reason}");
+        }
+        // Unsigned types are refused for the wire too, not as a class: a caller that passes an
+        // `Int` is still bridged.
+        for kotlin in ["UInt", "ULong", "UShort", "UByte"] {
+            let reason = kotlin_to_ts(kotlin).unwrap_err();
+            assert!(reason.contains("unsigned type"), "{kotlin}: {reason}");
+            assert!(!crate::lang::is_uses_class(&reason), "{kotlin}: {reason}");
             assert!(!reason.contains("uses the class"), "{kotlin}: {reason}");
         }
         // `CharArray` is UTF-16 code units, like `Char`, and keeps that reason.
