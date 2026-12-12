@@ -11,9 +11,11 @@ profile ──> analyze ──> bridge ──> record ──> port.rs ──> di
                           wrapper    does        write it    case      verdict    production
 ```
 
-The original stays the source of truth: `record` runs it on edge cases (and your own inputs) and
-saves what it returns or throws; `diff` replays every case against the Rust; nothing ships until
-they all match and `gate` passes. Callers keep the original API throughout.
+`record` runs the original on edge cases and your own inputs and saves what each call
+returns or throws. `diff` compares the Rust port against that recording. Before switching
+callers, read the `gate` report for [exceptions and skipped cases](#what-loosens-a-verdict).
+The [two-input walkthrough](examples/first-port.md) shows how to fix a mismatch and
+check the same inputs again. Callers keep the original API throughout.
 
 A whole app goes through the same loop unit by unit, inside a frame that checks the whole
 program ([Port a whole app](whole-apps.md#port-a-whole-app)):
