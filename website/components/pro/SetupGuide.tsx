@@ -33,16 +33,22 @@ const clients = [
   },
   {
     label: 'VS Code',
-    where: 'Run “MCP: Open User Configuration” from the Command Palette',
+    where: 'Merge into ~/.copilot/mcp-config.json on the host running Copilot',
     code: JSON.stringify(
       {
-        inputs: [{ id: 'ra-key', type: 'promptString', description: 'Rust Anything Pro key', password: true }],
-        servers: { [NAME]: { type: 'http', url: MCP_URL, headers: { Authorization: 'Bearer ${input:ra-key}' } } },
+        mcpServers: {
+          [NAME]: {
+            type: 'http',
+            url: MCP_URL,
+            headers: { Authorization: 'Bearer ${RUST_ANYTHING_PRO_KEY}' },
+            tools: ['*'],
+          },
+        },
       },
       null,
       2,
     ),
-    note: 'Merge both inputs and servers with any existing entries. Start the server from “MCP: List Servers” and enter your key in the password prompt.',
+    note: `${ENV_NOTE} For VS Code with GitHub Copilot, set the variable on the host running Copilot. If COPILOT_HOME is set, use its mcp-config.json instead. Keep other mcpServers entries and start a new Copilot session.`,
   },
 ]
 
@@ -69,7 +75,7 @@ export default function SetupGuide() {
           </summary>
           <p>
             Run this in a private terminal. Paste the key at the hidden prompt and press Enter. Launch the client from
-            the same shell. Repeat in each new session. VS Code can prompt you directly instead.
+            the same shell. Repeat in each new shell session.
           </p>
           <pre className="mt-3 rounded-md bg-screen p-4 text-screen-fg whitespace-pre-wrap">
             <code>{`printf 'Pro key: ' && IFS= read -rs RUST_ANYTHING_PRO_KEY && export RUST_ANYTHING_PRO_KEY && printf '\\n'`}</code>

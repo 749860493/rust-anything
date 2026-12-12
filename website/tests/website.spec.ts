@@ -58,7 +58,12 @@ test('setup never asks for a key or copies one into a prompt', async ({ page }) 
     await page.locator('main summary').filter({ hasText: name }).click()
     const snippet = await page.locator('details[name=client][open] code').innerText()
     expect(snippet).toContain('https://mcp.rustanything.ai/mcp')
-    expect(snippet).toContain(name === 'VS Code' ? '${input:ra-key}' : 'RUST_ANYTHING_PRO_KEY')
+    expect(snippet).toContain('RUST_ANYTHING_PRO_KEY')
+    if (name === 'VS Code') {
+      const config = JSON.parse(snippet).mcpServers['rust-anything-pro']
+      expect(config.type).toBe('http')
+      expect(config.headers.Authorization).toBe('Bearer ${RUST_ANYTHING_PRO_KEY}')
+    }
     if (name === 'Cursor' || name === 'VS Code') expect(() => JSON.parse(snippet)).not.toThrow()
   }
   await expect(page.getByText(/Use rust-anything-pro to call crate_lookup/)).toBeVisible()
@@ -92,6 +97,39 @@ test('seller signup requires a positive acknowledgement and preserves failed sub
   await submit.click()
   await expect(page.getByRole('status')).toContainText('seller waitlist')
   expect(requests).toBe(3)
+})
+
+test('desktop and mobile share one theme even when storage is blocked', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'localStorage', {
+      get() {
+        throw new Error('Unavailable')
+      },
+    })
+  })
+  await page.goto('/pro')
+  await page.getByRole('button', { name: /Theme.*Switch to Light/ }).click()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+  await page.setViewportSize({ width: 390, height: 820 })
+  await page.getByRole('button', { name: 'Open menu' }).click()
+  await expect(page.getByRole('button', { name: /Theme.*Switch to System/ })).toBeVisible()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+})
+
+test('a manual mobile selection stops following system changes', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('theme', 'system'))
+  await page.emulateMedia({ colorScheme: 'light' })
+  await page.setViewportSize({ width: 390, height: 820 })
+  await page.goto('/pro')
+  await page.getByRole('button', { name: 'Open menu' }).click()
+  await page.getByRole('button', { name: /Theme.*Switch to Dark/ }).click()
+  await page.getByRole('button', { name: /Theme.*Switch to Light/ }).click()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+  await page.keyboard.press('Escape')
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await page.setViewportSize({ width: 1360, height: 820 })
+  await expect(page.getByRole('button', { name: /Theme.*Switch to System/ })).toBeVisible()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
 })
 
 test('the menu stays in reach on narrow LTR and RTL pages', async ({ page }) => {
@@ -134,7 +172,7 @@ test('plans and setup are usable without client JavaScript', async ({ browser, b
     await expect(page.locator('#seller-email')).toBeHidden()
     await page.getByRole('link', { name: 'Set up Pro' }).click()
     await page.locator('main summary').filter({ hasText: 'VS Code' }).click()
-    await expect(page.locator('details[open] code')).toContainText('promptString')
+    await expect(page.locator('details[open] code')).toContainText('mcpServers')
   } finally {
     await page.close()
   }

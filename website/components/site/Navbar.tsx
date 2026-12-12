@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import Logo from '../Logo'
-import ThemeToggle from './ThemeToggle'
+import ThemeToggle, { useTheme } from './ThemeToggle'
 import SearchDialog, { SearchButton } from './SearchDialog'
 import { CloseIcon, GitHubIcon, HeartIcon, MenuIcon } from './icons'
 import type { NavGroup } from '../../lib/nav'
@@ -108,6 +108,7 @@ export default function Navbar({
     { title: ui.languages, href: L('/docs/languages/overview'), match: '/docs/languages/' },
     { title: ui.realWorld, href: L('/docs/real-world/overview'), match: '/docs/real-world/' },
   ]
+  const theme = useTheme()
   const [ready, setReady] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
   const menu = useRef<HTMLDialogElement>(null)
@@ -184,7 +185,7 @@ export default function Navbar({
         </a>
         <SearchButton disabled={!ready} ui={ui} compact onOpen={() => setSearchOpen(true)} />
         <div className="hidden lg:block">
-          <ThemeToggle ui={ui} />
+          <ThemeToggle ui={ui} theme={theme} />
         </div>
         <LanguageMenu currentPath={currentPath} locale={locale} label={ui.language} />
         <a
@@ -277,7 +278,7 @@ export default function Navbar({
                 ))}
               </nav>
               <div className="border-t border-line px-3 py-3">
-                <ThemeToggle withLabel ui={ui} />
+                <ThemeToggle withLabel ui={ui} theme={theme} />
               </div>
             </div>
           </dialog>,
