@@ -812,6 +812,7 @@ pub fn yard_to_ts(types: &str) -> String {
         "Boolean" | "TrueClass" | "FalseClass" | "true" | "false" | "Bool" => "boolean".into(),
         "nil" | "NilClass" | "void" => "undefined".into(),
         "Array" => "unknown[]".into(),
+        "Hash" => "Record<string, unknown>".into(),
         "Symbol" => "string".into(),
         _ => "unknown".into(),
     }
@@ -1415,6 +1416,7 @@ group :test {
     fn maps_yard_types() {
         assert_eq!(yard_to_ts("String, nil"), "string | undefined");
         assert_eq!(yard_to_ts("Array<Integer>"), "int[]");
+        assert_eq!(yard_to_ts("Hash"), "Record<string, unknown>");
         assert_eq!(yard_to_ts("Hash{String => Integer}"), "Record<string, int>");
         assert_eq!(yard_to_ts("true, false"), "boolean");
         assert_eq!(yard_to_ts("TrueClass, FalseClass"), "boolean");
