@@ -306,7 +306,7 @@ fn brief(crate_dir: &Path) -> Result<String> {
     }
 
     let port = std::fs::read_to_string(crate_dir.join("src/port.rs")).unwrap_or_default();
-    let _ = writeln!(out, "\nexports ({}):", m.exports.len());
+    let _ = writeln!(out, "\nexports ({}):", m.exports.len() + m.classes.len());
     for f in &m.exports {
         let params: Vec<String> = f
             .params
@@ -342,9 +342,10 @@ fn brief(crate_dir: &Path) -> Result<String> {
     }
     for class in &m.classes {
         let methods: Vec<&str> = class.methods.iter().map(|f| f.name.as_str()).collect();
+        let noun = if methods.len() == 1 { "method" } else { "methods" };
         let _ = writeln!(
             out,
-            "  class {} ({} methods: {})   {}:{}",
+            "  class {} ({} {noun}: {})   {}:{}",
             class.name,
             methods.len(),
             methods.join(", "),
@@ -612,6 +613,7 @@ mod tests {
     fn brief_names_exports_kept_functions_and_the_recording() {
         let (dir, crate_dir) = bridged("crate with spaces");
         let before = brief(&crate_dir).unwrap();
+        assert!(before.contains("exports (1):\n  shoutLoud("), "{before}");
         assert!(before.contains("shoutLoud(s: string, times?: number): string   src/text.ts:1"));
         assert!(before.contains("port: pub fn shout_loud("), "{before}");
         assert!(
@@ -640,6 +642,38 @@ mod tests {
             "{after}"
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn brief_counts_classes_in_exports_and_uses_singular_method() {
+        let dir = std::env::temp_dir().join(format!("ra-brief-class-{}", std::process::id()));
+        let root = dir.join("repo");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("package.json"), "{\"name\":\"p\"}").unwrap();
+        std::fs::write(
+            root.join("src/counter.ts"),
+            "export class Counter {\n  private n = 0;\n  bump(by: number): number { this.n += by; return this.n; }\n}\n",
+        )
+        .unwrap();
+        let crate_dir = dir.join("counter-rs");
+        rust_anything::bridge::bridge(&rust_anything::bridge::Options {
+            root: &root,
+            unit: "src/counter.ts",
+            kind: Some(rust_anything::bridge::Kind::Wasm),
+            out: Some(crate_dir.clone()),
+            name: None,
+            force: false,
+            keep: Vec::new(),
+            lang: None,
+            batch: Vec::new(),
+            as_json: Vec::new(),
+            allocator: Default::default(),
+        })
+        .unwrap();
+        let text = brief(&crate_dir).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(text.contains("exports (1):\n  class Counter (1 method: bump)"), "{text}");
     }
 
     #[test]
