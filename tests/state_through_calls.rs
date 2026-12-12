@@ -218,6 +218,38 @@ fn a_kotlin_function_that_reaches_an_object_through_another_stays_in_kotlin() {
     );
 }
 
+#[test]
+fn a_caller_of_a_kotlin_function_kept_for_an_unsigned_type_is_bridged() {
+    // An unsigned type stays in Kotlin for the wire, not as an object of a class, so a caller that
+    // takes and returns an `Int` is bridged, as a caller of a `Char` function is.
+    let bits = "package mini\n\nobject Bits {\n    \
+                @JvmStatic fun low(x: UInt): Int = (x and 0xffu).toInt()\n\n    \
+                @JvmStatic fun wide(x: ULong): Long = x.toLong()\n\n    \
+                @JvmStatic fun code(c: Char): Int = c.code\n\n    \
+                @JvmStatic fun lowOf(x: Int): Int = low(x.toUInt())\n\n    \
+                @JvmStatic fun codeOf(x: Int): Int = code(x.toChar())\n}\n";
+    let root = project("kotlin-unsigned", &[("mini/Bits.kt", bits)]);
+    let result = bridge_unit(Lang::Kotlin, &root, "mini");
+    std::fs::remove_dir_all(&root).unwrap();
+    let (mut exports, kept) = result.unwrap();
+    exports.sort();
+    assert_eq!(exports, ["codeOf", "lowOf"], "kept: {kept:?}");
+    assert!(
+        kept.iter().all(|k| !k.contains("uses the class")),
+        "{kept:?}"
+    );
+    assert!(
+        kept.contains(&"low: uses `UInt`, an unsigned type the Java wire cannot carry".to_string()),
+        "{kept:?}"
+    );
+    assert!(
+        kept.contains(
+            &"wide: uses `ULong`, an unsigned type the Java wire cannot carry".to_string()
+        ),
+        "{kept:?}"
+    );
+}
+
 const LOCALE_MANAGER: &str = r#"package mini.common;
 
 public final class LocaleManager {

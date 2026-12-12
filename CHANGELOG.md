@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Kotlin: a function that takes or returns `UInt`, `ULong`, `UShort` or `UByte` stays in Kotlin
+  because "it uses `UInt`, an unsigned type the Java wire cannot carry", not because it "uses the
+  class `UInt`". A function that calls it with an `Int`, such as `low(x.toUInt())`, is now bridged,
+  as a caller of a `Char` function already was. Before, the class reason kept every caller in
+  Kotlin too (#2242).
 - Docs: the stdout bullet of "What a call is compared on" in how-it-works names every call `record`
   keeps as `stdout`: Ruby `printf`, `putc` and `p`, Kotlin `print`, PHP `vprintf` and C#
   `Console.Out` were missing. A new `tests/printers_doc.rs` fails when a printer is added to the
