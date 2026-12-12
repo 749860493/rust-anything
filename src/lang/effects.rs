@@ -246,6 +246,7 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "getenv(",
             // The command line the process was started with and the interpreter running it.
             "sys.argv",
+            "sys.orig_argv",
             "sys.executable",
             "os.getcwd(",
             // `os.getcwd()` as bytes.
@@ -1193,6 +1194,7 @@ const WHOLE_MEMBERS: &[&str] = &[
     "os.Args",
     // `sys.argv` is not `sys.argv_bytes` and `sys.executable` is not `sys.executable_path`.
     "sys.argv",
+    "sys.orig_argv",
     "sys.executable",
     "FileHandle.standardOutput",
     "FileHandle.standardError",
@@ -3180,6 +3182,8 @@ mod tests {
         // A longer name is another attribute, not the command line or the interpreter.
         for code in [
             "def f(x):\n    return sys.argv_bytes + x",
+            "def f(x):\n    return sys.orig_argvs + x",
+            "def f(x):\n    return parser.sys.argv[0] + x",
             "def f(x):\n    return sys.executable_path + x",
         ] {
             assert_eq!(reason(Lang::Python, &[], code), None, "{code}");
@@ -3215,6 +3219,7 @@ mod tests {
                 "def f(x):\n    return os.uname().nodename + x",
             ),
             (Lang::Python, "def f(x):\n    return sys.argv[0] + x"),
+            (Lang::Python, "def f(x):\n    return len(sys.orig_argv) + x"),
             (Lang::Python, "def f(x):\n    return sys.executable + x"),
             (
                 Lang::Python,

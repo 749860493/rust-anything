@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Python: `bridge` and `analyze` also recognize `sys.orig_argv` and wildcard imports of
+  the command line and interpreter path as reads of process state (#2177).
 - C#: a method whose default is a constant of a built-in type, such as `int max = int.MaxValue`
   or `long min = long.MinValue`, is bridged. The wrapper copies the default as written and can see
   those constants from any class. Before, the method stayed in C# with "has a default that names
