@@ -42,6 +42,9 @@ machine that has it. See [Where the tests run](#where-the-tests-run).
 For Java and Kotlin, the effects scanner recognizes printing through method references.
 A callback such as `System.err::println` or `Throwable::printStackTrace` keeps the function in
 its source language. `System.out::println` is captured as standard output.
+Standard JVM classes written with their full package (`java.lang.System.getenv`,
+`java.util.Arrays.sort`, `kotlin.random.Random.nextInt`) are read as the short names are; a class
+under another package, such as `com.acme.System`, is not (`fully_qualified_jvm_effect_classes_are_found`).
 
 | Language | Status | Last real run | Result |
 | --- | --- | --- | --- |

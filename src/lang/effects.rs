@@ -1378,7 +1378,8 @@ fn find_all_in_prefix<'a>(
             }) && !spread
                 && !kernel
                 || after_member_operator(lang, &hay[..i]))
-                && !after_system_namespace(&hay[..i], whole);
+                && !after_system_namespace(&hay[..i], whole)
+                && !after_jvm_package(lang, &hay[..i], needle);
             let rest = &hay[i + search.len()..];
             let call_ok = !call_open || rest.trim_start_matches([' ', '\t']).starts_with('(');
             let ruby_suffix = rest.starts_with(is_ident)
@@ -1491,6 +1492,38 @@ fn after_system_namespace(before: &str, whole_member: bool) -> bool {
                     .is_some_and(|c| is_ident(c) || c == '.' || c == ':')
         })
     })
+}
+
+const JVM_PACKAGES: &[(&str, &str)] = &[
+    ("System.", "java.lang."),
+    ("Runtime.", "java.lang."),
+    ("ProcessHandle.", "java.lang."),
+    ("Math.", "java.lang."),
+    ("InetAddress.", "java.net."),
+    ("Charset.", "java.nio.charset."),
+    ("ZoneId.", "java.time."),
+    ("Clock.", "java.time."),
+    ("Locale.", "java.util."),
+    ("TimeZone.", "java.util."),
+    ("UUID.", "java.util."),
+    ("Collections.", "java.util."),
+    ("Arrays.", "java.util."),
+    ("Random.", "kotlin.random."),
+];
+
+/// Whether a JVM effect's class is written with its standard package in full. A package nested
+/// under another name (`com.acme.java.lang.System`) is a user class, not `java.lang.System`.
+fn after_jvm_package(lang: Lang, before: &str, needle: &str) -> bool {
+    matches!(lang, Lang::Java | Lang::Kotlin)
+        && JVM_PACKAGES.iter().any(|(class, package)| {
+            needle.starts_with(class)
+                && before.strip_suffix(package).is_some_and(|head| {
+                    !head
+                        .chars()
+                        .next_back()
+                        .is_some_and(|c| is_ident(c) || c == '.')
+                })
+        })
 }
 
 fn assigns(after: &str, lang: Lang) -> bool {
@@ -2750,6 +2783,19 @@ mod tests {
                 "{lang:?} {code}: {why:?}"
             );
         }
+    }
+
+    #[test]
+    fn fully_qualified_java_arrays_mutate_parameters() {
+        let code = "int f(int[] xs) { java.util.Arrays.sort(xs); return 1; }";
+        let why = reason(Lang::Java, &["xs"], code);
+        assert!(
+            why.as_deref().is_some_and(|w| w.contains("mutates")),
+            "{code}: {why:?}"
+        );
+
+        let code = "int f(int[] xs) { com.acme.Arrays.sort(xs); return 1; }";
+        assert_eq!(reason(Lang::Java, &["xs"], code), None, "{code}");
     }
 
     #[test]
@@ -5504,6 +5550,138 @@ end
                 "<?php\nfunction f() { return $_ENV['HOME']; }"
             )
             .is_some()
+        );
+    }
+
+    #[test]
+    fn fully_qualified_jvm_effect_classes_are_found() {
+        use crate::risks::Risk;
+
+        let cases: &[(&str, Risk, &str)] = &[
+            (
+                "java.lang.System.getenv(\"HOME\")",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.lang.System.getProperty(\"user.home\")",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.lang.System.lineSeparator()",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.lang.System.getProperties()",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.lang.Runtime.getRuntime()",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.lang.ProcessHandle.current()",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.net.InetAddress.getLocalHost()",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.nio.charset.Charset.defaultCharset()",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.time.ZoneId.systemDefault()",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.util.Locale.getDefault()",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.util.TimeZone.getDefault()",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.lang.System.currentTimeMillis()",
+                Risk::ClockAndRandom,
+                "clock or randomness",
+            ),
+            (
+                "java.lang.System.nanoTime()",
+                Risk::ClockAndRandom,
+                "clock or randomness",
+            ),
+            (
+                "java.lang.Math.random()",
+                Risk::ClockAndRandom,
+                "clock or randomness",
+            ),
+            (
+                "java.time.Clock.systemUTC()",
+                Risk::ClockAndRandom,
+                "clock or randomness",
+            ),
+            (
+                "java.util.UUID.randomUUID()",
+                Risk::ClockAndRandom,
+                "clock or randomness",
+            ),
+            (
+                "java.util.Collections.shuffle(xs)",
+                Risk::ClockAndRandom,
+                "clock or randomness",
+            ),
+        ];
+        for lang in [Lang::Java, Lang::Kotlin] {
+            for &(code, risk, reason_text) in cases {
+                let why = reason(lang, &[], code);
+                assert!(
+                    why.as_deref().is_some_and(|w| w.contains(reason_text)),
+                    "{lang:?} {code}: {why:?}"
+                );
+                let mut facts = crate::ts::scan::FileFacts::default();
+                scan_risks(lang, code, &mut facts);
+                assert_eq!(facts.risks.get(&risk), Some(&vec![1]), "{lang:?} {code}");
+            }
+
+            assert!(reason(lang, &[], "java.lang.System.err.println(1)").is_some());
+            assert!(observed(lang, &[], "java.lang.System.out.println(1)").prints);
+            for code in [
+                "com.acme.System.getenv(\"HOME\")",
+                "my.java.lang.System.getenv(\"HOME\")",
+            ] {
+                assert_eq!(reason(lang, &[], code), None, "{lang:?} {code}");
+                let mut facts = crate::ts::scan::FileFacts::default();
+                scan_risks(lang, code, &mut facts);
+                assert!(facts.risks.is_empty(), "{lang:?} {code}");
+            }
+        }
+
+        let code = "kotlin.random.Random.nextInt(6)";
+        let why = reason(Lang::Kotlin, &[], code);
+        assert!(
+            why.as_deref()
+                .is_some_and(|w| w.contains("clock or randomness")),
+            "Kotlin {code}: {why:?}"
+        );
+        let mut facts = crate::ts::scan::FileFacts::default();
+        scan_risks(Lang::Kotlin, code, &mut facts);
+        assert_eq!(
+            facts.risks.get(&Risk::ClockAndRandom),
+            Some(&vec![1]),
+            "Kotlin {code}"
         );
     }
 
