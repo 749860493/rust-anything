@@ -1,39 +1,95 @@
+import { PORTAL_URL } from '../../lib/pro'
+
+const link = 'text-fg underline underline-offset-4 hover:text-rust'
 const FAQ = [
   {
-    q: 'What does the server see?',
-    a: 'Package names and short search terms your agent sends, and your key. The tools do not take files, so your code stays on your machine.',
+    q: 'Do I need Pro to verify a port?',
+    a: (
+      <>
+        No. The free CLI records cases, checks output and runs the gate. Pro gives an agent additional guidance on
+        dependencies and porting. You still need to review changes and{' '}
+        <a className={link} href="/verify">
+          check the resulting behavior
+        </a>
+        .
+      </>
+    ),
   },
   {
-    q: 'How do I cancel?',
-    a: 'Any time, from the billing link in your receipt. Pro keeps working until the end of the period you paid for.',
+    q: 'Will Pro cover my dependencies?',
+    a: (
+      <>
+        The hosted index covers npm and PyPI packages. Some packages have no direct Rust equivalent. If a specific
+        dependency matters to your decision,{' '}
+        <a className={link} href="mailto:hello@rustanything.ai?subject=Pro%20package%20coverage">
+          ask about coverage
+        </a>{' '}
+        before subscribing.
+      </>
+    ),
   },
   {
-    q: 'Is VAT included?',
-    a: 'Yes. The price you see includes VAT or sales tax for your country. Payments are handled by Polar, which sends the invoice.',
+    q: 'What does the Pro server receive?',
+    a: (
+      <>
+        Your client sends the license key for authentication and tool arguments such as package names and search terms.
+        Lookups don’t require file uploads. Review what your agent sends and keep private code and secrets out of search
+        terms. Your agent provider has its own data policies.
+      </>
+    ),
   },
   {
-    q: 'I maintain an open-source project. Is Pro free?',
-    a: 'Yes, 12 months of Pro at no cost, renewable while you qualify. Meet one of: a repository you maintain with 1,000+ GitHub stars; 50,000+ monthly downloads on npm, PyPI, crates.io or a similar registry; 10+ outside contributors with merged pull requests in the last 12 months; or a listed maintainer role on a foundation or language project. Send the repository to hello@rustanything.ai. Close but not quite? Apply anyway and tell us about it.',
+    q: 'Who handles payment, tax and cancellation?',
+    a: (
+      <>
+        Polar handles recurring payments and invoices. Review the plan, included tax and total on Polar before paying.
+        Cancel from the billing link in your receipt or the{' '}
+        <a className={link} href={PORTAL_URL}>
+          customer portal
+        </a>
+        . Access continues through the paid period. For refund questions, email us with your order reference.
+      </>
+    ),
   },
 ]
 
 export default function Faq() {
   return (
-    <div className="mt-14">
-      <h2 className="font-display text-xl font-semibold">Questions</h2>
+    <section id="faq" aria-labelledby="faq-title" className="mt-12">
+      <h2 id="faq-title" className="font-display text-2xl font-semibold">
+        Before you subscribe
+      </h2>
       <div className="mt-4 divide-y divide-line border-y border-line">
         {FAQ.map(({ q, a }) => (
-          <details key={q} className="group py-4">
-            <summary className="no-ring flex cursor-pointer list-none items-center justify-between gap-4 font-medium hover:text-rust focus-visible:text-rust">
+          <details key={q} className="group">
+            <summary className="flex cursor-pointer items-center justify-between gap-4 py-4 font-medium hover:text-rust">
               {q}
-              <span aria-hidden="true" className="text-muted transition-transform group-open:rotate-45">
+              <span aria-hidden="true" className="text-muted group-open:rotate-45">
                 +
               </span>
             </summary>
-            <p className="mt-2 max-w-2xl text-sm text-muted">{a}</p>
+            <p className="max-w-2xl pb-5 text-[15px] leading-relaxed text-muted">{a}</p>
           </details>
         ))}
       </div>
-    </div>
+      <div id="maintainers" className="mt-8">
+        <h3 className="text-lg font-semibold">Open-source maintainers</h3>
+        <p className="mt-2 text-sm leading-relaxed text-muted">
+          Apply for 12 free months of Pro, renewable while you qualify. You need one of the following.
+        </p>
+        <ul className="my-3 list-disc space-y-1 ps-5 text-sm text-muted marker:text-rust">
+          <li>A repository you maintain with at least 1,000 GitHub stars</li>
+          <li>50,000 monthly downloads on npm, PyPI, crates.io or a similar registry</li>
+          <li>10 outside contributors with merged pull requests in the last 12 months</li>
+          <li>A listed maintainer role on a foundation or language project</li>
+        </ul>
+        <a
+          href="mailto:hello@rustanything.ai?subject=Rust%20Anything%20Pro%20for%20open%20source"
+          className={`${link} text-sm`}
+        >
+          Apply with your repository link
+        </a>
+      </div>
+    </section>
   )
 }

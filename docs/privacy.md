@@ -1,7 +1,11 @@
 # Privacy
 
-rust-anything runs on your machine. The CLI, the MCP server and the skill send none of your code,
+rust-anything runs on your machine. The CLI, its local MCP server and the bundled skill send none of your code,
 recordings or results anywhere, collect no telemetry, and need no account.
+
+[Rust Anything Pro](https://rustanything.ai/pro) is a separate, optional hosted service. The MCP
+client sends your license key for authentication and the arguments of each lookup, such as
+package names and search terms. Review tool calls before sharing private project details.
 
 What does reach the network is what you or your agent run: Cargo downloads crates when a port is
 built, `npm`, `pip` and the other package managers install what the original needs, and `gate`

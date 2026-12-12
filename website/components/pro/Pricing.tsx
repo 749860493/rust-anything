@@ -1,174 +1,129 @@
-import { useState } from 'react'
-import { CHECKOUT_URL } from '../../lib/pro'
+import { CHECKOUT_URL, LAUNCH, PRO, TEAM_SEAT, annualSaving } from '../../lib/pro'
+import CopyButton from './CopyButton'
 
-type Billing = 'monthly' | 'yearly'
+const secondary = 'block rounded-md border border-line px-3 py-3 text-center text-sm font-semibold hover:bg-brand-soft'
+const plan = 'flex min-w-0 flex-col gap-4 p-5 sm:p-6'
+const amount = 'font-display text-4xl font-semibold tracking-tight tabular-nums text-fg'
+const details = 'space-y-2 text-sm leading-relaxed text-muted'
 
-const PRO = { monthly: 19, yearly: 190 }
-const TEAM_SEAT = { monthly: 15, yearly: 150 }
-const EARLY = 9
-
-
-const LAUNCH_CODE = 'LAUNCH9'
-
-function LaunchCode() {
-  const [copied, setCopied] = useState(false)
+function Rate({ rate, team = false }: { rate: typeof PRO; team?: boolean }) {
+  const unit = team ? ' per developer' : ''
   return (
-    <div className="mt-4 rounded-md border border-dashed border-rust/60 px-4 py-3 text-center">
-      <p className="text-sm">
-        Launch price: <s className="text-muted">${PRO.monthly}</s>{' '}
-        <span className="font-semibold">${EARLY} a month</span>, for as long as you stay subscribed.
+    <div className="text-sm text-muted">
+      <p className="group-has-[#yearly:checked]:hidden">
+        <span className={amount}>${rate.monthly}</span>
+        {unit} / month
       </p>
-      <button
-        type="button"
-        onClick={() =>
-          navigator.clipboard?.writeText(LAUNCH_CODE).then(
-            () => {
-              setCopied(true)
-              setTimeout(() => setCopied(false), 1800)
-            },
-            () => {},
-          )
-        }
-        aria-label={`Copy the code ${LAUNCH_CODE}`}
-        className="mt-2 inline-flex items-center gap-3 rounded-[3px] border border-rust/60 bg-rust/10 px-4 py-2 font-mono text-base font-semibold tracking-wider text-fg hover:bg-rust/20"
-      >
-        {LAUNCH_CODE}
-        <span className="font-sans text-xs font-normal tracking-normal opacity-60">{copied ? 'Copied' : 'Copy'}</span>
-      </button>
-      <p className="mt-2 text-xs text-muted">Paste it at checkout. Monthly plan, first 100 people.</p>
+      <p className="hidden group-has-[#yearly:checked]:block">
+        <span className={amount}>${rate.yearly}</span>
+        {unit} / year
+        <span className="mt-1 block text-good">
+          Save ${annualSaving(rate)}
+          {unit} vs. 12 standard monthly payments.
+        </span>
+      </p>
     </div>
   )
 }
 
-function Check() {
-  return (
-    <svg aria-hidden="true" viewBox="0 0 16 16" className="mt-[3px] h-3.5 w-3.5 shrink-0 text-rust">
-      <path d="M3 8.5l3 3 7-7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  )
-}
-
-function Features({ items }: { items: string[] }) {
-  return (
-    <ul className="mt-5 space-y-2 text-sm">
-      {items.map((item) => (
-        <li key={item} className="flex gap-2.5">
-          <Check />
-          <span>{item}</span>
-        </li>
-      ))}
-    </ul>
-  )
-}
-
-function Price({ amount, unit, big }: { amount: number; unit: string; big?: boolean }) {
-  return (
-    <p className="mt-5 flex items-baseline gap-1.5">
-      <span className={`font-display font-semibold tracking-[-0.02em] ${big ? 'text-5xl' : 'text-4xl'}`}>${amount}</span>
-      <span className="text-sm text-muted">{unit}</span>
-    </p>
-  )
-}
-
-const secondaryButton =
-  'block rounded-[3px] border border-line px-4 py-2.5 text-center text-sm font-medium hover:bg-brand-soft'
-
 export default function Pricing() {
-  const [billing, setBilling] = useState<Billing>('monthly')
-  const yearly = billing === 'yearly'
-
   return (
-    <section aria-labelledby="pricing-title" className="mt-14 scroll-mt-24">
-      <div className="flex flex-wrap items-end justify-between gap-4">
+    <section aria-labelledby="pricing-title" className="group mt-14 border-t border-line pt-10">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h2 id="pricing-title" className="scroll-mt-24 font-display text-2xl font-semibold tracking-[-0.01em] sm:text-3xl">
-            Pricing
+          <h2 id="pricing-title" className="font-display text-3xl font-semibold tracking-tight">
+            Compare plans
           </h2>
-          <p className="mt-1.5 text-sm text-muted">The CLI stays free. Pro is for the agent that writes your port.</p>
+          <p className="mt-2 text-sm text-muted">Prices in USD. Paid plans renew until you cancel.</p>
         </div>
-        <div role="radiogroup" aria-label="Billing period" className="inline-flex rounded-lg border border-line p-0.5 text-sm">
-          {(['monthly', 'yearly'] as const).map((b) => (
-            <button
-              key={b}
-              type="button"
-              role="radio"
-              aria-checked={billing === b}
-              onClick={() => setBilling(b)}
-              className={`rounded-md px-3 py-1.5 transition-colors ${
-                billing === b ? 'bg-fg font-medium text-bg' : 'text-muted hover:text-fg'
-              }`}
+        <fieldset className="flex rounded-lg border border-line p-1 text-sm">
+          <legend className="sr-only">Billing period</legend>
+          {['Monthly', 'Yearly'].map((period) => (
+            <label
+              key={period}
+              className="cursor-pointer rounded-md px-4 py-2 font-medium has-checked:bg-fg has-checked:text-bg has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-rust"
             >
-              {b === 'monthly' ? 'Monthly' : 'Yearly, 2 months free'}
-            </button>
+              <input
+                type="radio"
+                name="billing"
+                id={period.toLowerCase()}
+                value={period.toLowerCase()}
+                defaultChecked={period === 'Monthly'}
+                className="sr-only"
+              />
+              {period}
+            </label>
           ))}
-        </div>
+        </fieldset>
       </div>
-
-      <div className="mt-6 grid gap-4 md:grid-cols-[1.25fr_1fr] md:items-stretch">
-        <div className="relative flex flex-col rounded-xl border border-rust bg-card p-6 shadow-[0_0_0_1px_var(--rust)]">
-          <h3 className="text-lg font-semibold">Pro</h3>
-          <p className="mt-1 text-sm text-muted">Everything, for one developer.</p>
-          <Price amount={yearly ? PRO.yearly : PRO.monthly} unit={yearly ? 'a year' : 'a month'} big />
-          <p className="mt-1 h-5 text-sm text-muted">{yearly ? `$${(PRO.yearly / 12).toFixed(2)} a month, billed yearly` : ''}</p>
-          <Features
-            items={[
-              'Unlimited crate lookups and recipes',
-              'Every private skill, and new ones as they ship',
-              'Fixes for the output mismatches diff finds',
-              'Claude Code, Codex and any MCP client',
-              'Cancel any time',
-            ]}
-          />
-          <div className="mt-auto pt-7">
+      <div className="mt-6 grid gap-px overflow-hidden rounded-xl border border-line bg-line lg:grid-cols-[1fr_1.2fr_1fr]">
+        <div className={`${plan} bg-card`}>
+          <h3 className="text-lg font-semibold">Free CLI</h3>
+          <p className="text-sm text-muted">
+            <span className={amount}>$0</span> / MIT license
+          </p>
+          <div className={details}>
+            <p>Record the original, compare the Rust port and run the verification gate locally.</p>
+            <p>Includes the local MCP server and workflow skill. No account required.</p>
+          </div>
+          <a className={`${secondary} mt-auto`} href="/docs/introduction/quick-start">
+            Start with the CLI
+          </a>
+        </div>
+        <div className={`${plan} bg-card shadow-[inset_0_3px_var(--rust)]`}>
+          <h3 className="text-lg font-semibold text-rust">Pro</h3>
+          <Rate rate={PRO} />
+          <div className={details}>
+            <p>One developer gets unlimited crate lookups, porting recipes and private skills through hosted MCP.</p>
+            <p>Use Claude Code, Codex, Cursor or VS Code with a license key.</p>
+          </div>
+          <div className="mt-auto text-sm">
+            <div className="mb-4 border-s-2 border-rust ps-3 group-has-[#yearly:checked]:hidden">
+              <div className="flex flex-wrap items-center justify-between gap-1">
+                <code className="font-semibold">{LAUNCH.code}</code>
+                <CopyButton text={LAUNCH.code} label="Copy code" />
+              </div>
+              <p className="text-muted">
+                For the first 100 monthly subscribers. If accepted, pay ${LAUNCH.monthly}/month while subscribed. Check
+                the discount on Polar before paying.
+              </p>
+            </div>
+            <p className="mb-4 hidden border-s-2 border-rust ps-3 group-has-[#yearly:checked]:block">
+              Polar opens on monthly. Select <strong>Rust Anything Pro (yearly)</strong> and confirm ${PRO.yearly} per
+              year before paying.
+            </p>
             <a
               href={CHECKOUT_URL}
-              className="block rounded-[3px] bg-rust px-4 py-2.5 text-center text-sm font-semibold text-white hover:bg-rust/85 dark:text-[#160a04]"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="block rounded-md bg-rust px-3 py-3 text-center font-semibold text-white hover:underline dark:text-[#160a04]"
             >
-              Get Pro
+              Continue to Polar <span aria-hidden="true">↗</span>
+              <span className="sr-only"> (opens in a new tab)</span>
             </a>
-            <LaunchCode />
           </div>
         </div>
-
-        <div className="flex flex-col rounded-xl border border-line bg-card p-6">
+        <div className={`${plan} bg-card`}>
           <h3 className="text-lg font-semibold">Team</h3>
-          <p className="mt-1 text-sm text-muted">For a company moving a codebase.</p>
-          <Price
-            amount={yearly ? TEAM_SEAT.yearly : TEAM_SEAT.monthly}
-            unit={yearly ? 'per developer a year' : 'per developer a month'}
-          />
-          <p className="mt-1 h-5" />
-          <Features
-            items={[
-              'Everything in Pro for each developer',
-              'One invoice and a shared lookup pool',
-              'Add and remove people any time',
-              'Priority answers by email',
-            ]}
-          />
-          <div className="mt-auto pt-7" />
-          <a href="mailto:hello@rustanything.ai?subject=Rust%20Anything%20Pro%20for%20teams" className={secondaryButton}>
-            Contact us about Team
+          <Rate rate={TEAM_SEAT} team />
+          <div className={details}>
+            <p>Pro for each developer, with one invoice, seat changes and priority email support.</p>
+            <p>Email us with your team size. We offer custom plans above 25 developers.</p>
+          </div>
+          <a
+            href="mailto:hello@rustanything.ai?subject=Rust%20Anything%20Pro%20for%20teams"
+            className={`${secondary} mt-auto`}
+          >
+            Email about Team
           </a>
-          <p className="mt-3 text-center text-xs text-muted">More than 25 developers? Contact us for a custom plan.</p>
         </div>
       </div>
-
-      <div className="mt-10 flex flex-col gap-3 rounded-xl border border-line bg-bg-soft px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
-        <p className="text-sm">
-          <span className="font-semibold">Free for open-source maintainers.</span>{' '}
-          <span className="text-muted">
-            12 months of Pro for maintainers of projects with 1,000+ stars, 50,000+ monthly downloads or 10+ outside
-            contributors.
-          </span>
-        </p>
-        <a
-          href="mailto:hello@rustanything.ai?subject=Rust%20Anything%20Pro%20for%20open%20source"
-          className="shrink-0 rounded-[3px] border border-line px-4 py-2 text-center text-sm font-medium hover:bg-brand-soft"
-        >
-          Apply with your repository
+      <p className="mt-5 text-sm text-muted">
+        Maintain an open-source project? You may qualify for 12 months of Pro at no cost.{' '}
+        <a href="#maintainers" className="text-fg underline underline-offset-4 hover:text-rust">
+          Check eligibility
         </a>
-      </div>
+      </p>
     </section>
   )
 }

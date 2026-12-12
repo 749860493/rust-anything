@@ -25,7 +25,7 @@ export default function DocsLayout({ children }: { children: React.ReactNode }) 
         <Navbar currentPath={currentPath} locale={LOCALE} ui={m.ui} nav={localizedNav(LOCALE)} />
       </header>
       <div className="mx-auto flex w-full max-w-[1440px]">
-        <aside className="hidden w-64 shrink-0 lg:block">
+        <aside aria-label={m.ui.docs} className="hidden w-64 shrink-0 lg:block">
           <Sidebar currentPath={currentPath} locale={LOCALE} />
         </aside>
         <div className="min-w-0 flex-1 px-5 pt-8 pb-16 sm:px-8 lg:px-12">
@@ -35,13 +35,15 @@ export default function DocsLayout({ children }: { children: React.ReactNode }) 
             <main id="main-content" className="void-md" tabIndex={-1}>
               {children}
             </main>
-            <a href={editUrl} className="mt-12 inline-block text-sm text-muted hover:text-fg xl:hidden">
-              {m.ui.editPage} <span className="rtl-flip">→</span>
-            </a>
+            <div role="region" aria-label={m.ui.editPage} className="xl:hidden">
+              <a href={editUrl} className="mt-12 inline-block text-sm text-muted hover:text-fg">
+                {m.ui.editPage} <span className="rtl-flip">→</span>
+              </a>
+            </div>
             <Pager currentPath={currentPath} locale={LOCALE} />
           </div>
         </div>
-        <aside className="hidden w-64 shrink-0 xl:block">
+        <aside aria-label={m.ui.onThisPage} className="hidden w-64 shrink-0 xl:block">
           <Toc variant="rail" editUrl={editUrl} ui={m.ui} />
         </aside>
       </div>

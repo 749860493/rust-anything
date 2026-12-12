@@ -106,6 +106,9 @@ export default function Home({ hero, install, locale = 'en' }: { hero: React.Rea
       <section className="section" aria-labelledby="prettier-title">
         <div className="wrap">
           <Head id="prettier-title" title={m.prettierTitle} desc={m.prettierDesc} locale={locale} />
+          <p className="mb-4 text-sm text-muted" lang="en">
+            The timing covers a 59-file sample. Across 17,224 recorded CLI cases, 7.9% used the original Prettier.
+          </p>
           <div className="race">
             <div className="race-card">
               <div className="race-lane">
@@ -223,7 +226,7 @@ export default function Home({ hero, install, locale = 'en' }: { hero: React.Rea
                     <span>{m.howPortSub}</span>
                   </div>
                 </div>
-                <div className="how-example how-swap">
+                <div className="how-example how-swap" tabIndex={0}>
                   {m.steps.map((_, i) => (
                     <code key={i} className={`ra-sv-${i}`}>
                       <Hl code={m.howExample[i]} />
@@ -262,7 +265,7 @@ export default function Home({ hero, install, locale = 'en' }: { hero: React.Rea
               <thead>
                 <tr>
                   {m.vsHead.map((h, i) => (
-                    <th key={i} scope="col">{h}</th>
+                    <th key={i} scope="col">{h || <span className="sr-only">{m.vsTitle}</span>}</th>
                   ))}
                 </tr>
               </thead>

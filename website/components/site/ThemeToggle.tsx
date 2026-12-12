@@ -21,8 +21,18 @@ function apply(mode: Mode) {
 
 export default function ThemeToggle({ withLabel = false, ui }: { withLabel?: boolean; ui: Messages['ui'] }) {
   const LABEL: Record<Mode, string> = { dark: ui.themeDark, light: ui.themeLight, system: ui.themeSystem }
-  const [mode, setMode] = useState<Mode>('dark')
+  const [saved, setMode] = useState<Mode | null>(null)
+  const mode = saved ?? 'dark'
   useEffect(() => setMode(readMode()), [])
+  useEffect(() => {
+    if (!saved) return
+    apply(saved)
+    if (saved !== 'system') return
+    const query = matchMedia('(prefers-color-scheme: dark)')
+    const update = () => apply('system')
+    query.addEventListener('change', update)
+    return () => query.removeEventListener('change', update)
+  }, [saved])
   const next = ORDER[(ORDER.indexOf(mode) + 1) % ORDER.length]
   const Icon = mode === 'light' ? SunIcon : mode === 'dark' ? MoonIcon : MonitorIcon
   return (
@@ -33,7 +43,6 @@ export default function ThemeToggle({ withLabel = false, ui }: { withLabel?: boo
           localStorage.setItem('theme', next)
         } catch {}
         setMode(next)
-        apply(next)
       }}
       className={`inline-flex h-8 items-center gap-2 rounded-md text-sm text-muted hover:bg-bg-soft hover:text-fg ${withLabel ? 'px-2' : 'w-8 justify-center'}`}
       aria-label={`${ui.theme}: ${LABEL[mode]}. ${ui.themeSwitch} ${LABEL[next]}`}

@@ -17,13 +17,17 @@ export const POST = defineHandler(async (c) => {
   }
   const clean = email.trim().toLowerCase()
   const key = `waitlist:${list}:${clean}`
-  if (!(await kv.get(key))) {
-    await kv.put(key, {
-      email: clean,
-      list,
-      note: typeof note === 'string' ? note.slice(0, 500) : '',
-      at: new Date().toISOString(),
-    })
+  try {
+    if (!(await kv.get(key))) {
+      await kv.put(key, {
+        email: clean,
+        list,
+        note: typeof note === 'string' ? note.slice(0, 500) : '',
+        at: new Date().toISOString(),
+      })
+    }
+  } catch {
+    return c.json({ error: 'Waitlist unavailable. Please try again.' }, 503)
   }
   return c.json({ ok: true })
 })

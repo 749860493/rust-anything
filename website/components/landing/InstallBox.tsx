@@ -1,8 +1,8 @@
+import useCopy from '../useCopy'
 import type { Messages } from '../../lib/messages/en'
 import { useState } from 'react'
 import { CheckIcon, CopyIcon } from '../site/icons'
 import Hl from '../Hl'
-
 
 export default function InstallBox({ ui, agent }: { ui: Messages['ui']; agent: [string, string] }) {
   const OPTIONS = [
@@ -11,25 +11,16 @@ export default function InstallBox({ ui, agent }: { ui: Messages['ui']; agent: [
     { key: 'agent', label: 'agent', lines: agent },
   ]
   const [tab, setTab] = useState('cargo')
-  const [copied, setCopied] = useState(false)
   const current = OPTIONS.find((o) => o.key === tab) ?? OPTIONS[0]
-  const copy = () => {
-    navigator.clipboard?.writeText(current.lines.join('\n')).then(
-      () => {
-        setCopied(true)
-        setTimeout(() => setCopied(false), 1800)
-      },
-      () => {},
-    )
-  }
+  const { copy, copied, failed } = useCopy(current.lines.join('\n'))
   return (
     <div className="panel">
-      <div className="titlebar" role="tablist" aria-label={ui.installWith}>
+      <div className="titlebar" role="group" aria-label={ui.installWith}>
         {OPTIONS.map((o) => (
           <button
             key={o.key}
-            role="tab"
-            aria-selected={tab === o.key}
+            type="button"
+            aria-pressed={tab === o.key}
             onClick={() => setTab(o.key)}
             className={`whitespace-nowrap rounded-md px-2.5 py-1 font-mono text-xs ${tab === o.key ? 'bg-white/10 text-[var(--screen-fg)]' : 'text-[#8c959c] hover:text-[var(--screen-fg)]'}`}
           >
@@ -40,15 +31,24 @@ export default function InstallBox({ ui, agent }: { ui: Messages['ui']; agent: [
           type="button"
           onClick={copy}
           className="ms-auto inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-[#8c959c] hover:text-[var(--screen-fg)]"
-          aria-label={ui.copyInstall}
+          title={ui.copyInstall}
         >
           {copied ? <CheckIcon className="text-[#63c3a7]" /> : <CopyIcon />}
-          <span className="swap-label">
-            <span aria-hidden={copied} data-on={!copied}>{ui.copy}</span>
-            <span aria-hidden={!copied} data-on={copied}>{ui.copied}</span>
+          <span className="swap-label" aria-live="polite">
+            <span aria-hidden={copied} data-on={!copied}>
+              {ui.copy}
+            </span>
+            <span aria-hidden={!copied} data-on={copied}>
+              {ui.copied}
+            </span>
           </span>
         </button>
       </div>
+      {failed && (
+        <p className="px-4 pt-3 text-sm" role="status" lang="en">
+          Select the commands and copy them manually.
+        </p>
+      )}
       <div className="py-2">
         {current.lines.map((l) => (
           <div key={l} className="copy-line">

@@ -16,6 +16,6 @@
     "verbatimModuleSyntax": true,
     "types": ["void/env", "vite/client"]
   },
-  "include": ["pages", "components", "lib", "routes", "middleware", "scripts", "vite.config.ts", ".void"],
+  "include": ["pages", "components", "lib", "routes", "middleware", "scripts", "tests", "playwright.config.ts", "vite.config.ts", ".void"],
   "exclude": ["node_modules", "dist"]
 }

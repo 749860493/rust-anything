@@ -32,6 +32,7 @@ export default function Footer({ locale = 'en' }: { locale?: string }) {
     {
       title: ui.footerProduct,
       links: [
+        ['Rust Anything Pro', '/pro'],
         [ui.quickStart, L('/docs/introduction/quick-start')],
         [ui.cliReference, L('/docs/reference/cli')],
         [ui.footerLanguages, L('/docs/languages/overview')],
@@ -41,6 +42,7 @@ export default function Footer({ locale = 'en' }: { locale?: string }) {
     {
       title: ui.footerProject,
       links: [
+        ['Verification', '/verify'],
         [ui.status, L('/docs/project/status')],
         [ui.footerChangelog, `${REPO_URL}/blob/main/CHANGELOG.md`],
         [ui.footerDecisions, `${REPO_URL}/blob/main/DECISIONS.md`],
@@ -93,8 +95,8 @@ export default function Footer({ locale = 'en' }: { locale?: string }) {
             <a href="/brand" className="hover:text-fg">
               {ui.footerBrand}
             </a>
-            <a href="/pro" className="hover:text-fg">
-              Pro
+            <a href="/pro/setup" lang="en" className="hover:text-fg">
+              Pro setup
             </a>
           </div>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2">

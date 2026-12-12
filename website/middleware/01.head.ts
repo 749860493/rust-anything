@@ -1,7 +1,7 @@
 import { defineMiddleware } from 'void'
 import { DESCRIPTION, REPO_URL, SITE_ORIGIN } from '../lib/site.ts'
 import { publicPath } from '../lib/nav.ts'
-import { LOCALES, localeInfo, localeOf, stripLocale, withLocale } from '../lib/locales.ts'
+import { LOCALES, hasTranslation, localeInfo, localeOf, stripLocale, withLocale } from '../lib/locales.ts'
 
 declare module 'void' {
   interface CloudContextVariables {
@@ -9,7 +9,12 @@ declare module 'void' {
   }
 }
 
-const THEME_BOOTSTRAP = `document.documentElement.setAttribute("data-theme","dark")`
+const THEME_BOOTSTRAP = `(function(){
+var mode="dark";
+try{mode=localStorage.getItem("theme")||mode}catch{}
+var light=mode==="light"||(mode==="system"&&matchMedia("(prefers-color-scheme: light)").matches);
+document.documentElement.setAttribute("data-theme",light?"light":"dark")
+})();`
 
 const EXTERNAL_LINKS = `(function(){
 function mark(a){if(a.host&&a.host!==location.host&&/^https?:$/.test(a.protocol)){a.target="_blank";a.rel="noopener noreferrer"}}
@@ -17,7 +22,7 @@ document.addEventListener("click",function(e){var a=e.target&&e.target.closest&&
 })();`
 
 const LOCALE_LINKS = (rest: string) =>
-  LOCALES.map((l) => `<link rel="alternate" hreflang="${l.lang}" href="${SITE_ORIGIN}${withLocale(rest, l.code)}">`).join('') +
+  LOCALES.filter((l) => hasTranslation(rest, l.code)).map((l) => `<link rel="alternate" hreflang="${l.lang}" href="${SITE_ORIGIN}${withLocale(rest, l.code)}">`).join('') +
   `<link rel="alternate" hreflang="x-default" href="${SITE_ORIGIN}${withLocale(rest, 'en')}">`
 
 const AUTHOR = { '@type': 'Person', name: 'Erkam Yaman', url: `${SITE_ORIGIN}/about` }
@@ -139,16 +144,19 @@ export default defineMiddleware(async (c, next) => {
   if (c.req.method !== 'GET' && c.req.method !== 'HEAD') return
   const res = c.res
   if (!(res.headers.get('content-type') ?? '').includes('text/html')) return
-  const html = await res.text()
+  // Void emits focusable heading links hidden from assistive technology.
+  // Give each permalink the same accessible name as its visible heading.
+  const html = (await res.text()).replace(
+    /<a class="header-anchor" href="#([^"]+)" aria-hidden="true">/g,
+    '<a class="header-anchor" href="#$1" aria-labelledby="$1">',
+  )
   const headEnd = html.indexOf('</head>')
   const rebuild = (body: string) => {
     const headers = new Headers(res.headers)
     headers.delete('content-length')
     c.res = new Response(body, { status: res.status, statusText: res.statusText, headers })
   }
-  const info0 = localeInfo(localeOf(path))
-  if (headEnd === -1 || html.includes('property="og:title"'))
-    return rebuild(html.replace(/<html lang="en"/, `<html lang="${info0.lang}"${'rtl' in info0 && info0.rtl ? ' dir="rtl"' : ''}`))
+  if (headEnd === -1) return rebuild(html)
   const head = html.slice(0, headEnd)
   const title =
     decode(head.match(/<title>([\s\S]*?)<\/title>/i)?.[1] ?? '').replace(/\s+·\s+Rust Anything\s*$/, '') ||
@@ -156,11 +164,12 @@ export default defineMiddleware(async (c, next) => {
   const descMatch = head.match(/<meta[^>]*name="description"[^>]*content="([^"]*)"/i)
   const description = descMatch ? decode(descMatch[1]) : DESCRIPTION
   const found = res.status < 400
+  const socialTitle = path === '/pro' ? 'Rust Anything Pro' : title
   const tags = [
     descMatch ? '' : `<meta name="description" content="${escapeAttr(description)}">`,
-    `<meta property="og:title" content="${escapeAttr(title)}">`,
+    `<meta property="og:title" content="${escapeAttr(socialTitle)}">`,
     `<meta property="og:description" content="${escapeAttr(description)}">`,
-    `<meta name="twitter:title" content="${escapeAttr(title)}">`,
+    `<meta name="twitter:title" content="${escapeAttr(socialTitle)}">`,
     `<meta name="twitter:description" content="${escapeAttr(description)}">`,
     found ? `<meta property="og:url" content="${SITE_ORIGIN}${path}">` : '',
     found ? `<link rel="canonical" href="${SITE_ORIGIN}${path}">` : '',
@@ -169,6 +178,7 @@ export default defineMiddleware(async (c, next) => {
   ].join('')
   const info = localeInfo(localeOf(path))
   const htmlOpen = `<html lang="${info.lang}"${'rtl' in info && info.rtl ? ' dir="rtl"' : ''}`
-  const alternates = !found || ['/about', '/pro'].includes(stripLocale(path)) ? '' : LOCALE_LINKS(stripLocale(path))
+  const rest = stripLocale(path)
+  const alternates = found && (rest === '/' || rest.startsWith('/docs/')) ? LOCALE_LINKS(rest) : ''
   rebuild((html.slice(0, headEnd) + tags + alternates + html.slice(headEnd)).replace(/<html lang="en"/, htmlOpen))
 })

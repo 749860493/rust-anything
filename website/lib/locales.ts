@@ -45,10 +45,17 @@ export function stripLocale(path: string): string {
 declare const __TRANSLATED_DOCS__: string[]
 const TRANSLATED = new Set<string>(typeof __TRANSLATED_DOCS__ === 'undefined' ? [] : __TRANSLATED_DOCS__)
 
+// Only the homepage and docs have translated routes.
+export function hasTranslation(path: string, locale: string): boolean {
+  if (locale === DEFAULT_LOCALE) return true
+  if (!CODES.has(locale)) return false
+  const route = path.split(/[?#]/, 1)[0]
+  return route === '/' || (route.startsWith('/docs/') && TRANSLATED.has(`/${locale}${route}`))
+}
+
 export function withLocale(path: string, locale: string): string {
-  if (locale === DEFAULT_LOCALE || !path.startsWith('/')) return path
-  if (path.startsWith('/docs/') && TRANSLATED.size > 0 && !TRANSLATED.has(`/${locale}${path}`)) return path
-  return path === '/' ? `/${locale}` : `/${locale}${path}`
+  if (locale === DEFAULT_LOCALE || !hasTranslation(path, locale)) return path
+  return `/${locale}${path.replace(/^\/(?=[?#]|$)/, '')}`
 }
 
 export function localeInfo(locale: string) {

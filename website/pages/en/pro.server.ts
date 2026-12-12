@@ -1,18 +1,12 @@
 import { defineHead } from 'void'
-
-const DESCRIPTION =
-  'Your agent asks which Rust crate replaces each import, and what behaves differently, before it writes the port. Hosted MCP server plus private skills. $19 a month.'
+import { PRO } from '../../lib/pro'
 
 export const head = defineHead(() => ({
   title: 'Pro',
   meta: [
-    { property: 'og:title', content: 'Rust Anything Pro' },
-    { name: 'twitter:title', content: 'Rust Anything Pro' },
-    { property: 'og:description', content: DESCRIPTION },
-    { name: 'twitter:description', content: DESCRIPTION },
     {
       name: 'description',
-      content: DESCRIPTION,
+      content: `Look up Rust alternatives for npm and PyPI packages through hosted MCP. Compare the free CLI with Pro at $${PRO.monthly}/month or $${PRO.yearly}/year and Team pricing.`,
     },
   ],
 }))

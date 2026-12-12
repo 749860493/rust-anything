@@ -8,6 +8,8 @@ const INCLUDE_RE = /^<!--\s*include:\s*(\S+)\s*-->\s*$/gm
 
 const LINK_MAP = {
   'README.md': '/',
+  'docs/how-it-works.md#does-the-checking-work': `${REPO_URL}/blob/main/docs/how-it-works.md#does-the-checking-work`,
+  'docs/how-it-works.md#what-a-call-is-compared-on': `${REPO_URL}/blob/main/docs/how-it-works.md#what-a-call-is-compared-on`,
   'README.md#quick-start': '/docs/introduction/quick-start',
   'docs/install.md#install': '/docs/introduction/install',
   'README.md#works-with': '/docs/introduction/agents',
@@ -195,6 +197,23 @@ export function markCodeFilenames(markdown) {
   )
 }
 
+// A translated heading may have a different slug. Preserve the English
+// deep link when the translation has no corresponding anchor.
+export function localizeDocs(markdown, locale) {
+  if (!locale || locale === 'en') return markdown
+  return markdown.replace(/(\]\(|href=")\/docs\/([^)"\s]*)/g, (match, prefix, rest) => {
+    const [page, hash] = rest.split('#')
+    const file = join(WEBSITE_ROOT, 'pages', locale, 'docs', `${page}.md`)
+    if (!existsSync(file)) return match
+    if (hash) {
+      const source = readFileSync(file, 'utf8')
+      const present = scanLines(source).some(({ heading }) => heading && githubSlug(heading.text) === hash)
+      if (!present && !source.includes(`{#${hash}}`) && !source.includes(`id="${hash}"`)) return match
+    }
+    return `${prefix}/${locale}/docs/${rest}`
+  })
+}
+
 export function mdIncludePlugin() {
   return {
     name: 'rust-anything-md-include',
@@ -204,13 +223,7 @@ export function mdIncludePlugin() {
       INCLUDE_RE.lastIndex = 0
       for (const f of includedFiles(code)) this.addWatchFile(f)
       const loc = /\/pages\/([a-z]{2}(?:-[a-z]{2})?)\//.exec(id.replace(/\\/g, '/'))?.[1]
-      let out = markCodeFilenames(transformTabs(expandIncludes(code)))
-      if (loc && loc !== 'en') {
-        const translated = (rest) => existsSync(join(WEBSITE_ROOT, 'pages', loc, 'docs', `${rest.split('#')[0]}.md`))
-        out = out
-          .replace(/\]\(\/docs\/([^)\s]*)/g, (m, rest) => (translated(rest) ? `](/${loc}/docs/${rest}` : m))
-          .replace(/href="\/docs\/([^"]*)/g, (m, rest) => (translated(rest) ? `href="/${loc}/docs/${rest}` : m))
-      }
+      const out = localizeDocs(markCodeFilenames(transformTabs(expandIncludes(code))), loc)
       return out === code ? undefined : { code: out, map: null }
     },
   }
