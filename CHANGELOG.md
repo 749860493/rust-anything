@@ -22,6 +22,8 @@
 - `enable` on a crate that was never recorded names the crate in its hint, ``run `rust-anything
   record rust/calc-rs` first``, as `gate`'s fix line does. `--json` still reports `not_recorded`
   (#2234).
+- Python: `typing.Text` and `from typing import Text` map to Rust `String` like `str`.
+  The recorder now passes strings to parameters with these hints (#2246).
 - `brief` on an unrecorded crate prints its folder in the suggested `rust-anything record`
   command, including quotes when the path needs them (#2264).
 - `cases --stats` says "1 case" for a function or class with one recorded case, as `cases` does,
