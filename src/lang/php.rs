@@ -570,12 +570,7 @@ pub fn php_to_ts(t: &str) -> String {
         return mapped.join(" | ");
     }
     if let Some(inner) = t.strip_suffix("[]") {
-        let inner = php_to_ts(inner);
-        return if inner.contains(' ') {
-            format!("({inner})[]")
-        } else {
-            format!("{inner}[]")
-        };
+        return list_of(&php_to_ts(inner));
     }
     for generic in [
         "list<",
@@ -587,9 +582,9 @@ pub fn php_to_ts(t: &str) -> String {
         if let Some(inner) = t.strip_prefix(generic).and_then(|r| r.strip_suffix('>')) {
             let args = split_top(inner, ',');
             return match args.as_slice() {
-                [v] => format!("{}[]", php_to_ts(v)),
+                [v] => list_of(&php_to_ts(v)),
                 [k, v] if php_to_ts(k) == "string" => format!("Record<string, {}>", php_to_ts(v)),
-                [k, v] if php_to_ts(k) == "int" => format!("{}[]", php_to_ts(v)),
+                [k, v] if php_to_ts(k) == "int" => list_of(&php_to_ts(v)),
                 _ => "unknown".into(),
             };
         }
@@ -602,6 +597,14 @@ pub fn php_to_ts(t: &str) -> String {
         "null" | "void" => "undefined".into(),
         "array" | "iterable" => "unknown[] | Record<string, unknown>".into(),
         _ => "unknown".into(),
+    }
+}
+
+fn list_of(inner: &str) -> String {
+    if inner.contains(' ') {
+        format!("({inner})[]")
+    } else {
+        format!("{inner}[]")
     }
 }
 
@@ -1551,6 +1554,8 @@ eval('1;');
         assert_eq!(php_to_ts("int[]"), "int[]");
         assert_eq!(php_to_ts("array<string, int>"), "Record<string, int>");
         assert_eq!(php_to_ts("list<float>"), "number[]");
+        assert_eq!(php_to_ts("list<int|string>"), "(int | string)[]");
+        assert_eq!(php_to_ts("array<int, int|string>"), "(int | string)[]");
         assert_eq!(php_to_ts("\\DateTime"), "unknown");
     }
 
