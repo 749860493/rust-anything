@@ -69,6 +69,8 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+      - name: Reproduce the published HTTP mismatch and recovery
+        run: python3 scripts/replay-proof.py
 
   # crates/js-compat: its own tests, and its oracle against Node 24.
   js-compat:

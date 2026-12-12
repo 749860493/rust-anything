@@ -25,3 +25,28 @@ run:
 ```sh
 rust-anything app replay . --build rust/app/target/release/json-server
 ```
+
+## Check the verifier
+
+From the Rust Anything repository root with Python 3.11+ and a current stable Rust toolchain, run
+
+```sh
+python3 scripts/replay-proof.py
+```
+
+The [script](../../../scripts/replay-proof.py) builds the CLI and this server from the
+checkout with locked dependencies. It starts the server on loopback only
+(`JSON_SERVER_LOOPBACK_ONLY=1`) and works on a temporary copy of the recordings.
+The first build needs access to Cargo dependencies. No Node checkout, agent or API key is needed.
+
+1. Change one title in the temporary database. [GET /posts](app-cases/http/a004-posts.toml)
+   still returns HTTP 200. Replay must exit 1 and point at the change in the
+   [recorded body](app-cases/http/a004-posts.body) at line 4, column 17.
+2. Restore the database. Run all 514 cases. Require exit 0, every case matching and no skips.
+3. Check the recording digest and both results against the [published JSON](../../../website/content/replay-proof.json).
+   The status breakdown includes 145 cases expecting a 4xx or 5xx response.
+   The two reports omit machine-specific paths. A `null` fallback field means the candidate did
+   not report a count. This check covers saved responses, including errors, under the replay rules.
+
+CI runs the same command. After an intentional change, use `--update` and review the JSON
+diff alongside the fixture or verifier change. The script checks both outcomes even on update.

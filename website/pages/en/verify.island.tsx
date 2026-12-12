@@ -3,10 +3,69 @@ import Footer from '../../components/site/Footer'
 import { Head } from '../../components/landing/Home'
 import { messages } from '../../lib/i18n'
 import { localizedNav } from '../../lib/nav'
+import proof from '../../content/replay-proof.json'
 import { REPO_URL } from '../../lib/site'
 
 const LOCALE = 'en'
 const RW = `${REPO_URL}/blob/main/docs/real-world.md`
+
+const DEMO = `${REPO_URL}/blob/main/demo/real-world/json-server-rs`
+const replay = proof.restored
+const expectedErrors = Object.entries(proof.expected_statuses)
+  .filter(([status]) => /^[45]/.test(status))
+  .reduce((sum, [, count]) => sum + count, 0)
+
+function ReplayProof() {
+  const failure = proof.changed.failures[0]
+  const { at, detail } = failure.problems[0]
+  const diff = detail
+    .split('\n')
+    .filter((line) => /^[+-]/.test(line))
+    .map((line) => line.replace(/^([+-]) +/, '$1 '))
+  return (
+    <figure id="replay" className="replay-proof" aria-labelledby="replay-title">
+      <figcaption id="replay-title">What if one post changes?</figcaption>
+      <p>We changed a title in a copy of the json-server database. The request still returned HTTP 200.</p>
+      <div className="panel">
+        <div className="titlebar">
+          {failure.args.join(' ')} · {failure.case}
+        </div>
+        <div className="replay-body">
+          <p className="bad">
+            Body mismatch at line {at.line}, column {at.column}
+          </p>
+          <pre><code>{diff.join('\n')}</code></pre>
+        </div>
+        <div className="replay-body">
+          <p>After restoring the database</p>
+          <p className="ok">
+            {replay.passed}/{replay.total} HTTP cases matched · {replay.skipped} skipped
+          </p>
+        </div>
+      </div>
+      <p>
+        {expectedErrors} cases expected a 4xx or 5xx response.{' '}
+        {replay.fallback === null && 'This build did not report fallback.'}
+      </p>
+      <p>
+        <a href={`${DEMO}/app-cases/http/${failure.case}.body`}>Recorded body</a>
+        {' · '}<a href={`${REPO_URL}/blob/main/website/content/replay-proof.json`}>Replay JSON</a>
+      </p>
+      <details>
+        <summary>
+          Run this check locally <span aria-hidden="true" />
+        </summary>
+        <p>Run this from a Rust Anything checkout with Rust and Python 3.11 or newer.</p>
+        <code>python3 scripts/replay-proof.py</code>
+        <p>
+          The <a href={`${REPO_URL}/blob/main/scripts/replay-proof.py`}>script</a> builds the CLI and
+          server, runs both checks on loopback and compares the results with the published JSON.
+          It uses the saved Node responses.
+        </p>
+      </details>
+    </figure>
+  )
+}
 
 const PORTS = [
   {
@@ -34,8 +93,8 @@ const PORTS = [
   {
     name: 'json-server',
     what: 'A whole Node server, lifted to a pure Rust binary',
-    big: '514/514',
-    result: 'HTTP requests matched by a 5.3 MB Rust binary at 0% fallback; six units pass gate',
+    big: `${replay.passed}/${replay.total}`,
+    result: 'HTTP cases matched in the replay above. The original migration separately verified standalone Rust execution and six unit gates.',
     recorded: 'Every route and method, 29 malformed JSON bodies, /__proto__, bad escapes and 245 traps, each recorded twice',
     matched:
       'HEAD /posts runs the GET handler, then POST’s, and answers POST’s 400: tinyhttp matches every route again after each next()',
@@ -101,13 +160,16 @@ export default function Verify() {
       </header>
       <main id="main-content" className="home verify" tabIndex={-1}>
         <section className="hero verify-hero">
-          <div className="wrap">
-            <h1>How each port is checked</h1>
-            <p className="sub">
-              A match means the observed outputs agree for the cases checked under the chosen rules.
-              A passing gate means the configured checks passed. Review exceptions and skips before rollout.
-              The free CLI runs these checks without Pro.
-            </p>
+          <div className="wrap hero-grid">
+            <div>
+              <h1>How each port is checked</h1>
+              <p className="sub">
+                A match means the observed outputs agree for the cases checked under the chosen rules.
+                A passing gate means the configured checks passed. Review exceptions and skips before rollout.
+                The free CLI runs these checks without Pro.
+              </p>
+            </div>
+            <ReplayProof />
           </div>
         </section>
 

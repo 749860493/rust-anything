@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [Verify](https://rustanything.ai/verify#replay) shows a real HTTP mismatch and the
+  restored json-server replay. Run `python3 scripts/replay-proof.py` from the repository
+  root to check the published results against the current CLI and saved responses.
+
 - `rules` and every agent prompt read a hand-written `rust/RULES.md` saved with a byte-order mark
   or as UTF-16 (Notepad, PowerShell 5's `>`), as the other hand-edited files are read. Before, the
   mark hid the first rule and a UTF-16 file read as no rules (#2258).
