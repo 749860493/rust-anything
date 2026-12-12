@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- How it works' "Switch a port on and off" names C with PHP, C# and Swift as the languages `enable`
+  explains a manual switch for, and its table has a row for running a C unit in Rust alone: link
+  the crate's static library in place of the C objects (#2238).
 - `rules` and every agent prompt read a hand-written `rust/RULES.md` saved with a byte-order mark
   or as UTF-16 (Notepad, PowerShell 5's `>`), as the other hand-edited files are read. Before, the
   mark hid the first rule and a UTF-16 file read as no rules (#2258).
