@@ -853,7 +853,16 @@ fn literal_default(d: &str) -> bool {
         && d.ends_with('"')
         && !d.starts_with("\"\"\"")
         && !d.contains("\\(");
-    numeric || string || matches!(d, "true" | "false" | "nil" | "[]" | "[:]")
+    let hashes = d.bytes().take_while(|&b| b == b'#').count();
+    let raw = hashes > 0 && d.len() >= 2 * hashes + 2 && {
+        let rest = &d[hashes..d.len() - hashes];
+        d.bytes().rev().take(hashes).all(|b| b == b'#')
+            && rest.starts_with('"')
+            && rest.ends_with('"')
+            && !rest.starts_with("\"\"\"")
+            && !rest.contains(&format!("\\{}(", "#".repeat(hashes)))
+    };
+    numeric || string || raw || matches!(d, "true" | "false" | "nil" | "[]" | "[:]")
 }
 
 fn is_name_path(d: &str) -> bool {
@@ -1400,7 +1409,7 @@ func generic(_ value: Pair<Int>) -> Int { 0 }
 
     #[test]
     fn exports_are_top_level_and_visible() {
-        let src = r#"import Foundation
+        let src = r###"import Foundation
 
 enum ParseError: Error { case empty }
 
@@ -1422,10 +1431,11 @@ let defaultWidth = 8
 public enum Fill { public static let dash = "-" }
 public func pad(_ s: String, width: Int = defaultWidth, fill: String = Fill.dash) -> String { s }
 func fill(_ s: String, fill: String = Fill.dash) -> String { s }
-func join(_ xs: [String], sep: String = ", ", width: Int = 8, neg: Int = -1, big: Int = 0x1_F, on: Bool = true, tag: String? = nil, more: [Int] = [], seen: [String: Int] = [:], k: Double = 1.5e3) -> String { sep }
+func join(_ xs: [String], sep: String = ", ", raw: String = #"\"#, raw2: String = ##"a"#b"##, width: Int = 8, neg: Int = -1, big: Int = 0x1_F, on: Bool = true, tag: String? = nil, more: [Int] = [], seen: [String: Int] = [:], k: Double = 1.5e3) -> String { sep }
 func scaled(by k: Double = Double.pi * 2) -> Double { k }
 func greet(_ name: String, note: String = "hi \(defaultWidth)") -> String { note }
-"#;
+func rawGreet(_ name: String, note: String = #"hi \#(defaultWidth)"#) -> String { note }
+"###;
         let out = exports("Sources/Lib/Text.swift", src);
         let got: Vec<(&str, Option<&str>)> = out
             .iter()
@@ -1465,6 +1475,12 @@ func greet(_ name: String, note: String = "hi \(defaultWidth)") -> String { note
                     "greet",
                     Some(
                         "has a default (`\"hi \\(defaultWidth)\"`) that is not a literal, which the wrapper cannot copy"
+                    )
+                ),
+                (
+                    "rawGreet",
+                    Some(
+                        "has a default (`#\"hi \\#(defaultWidth)\"#`) that is not a literal, which the wrapper cannot copy"
                     )
                 ),
             ]
