@@ -2305,6 +2305,18 @@ mod tests {
         assert_eq!(Status::Caution.label(), "caution");
         assert_eq!(Status::Blocked.label(), "blocked");
         assert_eq!(Status::Keep.label(), "keep");
+        let doc = include_str!("../docs/how-it-works.md");
+        let bullet = doc
+            .lines()
+            .find(|l| l.starts_with("- **Status**"))
+            .expect("missing Status bullet in docs/how-it-works.md");
+        for status in [Status::Ready, Status::Caution, Status::Blocked, Status::Keep] {
+            let label = format!("`{}`", status.label());
+            assert!(
+                bullet.contains(&label),
+                "Status bullet in docs/how-it-works.md is missing {label}: {bullet}"
+            );
+        }
     }
 
     #[test]
