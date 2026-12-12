@@ -1796,6 +1796,9 @@ pub struct TestCounts {
     /// Entries of `known-diffs.jsonl`; `None` in a baseline saved before they were counted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub known_diffs: Option<usize>,
+    /// One digest per reviewed allowance. Counts alone cannot detect substitutions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub known_diff_ids: Option<Vec<String>>,
     /// Recorded cases in `cases.jsonl` at the last passing gate: a recording may not shrink.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recorded_cases: Option<usize>,
@@ -1841,12 +1844,14 @@ pub fn test_counts(crate_dir: &Path) -> TestCounts {
         }
     }
     let [tests, asserts, ignored, should_panic] = n;
+    let known_diff_ids = known_diff_ids(crate_dir).ok();
     TestCounts {
         tests,
         asserts,
         ignored,
         should_panic,
-        known_diffs: Some(known_diff_entries(crate_dir)),
+        known_diffs: known_diff_ids.as_ref().map(Vec::len),
+        known_diff_ids,
         recorded_cases: {
             // `fuzz` and the held-out check put their own cases into `cases.jsonl` for a while
             // and put the recording back; count it when they are not in the middle of that.
@@ -1871,8 +1876,18 @@ pub fn test_counts(crate_dir: &Path) -> TestCounts {
     }
 }
 
-fn known_diff_entries(crate_dir: &Path) -> usize {
-    crate::recording::known_diffs(crate_dir).map_or(0, |e| e.len())
+/// Store no raw arguments or outputs. Whitespace, the order of the lines, the order
+/// of the entry fields and edits to the reason do not change what the entry permits.
+fn known_diff_ids(crate_dir: &Path) -> Result<Vec<String>> {
+    let mut ids = Vec::new();
+    for e in crate::recording::known_diffs(crate_dir)? {
+        let permission = (&e["fn"], &e["args"], &e["actual"], &e["when"]);
+        ids.push(crate::recording::sha256_hex(&serde_json::to_vec(
+            &permission,
+        )?));
+    }
+    ids.sort_unstable();
+    Ok(ids)
 }
 
 pub(crate) fn tests_baseline(crate_dir: &Path) -> Option<TestCounts> {
@@ -1881,15 +1896,24 @@ pub(crate) fn tests_baseline(crate_dir: &Path) -> Option<TestCounts> {
         .and_then(|t| serde_json::from_str(&t).ok())
 }
 
-/// Entries added to `known-diffs.jsonl` since the last passing gate: each one is a behavior
-/// change, which reviewers can only tell from a regression when it lands apart from the port.
-/// Without a baseline (a fresh clone: `.rust-anything/` is not committed) every entry counts as
-/// added, so a list nobody has looked at cannot pass.
-fn known_diffs_added(crate_dir: &Path) -> usize {
-    let before = tests_baseline(crate_dir)
-        .and_then(|b| b.known_diffs)
-        .unwrap_or(0);
-    known_diff_entries(crate_dir).saturating_sub(before)
+/// Consume each reviewed entry at most once. A count-only baseline cannot tell which
+/// entries were reviewed, so it requires one review to establish their identities.
+fn known_diffs_added(current: &[String], baseline: Option<&TestCounts>) -> usize {
+    let Some(before) = baseline.and_then(|b| b.known_diff_ids.as_ref()) else {
+        return current.len();
+    };
+    let mut remaining = std::collections::HashMap::new();
+    for id in before {
+        *remaining.entry(id).or_insert(0usize) += 1;
+    }
+    let mut added = 0;
+    for id in current {
+        match remaining.get_mut(id) {
+            Some(n) if *n > 0 => *n -= 1,
+            _ => added += 1,
+        }
+    }
+    added
 }
 
 /// "a known difference" for one, "known differences" for any other count.
@@ -1939,19 +1963,31 @@ fn accepted_diffs_check(
     total: usize,
     opts: &GateOptions,
 ) -> Option<Check> {
-    let entries = known_diff_entries(crate_dir);
+    let ids = match known_diff_ids(crate_dir) {
+        Ok(ids) => ids,
+        Err(e) => {
+            return Some(Check {
+                name: "accepted diffs",
+                passed: false,
+                detail: format!("{e:#}"),
+                fix: None,
+            });
+        }
+    };
+    let entries = ids.len();
     if entries == 0 {
         return None;
     }
     let baseline = tests_baseline(crate_dir);
-    let added = known_diffs_added(crate_dir);
+    let added = known_diffs_added(&ids, baseline.as_ref());
     let said = opts.accept_known_diffs.unwrap_or(0);
     let before = baseline
         .as_ref()
+        .filter(|_| added == 0)
         .and_then(|b| b.known_diffs_accepted)
         .unwrap_or(0);
     let added_fails = added > said;
-    let share_fails = accepted * 10 > total && accepted > said.max(before);
+    let share_fails = accepted > total / 10 && accepted > said.max(before);
     let mut problems = Vec::new();
     if added_fails {
         problems.push(format!(
@@ -1966,6 +2002,11 @@ fn accepted_diffs_check(
             crate::recording::KNOWN_DIFFS,
             if baseline.is_none() {
                 " (there is no baseline, so every entry counts)"
+            } else if baseline
+                .as_ref()
+                .is_some_and(|b| b.known_diff_ids.is_none())
+            {
+                " (the old baseline did not identify the entries, so review them once)"
             } else {
                 ""
             },
@@ -1975,13 +2016,13 @@ fn accepted_diffs_check(
         problems.push(format!(
             "{accepted} of {total} recorded cases ({}%) are accepted as known differences, more than a \
              tenth: that is a different port, not an intended change",
-            accepted * 100 / total.max(1),
+            accepted as u128 * 100 / total.max(1) as u128,
         ));
     }
     if !problems.is_empty() {
         let needed = match (added_fails, share_fails) {
-            (true, true) => entries.max(accepted),
-            (true, false) => entries,
+            (true, true) => added.max(accepted),
+            (true, false) => added,
             (false, true) => accepted,
             (false, false) => 0,
         };
@@ -2026,11 +2067,29 @@ fn save_baseline(
     accepted: Option<usize>,
     accepted_dropped: Option<u64>,
 ) -> Result<()> {
+    write_baseline(
+        crate_dir,
+        accepted,
+        accepted_dropped,
+        &known_diff_ids(crate_dir)?,
+    )
+}
+
+fn write_baseline(
+    crate_dir: &Path,
+    accepted: Option<usize>,
+    accepted_dropped: Option<u64>,
+    reviewed: &[String],
+) -> Result<()> {
     let path = crate_dir.join(TESTS_BASELINE);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let mut counts = test_counts(crate_dir);
+    anyhow::ensure!(
+        counts.known_diff_ids.as_deref() == Some(reviewed),
+        "known-diffs.jsonl changed while gate was running; review the changes and rerun gate"
+    );
     counts.known_diffs_accepted = accepted.filter(|n| *n > 0);
     counts.dropped_accepted = accepted_dropped.filter(|n| *n > 0);
     write_whole(&path, &(serde_json::to_string_pretty(&counts)? + "\n"))
@@ -2816,6 +2875,8 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
 
     checks.push(coverage_check(crate_dir, &manifest));
 
+    // Keep independent checks running even when the allowance file is malformed.
+    let reviewed = known_diff_ids(crate_dir);
     let mut accepted_known = None;
     let mut progress = None;
     if !crate_dir.join(CASES).exists() {
@@ -2900,13 +2961,10 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
                     });
                 }
                 if let Some(c) = accepted_diffs_check(crate_dir, d.accepted, d.total, opts) {
-                    accepted_known = Some(
-                        opts.accept_known_diffs.unwrap_or(0).max(
-                            tests_baseline(crate_dir)
-                                .and_then(|b| b.known_diffs_accepted)
-                                .unwrap_or(0),
-                        ),
-                    );
+                    // Never bank an oversized flag for future increases in accepted cases.
+                    if opts.accept_known_diffs.is_some() || d.accepted > d.total / 10 {
+                        accepted_known = Some(d.accepted);
+                    }
                     if let Some(n) = opts.accept_known_diffs.filter(|_| c.passed) {
                         notes.push(format!(
                             "{n} {} accepted with --accept-known-diffs",
@@ -2973,7 +3031,7 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
     emit(crate_dir, &checks, &mut sent);
     let passed = checks.iter().all(|c| c.passed);
     if passed {
-        save_baseline(crate_dir, accepted_known, opts.accept_dropped)?;
+        write_baseline(crate_dir, accepted_known, opts.accept_dropped, &reviewed?)?;
     }
     Ok(GateOutcome {
         passed,
@@ -4377,8 +4435,9 @@ fn clippy_detail(stderr: &str, n: usize) -> String {
 mod tests {
     use super::{
         CASES, Check, GateOutcome, TESTS_BASELINE, behavior_detail, engine_limits_note, fix_for,
-        known_diffs_added, lifted_into, save_tests_baseline, spawn_fix, spawn_sites, stubs,
-        tests_check, unexcused_spawns, unsafe_blocks, unsafe_pass_detail,
+        known_diff_ids, known_diffs_added, lifted_into, save_tests_baseline, spawn_fix,
+        spawn_sites, stubs, tests_baseline, tests_check, unexcused_spawns, unsafe_blocks,
+        unsafe_pass_detail,
     };
     use std::path::{Path, PathBuf};
 
@@ -4504,20 +4563,36 @@ mod tests {
             format!("{entry}\n{entry}\n{entry}\n"),
         )
         .unwrap();
+        let additions = || {
+            known_diffs_added(
+                &known_diff_ids(&dir).unwrap(),
+                tests_baseline(&dir).as_ref(),
+            )
+        };
         // Nobody has looked at them yet: without a baseline (a fresh clone) every entry is new.
-        assert_eq!(known_diffs_added(&dir), 3, "no baseline yet");
+        assert_eq!(additions(), 3, "no baseline yet");
         std::fs::write(dir.join(TESTS_BASELINE), r#"{"tests":1,"asserts":1}"#).unwrap();
-        assert_eq!(
-            known_diffs_added(&dir),
-            3,
-            "a baseline from before the count"
-        );
+        assert_eq!(additions(), 3, "a baseline from before the count");
         std::fs::write(
             dir.join(TESTS_BASELINE),
             r#"{"tests":1,"asserts":1,"known_diffs":1}"#,
         )
         .unwrap();
-        assert_eq!(known_diffs_added(&dir), 2);
+        assert_eq!(
+            additions(),
+            3,
+            "a count cannot establish which entry was reviewed"
+        );
+        let file = dir.join("known-diffs.jsonl");
+        std::fs::write(&file, entry).unwrap();
+        save_tests_baseline(&dir).unwrap();
+        std::fs::write(&file, format!("{entry}\n{entry}\n{entry}\n")).unwrap();
+        assert_eq!(additions(), 2);
+        let ids = known_diff_ids(&dir).unwrap();
+        let old = std::fs::read(dir.join(TESTS_BASELINE)).unwrap();
+        std::fs::write(&file, entry.replace("[1]", "[2]")).unwrap();
+        assert!(super::write_baseline(&dir, Some(3), None, &ids).is_err());
+        assert_eq!(std::fs::read(dir.join(TESTS_BASELINE)).unwrap(), old);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -6920,6 +6995,42 @@ mod guard_tests {
             &["f"],
         );
         assert_eq!((bad.len(), excused), (1, 0));
+    }
+
+    #[test]
+    fn replacing_a_known_difference_needs_review_even_when_the_list_shrinks() {
+        let dir = crate::app::temp_dir("guard-replacement").unwrap();
+        let file = dir.join(crate::recording::KNOWN_DIFFS);
+        let one = r#"{"fn":"f","args":[1],"actual":{"ok":10},"reason":"rounding"}"#;
+        let two = r#"{"fn":"f","args":[2],"actual":{"ok":20},"reason":"rounding"}"#;
+        std::fs::write(&file, format!("{one}\n{two}\n")).unwrap();
+        save_baseline(&dir, Some(2), None).unwrap();
+        // Ordering, whitespace, review notes and deletions grant no new permission.
+        for text in [
+            format!("{two}\n{one}"),
+            one.to_string(),
+            r#"{"actual":{"ok":10}, "fn":"f", "reason":"documented", "args":[1]}"#.into(),
+        ] {
+            std::fs::write(&file, text).unwrap();
+            assert_eq!(known_diffs_problem(&dir, 1, 100), None);
+        }
+        for text in [
+            one.replace("10", "11"),
+            one.replace("[1]", "[9]"),
+            one.replace("\"f\"", "\"g\""),
+            format!("{one}\n{one}"),
+            r#"{"fn":"f","when":"int-beyond-i64","reason":"range"}"#.into(),
+        ] {
+            std::fs::write(&file, &text).unwrap();
+            let problem = known_diffs_problem(&dir, 1, 100).expect(&text);
+            assert!(problem.contains("--accept-known-diffs 1"), "{problem}");
+            let opts = GateOptions {
+                accept_known_diffs: Some(1),
+                ..Default::default()
+            };
+            assert!(accepted_diffs_check(&dir, 1, 100, &opts).unwrap().passed);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

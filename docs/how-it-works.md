@@ -154,6 +154,20 @@ key, is an error.
 
 ## What a call is compared on
 
+A function case needs one recorded outcome (`ok`, `error` or `panic`). A class case needs the
+constructor result and a result for each method call. If the constructor threw, only its
+error belongs in the recording. The scheduled methods contribute no coverage in that case.
+These rules also apply to cases appended after `record`.
+
+The C driver skips inputs where the original crashed or returned a pointer outside its
+arguments. The summary includes them in `passed` and reports their count in `not_rerun`.
+They do not count toward the replayable case each C export needs for `gate` or toward
+per-function counts when selecting exports.
+
+Before accepting a replay, `diff` checks that `cases.jsonl` still holds the bytes it read
+at the start and that the driver's counts agree with the recording. Every failure needs a
+mismatch or a missing export. If you edited the recording during replay, rerun `diff`.
+
 `record` and `diff` compare what a call gives back. For a TS/JS, Python, Ruby, Go, Java, Kotlin, PHP or C# function (not a method)
 they also compare what it did besides returning:
 
@@ -505,9 +519,19 @@ checks for each of these.
   passed and on how many cases; it is still read like the port, so a table of this port's results
   fails there too, but `size` leaves it out. Edit it and it is counted again until its own gate
   passes.
-- **`accepted diffs`**: `known-diffs.jsonl` entries added since the last passing gate, or
-  covering more than a tenth of the recorded cases, fail until you read them and pass
-  `--accept-known-diffs <N>`.
+- **`accepted diffs`**. Review new or changed entries in `known-diffs.jsonl` and pass
+  `--accept-known-diffs <N>` with the number the gate prints. Replacing a result, changing
+  the input or switching to a `when` rule counts as a new entry even if you deleted another
+  one. Reordering the lines or editing the reason alone does not. If exceptions cover more
+  than a tenth of the cases, the gate also checks the number of cases accepted. Approving
+  more than needed gives no credit toward future increases.
+  The baseline stores a digest of each permission in `.rust-anything/tests.json`. A baseline
+  from a version that saved only a count needs one review of the existing entries. After
+  reviewing them, run `gate` with the printed flag before switching the port on.
+  An entry with `args` and `actual` allows just that input and result, including nested key
+  order. Batch checks apply float tolerance to the original result only. The
+  `int-beyond-i64` rule is specific to Python. An object with a `$int` or `$float` key
+  in JavaScript is ordinary data when checking that rule or applying a tolerance.
 - **`known failures`**: `known-failures.txt` in the crate lists the recorded cases the port does
   not match yet, one `<function> <case>` per line (the case is the hash `diff --redact` prints), so
   a port can land a function at a time. A listed case that fails counts as a known failure, not a
@@ -775,7 +799,10 @@ usually lives outside the recording, so know where the edges are:
   port.
 - **Floats.** Number-to-text formatting differs between languages (`1e21`, `-0`, digit counts).
   The traps include those values, and they must match exactly; `--float-tolerance` forgives
-  rounding only, never formatting.
+  rounding only, never formatting. A finite number cannot match an infinity. In binary float
+  files two NaNs match, and infinities must have the same sign. For unordered output every
+  line needs a separate match. With a tolerance of 0.1, the pair `1.0, 1.09` can match
+  `0.91, 1.0` because the first line can take `0.91`, leaving `1.0` for the second.
 - **Anything not in the output.** Timing, memory and concurrency under load are not compared.
   Side effects beyond stdout, stderr, exit codes, written files and HTTP responses are compared
   only when you record them: `app record --effects http,smtp` catches outgoing HTTP calls and

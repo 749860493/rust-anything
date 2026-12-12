@@ -608,11 +608,13 @@ fn is_call(value: &Value, key: &str, name: &str) -> bool {
         return false;
     }
     if key == "fn" {
-        return ["ok", "error", "panic"]
-            .iter()
-            .any(|k| value.get(k).is_some());
+        return value.get("class").is_none() && crate::recording::function_result(value);
     }
-    value["results"].as_array().is_some_and(|r| !r.is_empty())
+    value.get("fn").is_none()
+        && value["results"]
+            .as_array()
+            .and_then(|r| r.first())
+            .is_some_and(crate::recording::class_result)
 }
 
 /// The class case calls the method `method` (or `full`, its full name).
@@ -630,7 +632,11 @@ fn calls(value: &Value, method: &str, full: &str) -> bool {
 /// constructor failed, the calls did not happen) it is not known which result is which.
 fn aligned(value: &Value) -> bool {
     match (value["calls"].as_array(), value["results"].as_array()) {
-        (Some(calls), Some(results)) => results.len() == calls.len() + 1,
+        (Some(calls), Some(results)) => {
+            results.len() == calls.len() + 1
+                && results.iter().all(crate::recording::class_result)
+                && (calls.is_empty() || results[0].get("ok").is_some())
+        }
         _ => false,
     }
 }
@@ -825,6 +831,24 @@ mod tests {
         assert!(!covers("src/other.ts", "src/parse.ts", None));
         assert!(!covers("sr", "src/parse.ts", None));
         assert!(!covers("", "src/parse.ts", None));
+    }
+
+    #[test]
+    fn class_evidence_needs_real_results_and_a_constructor_that_reached_the_calls() {
+        for bad in [json!([null]), json!([{}]), json!([{"ok":true,"error":"x"}])] {
+            assert!(!is_call(&json!({"class":"C","results":bad}), "class", "C"));
+        }
+        for results in [
+            json!([{"error":"ctor failed"},{"ok":1}]),
+            json!([{"ok":true},{}]),
+            json!([{"ok":true},null]),
+        ] {
+            let case = json!({"class":"C","calls":[{"method":"a"}],"results":results});
+            assert!(!aligned(&case), "{case}");
+        }
+        assert!(aligned(
+            &json!({"class":"C","calls":[{"method":"a"}],"results":[{"ok":true},{"error":"oops"}]})
+        ));
     }
 
     #[test]

@@ -18,6 +18,19 @@
 - `diff --help` and the MCP `diff` tool's `redact` option no longer call redacted output safe to
   paste into an issue: they say the hashes are unsalted, so a short or guessable value can be found
   by trying candidates, as `docs/privacy.md` does (#2237).
+- `gate` and `enable` now recognize replaced entries in `known-diffs.jsonl` even when the file
+  shrinks. If your last gate saved only a count, review the entries once with
+  `--accept-known-diffs N`. The gate prints the number required. An exact exception applies
+  only to the listed input and result, including key order. Batch checks keep it exact too.
+- `diff` refuses a recording that changes during replay and driver totals that the mismatches
+  and missing exports cannot explain. Verification checks the outcomes on every line, including
+  appended cases. A class method needs a result from a call that ran. A C export needs at least
+  one case the driver can replay against Rust.
+- Only Python recordings use `$float` for whole floats and the `int-beyond-i64` exception for
+  large integers. Float tolerance keeps infinities distinct from finite values. Class exploration
+  respects key order and integer differences under tolerance.
+- Unordered app replay can reassign an exact match when another line needs it. Ordered output
+  without whole-line wildcards now takes one pass through the lines.
 - A forced `enable` logs its failing checks with the crate folder relative to the repository, as
   the entry's `crate_dir` is, so `rust/audit.jsonl` keeps no absolute path. The error `enable`
   prints still names the crate as `gate`'s fix line does (#2271).

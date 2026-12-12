@@ -1290,6 +1290,66 @@ fn diff_replays_large_strings_with_lone_surrogates() {
 }
 
 #[test]
+fn javascript_objects_named_like_python_integers_cannot_excuse_a_mismatch() {
+    if !common::have("node") {
+        return;
+    }
+    let dir = bridged("known-python-codec");
+    std::fs::write(
+        dir.join(harness::CASES),
+        r#"{"fn":"f","args":[],"ok":{"$int":"9223372036854775808"}}"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("index.cjs"), "exports.f = () => 0").unwrap();
+    std::fs::write(
+        dir.join("known-diffs.jsonl"),
+        r#"{"fn":"f","when":"int-beyond-i64","reason":"Python range"}"#,
+    )
+    .unwrap();
+    let result = harness::diff(&DiffOptions {
+        crate_dir: &dir,
+        module: None,
+        ignore_key_order: false,
+        float_tolerance: None,
+        node_args: &[],
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+    let problem = result.unwrap_err().to_string();
+    assert!(
+        problem.contains("int-beyond-i64") && problem.contains("Python"),
+        "{problem}"
+    );
+}
+
+#[test]
+fn javascript_objects_named_like_python_floats_do_not_turn_into_numbers() {
+    if !common::have("node") {
+        return;
+    }
+    let dir = bridged("tolerance-python-codec");
+    std::fs::write(
+        dir.join(harness::CASES),
+        r#"{"fn":"f","args":[],"ok":{"$float":"1.0"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("index.cjs"),
+        "exports.f = () => 0.9999999999999999",
+    )
+    .unwrap();
+    let outcome = harness::diff(&DiffOptions {
+        crate_dir: &dir,
+        module: None,
+        ignore_key_order: true,
+        float_tolerance: Some(1e-9),
+        node_args: &[],
+    })
+    .unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(outcome.failed, 1, "{outcome:?}");
+}
+
+#[test]
 fn float_tolerance_preserves_object_key_order_unless_requested() {
     if !common::have("node") {
         return;

@@ -180,6 +180,25 @@ fn enable_and_disable_append_one_entry_each_and_never_rewrite_the_log() {
 }
 
 #[test]
+fn audit_keeps_the_reason_for_a_forced_switch_with_a_repo_relative_hint() {
+    if !common::have("node") {
+        return;
+    }
+    let (repo, dir) = bridged("quoted folder");
+    let absolute = repo.to_string_lossy();
+    let output = cli(&["enable", "--force", "--json"], &dir);
+    assert!(output.contains("FORCED"), "{output}");
+    let entries = lines(&repo);
+    let note = entries[0]["notes"][0].as_str().unwrap();
+    assert!(
+        note.contains("rust-anything record ./rust/util-rs"),
+        "{note}"
+    );
+    assert!(!note.contains(absolute.as_ref()), "{note}");
+    std::fs::remove_dir_all(repo).unwrap();
+}
+
+#[test]
 fn log_reads_an_empty_repository_without_writing_anything() {
     let repo = temp("empty");
     let json: Value = serde_json::from_str(&cli(&["log", "--json"], &repo)).unwrap();

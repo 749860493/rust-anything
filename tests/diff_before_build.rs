@@ -601,3 +601,35 @@ fn a_csharp_crate_missing_its_wrapper_names_the_file_and_the_crate() {
     );
     let _ = std::fs::remove_dir_all(&src);
 }
+
+#[test]
+fn a_recording_replaced_during_diff_is_rejected_even_at_the_same_length() {
+    if !common::have("node") {
+        return;
+    }
+    let dir = bridged_ts("changed-in-diff", Kind::Napi);
+    let port = dir.join("changing.cjs");
+    let cases = dir.join(harness::CASES);
+    let old = r#"{"fn":"count","args":["a b"],"ok":1}"#;
+    std::fs::write(&cases, old).unwrap();
+    std::fs::write(
+        &port,
+        r#"
+        exports.count = () => {
+            const fs = require('node:fs');
+            const file = require('node:path').join(__dirname, 'cases.jsonl');
+            fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('"ok":1', '"ok":2'));
+            return 1;
+        }
+    "#,
+    )
+    .unwrap();
+    let result = diff_module(&dir, &port);
+    assert_eq!(
+        std::fs::read_to_string(&cases).unwrap(),
+        old.replace(":1", ":2")
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("cases.jsonl changed"), "{error}");
+}

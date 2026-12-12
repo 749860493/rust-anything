@@ -1417,85 +1417,85 @@ pub(crate) fn line_matches(expected: &str, actual: &str) -> bool {
     true
 }
 
-/// Whether a line can match a line it is not equal to: `[..]` stands for any text, and with a
-/// tolerance a number can meet a nearby number. Any other line matches its own text and nothing
-/// else, so comparing the sorted sides already settles those.
-fn can_match_beyond_its_text(line: &str, tol: Option<f64>) -> bool {
-    line.contains("[..]") || (tol.is_some() && line.bytes().any(|b| b.is_ascii_digit()))
-}
-
-/// Expected lines against actual lines in any order: every expected line paired with a distinct
-/// actual line. Sorting both sides and pairing by position cannot do this once a line matches
-/// more than its own text, because no order agrees with a match that is not transitive -- `10.0`
-/// has to meet `9.999999999999999` while sorting before `2.0`. So identical lines are paired off
-/// first, and the lines that are left get a search that gives a line up when another line needs
-/// it.
+/// Pair each expected line with a distinct actual line. An exact match is a useful
+/// starting assignment, but a wildcard or a tolerance can make it necessary to move
+/// that assignment later. For example, with tolerance 0.1, [1.0, 1.09] matches
+/// [1.0, 0.91] only by assigning the first expected line to the second actual one.
 fn lines_match_in_any_order(expected: &[&str], actual: &[&str], tol: Option<f64>) -> bool {
     if expected.len() != actual.len() {
         return false;
     }
-    let (mut sorted_e, mut sorted_a) = (expected.to_vec(), actual.to_vec());
-    sorted_e.sort_unstable();
-    sorted_a.sort_unstable();
-    if sorted_e == sorted_a {
-        return true;
+    let mut slots: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, line) in actual.iter().enumerate() {
+        slots.entry(line).or_default().push(i);
     }
-    if !expected.iter().any(|l| can_match_beyond_its_text(l, tol)) {
-        return false;
-    }
-    let mut spare: HashMap<&str, usize> = HashMap::new();
-    for line in actual {
-        *spare.entry(*line).or_default() += 1;
-    }
-    let mut rest_expected = Vec::new();
-    for line in expected {
-        match spare.get_mut(line) {
-            Some(count) if *count > 0 => *count -= 1,
-            _ => rest_expected.push(*line),
-        }
-    }
-    let rest_actual: Vec<&str> = spare
-        .into_iter()
-        .flat_map(|(line, count)| std::iter::repeat_n(line, count))
-        .collect();
-    let mut holder: Vec<Option<usize>> = vec![None; rest_actual.len()];
-    for want in 0..rest_expected.len() {
-        let mut tried = vec![false; rest_actual.len()];
-        if !take_a_line(
-            want,
-            &rest_expected,
-            &rest_actual,
-            tol,
-            &mut tried,
-            &mut holder,
-        ) {
+    let mut holder = vec![None; actual.len()];
+    let mut unpaired = Vec::new();
+    for (want, line) in expected.iter().enumerate() {
+        if let Some(slot) = slots.get_mut(line).and_then(Vec::pop) {
+            holder[slot] = Some(want);
+        } else if line.contains("[..]")
+            || (tol.is_some() && line.bytes().any(|b| b.is_ascii_digit()))
+        {
+            unpaired.push(want);
+        } else {
+            // This line can only match its own text, which has already run out.
             return false;
         }
+    }
+    if unpaired.is_empty() {
+        return true;
+    }
+    // Try free slots first. A long run of identical wildcard lines can then take
+    // the next free slot immediately, without walking through every previous match.
+    let mut free: Vec<usize> = (0..actual.len()).filter(|&i| holder[i].is_none()).collect();
+    for want in unpaired {
+        if let Some(i) = free
+            .iter()
+            .rposition(|&slot| line_matches_within(expected[want], actual[slot], tol))
+        {
+            holder[free.swap_remove(i)] = Some(want);
+            continue;
+        }
+        let Some(end) = reassign_lines(want, expected, actual, tol, &mut holder) else {
+            return false;
+        };
+        free.retain(|&slot| slot != end);
     }
     true
 }
 
-/// One augmenting step: find a line for `want`, moving the expected lines that already hold one
-/// along to another line they also match.
-fn take_a_line(
+/// Breadth-first search for an augmenting path. Each slot is visited at most once
+/// per search, and the path is unwound iteratively even on very long outputs.
+fn reassign_lines(
     want: usize,
     expected: &[&str],
     actual: &[&str],
     tol: Option<f64>,
-    tried: &mut [bool],
     holder: &mut [Option<usize>],
-) -> bool {
-    for i in 0..actual.len() {
-        if tried[i] || !line_matches_within(expected[want], actual[i], tol) {
-            continue;
-        }
-        tried[i] = true;
-        if holder[i].is_none_or(|held| take_a_line(held, expected, actual, tol, tried, holder)) {
-            holder[i] = Some(want);
-            return true;
+) -> Option<usize> {
+    let mut queue = std::collections::VecDeque::from([(want, None)]);
+    let mut via = vec![None; actual.len()];
+    while let Some((line, previous)) = queue.pop_front() {
+        for (i, text) in actual.iter().enumerate() {
+            if via[i].is_some() || !line_matches_within(expected[line], text, tol) {
+                continue;
+            }
+            via[i] = Some((line, previous));
+            if let Some(held) = holder[i] {
+                queue.push_back((held, Some(i)));
+            } else {
+                let mut slot = Some(i);
+                while let Some(j) = slot {
+                    let (new_holder, from) = via[j]?;
+                    holder[j] = Some(new_holder);
+                    slot = from;
+                }
+                return Some(i);
+            }
         }
     }
-    false
+    None
 }
 
 /// A line within the float tolerance, for lines without wildcards.
@@ -1532,11 +1532,21 @@ pub(crate) fn reads_line_wildcards(binary: bool, unordered: bool) -> bool {
 
 /// trycmd's matching: `[..]` is any text within a line, a `...` line is any number of lines.
 fn text_matches(expected: &str, actual: &str, tol: Option<f64>) -> bool {
+    if expected == actual {
+        return true;
+    }
     // The final newline is part of the output, and `lines` leaves it out.
     if expected.ends_with('\n') != actual.ends_with('\n') {
         return false;
     }
     let (e, a) = (lines(expected), lines(actual));
+    // Without a whole-line wildcard the only possible pairing is positional.
+    if !e.iter().any(|line| is_line_wildcard(line)) {
+        return e.len() == a.len()
+            && e.iter()
+                .zip(&a)
+                .all(|(x, y)| line_matches_within(x, y, tol));
+    }
     let m = a.len();
     let mut next = vec![false; m + 1];
     next[m] = true;
@@ -1546,7 +1556,7 @@ fn text_matches(expected: &str, actual: &str, tol: Option<f64>) -> bool {
             cur[j] = if is_line_wildcard(line) {
                 next[j] || (j < m && cur[j + 1])
             } else {
-                j < m && line_matches_within(line, a[j], tol) && next[j + 1]
+                j < m && next[j + 1] && line_matches_within(line, a[j], tol)
             };
         }
         next = cur;
@@ -4221,14 +4231,11 @@ fn float_width(format: &str) -> Result<usize> {
     }
 }
 
-fn floats(bytes: &[u8], width: usize) -> Vec<f64> {
-    bytes
-        .chunks_exact(width)
-        .map(|c| match c.try_into() {
-            Ok(b) if width == 4 => f64::from(f32::from_le_bytes(b)),
-            _ => c.try_into().map_or(f64::NAN, f64::from_le_bytes),
-        })
-        .collect()
+fn floats(bytes: &[u8], width: usize) -> impl Iterator<Item = f64> + '_ {
+    bytes.chunks_exact(width).map(move |c| match c.try_into() {
+        Ok(b) if width == 4 => f64::from(f32::from_le_bytes(b)),
+        _ => c.try_into().map_or(f64::NAN, f64::from_le_bytes),
+    })
 }
 
 fn compare_floats(
@@ -4245,25 +4252,45 @@ fn compare_floats(
             width
         ));
     }
-    let (e, a) = (floats(expected, width), floats(actual, width));
     let tol = tol.unwrap_or(0.0);
-    let same =
-        |x: f64, y: f64| x == y || (x.is_nan() && y.is_nan()) || crate::tolerance::near(x, y, tol);
-    let off: Vec<usize> = (0..e.len()).filter(|&i| !same(e[i], a[i])).collect();
-    let first = *off.first()?;
+    let mut first = None;
+    let mut count = 0;
     let (mut abs, mut rel) = (0.0f64, 0.0f64);
-    for &i in &off {
-        let d = (e[i] - a[i]).abs();
-        abs = abs.max(d);
-        rel = rel.max(d / e[i].abs().max(a[i].abs()).max(f64::MIN_POSITIVE));
+    let mut nonfinite = 0;
+    for (i, (x, y)) in floats(expected, width)
+        .zip(floats(actual, width))
+        .enumerate()
+    {
+        if x == y || (x.is_nan() && y.is_nan()) || crate::tolerance::near(x, y, tol) {
+            continue;
+        }
+        first.get_or_insert((i, x, y));
+        count += 1;
+        if x.is_finite() && y.is_finite() {
+            let scale = x.abs().max(y.abs());
+            let delta = (x - y).abs();
+            abs = abs.max(delta);
+            rel = rel.max(if delta.is_finite() {
+                delta / scale
+            } else {
+                (x / scale - y / scale).abs()
+            });
+        } else {
+            nonfinite += 1;
+        }
     }
-    Some(format!(
-        "{} of {} values differ beyond the tolerance ({tol}); first at index {first}: {} expected, {} got; max abs diff {abs:e}, max rel diff {rel:e}\n",
-        off.len(),
-        e.len(),
-        e[first],
-        a[first]
-    ))
+    let (index, x, y) = first?;
+    let mut detail = format!(
+        "{count} of {} values differ beyond the tolerance ({tol}); first at index {index}: {x} expected, {y} got",
+        expected.len() / width
+    );
+    if nonfinite > 0 {
+        detail.push_str(&format!("; {nonfinite} mismatches involve NaN or infinity"));
+    }
+    if count > nonfinite {
+        detail.push_str(&format!("; max abs diff {abs:e}, max rel diff {rel:e}"));
+    }
+    Some(detail + "\n")
 }
 
 /// Text with its wildcard syntax made plain, so it is compared as written: `[..]` and a `...`
@@ -4340,15 +4367,15 @@ pub(crate) fn compare_with(
                 return Some(shown(render_diff(&e, &a, tol)));
             }
             let (mut el, mut al) = (lines(&e), lines(&a));
-            let same = lines_match_in_any_order(&el, &al, tol);
+            if lines_match_in_any_order(&el, &al, tol) {
+                return None;
+            }
             el.sort_unstable();
             al.sort_unstable();
-            return (!same).then(|| {
-                shown(format!(
-                    "(lines compared in any order: the original's own runs disagreed on it)\n{}",
-                    render_diff(&el.join("\n"), &al.join("\n"), tol)
-                ))
-            });
+            return Some(shown(format!(
+                "(lines compared in any order: the original's own runs disagreed on it)\n{}",
+                render_diff(&el.join("\n"), &al.join("\n"), tol)
+            )));
         }
         if text_matches(&e, &a, tol) {
             return None;
@@ -6277,6 +6304,58 @@ mod tests {
     }
 
     #[test]
+    fn unordered_lines_can_reassign_an_exact_numeric_match() {
+        // Only 1.0 can satisfy 1.09. Its exact match must move to 0.91.
+        let norm = norm_with_tolerance(Some(0.1));
+        for other in ["1.09", "1.[..]"] {
+            let expected = format!("1.0\n{other}\n");
+            for actual in ["1.0\n0.91\n", "0.91\n1.0\n"] {
+                assert_eq!(
+                    compare(&norm, expected.as_bytes(), actual.as_bytes(), false, true),
+                    None
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unordered_lines_agree_with_every_three_line_permutation() {
+        // Independent oracle, including duplicates, overlap, and impossible assignments.
+        let triples = |values: &[&'static str]| {
+            let mut rows = Vec::new();
+            for &x in values {
+                for &y in values {
+                    for &z in values {
+                        rows.push([x, y, z]);
+                    }
+                }
+            }
+            rows
+        };
+        let actual = triples(&["1.0", "0.91", "1.09", "x"]);
+        for expected in triples(&["1.0", "0.91", "1.09", "[..]", "1.[..]", "x"]) {
+            for a in &actual {
+                let tol = Some(0.1);
+                let possible = [
+                    [0, 1, 2],
+                    [0, 2, 1],
+                    [1, 0, 2],
+                    [1, 2, 0],
+                    [2, 0, 1],
+                    [2, 1, 0],
+                ]
+                .into_iter()
+                .any(|order| (0..3).all(|i| line_matches_within(expected[i], a[order[i]], tol)));
+                assert_eq!(
+                    lines_match_in_any_order(&expected, a, tol),
+                    possible,
+                    "{expected:?} vs {a:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn unordered_lines_pair_up_by_value_within_the_tolerance() {
         let norm = norm_with_tolerance(Some(1e-9));
         // `2.0` meets `2.0` and `10.0` meets `9.999999999999999`, but `10.0` sorts before `2.0`
@@ -7456,6 +7535,26 @@ mod tests {
         let err = float_width("f16le").unwrap_err().to_string();
         assert!(err.contains("`f16le`"), "{err}");
         assert!(err.contains("f32le") && err.contains("f64le"), "{err}");
+    }
+
+    #[test]
+    fn float_files_keep_nonfinite_values_distinct_even_with_tolerance() {
+        for x in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+            for y in [0.0, f64::MAX, f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+                let same = x == y || (x.is_nan() && y.is_nan());
+                let result = compare_floats(&f64s(&[x]), &f64s(&[y]), 8, Some(1e-9));
+                assert_eq!(result.is_none(), same, "{x} vs {y}");
+            }
+        }
+        assert!(
+            compare_floats(
+                &1.0f32.to_le_bytes(),
+                &f32::INFINITY.to_le_bytes(),
+                4,
+                Some(0.1)
+            )
+            .is_some()
+        );
     }
 
     #[test]

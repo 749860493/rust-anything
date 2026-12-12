@@ -310,7 +310,7 @@ fn digest_key(relative: &Path) -> String {
     parts.join("/")
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(bytes)
         .iter()
@@ -1540,24 +1540,130 @@ pub fn unknown_field_message(field: &str) -> String {
     )
 }
 
-/// The lines of `cases.jsonl` that hold a field no recorder writes, at most `limit` of them.
-fn unknown_fields(text: &str, limit: usize) -> Vec<String> {
-    text.lines()
+/// A function has one outcome. A class whose constructor throws can have
+/// scheduled method calls with no results, because they never ran.
+pub(crate) fn class_result(step: &Value) -> bool {
+    match (step.get("ok"), step.get("error")) {
+        (Some(_), None) => true,
+        (None, Some(error)) => error.is_string() || error.is_object(),
+        _ => false,
+    }
+}
+
+pub(crate) fn function_result(case: &Value) -> bool {
+    ["ok", "error", "panic"]
+        .iter()
+        .filter(|key| case.get(**key).is_some())
+        .count()
+        == 1
+}
+
+pub(crate) fn outcome_problem(case: &Value) -> Option<&'static str> {
+    match (case.get("fn"), case.get("class")) {
+        (Some(Value::String(name)), None) if !name.is_empty() => {
+            (!function_result(case)).then_some("expected exactly one of `ok`, `error` or `panic`")
+        }
+        (None, Some(Value::String(name))) if !name.is_empty() => {
+            let (Some(calls), Some(results)) =
+                (case["calls"].as_array(), case["results"].as_array())
+            else {
+                return Some("a class case needs `calls` and `results` arrays");
+            };
+            if results.is_empty() || !results.iter().all(class_result) {
+                return Some("each class step needs an `ok` value or an `error`");
+            }
+            let ran = if results[0].get("error").is_some() {
+                0
+            } else {
+                calls.len()
+            };
+            (results.len() != ran + 1)
+                .then_some("class results do not line up with the constructor and calls")
+        }
+        _ => Some("expected a case with one function or class name"),
+    }
+}
+
+/// The C driver cannot compare an original that crashed or returned a pointer
+/// outside its inputs. Keep these in the recording, but never credit an export
+/// for which no call can reach the Rust port.
+pub(crate) fn c_not_rerun(case: &Value) -> bool {
+    case["error"].as_str().is_some_and(|e| {
+        e.starts_with("crash:")
+            || e == "returns a pointer outside its arguments"
+            || e == "writes a pointer outside its arguments"
+    })
+}
+
+/// Inspect every line, even those appended after record saved its fingerprint.
+/// Only valid results count towards per-export coverage. Limit the diagnostics,
+/// but keep reading the remaining cases for the counts and coverage.
+fn inspect_cases(text: &str, v: &mut Verification, per_export: Option<&Manifest>, dir: &str) {
+    let mut have_fn = std::collections::BTreeSet::new();
+    let mut have_class = std::collections::BTreeSet::new();
+    for (i, line) in text
+        .lines()
         .enumerate()
-        .filter(|(_, l)| !l.trim().is_empty())
-        .filter_map(|(i, l)| {
-            let case = crate::harness::parse_deep(l).ok()?;
-            unknown_case_field(&case).map(|field| {
-                format!(
-                    "{} line {}: {}",
-                    crate::harness::CASES,
-                    i + 1,
+        .filter(|(_, line)| !line.trim().is_empty())
+    {
+        v.cases += 1;
+        let problem = match crate::harness::parse_deep(line) {
+            Err(_) => "invalid JSON".to_string(),
+            Ok(case) => {
+                if let Some(field) = unknown_case_field(&case) {
                     unknown_field_message(&field)
-                )
-            })
-        })
-        .take(limit)
-        .collect()
+                } else if let Some(problem) = outcome_problem(&case) {
+                    problem.to_string()
+                } else {
+                    if let Some(m) = per_export {
+                        if let Some(name) = case["fn"].as_str() {
+                            if m.kind != crate::bridge::Kind::CAbi || !c_not_rerun(&case) {
+                                have_fn.insert(name.to_string());
+                            }
+                        } else if let Some(name) = case["class"].as_str() {
+                            have_class.insert(name.to_string());
+                        }
+                    }
+                    continue;
+                }
+            }
+        };
+        if v.problems.len() < 3 {
+            v.problems.push(format!(
+                "{} line {}: {problem}",
+                crate::harness::CASES,
+                i + 1
+            ));
+        }
+    }
+    if let Some(m) = per_export
+        && v.cases > 0
+    {
+        let missing: Vec<&str> = m
+            .exports
+            .iter()
+            .map(|f| f.name.as_str())
+            .filter(|n| !have_fn.contains(*n))
+            .chain(
+                m.classes
+                    .iter()
+                    .map(|c| c.name.as_str())
+                    .filter(|n| !have_class.contains(*n)),
+            )
+            .collect();
+        if !missing.is_empty() {
+            let kind = if m.kind == crate::bridge::Kind::CAbi {
+                "replayable C"
+            } else {
+                "recorded"
+            };
+            v.problems.push(format!(
+                "no {kind} case for {}: a port nothing checks proves nothing; give inputs with \
+                 `rust-anything record {dir} --inputs <file>`, or keep the function in the original",
+                missing.join(", ")
+            ));
+        }
+    }
 }
 
 /// Marks a recording made before `recorded-from.json` kept fingerprints: `"legacy_recording":
@@ -1594,6 +1700,11 @@ pub fn verify(crate_dir: &Path, m: &Manifest, opts: VerifyOptions) -> Verificati
         // A recording that was made and whose cases are gone is not "nothing recorded": deleting
         // `cases.jsonl` must not switch the checks off. With neither file, the caller reports
         // "no recorded cases" itself.
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            v.problems
+                .push(format!("cannot read {}: {e}", crate::harness::CASES));
+            return v;
+        }
         Err(_) if crate_dir.join(RECORDED_FROM).exists() => {
             v.problems.push(format!(
                 "{} is missing although {RECORDED_FROM} says a recording was made: run \
@@ -1605,10 +1716,8 @@ pub fn verify(crate_dir: &Path, m: &Manifest, opts: VerifyOptions) -> Verificati
         }
         Err(_) => return v,
     };
-    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-    v.cases = lines.len();
-    v.problems.extend(unknown_fields(&text, 3));
     let dir = crate::app::cli_path(crate_dir);
+    inspect_cases(&text, &mut v, opts.per_export.then_some(m), &dir);
     let legacy = legacy_marked(crate_dir);
     let saved: Option<Value> = std::fs::read_to_string(crate_dir.join(RECORDED_FROM))
         .ok()
@@ -1724,7 +1833,7 @@ pub fn verify(crate_dir: &Path, m: &Manifest, opts: VerifyOptions) -> Verificati
             }
         }
     }
-    if lines.is_empty() {
+    if v.cases == 0 {
         v.problems.push(format!(
             "{} holds no recorded case: run `rust-anything record {dir}` (a port checked against \
              nothing proves nothing)",
@@ -1741,39 +1850,6 @@ pub fn verify(crate_dir: &Path, m: &Manifest, opts: VerifyOptions) -> Verificati
             v.generated
                 .map_or_else(|| "some".to_string(), |g| g.to_string())
         ));
-    }
-    if opts.per_export && !lines.is_empty() {
-        let mut have_fn = std::collections::BTreeSet::new();
-        let mut have_class = std::collections::BTreeSet::new();
-        for line in &lines {
-            if let Ok(case) = crate::harness::parse_deep(line) {
-                if let Some(f) = case["fn"].as_str() {
-                    have_fn.insert(f.to_string());
-                }
-                if let Some(c) = case["class"].as_str() {
-                    have_class.insert(c.to_string());
-                }
-            }
-        }
-        let missing: Vec<&str> = m
-            .exports
-            .iter()
-            .map(|f| f.name.as_str())
-            .filter(|n| !have_fn.contains(*n))
-            .chain(
-                m.classes
-                    .iter()
-                    .map(|c| c.name.as_str())
-                    .filter(|n| !have_class.contains(*n)),
-            )
-            .collect();
-        if !missing.is_empty() {
-            v.problems.push(format!(
-                "no recorded case for {}: a port nothing checks proves nothing; give inputs with \
-                 `rust-anything record {dir} --inputs <file>`, or keep the function in the original",
-                missing.join(", ")
-            ));
-        }
     }
     if v.legacy {
         v.notes.push(
@@ -2210,6 +2286,12 @@ fn result_holds_int_beyond_i64(expected: &Value) -> bool {
     }
 }
 
+/// serde_json equality alone ignores object order, including inside arrays.
+/// A listed input and result specify exactly what was reviewed.
+pub(crate) fn same_listed_value(listed: &Value, observed: &Value) -> bool {
+    listed == observed && crate::mismatch::same_object_order(listed, observed)
+}
+
 fn explains(entry: &Value, mismatch: &Value) -> bool {
     if entry["fn"] != mismatch["fn"] {
         return false;
@@ -2217,7 +2299,8 @@ fn explains(entry: &Value, mismatch: &Value) -> bool {
     if entry.get("when").is_some() {
         return result_holds_int_beyond_i64(&mismatch["expected"]);
     }
-    entry["args"] == mismatch["args"] && entry["actual"] == mismatch["actual"]
+    same_listed_value(&entry["args"], &mismatch["args"])
+        && same_listed_value(&entry["actual"], &mismatch["actual"])
 }
 
 /// Counts the mismatches a known-diffs entry explains as passed (in `accepted`), and records the
@@ -2631,6 +2714,18 @@ mod tests {
         assert_eq!(spans([1, 2, 3, 5, 7, 8].into_iter()), "1-3, 5, 7-8");
         // A gap of one line still splits the range.
         assert_eq!(spans([1, 3].into_iter()), "1, 3");
+    }
+
+    #[test]
+    fn an_exact_allowance_does_not_cover_a_reordered_input_or_result() {
+        let entry = json!({"fn":"f","args":[{"a":1,"b":2}],"actual":{"ok":{"x":1,"y":2}},"reason":"intentional"});
+        let mut m = entry.clone();
+        assert!(explains(&entry, &m));
+        m["args"] = json!([{"b":2,"a":1}]);
+        assert!(!explains(&entry, &m));
+        m["args"] = entry["args"].clone();
+        m["actual"] = json!({"ok":{"y":2,"x":1}});
+        assert!(!explains(&entry, &m));
     }
 
     #[test]
@@ -3658,6 +3753,32 @@ mod verify_tests {
     }
 
     #[test]
+    fn a_c_export_needs_a_case_the_port_can_run() {
+        let (dir, mut m) = recorded("verify-c-skipped");
+        let skipped = concat!(
+            "{\"fn\":\"f\",\"args\":[],\"error\":\"crash: SIGABRT\"}\n",
+            "{\"fn\":\"f\",\"args\":[],\"error\":\"returns a pointer outside its arguments\"}\n",
+            "{\"fn\":\"f\",\"args\":[],\"error\":\"writes a pointer outside its arguments\"}\n",
+        );
+        let check = |text: &str, manifest: &Manifest| {
+            let mut v = Verification::default();
+            inspect_cases(text, &mut v, Some(manifest), "demo");
+            v
+        };
+        // Other drivers can compare an ordinary error with exactly this message.
+        assert!(check(skipped, &m).ok());
+        m.kind = crate::bridge::Kind::CAbi;
+        m.language = crate::lang::Lang::C;
+        let v = check(skipped, &m);
+        assert_eq!(v.cases, 3);
+        assert!(!v.ok(), "{:?}", v.problems);
+        assert!(v.problems[0].contains("f"), "{:?}", v.problems);
+        let mixed = format!("{skipped}{}\n", json!({"fn":"f","args":[],"ok":0}));
+        assert!(check(&mixed, &m).ok());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn an_untouched_recording_verifies() {
         let (dir, m) = recorded("verify-ok");
         let v = verify(&dir, &m, per_export());
@@ -3919,6 +4040,41 @@ mod verify_tests {
         std::fs::write(dir.join("lib.ts"), format!("{block}{text}")).unwrap();
         assert_eq!(stale(&dir, &m), None);
         assert!(verify(&dir, &m, per_export()).ok());
+    }
+
+    #[test]
+    fn a_valid_fingerprint_cannot_make_an_incomplete_case_evidence() {
+        let (dir, m) = recorded("verify-outcomes");
+        let cases = dir.join(crate::harness::CASES);
+        for bad in [
+            r#"{"fn":"f","args":[]}"#,
+            r#"{"fn":"f","args":[],"ok":1,"error":"ambiguous"}"#,
+            r#"{"class":"C","ctor":[],"calls":[],"results":[{}]}"#,
+            r#"{"class":"C","ctor":[],"calls":[{"method":"m","args":[]}],"results":[{"ok":true}]}"#,
+            "null",
+            "{broken",
+        ] {
+            std::fs::write(
+                &cases,
+                format!("{{\"fn\":\"f\",\"args\":[],\"ok\":null}}\n\n{bad}\n"),
+            )
+            .unwrap();
+            save_fingerprint(&dir, &m, None).unwrap();
+            let v = verify(&dir, &m, per_export());
+            assert!(
+                v.problems.iter().any(|p| p.contains("cases.jsonl line 3")),
+                "{bad} {v:?}"
+            );
+        }
+        // A constructor can legitimately throw before any scheduled methods run.
+        std::fs::write(&cases, concat!(
+            "{\"fn\":\"f\",\"args\":[],\"ok\":null}\n",
+            "{\"class\":\"C\",\"ctor\":[],\"calls\":[{\"method\":\"m\",\"args\":[]}],\"results\":[{\"error\":\"ctor failed\"}]}\n"
+        )).unwrap();
+        save_fingerprint(&dir, &m, None).unwrap();
+        let v = verify(&dir, &m, per_export());
+        assert!(v.ok(), "{v:?}");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

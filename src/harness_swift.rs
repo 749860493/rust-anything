@@ -781,6 +781,7 @@ pub fn diff(crate_dir: &Path, m: &Manifest) -> Result<DiffOutcome> {
             outcome.mismatches.push(mismatch);
         }
     }
+    crate::harness::check_counts(crate_dir, &outcome, "Swift driver (diff)")?;
     Ok(outcome)
 }
 

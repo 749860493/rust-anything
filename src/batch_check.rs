@@ -838,7 +838,10 @@ fn entry_matches_case(
         return false;
     }
     if non_empty_kwargs(case).is_none() {
-        return entry.get("args") == case.get("args");
+        return entry
+            .get("args")
+            .zip(case.get("args"))
+            .is_some_and(|(listed, args)| crate::recording::same_listed_value(listed, args));
     }
     // Only Python and Ruby per-item `diff` append `kwargs` onto `args` (`shown_args`), and a
     // bare positional-object entry must never match a keyword call when the recording also holds
@@ -846,8 +849,10 @@ fn entry_matches_case(
     if !matches!(lang, Lang::Python | Lang::Ruby) {
         return false;
     }
-    shown_case_args(case)
-        .is_some_and(|shown| entry["args"] == shown && !has_positional_case(cases, fn_name, &shown))
+    shown_case_args(case).is_some_and(|shown| {
+        crate::recording::same_listed_value(&entry["args"], &shown)
+            && !has_positional_case(cases, fn_name, &shown)
+    })
 }
 
 fn known_alternatives(
@@ -1066,6 +1071,15 @@ fn build_batch_test_body(
         None => "None".to_string(),
     };
 
+    // A known difference specifies one exact alternative. Only the original's
+    // result may take the configured tolerance or key-order relaxation.
+    let compare = |expr: &str, actual: &str, known: Option<usize>| {
+        if known.is_some() {
+            compare_expr(ret_ty, expr, actual, "None", false)
+        } else {
+            compare_expr(ret_ty, expr, actual, &tol_expr, ctx.sort_keys)
+        }
+    };
     let fn_lit = format!("{:?}", cb.batch.function);
     let idx_lit = format!("{:?}", index_name);
 
@@ -1147,12 +1161,7 @@ fn build_batch_test_body(
             let cmp_checks: Vec<(String, Option<usize>)> = c
                 .expected_exprs
                 .iter()
-                .map(|(exp, known_idx)| {
-                    (
-                        compare_expr(ret_ty, exp, "&actual_vec[slot]", &tol_expr, ctx.sort_keys),
-                        *known_idx,
-                    )
-                })
+                .map(|(exp, known_idx)| (compare(exp, "&actual_vec[slot]", *known_idx), *known_idx))
                 .collect();
             let item_lit = format!("{:?}", c.item_display);
             let exp_lit = format!("{:?}", c.expected_display);
@@ -1334,7 +1343,7 @@ fn build_batch_test_body(
                     (
                         format!(
                             "got.len() == 1 && ({})",
-                            compare_expr(ret_ty, exp, "&got[0]", &tol_expr, ctx.sort_keys)
+                            compare(exp, "&got[0]", *known_idx)
                         ),
                         *known_idx,
                     )
@@ -3376,7 +3385,7 @@ mod tests {
             lang: Lang::Python,
             cases: &cases,
             known_diffs: &known,
-            tol: None,
+            tol: Some(1e-9),
             sort_keys: false,
             messages: false,
             no_messages: false,
@@ -3388,6 +3397,15 @@ mod tests {
             &mut uses_serde,
             &mut uses_rank,
             &mut uses_error_check,
+        );
+        let listed = body.lines().find(|line| line.contains("99.0_f64")).unwrap();
+        assert!(
+            listed.contains(", None)"),
+            "a listed result must be exact: {listed}"
+        );
+        assert!(
+            body.contains("Some(1e-9_f64)"),
+            "the original result keeps its tolerance"
         );
         assert_eq!(
             body.matches("99.0_f64").count(),

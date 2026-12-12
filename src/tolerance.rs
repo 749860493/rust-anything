@@ -35,18 +35,19 @@ pub fn check_bounded(tolerance: f64, allow_large: bool) -> Result<f64> {
 }
 
 pub(crate) fn near(e: f64, a: f64, tolerance: f64) -> bool {
-    (e - a).abs() <= tolerance * e.abs().max(a.abs()).max(1.0)
+    // With a positive tolerance, infinity on either side would make this inf <= inf.
+    // A caller that treats equal infinities or two NaNs as equal checks that separately.
+    e.is_finite() && a.is_finite() && (e - a).abs() <= tolerance * e.abs().max(a.abs()).max(1.0)
 }
 
 /// The float a value holds: a JSON float, or `{"$float": "1.0"}`, which the Python driver
 /// writes for a float with a whole value to keep it apart from the int `1`. Any other text
 /// under that key is a dictionary of the original's own.
-fn as_float(value: &Value) -> Option<f64> {
+fn as_float(value: &Value, python: bool) -> Option<f64> {
     match value {
         Value::Number(n) if n.is_f64() => n.as_f64(),
-        Value::Object(o) if o.len() == 1 => {
+        Value::Object(o) if python && o.len() == 1 => {
             let float: f64 = o.get("$float")?.as_str()?.parse().ok()?;
-            // False for "inf" and "nan" too, and `near` calls an infinity close to everything.
             (float.fract() == 0.0).then_some(float)
         }
         _ => None,
@@ -55,16 +56,19 @@ fn as_float(value: &Value) -> Option<f64> {
 
 /// JSON results: numbers within the tolerance, everything else equal.
 pub fn values_close(expected: &Value, actual: &Value, tolerance: f64) -> bool {
-    values_close_with_order(expected, actual, tolerance, true)
+    values_close_with_order(expected, actual, tolerance, true, true)
 }
 
-fn values_close_with_order(
+/// Only the Python codec uses the whole-float marker. Elsewhere a one-field
+/// object named `$float` is user data and must retain its shape.
+pub(crate) fn values_close_with_order(
     expected: &Value,
     actual: &Value,
     tolerance: f64,
     ignore_key_order: bool,
+    python: bool,
 ) -> bool {
-    if let (Some(x), Some(y)) = (as_float(expected), as_float(actual)) {
+    if let (Some(x), Some(y)) = (as_float(expected, python), as_float(actual, python)) {
         return near(x, y, tolerance);
     }
     match (expected, actual) {
@@ -82,16 +86,17 @@ fn values_close_with_order(
         }
         (Value::Array(e), Value::Array(a)) => {
             e.len() == a.len()
-                && e.iter()
-                    .zip(a)
-                    .all(|(x, y)| values_close_with_order(x, y, tolerance, ignore_key_order))
+                && e.iter().zip(a).all(|(x, y)| {
+                    values_close_with_order(x, y, tolerance, ignore_key_order, python)
+                })
         }
         (Value::Object(e), Value::Object(a)) => {
             e.len() == a.len()
                 && (ignore_key_order || e.keys().eq(a.keys()))
                 && e.iter().all(|(k, x)| {
-                    a.get(k)
-                        .is_some_and(|y| values_close_with_order(x, y, tolerance, ignore_key_order))
+                    a.get(k).is_some_and(|y| {
+                        values_close_with_order(x, y, tolerance, ignore_key_order, python)
+                    })
                 })
         }
         _ => expected == actual,
@@ -175,8 +180,17 @@ pub fn apply(
     tolerance: f64,
     ignore_key_order: bool,
 ) -> crate::harness::DiffOutcome {
+    apply_for_codec(outcome, tolerance, ignore_key_order, true)
+}
+
+pub(crate) fn apply_for_codec(
+    outcome: crate::harness::DiffOutcome,
+    tolerance: f64,
+    ignore_key_order: bool,
+    python: bool,
+) -> crate::harness::DiffOutcome {
     apply_with(outcome, |expected, actual| {
-        values_close_with_order(expected, actual, tolerance, ignore_key_order)
+        values_close_with_order(expected, actual, tolerance, ignore_key_order, python)
     })
 }
 
@@ -193,7 +207,13 @@ pub(crate) fn apply_go(
         {
             let mut comparable = actual.clone();
             comparable["error"] = want.clone();
-            return values_close_with_order(expected, &comparable, tolerance, ignore_key_order);
+            return values_close_with_order(
+                expected,
+                &comparable,
+                tolerance,
+                ignore_key_order,
+                false,
+            );
         }
         if let Some(panic) = actual.get("panic").and_then(Value::as_str) {
             // Go's driver matches panics at the Go boundary without comparing the message.
@@ -203,10 +223,16 @@ pub(crate) fn apply_go(
             if let Some(message) = expected.get("panic").filter(|value| value.is_string()) {
                 let mut comparable = actual.clone();
                 comparable["panic"] = message.clone();
-                return values_close_with_order(expected, &comparable, tolerance, ignore_key_order);
+                return values_close_with_order(
+                    expected,
+                    &comparable,
+                    tolerance,
+                    ignore_key_order,
+                    false,
+                );
             }
         }
-        values_close_with_order(expected, actual, tolerance, ignore_key_order)
+        values_close_with_order(expected, actual, tolerance, ignore_key_order, false)
     })
 }
 
@@ -288,6 +314,15 @@ mod tests {
             &json!(1_000_000_000_001_i64),
             t
         ));
+    }
+
+    #[test]
+    fn overflowing_text_is_not_close_to_a_finite_number() {
+        for (a, b) in [("1e999", "4.0"), ("-1e999", "1e999"), ("1.5", "-2e400")] {
+            assert!(!line_close(a, b, 1e-9), "{a} vs {b}");
+            assert!(!line_close(b, a, 1e-9), "{b} vs {a}");
+            assert!(line_close(a, a, 1e-9));
+        }
     }
 
     #[test]
