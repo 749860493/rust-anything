@@ -417,6 +417,24 @@ fn diff_redact_help_and_mcp_warn_hashes_are_unsalted() {
 }
 
 #[test]
+fn cases_help_and_mcp_name_shadow_source() {
+    let out = common::cli().args(["cases", "--help"]).output().unwrap();
+    let help = String::from_utf8(out.stdout).unwrap();
+    let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    let tools = tools();
+    let cases = tools.iter().find(|t| t["name"] == "cases").unwrap();
+    let mcp = cases["description"].as_str().unwrap();
+    assert!(
+        help.contains("(generated, inputs, tests, fuzz, shadow)"),
+        "`cases --help` missing shadow source: {help}"
+    );
+    assert!(
+        mcp.contains("(`sources`: generated, inputs, tests, fuzz, shadow)"),
+        "MCP `cases` missing shadow source: {mcp}"
+    );
+}
+
+#[test]
 fn record_help_and_mcp_test_command_name_ruby() {
     // Check record --help mentions Ruby for --from-tests
     let out = common::cli().args(["record", "--help"]).output().unwrap();
