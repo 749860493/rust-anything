@@ -117,7 +117,8 @@ pub struct DiffOutcome {
     pub failed: usize,
     /// Exports the Rust module does not provide.
     pub missing: Vec<String>,
-    /// The first mismatches: `{ fn, args, expected, actual }`.
+    /// The first mismatches: `{ fn, args, expected, actual }`. Drivers can also
+    /// report `case_number`, the one-based position among nonblank cases.
     pub mismatches: Vec<Value>,
     /// Mismatches `known-diffs.jsonl` explains, counted in `passed`.
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -204,6 +205,16 @@ impl DiffOutcome {
             compared_of_available(self.total, &self.left_out)
         )
     }
+}
+
+/// Some drivers report absent exports by name, others also emit a synthetic
+/// result for each call. Neither is a response that an exception can approve.
+pub(crate) fn missing_result(m: &Value, missing: &[String]) -> bool {
+    m["actual"].get("missing") == Some(&Value::Bool(true))
+        || m["fn"]
+            .as_str()
+            .or_else(|| m["class"].as_str())
+            .is_some_and(|name| missing.iter().any(|export| export == name))
 }
 
 /// `` (nothing left out), or ` (229 of 16256 recorded cases compared; 16027 left out: why)`.
@@ -572,8 +583,7 @@ pub(crate) fn parse_inputs(
                 );
             };
             for (n, call) in calls.iter().enumerate() {
-                let named = call["method"].as_str().is_some_and(|m| !m.is_empty());
-                if !named || !call["args"].is_array() {
+                if !crate::recording::valid_method_call(call) {
                     bail!(
                         "{}: \"calls\"[{n}] must be {{\"method\": name, \"args\": [..]}}",
                         at(i + 1)
@@ -2346,11 +2356,10 @@ pub fn diff_keeping_all(opts: &DiffOptions, functions: &[String]) -> Result<Diff
             bail!("{}", unknown_function(&manifest, name));
         }
     }
-    let cases_path = opts.crate_dir.join(CASES);
-    let text = std::fs::read_to_string(&cases_path)
-        .with_context(|| format!("reading {}", cases_path.display()))?;
-    let exact = only_functions(diff_exact(opts)?, &text, functions)?;
-    let mut outcome = located(settle(opts, exact)?);
+    let entries = crate::recording::known_diffs(opts.crate_dir)?;
+    let (exact, recording) = replay(opts, None)?;
+    let exact = only_functions(exact, &recording, functions)?;
+    let mut outcome = located(settle_replay(opts, exact, &entries, None)?);
     outcome.stale_known.retain(|e| case_named(e, functions));
     anyhow::ensure!(
         outcome.total > 0,
@@ -2358,10 +2367,12 @@ pub fn diff_keeping_all(opts: &DiffOptions, functions: &[String]) -> Result<Diff
         functions.join(", ")
     );
     if opts.module.is_none() {
-        outcome.batches = crate::batch_check::run_or_report(
+        outcome.batches = crate::batch_check::run_replay(
             opts.crate_dir,
             opts.float_tolerance,
             opts.ignore_key_order,
+            &recording,
+            &entries,
         )
         .into_iter()
         .filter(|b| functions.contains(&b.function))
@@ -2505,11 +2516,18 @@ fn only_functions(
     cases_text: &str,
     functions: &[String],
 ) -> Result<DiffOutcome> {
+    outcome.mismatches.retain(|m| case_named(m, functions));
+    outcome.missing.retain(|name| functions.contains(name));
+    let mut failures = ReplayFailures::new(&outcome, "filtered replay")?;
+    let mut failed = 0;
     let mut chosen = Vec::new();
     let mut others: BTreeMap<String, usize> = BTreeMap::new();
-    for line in cases_text.lines().filter(|l| !l.is_empty()) {
+    for line in cases_text.lines().filter(|l| !l.trim().is_empty()) {
         let case: Value = parse_deep(line)?;
+        // Driver case numbers refer to the full replay, even for a filtered report.
+        let mismatch = failures.take(&case)?;
         if case_named(&case, functions) {
+            failed += usize::from(mismatch);
             chosen.push(case);
         } else {
             let name = case["fn"]
@@ -2519,25 +2537,8 @@ fn only_functions(
             *others.entry(name.to_string()).or_default() += 1;
         }
     }
-    outcome.mismatches.retain(|m| case_named(m, functions));
-    outcome.missing.retain(|name| functions.contains(name));
-    let missing_cases = chosen
-        .iter()
-        .filter(|c| {
-            c["fn"]
-                .as_str()
-                .or_else(|| c["class"].as_str())
-                .is_some_and(|n| outcome.missing.iter().any(|m| m == n))
-        })
-        .count();
-    let failing_missing = outcome
-        .mismatches
-        .iter()
-        .filter(|m| m["actual"].get("missing").is_some())
-        .count();
     outcome.total = chosen.len();
-    outcome.failed = (outcome.mismatches.len() + missing_cases.saturating_sub(failing_missing))
-        .min(outcome.total);
+    outcome.failed = failed;
     outcome.passed = outcome.total - outcome.failed;
     let count = |seen: usize, test: &dyn Fn(&Value) -> bool| {
         if seen == 0 {
@@ -2552,13 +2553,7 @@ fn only_functions(
     outcome.untyped_errors = count(outcome.untyped_errors, &|c| {
         c.get("error").is_some() && c.get("error_type").is_none()
     });
-    outcome.not_rerun = count(outcome.not_rerun, &|c| {
-        c["error"].as_str().is_some_and(|e| {
-            e.starts_with("crash:")
-                || e == "returns a pointer outside its arguments"
-                || e == "writes a pointer outside its arguments"
-        })
-    });
+    outcome.not_rerun = count(outcome.not_rerun, &crate::recording::c_not_rerun);
     if !others.is_empty() {
         let names: Vec<&str> = others.keys().map(String::as_str).collect();
         outcome.left_out.push(LeftOut {
@@ -2571,46 +2566,49 @@ fn only_functions(
 
 /// Like `diff`, without truncating `mismatches`, so callers can inspect per-function results.
 pub fn diff_full(opts: &DiffOptions) -> Result<DiffOutcome> {
+    diff_reviewed(opts, &crate::recording::known_diffs(opts.crate_dir)?)
+}
+
+pub(crate) fn diff_reviewed(opts: &DiffOptions, entries: &[Value]) -> Result<DiffOutcome> {
     let port = crate::state::port_version(opts.crate_dir);
-    let mut outcome = located(settle(opts, diff_exact(opts)?)?);
+    let (exact, recording) = replay(opts, None)?;
+    let mut outcome = located(settle_replay(
+        opts,
+        exact,
+        entries,
+        Some((&recording, false)),
+    )?);
     anyhow::ensure!(
         outcome.total > 0,
         "no recorded cases to compare; run `rust-anything record` first"
     );
     if opts.module.is_none() {
-        outcome.batches = crate::batch_check::run_or_report(
+        outcome.batches = crate::batch_check::run_replay(
             opts.crate_dir,
             opts.float_tolerance,
             opts.ignore_key_order,
+            &recording,
+            entries,
         );
         let batch_used: std::collections::HashSet<usize> = outcome
             .batches
             .iter()
             .flat_map(|b| b.used_known_diffs.iter().copied())
             .collect();
-        if !batch_used.is_empty()
-            && let Ok(known_entries) = crate::recording::known_diffs(opts.crate_dir)
-        {
-            for idx in batch_used {
-                if let Some(e) = known_entries.get(idx) {
-                    let needle = serde_json::json!({
-                        "fn": e["fn"],
-                        "args": e["args"],
-                        "reason": e["reason"],
-                    });
-                    if let Some(pos) = outcome.stale_known.iter().position(|s| s == &needle) {
-                        outcome.stale_known.remove(pos);
-                    }
+        for idx in batch_used {
+            if let Some(e) = entries.get(idx) {
+                let needle = crate::recording::listed(e);
+                if let Some(pos) = outcome.stale_known.iter().position(|s| s == &needle) {
+                    outcome.stale_known.remove(pos);
                 }
             }
         }
-        outcome.trend = crate::recording::track(opts.crate_dir, outcome.passed, outcome.total);
         keep_last(opts.crate_dir, &mut outcome, port);
     }
     Ok(outcome)
 }
 
-/// `(passed, total)` recorded cases per function name.
+/// `(passed, total)` per function, excluding C inputs the driver never replays.
 pub type FunctionCounts = BTreeMap<String, (usize, usize)>;
 
 /// `(passed, total)` recorded cases for each function in `cases.jsonl`, using the full
@@ -2659,6 +2657,9 @@ fn counts_from_cases_text(
     let mut totals: BTreeMap<String, usize> = BTreeMap::new();
     for (i, line) in text.lines().enumerate().filter(|(_, l)| !l.is_empty()) {
         let case: Value = parse_recorded(file, i + 1, line)?;
+        if outcome.not_rerun > 0 && crate::recording::c_not_rerun(&case) {
+            continue;
+        }
         if let Some(name) = case["fn"].as_str().or_else(|| case["class"].as_str()) {
             *totals.entry(name.to_string()).or_default() += 1;
         }
@@ -2692,21 +2693,21 @@ pub fn diff_android(
     check_node_flags(opts.module, None, opts.node_args, &manifest)?;
     let _lock = crate::fuzz::RecordingLock::take_recovered(&std::path::absolute(opts.crate_dir)?)?;
     let port = crate::state::port_version(opts.crate_dir);
-    diff_after(
+    let entries = crate::recording::known_diffs(opts.crate_dir)?;
+    let (exact, recording) = with_recording(opts.crate_dir, |input| {
+        crate::android_device::diff_from(opts.crate_dir, &manifest, device, jni_libs, input)
+    })?;
+    let mut outcome = located(settle_replay(
         opts,
-        crate::android_device::diff(opts.crate_dir, &manifest, device, jni_libs)?,
-        port,
-    )
-}
-
-fn diff_after(opts: &DiffOptions, exact: DiffOutcome, port: String) -> Result<DiffOutcome> {
-    let mut outcome = located(settle(opts, exact)?);
+        exact,
+        &entries,
+        Some((&recording, true)),
+    )?);
     anyhow::ensure!(
         outcome.total > 0,
         "no recorded cases to compare; run `rust-anything record` first"
     );
     if opts.module.is_none() {
-        outcome.trend = crate::recording::track(opts.crate_dir, outcome.passed, outcome.total);
         keep_last(opts.crate_dir, &mut outcome, port);
     }
     // After `keep_last`, which picks its examples from all of them.
@@ -2729,6 +2730,22 @@ fn located(mut outcome: DiffOutcome) -> DiffOutcome {
 /// Applies the float tolerance and `known-diffs.jsonl` to a driver's outcome, keeping every
 /// mismatch.
 pub(crate) fn settle(opts: &DiffOptions, exact: DiffOutcome) -> Result<DiffOutcome> {
+    settle_replay(
+        opts,
+        exact,
+        &crate::recording::known_diffs(opts.crate_dir)?,
+        None,
+    )
+}
+
+/// Only full replays contribute to a trend. Use the verified bytes and the
+/// permissions used here, even if the files change during later batch checks.
+pub(crate) fn settle_replay(
+    opts: &DiffOptions,
+    exact: DiffOutcome,
+    entries: &[Value],
+    history: Option<(&str, bool)>,
+) -> Result<DiffOutcome> {
     let mut outcome = exact;
     let manifest = Manifest::load(opts.crate_dir).ok();
     let saved = manifest.as_ref().and_then(|m| m.float_tolerance);
@@ -2747,7 +2764,14 @@ pub(crate) fn settle(opts: &DiffOptions, exact: DiffOutcome) -> Result<DiffOutco
             Some(m) if m.language == crate::lang::Lang::Go => {
                 crate::tolerance::apply_go(outcome, tolerance, any_order, m.no_messages)
             }
-            _ => crate::tolerance::apply(outcome, tolerance, any_order),
+            _ => crate::tolerance::apply_for_codec(
+                outcome,
+                tolerance,
+                any_order,
+                manifest
+                    .as_ref()
+                    .is_some_and(|m| m.language == crate::lang::Lang::Python),
+            ),
         };
         let forgiven = outcome.passed - before;
         outcome.notes.push(format!(
@@ -2801,13 +2825,38 @@ pub(crate) fn settle(opts: &DiffOptions, exact: DiffOutcome) -> Result<DiffOutco
     }
     if outcome.not_rerun > 0 {
         outcome.notes.push(format!(
-            "{} of the matched cases are cases the original crashed on: they were not re-run \
-             against the port",
+            "{} of the matched cases were not re-run against the port: the C original crashed \
+             or returned a pointer outside its arguments",
             outcome.not_rerun
         ));
     }
-    let mut outcome =
-        crate::recording::apply_known(outcome, &crate::recording::known_diffs(opts.crate_dir)?);
+    // Only Python encodes oversized integers this way. In other languages
+    // {"$int":"..."} can be ordinary data, never a reason to forgive a failure.
+    if entries.iter().any(|e| e.get("when").is_some())
+        && !manifest
+            .as_ref()
+            .is_some_and(|m| m.language == crate::lang::Lang::Python)
+    {
+        bail!(
+            "{}: `{}` applies only to Python recordings",
+            crate::recording::KNOWN_DIFFS,
+            crate::recording::INT_BEYOND_I64
+        );
+    }
+    let mut outcome = crate::recording::apply_known(outcome, entries);
+    if let Some((cases, android)) = history
+        && opts.module.is_none()
+        && outcome.total > 0
+    {
+        let profile =
+            crate::recording::comparison_profile(opts, manifest.as_ref(), entries, cases, android);
+        outcome.trend = crate::recording::track_profile(
+            opts.crate_dir,
+            outcome.passed,
+            outcome.total,
+            &profile,
+        );
+    }
     crate::mismatch::attach_sources(&mut outcome.mismatches, opts.crate_dir);
     Ok(outcome)
 }
@@ -2822,21 +2871,18 @@ pub(crate) fn diff_exact_within(
     opts: &DiffOptions,
     limit: Option<std::time::Duration>,
 ) -> Result<DiffOutcome> {
+    replay(opts, limit).map(|(outcome, _)| outcome)
+}
+
+fn replay(opts: &DiffOptions, limit: Option<std::time::Duration>) -> Result<(DiffOutcome, String)> {
     let crate_dir = std::path::absolute(opts.crate_dir)?;
     let opts = &DiffOptions {
         crate_dir: &crate_dir,
         ..*opts
     };
-    if opts.module.is_some() || !opts.node_args.is_empty() {
-        check_node_flags(
-            opts.module,
-            None,
-            opts.node_args,
-            &Manifest::load(opts.crate_dir)?,
-        )?;
-    }
+    let manifest = Manifest::load(opts.crate_dir)?;
+    check_node_flags(opts.module, None, opts.node_args, &manifest)?;
     if opts.module.is_none()
-        && let Ok(manifest) = Manifest::load(opts.crate_dir)
         && let Some(built) = stale_build(opts.crate_dir, &manifest)
     {
         bail!(
@@ -2846,78 +2892,98 @@ pub(crate) fn diff_exact_within(
             crate::app::cli_path(opts.crate_dir)
         );
     }
-    check_recorded(&opts.crate_dir.join(CASES))?;
-    if let Ok(manifest) = Manifest::load(opts.crate_dir)
-        && manifest.language == crate::lang::Lang::Python
-        && opts.module.is_none()
+    with_recording(opts.crate_dir, |input| {
+        run_diff_driver(opts, &manifest, limit, input)
+    })
+}
+
+/// A driver must read the bytes we checked, even if the live file is
+/// temporarily replaced during module loading or an Android build. Give it
+/// a separate input and reconcile its verdict against our in-memory copy.
+pub(crate) fn with_recording(
+    crate_dir: &Path,
+    run: impl FnOnce(PathBuf) -> Result<DiffOutcome>,
+) -> Result<(DiffOutcome, String)> {
+    let file = crate_dir.join(CASES);
+    let (before, invalid) = check_recorded(&file)?;
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
     {
-        return crate::harness_py::diff(opts.crate_dir, &manifest, ignores_key_order(opts));
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
     }
-    if let Ok(manifest) = Manifest::load(opts.crate_dir)
-        && manifest.kind == Kind::CAbi
-        && opts.module.is_none()
-    {
-        return crate::harness_c::diff(opts.crate_dir, &manifest);
+    let dir = fresh_result(crate_dir, "replay-input")?.with_extension("tmp");
+    builder
+        .create(&dir)
+        .context("creating private replay folder")?;
+    let scratch = Scratch(dir);
+    let input = scratch.path().join(CASES);
+    if let Some(text) = &before {
+        std::fs::write(&input, text).context("saving replay input")?;
     }
-    if let Ok(manifest) = Manifest::load(opts.crate_dir)
-        && manifest.language == crate::lang::Lang::Go
-        && opts.module.is_none()
-    {
-        return crate::harness_go::diff(opts.crate_dir, &manifest);
+    // With no recording, leave the file absent for the driver's language-specific diagnostic.
+    let outcome = run(input.clone())?;
+    if let Some(message) = invalid {
+        bail!("{message}");
     }
-    if let Ok(manifest) = Manifest::load(opts.crate_dir)
-        && manifest.language == crate::lang::Lang::Csharp
-        && opts.module.is_none()
-    {
-        return crate::harness_csharp::diff(opts.crate_dir, &manifest);
+    let text = before.context("no recording to compare")?;
+    anyhow::ensure!(
+        std::fs::read(&input)? == text.as_bytes(),
+        "private replay input changed while diff was running"
+    );
+    let after = std::fs::read_to_string(&file)
+        .with_context(|| format!("reading {} after diff", file.display()))?;
+    anyhow::ensure!(
+        text == after,
+        "{CASES} changed while diff was running; rerun `rust-anything diff {}`",
+        crate::app::cli_path(crate_dir)
+    );
+    check_counts_against(crate_dir, &outcome, "diff driver", &text)?;
+    Ok((outcome, text))
+}
+
+fn run_diff_driver(
+    opts: &DiffOptions,
+    manifest: &Manifest,
+    limit: Option<std::time::Duration>,
+    cases: PathBuf,
+) -> Result<DiffOutcome> {
+    use crate::lang::Lang;
+    let crate_dir = opts.crate_dir;
+    if opts.module.is_none() {
+        if manifest.kind == Kind::CAbi {
+            return crate::harness_c::diff_from(crate_dir, manifest, cases);
+        }
+        match manifest.language {
+            Lang::Python => {
+                return crate::harness_py::diff_from(
+                    crate_dir,
+                    manifest,
+                    ignores_key_order(opts),
+                    cases,
+                );
+            }
+            Lang::Go => return crate::harness_go::diff_from(crate_dir, manifest, cases),
+            Lang::Csharp => return crate::harness_csharp::diff_from(crate_dir, manifest, cases),
+            Lang::Ruby => return crate::harness_ruby::diff_from(crate_dir, manifest, cases),
+            Lang::Php => return crate::harness_php::diff_from(crate_dir, manifest, cases),
+            Lang::Powershell => {
+                return crate::harness_powershell::diff_from(crate_dir, manifest, cases);
+            }
+            Lang::Swift => return crate::harness_swift::diff_from(crate_dir, manifest, cases),
+            Lang::Java => return crate::harness_java::diff_from(crate_dir, manifest, cases),
+            Lang::Kotlin => return crate::harness_kotlin::diff_from(crate_dir, manifest, cases),
+            Lang::Ts | Lang::C => {}
+        }
     }
-    if let Ok(manifest) = Manifest::load(opts.crate_dir)
-        && manifest.language == crate::lang::Lang::Ruby
-        && opts.module.is_none()
-    {
-        return crate::harness_ruby::diff(opts.crate_dir, &manifest);
-    }
-    if let Ok(manifest) = Manifest::load(opts.crate_dir)
-        && manifest.language == crate::lang::Lang::Php
-        && opts.module.is_none()
-    {
-        return crate::harness_php::diff(opts.crate_dir, &manifest);
-    }
-    if let Ok(manifest) = Manifest::load(opts.crate_dir)
-        && manifest.language == crate::lang::Lang::Powershell
-        && opts.module.is_none()
-    {
-        return crate::harness_powershell::diff(opts.crate_dir, &manifest);
-    }
-    if let Ok(manifest) = Manifest::load(opts.crate_dir)
-        && manifest.language == crate::lang::Lang::Swift
-        && opts.module.is_none()
-    {
-        return crate::harness_swift::diff(opts.crate_dir, &manifest);
-    }
-    if let Ok(manifest) = Manifest::load(opts.crate_dir)
-        && manifest.language == crate::lang::Lang::Java
-        && opts.module.is_none()
-    {
-        return crate::harness_java::diff(opts.crate_dir, &manifest);
-    }
-    if let Ok(manifest) = Manifest::load(opts.crate_dir)
-        && manifest.language == crate::lang::Lang::Kotlin
-        && opts.module.is_none()
-    {
-        return crate::harness_kotlin::diff(opts.crate_dir, &manifest);
-    }
-    let cases = opts.crate_dir.join(CASES);
     if !cases.exists() {
         bail!(
             "no {CASES} in {} (run `rust-anything record` first)",
             opts.crate_dir.display()
         );
     }
-    if opts.module.is_none()
-        && let Ok(manifest) = Manifest::load(opts.crate_dir)
-    {
-        ensure_built(opts.crate_dir, &manifest)?;
+    if opts.module.is_none() {
+        ensure_built(opts.crate_dir, manifest)?;
     }
     let module = match opts.module {
         Some(m) => m.to_path_buf(),
@@ -2950,7 +3016,7 @@ pub(crate) fn diff_exact_within(
         .arg(flag)
         .arg(error_text(opts.crate_dir));
     crate::pin::apply(&mut cmd, opts.crate_dir)?;
-    crate::enable::original_only(&mut cmd, &Manifest::load(opts.crate_dir)?);
+    crate::enable::original_only(&mut cmd, manifest);
     if opts.module.is_some() {
         // A package's loader falls back to the original JS when its native module will not load;
         // `new` makes it throw instead, so a diff through a package never passes without Rust
@@ -4436,9 +4502,7 @@ pub(crate) fn fresh_result(crate_dir: &Path, stem: &str) -> Result<PathBuf> {
     )))
 }
 
-/// Reads the verdict a driver wrote to the [`fresh_result`] path `out`, and checks it counts the
-/// recorded cases: a missing file, or a verdict that does not add up to the recording, is an
-/// error and never a pass.
+/// Read this run’s verdict. The common replay path checks its counts against the snapshot.
 pub(crate) fn read_result(crate_dir: &Path, out: &Path, what: &str) -> Result<DiffOutcome> {
     let text = std::fs::read_to_string(out).map_err(|_| {
         anyhow::anyhow!(
@@ -4451,24 +4515,186 @@ pub(crate) fn read_result(crate_dir: &Path, out: &Path, what: &str) -> Result<Di
     let _ = std::fs::remove_file(out);
     let outcome: DiffOutcome = serde_json::from_str(&text)
         .with_context(|| format!("reading the result of {what} ({})", out.display()))?;
-    check_counts(crate_dir, &outcome, what)?;
     Ok(outcome)
 }
 
+/// Consume one recorded input per reported failure. A one-based case number
+/// disambiguates inputs with identical display arguments, e.g. Python keyword
+/// calls and positional dictionaries. Older drivers still use the exact wire
+/// representation, including key order and integer precision.
+pub(crate) struct ReplayFailures<'a> {
+    pending: std::collections::HashMap<Vec<u8>, Vec<usize>>,
+    missing: BTreeMap<&'a str, bool>,
+    by_number: BTreeMap<usize, (usize, &'a Value)>,
+    position: usize,
+}
+
+impl<'a> ReplayFailures<'a> {
+    pub(crate) fn new(outcome: &'a DiffOutcome, what: &str) -> Result<Self> {
+        let mut pending = std::collections::HashMap::new();
+        let mut by_number = BTreeMap::new();
+        for (i, m) in outcome.mismatches.iter().enumerate() {
+            let name = m["fn"].as_str().or_else(|| m["class"].as_str());
+            anyhow::ensure!(
+                name.is_some()
+                    && m.get("expected").is_some()
+                    && m.get("actual").is_some()
+                    && m["args"].is_array(),
+                "{what} wrote incomplete mismatch {}: expected name, args, expected and actual",
+                i + 1
+            );
+            if let Some(number) = m.get("case_number") {
+                let n = number
+                    .as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .filter(|&n| n > 0 && n <= outcome.total)
+                    .with_context(|| {
+                        format!("{what} wrote an invalid case number for mismatch {}", i + 1)
+                    })?;
+                anyhow::ensure!(
+                    by_number.insert(n, (i + 1, m)).is_none(),
+                    "{what} reported case {n} twice"
+                );
+            } else {
+                pending
+                    .entry(serde_json::to_vec(&(name, &m["args"]))?)
+                    .or_insert_with(Vec::new)
+                    .push(i + 1);
+            }
+        }
+        anyhow::ensure!(
+            pending.is_empty() || by_number.is_empty(),
+            "{what} mixed numbered and unnumbered mismatches"
+        );
+        let missing = outcome
+            .missing
+            .iter()
+            .map(|n| (n.as_str(), false))
+            .collect();
+        Ok(Self {
+            pending,
+            missing,
+            by_number,
+            position: 0,
+        })
+    }
+
+    pub(crate) fn take(&mut self, case: &Value) -> Result<bool> {
+        if self.by_number.is_empty() && self.pending.is_empty() && self.missing.is_empty() {
+            return Ok(false);
+        }
+        self.position += 1;
+        let name = case["fn"]
+            .as_str()
+            .or_else(|| case["class"].as_str())
+            .context("replay case without a name")?;
+        let mismatch = if let Some((i, m)) = self.by_number.remove(&self.position) {
+            // Position identifies the exact call, even when two calls have the
+            // same display arguments. Check the displayed input as well, allowing
+            // for JS re-encoding 1.0 as 1 and reordering numeric property names.
+            let (_, args) = crate::fuzz::case_mismatch_input(case);
+            anyhow::ensure!(
+                m["fn"].as_str().or_else(|| m["class"].as_str()) == Some(name)
+                    && (m["args"] == *args
+                        || crate::fuzz::norm(&m["args"]) == crate::fuzz::norm(&args)),
+                "mismatch {i} does not describe recorded case {}",
+                self.position
+            );
+            true
+        } else if !self.pending.is_empty() {
+            let (_, args) = crate::fuzz::case_mismatch_input(case);
+            self.pending
+                .get_mut(&serde_json::to_vec(&(name, args.as_ref()))?)
+                .and_then(Vec::pop)
+                .is_some()
+        } else {
+            false
+        };
+        if let Some(seen) = self.missing.get_mut(name) {
+            *seen = true;
+            return Ok(true);
+        }
+        Ok(mismatch)
+    }
+}
+
+#[cfg(test)]
+fn check_counts(crate_dir: &Path, outcome: &DiffOutcome, what: &str) -> Result<()> {
+    let file = crate_dir.join(CASES);
+    let text = std::fs::read_to_string(&file)
+        .with_context(|| format!("checking {what} against {}", file.display()))?;
+    check_counts_against(crate_dir, outcome, what, &text)
+}
+
 /// The driver must have counted every recorded case, each once.
-pub(crate) fn check_counts(crate_dir: &Path, outcome: &DiffOutcome, what: &str) -> Result<()> {
-    let Ok(text) = std::fs::read_to_string(crate_dir.join(CASES)) else {
-        return Ok(());
-    };
+fn check_counts_against(
+    crate_dir: &Path,
+    outcome: &DiffOutcome,
+    what: &str,
+    text: &str,
+) -> Result<()> {
+    let file = crate_dir.join(CASES);
     let lines = text.lines().filter(|l| !l.trim().is_empty()).count();
     anyhow::ensure!(
-        outcome.total == lines && outcome.passed + outcome.failed == outcome.total,
+        outcome.total == lines
+            && outcome.passed.checked_add(outcome.failed) == Some(lines)
+            && outcome.not_rerun <= outcome.passed,
         "{what} counted {} passed and {} failed of {} cases, but {CASES} holds {lines}; the \
          verdict is not trusted. Run `rust-anything diff {}` again",
         outcome.passed,
         outcome.failed,
         outcome.total,
         crate::app::cli_path(crate_dir)
+    );
+    // Each failure must be accounted for before tolerances, filters and allowances
+    // can move it to passed. Some drivers list a missing export once, others also
+    // emit a mismatch per call to it. Count those cases once in either format.
+    if outcome.failed == 0
+        && outcome.missing.is_empty()
+        && outcome.mismatches.is_empty()
+        && outcome.not_rerun == 0
+    {
+        return Ok(());
+    }
+    let mut failures = ReplayFailures::new(outcome, what)?;
+    let mut skipped = 0;
+    let mut reported = 0;
+    for (i, line) in text
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| !l.trim().is_empty())
+    {
+        let case = parse_recorded(&file, i + 1, line)?;
+        if outcome.not_rerun > 0
+            && crate::recording::c_not_rerun(&case)
+            && !failures
+                .missing
+                .contains_key(case["fn"].as_str().unwrap_or_default())
+        {
+            skipped += 1;
+            continue;
+        }
+        reported += usize::from(failures.take(&case)?);
+    }
+    anyhow::ensure!(
+        skipped == outcome.not_rerun,
+        "{what} reported {} skipped cases but {CASES} accounts for {skipped}",
+        outcome.not_rerun
+    );
+    if let Some((i, _)) = failures.by_number.values().next() {
+        bail!("{what} reported mismatch {i} without a corresponding replayed case in {CASES}");
+    }
+    if let Some(i) = failures.pending.values().flatten().min() {
+        bail!("{what} reported mismatch {i} without a corresponding unused input in {CASES}");
+    }
+    anyhow::ensure!(
+        failures.missing.values().all(|seen| *seen),
+        "{what} reported a missing export with no case in {CASES}"
+    );
+    anyhow::ensure!(
+        reported == outcome.failed,
+        "{what} counted {} failures but accounted for {reported} in its mismatches and missing exports; the verdict is not trusted",
+        outcome.failed
     );
     Ok(())
 }
@@ -5285,9 +5511,10 @@ import { openSync, readFileSync, writeFileSync, writeSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
 const [modulePath, casesPath, outPath, keyOrder, errorText] = process.argv.slice(2)
+// Consume the checked input before any port initialization runs.
+const cases = readFileSync(casesPath, 'utf8').split('\n').filter(l => l.trim()).map(l => JSON.parse(l))
 const loaded = await import(pathToFileURL(modulePath).href)
 const mod = { ...(loaded.default && typeof loaded.default === 'object' ? loaded.default : {}), ...loaded }
-const cases = readFileSync(casesPath, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l))
 const summary = { total: cases.length, passed: 0, failed: 0, missing: [], mismatches: [], untyped_errors: 0, legacy_cases: 0 }
 const scenario = async (Class, c) => {
   const results = []
@@ -5337,7 +5564,7 @@ for (const [index, c] of cases.entries()) {
     }
     else {
       summary.failed++
-      summary.mismatches.push({ fn: c.class, args: [c.ctor, c.calls], expected: c.results, actual: got })
+      summary.mismatches.push({ case_number: index + 1, fn: c.class, args: [c.ctor, c.calls], expected: c.results, actual: got })
     }
     continue
   }
@@ -5384,7 +5611,7 @@ for (const [index, c] of cases.entries()) {
   }
   else {
     summary.failed++
-    summary.mismatches.push({ fn: c.fn, args: c.args, expected, actual })
+    summary.mismatches.push({ case_number: index + 1, fn: c.fn, args: c.args, expected, actual })
   }
 }
 if (progress !== null) writeSync(progress, 'end\n')
@@ -5961,6 +6188,155 @@ name = \"x\"
             ..Default::default()
         };
         assert_eq!(two.verdict(), "2/2 cases match");
+    }
+
+    #[test]
+    fn skipped_c_cases_cannot_turn_an_untested_function_green() {
+        let dir = crate::app::temp_dir("c-not-rerun").unwrap();
+        let file = dir.join(super::CASES);
+        std::fs::write(
+            &file,
+            "{\"fn\":\"f\",\"args\":[],\"error\":\"crash: SIGABRT\"}\n{\"fn\":\"g\",\"args\":[],\"ok\":1}\n",
+        )
+        .unwrap();
+        let mut out = super::DiffOutcome {
+            total: 2,
+            passed: 2,
+            not_rerun: 1,
+            ..Default::default()
+        };
+        super::check_counts(&dir, &out, "test").unwrap();
+        let counts = super::per_function_counts(&dir, &out).unwrap();
+        assert!(!counts.contains_key("f"));
+        assert_eq!(counts["g"], (1, 1));
+        out.not_rerun = 2;
+        assert!(super::check_counts(&dir, &out, "test").is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn reported_case_numbers_separate_a_keyword_call_from_a_positional_object() {
+        use serde_json::json;
+        let out = super::DiffOutcome {
+            total: 2,
+            mismatches: vec![
+                json!({"fn":"f","case_number":2,"args":[{"scale":2}],"expected":{"ok":0},"actual":{"ok":1}}),
+            ],
+            ..Default::default()
+        };
+        let positional = json!({"fn":"f","args":[{"scale":2}]});
+        let keyword = json!({"fn":"f","args":[],"kwargs":{"scale":2}});
+        let mut failures = super::ReplayFailures::new(&out, "test").unwrap();
+        assert!(!failures.take(&positional).unwrap());
+        assert!(failures.take(&keyword).unwrap());
+        assert!(!failures.take(&keyword).unwrap());
+
+        let mut invalid = out;
+        invalid.mismatches.push(invalid.mismatches[0].clone());
+        assert!(super::ReplayFailures::new(&invalid, "test").is_err());
+        invalid.mismatches[1]["case_number"] = json!(3);
+        assert!(super::ReplayFailures::new(&invalid, "test").is_err());
+        invalid.mismatches[1]
+            .as_object_mut()
+            .unwrap()
+            .remove("case_number");
+        assert!(super::ReplayFailures::new(&invalid, "test").is_err());
+    }
+
+    #[test]
+    fn replay_counts_missing_classes_and_consumes_keyword_calls_once() {
+        use serde_json::json;
+        let out = super::DiffOutcome {
+            missing: vec!["Counter".into()],
+            mismatches: vec![
+                json!({"fn":"f","args":[1,{"scale":2}],"expected":{"ok":0},"actual":{"ok":1}}),
+                json!({"fn":"g","args":[{"a":1,"b":2}],"expected":{"ok":0},"actual":{"ok":1}}),
+            ],
+            ..Default::default()
+        };
+        let mut failures = super::ReplayFailures::new(&out, "test").unwrap();
+        let class = json!({"class":"Counter","ctor":[],"calls":[]});
+        assert!(failures.take(&class).unwrap());
+        assert!(failures.take(&class).unwrap());
+        let case = json!({"fn":"f","args":[1],"kwargs":{"scale":2}});
+        assert!(failures.take(&case).unwrap());
+        assert!(!failures.take(&case).unwrap());
+        assert!(
+            !failures
+                .take(&json!({"fn":"g","args":[{"b":2,"a":1}]}))
+                .unwrap()
+        );
+        assert!(
+            failures
+                .take(&json!({"fn":"g","args":[{"a":1,"b":2}]}))
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn driver_mismatches_must_use_each_recorded_input_at_most_once() {
+        let dir = crate::app::temp_dir("driver-identity").unwrap();
+        let path = dir.join(super::CASES);
+        let one = r#"{"fn":"f","args":[1],"ok":0}"#;
+        let two = r#"{"fn":"f","args":[2],"ok":0}"#;
+        std::fs::write(&path, format!("{one}\n{two}\n")).unwrap();
+        let m = serde_json::json!({"fn":"f","args":[1],"expected":{"ok":0},"actual":{"ok":5}});
+        let mut out = super::DiffOutcome {
+            total: 2,
+            passed: 0,
+            failed: 2,
+            mismatches: vec![m.clone(), m],
+            ..Default::default()
+        };
+        assert!(super::check_counts(&dir, &out, "test").is_err());
+        std::fs::write(&path, format!("{one}\n{one}\n")).unwrap();
+        super::check_counts(&dir, &out, "test").unwrap();
+        out.mismatches[0]["args"] = serde_json::json!(["private"]);
+        let error = super::check_counts(&dir, &out, "test")
+            .unwrap_err()
+            .to_string();
+        assert!(!error.contains("private"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn driver_verdict_needs_readable_cases_and_all_failures_accounted_for() {
+        let dir = crate::app::temp_dir("driver-incomplete").unwrap();
+        let cases = dir.join(super::CASES);
+        let mut out = super::DiffOutcome {
+            total: 2,
+            passed: 1,
+            failed: 1,
+            ..Default::default()
+        };
+        let valid = || {
+            std::fs::write(
+                &cases,
+                "{\"fn\":\"f\",\"args\":[],\"ok\":1}\n{\"fn\":\"g\",\"args\":[],\"ok\":2}\n",
+            )
+            .unwrap()
+        };
+        valid();
+        assert!(super::check_counts(&dir, &out, "test").is_err());
+        out.missing.push("g".into());
+        assert!(super::check_counts(&dir, &out, "test").is_ok());
+        out.missing.clear();
+        let m = serde_json::json!({"fn":"f","args":[],"expected":{"ok":1},"actual":{"ok":5}});
+        out.mismatches.push(m.clone());
+        assert!(super::check_counts(&dir, &out, "test").is_ok());
+        out.mismatches.push(m);
+        assert!(super::check_counts(&dir, &out, "test").is_err());
+        out.mismatches.pop();
+        out.passed = usize::MAX;
+        out.failed = 3;
+        assert!(super::check_counts(&dir, &out, "test").is_err());
+        out.passed = 1;
+        out.failed = 1;
+        std::fs::write(&cases, [0xff]).unwrap();
+        assert!(super::check_counts(&dir, &out, "test").is_err());
+        std::fs::remove_file(&cases).unwrap();
+        assert!(super::check_counts(&dir, &out, "test").is_err());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -7385,16 +7761,27 @@ pub(crate) fn parse_recorded(file: &Path, number: usize, line: &str) -> Result<V
     parse_deep(line).map_err(|e| recorded_parse_error(file, number, line, &e))
 }
 
-pub(crate) fn check_recorded(file: &Path) -> Result<()> {
-    let Ok(text) = std::fs::read_to_string(file) else {
-        return Ok(());
+/// Keep a malformed outcome separate until the driver is ready, so an unbuilt
+/// port still gets its actionable build diagnostic before anything else.
+fn check_recorded(file: &Path) -> Result<(Option<String>, Option<String>)> {
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        // The individual drivers supply the appropriate command for a missing recording.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((None, None)),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", file.display())),
     };
+    let mut invalid = None;
     for (i, line) in text.lines().enumerate() {
         if !line.trim().is_empty() {
-            parse_recorded(file, i + 1, line)?;
+            let case = parse_recorded(file, i + 1, line)?;
+            if invalid.is_none()
+                && let Some(problem) = crate::recording::outcome_problem(&case)
+            {
+                invalid = Some(format!("{}:{}: {problem}", file.display(), i + 1));
+            }
         }
     }
-    Ok(())
+    Ok((Some(text), invalid))
 }
 
 fn recorded_parse_error(

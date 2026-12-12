@@ -2,6 +2,21 @@
 
 Every way to install rust-anything, keep it up to date, remove it, and build it from source. Back to the [README](../README.md).
 
+## Install the CLI
+
+Choose one installation method. With Rust and Cargo installed, run `cargo install rust-anything`.
+For a prebuilt binary, use `npm install -g rust-anything` or download one from
+[GitHub Releases](https://github.com/erkamyaman/rust-anything/releases/latest).
+For a local checkout, see [building from source](#install).
+
+Run `rust-anything doctor` to check your tools. It can exit with code 1 if it detects
+an agent without an MCP or skill configuration. If those are the only required items
+missing, you can still run `rust-anything analyze .` in a project you trust and
+[try a small port](examples/first-port.md).
+
+To [connect your agents](#agents), preview the changes with `rust-anything setup --dry-run`.
+Run `rust-anything setup` to apply them, then run `rust-anything doctor` again.
+
 ## Package managers
 
 ```sh
@@ -27,13 +42,14 @@ There is no apt repository yet, so `apt upgrade` does not update it; install the
 
 ## Install
 
+To build the CLI from your local checkout, run this in the repository root.
+
 ```sh
 cargo install --path .
 ```
 
-The plugin's MCP config (`plugin/.mcp.json`) starts `rust-anything mcp` from PATH, so install it with
-`npm install -g rust-anything` (a prebuilt binary) or `cargo install rust-anything`; in a cloud environment
-whose image lacks it, put that line in the setup script. `rust-anything doctor` says when it is not on PATH.
+The plugin starts `rust-anything mcp` from `PATH`. If the binary is missing in a cloud
+environment, add an installation command to the environment's setup script.
 The npm package ships prebuilt binaries for macOS (arm64, x64), Linux with glibc (arm64, x64) and
 Windows x64 only; on Linux musl (such as Alpine) or any other platform, use `cargo install rust-anything`.
 On Windows the plugin cannot start npm's `.cmd` shim, so use Scoop or Cargo there.

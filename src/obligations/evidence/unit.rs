@@ -604,15 +604,8 @@ pub(crate) fn exports_without_case(manifest: &Manifest, cases: &[UnitCase]) -> V
 
 /// The case `key` (`fn` or `class`) names `name` and has a recorded result.
 fn is_call(value: &Value, key: &str, name: &str) -> bool {
-    if value.get(key).and_then(Value::as_str) != Some(name) {
-        return false;
-    }
-    if key == "fn" {
-        return ["ok", "error", "panic"]
-            .iter()
-            .any(|k| value.get(k).is_some());
-    }
-    value["results"].as_array().is_some_and(|r| !r.is_empty())
+    value.get(key).and_then(Value::as_str) == Some(name)
+        && crate::recording::outcome_problem(value).is_none()
 }
 
 /// The class case calls the method `method` (or `full`, its full name).
@@ -629,10 +622,7 @@ fn calls(value: &Value, method: &str, full: &str) -> bool {
 /// The results follow the calls: the constructor's, then one per call. Otherwise (the
 /// constructor failed, the calls did not happen) it is not known which result is which.
 fn aligned(value: &Value) -> bool {
-    match (value["calls"].as_array(), value["results"].as_array()) {
-        (Some(calls), Some(results)) => results.len() == calls.len() + 1,
-        _ => false,
-    }
+    crate::recording::outcome_problem(value).is_none() && value["results"][0].get("ok").is_some()
 }
 
 /// The classes of the file that the crates list under this name.
@@ -828,9 +818,41 @@ mod tests {
     }
 
     #[test]
+    fn class_evidence_needs_real_results_and_a_constructor_that_reached_the_calls() {
+        for bad in [json!([null]), json!([{}]), json!([{"ok":true,"error":"x"}])] {
+            assert!(!is_call(&json!({"class":"C","results":bad}), "class", "C"));
+        }
+        for results in [
+            json!([{"ok":true}]),
+            json!([{"error":"ctor failed"},{"ok":1}]),
+            json!([{"ok":true},{}]),
+            json!([{"ok":true},null]),
+        ] {
+            let case =
+                json!({"class":"C","ctor":[],"calls":[{"method":"a","args":[]}],"results":results});
+            assert!(!aligned(&case), "{case}");
+            assert!(!is_call(&case, "class", "C"), "{case}");
+        }
+        assert!(aligned(
+            &json!({"class":"C","ctor":[],"calls":[{"method":"a","args":[]}],"results":[{"ok":true},{"error":"oops"}]})
+        ));
+    }
+
+    #[test]
     fn a_class_case_aligns_only_when_every_call_has_a_result() {
-        let ok = json!({"class":"C","calls":[{"method":"a"}],"results":[{"ok":true},{"ok":1}]});
-        let ctor_failed = json!({"class":"C","calls":[{"method":"a"}],"results":[{"error":"x"}]});
+        let ok = json!({"class":"C","ctor":[],"calls":[{"method":"a","args":[]}],"results":[{"ok":true},{"ok":1}]});
+        let ctor_failed = json!({"class":"C","ctor":[],"calls":[{"method":"a","args":[]}],"results":[{"error":"x"}]});
+        for call in [
+            json!({"method":"a"}),
+            json!({"args":[]}),
+            json!({"method":"a","args":null}),
+        ] {
+            let mut bad = ok.clone();
+            bad["calls"][0] = call;
+            assert!(!aligned(&bad));
+            assert!(!is_call(&bad, "class", "C"));
+        }
+        assert!(is_call(&ctor_failed, "class", "C"));
         assert!(aligned(&ok));
         assert!(!aligned(&ctor_failed));
     }
@@ -839,15 +861,16 @@ mod tests {
     fn a_call_is_a_case_with_a_result_of_the_right_kind() {
         // A function case without `ok`, `error` or `panic` recorded nothing.
         assert!(!is_call(&json!({"fn":"f","args":[]}), "fn", "f"));
-        assert!(is_call(&json!({"fn":"f","ok":null}), "fn", "f"));
-        assert!(is_call(&json!({"fn":"f","error":"x"}), "fn", "f"));
-        assert!(is_call(&json!({"fn":"f","panic":"x"}), "fn", "f"));
+        assert!(!is_call(&json!({"fn":"f","ok":null}), "fn", "f"));
+        assert!(is_call(&json!({"fn":"f","args":[],"ok":null}), "fn", "f"));
+        assert!(is_call(&json!({"fn":"f","args":[],"error":"x"}), "fn", "f"));
+        assert!(is_call(&json!({"fn":"f","args":[],"panic":"x"}), "fn", "f"));
         assert!(!is_call(&json!({"fn":"g","ok":1}), "fn", "f"));
         // Neither does a class case without `results`, or with empty results.
         assert!(!is_call(&json!({"class":"C","calls":[]}), "class", "C"));
         assert!(!is_call(&json!({"class":"C","results":[]}), "class", "C"));
         assert!(is_call(
-            &json!({"class":"C","results":[{"ok":true}]}),
+            &json!({"class":"C","ctor":[],"calls":[],"results":[{"ok":true}]}),
             "class",
             "C"
         ));

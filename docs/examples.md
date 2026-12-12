@@ -2,6 +2,8 @@
 
 Real modules ported with rust-anything, with the commands and the numbers. Back to the [README](../README.md).
 
+Start with [a two-input TypeScript port](examples/first-port.md). Reproduce a mismatch, fix one line and rerun the gate on the same recording.
+
 ## Case study: x18n's core
 
 All 29 functions of x18n's core that can move without an API change were ported with rust-anything:

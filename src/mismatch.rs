@@ -550,7 +550,7 @@ fn is_error(step: &Value) -> bool {
 }
 
 // The values have already compared equal apart from object key order.
-fn same_object_order(expected: &Value, actual: &Value) -> bool {
+pub(crate) fn same_object_order(expected: &Value, actual: &Value) -> bool {
     match (expected, actual) {
         (Value::Object(e), Value::Object(a)) => e
             .iter()

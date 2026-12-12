@@ -42,6 +42,8 @@ jobs:
           cache-dependency-path: website/package-lock.json
       - run: npm ci --ignore-scripts
       - run: npm run build
+      - run: npx playwright install --with-deps --only-shell chromium
+      - run: npm test
 
   # Deploys only from main, and only when the CLOUDFLARE_API_TOKEN secret exists.
   # Without the secret this job skips the deploy step and succeeds.

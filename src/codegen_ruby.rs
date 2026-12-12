@@ -521,7 +521,12 @@ const DRIVER_RB: &str = r#"
 require "json"
 require "stringio"
 
+def lines(path)
+  File.readlines(path, chomp: true).reject { |line| line.strip.empty? }.map { |l| JSON.parse(l) }
+end
+
 mode, targets_path, cases_path, out_path, min_ms, *files = ARGV
+recorded = lines(cases_path) if mode == "diff"
 files.each { |f| require f }
 TARGETS = JSON.parse(File.read(targets_path))
 
@@ -563,10 +568,6 @@ def call(c)
   result
 rescue StandardError, ScriptError => e
   { "error" => e.message, "error_type" => e.class.name }
-end
-
-def lines(path)
-  File.readlines(path, chomp: true).reject(&:empty?).map { |l| JSON.parse(l) }
 end
 
 # JSON to compare: with object keys sorted when `record --ignore-key-order` asked.
@@ -630,7 +631,7 @@ when "record"
 when "diff"
   wrapper = ENV["RUST_ANYTHING_WRAPPER"]
   summary = { "total" => 0, "passed" => 0, "failed" => 0, "missing" => [], "mismatches" => [], "legacy_cases" => 0 }
-  lines(cases_path).each do |c|
+  recorded.each do |c|
     summary["total"] += 1
     expected = c.slice("ok", "error", "error_type")
     mismatch = wrapper_error(c["fn"], wrapper)
@@ -653,7 +654,7 @@ when "diff"
     else
       summary["failed"] += 1
       shown = c["kwargs"].nil? || c["kwargs"].empty? ? c["args"] : c["args"] + [c["kwargs"]]
-      summary["mismatches"] << { "fn" => c["fn"], "args" => shown, "expected" => expected, "actual" => got }
+      summary["mismatches"] << { "case_number" => summary["total"], "fn" => c["fn"], "args" => shown, "expected" => expected, "actual" => got }
     end
   end
   File.write(out_path, JSON.generate(summary))

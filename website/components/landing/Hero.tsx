@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import useCopy from '../useCopy'
+import { useRef, useState } from 'react'
 import { GitHubIcon } from '../site/icons'
 import { REPO_URL } from '../../lib/site'
 import { fill, withLocale } from '../../lib/locales'
@@ -85,48 +86,13 @@ const LANGS: Lang[] = [
 
 const SHOWN = [0, 2, 3, 5]
 
-function useCount(target: number, run: number, delay: number) {
-  const [n, setN] = useState(target)
-  useEffect(() => {
-    if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      setN(target)
-      return
-    }
-    setN(0)
-    let raf = 0
-    const start = performance.now() + delay
-    const tick = (t: number) => {
-      const k = Math.min(1, Math.max(0, (t - start) / 1300))
-      setN(Math.round(target * (1 - Math.pow(1 - k, 3))))
-      if (k < 1) raf = requestAnimationFrame(tick)
-    }
-    raf = requestAnimationFrame(tick)
-    return () => cancelAnimationFrame(raf)
-  }, [target, run, delay])
-  return n
-}
-
 export default function Hero({ t, locale = 'en' }: { t: Messages['hero']; locale?: string }) {
   const [i, setI] = useState(0)
-  const [run, setRun] = useState(0)
-  const [copied, setCopied] = useState(false)
+  const { copy, copied, failed } = useCopy(t.agentPrompt)
   const tabs = useRef<(HTMLButtonElement | null)[]>([])
   const lang = LANGS[i]
-  const count = useCount(lang.proof?.total ?? 0, run, 250)
-
-  useEffect(() => {
-    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return
-    const t = window.setTimeout(() => {
-      setI((v) => SHOWN[(SHOWN.indexOf(v) + 1) % SHOWN.length])
-      setRun((r) => r + 1)
-    }, 5200)
-    return () => clearTimeout(t)
-  }, [i, run])
-
-  const pick = (n: number) => {
-    setI(n)
-    setRun((r) => r + 1)
-  }
+  const count = lang.proof?.total ?? 0
+  const pick = (n: number) => setI(n)
 
   const onKey = (e: React.KeyboardEvent) => {
     if (!['ArrowRight', 'ArrowLeft', 'ArrowDown', 'ArrowUp'].includes(e.key)) return
@@ -184,23 +150,16 @@ export default function Hero({ t, locale = 'en' }: { t: Messages['hero']; locale
               </span>
               <button
                 type="button"
-                onClick={() => {
-                  navigator.clipboard?.writeText(t.agentPrompt).then(
-                    () => {
-                      setCopied(true)
-                      setTimeout(() => setCopied(false), 1800)
-                    },
-                    () => {},
-                  )
-                }}
+                onClick={copy}
               >
-                <span className="swap-label">
+                <span className="swap-label" aria-live="polite">
                   <span aria-hidden={copied} data-on={!copied}>{t.copy}</span>
                   <span aria-hidden={!copied} data-on={copied}>{t.copied}</span>
                 </span>
               </button>
             </div>
             <p>{t.agentPrompt}</p>
+            {failed && <p role="status" lang="en">Select the prompt and copy it manually.</p>}
           </div>
         </div>
 
@@ -226,7 +185,6 @@ export default function Hero({ t, locale = 'en' }: { t: Messages['hero']; locale
                         onClick={() => pick(n)}
                       >
                         {l.name}
-                        {n === i && <span className="timer" key={run} aria-hidden />}
                       </button>
                     )
                   })}
@@ -243,12 +201,12 @@ export default function Hero({ t, locale = 'en' }: { t: Messages['hero']; locale
                 <div className="flow-step done">
                   record<span>{lang.proof ? lang.proof.total.toLocaleString('en-US') : '...'}</span>
                 </div>
-                <div className={`flow-step${lang.proof && count < lang.proof.total ? ' on' : ' done'}`}>
+                <div className="flow-step done">
                   diff
                   <span>{lang.proof ? `${count.toLocaleString('en-US')} / ${lang.proof.total.toLocaleString('en-US')}` : '...'}</span>
                 </div>
-                <div className={`flow-step${lang.proof && count === lang.proof.total ? ' on' : ''}`}>
-                  gate<span>{lang.proof && count === lang.proof.total ? 'pass' : ''}</span>
+                <div className={`flow-step${lang.proof ? ' on' : ''}`}>
+                  gate<span>{lang.proof ? 'pass' : ''}</span>
                 </div>
               </div>
 
@@ -282,13 +240,13 @@ export default function Hero({ t, locale = 'en' }: { t: Messages['hero']; locale
                   })
                 : fill(t.tested, { lang: lang.name })}
             </span>
-            <span className={`state${lang.proof && count === lang.proof.total ? ' ok' : ''}`}>
-              {lang.proof && count === lang.proof.total ? 'match' : 'replaying'}
+            <span className={`state${lang.proof ? ' ok' : ''}`}>
+              {lang.proof ? 'match' : 'fixture'}
             </span>
           </div>
-          <div className="flow-foot">
-            Prettier, 2,360 files <b>128.6 s → 6.9 s</b> <b>19x faster</b>
-          </div>
+          <a className="flow-foot underline underline-offset-4" href="/verify" lang="en">
+            Recorded results and verification limits →
+          </a>
         </div>
       </div>
     </section>

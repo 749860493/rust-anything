@@ -44,8 +44,8 @@ const PORTS = [
   {
     name: 'ffmpeg libavutil',
     what: '10 crates: adler32, base64, mathematics, avstring, rational, parseutils, CRC, MD5, SHA and murmur3',
-    big: '226,447/226,447',
-    result: 'Calls matched; gate passes on all 10 crates',
+    big: '225,980/226,447',
+    result: 'Calls compared and matched. The driver counted 467 skips for undefined C behavior as passes. All 10 crates passed gate.',
     recorded:
       'ffmpeg’s own test vectors and FATE references, plus integer limits, buffers one byte too small, and every hash input fed at ten chunk sizes',
     matched:
@@ -83,15 +83,13 @@ const PORTS = [
   },
 ] as const
 
-const REFUSED = [
-  ['A recorded case that does not match', 'Every case is replayed; one mismatch fails, unless it is listed as a known diff'],
-  ['Inputs nobody recorded', 'held-out: fresh inputs from a new seed, and recorded ones with one change, must match the original'],
-  ['Expected answers written into the port', 'literals: no recorded value may appear in the Rust'],
-  ['A port that calls the original', 'runtime and spawns: the port may not run the original, start another program or read the recording'],
-  ['Stubs', 'Nothing unimplemented!, todo! or only a panic!'],
-  ['A panic where the original returns an error', 'No unwrap, expect or panic! in a function whose original fails on purpose'],
-  ['An edited recording', 'The recording must be unchanged since record wrote it, from an original that has not changed'],
-  ['Deleted tests', 'No test or assertion removed since the last passing gate'],
+const CHECKS = [
+  ['Recorded behavior', 'Replay compares results under the selected rules. Look for accepted differences, known failures, tolerances and skipped cases.'],
+  ['New inputs', 'When enabled for supported TypeScript, JavaScript and Python bindings, held-out checks try new inputs and variations of recorded cases.'],
+  ['Hard-coded answers', 'The literals check looks for suspicious copies of recorded values in Rust.'],
+  ['Calling the original', 'Runtime and process checks scan the port for calls into the original, subprocesses or reads from recordings. Check application fallback separately.'],
+  ['Build and error paths', 'Gate checks the build, tests and API where applicable. It also checks for stubs and panic paths in functions expected to return errors.'],
+  ['Recordings and tests', 'Gate checks recording integrity and compares test and assertion counts against a saved baseline. Counts alone cannot establish that the same behavior is tested.'],
 ] as const
 
 export default function Verify() {
@@ -106,8 +104,9 @@ export default function Verify() {
           <div className="wrap">
             <h1>How each port is checked</h1>
             <p className="sub">
-              Rust Anything does not ask whether the tests pass. It records what the original returns or throws, replays
-              every recorded case against the Rust, and calls a port done only when all of them match and gate passes.
+              A match means the observed outputs agree for the cases checked under the chosen rules.
+              A passing gate means the configured checks passed. Review exceptions and skips before rollout.
+              The free CLI runs these checks without Pro.
             </p>
           </div>
         </section>
@@ -116,7 +115,7 @@ export default function Verify() {
           <div className="wrap">
             <Head
               id="tests"
-              title="Tests passing is not the same behavior"
+              title="What can a passing test miss?"
               desc="A suite checks the cases someone thought to write down. An agent can satisfy it in ways that change everything else: a different rounding, a string counted in characters instead of UTF-16 units, an error with another message. The tests stay green."
               locale={LOCALE}
             />
@@ -142,7 +141,7 @@ export default function Verify() {
             <Head
               id="ports"
               title="Port by port"
-              desc="What was recorded from each original, what replayed against the Rust, and one behavior the port had to match. Each card links to the full write-up."
+              desc="A port can return the right answer by handing a case back to the original. The fallback rate shows how often this happened. Check it separately from the match count before retiring the original."
               locale={LOCALE}
             />
             <div className="ports verify-ports">
@@ -171,23 +170,23 @@ export default function Verify() {
           <div className="wrap">
             <Head
               id="gate"
-              title="What gate refuses"
-              desc="Matching cases is the main check, not the only one. These are the ways a port could look done without being done, and the check that stops each. The full list is on the [gate page](/docs/concepts/gate)."
+              title="What gate checks"
+              desc="Check the report for warnings, disabled checks and approved exceptions. The [gate reference](/docs/concepts/gate) explains when each check runs."
               locale={LOCALE}
             />
             <div className="panel vs-panel">
               <table className="vs verify-gate">
                 <thead>
                   <tr>
-                    <th scope="col">A port that</th>
-                    <th scope="col">Is stopped by</th>
+                    <th scope="col">Area</th>
+                    <th scope="col">What to review</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {REFUSED.map(([a, b]) => (
+                  {CHECKS.map(([a, b]) => (
                     <tr key={a}>
                       <th scope="row">{a}</th>
-                      <td data-label="Is stopped by">{b}</td>
+                      <td data-label="What to review">{b}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -229,7 +228,7 @@ export default function Verify() {
             <Head
               id="limits"
               title="What it can’t catch"
-              desc="A recording proves the port matches on the inputs it holds and on the fresh ones gate adds, not on every possible input. Behavior that depends on time, randomness, the machine or the network has to be pinned or left to the original. [What it can’t catch](/docs/concepts/limits) lists the gaps, and each write-up says what its port leaves to the original."
+              desc="Untested inputs may still behave differently. Behavior that depends on time, randomness, the machine or the network has to be pinned or left to the original. [What it can’t catch](/docs/concepts/limits) lists the gaps, and each write-up says what its port leaves to the original."
               locale={LOCALE}
             />
           </div>

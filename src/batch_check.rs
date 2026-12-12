@@ -838,7 +838,10 @@ fn entry_matches_case(
         return false;
     }
     if non_empty_kwargs(case).is_none() {
-        return entry.get("args") == case.get("args");
+        return entry
+            .get("args")
+            .zip(case.get("args"))
+            .is_some_and(|(listed, args)| crate::recording::same_listed_value(listed, args));
     }
     // Only Python and Ruby per-item `diff` append `kwargs` onto `args` (`shown_args`), and a
     // bare positional-object entry must never match a keyword call when the recording also holds
@@ -846,8 +849,10 @@ fn entry_matches_case(
     if !matches!(lang, Lang::Python | Lang::Ruby) {
         return false;
     }
-    shown_case_args(case)
-        .is_some_and(|shown| entry["args"] == shown && !has_positional_case(cases, fn_name, &shown))
+    shown_case_args(case).is_some_and(|shown| {
+        crate::recording::same_listed_value(&entry["args"], &shown)
+            && !has_positional_case(cases, fn_name, &shown)
+    })
 }
 
 fn known_alternatives(
@@ -1066,6 +1071,15 @@ fn build_batch_test_body(
         None => "None".to_string(),
     };
 
+    // A known difference specifies one exact alternative. Only the original's
+    // result may take the configured tolerance or key-order relaxation.
+    let compare = |expr: &str, actual: &str, known: Option<usize>| {
+        if known.is_some() {
+            compare_expr(ret_ty, expr, actual, "None", false)
+        } else {
+            compare_expr(ret_ty, expr, actual, &tol_expr, ctx.sort_keys)
+        }
+    };
     let fn_lit = format!("{:?}", cb.batch.function);
     let idx_lit = format!("{:?}", index_name);
 
@@ -1147,12 +1161,7 @@ fn build_batch_test_body(
             let cmp_checks: Vec<(String, Option<usize>)> = c
                 .expected_exprs
                 .iter()
-                .map(|(exp, known_idx)| {
-                    (
-                        compare_expr(ret_ty, exp, "&actual_vec[slot]", &tol_expr, ctx.sort_keys),
-                        *known_idx,
-                    )
-                })
+                .map(|(exp, known_idx)| (compare(exp, "&actual_vec[slot]", *known_idx), *known_idx))
                 .collect();
             let item_lit = format!("{:?}", c.item_display);
             let exp_lit = format!("{:?}", c.expected_display);
@@ -1334,7 +1343,7 @@ fn build_batch_test_body(
                     (
                         format!(
                             "got.len() == 1 && ({})",
-                            compare_expr(ret_ty, exp, "&got[0]", &tol_expr, ctx.sort_keys)
+                            compare(exp, "&got[0]", *known_idx)
                         ),
                         *known_idx,
                     )
@@ -1650,6 +1659,48 @@ struct GeneratedTest {
     function: String,
     index: String,
     report_file: String,
+    recorded: usize,
+    permissions: Vec<usize>,
+}
+
+impl GeneratedTest {
+    /// Check the claims in a report against the plan used to generate its test.
+    /// A group panic may account for several failures, and the coverage guard
+    /// adds a failure of its own. Only a pass needs one success per case.
+    fn validate(&self, report: &BatchDiff) -> Result<()> {
+        anyhow::ensure!(
+            report.function == self.function && report.index == self.index,
+            "expected a report for {} ({})",
+            self.index,
+            self.function
+        );
+        let omitted = report.left_out.checked_add(report.not_decoded);
+        anyhow::ensure!(
+            omitted.and_then(|n| n.checked_add(report.cases)) == Some(self.recorded)
+                && report.passed <= report.cases
+                && report.rank_passed.checked_add(report.rank_failed) == Some(report.rank_checks),
+            "inconsistent counts for {} recorded cases",
+            self.recorded
+        );
+        anyhow::ensure!(
+            report
+                .used_known_diffs
+                .iter()
+                .all(|i| self.permissions.contains(i)),
+            "the report refers to a known difference outside this function"
+        );
+        if report.ok() {
+            anyhow::ensure!(
+                report.cases > 0
+                    && report.passed == report.cases
+                    && self.recorded - report.cases <= self.recorded / 10
+                    && report.mismatches.is_empty()
+                    && report.mismatches_total == 0,
+                "passing report lacks successful comparisons or contains mismatches"
+            );
+        }
+        Ok(())
+    }
 }
 
 struct TempFileGuard {
@@ -1820,6 +1871,7 @@ fn sync_generated_tests(
     crate_dir: &Path,
     float_tolerance: Option<f64>,
     ignore_key_order: bool,
+    inputs: Option<(&str, &[Value])>,
 ) -> Result<Vec<GeneratedTest>> {
     let manifest = Manifest::load(crate_dir)?;
     if manifest.batches.is_empty() {
@@ -1827,7 +1879,7 @@ fn sync_generated_tests(
         return Ok(Vec::new());
     }
     let cases_path = crate_dir.join(CASES);
-    if !cases_path.is_file() {
+    if inputs.is_none() && !cases_path.is_file() {
         remove_generated_test(crate_dir);
         return Ok(Vec::new());
     }
@@ -1851,8 +1903,15 @@ fn sync_generated_tests(
         );
     }
 
-    let text = std::fs::read_to_string(&cases_path)
-        .with_context(|| format!("reading {}", cases_path.display()))?;
+    let (stored, permissions);
+    let (text, known) = if let Some(inputs) = inputs {
+        inputs
+    } else {
+        stored = std::fs::read_to_string(&cases_path)
+            .with_context(|| format!("reading {}", cases_path.display()))?;
+        permissions = crate::recording::known_diffs(crate_dir)?;
+        (stored.as_str(), permissions.as_slice())
+    };
     let mut cases = Vec::new();
     for (i, line) in text
         .lines()
@@ -1861,7 +1920,6 @@ fn sync_generated_tests(
     {
         cases.push(crate::harness::parse_recorded(&cases_path, i + 1, line)?);
     }
-    let known = crate::recording::known_diffs(crate_dir)?;
     let tol = float_tolerance.or(manifest.float_tolerance);
     let sort_keys = ignore_key_order || manifest.ignore_key_order;
     let ident = crate_ident(crate_dir, &manifest);
@@ -1869,7 +1927,7 @@ fn sync_generated_tests(
         crate_ident: &ident,
         lang: manifest.language,
         cases: &cases,
-        known_diffs: &known,
+        known_diffs: known,
         tol,
         sort_keys,
         messages: manifest.messages,
@@ -1901,6 +1959,15 @@ fn sync_generated_tests(
             function: cb.batch.function.clone(),
             index: index_name,
             report_file,
+            recorded: cases
+                .iter()
+                .filter(|c| c["fn"] == cb.batch.function)
+                .count(),
+            permissions: known
+                .iter()
+                .enumerate()
+                .filter_map(|(i, e)| (e["fn"] == cb.batch.function).then_some(i))
+                .collect(),
         });
         test_bodies.push('\n');
         test_bodies.push_str(&body);
@@ -1945,6 +2012,13 @@ fn collect_results(
         };
         match serde_json::from_str::<BatchDiff>(&json) {
             Ok(report) => {
+                if let Err(e) = test.validate(&report) {
+                    parsed.push(Some(Err(format!(
+                        "invalid batch report for {}: {e}",
+                        test.index
+                    ))));
+                    continue;
+                }
                 valid_count += 1;
                 parsed.push(Some(Ok(report)));
             }
@@ -2051,9 +2125,18 @@ pub fn run(
     float_tolerance: Option<f64>,
     ignore_key_order: bool,
 ) -> Result<Vec<BatchDiff>> {
+    run_with(crate_dir, float_tolerance, ignore_key_order, None)
+}
+
+fn run_with(
+    crate_dir: &Path,
+    float_tolerance: Option<f64>,
+    ignore_key_order: bool,
+    inputs: Option<(&str, &[Value])>,
+) -> Result<Vec<BatchDiff>> {
     with_crate_lock(crate_dir, || {
         remove_generated_test(crate_dir);
-        let tests = sync_generated_tests(crate_dir, float_tolerance, ignore_key_order)?;
+        let tests = sync_generated_tests(crate_dir, float_tolerance, ignore_key_order, inputs)?;
         if tests.is_empty() {
             return Ok(Vec::new());
         }
@@ -2091,7 +2174,29 @@ pub fn run_or_report(
     float_tolerance: Option<f64>,
     ignore_key_order: bool,
 ) -> Vec<BatchDiff> {
-    match run(crate_dir, float_tolerance, ignore_key_order) {
+    report(crate_dir, run(crate_dir, float_tolerance, ignore_key_order))
+}
+
+pub(crate) fn run_replay(
+    crate_dir: &Path,
+    float_tolerance: Option<f64>,
+    ignore_key_order: bool,
+    recording: &str,
+    permissions: &[Value],
+) -> Vec<BatchDiff> {
+    report(
+        crate_dir,
+        run_with(
+            crate_dir,
+            float_tolerance,
+            ignore_key_order,
+            Some((recording, permissions)),
+        ),
+    )
+}
+
+fn report(crate_dir: &Path, result: Result<Vec<BatchDiff>>) -> Vec<BatchDiff> {
+    match result {
         Ok(results) => results,
         Err(err) => {
             let detail = format!("{err:#}");
@@ -3376,7 +3481,7 @@ mod tests {
             lang: Lang::Python,
             cases: &cases,
             known_diffs: &known,
-            tol: None,
+            tol: Some(1e-9),
             sort_keys: false,
             messages: false,
             no_messages: false,
@@ -3388,6 +3493,15 @@ mod tests {
             &mut uses_serde,
             &mut uses_rank,
             &mut uses_error_check,
+        );
+        let listed = body.lines().find(|line| line.contains("99.0_f64")).unwrap();
+        assert!(
+            listed.contains(", None)"),
+            "a listed result must be exact: {listed}"
+        );
+        assert!(
+            body.contains("Some(1e-9_f64)"),
+            "the original result keeps its tolerance"
         );
         assert_eq!(
             body.matches("99.0_f64").count(),
@@ -3977,11 +4091,15 @@ fn main() {{\n\
                 function: "alpha".into(),
                 index: "AlphaIndex".into(),
                 report_file: "0_alpha.json".into(),
+                recorded: 3,
+                permissions: vec![],
             },
             GeneratedTest {
                 function: "beta".into(),
                 index: "BetaIndex".into(),
                 report_file: "1_beta.json".into(),
+                recorded: 2,
+                permissions: vec![],
             },
         ];
         let alpha_report = BatchDiff {
@@ -4068,6 +4186,8 @@ fn main() {{\n\
                 function: "gamma".into(),
                 index: "GammaIndex".into(),
                 report_file: "2_gamma.json".into(),
+                recorded: 1,
+                permissions: vec![],
             },
         ];
         std::fs::write(
@@ -4080,6 +4200,58 @@ fn main() {{\n\
             stdout: Vec::new(),
             stderr: Vec::new(),
         };
+        // A successful exit cannot turn a misplaced or partial report into
+        // evidence for another index. Keep alpha's independent passing report.
+        for invalid in [
+            alpha_report.clone(),
+            BatchDiff {
+                index: "WrongIndex".into(),
+                ..beta_report.clone()
+            },
+            BatchDiff {
+                cases: 0,
+                passed: 0,
+                ..beta_report.clone()
+            },
+            BatchDiff {
+                cases: 1,
+                passed: 1,
+                ..beta_report.clone()
+            },
+            BatchDiff {
+                passed: 1,
+                ..beta_report.clone()
+            },
+            BatchDiff {
+                cases: 1,
+                passed: 1,
+                not_decoded: 1,
+                ..beta_report.clone()
+            },
+            BatchDiff {
+                rank_checks: 1,
+                ..beta_report.clone()
+            },
+            BatchDiff {
+                mismatches_total: 1,
+                ..beta_report.clone()
+            },
+            BatchDiff {
+                left_out: usize::MAX,
+                ..beta_report.clone()
+            },
+        ] {
+            let value = serde_json::to_value(invalid).unwrap();
+            std::fs::write(dir.dir.join("1_beta.json"), value.to_string()).unwrap();
+            let results = collect_results(&tests, &dir.dir, &ok_output).unwrap();
+            assert!(results[0].ok());
+            assert!(!results[1].ok(), "{value}");
+        }
+        let mut unreviewed = serde_json::to_value(&beta_report).unwrap();
+        unreviewed["used_known_diffs"] = serde_json::json!([0]);
+        std::fs::write(dir.dir.join("1_beta.json"), unreviewed.to_string()).unwrap();
+        assert!(!collect_results(&tests, &dir.dir, &ok_output).unwrap()[1].ok());
+        std::fs::remove_file(dir.dir.join("1_beta.json")).unwrap();
         let zero_missing = collect_results(&three_tests, &dir.dir, &ok_output).unwrap();
         assert!(zero_missing[0].ok());
         assert!(

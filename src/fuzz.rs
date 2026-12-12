@@ -524,6 +524,7 @@ fn record_and_diff(
     diff_opts: &DiffOptions,
     manifest: &Manifest,
     cases: &[Value],
+    permissions: Option<&[Value]>,
 ) -> Result<(String, harness::DiffOutcome)> {
     let _leftovers = Leftovers::of(record_opts.crate_dir);
     harness::record_with(record_opts, manifest, cases)?;
@@ -534,12 +535,16 @@ fn record_and_diff(
     }
     // A port that loops on an input the recording never had must fail the check, not hang it.
     // `RUST_ANYTHING_COMMAND_TIMEOUT` replaces the default, as for every outside program.
-    let d = diff_recorded(diff_opts, cases.len())?;
+    let d = diff_recorded(diff_opts, cases.len(), permissions)?;
     Ok((ran, d))
 }
 
 /// Diffs the `count` inputs `cases.jsonl` holds now against the port.
-fn diff_recorded(diff_opts: &DiffOptions, count: usize) -> Result<harness::DiffOutcome> {
+fn diff_recorded(
+    diff_opts: &DiffOptions,
+    count: usize,
+    permissions: Option<&[Value]>,
+) -> Result<harness::DiffOutcome> {
     let limit = crate::process::limit(harness::case_timeout() * 12);
     let exact = harness::diff_exact_within(diff_opts, Some(limit)).with_context(|| {
         format!(
@@ -548,7 +553,10 @@ fn diff_recorded(diff_opts: &DiffOptions, count: usize) -> Result<harness::DiffO
             crate::process::seconds_text(limit)
         )
     })?;
-    harness::settle(diff_opts, exact)
+    match permissions {
+        Some(entries) => harness::settle_replay(diff_opts, exact, entries, None),
+        None => harness::settle(diff_opts, exact),
+    }
 }
 
 /// What `fuzz --journal` prints before the mismatches; `None` for a run of generated inputs.
@@ -651,13 +659,18 @@ fn journal_inputs(
 /// The recorded lines of `first` that `second` recorded the same, how many `first` holds, and how
 /// many of those `second` recorded otherwise.
 fn steady_lines(first: &str, second: &str, language: crate::lang::Lang) -> (String, usize, usize) {
-    let again: HashMap<String, Value> = lines(second)
+    let mut again: HashMap<String, Value> = lines(second)
         .map(|(_, c)| (case_id_for_language(&c, language), c))
         .collect();
     let (mut steady, mut recorded, mut changed) = (String::new(), 0, 0);
     for (line, c) in lines(first) {
         recorded += 1;
-        if again.get(&case_id_for_language(&c, language)) == Some(&c) {
+        // Each second observation can verify one first observation. Object
+        // iteration order can be observable even when JSON equality ignores it.
+        if again
+            .remove(&case_id_for_language(&c, language))
+            .is_some_and(|other| crate::recording::same_listed_value(&other, &c))
+        {
             steady.push_str(line);
             steady.push('\n');
         } else {
@@ -710,22 +723,15 @@ fn from_journal(
             std::fs::write(&recording, &steady)?;
             crate::recording::stamp_recording(&recording, &cases, manifest.language)?;
             let steady = std::fs::read_to_string(&recording)?;
-            let d = diff_recorded(&diff_opts, recorded - changed)?;
+            let d = diff_recorded(&diff_opts, recorded - changed, None)?;
             outcome.cases = d.total;
             outcome.passed = d.passed;
             outcome.failed = d.failed;
-            outcome.missing = d.missing;
-            let failing: HashSet<String> = d
-                .mismatches
-                .iter()
-                .map(|m| key_for_language(&m["fn"], &m["args"], manifest.language))
-                .collect();
+            let mut failures = harness::ReplayFailures::new(&d, "replay")?;
             for (line, c) in lines(&steady) {
                 let wanted = match opts.keep {
                     Some(Keep::All) => true,
-                    Some(Keep::Mismatches) => case_keys_for_language(&c, manifest.language)
-                        .iter()
-                        .any(|k| failing.contains(k)),
+                    Some(Keep::Mismatches) => failures.take(&c)?,
                     None => false,
                 };
                 if wanted {
@@ -734,6 +740,7 @@ fn from_journal(
                     outcome.kept += 1;
                 }
             }
+            outcome.missing = d.missing;
             outcome.mismatches = d.mismatches.into_iter().take(SHOWN).collect();
         }
     }
@@ -857,7 +864,7 @@ pub fn fuzz(opts: &FuzzOptions) -> Result<FuzzOutcome> {
                     }
                     break;
                 }
-                let (ran, d) = record_and_diff(&record_opts, &diff_opts, &manifest, &fresh)?;
+                let (ran, d) = record_and_diff(&record_opts, &diff_opts, &manifest, &fresh, None)?;
                 if lines(&ran).next().is_none() {
                     // Nothing of this round could be recorded: keep what earlier rounds found, and
                     // let the check after the loop say so if no round compared anything.
@@ -877,17 +884,11 @@ pub fn fuzz(opts: &FuzzOptions) -> Result<FuzzOutcome> {
                         outcome.missing.push(m.clone());
                     }
                 }
-                let failing: HashSet<String> = d
-                    .mismatches
-                    .iter()
-                    .map(|m| key_for_language(&m["fn"], &m["args"], manifest.language))
-                    .collect();
+                let mut failures = harness::ReplayFailures::new(&d, "replay")?;
                 for (line, c) in lines(&ran) {
                     let wanted = match opts.keep {
                         Some(Keep::All) => true,
-                        Some(Keep::Mismatches) => case_keys_for_language(&c, manifest.language)
-                            .iter()
-                            .any(|k| failing.contains(k)),
+                        Some(Keep::Mismatches) => failures.take(&c)?,
                         None => false,
                     };
                     if wanted {
@@ -1409,6 +1410,13 @@ fn perturbed_cases(
 ///
 /// `cases.jsonl` is put back as it was, and nothing is kept.
 pub fn held_out(opts: &HeldOutOptions) -> Result<HeldOutOutcome> {
+    held_out_reviewed(opts, &crate::recording::known_diffs(opts.crate_dir)?)
+}
+
+pub(crate) fn held_out_reviewed(
+    opts: &HeldOutOptions,
+    entries: &[Value],
+) -> Result<HeldOutOutcome> {
     let crate_dir = std::path::absolute(opts.crate_dir)?;
     let manifest = Manifest::load(&crate_dir)?;
     harness::check_node_flags(None, None, opts.node_args, &manifest)?;
@@ -1483,21 +1491,15 @@ pub fn held_out(opts: &HeldOutOptions) -> Result<HeldOutOutcome> {
     let d;
     {
         let _restore = Restore::new(&round_files(&crate_dir));
-        (ran, d) = record_and_diff(&record_opts, &diff_opts, &manifest, &cases)?;
+        (ran, d) = record_and_diff(&record_opts, &diff_opts, &manifest, &cases, Some(entries))?;
         if lines(&ran).next().is_none() {
             return Err(nothing_recorded(&crate_dir, cases.len(), seed));
         }
     }
     let _ = std::fs::remove_dir_all(crate_dir.join(WORK_DIR).join("coverage"));
-    let failing: HashSet<String> = d
-        .mismatches
-        .iter()
-        .map(|m| key_for_language(&m["fn"], &m["args"], manifest.language))
-        .collect();
+    let mut failures = harness::ReplayFailures::new(&d, "replay")?;
     for (_, c) in lines(&ran) {
-        let failed = case_keys_for_language(&c, manifest.language)
-            .iter()
-            .any(|k| failing.contains(k));
+        let failed = failures.take(&c)?;
         let id = case_id_for_language(&c, manifest.language);
         if fresh_ids.contains(&id) {
             outcome.fresh += 1;
@@ -1510,10 +1512,14 @@ pub fn held_out(opts: &HeldOutOptions) -> Result<HeldOutOutcome> {
             outcome.perturbed_failed += usize::from(failed);
         }
     }
+    anyhow::ensure!(
+        outcome.total() == d.total && outcome.failed() == d.failed,
+        "held-out results do not account for every driver comparison"
+    );
     outcome.missing = d.missing;
     outcome.accepted = d.accepted;
     if d.accepted > 0 {
-        outcome.used_known = crate::recording::known_diffs(&crate_dir)?
+        outcome.used_known = entries
             .iter()
             .map(crate::recording::listed)
             .filter(|e| !d.stale_known.contains(e))
@@ -1585,6 +1591,18 @@ fn append_kept(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_journal_cannot_reuse_a_response_or_ignore_changed_key_order() {
+        let first = r#"{"fn":"f","args":[1],"ok":{"a":1,"b":2}}"#;
+        let second = r#"{"fn":"f","args":[1],"ok":{"b":2,"a":1}}"#;
+        let lang = crate::lang::Lang::Ts;
+        assert_eq!(steady_lines(first, second, lang), (String::new(), 1, 1));
+        assert_eq!(
+            steady_lines(&format!("{first}\n{first}"), first, lang),
+            (format!("{first}\n"), 2, 1)
+        );
+    }
 
     #[test]
     fn only_calls_the_original_answers_the_same_twice_are_steady() {

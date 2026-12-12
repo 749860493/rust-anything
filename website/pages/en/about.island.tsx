@@ -38,11 +38,12 @@ export default function About() {
           </p>
           <p>
             Two real ports so far, both <a href={REAL_WORLD}>measured and written up</a>: Prettier, 18.8x to 19.8x faster
-            as a CLI on 2,360 files with byte-identical output, and json-server, whose idle memory went from 74 MB to 3.5
-            MB while passing 514 of 514 recorded HTTP cases.
+            on 2,360 files the port covers. Across the full CLI recording, 7.9% of cases fell back to Prettier.
+            The json-server port used 3.5 MB at idle compared with 74 MB for Node and matched 514 recorded HTTP
+            cases with no fallback. <a href="/verify">See the verification results</a>.
           </p>
           <p>
-            Rust Anything is free and open source (MIT). You can reach me at{' '}
+            The CLI is free and open source (MIT). <a href="/pro">Pro</a> is an optional paid service. You can reach me at{' '}
             <a href="mailto:hello@rustanything.ai">hello@rustanything.ai</a> or on GitHub as{' '}
             <a href="https://github.com/erkamyaman">@erkamyaman</a>. More about me and my other projects is on{' '}
             <a href="https://erkamyaman.dev">erkamyaman.dev</a>.

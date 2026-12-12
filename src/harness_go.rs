@@ -215,7 +215,15 @@ pub fn record(
 }
 
 pub fn diff(crate_dir: &Path, m: &Manifest) -> Result<DiffOutcome> {
-    let cases = crate_dir.join(CASES);
+    crate::harness::with_recording(crate_dir, |input| diff_from(crate_dir, m, input))
+        .map(|(result, _)| result)
+}
+
+pub(crate) fn diff_from(
+    crate_dir: &Path,
+    m: &Manifest,
+    cases: std::path::PathBuf,
+) -> Result<DiffOutcome> {
     if !cases.exists() {
         bail!(
             "no {CASES} in {} (run `rust-anything record` first)",

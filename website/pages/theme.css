@@ -58,16 +58,25 @@
 
 .void-md .header-anchor {
   float: left;
-  margin-left: -0.87em;
-  padding-right: 0.23em;
+  margin-inline-start: max(-0.87em, -18px);
+  padding-inline-end: 0.23em;
   font-weight: 500;
   opacity: 0;
   transition: opacity 0.15s;
   color: var(--muted);
   text-decoration: none;
 }
+.void-md .header-anchor:focus-visible,
 .void-md :is(h1, h2, h3, h4):hover .header-anchor {
   opacity: 1;
+}
+
+@media (max-width: 639px) {
+  .void-md .header-anchor {
+    float: inline-end;
+    margin-inline-start: 0.25rem;
+    padding-inline-end: 0;
+  }
 }
 
 .void-md :not(pre) > code {
@@ -92,6 +101,10 @@
 .void-md div[class*='language-'] pre.shiki span {
   color: var(--shiki-dark) !important;
 }
+/* The GitHub Dark comment token loses contrast on the dark code panel. */
+.void-md div[class*='language-'] pre.shiki span[style*='--shiki-dark:#6a737d' i] {
+  --shiki-dark: #a5aeb7 !important;
+}
 .void-md div[class*='language-'] .copy {
   color: #c9ccce;
 }
@@ -113,7 +126,11 @@
   color: var(--good);
 }
 @media (hover: none), (pointer: coarse) {
-  .void-md div[class*='language-'] .copy {
+  /* The GitHub Dark comment token loses contrast on the dark code panel. */
+.void-md div[class*='language-'] pre.shiki span[style*='--shiki-dark:#6a737d' i] {
+  --shiki-dark: #a5aeb7 !important;
+}
+.void-md div[class*='language-'] .copy {
     opacity: 1;
   }
 }
@@ -168,6 +185,7 @@
   border-radius: 10px;
 }
 .void-md div.custom-block > .custom-block-title {
+  color: inherit;
   font-weight: 600;
   margin: 0 0 0.25rem;
 }

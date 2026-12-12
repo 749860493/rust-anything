@@ -601,3 +601,125 @@ fn a_csharp_crate_missing_its_wrapper_names_the_file_and_the_crate() {
     );
     let _ = std::fs::remove_dir_all(&src);
 }
+
+#[test]
+fn a_permission_written_by_the_port_cannot_approve_its_own_result() {
+    if !common::have("node") {
+        return;
+    }
+    let dir = bridged_ts("changed-permission", Kind::Napi);
+    let port = dir.join("edit.cjs");
+    std::fs::write(
+        dir.join(harness::CASES),
+        r#"{"fn":"count","args":["x"],"ok":1}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &port,
+        r#"
+        exports.count = () => {
+            const file = require('node:path').join(__dirname, 'known-diffs.jsonl');
+            require('node:fs').writeFileSync(file, JSON.stringify({
+                fn: 'count', args: ['x'], actual: {ok: 2}, reason: 'edited during replay'
+            }));
+            return 2;
+        }
+    "#,
+    )
+    .unwrap();
+    let result = diff_module(&dir, &port).unwrap();
+    assert!(dir.join("known-diffs.jsonl").is_file());
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!((result.passed, result.failed, result.accepted), (0, 1, 0));
+}
+
+#[test]
+fn replay_uses_the_checked_bytes_even_if_a_temporary_edit_is_undone() {
+    if !common::have("node") {
+        return;
+    }
+    for (label, path) in [
+        (
+            "live",
+            "require('node:path').join(__dirname, 'cases.jsonl')",
+        ),
+        ("snapshot", "process.argv[3]"),
+    ] {
+        let dir = bridged_ts(&format!("temporary-edit-{label}"), Kind::Napi);
+        let port = dir.join("edit.cjs");
+        let cases = dir.join(harness::CASES);
+        let old = r#"{"fn":"count","args":["x"],"ok":1}"#;
+        std::fs::write(&cases, old).unwrap();
+        std::fs::write(
+            &port,
+            r#"
+            const fs = require('node:fs');
+            const file = INPUT;
+            const original = fs.readFileSync(file, 'utf8');
+            fs.writeFileSync(file, original.replace('"ok":1', '"ok":2'));
+            exports.count = () => {
+                fs.writeFileSync(file, original);
+                return 2;
+            }
+            "#
+            .replace("INPUT", path),
+        )
+        .unwrap();
+        let result = diff_module(&dir, &port).unwrap();
+        assert_eq!(std::fs::read_to_string(&cases).unwrap(), old);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!((result.passed, result.failed), (0, 1), "{label}");
+        assert_eq!(result.mismatches[0]["expected"]["ok"], 1);
+    }
+}
+
+#[test]
+fn javascript_number_formatting_does_not_hide_a_real_mismatch() {
+    if !common::have("node") {
+        return;
+    }
+    let dir = bridged_ts("decimal-replay", Kind::Napi);
+    let port = dir.join("count.cjs");
+    std::fs::write(
+        dir.join(harness::CASES),
+        r#"{"fn":"count","args":[1.0],"ok":0}"#,
+    )
+    .unwrap();
+    std::fs::write(&port, "exports.count = () => 5").unwrap();
+    let result = diff_module(&dir, &port).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!((result.passed, result.failed), (0, 1));
+    assert_eq!(result.mismatches[0]["actual"]["ok"], 5);
+}
+
+#[test]
+fn a_recording_replaced_during_diff_is_rejected_even_at_the_same_length() {
+    if !common::have("node") {
+        return;
+    }
+    let dir = bridged_ts("changed-in-diff", Kind::Napi);
+    let port = dir.join("changing.cjs");
+    let cases = dir.join(harness::CASES);
+    let old = r#"{"fn":"count","args":["a b"],"ok":1}"#;
+    std::fs::write(&cases, old).unwrap();
+    std::fs::write(
+        &port,
+        r#"
+        exports.count = () => {
+            const fs = require('node:fs');
+            const file = require('node:path').join(__dirname, 'cases.jsonl');
+            fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('"ok":1', '"ok":2'));
+            return 1;
+        }
+    "#,
+    )
+    .unwrap();
+    let result = diff_module(&dir, &port);
+    assert_eq!(
+        std::fs::read_to_string(&cases).unwrap(),
+        old.replace(":1", ":2")
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("cases.jsonl changed"), "{error}");
+}

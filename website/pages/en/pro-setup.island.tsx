@@ -11,14 +11,15 @@ export default function ProSetup() {
   return (
     <div className="min-h-screen bg-bg text-fg">
       <header className="sticky top-0 z-50 border-b border-line bg-bg/85 backdrop-blur-md">
-        <Navbar currentPath="/pro" locale={LOCALE} ui={m.ui} nav={localizedNav(LOCALE)} />
+        <Navbar currentPath="/pro/setup" locale={LOCALE} ui={m.ui} nav={localizedNav(LOCALE)} />
       </header>
       <div className="px-5 pt-12 pb-20 sm:px-8 sm:pt-16">
         <main id="main-content" className="mx-auto max-w-3xl outline-none" tabIndex={-1}>
-          <h1 className="font-display text-3xl font-semibold tracking-[-0.02em] sm:text-4xl">Set up Rust Anything Pro</h1>
+          <h1 className="font-display text-3xl font-semibold tracking-[-0.02em] sm:text-4xl">
+            Set up Rust Anything Pro
+          </h1>
           <p className="mt-4 text-muted">
-            Your license key is your API key. Add the Pro server to your agent once, and it can look up crates, recipes
-            and skills while it ports your code.
+            Connect your agent to the hosted MCP server. Your license key authenticates requests to Rust Anything Pro.
           </p>
 
           <div className="mt-10">
@@ -31,18 +32,25 @@ export default function ProSetup() {
             </h2>
             <ul className="mt-2 space-y-2 text-sm text-muted">
               <li>
-                <span className="text-fg">401 or "unauthorized":</span> the key is missing or mistyped. Check there is a
-                space after <code className="font-mono">Bearer</code> and no quote marks inside the key.
+                <strong className="text-fg">Unauthorized?</strong> Check that your subscription is active and the client
+                can read your key. An app opened from a desktop shortcut may have a different environment from your
+                terminal.
               </li>
               <li>
-                <span className="text-fg">Server not listed:</span> restart your agent after adding it.
+                <strong className="text-fg">Missing server?</strong> Check the client configuration and restart the
+                client. The free CLI’s local server is separate from the hosted Pro server.
               </li>
               <li>
-                Anything else: email{' '}
+                For help, send your client name and the error message without your key to{' '}
                 <a className="underline hover:text-fg" href="mailto:hello@rustanything.ai">
                   hello@rustanything.ai
                 </a>
                 .
+              </li>
+              <li>
+                <a className="underline hover:text-fg" href="/pro">
+                  Back to Pro and billing
+                </a>
               </li>
             </ul>
           </section>

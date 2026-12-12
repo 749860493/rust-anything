@@ -922,6 +922,11 @@ fn record_inputs_says_what_a_kept_function_or_a_class_only_unit_does_have() {
         refused(0, r#"{"fn":"whisper","args":["Hi"]}"#),
         "`whisper` stays in the original (uses locale), so it is not recorded"
     );
+    let blank = refused(
+        3,
+        r#"{"class":"Counter","ctor":[],"calls":[{"method":"  ","args":[]}]}"#,
+    );
+    assert!(blank.contains("\"calls\"[0]"), "{blank}");
     // A class-only unit used to print `(exports: )`.
     let unknown = refused(1, r#"{"fn":"inc","args":[1]}"#);
     assert!(unknown.contains("classes: Counter"), "{unknown}");

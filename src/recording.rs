@@ -310,7 +310,7 @@ fn digest_key(relative: &Path) -> String {
     parts.join("/")
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(bytes)
         .iter()
@@ -1540,24 +1540,155 @@ pub fn unknown_field_message(field: &str) -> String {
     )
 }
 
-/// The lines of `cases.jsonl` that hold a field no recorder writes, at most `limit` of them.
-fn unknown_fields(text: &str, limit: usize) -> Vec<String> {
-    text.lines()
+/// A function has one outcome. A class whose constructor throws can have
+/// scheduled method calls with no results, because they never ran.
+fn class_result(step: &Value) -> bool {
+    match (step.get("ok"), step.get("error")) {
+        (Some(_), None) => true,
+        (None, Some(error)) => error.is_string() || error.is_object(),
+        _ => false,
+    }
+}
+
+pub(crate) fn function_result(case: &Value) -> bool {
+    ["ok", "error", "panic"]
+        .iter()
+        .filter(|key| case.get(**key).is_some())
+        .count()
+        == 1
+}
+
+/// Apply the same input contract before recording and when checking an existing schedule.
+pub(crate) fn valid_method_call(call: &Value) -> bool {
+    call["method"]
+        .as_str()
+        .is_some_and(|m| !m.trim().is_empty())
+        && call["args"].is_array()
+}
+
+fn class_schedule(case: &Value) -> bool {
+    case["ctor"].is_array()
+        && case["calls"]
+            .as_array()
+            .is_some_and(|calls| calls.iter().all(valid_method_call))
+}
+
+pub(crate) fn outcome_problem(case: &Value) -> Option<&'static str> {
+    match (case.get("fn"), case.get("class")) {
+        (Some(Value::String(name)), None) if !name.is_empty() => {
+            if !case["args"].is_array() || case.get("kwargs").is_some_and(|kw| !kw.is_object()) {
+                return Some(
+                    "a function needs an argument array and any keyword arguments must be an object",
+                );
+            }
+            (!function_result(case)).then_some("expected exactly one of `ok`, `error` or `panic`")
+        }
+        (None, Some(Value::String(name))) if !name.is_empty() => {
+            let (Some(calls), Some(results)) =
+                (case["calls"].as_array(), case["results"].as_array())
+            else {
+                return Some("a class case needs `calls` and `results` arrays");
+            };
+            if !class_schedule(case) {
+                return Some(
+                    "a class needs a constructor argument array and each call needs a method name and argument array",
+                );
+            }
+            if results.is_empty() || !results.iter().all(class_result) {
+                return Some("each class step needs an `ok` value or an `error`");
+            }
+            let ran = if results[0].get("error").is_some() {
+                0
+            } else {
+                calls.len()
+            };
+            (results.len() != ran + 1)
+                .then_some("class results do not line up with the constructor and calls")
+        }
+        _ => Some("expected a case with one function or class name"),
+    }
+}
+
+/// The C driver cannot compare an original that crashed or returned a pointer
+/// outside its inputs. Keep these in the recording, but never credit an export
+/// for which no call can reach the Rust port.
+pub(crate) fn c_not_rerun(case: &Value) -> bool {
+    case["error"].as_str().is_some_and(|e| {
+        e.starts_with("crash:")
+            || e == "returns a pointer outside its arguments"
+            || e == "writes a pointer outside its arguments"
+    })
+}
+
+/// Inspect every line, even those appended after record saved its fingerprint.
+/// Only valid results count towards per-export coverage. Limit the diagnostics,
+/// but keep reading the remaining cases for the counts and coverage.
+fn inspect_cases(text: &str, v: &mut Verification, per_export: Option<&Manifest>, dir: &str) {
+    let mut have_fn = std::collections::BTreeSet::new();
+    let mut have_class = std::collections::BTreeSet::new();
+    for (i, line) in text
+        .lines()
         .enumerate()
-        .filter(|(_, l)| !l.trim().is_empty())
-        .filter_map(|(i, l)| {
-            let case = crate::harness::parse_deep(l).ok()?;
-            unknown_case_field(&case).map(|field| {
-                format!(
-                    "{} line {}: {}",
-                    crate::harness::CASES,
-                    i + 1,
+        .filter(|(_, line)| !line.trim().is_empty())
+    {
+        v.cases += 1;
+        let problem = match crate::harness::parse_deep(line) {
+            Err(_) => "invalid JSON".to_string(),
+            Ok(case) => {
+                if let Some(field) = unknown_case_field(&case) {
                     unknown_field_message(&field)
-                )
-            })
-        })
-        .take(limit)
-        .collect()
+                } else if let Some(problem) = outcome_problem(&case) {
+                    problem.to_string()
+                } else {
+                    if let Some(m) = per_export {
+                        if let Some(name) = case["fn"].as_str() {
+                            if m.kind != crate::bridge::Kind::CAbi || !c_not_rerun(&case) {
+                                have_fn.insert(name.to_string());
+                            }
+                        } else if let Some(name) = case["class"].as_str() {
+                            have_class.insert(name.to_string());
+                        }
+                    }
+                    continue;
+                }
+            }
+        };
+        if v.problems.len() < 3 {
+            v.problems.push(format!(
+                "{} line {}: {problem}",
+                crate::harness::CASES,
+                i + 1
+            ));
+        }
+    }
+    if let Some(m) = per_export
+        && v.cases > 0
+    {
+        let missing: Vec<&str> = m
+            .exports
+            .iter()
+            .map(|f| f.name.as_str())
+            .filter(|n| !have_fn.contains(*n))
+            .chain(
+                m.classes
+                    .iter()
+                    .map(|c| c.name.as_str())
+                    .filter(|n| !have_class.contains(*n)),
+            )
+            .collect();
+        if !missing.is_empty() {
+            let kind = if m.kind == crate::bridge::Kind::CAbi {
+                "replayable C"
+            } else {
+                "recorded"
+            };
+            v.problems.push(format!(
+                "no {kind} case for {}: a port nothing checks proves nothing; give inputs with \
+                 `rust-anything record {dir} --inputs <file>`, or keep the function in the original",
+                missing.join(", ")
+            ));
+        }
+    }
 }
 
 /// Marks a recording made before `recorded-from.json` kept fingerprints: `"legacy_recording":
@@ -1594,6 +1725,11 @@ pub fn verify(crate_dir: &Path, m: &Manifest, opts: VerifyOptions) -> Verificati
         // A recording that was made and whose cases are gone is not "nothing recorded": deleting
         // `cases.jsonl` must not switch the checks off. With neither file, the caller reports
         // "no recorded cases" itself.
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            v.problems
+                .push(format!("cannot read {}: {e}", crate::harness::CASES));
+            return v;
+        }
         Err(_) if crate_dir.join(RECORDED_FROM).exists() => {
             v.problems.push(format!(
                 "{} is missing although {RECORDED_FROM} says a recording was made: run \
@@ -1605,10 +1741,8 @@ pub fn verify(crate_dir: &Path, m: &Manifest, opts: VerifyOptions) -> Verificati
         }
         Err(_) => return v,
     };
-    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-    v.cases = lines.len();
-    v.problems.extend(unknown_fields(&text, 3));
     let dir = crate::app::cli_path(crate_dir);
+    inspect_cases(&text, &mut v, opts.per_export.then_some(m), &dir);
     let legacy = legacy_marked(crate_dir);
     let saved: Option<Value> = std::fs::read_to_string(crate_dir.join(RECORDED_FROM))
         .ok()
@@ -1724,7 +1858,7 @@ pub fn verify(crate_dir: &Path, m: &Manifest, opts: VerifyOptions) -> Verificati
             }
         }
     }
-    if lines.is_empty() {
+    if v.cases == 0 {
         v.problems.push(format!(
             "{} holds no recorded case: run `rust-anything record {dir}` (a port checked against \
              nothing proves nothing)",
@@ -1741,39 +1875,6 @@ pub fn verify(crate_dir: &Path, m: &Manifest, opts: VerifyOptions) -> Verificati
             v.generated
                 .map_or_else(|| "some".to_string(), |g| g.to_string())
         ));
-    }
-    if opts.per_export && !lines.is_empty() {
-        let mut have_fn = std::collections::BTreeSet::new();
-        let mut have_class = std::collections::BTreeSet::new();
-        for line in &lines {
-            if let Ok(case) = crate::harness::parse_deep(line) {
-                if let Some(f) = case["fn"].as_str() {
-                    have_fn.insert(f.to_string());
-                }
-                if let Some(c) = case["class"].as_str() {
-                    have_class.insert(c.to_string());
-                }
-            }
-        }
-        let missing: Vec<&str> = m
-            .exports
-            .iter()
-            .map(|f| f.name.as_str())
-            .filter(|n| !have_fn.contains(*n))
-            .chain(
-                m.classes
-                    .iter()
-                    .map(|c| c.name.as_str())
-                    .filter(|n| !have_class.contains(*n)),
-            )
-            .collect();
-        if !missing.is_empty() {
-            v.problems.push(format!(
-                "no recorded case for {}: a port nothing checks proves nothing; give inputs with \
-                 `rust-anything record {dir} --inputs <file>`, or keep the function in the original",
-                missing.join(", ")
-            ));
-        }
     }
     if v.legacy {
         v.notes.push(
@@ -2033,28 +2134,111 @@ pub struct Trend {
 /// Records this diff when `port.rs` changed since the last one, and returns the trend. Rerunning
 /// `diff` on an unchanged port is not another attempt, so it adds nothing.
 pub fn track(crate_dir: &Path, passed: usize, total: usize) -> Option<Trend> {
+    let cases = match std::fs::read_to_string(crate_dir.join(crate::harness::CASES)) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(_) => return None,
+    };
+    let opts = crate::harness::DiffOptions {
+        crate_dir,
+        module: None,
+        ignore_key_order: false,
+        float_tolerance: None,
+        node_args: &[],
+    };
+    let profile = comparison_profile(
+        &opts,
+        Manifest::load(crate_dir).ok().as_ref(),
+        &known_diffs(crate_dir).ok()?,
+        &cases,
+        false,
+    );
+    track_profile(crate_dir, passed, total, &profile)
+}
+
+/// The recording and the policy that turned exact results into this count.
+/// Known failures are applied later and never contribute to `passed`.
+pub(crate) fn comparison_profile(
+    opts: &crate::harness::DiffOptions,
+    manifest: Option<&Manifest>,
+    entries: &[Value],
+    cases: &str,
+    android: bool,
+) -> String {
+    let profile = json!({
+        "version": 1,
+        "cases": sha256_hex(cases.as_bytes()),
+        "language": manifest.map(|m| m.language),
+        "android": android,
+        "node_args": opts.node_args,
+        "tolerance": opts.float_tolerance.or_else(|| manifest.and_then(|m| m.float_tolerance)),
+        "ignore_key_order": opts.ignore_key_order || manifest.is_some_and(|m| m.ignore_key_order),
+        "messages": manifest.is_some_and(|m| m.messages),
+        "no_messages": manifest.is_some_and(|m| m.no_messages),
+        "permissions": permission_ids(entries),
+    });
+    sha256_hex(profile.to_string().as_bytes())
+}
+
+/// Only the permission affects the verdict. Reordering entries and editing
+/// reasons are harmless. Retain duplicates and order inside arguments and results.
+pub(crate) fn permission_ids(entries: &[Value]) -> Vec<String> {
+    let mut ids: Vec<_> = entries
+        .iter()
+        .map(|e| {
+            let permission = [&e["fn"], &e["args"], &e["actual"], &e["when"]];
+            sha256_hex(
+                serde_json::to_string(&permission)
+                    .expect("JSON values serialize")
+                    .as_bytes(),
+            )
+        })
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
+pub(crate) fn track_profile(
+    crate_dir: &Path,
+    passed: usize,
+    total: usize,
+    profile: &str,
+) -> Option<Trend> {
     let port = std::fs::read(crate_dir.join("src/port.rs")).ok()?;
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in &port {
-        hash ^= u64::from(*b);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    Some(track_in(
+    Some(track_run(
         &crate_dir.join(HISTORY),
-        &format!("{hash:016x}"),
+        &sha256_hex(&port),
         passed,
         total,
+        Some(profile),
     ))
 }
 
 pub(crate) fn track_in(path: &Path, hash: &str, passed: usize, total: usize) -> Trend {
+    track_run(path, hash, passed, total, None)
+}
+
+fn track_run(path: &Path, hash: &str, passed: usize, total: usize, profile: Option<&str>) -> Trend {
+    // Take a contiguous suffix. Never bridge an incompatible or malformed run,
+    // even if an older recording had the same number of cases.
     let mut runs: Vec<Value> = std::fs::read_to_string(path)
         .unwrap_or_default()
         .lines()
-        .filter_map(|l| serde_json::from_str(l).ok())
-        .filter(|r: &Value| r["total"].as_u64() == Some(total as u64))
+        .rev()
+        .take(10)
+        .map_while(|l| serde_json::from_str(l).ok())
+        .take_while(|r: &Value| {
+            r["total"].as_u64() == Some(total as u64)
+                && r["profile"].as_str() == profile
+                && r["port"].is_string()
+                && r["passed"].as_u64().is_some_and(|p| p <= total as u64)
+        })
         .collect();
-    let entry = json!({ "port": hash, "passed": passed, "total": total });
+    runs.reverse();
+    let mut entry = json!({ "port": hash, "passed": passed, "total": total });
+    if let Some(profile) = profile {
+        entry["profile"] = Value::from(profile);
+    }
     match runs.last_mut() {
         Some(last) if last["port"] == entry["port"] => *last = entry,
         _ => runs.push(entry),
@@ -2210,6 +2394,12 @@ fn result_holds_int_beyond_i64(expected: &Value) -> bool {
     }
 }
 
+/// serde_json equality alone ignores object order, including inside arrays.
+/// A listed input and result specify exactly what was reviewed.
+pub(crate) fn same_listed_value(listed: &Value, observed: &Value) -> bool {
+    listed == observed && crate::mismatch::same_object_order(listed, observed)
+}
+
 fn explains(entry: &Value, mismatch: &Value) -> bool {
     if entry["fn"] != mismatch["fn"] {
         return false;
@@ -2217,7 +2407,8 @@ fn explains(entry: &Value, mismatch: &Value) -> bool {
     if entry.get("when").is_some() {
         return result_holds_int_beyond_i64(&mismatch["expected"]);
     }
-    entry["args"] == mismatch["args"] && entry["actual"] == mismatch["actual"]
+    same_listed_value(&entry["args"], &mismatch["args"])
+        && same_listed_value(&entry["actual"], &mismatch["actual"])
 }
 
 /// Counts the mismatches a known-diffs entry explains as passed (in `accepted`), and records the
@@ -2234,6 +2425,9 @@ pub fn apply_known(mut outcome: DiffOutcome, entries: &[Value]) -> DiffOutcome {
     let mut used = vec![false; entries.len()];
     let before = outcome.mismatches.len();
     outcome.mismatches.retain(|m| {
+        if crate::harness::missing_result(m, &outcome.missing) {
+            return true;
+        }
         let mut explained = false;
         for (e, u) in entries.iter().zip(used.iter_mut()) {
             if explains(e, m) {
@@ -2634,6 +2828,18 @@ mod tests {
     }
 
     #[test]
+    fn an_exact_allowance_does_not_cover_a_reordered_input_or_result() {
+        let entry = json!({"fn":"f","args":[{"a":1,"b":2}],"actual":{"ok":{"x":1,"y":2}},"reason":"intentional"});
+        let mut m = entry.clone();
+        assert!(explains(&entry, &m));
+        m["args"] = json!([{"b":2,"a":1}]);
+        assert!(!explains(&entry, &m));
+        m["args"] = entry["args"].clone();
+        m["actual"] = json!({"ok":{"y":2,"x":1}});
+        assert!(!explains(&entry, &m));
+    }
+
+    #[test]
     fn known_diffs_pass_only_with_the_listed_result() {
         let entries = [
             json!({"fn": "f", "args": [1], "actual": {"ok": 2}, "reason": "fixed a bug"}),
@@ -2777,6 +2983,59 @@ mod tests {
         assert!(trend(vec![10, 12, 12, 11, 12], 20).stalled);
         assert!(!trend(vec![10, 12, 12, 11, 13], 20).stalled);
         assert!(!trend(vec![20, 20, 20, 20, 20], 20).stalled);
+    }
+
+    #[test]
+    fn replay_profile_includes_effective_options_and_starts_fresh_after_an_unknown_run() {
+        let dir = crate::app::temp_dir("profile-options").unwrap();
+        let mut opts = crate::harness::DiffOptions {
+            crate_dir: &dir,
+            module: None,
+            ignore_key_order: false,
+            node_args: &[],
+            float_tolerance: None,
+        };
+        let profile = |opts: &crate::harness::DiffOptions, device| {
+            comparison_profile(opts, None, &[], "cases", device)
+        };
+        let original = profile(&opts, false);
+        assert_ne!(original, profile(&opts, true));
+        opts.ignore_key_order = true;
+        assert_ne!(original, profile(&opts, false));
+        opts.ignore_key_order = false;
+        opts.float_tolerance = Some(1e-8);
+        assert_ne!(original, profile(&opts, false));
+        let path = dir.join("history");
+        track_in(&path, "old", 1, 3);
+        assert_eq!(track_run(&path, "a", 2, 3, Some(&original)).passed, [2]);
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, format!("{text}broken\n{text}")).unwrap();
+        assert_eq!(track_run(&path, "b", 1, 3, Some(&original)).passed, [2, 1]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn diff_trend_only_compares_the_same_recording_and_permissions() {
+        let dir = crate::app::temp_dir("trend-profile").unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let cases = dir.join(crate::harness::CASES);
+        let run = |name: &str| {
+            std::fs::write(dir.join("src/port.rs"), name).unwrap();
+            track(&dir, 0, 1).unwrap().passed.len()
+        };
+        std::fs::write(&cases, r#"{"fn":"f","args":[1],"ok":1}"#).unwrap();
+        assert_eq!(run("a"), 1);
+        assert_eq!(run("b"), 2);
+        std::fs::write(&cases, r#"{"fn":"f","args":[2],"ok":2}"#).unwrap();
+        assert_eq!(run("c"), 1);
+        let entry = r#"{"fn":"f","args":[2],"actual":{"ok":"secret"},"reason":"review"}"#;
+        std::fs::write(dir.join(KNOWN_DIFFS), entry).unwrap();
+        assert_eq!(run("d"), 1);
+        std::fs::write(dir.join(KNOWN_DIFFS), entry.replace("review", "edited")).unwrap();
+        assert_eq!(run("e"), 2);
+        let file = std::fs::read_to_string(dir.join(HISTORY)).unwrap();
+        assert!(!file.contains("secret"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -3658,6 +3917,32 @@ mod verify_tests {
     }
 
     #[test]
+    fn a_c_export_needs_a_case_the_port_can_run() {
+        let (dir, mut m) = recorded("verify-c-skipped");
+        let skipped = concat!(
+            "{\"fn\":\"f\",\"args\":[],\"error\":\"crash: SIGABRT\"}\n",
+            "{\"fn\":\"f\",\"args\":[],\"error\":\"returns a pointer outside its arguments\"}\n",
+            "{\"fn\":\"f\",\"args\":[],\"error\":\"writes a pointer outside its arguments\"}\n",
+        );
+        let check = |text: &str, manifest: &Manifest| {
+            let mut v = Verification::default();
+            inspect_cases(text, &mut v, Some(manifest), "demo");
+            v
+        };
+        // Other drivers can compare an ordinary error with exactly this message.
+        assert!(check(skipped, &m).ok());
+        m.kind = crate::bridge::Kind::CAbi;
+        m.language = crate::lang::Lang::C;
+        let v = check(skipped, &m);
+        assert_eq!(v.cases, 3);
+        assert!(!v.ok(), "{:?}", v.problems);
+        assert!(v.problems[0].contains("f"), "{:?}", v.problems);
+        let mixed = format!("{skipped}{}\n", json!({"fn":"f","args":[],"ok":0}));
+        assert!(check(&mixed, &m).ok());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn an_untouched_recording_verifies() {
         let (dir, m) = recorded("verify-ok");
         let v = verify(&dir, &m, per_export());
@@ -3919,6 +4204,47 @@ mod verify_tests {
         std::fs::write(dir.join("lib.ts"), format!("{block}{text}")).unwrap();
         assert_eq!(stale(&dir, &m), None);
         assert!(verify(&dir, &m, per_export()).ok());
+    }
+
+    #[test]
+    fn a_valid_fingerprint_cannot_make_an_incomplete_case_evidence() {
+        let (dir, m) = recorded("verify-outcomes");
+        let cases = dir.join(crate::harness::CASES);
+        for bad in [
+            r#"{"fn":"f","args":[]}"#,
+            r#"{"fn":"f","args":[],"ok":1,"error":"ambiguous"}"#,
+            r#"{"fn":"f","ok":1}"#,
+            r#"{"fn":"f","args":null,"ok":1}"#,
+            r#"{"fn":"f","args":[],"kwargs":[],"ok":1}"#,
+            r#"{"class":"C","ctor":[],"calls":[],"results":[{}]}"#,
+            r#"{"class":"C","calls":[],"results":[{"ok":true}]}"#,
+            r#"{"class":"C","ctor":[],"calls":[{"method":"m"}],"results":[{"ok":true},{"ok":1}]}"#,
+            r#"{"class":"C","ctor":[],"calls":[{"method":" ","args":[]}],"results":[{"error":"bad ctor"}]}"#,
+            r#"{"class":"C","ctor":[],"calls":[{"method":"m","args":[]}],"results":[{"ok":true}]}"#,
+            "null",
+            "{broken",
+        ] {
+            std::fs::write(
+                &cases,
+                format!("{{\"fn\":\"f\",\"args\":[],\"ok\":null}}\n\n{bad}\n"),
+            )
+            .unwrap();
+            save_fingerprint(&dir, &m, None).unwrap();
+            let v = verify(&dir, &m, per_export());
+            assert!(
+                v.problems.iter().any(|p| p.contains("cases.jsonl line 3")),
+                "{bad} {v:?}"
+            );
+        }
+        // A constructor can legitimately throw before any scheduled methods run.
+        std::fs::write(&cases, concat!(
+            "{\"fn\":\"f\",\"args\":[],\"ok\":null}\n",
+            "{\"class\":\"C\",\"ctor\":[],\"calls\":[{\"method\":\"m\",\"args\":[]}],\"results\":[{\"error\":\"ctor failed\"}]}\n"
+        )).unwrap();
+        save_fingerprint(&dir, &m, None).unwrap();
+        let v = verify(&dir, &m, per_export());
+        assert!(v.ok(), "{v:?}");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

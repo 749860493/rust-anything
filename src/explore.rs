@@ -78,11 +78,12 @@ impl Compare {
 
     fn answer(&self, answer: &Value) -> Value {
         let Some(error) = answer.get("error") else {
-            let value = exact(answer);
-            return if self.ignore_key_order || self.float_tolerance.is_some() {
-                sorted(&value)
+            // Keep the integer/float distinction used by diff. Converting every
+            // integer to f64 would let tolerance merge two different counts.
+            return if self.ignore_key_order {
+                sorted(answer)
             } else {
-                value
+                answer.clone()
             };
         };
         let text = error.as_str().unwrap_or_default();
@@ -849,7 +850,7 @@ pub fn explore(class: &str, domain: Domain, bounds: Bounds, run: &mut Runner) ->
 struct Machine {
     next: Vec<Vec<Option<usize>>>,
     answer: Vec<Vec<Option<(String, Value)>>>,
-    tolerance: Option<f64>,
+    compare: Compare,
 }
 
 impl Machine {
@@ -877,15 +878,21 @@ impl Machine {
         Self {
             next,
             answer,
-            tolerance: graph.compare.float_tolerance,
+            compare: graph.compare,
         }
     }
 
     fn differ(&self, a: usize, b: usize, c: usize) -> bool {
         match (&self.answer[a][c], &self.answer[b][c]) {
-            (Some(p), Some(q)) if p.0 != q.0 => self
-                .tolerance
-                .is_none_or(|t| !crate::tolerance::values_close(&p.1, &q.1, t)),
+            (Some(p), Some(q)) if p.0 != q.0 => self.compare.float_tolerance.is_none_or(|t| {
+                !crate::tolerance::values_close_with_order(
+                    &p.1,
+                    &q.1,
+                    t,
+                    self.compare.ignore_key_order,
+                    self.compare.python,
+                )
+            }),
             _ => false,
         }
     }
@@ -2486,6 +2493,45 @@ mod tests {
         assert_eq!(witness(&graph), Some(vec![1]));
         graph.compare.messages = true;
         assert_eq!(witness(&graph), Some(vec![0]));
+    }
+
+    #[test]
+    fn exploration_keeps_key_order_and_integer_differences_with_tolerance() {
+        let mut graph = explore_lru(&[1], &["a", "b"], Bounds::default());
+        graph.compare.float_tolerance = Some(1e-8);
+        for python in [false, true] {
+            graph.compare.python = python;
+            for (left, right, ignore_order, distinguishes) in [
+                (
+                    json!({"a":1.25,"b":2}),
+                    json!({"b":2,"a":1.250000001}),
+                    false,
+                    true,
+                ),
+                (
+                    json!({"a":1.25,"b":2}),
+                    json!({"b":2,"a":1.250000001}),
+                    true,
+                    false,
+                ),
+                (json!(1_000_000_000), json!(1_000_000_001), false, true),
+                (
+                    json!({"$float":"1.0"}),
+                    json!(0.9999999999999999),
+                    false,
+                    !python,
+                ),
+            ] {
+                graph.compare.ignore_key_order = ignore_order;
+                graph.states[0].answers[0] = json!({"ok":left});
+                graph.states[1].answers[0] = json!({"ok":right});
+                assert_eq!(
+                    Machine::of(&graph).differ(0, 1, 0),
+                    distinguishes,
+                    "python {python}, unordered {ignore_order}: {left} vs {right}"
+                );
+            }
+        }
     }
 
     #[test]

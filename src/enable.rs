@@ -927,12 +927,15 @@ mod tests {
         std::fs::create_dir_all(dir.join(".rust-anything")).unwrap();
         let entry = r#"{"fn":"add","args":[1000,2000],"actual":{"ok":1},"reason":"demo"}"#;
         std::fs::write(dir.join("known-diffs.jsonl"), format!("{entry}\n{entry}\n")).unwrap();
-        // A gate passed with both entries named, so neither is new.
+        // A count without identities cannot establish which entries the gate accepted.
         std::fs::write(
             dir.join(".rust-anything/tests.json"),
-            r#"{"tests":1,"asserts":1,"known_diffs":2,"known_diffs_accepted":2}"#,
+            r#"{"known_diffs":2,"known_diffs_accepted":2}"#,
         )
         .unwrap();
+        let err = guard_cases(&dir, 1, 215, false, &mut Vec::new()).unwrap_err();
+        assert!(err.to_string().contains("--accept-known-diffs 2"), "{err}");
+        crate::gate::save_tests_baseline(&dir).unwrap();
         let note = |accepted| {
             let mut notes = Vec::new();
             guard_cases(&dir, accepted, 215, false, &mut notes).unwrap();

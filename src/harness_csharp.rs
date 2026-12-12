@@ -250,7 +250,21 @@ pub fn built_file(crate_dir: &Path, m: &Manifest) -> Option<PathBuf> {
 }
 
 pub fn diff(crate_dir: &Path, m: &Manifest) -> Result<DiffOutcome> {
-    let cases = need_cases(crate_dir)?;
+    crate::harness::with_recording(crate_dir, |input| diff_from(crate_dir, m, input))
+        .map(|(result, _)| result)
+}
+
+pub(crate) fn diff_from(
+    crate_dir: &Path,
+    m: &Manifest,
+    cases: std::path::PathBuf,
+) -> Result<DiffOutcome> {
+    if !cases.exists() {
+        bail!(
+            "no {CASES} in {} (run `rust-anything record` first)",
+            crate_dir.display()
+        );
+    }
     if built_file(crate_dir, m).is_none() {
         bail!(
             "no built library in {} (run `rust-anything build {}` first)",

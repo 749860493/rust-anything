@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
 type Props = {
   list: 'pro' | 'seller'
@@ -10,11 +10,14 @@ type Props = {
 }
 
 export default function WaitlistForm({ list, noteLabel, notePlaceholder, button, done, secondary }: Props) {
+  const [ready, setReady] = useState(false)
+  useEffect(() => setReady(true), [])
   const [state, setState] = useState<'idle' | 'sending' | 'done' | 'error'>('idle')
   const [error, setError] = useState('')
 
   async function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault()
+    if (state === 'sending') return
     const form = new FormData(e.currentTarget)
     setState('sending')
     try {
@@ -28,11 +31,19 @@ export default function WaitlistForm({ list, noteLabel, notePlaceholder, button,
           website: form.get('website'),
         }),
       })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(data.error || 'Something went wrong. Try again.')
+      const data = await res.json().catch(() => null)
+      if (!res.ok || !data || typeof data !== 'object' || !('ok' in data) || data.ok !== true) {
+        setError(
+          res.status === 400
+            ? 'Check your email address and try again.'
+            : 'We couldn’t confirm your signup. Please retry or email hello@rustanything.ai.',
+        )
+        setState('error')
+        return
+      }
       setState('done')
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Something went wrong. Try again.')
+    } catch {
+      setError('Check your connection and try again. Your entries are still here.')
       setState('error')
     }
   }
@@ -47,7 +58,15 @@ export default function WaitlistForm({ list, noteLabel, notePlaceholder, button,
 
   const id = (name: string) => `${list}-${name}`
   return (
-    <form onSubmit={submit} className="flex flex-col gap-3">
+    <form
+      method="post"
+      action="/api/waitlist"
+      onSubmit={submit}
+      className="flex flex-col gap-3 [@media(scripting:none)]:hidden"
+    >
+      <p className="text-sm text-muted">
+        We store your email, optional note and signup time for this waitlist. Please leave out private information.
+      </p>
       <label htmlFor={id('email')} className="text-sm font-medium">
         Email
       </label>
@@ -56,9 +75,11 @@ export default function WaitlistForm({ list, noteLabel, notePlaceholder, button,
         name="email"
         type="email"
         required
+        maxLength={254}
+        readOnly={state === 'sending'}
         autoComplete="email"
         placeholder="you@example.com"
-        className="rounded-lg border border-line bg-bg px-3 py-2 text-fg outline-none focus:border-brand"
+        className="rounded-lg border border-line bg-bg px-3 py-2 text-fg focus:border-brand"
       />
       <label htmlFor={id('note')} className="text-sm font-medium">
         {noteLabel} <span className="font-normal text-muted">(optional)</span>
@@ -68,13 +89,14 @@ export default function WaitlistForm({ list, noteLabel, notePlaceholder, button,
         name="note"
         type="text"
         maxLength={500}
+        readOnly={state === 'sending'}
         placeholder={notePlaceholder}
-        className="rounded-lg border border-line bg-bg px-3 py-2 text-fg outline-none focus:border-brand"
+        className="rounded-lg border border-line bg-bg px-3 py-2 text-fg focus:border-brand"
       />
       <input name="website" type="text" tabIndex={-1} autoComplete="off" aria-hidden className="hidden" />
       <button
         type="submit"
-        disabled={state === 'sending'}
+        disabled={!ready || state === 'sending'}
         className={
           secondary
             ? 'mt-1 rounded-[3px] border border-line px-4 py-2.5 text-[15px] font-medium hover:bg-brand-soft disabled:opacity-60'

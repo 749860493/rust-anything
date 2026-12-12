@@ -2,7 +2,7 @@ import { defineHandler } from 'void'
 
 const BODY = `# Rust Anything
 
-> Rewrite an app in Rust one piece at a time, checked against the original at every step. Rust Anything records what the original code does (returns, errors, side effects, HTTP responses), then replays every recorded case against the Rust port. A port is switched on only when every case matches. Free and open source (MIT). Verified on real code in TypeScript/JavaScript, Python, Go, Ruby, Java, C, C# and PHP; tested on fixtures in Kotlin, PowerShell and Swift.
+> Rewrite an app in Rust one piece at a time, checked against the original at every step. Rust Anything records what the original code does (returns, errors, side effects, HTTP responses), then replays every recorded case against the Rust port. A passing gate means the configured checks passed. Review accepted differences, known failures, skipped cases and fallback separately. The CLI is free and open source (MIT). Verified on real code in TypeScript/JavaScript, Python, Go, Ruby, Java, C, C# and PHP; tested on fixtures in Kotlin, PowerShell and Swift.
 
 ## Install
 
@@ -12,7 +12,7 @@ const BODY = `# Rust Anything
 
 ## Prompt for a coding agent
 
-Install Rust Anything (npm i -g rust-anything, or cargo install rust-anything) and run rust-anything setup. Then run rust-anything go -- <the slow command of this app>, and port the function it picks by following TASK.md. Done when every recorded case matches and rust-anything gate passes. Work on a copy with a test database, since recording runs the real code.
+Install Rust Anything (npm i -g rust-anything, or cargo install rust-anything) and run rust-anything setup. Then run rust-anything go -- <the slow command of this app>, and port the function it picks by following TASK.md. Run diff and gate, report exceptions and review any fallback before rollout. Work on a copy with a test database, since recording runs the real code.
 
 ## Main commands
 
@@ -35,10 +35,16 @@ Install Rust Anything (npm i -g rust-anything, or cargo install rust-anything) a
 - [Porting guide](https://rustanything.ai/docs/guides/porting)
 - [Rollout](https://rustanything.ai/docs/guides/rollout)
 
+## Optional Pro service
+
+[Pro](https://rustanything.ai/pro) adds a hosted crate index, recipes and private skills. Local verification works without a subscription. [Configure the MCP client](https://rustanything.ai/pro/setup) locally and keep the license key out of chat.
+
 ## Measured results
 
-- Prettier: 128.6 s to 6.9 s on 2,360 files, byte-identical output
-- json-server lifted to one Rust binary: 74 MB to 3.5 MB idle memory, 514/514 HTTP cases matching
+- Prettier took 128.6 s and the port took 6.9 s for 2,360 covered files with byte-identical output. Across the full 17,224-case CLI recording, 7.9% fell back to Prettier.
+- json-server lifted to one Rust binary: 74 MB to 3.5 MB idle memory, 514/514 HTTP cases matching at 0% fallback
+
+[Read the evidence and limits](https://rustanything.ai/verify)
 
 ## Links
 

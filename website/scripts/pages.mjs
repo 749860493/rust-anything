@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
-import { WEBSITE_ROOT, expandIncludes } from './md-include.mjs'
+import { WEBSITE_ROOT, expandIncludes, localizeDocs } from './md-include.mjs'
 
 export const PAGES_DIR = join(WEBSITE_ROOT, 'pages')
 
@@ -50,16 +50,18 @@ export function docPages(locale = 'en') {
       const route = (locale === 'en' ? '' : `/${locale}`) + '/' + rel.replace(/\.md$/, '').replace(/(^|\/)index$/, '')
       const src = readFileSync(file, 'utf8')
       const { data, body } = frontmatter(src)
-      let expanded = expandIncludes(body)
-      if (locale !== 'en') expanded = expanded.replace(/\]\(\/docs\//g, `](/${locale}/docs/`)
+      const expanded = localizeDocs(expandIncludes(body), locale)
       const headings = []
       let inFence = false
       for (const line of expanded.split('\n')) {
         if (/^\s{0,3}(`{3,}|~{3,})/.test(line)) inFence = !inFence
         const h = !inFence && /^(#{2,3})\s+(.+?)\s*$/.exec(line)
         if (h) {
-          const text = plainText(h[2])
-          headings.push({ depth: h[1].length, text, slug: anchorSlug(text) })
+          const explicit = /\s+\{#([^}]+)\}\s*$/.exec(h[2])
+          const label = explicit ? h[2].slice(0, explicit.index) : h[2]
+          // Inline code can touch a word without a space (e.g. Korean suffixes).
+          const text = plainText(label.replace(/`/g, ''))
+          headings.push({ depth: h[1].length, text, slug: explicit?.[1] ?? anchorSlug(text) })
         }
       }
       return {

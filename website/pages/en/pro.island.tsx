@@ -1,8 +1,7 @@
 import Navbar from '../../components/site/Navbar' with { island: 'load' }
 import WaitlistForm from '../../components/pro/WaitlistForm' with { island: 'visible' }
-import Pricing from '../../components/pro/Pricing' with { island: 'visible' }
-import SetupGuide from '../../components/pro/SetupGuide' with { island: 'visible' }
-import { CHECKOUT_URL } from '../../lib/pro'
+import Pricing from '../../components/pro/Pricing' with { island: 'load' }
+import { PRO, PORTAL_URL } from '../../lib/pro'
 import LookupDemo from '../../components/pro/LookupDemo'
 import Faq from '../../components/pro/Faq'
 import Footer from '../../components/site/Footer'
@@ -10,11 +9,7 @@ import { messages } from '../../lib/i18n'
 import { localizedNav } from '../../lib/nav'
 
 const LOCALE = 'en'
-
-const primaryButton =
-  'inline-flex items-center justify-center rounded-[3px] bg-rust px-5 py-2.5 text-[15px] font-semibold text-white hover:bg-rust/85 dark:text-[#160a04]'
-const secondaryButton =
-  'inline-flex items-center justify-center rounded-[3px] border border-line px-5 py-2.5 text-[15px] font-medium hover:bg-brand-soft'
+const link = 'text-fg underline underline-offset-4 hover:text-rust'
 
 export default function Pro() {
   const m = messages(LOCALE)
@@ -23,92 +18,105 @@ export default function Pro() {
       <header className="sticky top-0 z-50 border-b border-line bg-bg/85 backdrop-blur-md">
         <Navbar currentPath="/pro" locale={LOCALE} ui={m.ui} nav={localizedNav(LOCALE)} />
       </header>
-      <div className="px-5 pt-12 pb-20 sm:px-8 sm:pt-16">
-        <main id="main-content" className="mx-auto max-w-5xl outline-none" tabIndex={-1}>
-          <div className="grid items-center gap-10 lg:grid-cols-[1.05fr_1fr] lg:gap-14">
+      <div className="px-5 pt-10 pb-16 sm:px-8 sm:pt-16">
+        <main id="main-content" className="mx-auto max-w-6xl outline-none" tabIndex={-1}>
+          <div className="grid items-center gap-9 lg:grid-cols-[1.05fr_1fr] lg:gap-14">
             <div>
-              <h1 className="flex items-center gap-3 font-display text-[2rem] leading-none font-semibold tracking-[-0.02em] sm:text-5xl">
-                <img src="/logo-mark.png" width={56} height={56} alt="" className="h-10 w-10 shrink-0 sm:h-14 sm:w-14" />
-                <span className="whitespace-nowrap">
-                  <span className="text-rust">Rust</span> Anything{' '}
-                  <span className="ml-1 inline-block rounded-md border-2 border-rust px-2 py-1 align-middle text-[0.5em] leading-none text-rust">
-                    Pro
-                  </span>
-                </span>
+              <p className="font-mono text-sm font-medium text-rust">Rust Anything Pro</p>
+              <h1 className="mt-4 max-w-xl font-display text-4xl leading-[1.07] font-semibold tracking-[-0.035em] text-balance sm:text-5xl lg:text-[3.5rem]">
+                Find a Rust crate. See what changes.
               </h1>
-              <p className="mt-6 text-xl leading-snug font-medium sm:text-2xl">
-                Your agent knows which crate to use, and where Rust will behave differently, before it writes the port.
+              <p className="mt-5 max-w-xl text-lg leading-relaxed text-muted">
+                Your coding agent can look up an npm or PyPI package, compare its behavior with a Rust alternative and
+                get porting recipes through the hosted MCP server.
               </p>
-              <p className="mt-4 max-w-xl text-muted">
-                A hosted index of npm and PyPI packages, porting recipes checked against real Node and Python output, and
-                private skills, served over MCP to Claude Code, Codex and any MCP client. The Rust Anything CLI stays free
-                and open source.
-              </p>
-              <div className="mt-7 flex flex-wrap gap-3">
-                <a href={CHECKOUT_URL} className={primaryButton}>
-                  Get Pro
+              <div className="mt-7 flex flex-wrap items-center gap-x-5 gap-y-4">
+                <a
+                  href="#pricing-title"
+                  className="rounded-md bg-rust px-5 py-3 font-semibold text-white hover:underline dark:text-[#160a04]"
+                >
+                  Compare plans
                 </a>
-                <a href="#pricing-title" className={secondaryButton}>
-                  See pricing
-                </a>
+                <span className="text-sm text-muted">
+                  Pro costs ${PRO.monthly}/month or ${PRO.yearly}/year.
+                </span>
               </div>
-              <p className="mt-4 text-sm text-muted">
-                Already have a key?{' '}
-                <a href="#setup" className="text-fg underline underline-offset-4 hover:text-rust">
+              <p className="mt-5 text-sm text-muted">
+                Verification is free with the{' '}
+                <a className={link} href="/docs/introduction/quick-start">
+                  open-source CLI
+                </a>
+                . Already subscribed?{' '}
+                <a href="/pro/setup" className={link}>
                   Set up Pro
                 </a>
               </p>
             </div>
             <LookupDemo />
           </div>
-
           <Pricing />
-
-          <section id="setup" aria-labelledby="after-title" className="mt-16 scroll-mt-24">
-            <h2 id="after-title" className="font-display text-2xl font-semibold tracking-[-0.01em]">
-              Set up Pro
-            </h2>
-            <p className="mt-2 text-sm text-muted">Takes a minute, and you only do it once.</p>
-            <div className="mt-6 max-w-3xl">
-              <SetupGuide />
-            </div>
-          </section>
-
-          <div className="mt-16 max-w-3xl">
-            <section id="sell" aria-labelledby="sell-title" className="flex flex-col rounded-xl border border-dashed border-line p-6 sm:p-7">
-              <h2 id="sell-title" className="text-lg font-semibold">
-                Write skills? Sell them here.
-              </h2>
-              <p className="mt-2 mb-5 text-sm text-muted">
-                Publish paid skills next to Rust Anything's. Subscribers get them through the same MCP server, and you're
-                paid a share of each subscription based on how much your skills are used.
-              </p>
-              <div className="mt-auto">
+          <div className="mt-12 grid items-start gap-x-16 border-t border-line lg:grid-cols-[1.8fr_1fr]">
+            <Faq />
+            <div className="mt-12 space-y-8 text-[15px] leading-relaxed text-muted">
+              <section id="setup" aria-labelledby="after-title">
+                <h2 id="after-title" className="font-display text-xl font-semibold text-fg">
+                  After checkout
+                </h2>
+                <p className="my-3">
+                  Get your license key from Polar. Configure your MCP client locally, then try a package lookup to
+                  confirm access.
+                </p>
+                <div className="flex flex-wrap gap-x-5 gap-y-2">
+                  <a href="/pro/setup" className={link}>
+                    View setup steps
+                  </a>
+                  <a href={PORTAL_URL} className={link}>
+                    Customer portal
+                  </a>
+                </div>
+              </section>
+              <section aria-labelledby="help-title">
+                <h2 id="help-title" className="font-display text-xl font-semibold text-fg">
+                  Questions about Pro?
+                </h2>
+                <p className="mt-3">
+                  Rust Anything is built by{' '}
+                  <a className={link} href="/about">
+                    Erkam Yaman
+                  </a>
+                  . For product or billing questions, email{' '}
+                  <a className={link} href="mailto:hello@rustanything.ai">
+                    hello@rustanything.ai
+                  </a>
+                  . Leave out your license key.
+                </p>
+              </section>
+              <details id="sell" className="group border-t border-line pt-5">
+                <summary className="flex cursor-pointer justify-between py-2 font-medium text-fg">
+                  Interested in selling skills?{' '}
+                  <span aria-hidden="true" className="group-open:rotate-45">
+                    +
+                  </span>
+                </summary>
+                <p className="mb-4 text-sm">Join the free seller waitlist for an email when submissions open.</p>
+                <noscript>
+                  To join, email{' '}
+                  <a className={link} href="mailto:hello@rustanything.ai?subject=Seller%20waitlist">
+                    hello@rustanything.ai
+                  </a>
+                  .
+                </noscript>
                 <WaitlistForm
                   list="seller"
                   noteLabel="What do your skills do?"
                   notePlaceholder="Code review for Go, Terraform audits…"
                   button="Join the seller waitlist"
-                  done="You're on the seller waitlist. We'll email you once when it opens."
+                  done="You’re on the seller waitlist. We’ll email you when submissions open."
                   secondary
                 />
-              </div>
-            </section>
+              </details>
+            </div>
           </div>
-
-          <Faq />
-
-          <p className="mt-8 text-sm text-muted">
-            Joining the seller waitlist costs nothing; your email is only used for that one message. Bought Pro?{' '}
-            <a className="underline hover:text-fg" href="#setup">
-              Set it up here
-            </a>
-            . Questions:{' '}
-            <a className="underline hover:text-fg" href="mailto:hello@rustanything.ai">
-              hello@rustanything.ai
-            </a>
-            .
-          </p>
         </main>
       </div>
       <Footer locale={LOCALE} />

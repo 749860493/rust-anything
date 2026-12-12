@@ -270,24 +270,6 @@
 .flow-node.out.on {
   border-color: var(--rust);
 }
-.flow-node .timer {
-  position: absolute;
-  inset-inline-start: 0;
-  bottom: 0;
-  height: 2px;
-  width: 100%;
-  background: var(--rust);
-  transform-origin: left;
-  animation: tab-timer 5.2s linear forwards;
-}
-@keyframes tab-timer {
-  from {
-    transform: scaleX(0);
-  }
-  to {
-    transform: scaleX(1);
-  }
-}
 @keyframes crab-walk {
   from {
     offset-distance: 0%;
@@ -424,9 +406,6 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .flow-node .timer {
-    animation: none;
-  }
   .agent-trail {
     display: none;
   }
@@ -879,7 +858,7 @@
 .dark-band .note {
   color: var(--muted);
 }
-.dark-band .note a {
+.home .dark-band .note a {
   color: #e0763f;
 }
 
@@ -1001,6 +980,7 @@
   overflow: hidden;
 }
 .panel .titlebar {
+  flex-wrap: wrap;
   min-height: 44px;
   display: flex;
   align-items: center;
@@ -1078,6 +1058,8 @@
   }
 }
 .port-card {
+  min-width: 0;
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -1094,6 +1076,7 @@
 }
 .port-top {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
   gap: 12px;
@@ -1695,9 +1678,6 @@
 [dir='rtl'] .bench td {
   text-align: end;
 }
-[dir='rtl'] .flow-node .timer {
-  transform-origin: right;
-}
 :is(:lang(ar), :lang(fa)) .flow-label,
 :is(:lang(ar), :lang(fa)) .lang .bridge,
 :is(:lang(ar), :lang(fa)) .panel .c {
@@ -1954,7 +1934,7 @@
   border-inline-start: 1px solid rgb(255 255 255 / 0.08);
 }
 .vs thead th:last-child {
-  color: var(--rust);
+  color: #e0763f;
 }
 .vs code {
   font-family: var(--font-mono);
@@ -2044,7 +2024,7 @@
   color: #4fc48f;
 }
 .verify-ports .port-card .big {
-  font-size: clamp(26px, 2.4vw, 34px);
+  font-size: clamp(21px, 5.8vw, 30px);
 }
 .verify-ports .port-card dl.verify-facts {
   display: block;

@@ -69,6 +69,8 @@
   --color-bad: var(--bad);
   --color-bad-soft: var(--bad-soft);
   --color-rust: var(--rust);
+  --color-screen: var(--screen);
+  --color-screen-fg: var(--screen-fg);
   --font-sans: 'Mona Sans Variable', 'IBM Plex Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
   --font-display: 'Mona Sans Variable', 'IBM Plex Sans Condensed', 'IBM Plex Sans', ui-sans-serif, system-ui, sans-serif;
   --font-mono: 'IBM Plex Mono', ui-monospace, Menlo, Consolas, monospace;
@@ -123,10 +125,6 @@ details > summary {
 }
 details > summary::-webkit-details-marker {
   display: none;
-}
-
-.no-ring:focus-visible {
-  outline: none;
 }
 
 [dir='rtl'] .rtl-flip {

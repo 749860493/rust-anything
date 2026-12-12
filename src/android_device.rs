@@ -353,8 +353,20 @@ pub fn diff(
     device: Option<&str>,
     jni_libs: Option<&Path>,
 ) -> Result<DiffOutcome> {
+    crate::harness::with_recording(crate_dir, |input| {
+        diff_from(crate_dir, m, device, jni_libs, input)
+    })
+    .map(|(result, _)| result)
+}
+
+pub(crate) fn diff_from(
+    crate_dir: &Path,
+    m: &Manifest,
+    device: Option<&str>,
+    jni_libs: Option<&Path>,
+    cases: std::path::PathBuf,
+) -> Result<DiffOutcome> {
     check_language(m)?;
-    let cases = crate_dir.join(crate::harness::CASES);
     if !cases.is_file() {
         bail!(
             "no {} in {} (run `rust-anything record --profile android` first)",
@@ -422,9 +434,9 @@ pub fn diff(
         "diff",
         &[&remote_targets, &remote_cases, &remote_out, "0"],
     )?;
-    let local = work.join("diff.json");
+    let local = crate::harness::fresh_result(crate_dir, "diff-android")?;
     device.pull(&remote_out, &local)?;
-    Ok(serde_json::from_str(&std::fs::read_to_string(&local)?)?)
+    crate::harness::read_result(crate_dir, &local, "Android driver (diff)")
 }
 
 #[cfg(test)]

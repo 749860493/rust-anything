@@ -18,6 +18,31 @@
 - `diff --help` and the MCP `diff` tool's `redact` option no longer call redacted output safe to
   paste into an issue: they say the hashes are unsalted, so a short or guessable value can be found
   by trying candidates, as `docs/privacy.md` does (#2237).
+- `gate` and `enable` now recognize replaced entries in `known-diffs.jsonl` even when the file
+  shrinks. If your last gate saved only a count, review the entries once with
+  `--accept-known-diffs N`. The gate prints the number required. An exact exception applies
+  only to the listed input and result, including key order. Batch checks keep it exact too.
+- `diff` replays a private copy of the recording and rejects persistent edits or driver totals
+  that failures cannot explain. Verification checks inputs and outcomes on every line, including
+  appended cases. A class method needs a result from a call that ran. A C export needs at least
+  one case the driver can replay against Rust.
+- Missing exports always fail `diff`, even for listed inputs. Missing exports, skipped C calls
+  and edits during replay block automatic changes to `known-failures.txt`. The gate checks the
+  reviewed entries again before saving its baseline.
+- Each reported failure needs its own recorded call. Batch reports must name the right
+  function and index and account for every case. Held-out comparisons and `fuzz --keep`
+  include failures for absent exports. Journal replays check object key order.
+- Node, Python, Ruby and PHP read the replay input before loading the port. Node, Python and
+  Ruby report one-based `case_number` values for mismatches, so a keyword argument and a
+  positional dictionary can display alike without causing `fuzz --keep` to save the wrong call.
+  `record --inputs` rejects blank method names before replacing a class recording.
+- The stall warning starts fresh when the recording or comparison rules change. Older
+  histories start a new trend on the first full replay after upgrading.
+- Only Python recordings use `$float` for whole floats and the `int-beyond-i64` exception for
+  large integers. Float tolerance keeps infinities distinct from finite values. Class exploration
+  respects key order and integer differences under tolerance.
+- Unordered app replay can reassign an exact match when another line needs it. Ordered output
+  without whole-line wildcards now takes one pass through the lines.
 - A forced `enable` logs its failing checks with the crate folder relative to the repository, as
   the entry's `crate_dir` is, so `rust/audit.jsonl` keeps no absolute path. The error `enable`
   prints still names the crate as `gate`'s fix line does (#2271).
