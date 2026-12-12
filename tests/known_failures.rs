@@ -62,6 +62,76 @@ fn diff(dir: &Path, update: Update) -> (harness::DiffOutcome, known_failures::Pr
 }
 
 #[test]
+fn a_missing_export_cannot_be_accepted_or_rewrite_the_failure_list() {
+    if !common::have("node") {
+        return;
+    }
+    let (repo, dir) = bridged(
+        "known-missing",
+        "export function echo(n: number): number { return n }\n",
+        "pub fn echo(n: f64) -> Result<f64, String> { Ok(n) }\n",
+    );
+    let module = repo.join("empty.cjs");
+    std::fs::write(&module, "module.exports = {}\n").unwrap();
+    std::fs::write(
+        dir.join("cases.jsonl"),
+        "{\"fn\":\"echo\",\"args\":[1],\"ok\":1}\n",
+    )
+    .unwrap();
+    let replay = |update| {
+        known_failures::diff_updating(
+            &DiffOptions {
+                crate_dir: &dir,
+                module: Some(&module),
+                ignore_key_order: false,
+                float_tolerance: None,
+                node_args: &[],
+            },
+            update,
+            &[],
+        )
+    };
+    let (first, _, _) = replay(Update::Read).unwrap();
+    assert_eq!(first.missing, ["echo"]);
+    let file = dir.join(known_failures::FILE);
+    let (list, _) = known_failures::listing(&first.mismatches);
+    std::fs::write(&file, &list).unwrap();
+    let (out, progress, _) = replay(Update::Read).unwrap();
+    assert_eq!((out.failed, progress.known_failing), (1, 0));
+    assert!(progress.fixed.is_empty());
+    for update in [Update::Write, Update::Prune] {
+        assert!(replay(update).unwrap_err().to_string().contains("missing"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), list);
+    }
+    std::fs::write(
+        dir.join("known-diffs.jsonl"),
+        r#"{"fn":"echo","args":[1],"actual":{"missing":true},"reason":"still porting"}"#,
+    )
+    .unwrap();
+    let (out, _, _) = replay(Update::Read).unwrap();
+    assert_eq!((out.failed, out.accepted), (1, 0));
+    assert_eq!(out.stale_known.len(), 1);
+
+    // Even a successful replay must not erase an edit made while it ran.
+    std::fs::write(&module, r#"
+        exports.echo = n => {
+            require('node:fs').appendFileSync(require('node:path').join(__dirname, 'rust', 'unit', 'known-failures.txt'), '# under review\n')
+            return n
+        }
+    "#).unwrap();
+    for update in [Update::Prune, Update::Write] {
+        std::fs::write(&file, &list).unwrap();
+        let err = replay(update).unwrap_err().to_string();
+        assert!(err.contains("changed while diff was running"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            format!("{list}# under review\n")
+        );
+    }
+    std::fs::remove_dir_all(repo).unwrap();
+}
+
+#[test]
 fn known_failures_let_a_port_pass_on_what_is_done_and_ratchet_when_it_improves() {
     if !common::have("node") {
         return;

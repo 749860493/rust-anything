@@ -1866,28 +1866,29 @@ pub fn test_counts(crate_dir: &Path) -> TestCounts {
         },
         known_diffs_accepted: None,
         dropped_accepted: None,
-        known_failures: Some(
-            crate::known_failures::read(crate_dir)
-                .unwrap_or_default()
-                .iter()
-                .map(crate::known_failures::Entry::id)
-                .collect(),
-        ),
+        known_failures: known_failure_ids(crate_dir).ok(),
     }
 }
 
 /// Store no raw arguments or outputs. Whitespace, the order of the lines, the order
 /// of the entry fields and edits to the reason do not change what the entry permits.
 fn known_diff_ids(crate_dir: &Path) -> Result<Vec<String>> {
-    let mut ids = Vec::new();
-    for e in crate::recording::known_diffs(crate_dir)? {
-        let permission = (&e["fn"], &e["args"], &e["actual"], &e["when"]);
-        ids.push(crate::recording::sha256_hex(&serde_json::to_vec(
-            &permission,
-        )?));
-    }
+    Ok(crate::recording::permission_ids(
+        &crate::recording::known_diffs(crate_dir)?,
+    ))
+}
+
+fn known_failure_ids(crate_dir: &Path) -> Result<Vec<String>> {
+    Ok(failure_ids(&crate::known_failures::read(crate_dir)?))
+}
+
+fn failure_ids(entries: &[crate::known_failures::Entry]) -> Vec<String> {
+    let mut ids: Vec<_> = entries
+        .iter()
+        .map(crate::known_failures::Entry::id)
+        .collect();
     ids.sort_unstable();
-    Ok(ids)
+    ids
 }
 
 pub(crate) fn tests_baseline(crate_dir: &Path) -> Option<TestCounts> {
@@ -1974,12 +1975,22 @@ fn accepted_diffs_check(
             });
         }
     };
+    reviewed_diffs_check(crate_dir, accepted, total, opts, &ids)
+}
+
+fn reviewed_diffs_check(
+    crate_dir: &Path,
+    accepted: usize,
+    total: usize,
+    opts: &GateOptions,
+    ids: &[String],
+) -> Option<Check> {
     let entries = ids.len();
     if entries == 0 {
         return None;
     }
     let baseline = tests_baseline(crate_dir);
-    let added = known_diffs_added(&ids, baseline.as_ref());
+    let added = known_diffs_added(ids, baseline.as_ref());
     let said = opts.accept_known_diffs.unwrap_or(0);
     let before = baseline
         .as_ref()
@@ -2072,6 +2083,7 @@ fn save_baseline(
         accepted,
         accepted_dropped,
         &known_diff_ids(crate_dir)?,
+        &known_failure_ids(crate_dir)?,
     )
 }
 
@@ -2080,6 +2092,7 @@ fn write_baseline(
     accepted: Option<usize>,
     accepted_dropped: Option<u64>,
     reviewed: &[String],
+    reviewed_failures: &[String],
 ) -> Result<()> {
     let path = crate_dir.join(TESTS_BASELINE);
     if let Some(dir) = path.parent() {
@@ -2089,6 +2102,10 @@ fn write_baseline(
     anyhow::ensure!(
         counts.known_diff_ids.as_deref() == Some(reviewed),
         "known-diffs.jsonl changed while gate was running; review the changes and rerun gate"
+    );
+    anyhow::ensure!(
+        counts.known_failures.as_deref() == Some(reviewed_failures),
+        "known-failures.txt changed while gate was running. Review the changes and rerun gate"
     );
     counts.known_diffs_accepted = accepted.filter(|n| *n > 0);
     counts.dropped_accepted = accepted_dropped.filter(|n| *n > 0);
@@ -2502,11 +2519,28 @@ fn missing_baseline_check(
 /// What gate says about `known-failures.txt`: a listed case that no longer fails, or entries
 /// added since the last passing gate (unless `--accept-known-failures` names how many), fail.
 /// `None` when nothing is listed.
+#[cfg(test)]
 fn known_failures_check(
     crate_dir: &Path,
     p: &crate::known_failures::Progress,
     opts: &GateOptions,
     notes: &mut Vec<String>,
+) -> Option<Check> {
+    reviewed_failures_check(
+        crate_dir,
+        p,
+        opts,
+        notes,
+        &known_failure_ids(crate_dir).unwrap(),
+    )
+}
+
+fn reviewed_failures_check(
+    crate_dir: &Path,
+    p: &crate::known_failures::Progress,
+    opts: &GateOptions,
+    notes: &mut Vec<String>,
+    ids: &[String],
 ) -> Option<Check> {
     use crate::known_failures::FILE;
     if p.listed == 0 {
@@ -2517,11 +2551,7 @@ fn known_failures_check(
     let has_baseline = before.is_some();
     let added = before.map_or(p.listed, |before| {
         let before: HashSet<String> = before.into_iter().collect();
-        crate::known_failures::read(crate_dir)
-            .unwrap_or_default()
-            .iter()
-            .filter(|e| !before.contains(&e.id()))
-            .count()
+        ids.iter().filter(|id| !before.contains(*id)).count()
     });
     let said = opts.accept_known_failures.unwrap_or(0);
     match added {
@@ -2875,8 +2905,7 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
 
     checks.push(coverage_check(crate_dir, &manifest));
 
-    // Keep independent checks running even when the allowance file is malformed.
-    let reviewed = known_diff_ids(crate_dir);
+    let mut reviewed = None;
     let mut accepted_known = None;
     let mut progress = None;
     if !crate_dir.join(CASES).exists() {
@@ -2887,14 +2916,20 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
             detail: "no recorded cases: run `rust-anything record` first".into(),
         });
     } else if built_ok {
-        match crate::known_failures::diff(&DiffOptions {
+        match gate_replay(&DiffOptions {
             crate_dir,
             module: None,
             ignore_key_order: false,
             float_tolerance: None,
             node_args,
         }) {
-            Ok((mut d, known)) => {
+            Ok(GateReplay {
+                outcome: mut d,
+                progress: known,
+                entries,
+                failure_ids,
+            }) => {
+                let ids = crate::recording::permission_ids(&entries);
                 cases = Some((d.passed, d.total));
                 checks.push(Check {
                     fix: None,
@@ -2960,7 +2995,7 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
                         detail: crate::batch_check::gate_detail(&d.batches),
                     });
                 }
-                if let Some(c) = accepted_diffs_check(crate_dir, d.accepted, d.total, opts) {
+                if let Some(c) = reviewed_diffs_check(crate_dir, d.accepted, d.total, opts, &ids) {
                     // Never bank an oversized flag for future increases in accepted cases.
                     if opts.accept_known_diffs.is_some() || d.accepted > d.total / 10 {
                         accepted_known = Some(d.accepted);
@@ -2977,7 +3012,14 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
                     }
                     checks.push(c);
                 }
-                checks.extend(known_failures_check(crate_dir, &known, opts, &mut notes));
+                checks.extend(reviewed_failures_check(
+                    crate_dir,
+                    &known,
+                    opts,
+                    &mut notes,
+                    &failure_ids,
+                ));
+                reviewed = Some((ids, failure_ids));
                 let clean = d.failed == 0
                     && d.missing.is_empty()
                     && d.batches.iter().all(crate::batch_check::BatchDiff::ok);
@@ -2994,6 +3036,7 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
                         opts.held_out_seed,
                         node_args,
                         &mut used,
+                        &entries,
                     ));
                     d.stale_known.retain(|e| !used.contains(e));
                 }
@@ -3031,7 +3074,14 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
     emit(crate_dir, &checks, &mut sent);
     let passed = checks.iter().all(|c| c.passed);
     if passed {
-        write_baseline(crate_dir, accepted_known, opts.accept_dropped, &reviewed?)?;
+        let (ids, failure_ids) = reviewed.context("no reviewed replay to save")?;
+        write_baseline(
+            crate_dir,
+            accepted_known,
+            opts.accept_dropped,
+            &ids,
+            &failure_ids,
+        )?;
     }
     Ok(GateOutcome {
         passed,
@@ -3041,6 +3091,30 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
         comparison: crate::recording::Loosening::read(crate_dir),
         notes,
         ..GateOutcome::default()
+    })
+}
+
+/// The gate replays, checks and saves the same permissions. A temporary
+/// edit that is reverted before the final disk check cannot supply a pass.
+struct GateReplay {
+    outcome: harness::DiffOutcome,
+    progress: crate::known_failures::Progress,
+    entries: Vec<serde_json::Value>,
+    failure_ids: Vec<String>,
+}
+
+fn gate_replay(opts: &DiffOptions) -> Result<GateReplay> {
+    let _lock = crate::fuzz::RecordingLock::take_recovered(&std::path::absolute(opts.crate_dir)?)?;
+    let entries = crate::recording::known_diffs(opts.crate_dir)?;
+    let failures = crate::known_failures::read(opts.crate_dir)?;
+    let mut outcome = harness::diff_reviewed(opts, &entries)?;
+    let progress = crate::known_failures::apply(&mut outcome, &failures);
+    harness::shown_only(&mut outcome);
+    Ok(GateReplay {
+        outcome,
+        progress,
+        entries,
+        failure_ids: failure_ids(&failures),
     })
 }
 
@@ -3089,6 +3163,7 @@ fn held_out_check(
     seed: Option<u64>,
     node_args: &[String],
     used_known: &mut Vec<serde_json::Value>,
+    entries: &[serde_json::Value],
 ) -> Check {
     let name = "held-out";
     let skipped = |detail: String| Check {
@@ -3108,13 +3183,16 @@ fn held_out_check(
         return skipped(format!("skipped: {why}"));
     }
     let started = std::time::Instant::now();
-    let outcome = crate::fuzz::held_out(&crate::fuzz::HeldOutOptions {
-        crate_dir,
-        cases,
-        seed,
-        node_args,
-        explore: crate::explore::Bounds::default(),
-    });
+    let outcome = crate::fuzz::held_out_reviewed(
+        &crate::fuzz::HeldOutOptions {
+            crate_dir,
+            cases,
+            seed,
+            node_args,
+            explore: crate::explore::Bounds::default(),
+        },
+        entries,
+    );
     let secs = started.elapsed().as_secs_f64();
     let outcome = match outcome {
         Ok(mut o) => {
@@ -4591,9 +4669,25 @@ mod tests {
         let ids = known_diff_ids(&dir).unwrap();
         let old = std::fs::read(dir.join(TESTS_BASELINE)).unwrap();
         std::fs::write(&file, entry.replace("[1]", "[2]")).unwrap();
-        assert!(super::write_baseline(&dir, Some(3), None, &ids).is_err());
+        assert!(super::write_baseline(&dir, Some(3), None, &ids, &[]).is_err());
         assert_eq!(std::fs::read(dir.join(TESTS_BASELINE)).unwrap(), old);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_changed_or_unreadable_failure_list_cannot_replace_the_reviewed_baseline() {
+        let dir = crate::app::temp_dir("reviewed-failures").unwrap();
+        let path = dir.join(crate::known_failures::FILE);
+        std::fs::write(&path, "f aaaaaaaaaaaaaaaa\n").unwrap();
+        save_tests_baseline(&dir).unwrap();
+        let reviewed = super::known_failure_ids(&dir).unwrap();
+        let old = std::fs::read(dir.join(TESTS_BASELINE)).unwrap();
+        for changed in ["f bbbbbbbbbbbbbbbb", "invalid"] {
+            std::fs::write(&path, changed).unwrap();
+            assert!(super::write_baseline(&dir, None, None, &[], &reviewed).is_err());
+            assert_eq!(std::fs::read(dir.join(TESTS_BASELINE)).unwrap(), old);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

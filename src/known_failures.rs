@@ -114,17 +114,23 @@ impl Progress {
 /// with `#` are skipped, and a `#` after an entry starts a comment. Anything else that is not
 /// `<function> <16 hex digits>` is refused with its line, as is a case listed twice.
 pub fn read(crate_dir: &Path) -> Result<Vec<Entry>> {
+    read_list(crate_dir).map(|(_, entries)| entries)
+}
+
+/// Keep the exact text for destructive updates, including comments and line endings.
+fn read_list(crate_dir: &Path) -> Result<(Option<String>, Vec<Entry>)> {
     let path = crate_dir.join(FILE);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((None, Vec::new())),
         Err(e) if e.kind() == std::io::ErrorKind::InvalidData => bail!(
             "{} is not UTF-8 (UTF-16 from PowerShell?): save it as UTF-8",
             path.display()
         ),
         Err(e) => return Err(e).with_context(|| format!("cannot read {}", path.display())),
     };
-    parse(&text).with_context(|| format!("reading {}", path.display()))
+    let entries = parse(&text).with_context(|| format!("reading {}", path.display()))?;
+    Ok((Some(text), entries))
 }
 
 pub fn parse(text: &str) -> Result<Vec<Entry>> {
@@ -173,6 +179,28 @@ pub fn id(mismatch: &Value) -> (String, String) {
     (name, crate::mismatch::hash(&mismatch["args"]))
 }
 
+/// Absence of a mismatch is evidence of a fix only with complete replay results.
+fn require_complete(outcome: &DiffOutcome) -> Result<()> {
+    anyhow::ensure!(
+        outcome.missing.is_empty()
+            && !outcome
+                .mismatches
+                .iter()
+                .any(|m| crate::harness::missing_result(m, &[])),
+        "cannot update {FILE} with missing exports or responses. Restore them and rerun diff"
+    );
+    anyhow::ensure!(
+        outcome.not_rerun == 0
+            && outcome.mismatches.len() == outcome.failed
+            && outcome.passed.checked_add(outcome.failed) == Some(outcome.total),
+        "cannot update {FILE} from an incomplete replay ({} skipped cases, {} details for {} failures)",
+        outcome.not_rerun,
+        outcome.mismatches.len(),
+        outcome.failed
+    );
+    Ok(())
+}
+
 /// Counts the mismatches `entries` list as known failures, takes them out of `failed`, marks
 /// each with `"known_failure": true` and moves them after the unlisted ones, which are what
 /// broke. `outcome.mismatches` must hold every mismatch, not only the first ones.
@@ -189,7 +217,9 @@ pub fn apply(outcome: &mut DiffOutcome, entries: &[Entry]) -> Progress {
             .collect();
         let mut used = vec![false; entries.len()];
         for m in &mut outcome.mismatches {
-            if let Some(&n) = index.get(&id(m)) {
+            if !crate::harness::missing_result(m, &outcome.missing)
+                && let Some(&n) = index.get(&id(m))
+            {
                 used[n] = true;
                 progress.known_failing += 1;
                 m["known_failure"] = Value::Bool(true);
@@ -204,15 +234,21 @@ pub fn apply(outcome: &mut DiffOutcome, entries: &[Entry]) -> Progress {
                 .partition_point(|m| m.get("known_failure").is_none());
             outcome.groups = crate::mismatch::group_mismatches(&outcome.mismatches[..unmarked]);
         }
-        progress.fixed = entries
-            .iter()
-            .zip(&used)
-            .filter(|(_, u)| !**u)
-            .map(|(e, _)| Fixed {
-                line: e.line,
-                entry: e.written.clone(),
-            })
-            .collect();
+        if require_complete(outcome).is_ok() {
+            progress.fixed = entries
+                .iter()
+                .zip(&used)
+                .filter(|(_, u)| !**u)
+                .map(|(e, _)| Fixed {
+                    line: e.line,
+                    entry: e.written.clone(),
+                })
+                .collect();
+        } else if used.contains(&false) {
+            outcome.notes.push(format!(
+                "Incomplete replay. Unmatched entries in {FILE} could not be confirmed as fixed."
+            ));
+        }
     }
     outcome.failed = outcome.failed.saturating_sub(progress.known_failing);
     progress.passing = outcome.passed;
@@ -253,9 +289,16 @@ pub fn diff_updating(
             "`--write-known-failures` and `--prune-known-failures` compare every case: leave out `--fn`"
         );
     }
-    let mut entries = read(opts.crate_dir)?;
     let _lock = crate::fuzz::RecordingLock::take_recovered(&std::path::absolute(opts.crate_dir)?)?;
+    let (before, mut entries) = read_list(opts.crate_dir)?;
     let mut outcome = crate::harness::diff_keeping_all(opts, functions)?;
+    anyhow::ensure!(
+        read_list(opts.crate_dir)?.0 == before,
+        "{FILE} changed while diff was running. Review the file and rerun diff"
+    );
+    if update == Update::Prune {
+        require_complete(&outcome)?;
+    }
     let mut said = None;
     if update == Update::Write {
         let n = write(opts.crate_dir, &outcome)?;
@@ -334,6 +377,11 @@ pub fn listing(mismatches: &[Value]) -> (String, usize) {
 /// `known-failures.txt`, replacing what it held; removes the file when nothing fails. Returns
 /// how many cases it lists.
 pub fn write(crate_dir: &Path, outcome: &DiffOutcome) -> Result<usize> {
+    require_complete(outcome)?;
+    anyhow::ensure!(
+        outcome.left_out.is_empty(),
+        "cannot replace {FILE} from a filtered replay"
+    );
     let path = crate_dir.join(FILE);
     let (text, n) = listing(&outcome.mismatches);
     if n == 0 {
@@ -356,12 +404,20 @@ pub fn prune(crate_dir: &Path, fixed: &[Fixed]) -> Result<usize> {
     let path = crate_dir.join(FILE);
     let text = std::fs::read_to_string(&path)
         .with_context(|| format!("cannot read {}", path.display()))?;
+    let current: HashMap<_, _> = parse(&text)?
+        .into_iter()
+        .map(|e| (e.line, e.written))
+        .collect();
+    anyhow::ensure!(
+        fixed.iter().all(|f| current.get(&f.line) == Some(&f.entry)),
+        "{FILE} changed before pruning. Review the file and rerun diff"
+    );
     let drop: std::collections::HashSet<usize> = fixed.iter().map(|f| f.line).collect();
     let kept: String = text
-        .lines()
+        .split_inclusive('\n')
         .enumerate()
         .filter(|(i, _)| !drop.contains(&(i + 1)))
-        .map(|(_, l)| format!("{l}\n"))
+        .map(|(_, l)| l)
         .collect();
     crate::setup::write(&path, &kept)?;
     Ok(drop.len())
@@ -621,9 +677,66 @@ mod tests {
     }
 
     #[test]
+    fn incomplete_replay_does_not_prove_a_listed_failure_is_fixed() {
+        let dir = temp("incomplete");
+        let line = line_for("f", json!([1]));
+        std::fs::write(dir.join(FILE), &line).unwrap();
+        let entries = read(&dir).unwrap();
+        for mut out in [
+            DiffOutcome {
+                total: 1,
+                failed: 1,
+                missing: vec!["f".into()],
+                ..Default::default()
+            },
+            DiffOutcome {
+                total: 1,
+                passed: 1,
+                not_rerun: 1,
+                ..Default::default()
+            },
+            DiffOutcome {
+                total: 2,
+                failed: 2,
+                mismatches: vec![mismatch("g", json!([]))],
+                ..Default::default()
+            },
+        ] {
+            assert!(write(&dir, &out).is_err());
+            assert_eq!(std::fs::read_to_string(dir.join(FILE)).unwrap(), line);
+            assert!(apply(&mut out, &entries).fixed.is_empty());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn pruning_checks_the_text_at_every_line_before_removing_any() {
+        let dir = temp("shifted");
+        let first = line_for("f", json!([1]));
+        let second = line_for("g", json!([2]));
+        let list = format!("{first}\n{second}\n");
+        std::fs::write(dir.join(FILE), &list).unwrap();
+        let fixed = [
+            Fixed {
+                line: 1,
+                entry: first.clone(),
+            },
+            Fixed {
+                line: 2,
+                entry: first,
+            },
+        ];
+        assert!(prune(&dir, &fixed).is_err());
+        assert_eq!(std::fs::read_to_string(dir.join(FILE)).unwrap(), list);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn write_lists_each_failing_case_once_and_prune_keeps_the_rest() {
         let dir = temp("write");
         let outcome = DiffOutcome {
+            total: 3,
+            failed: 3,
             mismatches: vec![
                 mismatch("f", json!([1])),
                 mismatch("f", json!([1])),

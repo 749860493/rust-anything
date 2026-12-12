@@ -608,9 +608,10 @@ fn is_call(value: &Value, key: &str, name: &str) -> bool {
         return false;
     }
     if key == "fn" {
-        return value.get("class").is_none() && crate::recording::function_result(value);
+        return crate::recording::outcome_problem(value).is_none();
     }
     value.get("fn").is_none()
+        && crate::recording::class_schedule(value)
         && value["results"]
             .as_array()
             .and_then(|r| r.first())
@@ -631,14 +632,7 @@ fn calls(value: &Value, method: &str, full: &str) -> bool {
 /// The results follow the calls: the constructor's, then one per call. Otherwise (the
 /// constructor failed, the calls did not happen) it is not known which result is which.
 fn aligned(value: &Value) -> bool {
-    match (value["calls"].as_array(), value["results"].as_array()) {
-        (Some(calls), Some(results)) => {
-            results.len() == calls.len() + 1
-                && results.iter().all(crate::recording::class_result)
-                && (calls.is_empty() || results[0].get("ok").is_some())
-        }
-        _ => false,
-    }
+    crate::recording::outcome_problem(value).is_none() && value["results"][0].get("ok").is_some()
 }
 
 /// The classes of the file that the crates list under this name.
@@ -843,18 +837,30 @@ mod tests {
             json!([{"ok":true},{}]),
             json!([{"ok":true},null]),
         ] {
-            let case = json!({"class":"C","calls":[{"method":"a"}],"results":results});
+            let case =
+                json!({"class":"C","ctor":[],"calls":[{"method":"a","args":[]}],"results":results});
             assert!(!aligned(&case), "{case}");
         }
         assert!(aligned(
-            &json!({"class":"C","calls":[{"method":"a"}],"results":[{"ok":true},{"error":"oops"}]})
+            &json!({"class":"C","ctor":[],"calls":[{"method":"a","args":[]}],"results":[{"ok":true},{"error":"oops"}]})
         ));
     }
 
     #[test]
     fn a_class_case_aligns_only_when_every_call_has_a_result() {
-        let ok = json!({"class":"C","calls":[{"method":"a"}],"results":[{"ok":true},{"ok":1}]});
-        let ctor_failed = json!({"class":"C","calls":[{"method":"a"}],"results":[{"error":"x"}]});
+        let ok = json!({"class":"C","ctor":[],"calls":[{"method":"a","args":[]}],"results":[{"ok":true},{"ok":1}]});
+        let ctor_failed = json!({"class":"C","ctor":[],"calls":[{"method":"a","args":[]}],"results":[{"error":"x"}]});
+        for call in [
+            json!({"method":"a"}),
+            json!({"args":[]}),
+            json!({"method":"a","args":null}),
+        ] {
+            let mut bad = ok.clone();
+            bad["calls"][0] = call;
+            assert!(!aligned(&bad));
+            assert!(!is_call(&bad, "class", "C"));
+        }
+        assert!(is_call(&ctor_failed, "class", "C"));
         assert!(aligned(&ok));
         assert!(!aligned(&ctor_failed));
     }
@@ -863,15 +869,16 @@ mod tests {
     fn a_call_is_a_case_with_a_result_of_the_right_kind() {
         // A function case without `ok`, `error` or `panic` recorded nothing.
         assert!(!is_call(&json!({"fn":"f","args":[]}), "fn", "f"));
-        assert!(is_call(&json!({"fn":"f","ok":null}), "fn", "f"));
-        assert!(is_call(&json!({"fn":"f","error":"x"}), "fn", "f"));
-        assert!(is_call(&json!({"fn":"f","panic":"x"}), "fn", "f"));
+        assert!(!is_call(&json!({"fn":"f","ok":null}), "fn", "f"));
+        assert!(is_call(&json!({"fn":"f","args":[],"ok":null}), "fn", "f"));
+        assert!(is_call(&json!({"fn":"f","args":[],"error":"x"}), "fn", "f"));
+        assert!(is_call(&json!({"fn":"f","args":[],"panic":"x"}), "fn", "f"));
         assert!(!is_call(&json!({"fn":"g","ok":1}), "fn", "f"));
         // Neither does a class case without `results`, or with empty results.
         assert!(!is_call(&json!({"class":"C","calls":[]}), "class", "C"));
         assert!(!is_call(&json!({"class":"C","results":[]}), "class", "C"));
         assert!(is_call(
-            &json!({"class":"C","results":[{"ok":true}]}),
+            &json!({"class":"C","ctor":[],"calls":[],"results":[{"ok":true}]}),
             "class",
             "C"
         ));

@@ -17,6 +17,23 @@ callers, read the `gate` report for [exceptions and skipped cases](#what-loosens
 The [two-input walkthrough](examples/first-port.md) shows how to fix a mismatch and
 check the same inputs again. Callers keep the original API throughout.
 
+`diff` gives the driver a private copy of the recording. Restoring a temporary edit
+to the original file cannot change the expected result in that copy. Functions need
+an argument array, including `[]` for a call without arguments. Class scenarios
+need constructor arguments and a method name and argument array for each call.
+
+Before applying exceptions, `diff` checks that each mismatch names a recorded input.
+If the driver reports `f(1)` twice, the recording must contain two calls to `f(1)`.
+A call to `f(2)` cannot account for the second failure. An absent export still fails
+even if the input appears in either exception file. Each custom batch report must
+identify the expected function and index and account for all their recorded cases.
+
+The stall warning compares edits to `src/port.rs` under the same conditions. A change
+to the recording, comparison settings or allowed differences starts a new trend,
+even when the case count stays the same. Editing only the reason for an exception
+keeps the trend. The first run after upgrading starts a new trend if the old history
+lacks the information needed to compare runs.
+
 A whole app goes through the same loop unit by unit, inside a frame that checks the whole
 program ([Port a whole app](whole-apps.md#port-a-whole-app)):
 
@@ -527,6 +544,9 @@ checks for each of these.
   one. Reordering the lines or editing the reason alone does not. If exceptions cover more
   than a tenth of the cases, the gate also checks the number of cases accepted. Approving
   more than needed gives no credit toward future increases.
+  The gate uses one set of reviewed exceptions for recorded, batch and held-out calls.
+  It checks both exception files again before saving the baseline. If the permissions
+  changed, review them and rerun `gate`.
   The baseline stores a digest of each permission in `.rust-anything/tests.json`. A baseline
   from a version that saved only a count needs one review of the existing entries. After
   reviewing them, run `gate` with the printed flag before switching the port on.
@@ -543,7 +563,10 @@ checks for each of these.
   clone or in CI), every listed entry is treated as new and the check fails closed; review the
   list and pass the exact count with `--accept-known-failures <N>` only when those failures are
   intentional. `diff --write-known-failures` lists every case failing now, and
-  `diff --prune-known-failures` deletes the lines that pass. Each gate
+  `diff --prune-known-failures` removes lines for cases that pass or have left the recording.
+  Both commands preserve the list and report an error if an export is missing, the
+  C driver skipped a case or someone edited the list during replay. Resolve the
+  missing or skipped cases or review the entries by hand. Each gate
   prints `progress` (passing, known-failing and failing cases of the total) and appends it with
   the time and the commit to `.rust-anything/progress.jsonl`; `gate --history` prints the last
   runs without running the gate.

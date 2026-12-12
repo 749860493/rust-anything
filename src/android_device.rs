@@ -353,8 +353,20 @@ pub fn diff(
     device: Option<&str>,
     jni_libs: Option<&Path>,
 ) -> Result<DiffOutcome> {
+    crate::harness::with_recording(crate_dir, |input| {
+        diff_from(crate_dir, m, device, jni_libs, input)
+    })
+    .map(|(result, _)| result)
+}
+
+pub(crate) fn diff_from(
+    crate_dir: &Path,
+    m: &Manifest,
+    device: Option<&str>,
+    jni_libs: Option<&Path>,
+    cases: std::path::PathBuf,
+) -> Result<DiffOutcome> {
     check_language(m)?;
-    let cases = crate_dir.join(crate::harness::CASES);
     if !cases.is_file() {
         bail!(
             "no {} in {} (run `rust-anything record --profile android` first)",

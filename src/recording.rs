@@ -1558,9 +1558,27 @@ pub(crate) fn function_result(case: &Value) -> bool {
         == 1
 }
 
+/// Only a scheduled call with an input can be replayed by the class drivers.
+pub(crate) fn class_schedule(case: &Value) -> bool {
+    case["ctor"].is_array()
+        && case["calls"].as_array().is_some_and(|calls| {
+            calls.iter().all(|call| {
+                call["method"]
+                    .as_str()
+                    .is_some_and(|m| !m.trim().is_empty())
+                    && call["args"].is_array()
+            })
+        })
+}
+
 pub(crate) fn outcome_problem(case: &Value) -> Option<&'static str> {
     match (case.get("fn"), case.get("class")) {
         (Some(Value::String(name)), None) if !name.is_empty() => {
+            if !case["args"].is_array() || case.get("kwargs").is_some_and(|kw| !kw.is_object()) {
+                return Some(
+                    "a function needs an argument array and any keyword arguments must be an object",
+                );
+            }
             (!function_result(case)).then_some("expected exactly one of `ok`, `error` or `panic`")
         }
         (None, Some(Value::String(name))) if !name.is_empty() => {
@@ -1569,6 +1587,11 @@ pub(crate) fn outcome_problem(case: &Value) -> Option<&'static str> {
             else {
                 return Some("a class case needs `calls` and `results` arrays");
             };
+            if !class_schedule(case) {
+                return Some(
+                    "a class needs a constructor argument array and each call needs a method name and argument array",
+                );
+            }
             if results.is_empty() || !results.iter().all(class_result) {
                 return Some("each class step needs an `ok` value or an `error`");
             }
@@ -2109,28 +2132,111 @@ pub struct Trend {
 /// Records this diff when `port.rs` changed since the last one, and returns the trend. Rerunning
 /// `diff` on an unchanged port is not another attempt, so it adds nothing.
 pub fn track(crate_dir: &Path, passed: usize, total: usize) -> Option<Trend> {
+    let cases = match std::fs::read_to_string(crate_dir.join(crate::harness::CASES)) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(_) => return None,
+    };
+    let opts = crate::harness::DiffOptions {
+        crate_dir,
+        module: None,
+        ignore_key_order: false,
+        float_tolerance: None,
+        node_args: &[],
+    };
+    let profile = comparison_profile(
+        &opts,
+        Manifest::load(crate_dir).ok().as_ref(),
+        &known_diffs(crate_dir).ok()?,
+        &cases,
+        false,
+    );
+    track_profile(crate_dir, passed, total, &profile)
+}
+
+/// The recording and the policy that turned exact results into this count.
+/// Known failures are applied later and never contribute to `passed`.
+pub(crate) fn comparison_profile(
+    opts: &crate::harness::DiffOptions,
+    manifest: Option<&Manifest>,
+    entries: &[Value],
+    cases: &str,
+    android: bool,
+) -> String {
+    let profile = json!({
+        "version": 1,
+        "cases": sha256_hex(cases.as_bytes()),
+        "language": manifest.map(|m| m.language),
+        "android": android,
+        "node_args": opts.node_args,
+        "tolerance": opts.float_tolerance.or_else(|| manifest.and_then(|m| m.float_tolerance)),
+        "ignore_key_order": opts.ignore_key_order || manifest.is_some_and(|m| m.ignore_key_order),
+        "messages": manifest.is_some_and(|m| m.messages),
+        "no_messages": manifest.is_some_and(|m| m.no_messages),
+        "permissions": permission_ids(entries),
+    });
+    sha256_hex(profile.to_string().as_bytes())
+}
+
+/// Only the permission affects the verdict. Reordering entries and editing
+/// reasons are harmless. Retain duplicates and order inside arguments and results.
+pub(crate) fn permission_ids(entries: &[Value]) -> Vec<String> {
+    let mut ids: Vec<_> = entries
+        .iter()
+        .map(|e| {
+            let permission = [&e["fn"], &e["args"], &e["actual"], &e["when"]];
+            sha256_hex(
+                serde_json::to_string(&permission)
+                    .expect("JSON values serialize")
+                    .as_bytes(),
+            )
+        })
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
+pub(crate) fn track_profile(
+    crate_dir: &Path,
+    passed: usize,
+    total: usize,
+    profile: &str,
+) -> Option<Trend> {
     let port = std::fs::read(crate_dir.join("src/port.rs")).ok()?;
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in &port {
-        hash ^= u64::from(*b);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    Some(track_in(
+    Some(track_run(
         &crate_dir.join(HISTORY),
-        &format!("{hash:016x}"),
+        &sha256_hex(&port),
         passed,
         total,
+        Some(profile),
     ))
 }
 
 pub(crate) fn track_in(path: &Path, hash: &str, passed: usize, total: usize) -> Trend {
+    track_run(path, hash, passed, total, None)
+}
+
+fn track_run(path: &Path, hash: &str, passed: usize, total: usize, profile: Option<&str>) -> Trend {
+    // Take a contiguous suffix. Never bridge an incompatible or malformed run,
+    // even if an older recording had the same number of cases.
     let mut runs: Vec<Value> = std::fs::read_to_string(path)
         .unwrap_or_default()
         .lines()
-        .filter_map(|l| serde_json::from_str(l).ok())
-        .filter(|r: &Value| r["total"].as_u64() == Some(total as u64))
+        .rev()
+        .take(10)
+        .map_while(|l| serde_json::from_str(l).ok())
+        .take_while(|r: &Value| {
+            r["total"].as_u64() == Some(total as u64)
+                && r["profile"].as_str() == profile
+                && r["port"].is_string()
+                && r["passed"].as_u64().is_some_and(|p| p <= total as u64)
+        })
         .collect();
-    let entry = json!({ "port": hash, "passed": passed, "total": total });
+    runs.reverse();
+    let mut entry = json!({ "port": hash, "passed": passed, "total": total });
+    if let Some(profile) = profile {
+        entry["profile"] = Value::from(profile);
+    }
     match runs.last_mut() {
         Some(last) if last["port"] == entry["port"] => *last = entry,
         _ => runs.push(entry),
@@ -2317,6 +2423,9 @@ pub fn apply_known(mut outcome: DiffOutcome, entries: &[Value]) -> DiffOutcome {
     let mut used = vec![false; entries.len()];
     let before = outcome.mismatches.len();
     outcome.mismatches.retain(|m| {
+        if crate::harness::missing_result(m, &outcome.missing) {
+            return true;
+        }
         let mut explained = false;
         for (e, u) in entries.iter().zip(used.iter_mut()) {
             if explains(e, m) {
@@ -2872,6 +2981,59 @@ mod tests {
         assert!(trend(vec![10, 12, 12, 11, 12], 20).stalled);
         assert!(!trend(vec![10, 12, 12, 11, 13], 20).stalled);
         assert!(!trend(vec![20, 20, 20, 20, 20], 20).stalled);
+    }
+
+    #[test]
+    fn replay_profile_includes_effective_options_and_starts_fresh_after_an_unknown_run() {
+        let dir = crate::app::temp_dir("profile-options").unwrap();
+        let mut opts = crate::harness::DiffOptions {
+            crate_dir: &dir,
+            module: None,
+            ignore_key_order: false,
+            node_args: &[],
+            float_tolerance: None,
+        };
+        let profile = |opts: &crate::harness::DiffOptions, device| {
+            comparison_profile(opts, None, &[], "cases", device)
+        };
+        let original = profile(&opts, false);
+        assert_ne!(original, profile(&opts, true));
+        opts.ignore_key_order = true;
+        assert_ne!(original, profile(&opts, false));
+        opts.ignore_key_order = false;
+        opts.float_tolerance = Some(1e-8);
+        assert_ne!(original, profile(&opts, false));
+        let path = dir.join("history");
+        track_in(&path, "old", 1, 3);
+        assert_eq!(track_run(&path, "a", 2, 3, Some(&original)).passed, [2]);
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, format!("{text}broken\n{text}")).unwrap();
+        assert_eq!(track_run(&path, "b", 1, 3, Some(&original)).passed, [2, 1]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn diff_trend_only_compares_the_same_recording_and_permissions() {
+        let dir = crate::app::temp_dir("trend-profile").unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let cases = dir.join(crate::harness::CASES);
+        let run = |name: &str| {
+            std::fs::write(dir.join("src/port.rs"), name).unwrap();
+            track(&dir, 0, 1).unwrap().passed.len()
+        };
+        std::fs::write(&cases, r#"{"fn":"f","args":[1],"ok":1}"#).unwrap();
+        assert_eq!(run("a"), 1);
+        assert_eq!(run("b"), 2);
+        std::fs::write(&cases, r#"{"fn":"f","args":[2],"ok":2}"#).unwrap();
+        assert_eq!(run("c"), 1);
+        let entry = r#"{"fn":"f","args":[2],"actual":{"ok":"secret"},"reason":"review"}"#;
+        std::fs::write(dir.join(KNOWN_DIFFS), entry).unwrap();
+        assert_eq!(run("d"), 1);
+        std::fs::write(dir.join(KNOWN_DIFFS), entry.replace("review", "edited")).unwrap();
+        assert_eq!(run("e"), 2);
+        let file = std::fs::read_to_string(dir.join(HISTORY)).unwrap();
+        assert!(!file.contains("secret"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -4049,7 +4211,13 @@ mod verify_tests {
         for bad in [
             r#"{"fn":"f","args":[]}"#,
             r#"{"fn":"f","args":[],"ok":1,"error":"ambiguous"}"#,
+            r#"{"fn":"f","ok":1}"#,
+            r#"{"fn":"f","args":null,"ok":1}"#,
+            r#"{"fn":"f","args":[],"kwargs":[],"ok":1}"#,
             r#"{"class":"C","ctor":[],"calls":[],"results":[{}]}"#,
+            r#"{"class":"C","calls":[],"results":[{"ok":true}]}"#,
+            r#"{"class":"C","ctor":[],"calls":[{"method":"m"}],"results":[{"ok":true},{"ok":1}]}"#,
+            r#"{"class":"C","ctor":[],"calls":[{"method":" ","args":[]}],"results":[{"error":"bad ctor"}]}"#,
             r#"{"class":"C","ctor":[],"calls":[{"method":"m","args":[]}],"results":[{"ok":true}]}"#,
             "null",
             "{broken",

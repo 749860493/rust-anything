@@ -714,7 +714,15 @@ fn same(expected: &Map<String, Value>, actual: &Map<String, Value>, text: bool) 
 }
 
 pub fn diff(crate_dir: &Path, m: &Manifest) -> Result<DiffOutcome> {
-    let path = crate_dir.join(CASES);
+    crate::harness::with_recording(crate_dir, |input| diff_from(crate_dir, m, input))
+        .map(|(result, _)| result)
+}
+
+pub(crate) fn diff_from(
+    crate_dir: &Path,
+    m: &Manifest,
+    path: std::path::PathBuf,
+) -> Result<DiffOutcome> {
     if !path.exists() {
         bail!(
             "no {CASES} in {} (run `rust-anything record` first)",
@@ -781,7 +789,6 @@ pub fn diff(crate_dir: &Path, m: &Manifest) -> Result<DiffOutcome> {
             outcome.mismatches.push(mismatch);
         }
     }
-    crate::harness::check_counts(crate_dir, &outcome, "Swift driver (diff)")?;
     Ok(outcome)
 }
 

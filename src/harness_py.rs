@@ -302,7 +302,18 @@ pub(crate) fn native_file(crate_dir: &Path, manifest: &Manifest) -> PathBuf {
 }
 
 pub fn diff(crate_dir: &Path, manifest: &Manifest, ignore_key_order: bool) -> Result<DiffOutcome> {
-    let cases = crate_dir.join(CASES);
+    crate::harness::with_recording(crate_dir, |input| {
+        diff_from(crate_dir, manifest, ignore_key_order, input)
+    })
+    .map(|(result, _)| result)
+}
+
+pub(crate) fn diff_from(
+    crate_dir: &Path,
+    manifest: &Manifest,
+    ignore_key_order: bool,
+    cases: std::path::PathBuf,
+) -> Result<DiffOutcome> {
     if !cases.exists() {
         bail!(
             "no {CASES} in {} (run `rust-anything record` first)",

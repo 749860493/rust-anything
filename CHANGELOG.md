@@ -22,10 +22,18 @@
   shrinks. If your last gate saved only a count, review the entries once with
   `--accept-known-diffs N`. The gate prints the number required. An exact exception applies
   only to the listed input and result, including key order. Batch checks keep it exact too.
-- `diff` refuses a recording that changes during replay and driver totals that the mismatches
-  and missing exports cannot explain. Verification checks the outcomes on every line, including
+- `diff` replays a private copy of the recording and rejects persistent edits or driver totals
+  that failures cannot explain. Verification checks inputs and outcomes on every line, including
   appended cases. A class method needs a result from a call that ran. A C export needs at least
   one case the driver can replay against Rust.
+- Missing exports always fail `diff`, even for listed inputs. Missing exports, skipped C calls
+  and edits during replay block automatic changes to `known-failures.txt`. The gate checks the
+  reviewed entries again before saving its baseline.
+- Each reported failure needs its own recorded call. Batch reports must name the right
+  function and index and account for every case. Held-out comparisons and `fuzz --keep`
+  include failures for absent exports. Journal replays check object key order.
+- The stall warning starts fresh when the recording or comparison rules change. Older
+  histories start a new trend on the first full replay after upgrading.
 - Only Python recordings use `$float` for whole floats and the `int-beyond-i64` exception for
   large integers. Float tolerance keeps infinities distinct from finite values. Class exploration
   respects key order and integer differences under tolerance.

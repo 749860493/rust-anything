@@ -241,9 +241,10 @@ fn apply_with(
     compare: impl Fn(&Value, &Value) -> bool,
 ) -> crate::harness::DiffOutcome {
     let before = outcome.mismatches.len();
-    outcome
-        .mismatches
-        .retain(|m| !compare(&m["expected"], &m["actual"]));
+    outcome.mismatches.retain(|m| {
+        crate::harness::missing_result(m, &outcome.missing)
+            || !compare(&m["expected"], &m["actual"])
+    });
     let forgiven = before - outcome.mismatches.len();
     outcome.passed += forgiven;
     outcome.failed = outcome.failed.saturating_sub(forgiven);
