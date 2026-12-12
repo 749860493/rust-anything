@@ -106,6 +106,10 @@ const SHOWN: usize = 20;
 /// The copy of the round's files, under `.rust-anything/`, and the list of which were present.
 const RESTORE_DIR: &str = "fuzz-restore";
 const RESTORE_LIST: &str = "present.txt";
+/// Beside the copy, not in it: what a round that ended writes before it deletes its copy. A copy
+/// it cannot delete (a read-only folder, an immutable file, a volume that went read-only) is left
+/// with this next to it, and [`put_back_locked`] discards such a copy instead of putting it back.
+const RESTORE_FINISHED: &str = "fuzz-restore-finished";
 
 /// Puts `cases.jsonl` and the timed-out list back as they were, also on an error.
 pub(crate) struct Restore(Vec<(PathBuf, Option<Vec<u8>>)>);
@@ -146,16 +150,33 @@ fn restore_dir(crate_dir: &Path) -> PathBuf {
     crate_dir.join(WORK_DIR).join(RESTORE_DIR)
 }
 
+fn restore_finished(crate_dir: &Path) -> PathBuf {
+    crate_dir.join(WORK_DIR).join(RESTORE_FINISHED)
+}
+
 /// A copy of the files a round writes, kept in `.rust-anything/fuzz-restore/` while `fuzz` and
 /// `held-out` run. `Restore` puts them back when the run returns, but a run that is killed
 /// (SIGINT, SIGTERM, a CI timeout) runs no `Drop`: the copy stays, and the next command that
 /// reads the recording puts it back ([`put_back_locked`]). The list of present files is written
 /// last, so a copy without one was still being made and the recording was never touched.
-pub(crate) struct RestorePoint(PathBuf);
+///
+/// A run that does return is not interrupted, and its copy is not the recording's to put back,
+/// even when the run cannot delete the copy: [`RESTORE_FINISHED`] goes down first and stays
+/// beside a copy that outlives the run.
+pub(crate) struct RestorePoint {
+    dir: PathBuf,
+    finished: PathBuf,
+}
 
 impl RestorePoint {
     pub(crate) fn save(crate_dir: &Path) -> Result<Self> {
         let dir = restore_dir(crate_dir);
+        let finished = restore_finished(crate_dir);
+        // Neither the marker nor the list of a copy this crate no longer has says anything about
+        // this round's. The list goes first, so a round stopped in the copy below leaves a copy
+        // without one, which no reader reads as a round's to put back.
+        let _ = std::fs::remove_file(&finished);
+        let _ = std::fs::remove_file(dir.join(RESTORE_LIST));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir)?;
         let mut present = Vec::new();
@@ -169,13 +190,20 @@ impl RestorePoint {
         let list_tmp = dir.join(format!("{RESTORE_LIST}.tmp"));
         std::fs::write(&list_tmp, present.join("\n"))?;
         std::fs::rename(list_tmp, dir.join(RESTORE_LIST))?;
-        Ok(Self(dir))
+        Ok(Self { dir, finished })
     }
 }
 
 impl Drop for RestorePoint {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        // Both are best effort, and the marker is written first: the copy of a round that ends is
+        // not one to put back, so a copy that survives the removal below keeps the marker that
+        // says so, and `put_back_locked` walks over it instead of over the recording.
+        let marked = std::fs::write(&self.finished, "").is_ok();
+        let gone = std::fs::remove_dir_all(&self.dir).is_ok();
+        if marked && gone {
+            let _ = std::fs::remove_file(&self.finished);
+        }
     }
 }
 
@@ -190,12 +218,31 @@ fn file_name(path: &Path) -> String {
 /// recording lock.
 fn put_back_locked(crate_dir: &Path) -> Result<Option<String>> {
     let dir = restore_dir(crate_dir);
+    let finished = restore_finished(crate_dir);
     if !dir.exists() {
+        // A marker of a copy this crate no longer has says nothing about the next copy.
+        let _ = std::fs::remove_file(&finished);
         return Ok(None);
+    }
+    if finished.is_file() {
+        // The round that made this copy ended: it put the recording back itself, and what it kept
+        // is in there now. The copy only outlived the run because the run could not delete it, so
+        // it is not one to put back, and the marker stays for as long as the copy does: a copy
+        // still there without one would read as an interrupted round's.
+        if std::fs::remove_dir_all(&dir).is_ok() {
+            let _ = std::fs::remove_file(&finished);
+        }
+        return Ok(Some(format!(
+            "left {CASES} and its lists as they are: {} is the copy of a `fuzz`, `held-out` or \
+             state exploration run that finished and could not delete it, and putting it back \
+             would undo what that run kept",
+            dir.display()
+        )));
     }
     let Ok(list) = std::fs::read_to_string(dir.join(RESTORE_LIST)) else {
         // The copy was still being made, so the recording was not touched yet.
         std::fs::remove_dir_all(&dir)?;
+        let _ = std::fs::remove_file(&finished);
         return Ok(None);
     };
     for path in round_files(crate_dir) {
@@ -1780,6 +1827,48 @@ mod tests {
         assert!(!cases.exists());
         assert!(!restore_dir(&dir).exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A `--keep` round that ends is over even when it cannot delete its copy (a read-only
+    /// folder, a locked or immutable file, a volume that went read-only): the next reader must
+    /// discard that copy, not put it back over the cases the round kept, and must go on
+    /// discarding it for as long as the copy is there to read.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_a_finished_round_could_not_delete_is_not_put_back() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::app::temp_dir("fuzz-copy-left").unwrap();
+        let recording = dir.join(CASES);
+        let original = "{\"fn\":\"shout\",\"args\":[\"seed\"],\"ok\":\"SEED!\"}\n";
+        let kept = "{\"fn\":\"shout\",\"args\":[\"kept\"],\"ok\":\"KEPT!\"}\n";
+        std::fs::write(&recording, original).unwrap();
+        let point = RestorePoint::save(&dir).unwrap();
+        append_kept(&recording, original.to_string(), kept, Vec::new()).unwrap();
+        let copy = restore_dir(&dir);
+        std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o555)).unwrap();
+        drop(point);
+        let survived = copy.exists();
+        // The read that finds the copy cannot delete it either: it is still there for the read
+        // after that one, which must not read it as an interrupted round's.
+        let first = put_back_locked(&dir).unwrap();
+        let _ = std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o755));
+        let second = put_back_locked(&dir).unwrap();
+        let after = std::fs::read_to_string(&recording).unwrap();
+        let left = copy.exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        if !survived {
+            return; // Running as root: the mode does not keep the folder.
+        }
+        assert!(
+            first.is_some() && second.is_some(),
+            "the copy was there and its round was finished: nothing ignored it"
+        );
+        assert_eq!(
+            after,
+            format!("{original}{kept}"),
+            "the copy of the round before took back the case the round kept"
+        );
+        assert!(!left, "the copy was not gone once it could be deleted");
     }
 
     #[test]
