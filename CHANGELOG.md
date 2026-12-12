@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- C#: a method whose default is a constant of a built-in type, such as `int max = int.MaxValue`
+  or `long min = long.MinValue`, is bridged. The wrapper copies the default as written and can see
+  those constants from any class. Before, the method stayed in C# with "has a default that names
+  `int.MaxValue`, which the wrapper cannot see". `System.Int32.MaxValue` and constants of the
+  original class (`Width`, `Pad.Width`) still keep the method in C# (#2241).
 - Kotlin: a function that takes or returns `UInt`, `ULong`, `UShort` or `UByte` stays in Kotlin
   because "it uses `UInt`, an unsigned type the Java wire cannot carry", not because it "uses the
   class `UInt`". A function that calls it with an `Int`, such as `low(x.toUInt())`, is now bridged,

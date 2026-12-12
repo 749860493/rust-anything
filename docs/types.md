@@ -309,7 +309,8 @@ static property, are left out and their types are not checked.
 
 `ref`, `out`, `in` and `params` parameters and generic methods are refused. So is a parameter whose
 default is not a literal (`int width = Width`): the wrapper is another class and cannot see the
-name. Numbers, strings, `true`, `false`, `null` and `default` are copied as written.
+name. Numbers, strings, `true`, `false`, `null`, `default` and the constants of a built-in type
+(`int.MaxValue`, `long.MinValue`) are copied as written.
 
 ## Ruby
 
