@@ -1094,6 +1094,9 @@ pub fn record_android(opts: &RecordOptions, device: Option<&str>) -> Result<Reco
         decoded,
     } = generate_cases(opts, &manifest)?;
     clear_timed_out(&opts.crate_dir.join(WORK_DIR))?;
+    // What an earlier record on the host left out is not what this one left out: `drops` reads
+    // that count as its own when the driver's progress file says nothing.
+    let _ = std::fs::remove_file(opts.crate_dir.join(WORK_DIR).join(DROPPED));
     let out = crate::android_device::record(opts.crate_dir, &manifest, &cases, device)?;
     crate::recording::stamp_recording(&out, &cases, manifest.language)?;
     if let Some(fingerprint) = &fingerprint {
@@ -1324,6 +1327,52 @@ fn copy_dated(built: &Path, dest: &Path, at: std::time::SystemTime) -> Result<()
         let _ = copy.set_modified(at);
     }
     std::fs::rename(&tmp, dest).with_context(|| format!("installing {}", dest.display()))
+}
+
+/// Installs the recording the Android driver wrote, once it accounts for every input it was given,
+/// the way [`record_cases`] does on the host.
+///
+/// The driver exits 0 having written fewer lines than it was given: it `continue`s on an input
+/// whose arguments do not fit the parameter types the original declares, and on a function or a
+/// class the unit does not hold. Installing that file would make `cases.jsonl` shorter with no word
+/// about it — and `Recorded N cases` would name the smaller N — while the recording that was there
+/// would be gone. `progress` is the file the driver writes as `RUST_ANYTHING_PROGRESS`, so an input
+/// that cannot be called is listed rather than counted as lost; without it the count of lines is
+/// all there is, as for a path that counted nothing ([`drops`]).
+pub(crate) fn install_android_recording(
+    crate_dir: &Path,
+    written: &Path,
+    progress: Option<&str>,
+    dest: &Path,
+    cases: &[Value],
+) -> Result<()> {
+    let (generated, counted) = match progress {
+        Some(progress) => {
+            let text = std::fs::read_to_string(written).unwrap_or_default();
+            let (_, reached, invalid) = progress_counts(progress, 0);
+            let mut dropped = Vec::new();
+            account_for(cases, &text, reached, &invalid, &mut dropped);
+            (cases.len(), dropped)
+        }
+        None => drops(crate_dir, written, cases.len())?,
+    };
+    write_dropped(&crate_dir.join(WORK_DIR), generated, &counted)?;
+    let (inapplicable, dropped): (Vec<DroppedCase>, Vec<DroppedCase>) =
+        counted.into_iter().partition(|d| d.kind == INAPPLICABLE);
+    if !inapplicable.is_empty() {
+        eprintln!(
+            "{} of {generated} generated inputs do not fit the original's parameter types, so it \
+             cannot be called with them: they are not in the recording",
+            inapplicable.len()
+        );
+    }
+    if dropped.len() > allow_dropped(0) {
+        bail!(
+            "{}",
+            dropped_refusal(generated, &dropped, crate_dir, dest.exists())
+        );
+    }
+    install(written, dest)
 }
 
 /// Confirms the port's native library exists before running diff, bench or fuzz against it.
@@ -4182,19 +4231,7 @@ pub(crate) fn record_cases(
         if let Some(d) = &run_dir {
             let _ = std::fs::remove_dir_all(d);
         }
-        let last_started = progress_text
-            .lines()
-            .filter_map(|l| l.split_whitespace().next()?.parse::<usize>().ok())
-            .max();
-        let reached = last_started.map_or(0, |i| (i + 1).saturating_sub(skip));
-        let invalid: std::collections::BTreeSet<usize> = progress_text
-            .lines()
-            .filter_map(|l| {
-                let mut words = l.split_whitespace();
-                let index = words.next()?.parse::<usize>().ok()?;
-                (words.next() == Some("invalid") && index >= skip).then(|| index - skip)
-            })
-            .collect();
+        let (last_started, reached, invalid) = progress_counts(&progress_text, skip);
         let stderr_tail = || {
             let stderr = std::fs::read_to_string(&stderr_path).unwrap_or_default();
             let tail: Vec<&str> = stderr.lines().rev().take(25).collect();
@@ -4282,6 +4319,30 @@ fn after_lines(text: &str, n: usize) -> &str {
         }
     }
     rest
+}
+
+/// What a driver's progress file says: `(last_started, reached, invalid)`. A driver writes `N` as
+/// it starts input N, and `N invalid` when the arguments do not fit the parameter types the
+/// original declares. `skip` is how many inputs were recorded before this attempt, so the counts
+/// are of this attempt's inputs.
+fn progress_counts(
+    progress: &str,
+    skip: usize,
+) -> (Option<usize>, usize, std::collections::BTreeSet<usize>) {
+    let last_started = progress
+        .lines()
+        .filter_map(|l| l.split_whitespace().next()?.parse::<usize>().ok())
+        .max();
+    let reached = last_started.map_or(0, |i| (i + 1).saturating_sub(skip));
+    let invalid: std::collections::BTreeSet<usize> = progress
+        .lines()
+        .filter_map(|l| {
+            let mut words = l.split_whitespace();
+            let index = words.next()?.parse::<usize>().ok()?;
+            (words.next() == Some("invalid") && index >= skip).then(|| index - skip)
+        })
+        .collect();
+    (last_started, reached, invalid)
 }
 
 /// Inputs the last `record` could not record, other than by the time limit.

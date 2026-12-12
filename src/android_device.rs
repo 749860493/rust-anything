@@ -84,6 +84,14 @@ impl Device {
         Ok(())
     }
 
+    /// What the file at `remote` holds, when the driver wrote one: a run that reached no case
+    /// writes no progress, and `adb pull` then fails on a file that is not there. Only the count of
+    /// what the run left out is lost, not the recording.
+    fn pull_if_written(&self, remote: &str, local: &Path) -> Option<String> {
+        self.pull(remote, local).ok()?;
+        std::fs::read_to_string(local).ok()
+    }
+
     fn abi(&self) -> Result<String> {
         let out = adb(
             Some(&self.serial),
@@ -106,14 +114,22 @@ impl Device {
         properties: &[(&str, &str)],
         mode: &str,
         args: &[&str],
+        progress: Option<&str>,
     ) -> Result<()> {
         let q = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
-        // The env assignment must come first: `CLASSPATH=x app_process -D... /system/bin ...`.
-        let mut parts = vec![
-            format!("CLASSPATH={}", q(jar)),
+        // The env assignments must come first: `CLASSPATH=x RUST_ANYTHING_PROGRESS=y app_process
+        // -D... /system/bin ...`.
+        let mut parts = vec![format!("CLASSPATH={}", q(jar))];
+        if let Some(progress) = progress {
+            // Where the driver writes `N` as it starts input N, and `N invalid` when the arguments
+            // do not fit the parameter types the original declares. `record` pulls it back to tell
+            // a short recording from a whole one, as the drivers on the host report it.
+            parts.push(format!("RUST_ANYTHING_PROGRESS={}", q(progress)));
+        }
+        parts.extend([
             "app_process".to_string(),
             "-Dfile.encoding=UTF-8".to_string(),
-        ];
+        ]);
         parts.extend(
             properties
                 .iter()
@@ -333,16 +349,22 @@ pub fn record(
     let remote_targets = device.push(&targets, "targets.json")?;
     let remote_inputs = device.push(&inputs, "cases.json")?;
     let remote_out = format!("{}/out.jsonl", device.dir);
+    let remote_progress = format!("{}/progress", device.dir);
     device.driver(
         &remote_jar,
         &[],
         "record",
         &[&remote_targets, &remote_inputs, &remote_out, "0"],
+        Some(&remote_progress),
     )?;
     let local = work.join("out.jsonl");
     device.pull(&remote_out, &local)?;
+    let progress = device.pull_if_written(&remote_progress, &work.join("progress"));
     let out = crate_dir.join(crate::harness::CASES);
-    crate::harness::install(&local, &out)?;
+    // The driver exits 0 having written fewer lines than it was given, so the file it wrote is
+    // installed only once it accounts for every input: otherwise `cases.jsonl` would come back
+    // shorter with no word about it, and the recording that was there would be gone.
+    crate::harness::install_android_recording(crate_dir, &local, progress.as_deref(), &out, cases)?;
     Ok(out)
 }
 
@@ -433,6 +455,7 @@ pub(crate) fn diff_from(
         &properties,
         "diff",
         &[&remote_targets, &remote_cases, &remote_out, "0"],
+        None,
     )?;
     let local = crate::harness::fresh_result(crate_dir, "diff-android")?;
     device.pull(&remote_out, &local)?;
@@ -473,6 +496,90 @@ mod tests {
         assert_eq!(
             check_language(&manifest).unwrap_err().to_string(),
             "--profile android needs a JVM crate (Java or Kotlin), not TypeScript/JavaScript"
+        );
+    }
+
+    /// A crate folder holding what came off the device (`out.jsonl`) and the `cases.jsonl` a
+    /// previous record left.
+    fn fixture(name: &str, written: &[&str], previous: &[&str]) -> (PathBuf, PathBuf, PathBuf) {
+        let crate_dir =
+            std::env::temp_dir().join(format!("ra-android-record-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&crate_dir);
+        std::fs::create_dir_all(crate_dir.join(crate::harness::WORK_DIR)).unwrap();
+        let pulled = crate_dir.join("out.jsonl");
+        std::fs::write(&pulled, written.join("\n") + "\n").unwrap();
+        let dest = crate_dir.join(crate::harness::CASES);
+        std::fs::write(&dest, previous.join("\n") + "\n").unwrap();
+        (crate_dir, pulled, dest)
+    }
+
+    fn lines(path: &Path) -> Vec<String> {
+        std::fs::read_to_string(path)
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// The driver of `codegen_java.rs` exits 0 after writing a line for only the inputs it could
+    /// call, so what comes back is installed only when it accounts for every input the run was
+    /// given: a shorter recording is refused and the one on disk stays, as on the host.
+    #[test]
+    fn installs_a_device_recording_only_when_it_accounts_for_every_input() {
+        let cases: Vec<Value> = serde_json::from_str(
+            r#"[{"fn":"add","args":[1,2]},{"fn":"add","args":[2,3]},{"fn":"add","args":[3,4]}]"#,
+        )
+        .unwrap();
+        let first = r#"{"fn":"add","args":[1,2],"ok":3,"post":true}"#;
+        let old = r#"{"fn":"add","args":[9,9],"ok":18}"#;
+
+        // One input recorded, one whose arguments did not fit, one not reached: the two that are
+        // missing without a word keep the previous recording.
+        let (crate_dir, pulled, dest) = fixture("short", &[first], &[old]);
+        let error = crate::harness::install_android_recording(
+            &crate_dir,
+            &pulled,
+            Some("0\n1 invalid\n1\n"),
+            &dest,
+            &cases,
+        )
+        .unwrap_err();
+        eprintln!("refused: {error:#}");
+        assert_eq!(
+            lines(&dest),
+            vec![old.to_string()],
+            "the previous recording was kept"
+        );
+
+        // The same three inputs, all reached, with the one that does not fit listed rather than
+        // counted as lost: nothing is missing, so the recording is installed.
+        let written = [
+            r#"{"fn":"add","args":[1,2],"ok":3,"post":true}"#,
+            r#"{"fn":"add","args":[3,4],"ok":7,"post":true}"#,
+        ];
+        let (crate_dir, pulled, dest) = fixture("whole", &written, &[old]);
+        crate::harness::install_android_recording(
+            &crate_dir,
+            &pulled,
+            Some("0\n1 invalid\n2\n"),
+            &dest,
+            &cases,
+        )
+        .unwrap();
+        assert_eq!(lines(&dest), written, "the whole recording was installed");
+
+        // No progress file to read back: the count of lines is all there is, and two inputs that
+        // wrote nothing are still a short recording.
+        let (crate_dir, pulled, dest) = fixture("unread", &[first], &[old]);
+        assert!(
+            crate::harness::install_android_recording(&crate_dir, &pulled, None, &dest, &cases)
+                .is_err()
+        );
+        assert_eq!(
+            lines(&dest),
+            vec![old.to_string()],
+            "the previous recording was kept"
         );
     }
 }
