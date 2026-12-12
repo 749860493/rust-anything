@@ -3223,8 +3223,10 @@ fn map_type(hint: &str, assume_typing_names: bool) -> String {
         }
         _ => (hint, Vec::new()),
     };
-    let qualified = head.trim().strip_prefix("typing.");
-    let head = qualified.unwrap_or(head.trim());
+    let raw_head = head.trim();
+    let typing_qualified = raw_head.strip_prefix("typing.");
+    let abc_qualified = raw_head.strip_prefix("collections.abc.");
+    let head = typing_qualified.or(abc_qualified).unwrap_or(raw_head);
     let arg = |i: usize| {
         args.get(i).map_or_else(
             || "unknown".to_string(),
@@ -3233,7 +3235,9 @@ fn map_type(hint: &str, assume_typing_names: bool) -> String {
     };
     match head {
         "str" => "string".into(),
-        "Text" if qualified.is_some() || assume_typing_names => "string".into(),
+        "Text" if typing_qualified.is_some() || (abc_qualified.is_none() && assume_typing_names) => {
+            "string".into()
+        }
         "int" => "int".into(),
         "float" => "number".into(),
         "bool" => "boolean".into(),
@@ -3282,7 +3286,7 @@ fn map_type(hint: &str, assume_typing_names: bool) -> String {
         "Callable" => "(...args: unknown[]) => unknown".into(),
         "Any" | "object" => "unknown".into(),
         // Tuples, sets, other dicts and named classes cross as JSON.
-        other => other.to_string(),
+        _ => raw_head.to_string(),
     }
 }
 
@@ -4183,6 +4187,36 @@ def mixed(x: Early) -> Later: return x
         assert_eq!(to_ts_type("Literal['a', \"b\"]"), "'a' | 'b'");
         assert!(to_ts_type("Callable[[int], str]").contains("=>"));
         assert_eq!(to_ts_type("tuple[int, int]"), "tuple");
+    }
+
+    #[test]
+    fn maps_collections_abc_hints() {
+        assert_eq!(to_ts_type("collections.abc.Sequence[int]"), "int[]");
+        assert_eq!(to_ts_type("collections.abc.Iterable[str]"), "string[]");
+        assert_eq!(to_ts_type("collections.abc.MutableSequence[int]"), "int[]");
+        assert_eq!(to_ts_type("collections.abc.Collection[str]"), "string[]");
+        assert_eq!(
+            to_ts_type("collections.abc.Mapping[str, float]"),
+            "Record<string, number>"
+        );
+        assert_eq!(
+            to_ts_type("collections.abc.MutableMapping[str, int]"),
+            "Record<string, int>"
+        );
+        assert!(to_ts_type("collections.abc.Callable[[int], str]").contains("=>"));
+        assert_eq!(
+            to_ts_type("collections.abc.Text"),
+            "collections.abc.Text"
+        );
+
+        let src = r#"import collections.abc
+
+def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int]) -> int:
+    return sum(xs)
+"#;
+        let (fns, _) = exports("abc_mod.py", src);
+        assert_eq!(fns[0].params[0].ts_type, "int[]");
+        assert_eq!(fns[0].params[1].ts_type, "Record<string, int>");
     }
 
     #[test]
