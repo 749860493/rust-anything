@@ -221,6 +221,8 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             // The command line the process was started with, and the path of the `node` binary
             // that runs it: a recording holds the record driver's (#2227).
             "process.argv",
+            "process.argv0",
+            "process.execArgv",
             "process.execPath",
             // The five identity calls of `process`, the whole set Node documents beside `pid`
             // (`getuid`, `geteuid`, `getgid`, `getegid`, `getgroups`). Each reads which process is
@@ -1229,8 +1231,10 @@ const WHOLE_MEMBERS: &[&str] = &[
     // `process.pid` is not `process.pidfd` (#1565).
     "process.pid",
     "process.ppid",
-    // `process.argv` is not `process.argv0`, a string Node keeps apart (#2227).
+    // Match the distinct Node fields without catching longer names such as `argvParser`.
     "process.argv",
+    "process.argv0",
+    "process.execArgv",
     "process.execPath",
     // `Randomizer` is not `RandomizerFactory`.
     "Randomizer",
@@ -3230,6 +3234,8 @@ mod tests {
             (Lang::Ts, "function f(x){ return os.tmpdir() + x }"),
             (Lang::Ts, "function f(x){ return process.pid + x }"),
             (Lang::Ts, "function f(x){ return process.argv[1] + x }"),
+            (Lang::Ts, "function f(x){ return process.argv0 + x }"),
+            (Lang::Ts, "function f(x){ return process.execArgv.length + x }"),
             (Lang::Ts, "function f(x){ return process.execPath + x }"),
             (Lang::Ts, "function f(x){ return os.cpus().length * x }"),
             (
@@ -4245,7 +4251,8 @@ function f(): string {
         // are not the running process.
         for code in [
             "function f(x){ return process.pidfd + x }",
-            "function f(x){ return process.argv0 + x }",
+            "function f(x){ return process.argvParser + x }",
+            "function f(x){ return options.process.argv[0] + x }",
             "function f(x){ return process.getuidAll() + x }",
             "function f(x){ return handler.process.getuid() + x }",
             "function f(x){ return registry.process.gid + x }",
