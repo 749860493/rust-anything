@@ -2057,6 +2057,14 @@ fn literal_default(node: Node) -> bool {
         "default_expression" => named_children(node)
             .iter()
             .all(|t| t.kind() == "predefined_type"),
+        // A constant of a built-in type (`int.MaxValue`, `long.MinValue`) is in scope in any class.
+        "member_access_expression" => {
+            node.child_by_field_name("expression")
+                .is_some_and(|e| e.kind() == "predefined_type")
+                && node
+                    .child_by_field_name("name")
+                    .is_some_and(|n| n.kind() == "identifier")
+        }
         "prefix_unary_expression" => {
             let operand = named_children(node);
             operand.len() == 1
@@ -3387,6 +3395,8 @@ mod tests {
                    public static string Name(string @event, int @params = 0) => @event;\n\
                    public static string Lit(int n = 0, string s = \"a\", bool b = false, double d = -1.5, int m = -3, string? t = null, int z = default, long l = 10L, string v = @\"x\\y\") => s;\n\
                    public static int Typed(int n = default(int)) => n;\n\
+                   public static long Caps(int max = int.MaxValue, long min = long.MinValue, byte b = byte.MaxValue) => min;\n\
+                   public static int Qualified(int max = System.Int32.MaxValue) => max;\n\
                    public static int Hidden(System.Collections.Generic.List<int> xs = default(Inner)) => 1;\n\
                    }\n";
         let fns = exports("src/Text/Pad.cs", src);
@@ -3415,6 +3425,12 @@ mod tests {
         assert_eq!(blocker("Name"), None);
         assert_eq!(blocker("Lit"), None);
         assert_eq!(blocker("Typed"), None);
+        // A built-in type's constant is visible from the wrapper; a qualified type name may not be.
+        assert_eq!(blocker("Caps"), None);
+        assert_eq!(
+            blocker("Qualified").as_deref(),
+            Some("has a default that names `System.Int32.MaxValue`, which the wrapper cannot see")
+        );
         assert!(
             blocker("Hidden")
                 .as_deref()

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- C#: a method whose default is a constant of a built-in type, such as `int max = int.MaxValue`
+  or `long min = long.MinValue`, is bridged. The wrapper copies the default as written and can see
+  those constants from any class. Before, the method stayed in C# with "has a default that names
+  `int.MaxValue`, which the wrapper cannot see". `System.Int32.MaxValue` and constants of the
+  original class (`Width`, `Pad.Width`) still keep the method in C# (#2241).
 - Docs: the stdout bullet of "What a call is compared on" in how-it-works names every call `record`
   keeps as `stdout`: Ruby `printf`, `putc` and `p`, Kotlin `print`, PHP `vprintf` and C#
   `Console.Out` were missing. A new `tests/printers_doc.rs` fails when a printer is added to the
