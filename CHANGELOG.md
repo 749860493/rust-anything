@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `doctor` and `build --profile android` name `ANDROID_NDK_HOME` (or `ANDROID_NDK_ROOT`) when it
+  points at a folder that is not a usable NDK, and say to point it at an installed NDK or unset it.
+  Before, the error named only the path (#2261).
 - `doctor` says when `mcpServers` in a Claude Code, Cursor or Gemini CLI settings file is there but
   is not an object (`[]`, a string, `null`): the row is `unknown` and its fix makes `mcpServers` an
   object (`{}`) before `setup --agent ...`. Before, the row said there was no `rust-anything`

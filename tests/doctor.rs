@@ -360,3 +360,38 @@ fn agent_settings_with_mcp_servers_not_an_object_are_named() {
         "{cursor}"
     );
 }
+
+#[test]
+fn a_stale_android_ndk_home_error_names_the_variable() {
+    let dir = std::env::temp_dir().join(format!("rust-anything-doctor-ndk-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let home = dir.join("home");
+    let old_ndk = dir.join("old-ndk");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&old_ndk).unwrap();
+
+    let out = common::cli()
+        .args(["doctor", "--json"])
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("ANDROID_NDK_HOME", &old_ndk)
+        .env_remove("ANDROID_NDK_ROOT")
+        .env_remove("ANDROID_HOME")
+        .env_remove("ANDROID_SDK_ROOT")
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let ndk = report["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "Android NDK")
+        .unwrap();
+    assert_eq!(ndk["status"], "missing", "{ndk}");
+    let detail = ndk["detail"].as_str().unwrap();
+    assert!(detail.starts_with("ANDROID_NDK_HOME"), "{ndk}");
+    assert!(detail.contains("is not a usable Android NDK"), "{ndk}");
+    assert!(detail.contains("unset it"), "{ndk}");
+}
