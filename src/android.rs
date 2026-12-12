@@ -402,7 +402,7 @@ fn installed_targets(crate_dir: &Path) -> Option<Vec<String>> {
 fn expected_symbols(crate_dir: &Path) -> Result<Vec<String>> {
     let lib = std::fs::read_to_string(crate_dir.join("src/lib.rs"))
         .with_context(|| format!("reading {}/src/lib.rs", crate_dir.display()))?;
-    let symbols: Vec<String> = lib
+    let symbols: Vec<String> = code_only(&lib)
         .lines()
         .filter_map(|line| {
             let at = line.find("extern \"system\" fn Java_")?;
@@ -420,6 +420,78 @@ fn expected_symbols(crate_dir: &Path) -> Result<Vec<String>> {
         );
     }
     Ok(symbols)
+}
+
+/// `text` without its comments and raw strings: an entry point that appears in one of those is not
+/// a function the crate declares, and reading it as one refuses a library that is missing nothing.
+/// Ordinary string literals stay, because the declaration's own `"system"` is one and no
+/// `"`-delimited literal can hold that signature unescaped.
+fn code_only(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if (chars[i], chars.get(i + 1).copied()) == ('/', Some('/')) {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+        } else if (chars[i], chars.get(i + 1).copied()) == ('/', Some('*')) {
+            // Block comments nest, so this counts them rather than stopping at the first `*/`.
+            let mut depth = 1;
+            i += 2;
+            while i < chars.len() && depth > 0 {
+                match (chars[i], chars.get(i + 1).copied()) {
+                    ('/', Some('*')) => {
+                        depth += 1;
+                        i += 2;
+                    }
+                    ('*', Some('/')) => {
+                        depth -= 1;
+                        i += 2;
+                    }
+                    (c, _) => {
+                        if c == '\n' {
+                            out.push('\n');
+                        }
+                        i += 1;
+                    }
+                }
+            }
+        } else if let Some(end) = (chars[i] == 'r')
+            .then(|| raw_string_end(&chars, i))
+            .flatten()
+        {
+            out.extend(chars[i..end].iter().filter(|c| **c == '\n'));
+            i = end;
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Just past the raw string that starts at `at` (`r"` or `r#"`, closed by a matching `"` and as
+/// many `#`), or `None` when no raw string starts there.
+fn raw_string_end(chars: &[char], at: usize) -> Option<usize> {
+    let mut i = at + 1;
+    let mut hashes = 0;
+    while chars.get(i) == Some(&'#') {
+        hashes += 1;
+        i += 1;
+    }
+    if chars.get(i) != Some(&'"') {
+        return None;
+    }
+    i += 1;
+    while i < chars.len() {
+        if chars[i] == '"' && (0..hashes).all(|h| chars.get(i + 1 + h) == Some(&'#')) {
+            return Some(i + 1 + hashes);
+        }
+        i += 1;
+    }
+    // An unterminated raw string runs to the end, as the compiler reports it.
+    Some(chars.len())
 }
 
 /// Runs a build tool with the same timeout and output cap as the rest of the tool.
@@ -630,6 +702,30 @@ mod tests {
         assert_eq!(
             check_symbols(&dir, Abi::Arm64, &nm, Path::new("libfake.so")).unwrap(),
             1
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_entry_point_in_a_comment_or_a_string_is_not_declared() {
+        let dir = std::env::temp_dir().join(format!("ra-declared-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let lib = [
+            "pub extern \"system\" fn Java_com_example_Add_add() {}",
+            "    // pub extern \"system\" fn Java_com_example_Add_line_comment() {}",
+            "    /// pub extern \"system\" fn Java_com_example_Add_doc_comment() {}",
+            "    /* pub extern \"system\" fn Java_com_example_Add_block_comment() {} */",
+            "    /*",
+            "     * pub extern \"system\" fn Java_com_example_Add_block_line() {}",
+            "     */",
+            "    const HELP: &str = r#\"extern \"system\" fn Java_com_example_Add_string\"#;",
+        ]
+        .join("\n");
+        std::fs::write(dir.join("src/lib.rs"), lib).unwrap();
+        assert_eq!(
+            expected_symbols(&dir).unwrap(),
+            vec!["Java_com_example_Add_add".to_string()]
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }
