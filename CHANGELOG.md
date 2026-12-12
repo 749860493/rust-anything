@@ -32,6 +32,10 @@
 - Each reported failure needs its own recorded call. Batch reports must name the right
   function and index and account for every case. Held-out comparisons and `fuzz --keep`
   include failures for absent exports. Journal replays check object key order.
+- Node, Python, Ruby and PHP read the replay input before loading the port. Node, Python and
+  Ruby report one-based `case_number` values for mismatches, so a keyword argument and a
+  positional dictionary can display alike without causing `fuzz --keep` to save the wrong call.
+  `record --inputs` rejects blank method names before replacing a class recording.
 - The stall warning starts fresh when the recording or comparison rules change. Older
   histories start a new trend on the first full replay after upgrading.
 - Only Python recordings use `$float` for whole floats and the `int-beyond-i64` exception for

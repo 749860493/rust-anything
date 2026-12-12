@@ -1542,7 +1542,7 @@ pub fn unknown_field_message(field: &str) -> String {
 
 /// A function has one outcome. A class whose constructor throws can have
 /// scheduled method calls with no results, because they never ran.
-pub(crate) fn class_result(step: &Value) -> bool {
+fn class_result(step: &Value) -> bool {
     match (step.get("ok"), step.get("error")) {
         (Some(_), None) => true,
         (None, Some(error)) => error.is_string() || error.is_object(),
@@ -1558,17 +1558,19 @@ pub(crate) fn function_result(case: &Value) -> bool {
         == 1
 }
 
-/// Only a scheduled call with an input can be replayed by the class drivers.
-pub(crate) fn class_schedule(case: &Value) -> bool {
+/// Apply the same input contract before recording and when checking an existing schedule.
+pub(crate) fn valid_method_call(call: &Value) -> bool {
+    call["method"]
+        .as_str()
+        .is_some_and(|m| !m.trim().is_empty())
+        && call["args"].is_array()
+}
+
+fn class_schedule(case: &Value) -> bool {
     case["ctor"].is_array()
-        && case["calls"].as_array().is_some_and(|calls| {
-            calls.iter().all(|call| {
-                call["method"]
-                    .as_str()
-                    .is_some_and(|m| !m.trim().is_empty())
-                    && call["args"].is_array()
-            })
-        })
+        && case["calls"]
+            .as_array()
+            .is_some_and(|calls| calls.iter().all(valid_method_call))
 }
 
 pub(crate) fn outcome_problem(case: &Value) -> Option<&'static str> {

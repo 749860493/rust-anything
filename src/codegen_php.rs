@@ -419,6 +419,8 @@ const DRIVER_PHP: &str = r#"namespace {
 
     \ini_set('display_errors', 'stderr');
     [, $mode, $targetsPath, $casesPath, $outPath, $minMs] = $argv;
+    // Load replay inputs before any Composer or port initialization runs.
+    $recorded = $mode === 'diff' ? rust_anything_lines($casesPath) : [];
     $autoload = \getenv('RUST_ANYTHING_PHP_AUTOLOAD');
     if ($autoload !== false && $autoload !== '') {
         $ported = \getenv('RUST_ANYTHING_PHP_PORTED');
@@ -580,7 +582,7 @@ const DRIVER_PHP: &str = r#"namespace {
             break;
         case 'diff':
             $summary = ['total' => 0, 'passed' => 0, 'failed' => 0, 'missing' => [], 'mismatches' => [], 'legacy_cases' => 0];
-            foreach (rust_anything_lines($casesPath) as $c) {
+            foreach ($recorded as $c) {
                 $summary['total']++;
                 $target = $targets[$c['fn']] ?? null;
                 if (!\is_string($target) || !\is_callable($target)) {

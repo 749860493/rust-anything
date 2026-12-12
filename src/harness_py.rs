@@ -1089,6 +1089,9 @@ def same_effects(expected, actual, before, now, sort):
 
 
 def diff(cases_path, out_path, package_dir, name, key_order, sources_path=None, error_text="classes"):
+    # Read the whole input before loading the port, including module initialization.
+    with open(cases_path, encoding="utf-8") as stream:
+        recorded = stream.readlines()
     mod = native(package_dir, name)
     # The original's packages stay importable, as they are in the app: a port raises the
     # original's own exception classes by importing them (`Err("pkg.errors.Bad: ...")`).
@@ -1102,7 +1105,7 @@ def diff(cases_path, out_path, package_dir, name, key_order, sources_path=None, 
     summary = {"total": 0, "passed": 0, "failed": 0, "missing": [], "mismatches": [], "legacy_cases": 0, "empty_writes": 0}
     progress = os.environ.get("RUST_ANYTHING_PROGRESS")
     progress = os.open(progress, os.O_WRONLY | os.O_APPEND | os.O_CREAT) if progress else None
-    for index, line in enumerate(open(cases_path, encoding="utf-8")):
+    for index, line in enumerate(recorded):
         if not line.strip():
             continue
         c = json.loads(line)
@@ -1157,7 +1160,7 @@ def diff(cases_path, out_path, package_dir, name, key_order, sources_path=None, 
             if "error" in expected and "error" in actual:
                 for side in (expected, actual):
                     side.setdefault("error_type", error_type(side["error"]))
-            summary["mismatches"].append({"fn": name_, "args": shown_args(c), "expected": expected, "actual": actual})
+            summary["mismatches"].append({"case_number": summary["total"], "fn": name_, "args": shown_args(c), "expected": expected, "actual": actual})
     if progress is not None:
         os.write(progress, b"end\n")
     json.dump(summary, open(out_path, "w", encoding="utf-8"), ensure_ascii=False)
@@ -1435,6 +1438,17 @@ out["empty_stdout_omitted"] = "stdout" not in empty_stdout
 module = types.SimpleNamespace(both=lambda: (sys.stdout.write(chr(0xDFFF)), chr(0xD800))[1])
 both = m.run_case(module, {"fn": "both", "args": []})
 out["stdout_and_return_surrogates"] = both["ok"] == {"$utf16": [0xD800]} and both["fx"]["stdout"] == "\ufffd"
+# The two calls display identically. Only the keyword call should be kept.
+import pathlib
+cases = pathlib.Path(sys.argv[1]).with_name("cases.jsonl")
+report = cases.with_name("diff.json")
+calls = [{"fn":"f", "args":[{"scale":2}], "ok":0},
+         {"fn":"f", "args":[], "kwargs":{"scale":2}, "ok":0}]
+cases.write_text("\n\n".join(map(json.dumps, calls)), encoding="utf-8")
+m.native = lambda *_: types.SimpleNamespace(f=lambda *args, **kw: int(bool(kw)))
+m.diff(cases, report, None, "sample", "keep")
+verdict = json.loads(report.read_text(encoding="utf-8"))
+out["keyword_position"] = verdict["failed"] == 1 and verdict["mismatches"][0]["case_number"] == 2
 print(json.dumps(out))
 "#;
         let output = Command::new(python().unwrap())

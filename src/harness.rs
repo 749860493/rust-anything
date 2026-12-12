@@ -117,7 +117,8 @@ pub struct DiffOutcome {
     pub failed: usize,
     /// Exports the Rust module does not provide.
     pub missing: Vec<String>,
-    /// The first mismatches: `{ fn, args, expected, actual }`.
+    /// The first mismatches: `{ fn, args, expected, actual }`. Drivers can also
+    /// report `case_number`, the one-based position among nonblank cases.
     pub mismatches: Vec<Value>,
     /// Mismatches `known-diffs.jsonl` explains, counted in `passed`.
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -582,8 +583,7 @@ pub(crate) fn parse_inputs(
                 );
             };
             for (n, call) in calls.iter().enumerate() {
-                let named = call["method"].as_str().is_some_and(|m| !m.is_empty());
-                if !named || !call["args"].is_array() {
+                if !crate::recording::valid_method_call(call) {
                     bail!(
                         "{}: \"calls\"[{n}] must be {{\"method\": name, \"args\": [..]}}",
                         at(i + 1)
@@ -2516,11 +2516,18 @@ fn only_functions(
     cases_text: &str,
     functions: &[String],
 ) -> Result<DiffOutcome> {
+    outcome.mismatches.retain(|m| case_named(m, functions));
+    outcome.missing.retain(|name| functions.contains(name));
+    let mut failures = ReplayFailures::new(&outcome, "filtered replay")?;
+    let mut failed = 0;
     let mut chosen = Vec::new();
     let mut others: BTreeMap<String, usize> = BTreeMap::new();
-    for line in cases_text.lines().filter(|l| !l.is_empty()) {
+    for line in cases_text.lines().filter(|l| !l.trim().is_empty()) {
         let case: Value = parse_deep(line)?;
+        // Driver case numbers refer to the full replay, even for a filtered report.
+        let mismatch = failures.take(&case)?;
         if case_named(&case, functions) {
+            failed += usize::from(mismatch);
             chosen.push(case);
         } else {
             let name = case["fn"]
@@ -2529,13 +2536,6 @@ fn only_functions(
                 .unwrap_or("?");
             *others.entry(name.to_string()).or_default() += 1;
         }
-    }
-    outcome.mismatches.retain(|m| case_named(m, functions));
-    outcome.missing.retain(|name| functions.contains(name));
-    let mut failures = ReplayFailures::new(&outcome, "filtered replay")?;
-    let mut failed = 0;
-    for case in &chosen {
-        failed += usize::from(failures.take(case)?);
     }
     outcome.total = chosen.len();
     outcome.failed = failed;
@@ -4518,17 +4518,21 @@ pub(crate) fn read_result(crate_dir: &Path, out: &Path, what: &str) -> Result<Di
     Ok(outcome)
 }
 
-/// Consume one recorded input per reported failure. Match the driver's wire
-/// representation, including key order and integer precision. Some drivers
-/// list missing exports only once, without any per-call mismatch.
+/// Consume one recorded input per reported failure. A one-based case number
+/// disambiguates inputs with identical display arguments, e.g. Python keyword
+/// calls and positional dictionaries. Older drivers still use the exact wire
+/// representation, including key order and integer precision.
 pub(crate) struct ReplayFailures<'a> {
     pending: std::collections::HashMap<Vec<u8>, Vec<usize>>,
     missing: BTreeMap<&'a str, bool>,
+    by_number: BTreeMap<usize, (usize, &'a Value)>,
+    position: usize,
 }
 
 impl<'a> ReplayFailures<'a> {
     pub(crate) fn new(outcome: &'a DiffOutcome, what: &str) -> Result<Self> {
         let mut pending = std::collections::HashMap::new();
+        let mut by_number = BTreeMap::new();
         for (i, m) in outcome.mismatches.iter().enumerate() {
             let name = m["fn"].as_str().or_else(|| m["class"].as_str());
             anyhow::ensure!(
@@ -4539,31 +4543,74 @@ impl<'a> ReplayFailures<'a> {
                 "{what} wrote incomplete mismatch {}: expected name, args, expected and actual",
                 i + 1
             );
-            pending
-                .entry(serde_json::to_vec(&(name, &m["args"]))?)
-                .or_insert_with(Vec::new)
-                .push(i + 1);
+            if let Some(number) = m.get("case_number") {
+                let n = number
+                    .as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .filter(|&n| n > 0 && n <= outcome.total)
+                    .with_context(|| {
+                        format!("{what} wrote an invalid case number for mismatch {}", i + 1)
+                    })?;
+                anyhow::ensure!(
+                    by_number.insert(n, (i + 1, m)).is_none(),
+                    "{what} reported case {n} twice"
+                );
+            } else {
+                pending
+                    .entry(serde_json::to_vec(&(name, &m["args"]))?)
+                    .or_insert_with(Vec::new)
+                    .push(i + 1);
+            }
         }
+        anyhow::ensure!(
+            pending.is_empty() || by_number.is_empty(),
+            "{what} mixed numbered and unnumbered mismatches"
+        );
         let missing = outcome
             .missing
             .iter()
             .map(|n| (n.as_str(), false))
             .collect();
-        Ok(Self { pending, missing })
+        Ok(Self {
+            pending,
+            missing,
+            by_number,
+            position: 0,
+        })
     }
 
     pub(crate) fn take(&mut self, case: &Value) -> Result<bool> {
-        if self.pending.is_empty() && self.missing.is_empty() {
+        if self.by_number.is_empty() && self.pending.is_empty() && self.missing.is_empty() {
             return Ok(false);
         }
-        let (name, args) = crate::fuzz::case_mismatch_input(case);
-        let mismatch = !self.pending.is_empty()
-            && self
-                .pending
+        self.position += 1;
+        let name = case["fn"]
+            .as_str()
+            .or_else(|| case["class"].as_str())
+            .context("replay case without a name")?;
+        let mismatch = if let Some((i, m)) = self.by_number.remove(&self.position) {
+            // Position identifies the exact call, even when two calls have the
+            // same display arguments. Check the displayed input as well, allowing
+            // for JS re-encoding 1.0 as 1 and reordering numeric property names.
+            let (_, args) = crate::fuzz::case_mismatch_input(case);
+            anyhow::ensure!(
+                m["fn"].as_str().or_else(|| m["class"].as_str()) == Some(name)
+                    && (m["args"] == *args
+                        || crate::fuzz::norm(&m["args"]) == crate::fuzz::norm(&args)),
+                "mismatch {i} does not describe recorded case {}",
+                self.position
+            );
+            true
+        } else if !self.pending.is_empty() {
+            let (_, args) = crate::fuzz::case_mismatch_input(case);
+            self.pending
                 .get_mut(&serde_json::to_vec(&(name, args.as_ref()))?)
                 .and_then(Vec::pop)
-                .is_some();
-        if let Some(seen) = name.as_str().and_then(|n| self.missing.get_mut(n)) {
+                .is_some()
+        } else {
+            false
+        };
+        if let Some(seen) = self.missing.get_mut(name) {
             *seen = true;
             return Ok(true);
         }
@@ -4634,6 +4681,9 @@ fn check_counts_against(
         "{what} reported {} skipped cases but {CASES} accounts for {skipped}",
         outcome.not_rerun
     );
+    if let Some((i, _)) = failures.by_number.values().next() {
+        bail!("{what} reported mismatch {i} without a corresponding replayed case in {CASES}");
+    }
     if let Some(i) = failures.pending.values().flatten().min() {
         bail!("{what} reported mismatch {i} without a corresponding unused input in {CASES}");
     }
@@ -5461,9 +5511,10 @@ import { openSync, readFileSync, writeFileSync, writeSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
 const [modulePath, casesPath, outPath, keyOrder, errorText] = process.argv.slice(2)
+// Consume the checked input before any port initialization runs.
+const cases = readFileSync(casesPath, 'utf8').split('\n').filter(l => l.trim()).map(l => JSON.parse(l))
 const loaded = await import(pathToFileURL(modulePath).href)
 const mod = { ...(loaded.default && typeof loaded.default === 'object' ? loaded.default : {}), ...loaded }
-const cases = readFileSync(casesPath, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l))
 const summary = { total: cases.length, passed: 0, failed: 0, missing: [], mismatches: [], untyped_errors: 0, legacy_cases: 0 }
 const scenario = async (Class, c) => {
   const results = []
@@ -5513,7 +5564,7 @@ for (const [index, c] of cases.entries()) {
     }
     else {
       summary.failed++
-      summary.mismatches.push({ fn: c.class, args: [c.ctor, c.calls], expected: c.results, actual: got })
+      summary.mismatches.push({ case_number: index + 1, fn: c.class, args: [c.ctor, c.calls], expected: c.results, actual: got })
     }
     continue
   }
@@ -5560,7 +5611,7 @@ for (const [index, c] of cases.entries()) {
   }
   else {
     summary.failed++
-    summary.mismatches.push({ fn: c.fn, args: c.args, expected, actual })
+    summary.mismatches.push({ case_number: index + 1, fn: c.fn, args: c.args, expected, actual })
   }
 }
 if (progress !== null) writeSync(progress, 'end\n')
@@ -6161,6 +6212,35 @@ name = \"x\"
         out.not_rerun = 2;
         assert!(super::check_counts(&dir, &out, "test").is_err());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn reported_case_numbers_separate_a_keyword_call_from_a_positional_object() {
+        use serde_json::json;
+        let out = super::DiffOutcome {
+            total: 2,
+            mismatches: vec![
+                json!({"fn":"f","case_number":2,"args":[{"scale":2}],"expected":{"ok":0},"actual":{"ok":1}}),
+            ],
+            ..Default::default()
+        };
+        let positional = json!({"fn":"f","args":[{"scale":2}]});
+        let keyword = json!({"fn":"f","args":[],"kwargs":{"scale":2}});
+        let mut failures = super::ReplayFailures::new(&out, "test").unwrap();
+        assert!(!failures.take(&positional).unwrap());
+        assert!(failures.take(&keyword).unwrap());
+        assert!(!failures.take(&keyword).unwrap());
+
+        let mut invalid = out;
+        invalid.mismatches.push(invalid.mismatches[0].clone());
+        assert!(super::ReplayFailures::new(&invalid, "test").is_err());
+        invalid.mismatches[1]["case_number"] = json!(3);
+        assert!(super::ReplayFailures::new(&invalid, "test").is_err());
+        invalid.mismatches[1]
+            .as_object_mut()
+            .unwrap()
+            .remove("case_number");
+        assert!(super::ReplayFailures::new(&invalid, "test").is_err());
     }
 
     #[test]

@@ -604,18 +604,8 @@ pub(crate) fn exports_without_case(manifest: &Manifest, cases: &[UnitCase]) -> V
 
 /// The case `key` (`fn` or `class`) names `name` and has a recorded result.
 fn is_call(value: &Value, key: &str, name: &str) -> bool {
-    if value.get(key).and_then(Value::as_str) != Some(name) {
-        return false;
-    }
-    if key == "fn" {
-        return crate::recording::outcome_problem(value).is_none();
-    }
-    value.get("fn").is_none()
-        && crate::recording::class_schedule(value)
-        && value["results"]
-            .as_array()
-            .and_then(|r| r.first())
-            .is_some_and(crate::recording::class_result)
+    value.get(key).and_then(Value::as_str) == Some(name)
+        && crate::recording::outcome_problem(value).is_none()
 }
 
 /// The class case calls the method `method` (or `full`, its full name).
@@ -833,6 +823,7 @@ mod tests {
             assert!(!is_call(&json!({"class":"C","results":bad}), "class", "C"));
         }
         for results in [
+            json!([{"ok":true}]),
             json!([{"error":"ctor failed"},{"ok":1}]),
             json!([{"ok":true},{}]),
             json!([{"ok":true},null]),
@@ -840,6 +831,7 @@ mod tests {
             let case =
                 json!({"class":"C","ctor":[],"calls":[{"method":"a","args":[]}],"results":results});
             assert!(!aligned(&case), "{case}");
+            assert!(!is_call(&case, "class", "C"), "{case}");
         }
         assert!(aligned(
             &json!({"class":"C","ctor":[],"calls":[{"method":"a","args":[]}],"results":[{"ok":true},{"error":"oops"}]})

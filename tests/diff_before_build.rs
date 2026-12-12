@@ -638,30 +638,58 @@ fn replay_uses_the_checked_bytes_even_if_a_temporary_edit_is_undone() {
     if !common::have("node") {
         return;
     }
-    let dir = bridged_ts("temporary-edit", Kind::Napi);
-    let port = dir.join("edit.cjs");
-    let cases = dir.join(harness::CASES);
-    let old = r#"{"fn":"count","args":["x"],"ok":1}"#;
-    std::fs::write(&cases, old).unwrap();
+    for (label, path) in [
+        (
+            "live",
+            "require('node:path').join(__dirname, 'cases.jsonl')",
+        ),
+        ("snapshot", "process.argv[3]"),
+    ] {
+        let dir = bridged_ts(&format!("temporary-edit-{label}"), Kind::Napi);
+        let port = dir.join("edit.cjs");
+        let cases = dir.join(harness::CASES);
+        let old = r#"{"fn":"count","args":["x"],"ok":1}"#;
+        std::fs::write(&cases, old).unwrap();
+        std::fs::write(
+            &port,
+            r#"
+            const fs = require('node:fs');
+            const file = INPUT;
+            const original = fs.readFileSync(file, 'utf8');
+            fs.writeFileSync(file, original.replace('"ok":1', '"ok":2'));
+            exports.count = () => {
+                fs.writeFileSync(file, original);
+                return 2;
+            }
+            "#
+            .replace("INPUT", path),
+        )
+        .unwrap();
+        let result = diff_module(&dir, &port).unwrap();
+        assert_eq!(std::fs::read_to_string(&cases).unwrap(), old);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!((result.passed, result.failed), (0, 1), "{label}");
+        assert_eq!(result.mismatches[0]["expected"]["ok"], 1);
+    }
+}
+
+#[test]
+fn javascript_number_formatting_does_not_hide_a_real_mismatch() {
+    if !common::have("node") {
+        return;
+    }
+    let dir = bridged_ts("decimal-replay", Kind::Napi);
+    let port = dir.join("count.cjs");
     std::fs::write(
-        &port,
-        r#"
-        const fs = require('node:fs');
-        const file = require('node:path').join(__dirname, 'cases.jsonl');
-        const original = fs.readFileSync(file, 'utf8');
-        fs.writeFileSync(file, original.replace('"ok":1', '"ok":2'));
-        exports.count = () => {
-            fs.writeFileSync(file, original);
-            return 2;
-        }
-    "#,
+        dir.join(harness::CASES),
+        r#"{"fn":"count","args":[1.0],"ok":0}"#,
     )
     .unwrap();
+    std::fs::write(&port, "exports.count = () => 5").unwrap();
     let result = diff_module(&dir, &port).unwrap();
-    assert_eq!(std::fs::read_to_string(&cases).unwrap(), old);
     std::fs::remove_dir_all(dir).unwrap();
     assert_eq!((result.passed, result.failed), (0, 1));
-    assert_eq!(result.mismatches[0]["expected"]["ok"], 1);
+    assert_eq!(result.mismatches[0]["actual"]["ok"], 5);
 }
 
 #[test]
