@@ -21,7 +21,8 @@ shows how 504 extra inputs caught 63 mismatches in a deliberately changed port.
 - Refresh generated bridges and re-record when source fingerprints change.
   Go packages now consider sibling files, build constraints and defined types.
   Re-record Python exceptions to distinguish classes in different modules and
-  compare their constructor arguments. Old text-only records lack those details.
+  compare arguments that were recorded separately. Use qualified names for
+  custom exceptions. Old text-only records lack those details.
 
 ### Contributor fixes
 
@@ -33,7 +34,10 @@ shows how 504 extra inputs caught 63 mismatches in a deliberately changed port.
 - C bridges refuse packed or conflicting layouts and unsupported output pointer
   assignments. PHP keyed arrays keep their integer keys during generation.
 - Shadow journal entries work as replay inputs. Fuzzing keeps newly recorded
-  cases when cleanup fails. The bundled agent guides now have offline checks.
+  cases when cleanup fails.
+- [Raúl Jiménez](https://github.com/Elecash) audited the agent guides and added
+  [SkillUnit](https://skillunit.dev) checks for the sections most likely to fall
+  behind the CLI. The 15 checked sections include the verification commands.
 - See the [bridge audit](https://github.com/erkamyaman/rust-anything/blob/main/docs/batch-2026-12/README.md)
   for the original reports and reproduction commands.
 

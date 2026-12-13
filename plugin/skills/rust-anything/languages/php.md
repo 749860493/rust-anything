@@ -6,8 +6,9 @@ with scalar, string, list and associative array parameters. The port takes by-re
 parameters (`int &$n`) as `&mut`. Callables, class parameters, `...$args` and generators
 stay in PHP.
 
-The bridge also exports public static methods of a single `final` class declared in a file
-without top-level code such as `require` or `define`. The class cannot have a constructor,
+The bridge also exports public static methods of a single `final` class. The file must have
+no other declarations (including top-level functions) or executable code such as `require`
+or `define`. The class cannot have a constructor,
 public instance methods, static or public properties, public constants, inheritance,
 interfaces or trait `use`. Even with `--keep`, one unsupported public static method keeps
 the entire class in PHP. Private and protected helpers, whether static or instance methods,

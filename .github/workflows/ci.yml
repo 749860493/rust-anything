@@ -68,6 +68,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Check the agent guides against CLI help
         run: node --test scripts/skillunit/cli-proof.test.mjs
+      - name: Check SkillUnit target blocks
+        working-directory: scripts/skillunit
+        run: npm ci --ignore-scripts && npm run proof
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
