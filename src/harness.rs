@@ -559,8 +559,11 @@ pub(crate) fn module_path(opts: &RecordOptions, manifest: &Manifest, file: &str)
 }
 
 /// Fields an input line may hold besides the ones a recorded case has: what exploration and
-/// `fuzz --generator` pass through, and the module `parse_inputs` adds.
-const INPUT_FIELDS: [&str; 3] = ["snapshot", "ignore", "module"];
+/// `fuzz --generator` pass through, the module `parse_inputs` adds, and what a shadow journal
+/// adds to each line it writes (`expected`, `actual`, `at`). A journal line is an input line, so
+/// `record --inputs` reads it and drops the journal's own fields; keeping them would make the
+/// new case carry an outcome and a timestamp no recorder wrote.
+const INPUT_FIELDS: [&str; 6] = ["snapshot", "ignore", "module", "expected", "actual", "at"];
 
 /// Cases from lines in the `record --inputs` format (`{"fn": .., "args": [..]}`, `kwargs`, and
 /// `class` lines), each checked against the unit and given its module. `at(n)` names line `n`
@@ -596,7 +599,7 @@ pub(crate) fn parse_inputs(
                 json!({ "source": "inputs", "line": i + 1 }),
             );
         }
-        if let Some(n) = oversized_integer(line) {
+        if let Some(n) = oversized_input_integer(line, &case)? {
             bail!(
                 "{}: {n} is an integer beyond 64 bits and would be read as a float: write \
                  {{\"$int\": \"{n}\"}} for a Python or Ruby integer, or {n}.0 for the float",
@@ -614,6 +617,11 @@ pub(crate) fn parse_inputs(
                  `ctor` and `calls` (a line of a recording is read too)",
                 at(i + 1)
             );
+        }
+        if let Some(map) = case.as_object_mut() {
+            for field in JOURNAL_FIELDS {
+                map.remove(field);
+            }
         }
         if let Some(class) = case["class"].as_str() {
             let Some(c) = manifest.classes.iter().find(|c| c.name == class) else {
@@ -920,7 +928,7 @@ pub fn record_exploring(
         restore_recording(&out, previous);
         bail!(
             "{}",
-            dropped_refusal(generated, &dropped, opts.crate_dir, had_previous)
+            dropped_refusal(generated, &dropped, opts.crate_dir, had_previous, "")
         );
     }
     if !inapplicable.is_empty() {
@@ -1076,12 +1084,13 @@ fn dropped_refusal(
     dropped: &[DroppedCase],
     crate_dir: &Path,
     had_previous: bool,
+    profile: &str,
 ) -> String {
     let mut text = dropped_message(generated, dropped);
     let _ = write!(
         text,
         "\nChange the original or the inputs so each one records. To accept the loss, run \
-         `rust-anything record {} --allow-dropped {}`. {}",
+         `rust-anything record {}{profile} --allow-dropped {}`. {}",
         crate::app::cli_path(crate_dir),
         dropped.len(),
         if had_previous {
@@ -1128,6 +1137,15 @@ pub(crate) fn record_with(
 /// Records on a connected Android device: the cases are generated here, the original Kotlin
 /// runs under ART, and the results come back as the same `cases.jsonl`.
 pub fn record_android(opts: &RecordOptions, device: Option<&str>) -> Result<RecordOutcome> {
+    record_android_allowing(opts, device, 0)
+}
+
+/// Record on Android with the same explicit drop allowance as the host.
+pub fn record_android_allowing(
+    opts: &RecordOptions,
+    device: Option<&str>,
+    allowed: usize,
+) -> Result<RecordOutcome> {
     anyhow::ensure!(
         !opts.sandbox,
         "`--sandbox` runs the original on this machine; it does not apply to `--profile android`"
@@ -1145,19 +1163,25 @@ pub fn record_android(opts: &RecordOptions, device: Option<&str>) -> Result<Reco
         decoded,
     } = generate_cases(opts, &manifest)?;
     clear_timed_out(&opts.crate_dir.join(WORK_DIR))?;
-    let out = crate::android_device::record(opts.crate_dir, &manifest, &cases, device)?;
+    let (out, counted) =
+        crate::android_device::record_allowing(opts.crate_dir, &manifest, &cases, device, allowed)?;
+    let (inapplicable, dropped): (Vec<_>, Vec<_>) =
+        counted.into_iter().partition(|d| d.kind == INAPPLICABLE);
     crate::recording::stamp_recording(&out, &cases, manifest.language)?;
     if let Some(fingerprint) = &fingerprint {
-        // The original ran in the device's zone, which this machine's says nothing about.
         crate::recording::save_recorded_from(
             opts.crate_dir,
             &manifest,
             fingerprint,
             None,
-            serde_json::json!({ "time_zone": null, "locale": null, "sources": true }),
+            serde_json::json!({ "time_zone": null, "locale": null, "sources": true,
+                "generated": cases.len(), "dropped": dropped.len(), "inapplicable": inapplicable.len() }),
         )?;
     }
     let mut outcome = summarize(opts, &out, traps, regex_functions, None)?;
+    outcome.generated = cases.len();
+    outcome.inapplicable = inapplicable.len();
+    outcome.dropped = dropped;
     outcome.nested = nested;
     outcome.decoded = decoded;
     Ok(outcome)
@@ -1377,6 +1401,71 @@ fn copy_dated(built: &Path, dest: &Path, at: std::time::SystemTime) -> Result<()
         let _ = copy.set_modified(at);
     }
     std::fs::rename(&tmp, dest).with_context(|| format!("installing {}", dest.display()))
+}
+
+/// Only this run's device output and progress are evidence. The host's previous
+/// `dropped.json` and timeouts may belong to a different set of inputs.
+pub(crate) fn install_android_recording(
+    crate_dir: &Path,
+    written: &Path,
+    progress: Option<&str>,
+    dest: &Path,
+    cases: &[Value],
+    allowed: usize,
+) -> Result<Vec<DroppedCase>> {
+    let text = std::fs::read_to_string(written)?;
+    let generated = cases.len();
+    let (_, reached, invalid) = progress.map_or_else(
+        || (None, generated, std::collections::BTreeSet::new()),
+        |log| progress_counts(log, 0),
+    );
+    let mut count = 0;
+    for (i, line) in text.lines().enumerate() {
+        let row = parse_recorded(written, i + 1, line)?;
+        anyhow::ensure!(
+            row.is_object()
+                && (row.get("ok").is_some()
+                    || row.get("error").is_some()
+                    || row.get("results").is_some()),
+            "invalid Android outcome at line {}",
+            i + 1
+        );
+        count += 1;
+    }
+    anyhow::ensure!(
+        reached <= generated && count + invalid.len() <= reached,
+        "Android output disagrees with input count or progress"
+    );
+    let mut counted = Vec::new();
+    account_for(cases, &text, reached, &invalid, &mut counted);
+    let (inapplicable, dropped): (Vec<_>, Vec<_>) = counted
+        .iter()
+        .cloned()
+        .partition(|d| d.kind == INAPPLICABLE);
+    if !inapplicable.is_empty() {
+        eprintln!(
+            "{} of {generated} generated inputs do not fit the original's parameter types, so it \
+             cannot be called with them: they are not in the recording",
+            inapplicable.len()
+        );
+    }
+    if dropped.len() > allow_dropped(allowed) {
+        bail!(
+            "{}",
+            dropped_refusal(
+                generated,
+                &dropped,
+                crate_dir,
+                dest.exists(),
+                " --profile android"
+            )
+        );
+    }
+    refuse_recorded_secrets(written, None, unicode_env())?;
+    anyhow::ensure!(!crate::mcp::cancelled(), "Android recording was cancelled");
+    write_dropped(&crate_dir.join(WORK_DIR), generated, &counted)?;
+    install(written, dest)?;
+    Ok(counted)
 }
 
 /// Confirms the port's native library exists before running diff, bench or fuzz against it.
@@ -3611,6 +3700,21 @@ pub fn trap_args(
             }
             continue;
         }
+        // A bare Ruby Hash is an open string-keyed map. Keep the object boundary
+        // cases (key order and wide integers) without passing it an array.
+        if p.ts_type.trim() == "Record<string, unknown>" {
+            for value in trap_values(&RType::Json)
+                .into_iter()
+                .filter(Value::is_object)
+            {
+                if base[i] != value {
+                    let mut args = base.to_vec();
+                    args[i] = value;
+                    out.push(args);
+                }
+            }
+            continue;
+        }
         let structured = t.contains_json() && !matches!(t, RType::Json);
         let any = matches!(p.ts_type.trim(), "any" | "unknown" | "object" | "Object");
         if structured || (matches!(t, RType::Json) && !any) {
@@ -3852,6 +3956,9 @@ fn args_for(
         // that does not, so error paths get recorded too.
         let structured = |rng: &mut Rng| {
             let s = shape::parse(&p.ts_type);
+            if integer_record(&s).is_some() {
+                return shaped(&s, types, rng, 0);
+            }
             if s != Shape::BigInt && !built_in_class(&s, types, 0) && rng.below(100) < 15 {
                 value(&RType::Json, rng)
             } else {
@@ -4036,8 +4143,34 @@ const REGEXPS: &[(&str, &str)] = &[
     ("[\\s,]+", "y"),
 ];
 
+// A PHP array<int, T> uses JSON object keys, but its callers supply integers.
+fn integer_record(s: &Shape) -> Option<&Shape> {
+    if let Shape::Ref(name, args) = s
+        && name == "Record"
+        && let [Shape::Ref(key, params), item] = args.as_slice()
+        && key == "int"
+        && params.is_empty()
+    {
+        return Some(item);
+    }
+    None
+}
+
 /// A value that fits a TS shape. Named types resolve against `types`; recursion stops at a depth.
 pub(crate) fn shaped(s: &Shape, types: &[LocalType], rng: &mut Rng, depth: usize) -> Value {
+    if depth < 6
+        && let Some(item) = integer_record(s)
+    {
+        let keys = ["0", "1", "-1", "2", "10", "42"];
+        let mut map = serde_json::Map::new();
+        for _ in 0..rng.below(5) {
+            map.insert(
+                keys[rng.below(keys.len())].to_owned(),
+                shaped(item, types, rng, depth + 1),
+            );
+        }
+        return Value::Object(map);
+    }
     match s {
         Shape::Str => value(&RType::Str, rng),
         Shape::Num => value(&RType::F64, rng),
@@ -4374,19 +4507,7 @@ pub(crate) fn record_cases(
         if let Some(d) = &run_dir {
             let _ = std::fs::remove_dir_all(d);
         }
-        let last_started = progress_text
-            .lines()
-            .filter_map(|l| l.split_whitespace().next()?.parse::<usize>().ok())
-            .max();
-        let reached = last_started.map_or(0, |i| (i + 1).saturating_sub(skip));
-        let invalid: std::collections::BTreeSet<usize> = progress_text
-            .lines()
-            .filter_map(|l| {
-                let mut words = l.split_whitespace();
-                let index = words.next()?.parse::<usize>().ok()?;
-                (words.next() == Some("invalid") && index >= skip).then(|| index - skip)
-            })
-            .collect();
+        let (last_started, reached, invalid) = progress_counts(&progress_text, skip);
         let stderr_tail = || {
             let stderr = std::fs::read_to_string(&stderr_path).unwrap_or_default();
             let tail: Vec<&str> = stderr.lines().rev().take(25).collect();
@@ -4474,6 +4595,30 @@ fn after_lines(text: &str, n: usize) -> &str {
         }
     }
     rest
+}
+
+/// What a driver's progress file says: `(last_started, reached, invalid)`. A driver writes `N` as
+/// it starts input N, and `N invalid` when the arguments do not fit the parameter types the
+/// original declares. `skip` is how many inputs were recorded before this attempt, so the counts
+/// are of this attempt's inputs.
+fn progress_counts(
+    progress: &str,
+    skip: usize,
+) -> (Option<usize>, usize, std::collections::BTreeSet<usize>) {
+    let last_started = progress
+        .lines()
+        .filter_map(|l| l.split_whitespace().next()?.parse::<usize>().ok())
+        .max();
+    let reached = last_started.map_or(0, |i| i.saturating_add(1).saturating_sub(skip));
+    let invalid: std::collections::BTreeSet<usize> = progress
+        .lines()
+        .filter_map(|l| {
+            let mut words = l.split_whitespace();
+            let index = words.next()?.parse::<usize>().ok()?;
+            (words.next() == Some("invalid") && index >= skip).then(|| index - skip)
+        })
+        .collect();
+    (last_started, reached, invalid)
 }
 
 /// Inputs the last `record` could not record, other than by the time limit.
@@ -5910,6 +6055,40 @@ mod tests {
     }
 
     #[test]
+    fn php_integer_maps_generate_sparse_integer_keys() {
+        let p = crate::ts::exports::Param {
+            name: "xs".into(),
+            ts_type: crate::lang::php::php_to_ts("array<int, int>"),
+            ..Default::default()
+        };
+        let mut rng = super::Rng::new(42);
+        let mut sparse = false;
+        for _ in 0..100 {
+            let args = super::args_for(std::slice::from_ref(&p), &[], &mut rng);
+            let obj = args[0].as_object().unwrap();
+            assert!(obj.keys().all(|k| k.parse::<i64>().is_ok()));
+            sparse |= obj.contains_key("42");
+        }
+        assert!(sparse);
+    }
+
+    #[test]
+    fn bare_ruby_hash_keeps_object_traps() {
+        let p = crate::ts::exports::Param {
+            name: "h".into(),
+            ts_type: crate::lang::ruby::yard_to_ts("Hash"),
+            ..Default::default()
+        };
+        let traps = super::trap_args(&[p], &[json!({})], false);
+        assert!(traps.iter().all(|args| args[0].is_object()));
+        assert!(
+            traps
+                .iter()
+                .any(|args| args[0]["n"] == json!(9_007_199_254_740_993i64))
+        );
+    }
+
+    #[test]
     fn a_go_fixed_size_array_gets_its_length_and_one_wrong_length_trap() {
         let f = crate::ts::exports::ExportedFn {
             name: "Rev".into(),
@@ -5977,13 +6156,13 @@ mod tests {
         ];
         let dir = std::path::Path::new("rust/calc-rs");
         let command = "`rust-anything record rust/calc-rs --allow-dropped 2`";
-        let kept = super::dropped_refusal(25, &dropped, dir, true);
+        let kept = super::dropped_refusal(25, &dropped, dir, true, "");
         assert!(kept.contains(command), "{kept}");
         assert!(
             kept.ends_with("The previous cases.jsonl was kept."),
             "{kept}"
         );
-        let first = super::dropped_refusal(25, &dropped, dir, false);
+        let first = super::dropped_refusal(25, &dropped, dir, false, "");
         assert!(first.contains(command), "{first}");
         assert!(!first.contains("previous"), "{first}");
         assert!(first.ends_with("No cases.jsonl was written."), "{first}");
@@ -7746,6 +7925,27 @@ mod unknown_name_tests {
     }
 
     #[test]
+    fn journal_results_are_discarded_before_checking_integer_precision() {
+        let m = unit(&["scale"], &[], &[]);
+        let opts = RecordOptions {
+            crate_dir: Path::new("."),
+            count: 0,
+            inputs: None,
+            module: None,
+            resolve_from: None,
+            node_args: &[],
+            sandbox: false,
+        };
+        let line = r#"{"fn":"scale","expected":{"ok":18446744073709552000},"actual":[18446744073709552000],"at":18446744073709552000,"args":[1]}"#;
+        let cases = parse_inputs(&opts, &m, line, |i| i.to_string()).unwrap();
+        assert_eq!(cases[0]["args"], json!([1]));
+        assert!(JOURNAL_FIELDS.iter().all(|k| cases[0].get(*k).is_none()));
+        let bad = line.replace("[1]", r#"[{"expected":18446744073709552001}]"#);
+        let err = parse_inputs(&opts, &m, &bad, |i| i.to_string()).unwrap_err();
+        assert!(err.to_string().contains("18446744073709552001"), "{err}");
+    }
+
+    #[test]
     fn an_input_line_with_a_field_nothing_reads_is_refused_with_its_line() {
         let m = unit(&["scale"], &["Counter"], &[]);
         let opts = RecordOptions {
@@ -8312,6 +8512,22 @@ mod verdict_tests {
         assert_eq!(speed_phrase(0.15), "6.7x slower");
         assert_eq!(speed_phrase(0.12), "8.3x slower");
     }
+}
+
+const JOURNAL_FIELDS: [&str; 3] = ["expected", "actual", "at"];
+
+/// Preserve the exact number tokens until validation. Only rescan by field
+/// when a journal outcome could have triggered the warning.
+fn oversized_input_integer<'a>(line: &'a str, case: &Value) -> Result<Option<&'a str>> {
+    let first = oversized_integer(line);
+    if first.is_none() || !JOURNAL_FIELDS.iter().any(|key| case.get(*key).is_some()) {
+        return Ok(first);
+    }
+    let fields: BTreeMap<String, &serde_json::value::RawValue> = serde_json::from_str(line)?;
+    Ok(fields
+        .into_iter()
+        .filter(|(k, _)| !JOURNAL_FIELDS.contains(&k.as_str()))
+        .find_map(|(_, v)| oversized_integer(v.get())))
 }
 
 /// The first integer on a JSON line that neither `i64` nor `u64` holds: serde_json reads one as

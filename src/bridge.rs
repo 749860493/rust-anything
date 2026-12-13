@@ -1327,9 +1327,9 @@ impl RType {
             return Self::Json;
         }
         if let Some(inner) = ts.strip_suffix("[]") {
-            return Self::Vec(Box::new(Self::from_ts(
-                inner.trim_start_matches('(').trim_end_matches(')'),
-            )));
+            // Only from_ts can tell whether parentheses enclose the entire
+            // element. Trimming both ends independently breaks nested arrays.
+            return Self::Vec(Box::new(Self::from_ts(inner)));
         }
         for wrapper in ["Array<", "ReadonlyArray<"] {
             if let Some(inner) = ts.strip_prefix(wrapper).and_then(|t| t.strip_suffix('>')) {
@@ -2771,6 +2771,16 @@ pub fn bridge(opts: &Options) -> Result<Outcome> {
 /// `bridge`, naming `batch` as the caller spells it: `--batch` on the command line, `batch` for
 /// the MCP tool.
 pub fn bridge_as(opts: &Options, batch_flag: &str) -> Result<Outcome> {
+    bridge_selected(opts, batch_flag, None)
+}
+
+/// `go` profiles one function. For Go packages, retain all sibling declarations
+/// and effects for analysis, then apply the selection to the eligible exports.
+pub(crate) fn bridge_profiled(opts: &Options, function: &str) -> Result<Outcome> {
+    bridge_selected(opts, "--batch", Some(function))
+}
+
+fn bridge_selected(opts: &Options, batch_flag: &str, function: Option<&str>) -> Result<Outcome> {
     let explicit_name = opts.name.as_deref().map(validate_crate_name).transpose()?;
     let root = crate::walk::resolve_root(opts.root)?;
     let lang = opts
@@ -2791,10 +2801,14 @@ pub fn bridge_as(opts: &Options, batch_flag: &str) -> Result<Outcome> {
             .map(|u| {
                 let mut one = u.clone();
                 one.id = wanted.to_string();
-                one.files = vec![wanted.to_string()];
-                // Only the selected file's own errors count when it is bridged on its own.
-                one.parse_errors = usize::from(u.parse_error_files.iter().any(|f| f == wanted));
-                one.parse_error_files.retain(|f| f == wanted);
+                // A Go file is not buildable on its own: its package is the unit, so the whole
+                // unit's files stay, and a type in a sibling file is still visible.
+                if lang != crate::lang::Lang::Go {
+                    one.files = vec![wanted.to_string()];
+                    // Only the selected file's own errors count when it is bridged on its own.
+                    one.parse_errors = usize::from(u.parse_error_files.iter().any(|f| f == wanted));
+                    one.parse_error_files.retain(|f| f == wanted);
+                }
                 one
             })
     };
@@ -2872,15 +2886,44 @@ pub fn bridge_as(opts: &Options, batch_flag: &str) -> Result<Outcome> {
     } else {
         crate::lang::csharp::UnitAliasCollisions::default()
     };
+    // A Go package shares its types across files, so every file is read with its siblings.
+    let mut go_package_texts = std::collections::BTreeMap::new();
+    let mut skipped_go = Vec::new();
+    if lang == crate::lang::Lang::Go {
+        for file in &unit.files {
+            match std::fs::read_to_string(root.join(file)) {
+                Ok(text) => {
+                    go_package_texts.insert(file, crate::recording::strip_enable_blocks(text));
+                }
+                Err(e) if opts.force => {
+                    skipped_go.push(format!("Skipped Go source `{file}` under --force: {e}"))
+                }
+                Err(e) => return Err(e).with_context(|| format!("reading {file}")),
+            }
+        }
+    }
+    let mut go_exports = crate::lang::go::package_exports(
+        go_package_texts
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.as_str(), true)),
+    );
     // The files of a unit share barrels and workspace packages: parse each once.
     let mut type_cache = TypeCache::default();
     for file in &unit.files {
         if file.ends_with(".vue") || file.ends_with(".svelte") || file.ends_with(".astro") {
             continue;
         }
-        let text = crate::recording::strip_enable_blocks(
-            std::fs::read_to_string(root.join(file)).with_context(|| format!("reading {file}"))?,
-        );
+        let text = if lang == crate::lang::Lang::Go {
+            let Some(text) = go_package_texts.get(file) else {
+                continue;
+            };
+            text.clone()
+        } else {
+            crate::recording::strip_enable_blocks(
+                std::fs::read_to_string(root.join(file))
+                    .with_context(|| format!("reading {file}"))?,
+            )
+        };
         if lang != crate::lang::Lang::Ts {
             let (functions, foreign_classes) = if lang == crate::lang::Lang::Csharp {
                 (
@@ -2891,31 +2934,15 @@ pub fn bridge_as(opts: &Options, batch_flag: &str) -> Result<Outcome> {
                     ),
                     Vec::new(),
                 )
+            } else if lang == crate::lang::Lang::Go {
+                (go_exports.remove(file).unwrap_or_default(), Vec::new())
             } else {
                 crate::lang::exports(lang, file, &text)
             };
             if lang == crate::lang::Lang::Php {
                 php_functions.extend(functions);
             } else {
-                foreign.extend(functions.iter().cloned());
-                for f in functions {
-                    // The overloads of one name (Java, Kotlin, C#) stay in the original together:
-                    // one name in one file, not two exports that would replace each other, whether
-                    // they stay for being overloaded or because `--keep` names them.
-                    let overload = f.blocker.as_deref() == Some(crate::lang::OVERLOADED);
-                    match keep_reason(&opts.keep, &f.name).or_else(|| js_only_reason(&f, &[])) {
-                        Some(_)
-                            if overload
-                                && !kept_overloads.insert((f.name.clone(), f.file.clone())) => {}
-                        Some(reason) => js_only.push(JsOnly {
-                            name: f.name,
-                            file: f.file,
-                            line: f.line,
-                            reason,
-                        }),
-                        None => exports.push(f),
-                    }
-                }
+                foreign.extend(functions);
             }
             for class in foreign_classes {
                 match keep_reason(&opts.keep, &class.name)
@@ -2972,7 +2999,29 @@ pub fn bridge_as(opts: &Options, batch_flag: &str) -> Result<Outcome> {
             }
         }
     }
+    // Java's nested methods can share a wire name with a top-level export in
+    // another file. Resolve all receivers before deciding which methods stay.
+    if lang == crate::lang::Lang::Java {
+        crate::lang::java::qualify_clashing_methods(&mut foreign);
+    }
+    for f in foreign.iter().cloned() {
+        // The overloads of one name (Java, Kotlin, C#) stay in the original together:
+        // one name in one file, not two exports that would replace each other, whether
+        // they stay for being overloaded or because `--keep` names them.
+        let overload = f.blocker.as_deref() == Some(crate::lang::OVERLOADED);
+        match keep_reason(&opts.keep, &f.name).or_else(|| js_only_reason(&f, &[])) {
+            Some(_) if overload && !kept_overloads.insert((f.name.clone(), f.file.clone())) => {}
+            Some(reason) => js_only.push(JsOnly {
+                name: f.name,
+                file: f.file,
+                line: f.line,
+                reason,
+            }),
+            None => exports.push(f),
+        }
+    }
     if lang == crate::lang::Lang::Php {
+        crate::lang::php::resolve_unit_readers(&root, &mut php_functions);
         crate::lang::php::qualify_clashing_methods(&mut php_functions);
         foreign.extend(php_functions.iter().cloned());
         // A PHP class lives in one file: its methods get their reasons together, so one method
@@ -3013,6 +3062,18 @@ pub fn bridge_as(opts: &Options, batch_flag: &str) -> Result<Outcome> {
                 file: f.file,
                 line: f.line,
                 reason,
+            });
+        }
+    }
+    if lang == crate::lang::Lang::Go
+        && let Some(selected) = function
+    {
+        for f in exports.extract_if(.., |f| f.file != wanted || f.name != selected) {
+            js_only.push(JsOnly {
+                name: f.name,
+                file: f.file,
+                line: f.line,
+                reason: "not hot in the profiled run; `go` ports one function".into(),
             });
         }
     }
@@ -3187,8 +3248,9 @@ pub fn bridge_as(opts: &Options, batch_flag: &str) -> Result<Outcome> {
             .map(|outcome| with_parse_warning(outcome, unit.parse_errors));
     }
     if kind == Kind::Ffi {
-        return bridge_ffi(&manifest, &on_disk, &crate_dir, &js_only)
-            .map(|outcome| with_parse_warning(outcome, unit.parse_errors));
+        let mut outcome = bridge_ffi(&manifest, &on_disk, &crate_dir, &js_only)?;
+        outcome.notes.extend(skipped_go);
+        return Ok(with_parse_warning(outcome, unit.parse_errors));
     }
     let port = codegen::port_rs(&manifest);
     let fns = codegen::parse_port(&port);
@@ -4865,6 +4927,8 @@ mod tests {
         assert_eq!(RType::from_ts("string").rust(), "String");
         assert_eq!(RType::from_ts("readonly string[]").rust(), "Vec<String>");
         assert_eq!(RType::from_ts("Array<number>").rust(), "Vec<f64>");
+        let nested = crate::lang::php::php_to_ts("list<list<?int>>");
+        assert_eq!(RType::from_ts(&nested).rust(), "Vec<Vec<Option<i64>>>");
         assert_eq!(
             RType::from_ts("string | undefined").rust(),
             "Option<String>"

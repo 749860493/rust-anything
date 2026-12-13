@@ -2,11 +2,66 @@
 
 ## Unreleased
 
+## 6.0.0 (2026-12-13)
+
+### Check what a passing replay covers
+
+Use `coverage` to find gaps, `mutate` to test a trusted JS/TS N-API port against
+deliberate mistakes, `confidence` to review the evidence and `next` to choose a
+follow-up. The [Three-rs walkthrough](https://github.com/erkamyaman/rust-anything/blob/main/docs/examples/three-rs/README.md)
+shows how 504 extra inputs caught 63 mismatches in a deliberately changed port.
+
+### Upgrading from 5.x
+
+- Re-run a full replay and gate to refresh old local evidence. Review any count-only
+  exception baseline once before accepting individual differences.
+- For Rust library integrations, update struct literals for the new fields on
+  `Next`, `GateOutcome`, `ShadowOutcome`, `ReplayOutcome` and `Fallback`.
+  The detailed entries below describe the added evidence and counters.
+- Refresh generated bridges and re-record when source fingerprints change.
+  Go packages now consider sibling files, build constraints and defined types.
+  Re-record Python exceptions to distinguish classes in different modules and
+  compare arguments that were recorded separately. Use qualified names for
+  custom exceptions. Refresh and rebuild generated Python bridges for the new
+  replay helper. Re-record `OSError` cases to include filenames. Old text-only
+  records lack those details.
+
+- The npm CLI includes the five supported binaries in one download again.
+  This increases the download size and also works with `--omit=optional`.
+  For a smaller download, choose your platform from the GitHub release.
+
+### Contributor fixes
+
+- Android recording checks the current device output before installing it. Both
+  the CLI and MCP honor an explicit allowance for dropped inputs. JNI checks
+  parse Rust declarations, ignoring signatures in examples and comments.
+- Python ports preserve more exception classes and arguments. Java exports
+  include static methods in records, interfaces, enums and nested types.
+- C bridges refuse packed or conflicting layouts and unsupported output pointer
+  assignments. PHP keyed arrays keep their integer keys during generation.
+- Shadow journal entries work as replay inputs. Fuzzing keeps newly recorded
+  cases when cleanup fails.
+- [Raúl Jiménez](https://github.com/Elecash) audited the agent guides and added
+  [SkillUnit](https://skillunit.dev) checks for the sections most likely to fall
+  behind the CLI. The 15 checked sections include the verification commands.
+- See the [bridge audit](https://github.com/erkamyaman/rust-anything/blob/main/docs/batch-2026-12/README.md)
+  for the original reports and reproduction commands.
+
+### Detailed changes
+
+- Kotlin: a function that reads a property through another property's getter (`val a get() = b`,
+  `val b get() = System.currentTimeMillis()`) stays in Kotlin, as one that reads the effectful
+  property directly already did. A parameter or the function's own name no longer counts as a read.
+- Java: a blank `static final` field set in a `static { ... }` initializer from the clock, the
+  environment or another machine-dependent source stays in Java, as one initialized in its
+  declaration already did.
+- Python: a `Literal["User"]` return hint no longer keeps a function in Python as if it returned
+  a `User` instance, and a nested class's public attributes no longer block its outer class.
 - `analyze` explains runtime order, dependencies, state and boundary risks. It defers
   broken candidates and names both sources of colliding exports.
 - `coverage` inspects input gaps and `mutate` tests whether a trusted JS/TS N-API
   recording catches changes to the port. `confidence` summarizes current evidence
-  and `next` gives one reviewable step. [Guide](docs/verification-confidence.md).
+  and `next` gives one reviewable step. [Guide](https://github.com/erkamyaman/rust-anything/blob/main/docs/verification-confidence.md).
 - Existing local receipts need a fresh full replay and gate for the new summaries.
   Rust callers constructing `analyze::Next` or `gate::GateOutcome` with literals
   should include `plan` or `held_out` and `replay_id` respectively.
@@ -53,6 +108,28 @@
   restored json-server replay. Run `python3 scripts/replay-proof.py` from the repository
   root to check the published results against the current CLI and saved responses.
 
+- TypeScript and JavaScript: `bridge` and `analyze` also recognize `process.argv0` and
+  `process.execArgv` as reads of process state (#2178).
+- Python: `bridge` and `analyze` also recognize `sys.orig_argv` and wildcard imports of
+  the command line and interpreter path as reads of process state (#2177).
+- C#: a method whose default is a constant of a built-in type, such as `int max = int.MaxValue`
+  or `long min = long.MinValue`, is bridged. The wrapper copies the default as written and can see
+  those constants from any class. Before, the method stayed in C# with "has a default that names
+  `int.MaxValue`, which the wrapper cannot see". `System.Int32.MaxValue` and constants of the
+  original class (`Width`, `Pad.Width`) still keep the method in C# (#2241).
+- Kotlin: a function that takes or returns `UInt`, `ULong`, `UShort` or `UByte` stays in Kotlin
+  because "it uses `UInt`, an unsigned type the Java wire cannot carry", not because it "uses the
+  class `UInt`". A function that calls it with an `Int`, such as `low(x.toUInt())`, is now bridged,
+  as a caller of a `Char` function already was. Before, the class reason kept every caller in
+  Kotlin too (#2242).
+- How it works' "Switch a port on and off" names C with PHP, C# and Swift as the languages `enable`
+  explains a manual switch for, and its table has a row for running a C unit in Rust alone: link
+  the crate's static library in place of the C objects (#2238).
+- Java and Kotlin: a standard JVM call written with its full package, such as
+  `java.lang.System.getenv()`, Java's `java.util.Arrays.sort()` or Kotlin's
+  `kotlin.random.Random.nextInt()`, keeps its effect visible. Before, the package hid the call and
+  the function was ported as pure; a class under another package (`com.acme.System`) still is not
+  read as the standard one (#2293).
 - `rules` and every agent prompt read a hand-written `rust/RULES.md` saved with a byte-order mark
   or as UTF-16 (Notepad, PowerShell 5's `>`), as the other hand-edited files are read. Before, the
   mark hid the first rule and a UTF-16 file read as no rules (#2258).
@@ -126,7 +203,7 @@
 - TS/JS: a function that reads `process.argv` or `process.execPath` stays in TS/JS, and `analyze`
   lists it as reading shared state, like Python's `sys.argv` and `sys.executable` already did.
   Before, `bridge` scaffolded it and the recording held the record driver's command line or this
-  machine's `node` path. `process.argv0` is not matched (#2227).
+  machine's `node` path.
 - C: a function that calls `mkstemp()` or `mkdtemp()` stays in C, and `analyze` lists it under
   clock and random numbers, like Go's `os.CreateTemp()` already did. Each call fills the template's
   `XXXXXX` with random characters, so no port could match its one recorded case (#2229).

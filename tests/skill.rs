@@ -479,6 +479,49 @@ fn the_languages_shadow_refuses_are_named_where_the_docs_tell_you_to_run_it() {
 }
 
 #[test]
+fn the_languages_enable_refuses_are_named_where_the_docs_tell_you_how_to_switch() {
+    let dir = std::env::temp_dir().join(format!("ra-enable-refusals-{}", std::process::id()));
+    let docs = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs/how-it-works.md"),
+    )
+    .unwrap();
+    let paragraph = docs
+        .split("## Switch a port on and off")
+        .nth(1)
+        .and_then(|rest| rest.trim_start().split("\n\n").next())
+        .expect("how-it-works.md has a Switch a port on and off section");
+    for (language, name, advice) in [
+        ("c", "C", "link time"),
+        ("php", "PHP", ".php"),
+        ("csharp", "C#", ".cs"),
+        ("swift", "Swift", ".swift"),
+    ] {
+        let crate_dir = dir.join(language);
+        std::fs::create_dir_all(&crate_dir).unwrap();
+        std::fs::write(
+            crate_dir.join(rust_anything::bridge::MANIFEST),
+            format!(
+                r#"{{"schema": "rust-anything/bridge@1", "root": ".", "unit": "a", "language": "{language}", "kind": "ffi", "crate_name": "a-rs", "exports": []}}"#
+            ),
+        )
+        .unwrap();
+        let manifest = rust_anything::bridge::Manifest::load(&crate_dir).unwrap();
+        let reason = rust_anything::enable::supported_in(&crate_dir, &manifest)
+            .unwrap_err()
+            .to_string();
+        assert!(reason.contains(advice), "{name}: {reason}");
+        assert!(
+            paragraph
+                .split(|c: char| !(c.is_alphanumeric() || c == '#'))
+                .any(|word| word == name),
+            "the first paragraph of Switch a port on and off does not name {name}: {paragraph}"
+        );
+    }
+    assert!(paragraph.contains("C at link time"), "{paragraph}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn the_skill_names_every_language_profile_refuses() {
     use rust_anything::lang::Lang;
     let dir = std::env::temp_dir().join(format!("ra-profile-refusals-{}", std::process::id()));

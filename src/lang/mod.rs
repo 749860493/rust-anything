@@ -300,11 +300,12 @@ pub fn reads_app_state(what: &str) -> String {
 }
 
 /// Whether `reason` says the export depends on state the original owns: an object of a class,
-/// app state, the clock or the default locale.
+/// app state, the environment, the clock or the default locale.
 pub fn holds_state(reason: &str) -> bool {
     is_uses_class(reason)
         || [
             "reads app state (",
+            "reads the environment (",
             "reads the clock (",
             "reads the default locale (",
         ]

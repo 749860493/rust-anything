@@ -2,7 +2,7 @@
 //! static` methods of public classes with Java types mapped into the TS-like type dialect.
 //! A unit is a package (a folder).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use anyhow::Result;
@@ -496,7 +496,7 @@ fn java_to_ts_inner(t: &str, in_param: bool) -> Result<String, String> {
         return Err(format!("uses a wildcard `{t}`"));
     }
     if let Some(inner) = t.strip_suffix("[]") {
-        return java_to_ts_inner(inner, in_param).map(|i| format!("{i}[]"));
+        return java_to_ts_inner(inner, in_param).map(|i| list_of(&i));
     }
     let (head, args) = match t.find('<') {
         Some(i) if t.ends_with('>') => (&t[..i], split_top(&t[i + 1..t.len() - 1])),
@@ -516,21 +516,9 @@ fn java_to_ts_inner(t: &str, in_param: bool) -> Result<String, String> {
         "double" | "float" | "Double" | "Float" => "number".into(),
         "boolean" | "Boolean" => "boolean".into(),
         "void" | "Void" => "void".into(),
-        "List" | "ArrayList" | "Collection" | "Iterable" | "LinkedList" => {
-            let inner = arg(0)?;
-            if inner.contains(' ') {
-                format!("({inner})[]")
-            } else {
-                format!("{inner}[]")
-            }
-        }
+        "List" | "ArrayList" | "Collection" | "Iterable" | "LinkedList" => list_of(&arg(0)?),
         "SortedSet" | "NavigableSet" | "TreeSet" | "LinkedHashSet" if jdk_set(qualified) => {
-            let inner = arg(0)?;
-            if inner.contains(' ') {
-                format!("({inner})[]")
-            } else {
-                format!("{inner}[]")
-            }
+            list_of(&arg(0)?)
         }
         "Map" | "LinkedHashMap" | "TreeMap" | "HashMap" => {
             if arg(0)? != "string" {
@@ -567,6 +555,14 @@ fn java_to_ts_inner(t: &str, in_param: bool) -> Result<String, String> {
         }
         other => return Err(super::uses_class(other)),
     })
+}
+
+fn list_of(inner: &str) -> String {
+    if inner.contains(' ') {
+        format!("({inner})[]")
+    } else {
+        format!("{inner}[]")
+    }
 }
 
 /// Why a method that takes or returns `java.math.BigDecimal` or `BigInteger` stays in Java. The
@@ -674,186 +670,542 @@ fn package_name_in(root: Node<'_>, source: &str) -> Option<String> {
     Some(components.join("."))
 }
 
-/// `public static` methods of the file's public top-level classes. `prototype` holds the
-/// declaring class's fully qualified name and the signature: `com.x.Strings.slugify(String text)`.
+fn static_names(root: Node, source: &str) -> Vec<(String, String)> {
+    let mut names = Vec::new();
+    for import in named_children(root) {
+        if import.kind() != "import_declaration" {
+            continue;
+        }
+        let mut cursor = import.walk();
+        if !import.children(&mut cursor).any(|n| n.kind() == "static")
+            || named_children(import)
+                .iter()
+                .any(|n| n.kind() == "asterisk")
+        {
+            continue;
+        }
+        let mut parts = Vec::new();
+        syntax::walk(import, |node| {
+            if node.kind() == "identifier" {
+                parts.push(text(node, source));
+            }
+        });
+        if !super::effects::is_platform_jvm_path(&parts.join(".")) {
+            continue;
+        }
+        if let [.., class, member] = parts.as_slice() {
+            names.push((member.to_string(), format!("{class}.{member}")));
+        }
+    }
+    names
+}
+
+pub(super) fn static_import_aliases(source: &str) -> Vec<(String, String)> {
+    syntax::parse(&language(), source)
+        .map_or_else(Vec::new, |tree| static_names(tree.root_node(), source))
+}
+
+/// Resolve only bare invocations. A member declaration in the enclosing type
+/// shadows a static import throughout that type, even before the declaration.
+/// `code` is a source slice or its blanked, byte-aligned copy for risk scanning.
+pub(super) fn resolve_static_calls(source: &str, code: &str) -> String {
+    if !source.contains("import") || !source.contains("static") {
+        return code.to_owned();
+    }
+    let Some(tree) = syntax::parse(&language(), source) else {
+        return code.to_owned();
+    };
+    resolve_static_calls_in(tree.root_node(), source, code).unwrap_or_else(|| code.to_owned())
+}
+
+fn resolve_static_calls_in(root: Node, source: &str, code: &str) -> Option<String> {
+    let aliases: HashMap<_, _> = static_names(root, source).into_iter().collect();
+    if aliases.is_empty() {
+        return None;
+    }
+    let start = if code.len() == source.len() {
+        0
+    } else if let Some(at) = source.find(code) {
+        at
+    } else {
+        return Some(super::effects::expand_aliases(code, &[], &aliases));
+    };
+    let mut declarations = Vec::new();
+    syntax::walk(root, |node| {
+        if node.kind() == "method_declaration"
+            && let Some(name) = node.child_by_field_name("name")
+            && let Some(body) = node.parent()
+            && aliases.contains_key(text(name, source))
+        {
+            declarations.push((text(name, source), body.byte_range()));
+        }
+    });
+    // A same-file superclass contributes its accessible methods to the
+    // subclass's scope. Follow the chain without assuming an external class
+    // declares a method simply because its name resembles a local class.
+    let package = package_name_in(root, source);
+    let classes: HashMap<_, _> = named_children(root)
+        .into_iter()
+        .filter(|c| c.kind() == "class_declaration")
+        .filter_map(|c| Some((text(c.child_by_field_name("name")?, source), c)))
+        .collect();
+    for class in classes.values() {
+        let Some(body) = class.child_by_field_name("body") else {
+            continue;
+        };
+        let mut current = *class;
+        let mut seen = std::collections::HashSet::new();
+        while let Some(parent) = current.child_by_field_name("superclass") {
+            let parent = text(parent, source).trim_start_matches("extends").trim();
+            let parent = parent.split('<').next().unwrap_or(parent).trim();
+            let name = package
+                .as_ref()
+                .and_then(|pkg| parent.strip_prefix(pkg.as_str()))
+                .and_then(|tail| tail.strip_prefix('.'))
+                .unwrap_or(parent);
+            let Some(base) = classes.get(name) else {
+                break;
+            };
+            if !seen.insert(name) {
+                break;
+            }
+            current = *base;
+            let Some(base_body) = base.child_by_field_name("body") else {
+                break;
+            };
+            for method in named_children(base_body) {
+                if method.kind() == "method_declaration"
+                    && let Some(name) = method.child_by_field_name("name")
+                    && aliases.contains_key(text(name, source))
+                    && !named_children(method).iter().any(|m| {
+                        m.kind() == "modifiers"
+                            && text(*m, source).split_whitespace().any(|w| w == "private")
+                    })
+                {
+                    declarations.push((text(name, source), body.byte_range()));
+                }
+            }
+        }
+    }
+    let mut output = String::with_capacity(code.len());
+    let mut last = 0;
+    syntax::walk(root, |node| {
+        if node.kind() != "method_invocation" || node.child_by_field_name("object").is_some() {
+            return;
+        }
+        let Some(name) = node.child_by_field_name("name") else {
+            return;
+        };
+        let local = text(name, source);
+        if let Some(qualified) = aliases.get(local)
+            && name.start_byte() >= start + last
+            && name.end_byte() <= start + code.len()
+            && !declarations
+                .iter()
+                .any(|(n, scope)| *n == local && scope.contains(&name.start_byte()))
+        {
+            output.push_str(&code[last..name.start_byte() - start]);
+            output.push_str(qualified);
+            last = name.end_byte() - start;
+        }
+    });
+    if last == 0 {
+        return None;
+    }
+    output.push_str(&code[last..]);
+    Some(output)
+}
+
+/// Both parameter and return brackets can follow the name (`int a[]`, `int f()[]`).
+fn declared_type(node: Node, source: &str, fallback: &str) -> String {
+    let mut ty = node
+        .child_by_field_name("type")
+        .map_or(fallback, |t| text(t, source))
+        .to_owned();
+    if let Some(dims) = node.child_by_field_name("dimensions") {
+        ty.extend(text(dims, source).chars().filter(|c| !c.is_whitespace()));
+    }
+    ty
+}
+
+/// `public static` methods of the file's public types: top-level classes, records, interfaces
+/// and enums, plus the public types nested in them. `prototype` holds the declaring type's
+/// fully qualified name and the signature: `com.x.Strings.slugify(String text)`.
 pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     if !path.ends_with(".java") {
         return Vec::new();
     }
-    let Some(tree) = syntax::parse(&language(), source) else {
+    let Some(mut tree) = syntax::parse(&language(), source) else {
         return Vec::new();
     };
+    // Reparse only if a call was qualified. Call dependencies, initializers and the
+    // mutation list must see the same binding for an imported method.
+    let resolved = resolve_static_calls_in(tree.root_node(), source, source);
+    let source = resolved.as_deref().unwrap_or(source);
+    if resolved.is_some() {
+        let Some(updated) = syntax::parse(&language(), source) else {
+            return Vec::new();
+        };
+        tree = updated;
+    }
     let package = package_name_in(tree.root_node(), source);
     let mut out = Vec::new();
-    for class in named_children(tree.root_node()) {
-        if class.kind() != "class_declaration" {
+    for node in named_children(tree.root_node()) {
+        visit_type(
+            path,
+            source,
+            package.as_deref(),
+            node,
+            &mut Vec::new(),
+            false,
+            &mut out,
+        );
+    }
+    qualify_clashing_methods(&mut out);
+    out
+}
+
+/// Resolve the bare wire key on both a single file and the complete package.
+/// Always count the source method, even when a prior per-file pass qualified it.
+pub(crate) fn qualify_clashing_methods(methods: &mut [ExportedFn]) {
+    let mut bare = HashMap::new();
+    for method in methods.iter() {
+        *bare
+            .entry(source_receiver(method).2.to_owned())
+            .or_insert(0) += 1;
+    }
+    let mut counts = HashMap::new();
+    for f in methods.iter_mut() {
+        let (top, nested, name) = source_receiver(f);
+        if !nested.is_empty() && bare[name] > 1 {
+            let key = format!("{top}.{nested}.{name}");
+            let reason =
+                format!("nested method shares the dispatch name `{name}` with another method");
+            f.name = key;
+            f.blocker.get_or_insert(reason);
+        }
+        *counts.entry((f.file.clone(), f.name.clone())).or_insert(0) += 1;
+    }
+    for f in methods {
+        if counts[&(f.file.clone(), f.name.clone())] > 1 {
+            f.blocker = Some(super::OVERLOADED.into());
+        }
+    }
+}
+
+/// Whether a type declaration is public. A type inside an interface is public even when the
+/// keyword is missing, because the language makes it so.
+fn type_is_public(node: Node<'_>, source: &str, implicit_public: bool) -> bool {
+    if implicit_public {
+        return true;
+    }
+    named_children(node)
+        .into_iter()
+        .find(|c| c.kind() == "modifiers")
+        .is_some_and(|m| text(m, source).split_whitespace().any(|w| w == "public"))
+}
+
+/// Each enclosing type contributes both its name and its field bindings.
+/// A nested method can read a private static field of its enclosing class.
+struct FieldScope {
+    owner: String,
+    declared: HashSet<String>,
+    stateful: HashSet<String>,
+}
+
+fn visit_type(
+    path: &str,
+    source: &str,
+    package: Option<&str>,
+    node: Node<'_>,
+    scopes: &mut Vec<FieldScope>,
+    implicit_public: bool,
+    out: &mut Vec<ExportedFn>,
+) {
+    if !matches!(
+        node.kind(),
+        "class_declaration" | "record_declaration" | "interface_declaration" | "enum_declaration"
+    ) {
+        return;
+    }
+    if !type_is_public(node, source, implicit_public) {
+        return;
+    }
+    let Some(class_name) = node
+        .child_by_field_name("name")
+        .map(|n| text(n, source).to_string())
+    else {
+        return;
+    };
+    let qualified = match scopes.last() {
+        Some(parent) => format!("{}.{class_name}", parent.owner),
+        None => match package {
+            Some(p) => format!("{p}.{class_name}"),
+            None => class_name.clone(),
+        },
+    };
+    let Some(body) = node.child_by_field_name("body") else {
+        return;
+    };
+    let is_interface = node.kind() == "interface_declaration";
+    let modifiers = |n: Node| {
+        named_children(n)
+            .into_iter()
+            .find(|c| c.kind() == "modifiers")
+            .map_or(String::new(), |m| text(m, source).to_string())
+    };
+    // An enum keeps its methods and nested types in one `enum_body_declarations` child, after
+    // the constants and the `;` that ends them.
+    let mut members = Vec::new();
+    for child in named_children(body) {
+        if child.kind() == "enum_body_declarations" {
+            members.extend(named_children(child));
+        } else {
+            members.push(child);
+        }
+    }
+    let declared = members
+        .iter()
+        .filter(|m| matches!(m.kind(), "field_declaration" | "constant_declaration"))
+        .flat_map(|m| named_children(*m))
+        .filter(|n| n.kind() == "variable_declarator")
+        .filter_map(|n| n.child_by_field_name("name"))
+        .map(|n| text(n, source).to_owned())
+        .collect();
+    scopes.push(FieldScope {
+        owner: qualified.clone(),
+        declared,
+        stateful: static_mutable_fields(&members, source)
+            .into_iter()
+            .collect(),
+    });
+    mark_effectful_static_fields(&members, source, &class_name, scopes);
+    for method in members {
+        if matches!(
+            method.kind(),
+            "class_declaration"
+                | "record_declaration"
+                | "interface_declaration"
+                | "enum_declaration"
+        ) {
+            // A type inside an interface is public implicitly; inside a class, record or enum
+            // it needs the keyword.
+            visit_type(path, source, package, method, scopes, is_interface, out);
             continue;
         }
-        let modifiers = |n: Node| {
-            named_children(n)
-                .into_iter()
-                .find(|c| c.kind() == "modifiers")
-                .map_or(String::new(), |m| text(m, source).to_string())
-        };
-        if !modifiers(class).split_whitespace().any(|w| w == "public") {
+        if method.kind() != "method_declaration" {
             continue;
         }
-        let Some(class_name) = class
+        let mods = modifiers(method);
+        let words: Vec<&str> = mods.split_whitespace().collect();
+        // Interface methods are public unless marked private; class methods must say public.
+        let visible = words.contains(&"public") || (is_interface && !words.contains(&"private"));
+        if !(visible && words.contains(&"static")) {
+            continue;
+        }
+        let Some(name) = method
             .child_by_field_name("name")
             .map(|n| text(n, source).to_string())
         else {
             continue;
         };
-        let qualified = match &package {
-            Some(p) => format!("{p}.{class_name}"),
-            None => class_name.clone(),
-        };
-        let Some(body) = class.child_by_field_name("body") else {
+        let mut blocker = None;
+        if method.child_by_field_name("type_parameters").is_some() {
+            blocker = Some("generic: erased types cannot be recovered".to_string());
+        }
+        let mut params = Vec::new();
+        let mut signature = Vec::new();
+        if let Some(list) = method.child_by_field_name("parameters") {
+            for p in named_children(list) {
+                let (ty, pname) = match p.kind() {
+                    "formal_parameter" => (
+                        declared_type(p, source, ""),
+                        p.child_by_field_name("name")
+                            .map_or("", |n| text(n, source))
+                            .to_string(),
+                    ),
+                    "spread_parameter" => {
+                        blocker.get_or_insert_with(|| "is variadic".into());
+                        continue;
+                    }
+                    _ => continue,
+                };
+                let ts_type = java_to_ts_param(&ty).unwrap_or_else(|reason| {
+                    keep_reason(&mut blocker, reason);
+                    "unknown".into()
+                });
+                signature.push(format!("{ty} {pname}"));
+                params.push(Param {
+                    name: pname,
+                    ts_type,
+                    native_type: Some(ty),
+                    ..Default::default()
+                });
+            }
+        }
+        let ret = declared_type(method, source, "void");
+        let returns = java_to_ts(&ret).unwrap_or_else(|reason| {
+            keep_reason(&mut blocker, reason);
+            "unknown".into()
+        });
+        if let Some(b) = &blocker
+            && let Some(name) = b
+                .strip_prefix(JDK_VALUE_PREFIX)
+                .and_then(|r| r.split('`').next())
+            && imports_own_class(source, name)
+        {
+            blocker = Some(super::uses_class(name));
+        }
+        let calls = method
+            .child_by_field_name("body")
+            .map_or_else(Vec::new, |body| calls(body, source, &class_name));
+        // A port would read the machine it runs on, not the one the original ran on, so a
+        // method that reads the clock or the default locale stays here (issue #745, after its
+        // first part landed in 36c426e).
+        if blocker.as_deref().is_none_or(yields_to_state) {
+            let state = super::reads_clock(&calls)
+                .or_else(|| super::reads_default_locale(&calls))
+                .or_else(|| super::reads_singleton(&calls))
+                .or_else(|| reads_static_field(method, source, scopes));
+            if state.is_some() {
+                blocker = state;
+            }
+        }
+        if blocker.is_none() {
+            let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
+            blocker =
+                super::effects::function_reason(super::Lang::Java, &names, text(method, source));
+        }
+        if scopes
+            .iter()
+            .any(|scope| scope.owner.rsplit('.').next() == Some("rustanything"))
+            || params.iter().any(|p| p.name == "rustanything")
+        {
+            blocker.get_or_insert_with(|| {
+                "shadows the generated Java runtime package `rustanything`".to_owned()
+            });
+        }
+        let (mutates, prints) =
+            crate::ts::exports::observed_effects(super::Lang::Java, &params, text(method, source));
+        out.push(ExportedFn {
+            mutates,
+            prints,
+            name,
+            file: path.to_string(),
+            line: syntax::line(method),
+            params,
+            returns,
+            native_return: Some(ret),
+            prototype: Some(format!(
+                "{qualified}.{}({})",
+                text(method.child_by_field_name("name").unwrap_or(method), source),
+                signature.join(", ")
+            )),
+            blocker,
+            calls,
+            ..Default::default()
+        });
+    }
+    scopes.pop();
+}
+
+/// Build reverse edges for static field reads. A final field that copies an
+/// environment value, a singleton, or another affected field also holds state.
+/// Process each affected name once, independent of declaration order.
+fn mark_effectful_static_fields<'a>(
+    members: &[Node],
+    source: &'a str,
+    class: &str,
+    scopes: &mut [FieldScope],
+) {
+    let own = scopes.len() - 1;
+    let mut dependents: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut pending = Vec::new();
+    let mut record = |name: &'a str, value: Node, locals: &[(&str, std::ops::Range<usize>)]| {
+        if super::effects::function_reason(super::Lang::Java, &[], text(value, source)).is_some()
+            || super::reads_singleton(&calls(value, source, class)).is_some()
+        {
+            pending.push(name);
+            return;
+        }
+        for (owner, read) in field_reads(value, source, scopes, locals) {
+            if scopes[owner].stateful.contains(read) {
+                pending.push(name);
+            } else if owner == own {
+                dependents.entry(read).or_default().push(name);
+            }
+        }
+    };
+    for &field in members {
+        if !matches!(field.kind(), "field_declaration" | "constant_declaration") {
             continue;
-        };
-        let fields = static_mutable_fields(body, source);
-        for method in named_children(body) {
-            if method.kind() != "method_declaration" {
+        }
+        // Interface constants are implicitly static and final.
+        let is_static = field.kind() == "constant_declaration"
+            || named_children(field)
+                .into_iter()
+                .find(|c| c.kind() == "modifiers")
+                .map_or("", |m| text(m, source))
+                .split_whitespace()
+                .any(|w| w == "static");
+        if !is_static {
+            continue;
+        }
+        for declarator in named_children(field) {
+            if declarator.kind() != "variable_declarator" {
                 continue;
             }
-            let mods = modifiers(method);
-            let words: Vec<&str> = mods.split_whitespace().collect();
-            if !(words.contains(&"public") && words.contains(&"static")) {
-                continue;
-            }
-            let Some(name) = method
-                .child_by_field_name("name")
-                .map(|n| text(n, source).to_string())
-            else {
+            let (Some(name), Some(value)) = (
+                declarator.child_by_field_name("name"),
+                declarator.child_by_field_name("value"),
+            ) else {
                 continue;
             };
-            let mut blocker = None;
-            if method.child_by_field_name("type_parameters").is_some() {
-                blocker = Some("generic: erased types cannot be recovered".to_string());
+            record(text(name, source), value, &java_locals(value, source));
+        }
+    }
+    // `static { START = System.currentTimeMillis(); }` initializes a blank final field,
+    // which the declaration scan above cannot see.
+    for &initializer in members {
+        if initializer.kind() != "static_initializer" {
+            continue;
+        }
+        let locals = java_locals(initializer, source);
+        syntax::walk(initializer, |node| {
+            if node.kind() != "assignment_expression" {
+                return;
             }
-            let mut params = Vec::new();
-            let mut signature = Vec::new();
-            if let Some(list) = method.child_by_field_name("parameters") {
-                for p in named_children(list) {
-                    let (ty, pname) = match p.kind() {
-                        "formal_parameter" => {
-                            let base = p
-                                .child_by_field_name("type")
-                                .map_or("", |t| text(t, source))
-                                .to_string();
-                            // `int values[]` is the same type as `int[] values`: tree-sitter keeps
-                            // the brackets in a separate `dimensions` child of the parameter.
-                            let dims = named_children(p)
-                                .iter()
-                                .find(|c| c.kind() == "dimensions")
-                                .map_or(String::new(), |d| {
-                                    text(*d, source).split_whitespace().collect::<String>()
-                                });
-                            (
-                                format!("{base}{dims}"),
-                                p.child_by_field_name("name")
-                                    .map_or("", |n| text(n, source))
-                                    .to_string(),
-                            )
-                        }
-                        "spread_parameter" => {
-                            blocker.get_or_insert_with(|| "is variadic".into());
-                            continue;
-                        }
-                        _ => continue,
-                    };
-                    let ts_type = java_to_ts_param(&ty).unwrap_or_else(|reason| {
-                        keep_reason(&mut blocker, reason);
-                        "unknown".into()
-                    });
-                    signature.push(format!("{ty} {pname}"));
-                    params.push(Param {
-                        name: pname,
-                        ts_type,
-                        native_type: Some(ty),
-                        ..Default::default()
-                    });
-                }
-            }
-            let ret = method
-                .child_by_field_name("type")
-                .map_or("void", |t| text(t, source))
-                .to_string();
-            let returns = java_to_ts(&ret).unwrap_or_else(|reason| {
-                keep_reason(&mut blocker, reason);
-                "unknown".into()
-            });
-            if let Some(b) = &blocker
-                && let Some(name) = b
-                    .strip_prefix(JDK_VALUE_PREFIX)
-                    .and_then(|r| r.split('`').next())
-                && imports_own_class(source, name)
+            let (Some(left), Some(value)) = (
+                node.child_by_field_name("left"),
+                node.child_by_field_name("right"),
+            ) else {
+                return;
+            };
+            let name = text(left, source);
+            if locals
+                .iter()
+                .any(|(local, scope)| *local == name && scope.contains(&left.start_byte()))
             {
-                blocker = Some(super::uses_class(name));
+                return;
             }
-            if out.iter().any(|f: &ExportedFn| f.name == name) {
-                blocker = Some(super::OVERLOADED.into());
+            if name.chars().all(|c| c.is_alphanumeric() || c == '_')
+                && name
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_alphabetic() || c == '_')
+                && scopes[own].declared.contains(name)
+            {
+                record(name, value, &locals);
             }
-            let calls = method
-                .child_by_field_name("body")
-                .map_or_else(Vec::new, |body| calls(body, source, &class_name));
-            // A port would read the machine it runs on, not the one the original ran on, so a
-            // method that reads the clock or the default locale stays here (issue #745, after its
-            // first part landed in 36c426e).
-            if blocker.as_deref().is_none_or(yields_to_state) {
-                let state = super::reads_clock(&calls)
-                    .or_else(|| super::reads_default_locale(&calls))
-                    .or_else(|| super::reads_singleton(&calls))
-                    .or_else(|| reads_static_field(method, source, &class_name, &fields));
-                if state.is_some() {
-                    blocker = state;
-                }
-            }
-            if blocker.is_none() {
-                let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
-                blocker = super::effects::function_reason(
-                    super::Lang::Java,
-                    &names,
-                    text(method, source),
-                );
-            }
-            let (mutates, prints) = crate::ts::exports::observed_effects(
-                super::Lang::Java,
-                &params,
-                text(method, source),
-            );
-            out.push(ExportedFn {
-                mutates,
-                prints,
-                name,
-                file: path.to_string(),
-                line: syntax::line(method),
-                params,
-                returns,
-                native_return: Some(ret),
-                prototype: Some(format!(
-                    "{qualified}.{}({})",
-                    text(method.child_by_field_name("name").unwrap_or(method), source),
-                    signature.join(", ")
-                )),
-                blocker,
-                calls,
-                ..Default::default()
-            });
+        });
+    }
+    while let Some(name) = pending.pop() {
+        if scopes[own].stateful.insert(name.to_owned())
+            && let Some(next) = dependents.remove(name)
+        {
+            pending.extend(next);
         }
     }
-    // The reflection driver keys methods by name alone: an overload would pick an arbitrary
-    // signature. Block every export sharing a name, not just the later declaration.
-    let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
-    for f in &out {
-        *counts.entry(f.name.clone()).or_default() += 1;
-    }
-    for f in &mut out {
-        if counts.get(&f.name).copied().unwrap_or(0) > 1 {
-            f.blocker = Some(super::OVERLOADED.into());
-        }
-    }
-    out
 }
 
 /// Whether a field declaration is `static` and not `final`.
@@ -867,9 +1219,9 @@ fn is_static_mutable(field: Node, source: &str) -> bool {
 }
 
 /// The names of a class body's fields that are [`is_static_mutable`].
-fn static_mutable_fields(body: Node, source: &str) -> Vec<String> {
+fn static_mutable_fields(members: &[Node], source: &str) -> Vec<String> {
     let mut out = Vec::new();
-    for field in named_children(body) {
+    for &field in members {
         if field.kind() != "field_declaration" || !is_static_mutable(field, source) {
             continue;
         }
@@ -884,74 +1236,135 @@ fn static_mutable_fields(body: Node, source: &str) -> Vec<String> {
     out
 }
 
-/// Why a method that reads or writes one of its class's `fields` (from
-/// [`static_mutable_fields`]) stays in the original. A parameter or local of the same name hides
-/// the field.
-fn reads_static_field(
-    method: Node,
-    source: &str,
-    class: &str,
-    fields: &[String],
-) -> Option<String> {
-    if fields.is_empty() {
+/// Resolve unqualified names in the nearest scope. A literal field still
+/// hides an outer mutable one. An explicit owner bypasses bare-name shadowing.
+fn reads_static_field(method: Node, source: &str, scopes: &[FieldScope]) -> Option<String> {
+    if scopes.iter().all(|scope| scope.stateful.is_empty()) {
         return None;
     }
-    let mut locals = Vec::new();
-    syntax::walk(method, |node| {
-        let name = match node.kind() {
-            "formal_parameter"
-            | "catch_formal_parameter"
-            | "variable_declarator"
-            | "enhanced_for_statement" => node.child_by_field_name("name"),
-            "spread_parameter" => named_children(node)
-                .into_iter()
-                .find(|c| c.kind() == "variable_declarator")
-                .and_then(|d| d.child_by_field_name("name")),
-            "lambda_expression" => {
-                if let Some(params) = node.child_by_field_name("parameters") {
-                    syntax::walk(params, |p| {
-                        if p.kind() == "identifier" {
-                            locals.push(text(p, source).to_string());
-                        }
-                    });
-                }
-                None
-            }
-            _ => None,
-        };
-        if let Some(name) = name {
-            locals.push(text(name, source).to_string());
-        }
-    });
     let body = method.child_by_field_name("body")?;
-    let mut hit = None;
+    let locals = java_locals(method, source);
+    field_reads(body, source, scopes, &locals)
+        .into_iter()
+        .find(|(owner, name)| scopes[*owner].stateful.contains(*name))
+        .map(|(_, name)| super::reads_app_state(&format!("the static field `{name}`")))
+}
+
+fn java_locals<'a>(method: Node, source: &'a str) -> Vec<(&'a str, std::ops::Range<usize>)> {
+    let mut locals = Vec::new();
+    syntax::walk(method, |node| match node.kind() {
+        "lambda_expression" => {
+            if let Some(params) = node.child_by_field_name("parameters") {
+                syntax::walk(params, |p| {
+                    if p.kind() == "identifier" {
+                        locals.push((text(p, source), node.byte_range()));
+                    }
+                });
+            }
+        }
+        "enhanced_for_statement" => {
+            // The iterable is evaluated before the loop variable enters scope.
+            if let (Some(name), Some(body)) = (
+                node.child_by_field_name("name"),
+                node.child_by_field_name("body"),
+            ) {
+                locals.push((text(name, source), body.byte_range()));
+            }
+        }
+        "formal_parameter" | "catch_formal_parameter" | "variable_declarator" => {
+            let Some(name) = node.child_by_field_name("name") else {
+                return;
+            };
+            let scope = std::iter::successors(Some(node), |n| n.parent())
+                .find(|n| {
+                    matches!(
+                        n.kind(),
+                        "block"
+                            | "for_statement"
+                            | "enhanced_for_statement"
+                            | "catch_clause"
+                            | "lambda_expression"
+                            | "method_declaration"
+                    )
+                })
+                .unwrap_or(method);
+            locals.push((text(name, source), name.start_byte()..scope.end_byte()));
+        }
+        _ => {}
+    });
+    locals
+}
+
+/// Read a qualified owner from syntax, ignoring trivia around the dots.
+/// Calls, subscripts and other expressions cannot be class names.
+fn field_owner(mut node: Node, source: &str) -> Option<String> {
+    let mut names = Vec::new();
+    while node.kind() == "field_access" {
+        names.push(text(node.child_by_field_name("field")?, source));
+        node = node.child_by_field_name("object")?;
+    }
+    if !matches!(node.kind(), "identifier" | "this") {
+        return None;
+    }
+    names.push(text(node, source));
+    names.reverse();
+    Some(names.join("."))
+}
+
+fn field_reads<'a>(
+    body: Node,
+    source: &'a str,
+    scopes: &[FieldScope],
+    locals: &[(&str, std::ops::Range<usize>)],
+) -> Vec<(usize, &'a str)> {
+    let mut reads = Vec::new();
     syntax::walk(body, |node| {
-        if hit.is_some() || node.kind() != "identifier" {
+        if node.kind() != "identifier" {
             return;
         }
         let name = text(node, source);
-        if !fields.iter().any(|f| f == name) {
+        let Some(parent) = node.parent() else {
             return;
-        }
-        let is = |parent: Node, field: &str| {
-            parent
-                .child_by_field_name(field)
-                .is_some_and(|c| c.id() == node.id())
         };
-        let field = match node.parent() {
-            Some(p) if p.kind() == "method_invocation" && is(p, "name") => false,
-            Some(p) if p.kind() == "field_access" && is(p, "field") => p
-                .child_by_field_name("object")
-                .is_some_and(|o| text(o, source) == "this" || text(o, source) == class),
-            _ => !locals.iter().any(|l| l == name),
+        let is = |field| parent.child_by_field_name(field) == Some(node);
+        let local = |id: &str| {
+            locals
+                .iter()
+                .any(|(n, range)| *n == id && range.contains(&node.start_byte()))
         };
-        if field {
-            hit = Some(super::reads_app_state(&format!(
-                "the static field `{name}`"
-            )));
+        let scope = match parent.kind() {
+            "method_invocation" | "enhanced_for_statement" if is("name") => return,
+            "field_access" if is("field") => {
+                let Some(object) = parent.child_by_field_name("object") else {
+                    return;
+                };
+                let Some(owner) = field_owner(object, source) else {
+                    return;
+                };
+                if local(owner.split('.').next().unwrap_or(&owner)) {
+                    return;
+                }
+                if owner == "this" {
+                    scopes.len().checked_sub(1)
+                } else {
+                    scopes.iter().rposition(|s| {
+                        s.owner == owner
+                            || s.owner
+                                .strip_suffix(&owner)
+                                .is_some_and(|head| head.ends_with('.'))
+                    })
+                }
+            }
+            _ if local(name) => return,
+            _ => scopes.iter().rposition(|s| s.declared.contains(name)),
+        };
+        if let Some(owner) = scope
+            && scopes[owner].declared.contains(name)
+        {
+            reads.push((owner, name));
         }
     });
-    hit
+    reads
 }
 
 /// The methods a body of `class` calls, as `Owner.name`: `class.name` for an unqualified call,
@@ -982,14 +1395,44 @@ fn calls(body: Node, source: &str, class: &str) -> Vec<String> {
     out
 }
 
-/// The declaring class and the method name of an export: `("com.x.Strings", "slugify")`.
-pub fn receiver(f: &ExportedFn) -> (String, String) {
+/// The public top-level type, nested types and method in source spelling.
+/// Java requires a public top-level type to match the source file name. This
+/// identifies the package boundary without guessing from capitalization.
+pub(crate) fn source_receiver(f: &ExportedFn) -> (&str, &str, &str) {
     let proto = f.prototype.as_deref().unwrap_or(&f.name);
     let head = proto.split('(').next().unwrap_or(proto);
-    match head.rsplit_once('.') {
-        Some((class, name)) => (class.to_string(), name.to_string()),
-        None => (String::new(), f.name.clone()),
+    let Some((class, name)) = head.rsplit_once('.') else {
+        return ("", "", &f.name);
+    };
+    if let Some(top) = f
+        .file
+        .rsplit('/')
+        .next()
+        .and_then(|s| s.strip_suffix(".java"))
+    {
+        let mut prefix = class;
+        while let Some((outer, _)) = prefix.rsplit_once('.') {
+            if prefix.rsplit('.').next() == Some(top) {
+                break;
+            }
+            prefix = outer;
+        }
+        if prefix.len() < class.len() && prefix.rsplit('.').next() == Some(top) {
+            return (prefix, &class[prefix.len() + 1..], name);
+        }
     }
+    (class, "", name)
+}
+
+/// The JVM binary name (Class.forName uses Outer$Inner) and method name.
+pub fn receiver(f: &ExportedFn) -> (String, String) {
+    let (top, nested, method) = source_receiver(f);
+    let class = if nested.is_empty() {
+        top.to_owned()
+    } else {
+        format!("{top}${}", nested.replace('.', "$"))
+    };
+    (class, method.to_owned())
 }
 
 /// `Set.of(...)`, `Map.of(...)` and the like, and `Collectors.toSet()`, `toMap(...)` and
@@ -1509,6 +1952,10 @@ public class Ops {
             "Record<string, int[]>"
         );
         assert_eq!(java_to_ts("double[]").unwrap(), "number[]");
+        assert_eq!(
+            java_to_ts("Optional<String>[]").unwrap(),
+            "(string | undefined)[]"
+        );
         assert!(java_to_ts("Point").is_err());
         for ty in [
             "UnaryOperator<String>",
@@ -1741,5 +2188,224 @@ public class Ops {
         assert_eq!(artifact.as_deref(), Some("prefixed-app"));
         assert_eq!(deps, ["org.slf4j:slf4j-api"]);
         assert!(dev.is_empty());
+    }
+
+    #[test]
+    fn static_imports_follow_declarations_and_preserve_mutation_metadata() {
+        let source = r#"import static java.lang.System.getenv; // read the environment
+import static java.util.Arrays.sort;
+public class Outer {
+    public static class Inner {
+        public static int sorted(int[] xs) { sort (xs); return xs[0]; }
+        public static String home() { return getenv ("HOME"); }
+    }
+    public static class Local {
+        public static String pure() { return getenv("HOME"); }
+        private static String getenv(String s) { return s; }
+    }
+}"#;
+        let methods = exports("Outer.java", source);
+        let method = |name: &str| methods.iter().find(|m| m.name == name).unwrap();
+        assert_eq!(method("sorted").mutates, ["xs"]);
+        assert_eq!(method("sorted").blocker, None);
+        assert!(
+            method("home")
+                .blocker
+                .as_deref()
+                .is_some_and(|s| s.contains("environment"))
+        );
+        assert_eq!(method("pure").blocker, None);
+        let mut facts = FileFacts::default();
+        crate::lang::effects::scan_risks(crate::lang::Lang::Java, source, &mut facts);
+        assert_eq!(facts.risks.get(&Risk::SharedState), Some(&vec![6]));
+    }
+
+    #[test]
+    fn enum_fields_and_interface_constants_are_checked_for_state() {
+        for source in [
+            "public enum T { A; private static int n; public static int read(){return ++n;} }",
+            "public enum T { A; static final long START=System.nanoTime(); public static long read(){return START;} }",
+            "public interface T { long START = System.currentTimeMillis(); static long read(){return START;} }",
+        ] {
+            let methods = exports("T.java", source);
+            assert!(
+                methods[0]
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|s| s.contains("static field")),
+                "{methods:?}"
+            );
+        }
+        let literal = "public interface T { long START=5L; static long read(){return START;} }";
+        assert_eq!(exports("T.java", literal)[0].blocker, None);
+    }
+
+    #[test]
+    fn inner_method_collisions_preserve_the_outer_wire_key() {
+        for source in [
+            "public class Outer { public static class Inner { public static int f(){return 2;} } public static int f(){return 1;} }",
+            "public class Outer { public static int f(){return 1;} public static class Inner { public static int f(){return 2;} } }",
+        ] {
+            let methods = exports("Outer.java", source);
+            assert_eq!(methods.len(), 2);
+            let outer = methods.iter().find(|m| m.name == "f").unwrap();
+            assert_eq!(outer.blocker, None);
+            assert_eq!(receiver(outer).0, "Outer");
+            let inner = methods.iter().find(|m| m.name == "Outer.Inner.f").unwrap();
+            assert!(
+                inner
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|b| b.contains("dispatch name"))
+            );
+        }
+    }
+
+    #[test]
+    fn trailing_return_dimensions_are_part_of_the_method_type() {
+        let methods = exports(
+            "Outer.java",
+            "public class Outer { public static class Inner { public static int values()[] { return new int[0]; } public static int[] normal() {return new int[0];} } }",
+        );
+        assert_eq!(methods.len(), 2);
+        for method in methods {
+            assert_eq!(method.native_return.as_deref(), Some("int[]"));
+            assert_eq!(method.returns, "int[]");
+        }
+    }
+
+    #[test]
+    fn nested_methods_resolve_enclosing_fields_and_lexical_shadows() {
+        let source = r#"public class Outer {
+            private static int n;
+            public static class Inner {
+                public static int next() { return ++n; }
+                public static int param(int n) { return n; }
+                public static int local() { int n=5; return n; }
+                public static int after() { { int n=5; } return n; }
+                public static int qualified(int n) { return Outer.n; }
+            }
+            public static class Own {
+                private static final int n=5;
+                public static int literal(){return n;}
+                public static int outside(){return Outer.n;}
+            }
+        }"#;
+        let methods = exports("Outer.java", source);
+        let method = |name: &str| methods.iter().find(|f| f.name == name).unwrap();
+        for name in ["next", "after", "qualified", "outside"] {
+            assert!(
+                method(name)
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|s| s.contains("static field")),
+                "{name}: {methods:?}"
+            );
+        }
+        for name in ["param", "local", "literal"] {
+            assert_eq!(method(name).blocker, None, "{name}: {methods:?}");
+        }
+    }
+
+    #[test]
+    fn singleton_initializers_are_stateful_at_both_assignment_sites() {
+        for source in [
+            "public interface T { int VALUE=Registry.getInstance().value(); static int read(){return VALUE;} }",
+            "public class T { static final int VALUE; static { VALUE=Registry.getInstance().value(); } public static int read(){return VALUE;} }",
+        ] {
+            assert!(
+                exports("T.java", source)[0]
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|b| b.contains("static field"))
+            );
+        }
+    }
+
+    #[test]
+    fn static_initializer_chains_propagate_state_but_not_literals() {
+        for source in [
+            "public interface T { int VALUE=Registry.getInstance().value(); int COPY=VALUE; int LAST=T.COPY+1; static int read(){return LAST;} static int clean(){return TWO;} int ONE=1; int TWO=ONE+1; }",
+            "public class T { static final int LAST=T.COPY; static final int COPY=T.VALUE; static final int VALUE=Registry.getInstance().value(); public static int read(){return LAST;} public static int clean(){return TWO;} static final int ONE=1, TWO=ONE+1; }",
+            "public class T { static final int VALUE=Registry.getInstance().value(); static final int COPY; static final int TWO; static { COPY=VALUE; int VALUE=1; TWO=VALUE+1; } public static int read(){return COPY;} public static int clean(){return TWO;} }",
+        ] {
+            let fns = exports("T.java", source);
+            assert!(
+                fns[0]
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|b| b.contains("static field")),
+                "{fns:?}"
+            );
+            assert_eq!(fns[1].blocker, None, "{fns:?}");
+        }
+    }
+
+    #[test]
+    fn qualified_initializer_ignores_trivia_but_respects_local_owners() {
+        let src = r#"package demo;
+public class T {
+  static final int VALUE = Registry.getInstance().value();
+  static final int COPY = demo /* package */ . T . VALUE;
+  public static int read() { return demo . T . COPY; }
+  public static int local() { Holder demo = new Holder(); return demo . T . VALUE; }
+}"#;
+        let fns = exports("demo/T.java", src);
+        assert!(
+            fns[0]
+                .blocker
+                .as_deref()
+                .is_some_and(|b| b.contains("static field")),
+            "{fns:?}"
+        );
+        assert_eq!(fns[1].blocker, None, "{fns:?}");
+    }
+
+    #[test]
+    fn enhanced_for_resolves_the_iterable_before_binding_the_variable() {
+        let source = r#"public class Outer {
+            private static int[] items;
+            public static class Inner {
+                public static int read(){int total=0; for (int items : items) total+=items; return total;}
+                public static int clean(int[] input){int total=0; for (int items : input) {total+=items;} return total;}
+            }
+        }"#;
+        let fns = exports("Outer.java", source);
+        assert!(
+            fns[0]
+                .blocker
+                .as_deref()
+                .is_some_and(|b| b.contains("static field")),
+            "{fns:?}"
+        );
+        assert_eq!(fns[1].blocker, None, "{fns:?}");
+    }
+
+    #[test]
+    fn inherited_calls_shadow_imports_only_in_their_own_subclasses() {
+        let source = r#"import static java.lang.System.getenv;
+class Base { protected static String getenv(String s) {return s;} }
+class Parent extends Base {}
+public class Outer extends Parent {
+    public static String home() { return getenv("HOME"); }
+}
+class Reader { static String home() { return getenv("HOME"); } }"#;
+        assert_eq!(exports("Outer.java", source)[0].blocker, None);
+        let mut facts = FileFacts::default();
+        crate::lang::effects::scan_risks(crate::lang::Lang::Java, source, &mut facts);
+        assert_eq!(facts.risks.get(&Risk::SharedState), Some(&vec![7]));
+    }
+
+    #[test]
+    fn a_nested_type_must_not_shadow_the_runtime_package() {
+        let source = "public class Outer { public static int ok(){return 1;} public static class rustanything { public static int inc(int i){return i+1;} } }";
+        let methods = exports("Outer.java", source);
+        assert_eq!(methods[0].blocker, None);
+        assert!(
+            methods[1]
+                .blocker
+                .as_deref()
+                .is_some_and(|b| b.contains("runtime package"))
+        );
     }
 }

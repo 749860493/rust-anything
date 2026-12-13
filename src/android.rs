@@ -177,6 +177,7 @@ pub fn build(crate_dir: &Path, manifest: &Manifest, opts: &Options) -> Result<Re
         let mut cmd = Command::new("cargo");
         cmd.args([
             "build",
+            "--message-format=json-render-diagnostics",
             "--release",
             "--target",
             abi.triple(),
@@ -199,7 +200,7 @@ pub fn build(crate_dir: &Path, manifest: &Manifest, opts: &Options) -> Result<Re
             rustflags_var(abi.triple()),
             "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384",
         );
-        run(&mut cmd, &format!("cargo build --target {}", abi.triple()))?;
+        let messages = run(&mut cmd, &format!("cargo build --target {}", abi.triple()))?;
         let built = target_dir
             .join(abi.triple())
             .join("release")
@@ -207,7 +208,8 @@ pub fn build(crate_dir: &Path, manifest: &Manifest, opts: &Options) -> Result<Re
         if !built.is_file() {
             bail!("no library at {}", built.display());
         }
-        let entry_points = check_symbols(crate_dir, abi, &bin.join("llvm-nm"), &built)?;
+        let features = artifact_features(&messages, &built)?;
+        let entry_points = check_symbols(crate_dir, abi, &bin.join("llvm-nm"), &built, &features)?;
         check_page_size(abi, &bin.join("llvm-readelf"), &built)?;
         let dest = out.join(abi.name()).join(format!("lib{lib}.so"));
         if let Some(dir) = dest.parent() {
@@ -398,21 +400,216 @@ fn installed_targets(crate_dir: &Path) -> Option<Vec<String>> {
     })
 }
 
+/// Ask the actual build which features Cargo enabled, including defaults and
+/// workspace feature unification. A dependency's features do not describe our cdylib.
+fn artifact_features(messages: &str, built: &Path) -> Result<Vec<String>> {
+    let target = built.canonicalize()?;
+    for line in messages.lines().rev() {
+        let Ok(msg) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if msg["reason"] == "compiler-artifact"
+            && msg["filenames"].as_array().is_some_and(|files| {
+                files.iter().filter_map(|f| f.as_str()).any(|file| {
+                    let path = Path::new(file);
+                    path.file_name() == built.file_name()
+                        && path.canonicalize().is_ok_and(|p| p == target)
+                })
+            })
+        {
+            return serde_json::from_value(msg["features"].clone())
+                .context("reading Cargo artifact features");
+        }
+    }
+    bail!("Cargo did not report the built library {}", built.display())
+}
+
+/// Evaluate the Android target predicates known at verification time. An
+/// unknown build-script flag cannot excuse a missing entry point.
+fn android_cfg(meta: &syn::Meta, abi: Abi, features: &[String]) -> Option<bool> {
+    match meta {
+        syn::Meta::NameValue(pair) => {
+            let syn::Expr::Lit(value) = &pair.value else {
+                return None;
+            };
+            let syn::Lit::Str(value) = &value.lit else {
+                return None;
+            };
+            let expected = match pair.path.get_ident()?.to_string().as_str() {
+                "target_arch" => match abi {
+                    Abi::Arm64 => "aarch64",
+                    Abi::Armv7 => "arm",
+                    Abi::X86_64 => "x86_64",
+                    Abi::X86 => "x86",
+                },
+                "feature" => return Some(features.contains(&value.value())),
+                "target_os" => "android",
+                "target_family" => "unix",
+                "target_endian" => "little",
+                "target_pointer_width" => {
+                    if abi.is_64_bit() {
+                        "64"
+                    } else {
+                        "32"
+                    }
+                }
+                _ => return None,
+            };
+            Some(value.value() == expected)
+        }
+        syn::Meta::Path(path) if path.is_ident("unix") => Some(true),
+        syn::Meta::Path(path) if path.is_ident("windows") => Some(false),
+        syn::Meta::List(list) => {
+            let parts = list
+                .parse_args_with(
+                    syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+                )
+                .ok()?;
+            if list.path.is_ident("not") && parts.len() == 1 {
+                return android_cfg(parts.first()?, abi, features).map(|v| !v);
+            }
+            let all = list.path.is_ident("all");
+            if !all && !list.path.is_ident("any") {
+                return None;
+            }
+            let mut result = Some(all);
+            for part in parts {
+                match android_cfg(&part, abi, features) {
+                    Some(value) if value != all => return Some(value),
+                    None => result = None,
+                    _ => {}
+                }
+            }
+            result
+        }
+        _ => None,
+    }
+}
+
+fn enabled_for(attrs: &[syn::Attribute], abi: Abi, features: &[String]) -> bool {
+    // Unknown cfg_attr conditions cannot justify ignoring an entry point.
+    fn enabled(meta: &syn::Meta, abi: Abi, features: &[String]) -> bool {
+        let syn::Meta::List(list) = meta else {
+            return true;
+        };
+        if list.path.is_ident("cfg") {
+            return list
+                .parse_args::<syn::Meta>()
+                .ok()
+                .and_then(|m| android_cfg(&m, abi, features))
+                != Some(false);
+        }
+        if list.path.is_ident("cfg_attr")
+            && let Ok(parts) = list.parse_args_with(
+                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+            )
+            && parts.first().and_then(|m| android_cfg(m, abi, features)) == Some(true)
+        {
+            return parts
+                .iter()
+                .skip(1)
+                .all(|part| enabled(part, abi, features));
+        }
+        true
+    }
+    attrs.iter().all(|attr| enabled(&attr.meta, abi, features))
+}
+
+/// Local functions can have JNI-looking names but no exported symbol.
+/// Follow explicit symbol renames, including Rust 2024's unsafe attributes.
+fn jni_export(meta: &syn::Meta, name: &str, abi: Abi, features: &[String]) -> Option<String> {
+    match meta {
+        syn::Meta::Path(path) if path.is_ident("no_mangle") => Some(name.to_owned()),
+        syn::Meta::NameValue(pair) if pair.path.is_ident("export_name") => {
+            if let syn::Expr::Lit(value) = &pair.value
+                && let syn::Lit::Str(literal) = &value.lit
+            {
+                return Some(literal.value());
+            }
+            None
+        }
+        syn::Meta::List(list) if list.path.is_ident("unsafe") => {
+            jni_export(&list.parse_args::<syn::Meta>().ok()?, name, abi, features)
+        }
+        syn::Meta::List(list) if list.path.is_ident("cfg_attr") => {
+            let parts = list
+                .parse_args_with(
+                    syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+                )
+                .ok()?;
+            if android_cfg(parts.first()?, abi, features) == Some(false) {
+                return None;
+            }
+            parts
+                .iter()
+                .skip(1)
+                .find_map(|attr| jni_export(attr, name, abi, features))
+        }
+        _ => None,
+    }
+}
+
 /// The JNI entry points `src/lib.rs` declares.
-fn expected_symbols(crate_dir: &Path) -> Result<Vec<String>> {
+fn expected_symbols(crate_dir: &Path, abi: Abi, features: &[String]) -> Result<Vec<String>> {
     let lib = std::fs::read_to_string(crate_dir.join("src/lib.rs"))
         .with_context(|| format!("reading {}/src/lib.rs", crate_dir.display()))?;
-    let symbols: Vec<String> = lib
-        .lines()
-        .filter_map(|line| {
-            let at = line.find("extern \"system\" fn Java_")?;
-            let name: String = line[at + "extern \"system\" fn ".len()..]
-                .chars()
-                .take_while(|c| c.is_alphanumeric() || *c == '_')
-                .collect();
-            (!name.is_empty()).then_some(name)
-        })
-        .collect();
+    // Parse declarations instead of searching source text. The ABI is itself a string
+    // literal, and comments, examples and escaped quotes can all contain signatures.
+    struct Entries<'a> {
+        abi: Abi,
+        features: &'a [String],
+        names: Vec<String>,
+        local: bool,
+    }
+    impl<'ast> syn::visit::Visit<'ast> for Entries<'_> {
+        fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+            if enabled_for(&module.attrs, self.abi, self.features) {
+                syn::visit::visit_item_mod(self, module);
+            }
+        }
+
+        fn visit_block(&mut self, block: &'ast syn::Block) {
+            let previous = self.local;
+            self.local = true;
+            syn::visit::visit_block(self, block);
+            self.local = previous;
+        }
+
+        fn visit_item_fn(&mut self, function: &'ast syn::ItemFn) {
+            if !enabled_for(&function.attrs, self.abi, self.features) {
+                return;
+            }
+            let sig = &function.sig;
+            if sig
+                .abi
+                .as_ref()
+                .and_then(|abi| abi.name.as_ref())
+                .is_some_and(|abi| abi.value() == "system")
+            {
+                let name = sig.ident.to_string();
+                let exported = function
+                    .attrs
+                    .iter()
+                    .find_map(|attr| jni_export(&attr.meta, &name, self.abi, self.features))
+                    .or_else(|| (!self.local).then_some(name));
+                if let Some(symbol) = exported.filter(|s| s.starts_with("Java_")) {
+                    self.names.push(symbol);
+                }
+            }
+            syn::visit::visit_item_fn(self, function);
+        }
+    }
+    let file = syn::parse_file(&lib).context("parsing src/lib.rs for JNI entry points")?;
+    let mut entries = Entries {
+        abi,
+        features,
+        local: false,
+        names: Vec::new(),
+    };
+    syn::visit::Visit::visit_file(&mut entries, &file);
+    let mut symbols = entries.names;
+    symbols.sort();
+    symbols.dedup();
     if symbols.is_empty() {
         bail!(
             "{} declares no JNI entry points; is this a Java or Kotlin crate?",
@@ -440,8 +637,14 @@ fn run(cmd: &mut Command, what: &str) -> Result<String> {
 
 /// Checks that the built library exports every declared JNI entry point, which catches a library
 /// that links but would fail `System.loadLibrary` with `UnsatisfiedLinkError`.
-fn check_symbols(crate_dir: &Path, abi: Abi, nm: &Path, library: &Path) -> Result<usize> {
-    let expected = expected_symbols(crate_dir)?;
+fn check_symbols(
+    crate_dir: &Path,
+    abi: Abi,
+    nm: &Path,
+    library: &Path,
+    features: &[String],
+) -> Result<usize> {
+    let expected = expected_symbols(crate_dir, abi, features)?;
     let out = crate::process::output(
         Command::new(nm).args(["-D", "--defined-only"]).arg(library),
         crate::process::QUICK,
@@ -620,7 +823,7 @@ mod tests {
             path
         };
         let nm = script("nm", "#!/bin/sh\nexit 0\n");
-        let err = check_symbols(&dir, Abi::Arm64, &nm, Path::new("libfake.so"))
+        let err = check_symbols(&dir, Abi::Arm64, &nm, Path::new("libfake.so"), &[])
             .unwrap_err()
             .to_string();
         assert!(err.contains("Java_pkg_Fake_call"), "{err}");
@@ -628,8 +831,115 @@ mod tests {
         assert!(err.contains("arm64-v8a"), "{err}");
         let nm = script("nm-found", "#!/bin/sh\necho '0000 T Java_pkg_Fake_call'\n");
         assert_eq!(
-            check_symbols(&dir, Abi::Arm64, &nm, Path::new("libfake.so")).unwrap(),
+            check_symbols(&dir, Abi::Arm64, &nm, Path::new("libfake.so"), &[]).unwrap(),
             1
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn jni_uses_features_from_the_matching_cargo_artifact() {
+        let dir = std::env::temp_dir().join(format!("ra-abi-feature-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("src/lib.rs"),
+            r#"
+            pub extern "system" fn Java_A() {}
+            #[cfg_attr(feature = "rename", unsafe(export_name = "Java_C"))]
+            extern "system" fn helper() {}
+            #[cfg(not(feature = "rename"))]
+            pub extern "system" fn Java_Default() {}
+        "#,
+        )
+        .unwrap();
+        let built = dir.join("libbridge.so");
+        std::fs::write(&built, "").unwrap();
+        for (features, want) in [(vec![], "Java_Default"), (vec!["rename"], "Java_C")] {
+            let artifact = serde_json::json!({"reason":"compiler-artifact","filenames":[built],"features":features});
+            let dependency = serde_json::json!({"reason":"compiler-artifact","filenames":[dir.join("libdep.so")],"features":["other"]});
+            let messages = format!("{artifact}\n{dependency}\n");
+            let actual = artifact_features(&messages, &built).unwrap();
+            assert_eq!(actual, features);
+            assert_eq!(
+                expected_symbols(&dir, Abi::Arm64, &actual).unwrap(),
+                ["Java_A", want]
+            );
+        }
+        assert!(artifact_features("", &built).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn jni_checks_follow_target_cfg_on_functions_and_modules() {
+        let dir = std::env::temp_dir().join(format!("ra-abi-cfg-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("src/lib.rs"),
+            r#"
+            #[cfg(all(target_os="android", target_arch="aarch64"))]
+            pub extern "system" fn Java_A() {}
+            #[cfg(any(target_arch="x86_64", target_arch="x86"))]
+            mod emulator { pub extern "system" fn Java_X() {} }
+            #[cfg(not(target_pointer_width="32"))]
+            pub extern "system" fn Java_Wide() {}
+            #[cfg(unknown_build_flag)]
+            pub extern "system" fn Java_Unknown() {}
+            #[cfg_attr(target_arch="x86", cfg(any()))]
+            fn helper() {
+                extern "system" fn Java_NotExported() {}
+                #[unsafe(no_mangle)]
+                pub extern "system" fn Java_Inner() {}
+                #[unsafe(export_name="Java_Renamed")]
+                extern "system" fn local() {}
+                #[cfg_attr(target_arch="x86", no_mangle)]
+                extern "system" fn Java_Disabled() {}
+            }
+            #[cfg_attr(unknown_build_flag, cfg(any()))]
+            pub extern "system" fn Java_Maybe() {}
+        "#,
+        )
+        .unwrap();
+        assert_eq!(
+            expected_symbols(&dir, Abi::Arm64, &[]).unwrap(),
+            [
+                "Java_A",
+                "Java_Inner",
+                "Java_Maybe",
+                "Java_Renamed",
+                "Java_Unknown",
+                "Java_Wide"
+            ]
+        );
+        assert_eq!(
+            expected_symbols(&dir, Abi::X86, &[]).unwrap(),
+            ["Java_Maybe", "Java_Unknown", "Java_X"]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_entry_point_in_a_comment_or_a_string_is_not_declared() {
+        let dir = std::env::temp_dir().join(format!("ra-declared-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let lib = [
+            r#"const S: &str = "error"; const URL: &str = "a://b/*";"#,
+            "pub extern \"system\" fn Java_com_example_Add_add() {}",
+            "mod nested { pub unsafe extern \"system\"\n fn Java_pkg_Nested_call() {} }",
+            "extern \"C\" fn Java_pkg_WrongAbi() {}",
+            "    // pub extern \"system\" fn Java_com_example_Add_line_comment() {}",
+            "    /// pub extern \"system\" fn Java_com_example_Add_doc_comment() {}",
+            "    /* pub extern \"system\" fn Java_com_example_Add_block_comment() {} */",
+            "    /*",
+            "     * pub extern \"system\" fn Java_com_example_Add_block_line() {}",
+            "     */",
+            "    const HELP: &str = r#\"extern \"system\" fn Java_com_example_Add_string\"#;",
+        ]
+        .join("\n");
+        std::fs::write(dir.join("src/lib.rs"), lib).unwrap();
+        assert_eq!(
+            expected_symbols(&dir, Abi::Arm64, &[]).unwrap(),
+            vec!["Java_com_example_Add_add", "Java_pkg_Nested_call"]
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }

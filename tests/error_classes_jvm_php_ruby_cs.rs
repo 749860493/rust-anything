@@ -760,3 +760,401 @@ fn ruby_ports_raise_classes_whose_initialize_takes_other_arguments() {
         "{report:#}"
     );
 }
+
+/// The recorder names unit exceptions by their dotted path. Canonical bare
+/// names must keep selecting builtins even if the module shadows that name.
+#[test]
+fn python_ports_raise_the_units_own_exception_class() {
+    let Some(python) = common::python() else {
+        return;
+    };
+    let root = project(
+        "py-own-error",
+        &[
+            (
+                "pyproject.toml",
+                "[project]\nname = \"parse\"\nversion = \"0.1.0\"\n",
+            ),
+            (
+                "parse/__init__.py",
+                r##"import builtins
+__all__ = ["parse"]
+class ParseError(ValueError):
+    pass
+class TypeError(Exception):
+    pass
+class RuntimeError:
+    pass
+
+def parse(s: str) -> int:
+    if s == "n":
+        raise builtins.RuntimeError(2)
+    if s == "}":
+        raise ParseError("unexpected }")
+    if s == "!":
+        raise TypeError("own type")
+    if s == "?":
+        raise builtins.TypeError("builtin")
+    if s == "#":
+        raise builtins.TypeError("builtin", 3)
+    return len(s)
+"##,
+            ),
+        ],
+    );
+    let dir = bridged(&root, "parse/", None, "parse-own-error-rs", false);
+    port_with(
+        &dir,
+        r##"match s.as_str() {
+            "n" => Err(serde_json::json!({"$error": {"type": "RuntimeError", "message": "2", "args": [2]}}).to_string()),
+            "}" => Err("parse.ParseError: unexpected }".into()),
+            "!" => Err("parse.TypeError: own type".into()),
+            "?" => Err("TypeError: builtin".into()),
+            "#" => Err(serde_json::json!({"$error": {"type": "TypeError", "message": "builtin", "args": ["builtin", 3]}}).to_string()),
+            _ => Ok(s.chars().count() as i64),
+        }"##,
+    );
+    let report = record_and_diff(
+        &dir,
+        r##"{"fn":"parse","args":["}"]}
+{"fn":"parse","args":["!"]}
+{"fn":"parse","args":["?"]}
+{"fn":"parse","args":["#"]}
+{"fn":"parse","args":["n"]}
+{"fn":"parse","args":["ab"]}
+"##,
+    );
+    assert_eq!(
+        (report["passed"].as_u64(), report["failed"].as_u64()),
+        (Some(6), Some(0)),
+        "{report:#}"
+    );
+    let script = r##"
+import sys
+sys.path[:0] = sys.argv[1:]
+import parse_own_error_rs as m, parse
+for arg, cls in [("}", parse.ParseError), ("!", parse.TypeError), ("?", TypeError), ("#", TypeError), ("n", RuntimeError)]:
+    try:
+        m.parse(arg)
+    except BaseException as error:
+        assert type(error) is cls, error
+        if arg == "n":
+            assert error.args == (2,) and type(error.args[0]) is int
+    else:
+        assert False, arg
+"##;
+    let out = Command::new(python)
+        .arg("-c")
+        .arg(script)
+        .arg(dir.join("python"))
+        .arg(&root.0)
+        .output()
+        .unwrap();
+    succeeded(&out);
+}
+
+/// A Python exception's constructor arguments are part of the contract. `ValueError("negative", -2)`
+/// keeps `args == ("negative", -2)`: the recorder writes them next to the message, the wrapper
+/// calls the class with them, and a port that raises one string instead is not exact.
+#[test]
+fn python_ports_keep_exception_constructor_arguments() {
+    let Some(python) = common::python() else {
+        return;
+    };
+    let files = [
+        (
+            "pyproject.toml",
+            "[project]\nname = \"pick\"\nversion = \"0.1.0\"\n",
+        ),
+        (
+            "pick/__init__.py",
+            r#"def pick(n: int) -> str:
+    if n == -3:
+        raise TypeError("bad")
+    if n == -4:
+        raise TypeError("bad", n)
+    if n < 0:
+        raise ValueError("negative", n)
+    return str(n)
+"#,
+        ),
+    ];
+    let good = project("py-error-args-good", &files);
+    let dir = good.join("port");
+    bridge::bridge(&bridge::Options {
+        root: &good,
+        unit: "pick/",
+        kind: None,
+        out: Some(dir.clone()),
+        name: Some("pick-error-args-rs".into()),
+        force: false,
+        keep: Vec::new(),
+        lang: None,
+        batch: vec!["pick:n".into()],
+        as_json: Vec::new(),
+        allocator: Default::default(),
+    })
+    .unwrap();
+    let path = dir.join("src/port.rs");
+    let mut code = std::fs::read_to_string(&path).unwrap();
+    code.push_str(
+        r#"
+pub struct PickIndex(Vec<i64>);
+impl PickIndex {
+    pub fn new(items: Vec<i64>) -> Self { Self(items) }
+    pub fn run(&self) -> Result<Vec<String>, String> {
+        if self.0 == [-4] {
+            return Err(serde_json::json!({"$error":{"type":"TypeError","message":{},"args":["bad",-4]}}).to_string());
+        }
+        if self.0 == [4] {
+            return Err(serde_json::json!({"$error":{"type":"ValueError","message":"bad","args":["bad",4]}}).to_string());
+        }
+        self.0.iter().copied().map(pick).collect()
+    }
+}
+"#,
+    );
+    std::fs::write(path, code).unwrap();
+    bridge::refresh(&dir).unwrap();
+    port_with(
+        &dir,
+        r#"if n == -3 {return Err(serde_json::json!({"$error":{"type":"TypeError","message":"bad","args":["bad"]}}).to_string());}
+    if n == -4 {return Err(serde_json::json!({"$error":{"type":"TypeError","message":"bad","args":["bad",n]}}).to_string());}
+    if n < 0 {return Err(serde_json::json!({"$error":{"type":"ValueError","message":"negative","args":["negative",n]}}).to_string());}
+    Ok(n.to_string())"#,
+    );
+    let input = "{\"fn\": \"pick\", \"args\": [-2]}\n{\"fn\": \"pick\", \"args\": [2]}\n";
+    let report = record_and_diff(&dir, input);
+    assert_eq!(report["batches"][0]["passed"], 2, "{report:#}");
+    assert_eq!(report["batches"][0]["failed"], 0, "{report:#}");
+    assert_eq!(
+        (report["passed"].as_u64(), report["failed"].as_u64()),
+        (Some(2), Some(0)),
+        "{report:#}"
+    );
+    let cases = std::fs::read_to_string(dir.join("cases.jsonl")).unwrap();
+    let case = cases
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .find(|case| case["args"] == serde_json::json!([-2]))
+        .expect(&cases);
+    assert_eq!(
+        case["error"]["$error"]["args"],
+        serde_json::json!(["negative", -2]),
+        "{cases}"
+    );
+    // The raised exception carries the two arguments, not one string.
+    let script = format!(
+        "import sys\nsys.path[:0] = [{:?}, {:?}]\nimport pick_error_args_rs as m\n\
+         try:\n    m.pick(-2)\nexcept BaseException as error:\n    print(repr(error.args))\n",
+        dir.join("python"),
+        good.0
+    );
+    let out = Command::new(python).arg("-c").arg(script).output().unwrap();
+    succeeded(&out);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "('negative', -2)"
+    );
+
+    // Without --messages the batch still has to raise the correct class.
+    // A malformed message marker on -4 changes the class to ValueError.
+    // -3 produces a text recording from a valid structured port payload.
+    // Exactly the reviewed structured error is permitted for 4.
+    let inputs = dir.join("inputs.jsonl");
+    std::fs::write(
+        &inputs,
+        r#"{"fn":"pick","args":[-3]}
+{"fn":"pick","args":[-4]}
+{"fn":"pick","args":[4]}
+"#,
+    )
+    .unwrap();
+    succeeded(
+        &common::cli()
+            .arg("record")
+            .arg(&dir)
+            .args(["--count", "0", "--inputs"])
+            .arg(&inputs)
+            .output()
+            .unwrap(),
+    );
+    std::fs::write(dir.join("known-diffs.jsonl"), r#"{"fn":"pick","args":[4],"actual":{"error":{"$error":{"type":"ValueError","message":"('bad', 4)","args":["bad",4]}}},"reason":"reviewed fixture"}"#).unwrap();
+    let diff = harness::diff(&harness::DiffOptions {
+        crate_dir: &dir,
+        module: None,
+        node_args: &[],
+        ignore_key_order: false,
+        float_tolerance: None,
+    })
+    .unwrap();
+    assert_eq!(diff.failed, 0, "{diff:?}");
+    let batch = &diff.batches[0];
+    assert_eq!((batch.passed, batch.failed), (2, 1), "{batch:?}");
+    assert_eq!(batch.mismatches[0]["item"], "-4", "{batch:?}");
+    assert_eq!(batch.used_known_diffs, [0]);
+
+    // Simulate an older wrapper without the replay helper. A missing binding
+    // is a setup error, even when a recorded exception is plain text.
+    let wrapper = dir.join("python/pick_error_args_rs/__init__.py");
+    let source = std::fs::read_to_string(&wrapper).unwrap();
+    std::fs::write(
+        wrapper,
+        format!("{source}\nfrom . import _native\ndel _native._replay_error\n"),
+    )
+    .unwrap();
+    let reports = rust_anything::batch_check::run_or_report(&dir, None, false);
+    let failed = &reports[0];
+    assert_eq!(failed.failed, 0, "{failed:?}");
+    assert!(failed.mismatches.is_empty(), "{failed:?}");
+    let detail = failed.error.as_deref().unwrap();
+    assert!(
+        detail.contains("refresh") && detail.contains("rebuild"),
+        "{detail}"
+    );
+
+    // A port that returns one string is not exact: the arguments differ.
+    let bad = project("py-error-args-bad", &files);
+    let dir = bridged(&bad, "pick/", None, "pick-error-drops-rs", false);
+    port_with(
+        &dir,
+        "if n < 0 {\n        return Err(\"ValueError: negative\".into());\n    }\n    Ok(n.to_string())",
+    );
+    let report = record_and_diff(&dir, input);
+    assert_eq!(
+        (report["passed"].as_u64(), report["failed"].as_u64()),
+        (Some(1), Some(1)),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn python_submodule_errors_round_trip_markers_and_imported_key_error() {
+    let Some(python) = common::python() else {
+        return;
+    };
+    let root = project(
+        "py-submodule-errors",
+        &[
+            (
+                "pyproject.toml",
+                "[project]\nname = \"parser\"\nversion = \"0.1.0\"\n",
+            ),
+            ("pkg/__init__.py", ""),
+            (
+                "pkg/parser.py",
+                r#"from builtins import KeyError
+import datetime, decimal, fractions, uuid
+
+class ParseError(ValueError):
+    pass
+
+class FrozenError(OSError):
+    def __setattr__(self, name, value):
+        raise AttributeError("read-only")
+
+class PathError(FrozenError):
+    @property
+    def filename(self):
+        return self.path
+
+    @filename.setter
+    def filename(self, value):
+        object.__setattr__(self, "path", value)
+
+class RewrittenError(Exception):
+    def __init__(self, n):
+        super().__init__("bad", n)
+
+class Bad(Exception):
+    def __init__(self, x):
+        self.x = x
+        super().__init__(x, 42)
+    def __str__(self):
+        return self.x
+
+def parse(n: int) -> int:
+    if n == 5:
+        raise Bad("problem")
+    if n == 6:
+        raise FileNotFoundError(2, "missing", "file.txt")
+    if n == 1:
+        raise KeyError("x")
+    if n == 3:
+        raise RewrittenError(n)
+    if n == 4:
+        raise ValueError("bad", datetime.date(2020, 1, 1), datetime.time(1, 2),
+                         datetime.datetime(2020, 1, 1, 3, 4), datetime.timedelta(1, 2, 3),
+                         decimal.Decimal("1.250"), fractions.Fraction(1, 3), 1+2j, range(1, 6, 2),
+                         uuid.UUID(int=0), {"$date": "2020-01-01"})
+    raise ParseError("bad", {"x"}, {"$set": ["x"]}, "\ud800", "\ud800\udc00")
+"#,
+            ),
+        ],
+    );
+    let dir = bridged(&root, "pkg/", None, "pkg-errors-rs", false);
+    port_with(
+        &dir,
+        r#"if n == 1 {return Err("KeyError: 'x'".into());}
+    if n == 5 {return Err(serde_json::json!({"$error":{"type":"pkg.parser.Bad","message":"problem","args":["problem",42]}}).to_string());}
+    if n == 6 {return Err(serde_json::json!({"$error":{"type":"FileNotFoundError","message":"missing","args":[2,"missing"],"filename":"file.txt"}}).to_string());}
+    if n == 3 {return Err(serde_json::json!({"$error":{"type":"pkg.parser.RewrittenError","message":"bad","args":["bad", n]}}).to_string());}
+    if n == 4 {return Err(serde_json::json!({"$error":{"type":"ValueError","message":"bad","args":[
+       "bad",{"$date":"2020-01-01"},{"$time":"01:02:00"},{"$datetime":"2020-01-01T03:04:00"},
+       {"$timedelta":[1,2,3]},{"$decimal":"1.250"},{"$fraction":["1","3"]},{"$complex":[{"$float":"1.0"},{"$float":"2.0"}]},
+       {"$range":["1","6","2"]},{"$uuid":"00000000-0000-0000-0000-000000000000"},{"$object":{"$date":"2020-01-01"}}]}}).to_string());}
+    Err(serde_json::json!({"$error":{"type":"pkg.parser.ParseError","message":"bad","args":[
+      "bad",{"$set":["x"]},{"$object":{"$set":["x"]}},{"$utf16":[55296]},{"$codepoints":[55296,56320]}]}}).to_string())"#,
+    );
+    let report = record_and_diff(
+        &dir,
+        "{\"fn\":\"parse\",\"args\":[1]}\n{\"fn\":\"parse\",\"args\":[2]}\n{\"fn\":\"parse\",\"args\":[3]}\n{\"fn\":\"parse\",\"args\":[4]}\n{\"fn\":\"parse\",\"args\":[5]}\n{\"fn\":\"parse\",\"args\":[6]}\n",
+    );
+    assert_eq!(report["passed"], 6, "{report:#}");
+    let script = r#"
+import sys, pickle
+sys.path[:0] = sys.argv[1:]
+import pkg_errors_rs as m
+from pkg.parser import ParseError, Bad, FrozenError, PathError
+import json
+from pkg_errors_rs import _native
+frozen = _native._replay_error(json.dumps({"$error": {"type": "pkg.parser.FrozenError",
+    "message": "missing", "args": [2, "missing"], "filename": "first", "filename2": "second",
+    "winerror": 5}}))
+assert type(frozen) is FrozenError
+assert (frozen.filename, frozen.filename2, frozen.winerror) == ("first", "second", 5)
+path = _native._replay_error(json.dumps({"$error": {"type": "pkg.parser.PathError",
+    "message": "missing", "args": [2, "missing"], "filename": "first"}}))
+assert type(path) is PathError
+assert path.filename == path.path == "first"
+assert str(path) == str(PathError(2, "missing"))
+try:
+    m.parse(2)
+except ParseError as e:
+    assert e.args == ('bad', {'x'}, {'$set':['x']}, '\ud800','\ud800\udc00')
+else:
+    assert False
+try:
+    m.parse(5)
+except Bad as e:
+    for err in (e, pickle.loads(pickle.dumps(e))):
+        assert isinstance(err, Bad) and str(err) == 'problem' and err.args == ('problem', 42)
+else:
+    assert False
+try:
+    m.parse(6)
+except FileNotFoundError as e:
+    assert type(e) is FileNotFoundError and e.filename == 'file.txt'
+else:
+    assert False
+"#;
+    succeeded(
+        &Command::new(python)
+            .arg("-c")
+            .arg(script)
+            .arg(dir.join("python"))
+            .arg(&root.0)
+            .output()
+            .unwrap(),
+    );
+}

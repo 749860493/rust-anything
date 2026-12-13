@@ -488,7 +488,13 @@ fn analyze_inner(
         _ => crate::lang::discover(lang, root)?,
     };
     let scan_file = |file: &discover::SourceFile| -> Option<(FileFacts, bool)> {
-        let (text, lossy) = read_source(&root.join(&file.path))?;
+        // Go requires UTF-8. Parsing a transcoded or lossy source here can
+        // report a different file from the one the package pass will read.
+        let (text, lossy) = if lang == Lang::Go && file.kind == FileKind::Source {
+            (std::fs::read_to_string(root.join(&file.path)).ok()?, false)
+        } else {
+            read_source(&root.join(&file.path))?
+        };
         if lang == Lang::C {
             let mut facts = crate::lang::scan(lang, &file.path, &text);
             if let Some(header) = own_header(root, &file.path) {
@@ -524,8 +530,17 @@ fn analyze_inner(
     // A file read with replacement characters is a file the scan may have misread: count it as
     // a parse error, so its unit is `caution` and says the results are partial.
     let mut not_utf8 = Vec::<String>::new();
+    let mut unreadable_go = Vec::new();
     let mut facts: Vec<Option<FileFacts>> = Vec::with_capacity(scanned.len());
     for (file, scan) in ws.files.iter().zip(scanned) {
+        if lang == Lang::Go && scan.is_none() && file.kind == FileKind::Source {
+            facts.push(Some(FileFacts {
+                parse_errors: 1,
+                ..FileFacts::default()
+            }));
+            unreadable_go.push(file.path.as_str());
+            continue;
+        }
         facts.push(scan.map(|(mut f, lossy)| {
             if lossy {
                 f.parse_errors += 1;
@@ -536,6 +551,12 @@ fn analyze_inner(
     }
     let (mut report, seam_input, mut steps) =
         build(root, &ws, &facts, lang, requested_lang, scope)?;
+    if !unreadable_go.is_empty() {
+        report.warnings.push(format!(
+            "Partial Go results, unable to read {} as UTF-8.",
+            unreadable_go.join(", ")
+        ));
+    }
     if !not_utf8.is_empty() {
         let (what, them) = if not_utf8.len() == 1 {
             ("1 source file is", "it")
@@ -594,7 +615,20 @@ fn analyze_inner(
             detected.name()
         );
     }
-    check_bridgeable(root, &ws, &mut report, lang, seam_input, &mut steps);
+    check_bridgeable(root, &ws, &facts, &mut report, lang, seam_input, &mut steps);
+    if lang == Lang::Go {
+        // The package pass insists on UTF-8. Include its strict read failures
+        // alongside the initial scan, once per path even for scoped siblings.
+        report.summary.parse_errors = ws
+            .files
+            .iter()
+            .zip(&facts)
+            .filter(|(_, f)| f.as_ref().is_some_and(|f| f.parse_errors > 0))
+            .map(|(file, _)| &file.path)
+            .chain(report.units.iter().flat_map(|u| &u.parse_error_files))
+            .collect::<HashSet<_>>()
+            .len();
+    }
     report.start_here = order::rank(&mut report, &mut steps);
     note_caution_starts(&mut report.units, &report.start_here);
     report.warnings.extend(cpp_warning);
@@ -719,6 +753,7 @@ struct Kept {
 fn check_bridgeable(
     root: &Path,
     workspace: &discover::Workspace,
+    facts: &[Option<FileFacts>],
     report: &mut Report,
     lang: Lang,
     seam_input: Option<seam::Input>,
@@ -749,6 +784,22 @@ fn check_bridgeable(
     .into_iter();
     let csharp_project_aliases = (lang == Lang::Csharp)
         .then(|| crate::lang::csharp::project_global_aliases(root, workspace));
+    // Scope limits reported exports. A selected Go file still sees the active
+    // declarations of its entire package, including sources outside --include.
+    let mut go_packages: HashMap<&str, Vec<(&String, bool)>> = HashMap::new();
+    if lang == Lang::Go {
+        for (file, facts) in workspace.files.iter().zip(facts) {
+            if file.kind == FileKind::Source {
+                go_packages
+                    .entry(file.path.rsplit_once('/').map_or("", |(d, _)| d))
+                    .or_default()
+                    .push((
+                        &file.path,
+                        facts.as_ref().is_some_and(|f| f.parse_errors > 0),
+                    ));
+            }
+        }
+    }
     for (unit, step) in report.units.iter_mut().zip(steps) {
         let csharp_alias_collisions = if lang == Lang::Csharp {
             let global_aliases = crate::lang::csharp::unit_global_aliases(
@@ -759,6 +810,42 @@ fn check_bridgeable(
         } else {
             crate::lang::csharp::UnitAliasCollisions::default()
         };
+        let mut go_sources = Vec::new();
+        if lang == Lang::Go {
+            let dirs = unit
+                .files
+                .iter()
+                .map(|file| file.rsplit_once('/').map_or("", |(d, _)| d))
+                .collect::<BTreeSet<_>>();
+            for dir in dirs {
+                for &(file, has_errors) in go_packages.get(dir).into_iter().flatten() {
+                    let text = std::fs::read_to_string(root.join(file));
+                    if (text.is_err() || has_errors) && !unit.parse_error_files.contains(file) {
+                        unit.parse_errors += 1;
+                        unit.parse_error_files.push(file.clone());
+                        if unit.status == Status::Ready {
+                            unit.status = Status::Caution;
+                        }
+                        unit.notes.push(format!(
+                            "Partial results, Go package source `{file}` could not be read or parsed."
+                        ));
+                    }
+                    if let Ok(text) = text {
+                        go_sources.push((file, text));
+                    }
+                }
+            }
+        }
+        let selected: HashSet<_> = if lang == Lang::Go {
+            unit.files.iter().collect()
+        } else {
+            HashSet::new()
+        };
+        let mut go_exports = crate::lang::go::package_exports(
+            go_sources
+                .iter()
+                .map(|(path, text)| (path.as_str(), text.as_str(), selected.contains(path))),
+        );
         let (mut exports, mut bridgeable) = (0, 0);
         let mut names = order::Names::default();
         let mut foreign = Vec::new();
@@ -776,6 +863,10 @@ fn check_bridgeable(
                             Vec::new(),
                         )
                     })
+                } else if lang == Lang::Go {
+                    go_exports
+                        .remove(file)
+                        .map(|functions| (functions, Vec::new()))
                 } else {
                     python_exports.next().unwrap_or_else(|| {
                         let (text, _) = read_source(&root.join(file))?;
@@ -843,7 +934,11 @@ fn check_bridgeable(
                 }
             }
         }
+        if lang == Lang::Java {
+            crate::lang::java::qualify_clashing_methods(&mut foreign);
+        }
         if lang == Lang::Php {
+            crate::lang::php::resolve_unit_readers(root, &mut foreign);
             crate::lang::php::qualify_clashing_methods(&mut foreign);
         }
         // A helper in another unit carries the state it reads (#1042). Qualify PHP
@@ -2017,6 +2112,16 @@ fn unit_id(package: &Package, path: &str) -> String {
     };
     match rel.rsplit_once('/') {
         Some((parent, _)) => format!("{}/", discover::join(base, parent)),
+        // A Go unit is the package folder, even when its files sit at the module root: the
+        // functions of one package share its types across files, and the go tool builds them
+        // together.
+        None if path.ends_with(".go") => {
+            if base.is_empty() {
+                ".".to_string()
+            } else {
+                format!("{base}/")
+            }
+        }
         None => path.to_string(),
     }
 }
@@ -2379,6 +2484,31 @@ mod tests {
         assert_eq!(Status::Caution.label(), "caution");
         assert_eq!(Status::Blocked.label(), "blocked");
         assert_eq!(Status::Keep.label(), "keep");
+        // `analyze` decides two statuses before readiness, so the one place that explains the
+        // statuses has to name all four; the plan's summary table has a column for each.
+        let doc = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/how-it-works.md"),
+        )
+        .unwrap();
+        let start = doc
+            .find("- **Status**")
+            .expect("how-it-works.md has a Status bullet");
+        let bullet = doc[start..]
+            .split("\n- **")
+            .next()
+            .expect("the Status bullet is not empty");
+        for status in [
+            Status::Ready,
+            Status::Caution,
+            Status::Blocked,
+            Status::Keep,
+        ] {
+            let label = format!("`{}`", status.label());
+            assert!(
+                bullet.contains(&label),
+                "the Status bullet does not name {label}: {bullet}"
+            );
+        }
     }
 
     #[test]

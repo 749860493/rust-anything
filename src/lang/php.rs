@@ -570,12 +570,7 @@ pub fn php_to_ts(t: &str) -> String {
         return mapped.join(" | ");
     }
     if let Some(inner) = t.strip_suffix("[]") {
-        let inner = php_to_ts(inner);
-        return if inner.contains(' ') {
-            format!("({inner})[]")
-        } else {
-            format!("{inner}[]")
-        };
+        return list_of(&php_to_ts(inner));
     }
     for generic in [
         "list<",
@@ -587,9 +582,13 @@ pub fn php_to_ts(t: &str) -> String {
         if let Some(inner) = t.strip_prefix(generic).and_then(|r| r.strip_suffix('>')) {
             let args = split_top(inner, ',');
             return match args.as_slice() {
-                [v] => format!("{}[]", php_to_ts(v)),
-                [k, v] if php_to_ts(k) == "string" => format!("Record<string, {}>", php_to_ts(v)),
-                [k, v] if php_to_ts(k) == "int" => format!("{}[]", php_to_ts(v)),
+                [v] => list_of(&php_to_ts(v)),
+                // PHP arrays are ordered maps, not lists: `[1 => 10, 2 => 20]` encodes as
+                // `{"1":10,"2":20}`. An array with a key type is a map at the wire, so only
+                // `array<T>`, `list<T>` and `T[]` become a list in the port.
+                [k, v] if matches!(php_to_ts(k).as_str(), "string" | "int") => {
+                    format!("Record<{}, {}>", php_to_ts(k), php_to_ts(v))
+                }
                 _ => "unknown".into(),
             };
         }
@@ -602,6 +601,14 @@ pub fn php_to_ts(t: &str) -> String {
         "null" | "void" => "undefined".into(),
         "array" | "iterable" => "unknown[] | Record<string, unknown>".into(),
         _ => "unknown".into(),
+    }
+}
+
+fn list_of(inner: &str) -> String {
+    if inner.contains(' ') {
+        format!("({inner})[]")
+    } else {
+        format!("{inner}[]")
     }
 }
 
@@ -724,6 +731,7 @@ fn function_fn(
     path: &str,
     receiver: &str,
     sep: &str,
+    imports: &HashMap<String, String>,
     node: Node,
     source: &str,
 ) -> Option<ExportedFn> {
@@ -846,6 +854,44 @@ fn function_fn(
         if yields {
             blocker.get_or_insert_with(|| "is a generator (`yield`)".into());
         }
+        // `func_get_args` and its friends read the extra arguments a PHP function accepts but
+        // a fixed-arity wrapper never passes: `add_all(1, 2, 3)` returns 6 in PHP and 3 through
+        // the port. A call inside a closure or arrow function reads that closure's own
+        // arguments, so it does not count here.
+        syntax::walk(body, |n| {
+            if n.kind() != "function_call_expression" {
+                return;
+            }
+            let name = n
+                .child_by_field_name("function")
+                .map_or("", |f| text(f, source))
+                .to_ascii_lowercase();
+            let callee = name
+                .strip_prefix('\\')
+                .unwrap_or_else(|| imports.get(&name).map_or(name.as_str(), String::as_str));
+            if !matches!(callee, "func_get_args" | "func_num_args" | "func_get_arg") {
+                return;
+            }
+            let mut ancestor = n.parent();
+            while let Some(a) = ancestor {
+                if a.id() == body.id() {
+                    blocker.get_or_insert_with(|| {
+                        format!("uses `{callee}`, which reads arguments the wrapper does not pass")
+                    });
+                    break;
+                }
+                if matches!(
+                    a.kind(),
+                    "anonymous_function"
+                        | "arrow_function"
+                        | "function_definition"
+                        | "method_declaration"
+                ) {
+                    break;
+                }
+                ancestor = a.parent();
+            }
+        });
     }
     let prefix = if receiver.is_empty() {
         String::new()
@@ -1232,8 +1278,161 @@ pub(crate) fn declared_types(source: &str) -> Vec<String> {
     types
 }
 
+/// PHP function imports apply from the declaration to the end of this namespace
+/// block. Names are case insensitive. A group prefix always names a namespace,
+/// so a grouped import cannot refer to a global argument reader.
+fn import_functions(item: Node, source: &str, imports: &mut HashMap<String, String>) {
+    let mut declaration_functions = item
+        .child_by_field_name("type")
+        .is_some_and(|t| text(t, source).eq_ignore_ascii_case("function"));
+    let group = item.child_by_field_name("body");
+    let prefix = group
+        .and_then(|_| {
+            named_children(item)
+                .into_iter()
+                .find(|n| n.kind() == "namespace_name")
+        })
+        .map(|n| text(n, source));
+    for clause in named_children(group.unwrap_or(item))
+        .into_iter()
+        .filter(|c| c.kind() == "namespace_use_clause")
+    {
+        // In ungrouped lists the parser attaches the declaration kind to
+        // the first clause. In a mixed group each clause has its own kind.
+        let kind = clause
+            .child_by_field_name("type")
+            .map(|kind| text(kind, source).eq_ignore_ascii_case("function"));
+        if group.is_none()
+            && let Some(functions) = kind
+        {
+            declaration_functions = functions;
+        }
+        if !kind.unwrap_or(declaration_functions) {
+            continue;
+        }
+        let Some(name) = named_children(clause)
+            .into_iter()
+            .find(|n| matches!(n.kind(), "qualified_name" | "name" | "namespace_name"))
+        else {
+            continue;
+        };
+        let target = text(name, source).trim_start_matches('\\');
+        let local = clause.child_by_field_name("alias").map_or_else(
+            || target.rsplit('\\').next().unwrap_or(target),
+            |alias| text(alias, source),
+        );
+        let qualified = prefix.map_or_else(|| target.to_owned(), |ns| format!("{ns}\\{target}"));
+        imports.insert(local.to_ascii_lowercase(), qualified.to_ascii_lowercase());
+    }
+}
+
+/// Unconditional namespace functions are visible even before their declaration.
+/// Only the names that could otherwise resolve to global argument readers matter.
+fn local_readers(root: Node, source: &str) -> HashMap<String, HashMap<String, String>> {
+    let mut locals = HashMap::<String, HashMap<String, String>>::new();
+    let mut namespace = String::new();
+    for item in named_children(root) {
+        let items = if item.kind() == "namespace_definition" {
+            namespace = item
+                .child_by_field_name("name")
+                .map(|n| text(n, source).to_ascii_lowercase())
+                .unwrap_or_default();
+            item.child_by_field_name("body")
+                .map(named_children)
+                .unwrap_or_default()
+        } else {
+            vec![item]
+        };
+        if namespace.is_empty() {
+            continue;
+        }
+        for f in items
+            .into_iter()
+            .filter(|n| n.kind() == "function_definition")
+        {
+            if let Some(name) = f.child_by_field_name("name") {
+                let name = text(name, source).to_ascii_lowercase();
+                if matches!(
+                    name.as_str(),
+                    "func_get_args" | "func_num_args" | "func_get_arg"
+                ) {
+                    locals
+                        .entry(namespace.clone())
+                        .or_default()
+                        .insert(name.clone(), format!("{namespace}\\{name}"));
+                }
+            }
+        }
+    }
+    locals
+}
+
+type ReaderBindings = HashMap<String, HashMap<String, String>>;
+
+/// The original PHP driver requires every file represented by an export or a
+/// kept function before it calls any of them. Do not assume that other files
+/// on disk, conditional declarations or a PSR-4 class map define functions.
+pub(crate) fn resolve_unit_readers(root: &Path, functions: &mut [ExportedFn]) {
+    let mut readers = ReaderBindings::new();
+    for f in functions.iter() {
+        let Some((ns, name)) = f
+            .prototype
+            .as_deref()
+            .and_then(|p| p.split_once('('))
+            .and_then(|(qualified, _)| qualified.rsplit_once('\\'))
+        else {
+            continue;
+        };
+        let name = name.to_ascii_lowercase();
+        if matches!(
+            name.as_str(),
+            "func_get_args" | "func_num_args" | "func_get_arg"
+        ) {
+            let ns = ns.to_ascii_lowercase();
+            readers
+                .entry(ns.clone())
+                .or_default()
+                .insert(name.clone(), format!("{ns}\\{name}"));
+        }
+    }
+    if readers.is_empty() {
+        return;
+    }
+    let mut resolved = HashMap::new();
+    for f in functions {
+        if !f
+            .blocker
+            .as_deref()
+            .is_some_and(|s| s.contains("reads arguments the wrapper does not pass"))
+        {
+            continue;
+        }
+        let candidates = resolved.entry(f.file.clone()).or_insert_with(|| {
+            std::fs::read_to_string(root.join(&f.file))
+                .map(|s| {
+                    exports_with_readers(
+                        &f.file,
+                        &crate::recording::strip_enable_blocks(s),
+                        &readers,
+                    )
+                })
+                .unwrap_or_default()
+        });
+        if let Some(updated) = candidates
+            .iter()
+            .find(|candidate| candidate.line == f.line && candidate.prototype == f.prototype)
+        {
+            f.blocker.clone_from(&updated.blocker);
+        }
+    }
+}
+
 /// Functions (`Ns\name(...)`) and public static methods of classes (`Ns\Class::name(...)`).
 pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
+    exports_with_readers(path, source, &ReaderBindings::new())
+}
+
+fn exports_with_readers(path: &str, source: &str, loaded: &ReaderBindings) -> Vec<ExportedFn> {
     if !path.ends_with(".php") {
         return Vec::new();
     }
@@ -1245,18 +1444,40 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     let declared_consts = declared_constants(tree.root_node(), source);
     let mut out = Vec::new();
     let mut namespace = String::new();
-    let visit = |items: Vec<Node>, namespace: &mut String, out: &mut Vec<ExportedFn>| {
+    let mut locals = local_readers(tree.root_node(), source);
+    for (namespace, names) in loaded {
+        locals
+            .entry(namespace.clone())
+            .or_default()
+            .extend(names.clone());
+    }
+    let namespace_bindings = |ns: &str| {
+        locals
+            .get(&ns.to_ascii_lowercase())
+            .cloned()
+            .unwrap_or_default()
+    };
+    let mut imports = HashMap::new();
+    let mut visit = |items: Vec<Node>,
+                     namespace: &mut String,
+                     out: &mut Vec<ExportedFn>,
+                     reset: bool| {
+        if reset {
+            imports = namespace_bindings(namespace);
+        }
         for item in items {
             match item.kind() {
+                "namespace_use_declaration" => import_functions(item, source, &mut imports),
                 "namespace_definition" => {
                     *namespace = item
                         .child_by_field_name("name")
                         .map(|n| text(n, source).to_string())
                         .unwrap_or_default();
+                    imports = namespace_bindings(namespace);
                 }
                 "function_definition" => {
                     out.extend(
-                        function_fn(path, namespace, "\\", item, source).map(|mut f| {
+                        function_fn(path, namespace, "\\", &imports, item, source).map(|mut f| {
                             if let Some(reason) =
                                 constant_default(&f, &declared_consts, &imported_consts)
                             {
@@ -1289,7 +1510,7 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
                         .into_iter()
                         .filter(|m| m.kind() == "method_declaration")
                         .filter(|m| is_public_static(*m, source))
-                        .filter_map(|m| function_fn(path, &receiver, "::", m, source))
+                        .filter_map(|m| function_fn(path, &receiver, "::", &imports, m, source))
                         .collect();
                     // The wrapper replaces the class's file and the class as a whole: top-level
                     // code or another declaration, one method that cannot cross the bridge, or a
@@ -1382,9 +1603,9 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
                 .child_by_field_name("name")
                 .map(|n| text(n, source).to_string())
                 .unwrap_or_default();
-            visit(named_children(body), &mut namespace, &mut out);
+            visit(named_children(body), &mut namespace, &mut out, true);
         } else {
-            visit(vec![item], &mut namespace, &mut out);
+            visit(vec![item], &mut namespace, &mut out, false);
         }
     }
     out.sort_by_key(|f| f.line);
@@ -1506,6 +1727,123 @@ eval('1;');
     }
 
     #[test]
+    fn a_function_that_reads_its_arguments_with_func_get_args_stays_in_php() {
+        let src = "<?php\nfunction add_all(int $a, int $b): int {\n    return array_sum(func_get_args());\n}\n";
+        let fns = exports("src/all.php", src);
+        assert_eq!(fns.len(), 1, "{fns:?}");
+        let why = fns[0].blocker.clone().unwrap_or_default();
+        assert!(why.contains("func_get_args"), "{why}");
+
+        // A closure reads its own arguments, so it does not make the outer function refuse.
+        let src = "<?php\nfunction first(int $a): int {\n    $rest = fn () => func_num_args();\n    return $a + count($rest());\n}\n";
+        let fns = exports("src/first.php", src);
+        assert_eq!(fns.len(), 1, "{fns:?}");
+        assert!(fns[0].blocker.is_none(), "{:?}", fns[0].blocker);
+    }
+
+    #[test]
+    fn argument_readers_follow_php_aliases_case_and_method_scopes() {
+        let src = r#"<?php
+namespace A {
+    use function func_get_args as args, func_num_args as num;
+    function one(int $a): int { return count(ARGS()); }
+    function two(int $a): int { return NUM(); }
+    function three(int $a): int { return \FUNC_GET_ARG(0); }
+    function four(int $a): int { return count(FUNC_GET_ARGS()); }
+    function five(int $a): int {
+        $o = new class { public function x(): int { return func_num_args(); } };
+        return $a;
+    }
+}
+namespace B {
+    function six(int $a): int { return args(); }
+}"#;
+        let fns = exports("args.php", src);
+        assert_eq!(fns.len(), 6);
+        for (i, f) in fns.iter().enumerate() {
+            assert_eq!(
+                f.blocker
+                    .as_deref()
+                    .is_some_and(|b| b.contains("reads arguments")),
+                i < 4,
+                "{f:#?}"
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_and_qualified_php_calls_are_not_captured_by_short_aliases() {
+        let src = r#"<?php
+namespace A;
+function before(): int { return count(func_get_args()); }
+namespace B;
+use function Vendor\{strlen as func_get_args};
+use function Vendor\func_num_args as num;
+function local(string $s): int { return func_get_args($s) + NUM($s); }
+function global_reader(): int { return count(\func_get_args()); }
+"#;
+        let fns = exports("mixed.php", src);
+        assert!(fns[0].blocker.is_some());
+        assert!(fns[1].blocker.is_none(), "{fns:?}");
+        assert!(fns[2].blocker.is_some());
+    }
+
+    #[test]
+    fn only_loaded_php_functions_can_shadow_global_argument_readers() {
+        let dir = std::env::temp_dir().join(format!("ra-php-unit-readers-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let caller = r#"<?php namespace Example;
+function local(): int { return func_num_args(); }
+function global_reader(): int { return \func_num_args(); }
+function both(): int { return func_num_args() + count(func_get_args()); }
+"#;
+        let helper = r#"<?php namespace Example; function FUNC_NUM_ARGS(): int { return 42; }"#;
+        std::fs::write(dir.join("caller.php"), caller).unwrap();
+        std::fs::write(dir.join("helper.php"), helper).unwrap();
+        let mut fns = exports("caller.php", caller);
+        resolve_unit_readers(&dir, &mut fns);
+        assert!(fns[0].blocker.is_some());
+        fns.extend(exports("helper.php", helper));
+        resolve_unit_readers(&dir, &mut fns);
+        assert!(fns[0].blocker.is_none(), "{fns:?}");
+        assert!(fns[1].blocker.is_some());
+        assert!(fns[2].blocker.as_deref().unwrap().contains("func_get_args"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn php_mixed_groups_and_local_functions_resolve_without_changing_global_calls() {
+        let src = r#"<?php
+namespace A {
+    use Vendor\{function helper, func_get_args};
+    function one(int $a): int { return count(func_get_args()); }
+    function two(int $a): int { return FUNC_NUM_ARGS(); }
+    function three(int $a): int { return \func_num_args(); }
+    function func_num_args(): int { return 42; }
+}
+namespace B {
+    use function Vendor\{helper, func_get_args};
+    function four(int $a): int { return count(func_get_args()); }
+    function five(int $a): int { return func_num_args(); }
+}"#;
+        let fns = exports("args.php", src);
+        let blocked: Vec<_> = fns
+            .iter()
+            .map(|f| {
+                f.blocker
+                    .as_deref()
+                    .is_some_and(|b| b.contains("reads arguments"))
+            })
+            .collect();
+        assert_eq!(blocked, [true, false, true, false, false, true], "{fns:#?}");
+        let fns = exports(
+            "args.php",
+            "<?php namespace A; function f(): int { return func_num_args(); } function func_num_args(): int { return 42; }",
+        );
+        assert!(fns[0].blocker.is_none(), "{fns:#?}");
+    }
+
+    #[test]
     fn comments_inside_the_parameter_list_are_not_parameters() {
         let src = "<?php\nfunction clamp(\n    int $v, // value to clamp\n    int $lo, int $hi /* inclusive bounds */\n): int { return min(max($v, $lo), $hi); }\n";
         let fns = exports("src/clamp.php", src);
@@ -1549,8 +1887,18 @@ eval('1;');
         assert_eq!(php_to_ts("?int"), "int | undefined");
         assert_eq!(php_to_ts("string|null"), "string | undefined");
         assert_eq!(php_to_ts("int[]"), "int[]");
+        assert_eq!(php_to_ts("array<int>"), "int[]");
+        assert_eq!(php_to_ts("list<int>"), "int[]");
         assert_eq!(php_to_ts("array<string, int>"), "Record<string, int>");
+        // `[1 => 10, 2 => 20]` is a map on the wire, so it must not decode into a Vec.
+        assert_eq!(php_to_ts("array<int, int>"), "Record<int, int>");
         assert_eq!(php_to_ts("list<float>"), "number[]");
+        assert_eq!(php_to_ts("list<int|string>"), "(int | string)[]");
+        assert_eq!(php_to_ts("array<int|string>"), "(int | string)[]");
+        assert_eq!(
+            php_to_ts("array<int, int|string>"),
+            "Record<int, int | string>"
+        );
         assert_eq!(php_to_ts("\\DateTime"), "unknown");
     }
 

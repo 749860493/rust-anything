@@ -323,7 +323,7 @@ pub(crate) fn classes_with_stdout(path: &str, source: &str) -> Vec<(ExportedClas
                             // method that returns nothing is seen through the calls after it).
                             let blocker = crate::lang::effects::reason(
                                 crate::lang::Lang::Ts,
-                                &params.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+                                &effect_names(&params, &f.params),
                                 &text(m.span),
                             );
                             methods.push(ExportedFn {
@@ -579,11 +579,11 @@ fn functions(path: &str, source: &str, declarations: bool) -> Vec<ExportedFn> {
         let blocker = if f.params.rest.is_some() {
             Some("takes a rest parameter".to_string())
         } else if f.body.is_some() {
-            effect_blocker(&params, &code)
+            effect_blocker(&params, &f.params, &code)
         } else {
             None
         };
-        let (mutates, prints) = observed_effects(crate::lang::Lang::Ts, &params, &code);
+        let (mutates, prints) = observed_ts_effects(&params, &f.params, &code);
         Some(ExportedFn {
             mutates,
             prints,
@@ -643,7 +643,7 @@ fn functions(path: &str, source: &str, declarations: bool) -> Vec<ExportedFn> {
                 is_generator,
                 block_body,
             );
-            let (mutates, prints) = observed_effects(crate::lang::Lang::Ts, &params, &code);
+            let (mutates, prints) = observed_ts_effects(&params, fn_params, &code);
             Some(ExportedFn {
                 mutates,
                 prints,
@@ -659,7 +659,7 @@ fn functions(path: &str, source: &str, declarations: bool) -> Vec<ExportedFn> {
                 blocker: if fn_params.rest.is_some() {
                     Some("takes a rest parameter".to_string())
                 } else {
-                    effect_blocker(&params, &code)
+                    effect_blocker(&params, fn_params, &code)
                 },
                 params,
                 returns,
@@ -848,10 +848,72 @@ fn inferred_returns(returns: String, code: &str, generator: bool, block_body: bo
     }
 }
 
-/// Why a function cannot be checked by its return value even though it returns one: it prints,
-/// or changes an argument in place.
-fn effect_blocker(params: &[Param], code: &str) -> Option<String> {
-    let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
+/// The wire names a destructured parameter arg0. Its bound process still
+/// shadows the Node global, just as it does in the file scan.
+fn effect_names<'a>(params: &'a [Param], bindings: &FormalParameters) -> Vec<&'a str> {
+    let mut names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
+    if !names.contains(&"process") && super::scan::binds_process(bindings) {
+        names.push("process");
+    }
+    names
+}
+
+/// Rest bindings own shallow copies. Distinguish writes to those copies
+/// from writes through the references shared with the wire argument.
+/// Report each wire name once, in parameter order, even for nested patterns.
+fn observed_ts_effects(
+    params: &[Param],
+    bindings: &FormalParameters,
+    code: &str,
+) -> (Vec<String>, bool) {
+    let lang = crate::lang::Lang::Ts;
+    if bindings
+        .items
+        .iter()
+        .all(|b| matches!(b.pattern, BindingPattern::BindingIdentifier(_)))
+    {
+        return observed_effects(lang, params, code);
+    }
+    use oxc_ast_visit::Visit;
+
+    struct RestCopies(Vec<String>);
+    impl<'a> Visit<'a> for RestCopies {
+        fn visit_binding_rest_element(&mut self, rest: &oxc_ast::ast::BindingRestElement<'a>) {
+            if let BindingPattern::BindingIdentifier(id) = &rest.argument {
+                self.0.push(id.name.to_string());
+            } else {
+                self.visit_binding_pattern(&rest.argument);
+            }
+        }
+    }
+    let mut copies = RestCopies(Vec::new());
+    let mut names = Vec::new();
+    let mut owners = Vec::new();
+    for (param, binding) in params.iter().zip(&bindings.items) {
+        copies.visit_binding_pattern(&binding.pattern);
+        if matches!(
+            param.ts_type.as_str(),
+            "string" | "number" | "boolean" | "bigint"
+        ) {
+            continue;
+        }
+        for id in binding.pattern.get_binding_identifiers() {
+            names.push(id.name.as_str());
+            owners.push(&param.name);
+        }
+    }
+    let seen = crate::lang::effects::observed_with_rest(lang, &names, code, &copies.0);
+    let mut mutates = Vec::new();
+    for (binding, owner) in names.into_iter().zip(owners) {
+        if mutates.last() != Some(owner) && seen.mutates.iter().any(|s| s == binding) {
+            mutates.push(owner.clone());
+        }
+    }
+    (mutates, seen.prints)
+}
+
+fn effect_blocker(params: &[Param], bindings: &FormalParameters, code: &str) -> Option<String> {
+    let names = effect_names(params, bindings);
     // An untyped parameter that the body calls is a function.
     let untyped: Vec<&str> = params
         .iter()
@@ -928,9 +990,12 @@ pub fn observed_effects(
             } else if lang == crate::lang::Lang::Go {
                 // A slice's elements and a map change under the caller; an array, a struct and a
                 // scalar are copies.
-                !p.native_type
-                    .as_deref()
-                    .is_some_and(|t| t.starts_with("[]") || t.starts_with("map["))
+                !p.native_type.as_deref().is_some_and(|t| {
+                    t.starts_with("[]")
+                        || t.starts_with("map[")
+                        || (!t.starts_with('[')
+                            && (p.ts_type.ends_with("[]") || p.ts_type.starts_with("Record<")))
+                })
             } else {
                 matches!(
                     p.ts_type.as_str(),
@@ -1605,5 +1670,65 @@ mod tests {
             let found = exported_functions("a.ts", source);
             assert!(found[0].warnings.is_empty(), "{source}");
         }
+    }
+
+    #[test]
+    fn rest_containers_are_copies_but_their_nested_objects_remain_shared() {
+        let fns = exported_functions(
+            "rest.ts",
+            r#"
+            export function own({...copy}: {n:number}): number { copy.n = 7; return copy.n }
+            export const array = ([...copy]: number[]) => { copy.push(1); copy[0] = 2; return copy }
+            export function nested({...copy}: any) { copy.obj.n = 7; return copy }
+            export const indexed = ([...copy]: any[]) => { copy[0].n = 7; return copy }
+            export function shared({obj}: any) { obj.n = 7; return obj }
+        "#,
+        );
+        assert_eq!(fns.len(), 5);
+        for f in &fns[..2] {
+            assert!(f.mutates.is_empty(), "{f:?}");
+        }
+        for f in &fns[2..] {
+            assert_eq!(f.mutates, ["arg0"], "{f:?}");
+        }
+    }
+
+    #[test]
+    fn destructured_writes_use_one_wire_name_per_argument() {
+        let found = exported_functions(
+            "a.ts",
+            r#"
+            export function update({process}: {process: {argv0: string}}): number {
+                process.argv0 = "new"; return 1;
+            }
+            export const edit = (x: number[], {payload: {item: process, other}}: any): number => {
+                other.push(2); process.argv0 = "new"; x.push(1); return 2;
+            };
+            export function read({process}: {process: {argv0: string}}): string {return process.argv0}
+        "#,
+        );
+        assert_eq!(found[0].blocker, None);
+        assert_eq!(found[0].mutates, ["arg0"]);
+        assert_eq!(found[1].mutates, ["x", "arg1"]);
+        assert_eq!(found[2].blocker, None);
+        assert!(found[2].mutates.is_empty());
+    }
+
+    #[test]
+    fn destructuring_shadows_process_by_binding_not_wire_name() {
+        let found = exported_functions("a.ts", "
+            export function label({process}: {process: {argv0: string}}): string { return process.argv0 }
+            export const local = ({item: process}: {item: {argv0: string}}): string => process.argv0
+            export const globalRead = ({process: item}: {process: string}): string => process.argv0
+        ");
+        assert_eq!(found[0].params[0].name, "arg0");
+        assert_eq!(found[0].blocker, None);
+        assert_eq!(found[1].blocker, None);
+        assert!(
+            found[2]
+                .blocker
+                .as_deref()
+                .is_some_and(|s| s.contains("environment"))
+        );
     }
 }

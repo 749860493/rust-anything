@@ -9,7 +9,11 @@ How to read the tables:
 - **Port type** is the Rust type of a parameter or result. A port function returns
   `Result<T, String>` and the table gives the `T`; in C it returns `T`, as the C function does.
 - `serde_json::Value` means the value crosses as JSON as it is: objects, maps, unions of different
-  types and anything the mapping does not know.
+  types and anything the mapping does not know. One exception: an object with a single key the
+  wire reserves as a marker (`$bigint`, `$date`, `$num`, `$bytes`, `$error`, `$undefined`, ...)
+  comes back as the value it names, because a port must be able to return a `bigint`, a `Date` or
+  `-0`. When such an object is data, write it as `{"$object": ...}`, the escape the wire already
+  reserves.
 - **refused** means the function stays in its language. The note is the reason `bridge` prints,
   where it names the type.
 - A parameter with a default becomes `Option<T>`, unless the default is a literal Rust can write
@@ -265,7 +269,7 @@ static field, the clock or the default locale keeps that reason, and a project c
 | `LinkedHashSet<String>` | `Vec<String>` | in the set's order; repeated elements are a mismatch |
 | `List<out CharSequence>` | `Vec<String>` | in a parameter; refused in a result |
 | `List<in String>` | refused | uses a projection |
-| `UInt`, `ULong` | refused | uses the class |
+| `UInt`, `ULong`, `UShort`, `UByte` | refused | an unsigned type the Java wire cannot carry |
 | `ByteArray`, `ShortArray`, `FloatArray` | refused | which the Java wire cannot carry yet |
 | `Char`, `CharArray` | refused | UTF-16 code unit |
 | `Any` | refused | values of any type |
@@ -317,7 +321,8 @@ static property, are left out and their types are not checked.
 
 `ref`, `out`, `in` and `params` parameters and generic methods are refused. So is a parameter whose
 default is not a literal (`int width = Width`): the wrapper is another class and cannot see the
-name. Numbers, strings, `true`, `false`, `null` and `default` are copied as written.
+name. Numbers, strings, `true`, `false`, `null`, `default` and the constants of a built-in type
+(`int.MaxValue`, `long.MinValue`) are copied as written.
 
 ## Ruby
 
@@ -334,7 +339,7 @@ Types are read from the YARD tags in the comment right above the `def`: `@param 
 | `String, nil` | `Option<String>` | |
 | `Array<String>` | `Vec<String>` | |
 | `Array` | `Vec<serde_json::Value>` | |
-| `Hash{String => Integer}`, `Hash{Symbol => Integer}` | `serde_json::Value` | |
+| `Hash{String => Integer}`, `Hash{Symbol => Integer}` | `serde_json::Value` | a `Symbol` in a type tag keeps the method in Ruby: the recording would use Strings |
 | `Hash<String, Integer>`, `Array(String)` | `serde_json::Value` | not read: write `Hash{K => V}` and `Array<T>` |
 | `Integer, Float`, `Object` | `serde_json::Value` | |
 
@@ -355,8 +360,8 @@ A declared type wins, except `array` and `mixed`, where a phpdoc type is used wh
 | `void` | refused | returns nothing: the recording only compares return values, so a port that does nothing would pass |
 | `null` | refused | returns nothing: the recording only compares return values, so a port that does nothing would pass |
 | `?int`, `int\|null` | `Option<i64>` | |
-| `int[]`, `list<int>`, `array<int>`, `array<int, int>` | `Vec<i64>` | |
-| `array<string, int>` | `serde_json::Value` | |
+| `int[]`, `list<int>`, `array<int>` | `Vec<i64>` | |
+| `array<int, int>`, `array<string, int>` | `serde_json::Value` | an array with keys is a map: `[1 => 10]` encodes as `{"1": 10}` |
 | `array`, `iterable`, `mixed` | `serde_json::Value` | |
 | `int\|string` | `serde_json::Value` | |
 | `array{a: int}` | `serde_json::Value` | a shape is not read |

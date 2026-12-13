@@ -358,7 +358,7 @@ Builds and runs trusted local JS/TS N-API code.
 
 Tool `cases` · CLI `rust-anything cases`
 
-What a recording holds, per function or class: cases, how many threw and the errors thrown most, where the cases came from (`sources`: generated, inputs, tests, fuzz), warnings for a function that mostly throws, and with `stats` the kinds of value each argument took (string, integer, float, boolean, null, array, object, or a marker such as `$utf16`, `$bigint`, `$date`), the items of array arguments, the kinds of result, the error classes and where markers appear. Read-only; use it instead of scripting over cases.jsonl. With `minimize`, lists the cases that add nothing new (exact duplicates, and generated cases whose argument shapes and outcome another case has) without changing anything; `rust-anything cases --minimize --write` drops them.
+What a recording holds, per function or class: cases, how many threw and the errors thrown most, where the cases came from (`sources`: generated, inputs, tests, fuzz, shadow), warnings for a function that mostly throws, and with `stats` the kinds of value each argument took (string, integer, float, boolean, null, array, object, or a marker such as `$utf16`, `$bigint`, `$date`), the items of array arguments, the kinds of result, the error classes and where markers appear. Read-only; use it instead of scripting over cases.jsonl. With `minimize`, lists the cases that add nothing new (exact duplicates, and generated cases whose argument shapes and outcome another case has) without changing anything; `rust-anything cases --minimize --write` drops them.
 
 Read-only.
 

@@ -2146,3 +2146,17 @@ fn record_summarizes_each_function_and_warns_when_one_mostly_throws() {
         "{error}"
     );
 }
+
+#[test]
+fn a_case_error_may_carry_the_exception_constructor_arguments() {
+    let case = serde_json::json!({
+        "fn": "pick",
+        "args": [-2],
+        "error": {"$error": {"type": "ValueError", "message": "negative", "args": ["negative", -2]}}
+    });
+    assert_eq!(
+        rust_anything::recording::unknown_case_field(&case),
+        None,
+        "{case}"
+    );
+}

@@ -2,9 +2,9 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const [version, binDirArg, outDirArg] = process.argv.slice(2)
-if (!version || !binDirArg || !outDirArg) {
-  console.error('usage: node scripts/npm-packages.mjs <version> <binaries dir> <out dir>')
+const [version, binDirArg, outDirArg, mode] = process.argv.slice(2)
+if (!version || !binDirArg || !outDirArg || (mode !== undefined && mode !== '--bundle')) {
+  console.error('usage: node scripts/npm-packages.mjs <version> <binaries dir> <out dir> [--bundle]')
   process.exit(2)
 }
 const binDir = path.resolve(binDirArg)
@@ -24,7 +24,13 @@ const mainDir = path.join(outDir, 'rust-anything')
 fs.cpSync(path.join(root, 'npm/rust-anything'), mainDir, { recursive: true })
 const main = JSON.parse(fs.readFileSync(path.join(mainDir, 'package.json'), 'utf8'))
 main.version = version
-main.optionalDependencies = {}
+const bundle = mode === '--bundle'
+if (bundle) {
+  delete main.optionalDependencies
+  main.files.push('binaries')
+} else {
+  main.optionalDependencies = {}
+}
 
 const dirs = []
 for (const key of platforms) {
@@ -36,10 +42,11 @@ for (const key of platforms) {
     process.exit(1)
   }
   const name = `rust-anything-${key}`
-  const dir = path.join(outDir, name)
+  const dir = bundle ? path.join(mainDir, 'binaries', key) : path.join(outDir, name)
   fs.mkdirSync(dir, { recursive: true })
   fs.copyFileSync(from, path.join(dir, exe))
   fs.chmodSync(path.join(dir, exe), 0o755)
+  if (bundle) continue
   for (const f of ['LICENSE-MIT']) fs.copyFileSync(path.join(root, f), path.join(dir, f))
   const pkg = {
     name,

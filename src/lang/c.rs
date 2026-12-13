@@ -475,6 +475,10 @@ thread_local! {
         std::cell::RefCell::new(HashMap::new());
     static STRUCTS: std::cell::RefCell<HashMap<String, Fields>> =
         std::cell::RefCell::new(HashMap::new());
+    /// Types the project defines in a way the bridge cannot copy honestly (a packed layout, or
+    /// one name with two different definitions), with the reason a parameter gets.
+    static REFUSED: std::cell::RefCell<HashMap<String, String>> =
+        std::cell::RefCell::new(HashMap::new());
 }
 
 /// A struct's fields in order, as `(C scalar type, name)`.
@@ -489,7 +493,13 @@ pub fn typedefs(root: &Path) -> HashMap<String, String> {
 /// The project's scalar typedefs (see `typedefs`), and its structs whose fields are all scalars
 /// (`typedef struct AVRational { int num, den; } AVRational;`), by the name a declaration uses
 /// (`AVRational`, `struct AVRational`).
-fn project_types(root: &Path) -> (HashMap<String, String>, HashMap<String, Fields>) {
+fn project_types(
+    root: &Path,
+) -> (
+    HashMap<String, String>,
+    HashMap<String, Fields>,
+    HashMap<String, String>,
+) {
     let files: Vec<PathBuf> = crate::walk::builder(root)
         .require_git(false)
         .build()
@@ -502,20 +512,33 @@ fn project_types(root: &Path) -> (HashMap<String, String>, HashMap<String, Field
     let parsed = crate::analyze::par_map(&files, 8 << 20, |path| {
         let source = std::fs::read_to_string(path).ok()?;
         let tree = syntax::parse(&language(), &source)?;
-        let (mut raw, mut bodies, mut aliases) = Default::default();
+        let (mut raw, mut bodies, mut aliases, mut refused) = Default::default();
         collect_typedefs_in(tree.root_node(), &source, &mut raw);
-        let opaque = collect_structs(tree.root_node(), &source, &mut bodies, &mut aliases);
-        Some((raw, bodies, aliases, opaque))
+        let opaque = collect_structs(
+            tree.root_node(),
+            &source,
+            &mut bodies,
+            &mut aliases,
+            &mut refused,
+        );
+        Some((raw, bodies, aliases, opaque, refused))
     });
     let mut raw = HashMap::new();
     let mut bodies = HashMap::new();
     let mut aliases = HashMap::new();
-    for (r, b, a, opaque) in parsed.into_iter().flatten() {
+    let mut refused: HashMap<String, String> = HashMap::new();
+    for (r, b, a, opaque, reasons) in parsed.into_iter().flatten() {
         raw.extend(r);
-        bodies.extend(b);
+        for (name, fields) in b {
+            merge_layout(&mut bodies, &mut refused, name, fields);
+        }
         aliases.extend(a);
         for name in opaque {
             bodies.remove(&name);
+        }
+        for (name, why) in reasons {
+            bodies.remove(&name);
+            refused.entry(name).or_insert(why);
         }
     }
     let mut out = HashMap::new();
@@ -553,11 +576,14 @@ fn project_types(root: &Path) -> (HashMap<String, String>, HashMap<String, Field
         })
         .collect();
     for (name, target) in aliases {
-        if let Some(fields) = structs.get(&target).cloned() {
+        if let Some(why) = refused.get(&target).cloned() {
+            structs.remove(&name);
+            refused.insert(name, why);
+        } else if let Some(fields) = structs.get(&target).cloned() {
             structs.entry(name).or_insert(fields);
         }
     }
-    (out, structs)
+    (out, structs, refused)
 }
 
 #[cfg(test)]
@@ -635,6 +661,36 @@ fn struct_fields(spec: Node, source: &str) -> Option<Fields> {
     (!fields.is_empty()).then_some(fields)
 }
 
+/// Detect shadowed tags within one file before reducing the project by name.
+fn merge_layout(
+    bodies: &mut HashMap<String, Fields>,
+    refused: &mut HashMap<String, String>,
+    name: String,
+    fields: Fields,
+) {
+    if refused.contains_key(&name) {
+        return;
+    }
+    match bodies.get(&name) {
+        // Two declarations that define the same name with different fields: the unit may
+        // include either one, so neither layout is safe to generate.
+        Some(old) if *old != fields => {
+            refused.insert(
+                name.clone(),
+                format!(
+                    "`{name}` is defined twice in this project with different fields: \
+                             the port cannot tell which C layout the unit uses"
+                ),
+            );
+            bodies.remove(&name);
+        }
+        Some(_) => {}
+        None => {
+            bodies.insert(name, fields);
+        }
+    }
+}
+
 /// Struct definitions (`struct Tag { ... }`, `typedef struct { ... } Name;`) and typedefs of
 /// structs defined elsewhere (`typedef struct Tag Name;`, kept in `aliases`).
 fn collect_structs(
@@ -642,15 +698,22 @@ fn collect_structs(
     source: &str,
     bodies: &mut HashMap<String, Fields>,
     aliases: &mut HashMap<String, String>,
+    refused: &mut HashMap<String, String>,
 ) -> Vec<String> {
     let mut opaque = Vec::new();
+    let packed = pragma_pack_ranges(source);
     syntax::walk(root, |node| match node.kind() {
         "struct_specifier" if node.child_by_field_name("body").is_some() => {
             if let Some(tag) = node.child_by_field_name("name") {
                 let name = format!("struct {}", text(tag, source));
+                if is_packed(node, source, &packed) {
+                    refuse_packed(refused, &name);
+                    opaque.push(name);
+                    return;
+                }
                 match struct_fields(node, source) {
                     Some(fields) => {
-                        bodies.insert(name, fields);
+                        merge_layout(bodies, refused, name, fields);
                     }
                     None => opaque.push(name),
                 }
@@ -667,15 +730,21 @@ fn collect_structs(
                 return;
             }
             let name = text(declarator, source).to_string();
+            if let Some(tag) = ty.child_by_field_name("name") {
+                aliases.insert(name.clone(), format!("struct {}", text(tag, source)));
+            }
             if ty.child_by_field_name("body").is_some() {
+                if is_packed(node, source, &packed) || is_packed(ty, source, &packed) {
+                    refuse_packed(refused, &name);
+                    opaque.push(name);
+                    return;
+                }
                 match struct_fields(ty, source) {
                     Some(fields) => {
-                        bodies.insert(name, fields);
+                        merge_layout(bodies, refused, name, fields);
                     }
                     None => opaque.push(name),
                 }
-            } else if let Some(tag) = ty.child_by_field_name("name") {
-                aliases.insert(name, format!("struct {}", text(tag, source)));
             }
         }
         _ => {}
@@ -686,12 +755,207 @@ fn collect_structs(
     opaque
 }
 
+/// Whether a record's layout is packed, either by an enclosing `#pragma pack` or by an
+/// `__attribute__((packed))` written on the definition or its declaration.
+fn is_packed(node: Node, source: &str, ranges: &[(usize, usize)]) -> bool {
+    if ranges
+        .iter()
+        .any(|&(from, to)| node.start_byte() >= from && node.start_byte() < to)
+    {
+        return true;
+    }
+    let mut current = Some(node);
+    for _ in 0..3 {
+        let Some(n) = current else { break };
+        if n.kind() == "translation_unit" || n.kind() == "compound_statement" {
+            break;
+        }
+        let written = text(n, source);
+        if written.contains("__attribute__") && written.contains("packed") {
+            return true;
+        }
+        current = n.parent();
+    }
+    false
+}
+
+fn refuse_packed(refused: &mut HashMap<String, String>, name: &str) {
+    refused.insert(
+        name.to_string(),
+        format!("`{name}` is a packed struct: the port cannot promise its C layout"),
+    );
+}
+
+/// A branch can leave several possible pack stacks. Share push history so nested
+/// conditionals cost linear space. A pop from an ambiguous stack must stay conservative.
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+enum PackStack {
+    #[default]
+    Empty,
+    Saved(usize),
+    Unknown,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Packing {
+    packed: bool,
+    stack: PackStack,
+}
+
+impl Packing {
+    fn join(a: Option<Self>, b: Option<Self>) -> Option<Self> {
+        match (a, b) {
+            (Some(left), Some(right)) => Some(Self {
+                packed: left.packed || right.packed,
+                stack: if left.stack == right.stack {
+                    left.stack
+                } else {
+                    PackStack::Unknown
+                },
+            }),
+            _ => a.or(b),
+        }
+    }
+
+    fn apply(&mut self, inner: &str, saved: &mut Vec<Self>) {
+        let mut args = inner.split(',').map(str::trim);
+        let limit = |n: &str| !matches!(n, "" | "0" | "8");
+        match args.next().unwrap_or_default() {
+            "push" => {
+                saved.push(*self);
+                self.stack = PackStack::Saved(saved.len() - 1);
+                if let Some(n) = args.next_back() {
+                    self.packed = limit(n);
+                }
+            }
+            "pop" => {
+                match self.stack {
+                    PackStack::Saved(i) => *self = saved[i],
+                    PackStack::Empty => {}
+                    PackStack::Unknown => self.packed = true,
+                }
+                if let Some(n) = args.next_back() {
+                    if n.parse::<usize>().is_ok() {
+                        self.packed = limit(n);
+                    } else {
+                        self.stack = PackStack::Unknown;
+                        self.packed = true;
+                    }
+                }
+            }
+            n => self.packed = limit(n),
+        }
+    }
+}
+
+struct PackBranch {
+    // None means that no execution reaches this alternative.
+    remaining: Option<Packing>,
+    completed: Option<Packing>,
+}
+
+/// Byte ranges where any feasible build can give a record a packed layout.
+fn pragma_pack_ranges(source: &str) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    let mut active = Some(Packing::default());
+    let mut saved = Vec::new();
+    let mut branches: Vec<PackBranch> = Vec::new();
+    let mut start = None;
+    let mut offset = 0;
+    // C splices physical lines before recognizing comments and directives. Keep
+    // the original byte ends for tree-sitter even when a macro spans many lines.
+    let mut logical = String::with_capacity(source.len());
+    let mut ends = Vec::new();
+    let mut pos = 0;
+    for line in source.split_inclusive('\n') {
+        pos += line.len();
+        if let Some(part) = line
+            .strip_suffix("\\\r\n")
+            .or_else(|| line.strip_suffix("\\\n"))
+        {
+            logical.push_str(part);
+        } else {
+            logical.push_str(line);
+            ends.push(pos);
+        }
+    }
+    let code = super::effects::blank(super::Lang::C, &logical);
+    for (line, end) in code
+        .split_inclusive('\n')
+        .zip(ends.into_iter().chain([source.len()]))
+    {
+        let Some(directive) = line.trim_start().strip_prefix('#') else {
+            offset = end;
+            continue;
+        };
+        let directive = directive.trim_start();
+        let (kind, expr) = directive.split_at(
+            directive
+                .find(|c: char| !c.is_ascii_alphabetic())
+                .unwrap_or(directive.len()),
+        );
+        let condition = match (kind, expr.trim()) {
+            ("if" | "elif", "0" | "(0)") => Some(false),
+            ("if" | "elif", "1" | "(1)") | ("else", _) => Some(true),
+            _ => None,
+        };
+        match kind {
+            "if" | "ifdef" | "ifndef" => {
+                branches.push(PackBranch {
+                    remaining: active.filter(|_| condition != Some(true)),
+                    completed: None,
+                });
+                active = active.filter(|_| condition != Some(false));
+            }
+            "elif" | "elifdef" | "elifndef" | "else" => {
+                if let Some(frame) = branches.last_mut() {
+                    frame.completed = Packing::join(frame.completed, active);
+                    active = frame.remaining.filter(|_| condition != Some(false));
+                    if condition == Some(true) {
+                        frame.remaining = None;
+                    }
+                }
+            }
+            "endif" => {
+                if let Some(frame) = branches.pop() {
+                    active = Packing::join(active, Packing::join(frame.completed, frame.remaining));
+                }
+            }
+            "pragma" => {
+                if let Some(state) = active.as_mut()
+                    && let Some((inner, _)) = expr
+                        .trim_start()
+                        .strip_prefix("pack")
+                        .and_then(|s| s.trim_start().strip_prefix('('))
+                        .and_then(|s| s.split_once(')'))
+                {
+                    state.apply(inner.trim(), &mut saved);
+                }
+            }
+            _ => {}
+        }
+        if let Some(state) = active {
+            if state.packed {
+                start.get_or_insert(end);
+            } else if let Some(from) = start.take() {
+                ranges.push((from, offset));
+            }
+        }
+        offset = end;
+    }
+    if let Some(from) = start {
+        ranges.push((from, source.len()));
+    }
+    ranges
+}
+
 /// Makes `exports` read these typedefs and structs on this thread, for the project `root` it is
 /// looking at.
 pub fn use_typedefs(root: &Path) {
-    let (scalars, structs) = project_types(root);
+    let (scalars, structs, refused) = project_types(root);
     TYPEDEFS.with(|t| *t.borrow_mut() = scalars);
     STRUCTS.with(|t| *t.borrow_mut() = structs);
+    REFUSED.with(|r| *r.borrow_mut() = refused);
 }
 
 /// The dialect type of a struct passed by value whose fields are all scalars:
@@ -764,11 +1028,197 @@ fn is_integer(c_type: &str) -> bool {
     !c_type.contains('*') && scalar(c_type).is_some_and(|(d, ..)| d == "int")
 }
 
+/// The name an expression starts from, through casts, parentheses, fields, subscripts and
+/// pointer arithmetic: `((char *)b) + 1` starts from `b`.
+fn root_name(node: Node, source: &str) -> Option<String> {
+    match node.kind() {
+        "identifier" => Some(text(node, source).to_string()),
+        "cast_expression" => node
+            .child_by_field_name("value")
+            .and_then(|v| root_name(v, source)),
+        "parenthesized_expression" => named_children(node)
+            .first()
+            .and_then(|n| root_name(*n, source)),
+        "binary_expression" => node
+            .child_by_field_name("left")
+            .and_then(|n| root_name(n, source)),
+        "field_expression" | "subscript_expression" | "pointer_expression" | "unary_expression" => {
+            node.child_by_field_name("argument")
+                .and_then(|n| root_name(n, source))
+        }
+        _ => None,
+    }
+}
+
+fn integer_zero(literal: &str) -> bool {
+    let digits = literal.trim_end_matches(['u', 'U', 'l', 'L']);
+    let digits = ["0x", "0X", "0b", "0B"]
+        .iter()
+        .find_map(|p| digits.strip_prefix(p))
+        .unwrap_or(digits);
+    !digits.is_empty() && digits.bytes().all(|b| b == b'0')
+}
+
+fn is_null_pointer(mut node: Node, source: &str) -> bool {
+    loop {
+        let inner = match node.kind() {
+            "cast_expression" => node.child_by_field_name("value"),
+            "parenthesized_expression" => named_children(node)
+                .into_iter()
+                .find(|n| n.kind() != "comment"),
+            "null" | "null_pointer" => return true,
+            "number_literal" => return integer_zero(text(node, source)),
+            _ => return matches!(text(node, source), "NULL" | "nullptr"),
+        };
+        let Some(n) = inner else { return false };
+        node = n;
+    }
+}
+
+/// The identifier a declarator declares, through a pointer or array wrapper (`*p`, `p[4]`).
+fn declarator_name(node: Node, source: &str) -> Option<String> {
+    let mut current = Some(node);
+    while let Some(n) = current {
+        if n.kind() == "identifier" {
+            return Some(text(n, source).to_string());
+        }
+        current = n.child_by_field_name("declarator");
+    }
+    None
+}
+
+/// Locals that hold a cursor into `base`: `const char *p = s;` then `p++`. A write from one of
+/// them is still a write into `base`.
+fn locals_from_base(body: Node, base: &str, source: &str) -> Vec<String> {
+    // Require every assignment to a cursor to come from the same base. A single
+    // initialization from the base cannot justify a later reassignment from another input.
+    let mut writes = std::collections::BTreeMap::<String, Vec<Option<String>>>::new();
+    syntax::walk(body, |n| {
+        let (name, value) = match n.kind() {
+            "init_declarator" => (
+                n.child_by_field_name("declarator")
+                    .and_then(|d| declarator_name(d, source)),
+                n.child_by_field_name("value"),
+            ),
+            "assignment_expression" => (
+                n.child_by_field_name("left")
+                    .filter(|l| l.kind() == "identifier")
+                    .map(|l| text(l, source).to_string()),
+                n.child_by_field_name("right"),
+            ),
+            _ => return,
+        };
+        if let (Some(name), Some(value)) = (name, value) {
+            writes
+                .entry(name)
+                .or_default()
+                .push(root_name(value, source));
+        }
+    });
+    let mut locals = Vec::new();
+    loop {
+        let before = locals.len();
+        for (name, roots) in &writes {
+            if name != base
+                && !locals.contains(name)
+                && roots.iter().all(|root| {
+                    root.as_ref()
+                        .is_some_and(|r| r == base || r == name || locals.contains(r))
+                })
+                && roots.iter().any(|r| r.as_ref().is_some_and(|r| r != name))
+            {
+                locals.push(name.clone());
+            }
+        }
+        if before == locals.len() {
+            break;
+        }
+    }
+    locals
+}
+
+/// Why a `char **` out-parameter cannot stay in the bridge: the pointer it holds is kept as an
+/// offset from `base`, so every write to `*out` must come from `base`, from the slot itself, or be
+/// `NULL`. A pointer into another argument cannot be expressed as one offset.
+fn outptr_write_reason(
+    body: Node,
+    out: &str,
+    base: &str,
+    params: &[String],
+    source: &str,
+) -> Option<String> {
+    let locals = locals_from_base(body, base, source);
+    let mut why = None;
+    syntax::walk(body, |n| {
+        if why.is_some() || n.kind() != "assignment_expression" {
+            return;
+        }
+        let (Some(left), Some(right)) = (
+            n.child_by_field_name("left"),
+            n.child_by_field_name("right"),
+        ) else {
+            return;
+        };
+        let mut left = left;
+        while left.kind() == "parenthesized_expression" {
+            let Some(inner) = left.named_child(0) else {
+                return;
+            };
+            left = inner;
+        }
+        if left.kind() == "identifier"
+            && text(left, source) == base
+            && root_name(right, source).as_deref() != Some(base)
+            && n.child_by_field_name("operator")
+                .is_some_and(|op| text(op, source) == "=")
+        {
+            why = Some(format!(
+                "reassigns the base `{base}` of the output pointer `{out}`"
+            ));
+            return;
+        }
+        if !matches!(left.kind(), "pointer_expression" | "subscript_expression")
+            || root_name(left, source).as_deref() != Some(out)
+        {
+            return;
+        }
+        if left.kind() == "subscript_expression"
+            && left
+                .child_by_field_name("index")
+                .is_none_or(|i| !integer_zero(text(i, source)))
+        {
+            why = Some(format!("indexes beyond the single output pointer `{out}`"));
+            return;
+        }
+        if is_null_pointer(right, source) {
+            return;
+        }
+        match root_name(right, source).as_deref() {
+            Some(name)
+                if name == base
+                    || name == out
+                    || matches!(name, "NULL" | "nullptr")
+                    || locals.iter().any(|l| l == name) => {}
+            Some(name) if params.iter().any(|p| p == name) => {
+                why = Some(format!(
+                    "writes the pointer behind `{out}` from `{name}`, and the bridge keeps it relative to `{base}`: one offset cannot name the other argument"
+                ));
+            }
+            _ => {
+                why = Some(format!(
+                    "writes the pointer behind `{out}` from an expression the bridge cannot follow: it keeps the pointer relative to `{base}`"
+                ));
+            }
+        }
+    });
+    why
+}
+
 /// Each parameter's dialect type, or why it cannot cross a drop-in bridge. Beyond scalars and
 /// `const char *` strings: a byte pointer followed by an integer is a buffer of that length
 /// (`bytes` when `const`, `buffer` when the function writes it; the length is `len:<index>`),
 /// a mutable pointer to a scalar is `out` (read and written by the function), a `char **` is
-/// `outptr:<index>` (the pointer it holds points into the first `char` string or buffer
+/// `outptr:<index>` (the pointer it holds is kept as an offset from that `char` string or buffer
 /// parameter), and a struct of scalars is passed by value (see `struct_type`).
 fn classify_params(types: &[(String, Option<String>)]) -> Vec<Result<String, String>> {
     let mut out: Vec<Option<Result<String, String>>> = vec![None; types.len()];
@@ -927,6 +1377,10 @@ fn classify(c_type: &str) -> Result<String, String> {
         return Err(format!(
             "passes a pointer (`{c_type}`): ownership must be designed"
         ));
+    }
+    let bare = without_qualifiers(c_type);
+    if let Some(why) = REFUSED.with(|r| r.borrow().get(&bare).cloned()) {
+        return Err(why);
     }
     if let Some(ts) = struct_type(c_type) {
         return Ok(ts);
@@ -1271,6 +1725,23 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
                 native_type: Some(c_type),
                 ..Default::default()
             });
+        }
+        // An out-pointer is one offset from one base string, so a body that writes it from a
+        // different argument cannot be represented: say so instead of generating a broken port.
+        if let Some(body) = node.child_by_field_name("body") {
+            let names: Vec<String> = params.iter().map(|p| p.name.clone()).collect();
+            let targets: Vec<(String, usize)> = params
+                .iter()
+                .filter_map(|p| {
+                    let target = p.ts_type.strip_prefix("outptr:")?.parse::<usize>().ok()?;
+                    Some((p.name.clone(), target))
+                })
+                .collect();
+            for (out, target) in targets {
+                if let Some(why) = outptr_write_reason(body, &out, &names[target], &names, source) {
+                    blocker.get_or_insert(why);
+                }
+            }
         }
         let ret = resolve_type(&ret);
         let returns = match ret.as_str() {
@@ -1776,6 +2247,190 @@ mod tests {
     }
 
     #[test]
+    fn an_out_pointer_written_from_another_argument_is_refused() {
+        let source = "int pick(const char *a, const char *b, const char **out) { *out = b + 1; return 0; }\n\
+            int tok(const char *s, const char *delim, const char **end) { *end = s + 1; return 0; }\n\
+            int clear(const char *s, const char **end) { *end = NULL; return 0; }\n";
+        let found = exports("t.c", source);
+        let pick = found.iter().find(|f| f.name == "pick").unwrap();
+        let why = pick.blocker.as_deref().unwrap_or_default();
+        assert!(
+            why.contains("from `b`") && why.contains("relative to `a`"),
+            "{why}"
+        );
+        let tok = found.iter().find(|f| f.name == "tok").unwrap();
+        assert!(tok.blocker.is_none(), "{:?}", tok.blocker);
+        assert_eq!(tok.params[2].ts_type, "outptr:0");
+        let clear = found.iter().find(|f| f.name == "clear").unwrap();
+        assert!(clear.blocker.is_none(), "{:?}", clear.blocker);
+    }
+
+    #[test]
+    fn out_pointer_refuses_reassigned_cursors_and_alternate_spelling() {
+        for write in [
+            "const char *p = a; p = b; *out = p;",
+            "(*out) = b;",
+            "out[0] = b;",
+            "a = b; *out = a;",
+        ] {
+            let src = format!(
+                "int pick(const char *a, const char *b, const char **out) {{ {write} return 0; }}"
+            );
+            let found = exports("t.c", &src);
+            assert!(found[0].blocker.is_some(), "{src}");
+        }
+    }
+
+    #[test]
+    fn casted_null_can_clear_an_out_pointer_but_a_cast_cannot_hide_a_foreign_base() {
+        for (value, blocked) in [
+            ("(const char *)0", false),
+            ("((void *)(0))", false),
+            ("((const char *)b)", true),
+        ] {
+            let src = format!(
+                "int clear(const char *a, const char *b, const char **out) {{ *out = {value}; return 0; }}"
+            );
+            assert_eq!(exports("t.c", &src)[0].blocker.is_some(), blocked, "{src}");
+        }
+    }
+
+    #[test]
+    fn local_struct_tags_and_commented_pragmas_cannot_change_the_abi() {
+        let src = r#"
+#pragma pack(push, 1)
+/*
+#pragma pack(pop)
+*/
+struct Packed { char tag; int value; };
+#pragma pack(pop)
+struct S { int x; };
+struct T { int x; };
+int width(struct S p) { struct S { int x; int y; }; return p.x; }
+int same(struct T p) { struct T { int x; }; return p.x; }
+"#;
+        let tree = syntax::parse(&language(), src).unwrap();
+        let (mut bodies, mut aliases, mut refused) = Default::default();
+        collect_structs(
+            tree.root_node(),
+            src,
+            &mut bodies,
+            &mut aliases,
+            &mut refused,
+        );
+        assert!(refused["struct Packed"].contains("packed"));
+        assert!(refused["struct S"].contains("different fields"));
+        assert!(!bodies.contains_key("struct S"));
+        assert_eq!(bodies["struct T"].len(), 1);
+    }
+
+    #[test]
+    fn disabled_pack_does_not_change_the_active_layout() {
+        let src = "#if 0\n#if 1\n#pragma pack(1)\n#endif\n#elif 0\n#pragma pack(2)\n#endif\nstruct S { int i; };";
+        assert!(pragma_pack_ranges(src).is_empty());
+        let src = "#if 0\n#else\n#pragma pack(1)\n#endif\n#if 1\n#else\n#pragma pack(pop)\n#endif\nstruct S { int i; };";
+        assert_eq!(pragma_pack_ranges(src)[0].1, src.len());
+    }
+
+    #[test]
+    fn out_pointer_accepts_integer_spelling_of_zero_only() {
+        for (index, blocked) in [
+            ("0u", false),
+            ("0x00UL", false),
+            ("00", false),
+            ("1L", true),
+            ("n", true),
+        ] {
+            let source =
+                format!("int f(const char *s, const char **out) {{ out[{index}] = s; return 0; }}");
+            assert_eq!(
+                exports("t.c", &source)[0].blocker.is_some(),
+                blocked,
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_alias_cannot_revive_a_layout_rejected_within_a_file() {
+        let dir = std::env::temp_dir().join(format!("ra-c-alias-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("first.h"), "struct S { int x; };").unwrap();
+        std::fs::write(dir.join("other.c"),"struct S { double y; }; typedef struct S Alias; void f(void) { struct S { int y; }; } typedef struct Good { int z; } Valid;").unwrap();
+        let (_, layouts, refused) = project_types(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(layouts.contains_key("Valid"));
+        for name in ["Alias", "struct S"] {
+            assert!(!layouts.contains_key(name));
+            assert!(refused[name].contains("different fields"));
+        }
+    }
+
+    #[test]
+    fn pack_state_is_joined_across_feasible_branches() {
+        for directives in [
+            "#if 0\n#elifdef FEATURE\n#pragma pack(1)\n#endif",
+            "#if 0\n#elifndef FEATURE\n#pragma pack(1)\n#endif",
+            "#if FEATURE\n#pragma pack(push, 1)\n#else\n#pragma pack(pop)\n#endif",
+            "#ifdef A\n#if B\n#pragma pack(1)\n#endif\n#elif 0\n#pragma pack()\n#endif",
+            "#pragma pack(2)\n#if FEATURE\n#pragma pack()\n#endif",
+            "#if FEATURE\n#pragma pack(1)\n#pragma pack(push, 8)\n#else\n#pragma pack(push, 8)\n#endif\n#pragma pack(pop)",
+        ] {
+            let src = format!(
+                "{directives}\nstruct S {{ char c; int n; }};\n#pragma pack()\nstruct T {{ int n; }};"
+            );
+            let ranges = pragma_pack_ranges(&src);
+            let packed = |s| {
+                ranges
+                    .iter()
+                    .any(|&(lo, hi)| (lo..hi).contains(&src.find(s).unwrap()))
+            };
+            assert!(packed("struct S"), "{src}");
+            assert!(!packed("struct T"), "{src}");
+        }
+        for directives in [
+            "#if 0\n#pragma pack(1)\n#endif",
+            "#if FEATURE\n#pragma pack(push, 1)\n#pragma pack(pop)\n#else\n#pragma pack()\n#endif",
+            "#if 1\n#elifdef FEATURE\n#pragma pack(1)\n#endif",
+            "#if 1\n#elifndef FEATURE\n#pragma pack(1)\n#endif",
+            "#if 1\n#pragma pack()\n#elif FEATURE\n#pragma pack(1)\n#endif",
+        ] {
+            let src = format!("{directives}\nstruct S {{char c; int n;}};");
+            assert!(
+                !pragma_pack_ranges(&src)
+                    .iter()
+                    .any(|&(lo, hi)| (lo..hi).contains(&src.find("struct S").unwrap()))
+            );
+        }
+    }
+
+    #[test]
+    fn splice_before_classifying_c_directives_and_keep_original_offsets() {
+        for eol in ["\n", "\r\n"] {
+            let src = "#define X \\\n#if 0\n#pragma pa\\\nck(1)\nstruct S { char c; int n; };\n#pragma pack()\n".replace('\n',eol);
+            let ranges = pragma_pack_ranges(&src);
+            assert_eq!(
+                ranges,
+                [(src.find("struct S").unwrap(), src.rfind("#pragma").unwrap())]
+            );
+        }
+        assert!(pragma_pack_ranges("// comment \\\n#pragma pack(1)\nstruct T {};").is_empty());
+        assert!(pragma_pack_ranges("#if \\\n0\n#pragma pack(1)\n#endif\nstruct T {};").is_empty());
+    }
+
+    #[test]
+    fn pragma_whitespace_comments_and_nested_alignment_are_respected() {
+        let src = "# pragma  pack (push, 1) // fields\nA\n#pragma pack(push, 2)\nB\n#pragma pack(pop)\nC\n#pragma pack(pop)\nD";
+        let ranges = pragma_pack_ranges(src);
+        assert_eq!(ranges.len(), 1);
+        let (start, end) = ranges[0];
+        assert_eq!(
+            &src[start..end],
+            "A\n#pragma pack(push, 2)\nB\n#pragma pack(pop)\nC\n"
+        );
+    }
+
+    #[test]
     fn project_types_parsed_in_parallel_match_one_file_at_a_time() {
         let root = std::env::temp_dir().join(format!("ra-types-par-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -1797,6 +2452,7 @@ mod tests {
             std::fs::write(root.join(format!("f{i}.h")), text).unwrap();
         }
         let (mut raw, mut bodies, mut aliases) = (HashMap::new(), HashMap::new(), HashMap::new());
+        let mut refused = HashMap::new();
         for entry in crate::walk::builder(&root)
             .require_git(false)
             .build()
@@ -1806,10 +2462,16 @@ mod tests {
                 let source = std::fs::read_to_string(entry.path()).unwrap();
                 let tree = syntax::parse(&language(), &source).unwrap();
                 collect_typedefs_in(tree.root_node(), &source, &mut raw);
-                collect_structs(tree.root_node(), &source, &mut bodies, &mut aliases);
+                collect_structs(
+                    tree.root_node(),
+                    &source,
+                    &mut bodies,
+                    &mut aliases,
+                    &mut refused,
+                );
             }
         }
-        let (types, structs) = project_types(&root);
+        let (types, structs, _) = project_types(&root);
         std::fs::remove_dir_all(&root).unwrap();
         // The folded `raw` resolves through chains; compare the entries that need no resolving.
         assert_eq!(
@@ -1866,11 +2528,11 @@ mod tests {
         // Definition, then opaque: gone. Empty the last file instead of removing it, so its
         // directory entry (and so the walk order) stays put when it is rewritten below.
         std::fs::write(&walked[2], "").unwrap();
-        let (_, structs) = project_types(&root);
+        let (_, structs, _) = project_types(&root);
         assert!(!structs.contains_key("struct S"), "{structs:?}");
         // Definition, opaque, then a redefinition: the last one stands.
         std::fs::write(&walked[2], texts[2]).unwrap();
-        let (_, structs) = project_types(&root);
+        let (_, structs, _) = project_types(&root);
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(structs.get("struct S"), Some(&int_x));
     }

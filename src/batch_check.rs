@@ -592,6 +592,12 @@ enum ExpectedError {
     Typed(String),
     /// Error class and message, under `record --messages`.
     TypedMessage { error_type: String, message: String },
+    /// The Python recorder encodes exceptions as text or a structured object.
+    Python {
+        error: String,
+        messages: bool,
+        sort_keys: bool,
+    },
     /// Go error text plus optional exported sentinel error variable (`errors.Is`).
     Go {
         text: String,
@@ -611,6 +617,7 @@ impl ExpectedError {
     fn display(&self) -> String {
         match self {
             Self::Any => "Err(...)".into(),
+            Self::Python { error, .. } => format!("Err({error})"),
             Self::Typed(ty) => format!("Err({ty}: ...)"),
             Self::TypedMessage {
                 error_type,
@@ -634,6 +641,13 @@ impl ExpectedError {
     fn check_expr(&self, lang: Lang) -> String {
         match self {
             Self::Any => "!is_rust_panic_err(&err)".into(),
+            Self::Python {
+                error,
+                messages,
+                sort_keys,
+            } => {
+                format!("python_error_matches(raised.as_ref(), {error:?}, {messages}, {sort_keys})")
+            }
             Self::Typed(ty) => format!(
                 "error_matches_typed({:?}, &err, {:?})",
                 error_lang_tag(lang),
@@ -697,12 +711,13 @@ fn recorded_error(obj: &Value, lang: Lang) -> ExpectedError {
     }
     match lang {
         Lang::Python => {
-            if let Some(err) = obj.get("error").and_then(Value::as_str)
-                && let Some((kind, _)) = err.split_once(':')
+            if let Some(kind) = obj["error"]["$error"]["type"]
+                .as_str()
+                .or_else(|| obj["error"].as_str()?.split_once(':').map(|(kind, _)| kind))
                 && is_python_exception_name(kind)
             {
-                let simple = kind.rsplit('.').next().unwrap_or(kind);
-                return ExpectedError::Typed(simple.to_string());
+                let name = kind.strip_prefix("builtins.").unwrap_or(kind);
+                return ExpectedError::Typed(name.to_string());
             }
             ExpectedError::Any
         }
@@ -737,7 +752,9 @@ fn recorded_error_with(
         ExpectedError::Typed(error_type) if messages => {
             let text = obj["error"].as_str().unwrap_or_default();
             let message = match lang {
-                Lang::Python => text.split_once(": ").map_or(text, |(_, rest)| rest),
+                Lang::Python => obj["error"]["$error"]["message"]
+                    .as_str()
+                    .unwrap_or_else(|| text.split_once(": ").map_or(text, |(_, rest)| rest)),
                 _ => text,
             };
             ExpectedError::TypedMessage {
@@ -750,7 +767,19 @@ fn recorded_error_with(
 }
 
 fn listed_error(actual: &Value, lang: Lang) -> Option<ExpectedError> {
-    let text = actual.get("error")?.as_str()?;
+    let error = actual.get("error")?;
+    if lang == Lang::Python {
+        // A known difference permits exactly the reviewed outcome. Neither
+        // --ignore-key-order nor an omitted --messages loosens this check.
+        return (actual.as_object()?.len() == 1
+            && (error.is_string() || error["$error"].is_object()))
+        .then(|| ExpectedError::Python {
+            error: error.to_string(),
+            messages: true,
+            sort_keys: false,
+        });
+    }
+    let text = error.as_str()?;
     if lang == Lang::Go {
         return Some(recorded_error(actual, lang));
     }
@@ -1029,7 +1058,15 @@ fn build_batch_test_body(
             }
         } else if case.get("error").is_some() {
             *uses_error_check = true;
-            let primary_err = recorded_error_with(case, ctx.lang, ctx.messages, ctx.no_messages);
+            let primary_err = if ctx.lang == Lang::Python {
+                ExpectedError::Python {
+                    error: case["error"].to_string(),
+                    messages: ctx.messages,
+                    sort_keys: ctx.sort_keys,
+                }
+            } else {
+                recorded_error_with(case, ctx.lang, ctx.messages, ctx.no_messages)
+            };
             let mut expected_errors = vec![(primary_err, None)];
             for (err, known_idx) in alts.errors {
                 if !expected_errors.iter().any(|(e, _)| e == &err) {
@@ -1071,6 +1108,9 @@ fn build_batch_test_body(
     let mut parts = String::new();
     let mut part_count = 0usize;
     let _ = writeln!(out, "#[test]\nfn {test_fn}() {{");
+    if ctx.lang == Lang::Python && !single_cases.is_empty() {
+        let _ = writeln!(out, "    prepare_python_replay();");
+    }
     let _ = writeln!(out, "    let mut tally = BatchTally::default();");
 
     let mut total_cases = 0usize;
@@ -1318,6 +1358,13 @@ fn build_batch_test_body(
             .map(|(e, known_idx)| (e.check_expr(ctx.lang), *known_idx))
             .collect();
         let _ = writeln!(out, "                    Ok(Err(err)) => {{");
+        if ctx.lang == Lang::Python && !err_checks.is_empty() {
+            // Replay once even if this case has several known alternatives.
+            let _ = writeln!(
+                out,
+                "                        let raised = if is_rust_panic_err(&err) {{ None }} else {{ Some(replay_python_error(&err)) }};"
+            );
+        }
         if err_checks.is_empty() {
             let _ = writeln!(out, "                        failed += 1;");
             let _ = writeln!(
@@ -1990,6 +2037,9 @@ fn sync_generated_tests(
     source.push_str(COMMON_HELPERS);
     if uses_error_check {
         source.push_str(ERROR_HELPERS);
+        if manifest.language == Lang::Python {
+            source.push_str(include_str!("batch_python_error.rs.in"));
+        }
         if manifest.language == Lang::Go {
             let sentinels = crate::codegen_go::sentinel_errors_for(&manifest);
             source.push_str(&format_go_sentinels(&sentinels));
@@ -2190,6 +2240,9 @@ fn run_with(
         if let Some(py) = pyo3_python.as_deref() {
             cmd.env("PYO3_PYTHON", py);
         }
+        let _sources = (manifest.language == Lang::Python)
+            .then(|| crate::harness_py::batch_error_driver(&mut cmd, crate_dir, &manifest))
+            .transpose()?;
         let output =
             crate::process::output(&mut cmd, crate::process::BUILD).with_context(|| {
                 format!(
@@ -2578,7 +2631,10 @@ fn error_matches_typed(lang: &str, err: &str, want: &str) -> bool {
             let got = match err.split_once(": ") {
                 Some((kind, _)) if !kind.is_empty() && kind.split('.').all(is_ident) => {
                     if kind.contains('.') {
-                        kind.rsplit('.').next().unwrap_or("ValueError")
+                        if want.contains('.') {
+                            return kind == want;
+                        }
+                        kind.strip_prefix("builtins.").unwrap_or(kind)
                     } else if PY_BUILTINS.contains(&kind) {
                         kind
                     } else {
@@ -2629,10 +2685,6 @@ fn error_message<'a>(lang: &str, err: &'a str) -> &'a str {
                     kind,
                     "TypeError" | "RangeError" | "SyntaxError" | "ReferenceError" | "URIError" | "EvalError"
                 ),
-                "python" => {
-                    error_matches_typed(lang, err, kind.rsplit('.').next().unwrap_or(kind))
-                        && (kind.contains('.') || error_matches_typed(lang, err, kind))
-                }
                 "java" => error_matches_typed(lang, err, kind.rsplit(['.', '$']).next().unwrap_or(kind)),
                 _ => error_matches_typed(lang, err, kind),
             } =>
@@ -3755,8 +3807,81 @@ mod tests {
         );
     }
 
+    include!("batch_python_error.rs.in");
+
+    #[test]
+    fn custom_python_batches_preserve_structured_exception_arguments() {
+        let wanted = r#"{"$error":{"type":"ValueError","message":"('negative', -2)","args":["negative",-2]}}"#;
+        let payload = wanted.replace("('negative', -2)", "negative");
+        let rendered: Value = serde_json::from_str(wanted).unwrap();
+        assert!(python_error_matches(Some(&rendered), wanted, true, false));
+        assert!(!python_error_matches(
+            Some(&rendered),
+            &payload,
+            true,
+            false
+        ));
+        assert!(!python_error_matches(None, wanted, false, false));
+        let matches = |got: &str, want: &str, sort: bool| {
+            let got = serde_json::from_str(got).unwrap_or_else(|_| json!(got));
+            python_error_matches(Some(&got), want, false, sort)
+        };
+        for other in [
+            "TypeError: wrong".into(),
+            "ValueError: negative".into(),
+            wanted.replace("ValueError", "TypeError"),
+            wanted.replace("ValueError", "domain.ValueError"),
+            r#"{"$error":{"type":"ValueError","message":"bad"}}"#.into(),
+            wanted.replace("-2", "true"),
+        ] {
+            assert!(!matches(&other, wanted, false), "{other}");
+        }
+        let builtin = wanted.replace("ValueError", "TypeError");
+        let custom = wanted.replace("ValueError", "domain.TypeError");
+        assert!(!matches(&builtin, &custom, false));
+        assert!(!matches(&custom, &builtin, false));
+        let ordered = wanted.replace("-2]", r#"{"a":1,"b":2}]"#);
+        let reversed = wanted.replace("-2]", r#"{"b":2,"a":1}]"#);
+        assert!(!matches(&ordered, &reversed, false));
+        assert!(matches(&ordered, &reversed, true));
+        assert!(matches(&payload, wanted, false));
+        assert!(matches("TypeError: other", r#""TypeError: bad""#, false));
+        let approved: Value = serde_json::from_str(&ordered).unwrap();
+        assert_eq!(
+            listed_error(&json!({"error":approved}), Lang::Python),
+            Some(ExpectedError::Python {
+                error: ordered.clone(),
+                messages: true,
+                sort_keys: false
+            })
+        );
+        assert!(!python_error_matches(
+            Some(&approved),
+            &reversed,
+            true,
+            false
+        ));
+        assert_eq!(
+            listed_error(&json!({"error":approved,"stdout":"extra"}), Lang::Python),
+            None
+        );
+    }
+
     #[test]
     fn recorded_error_extracts_language_specific_error_identities() {
+        let case =
+            json!({"error": {"$error":{"type":"ValueError","message":"bad","args":["bad",true]}}});
+        assert_eq!(
+            recorded_error(&case, Lang::Python),
+            ExpectedError::Typed("ValueError".into())
+        );
+        assert_eq!(
+            recorded_error_with(&case, Lang::Python, true, false),
+            ExpectedError::TypedMessage {
+                error_type: "ValueError".into(),
+                message: "bad".into()
+            }
+        );
         assert_eq!(
             recorded_error(
                 &json!({"error": "out of range", "error_type": "RangeError"}),
@@ -3909,7 +4034,10 @@ fn main() {{\n\
     assert!(!error_matches_typed(\"python\", \"TypeError: bad\", \"ValueError\"));\n\
     assert!(error_matches_typed(\"python\", \"Input: negative\", \"ValueError\"));\n\
     assert!(!error_matches_typed(\"python\", \"MyError: msg\", \"MyError\"));\n\
-    assert!(error_matches_typed(\"python\", \"pkg.errors.MyError: msg\", \"MyError\"));\n\
+    assert!(!error_matches_typed(\"python\", \"ParseError: bad\", \"parse.ParseError\"));\n\
+    assert!(error_matches_typed(\"python\", \"pkg.errors.MyError: msg\", \"pkg.errors.MyError\"));\n\
+    assert!(!error_matches_typed(\"python\", \"builtins.TypeError: msg\", \"domain.TypeError\"));\n\
+    assert!(!error_matches_typed(\"python\", \"domain.TypeError: msg\", \"TypeError\"));\n\
     assert!(error_matches_typed(\"python\", \"UserWarning: too short\", \"UserWarning\"));\n\
     assert!(error_matches_typed(\"python\", \"DeprecationWarning: old\", \"DeprecationWarning\"));\n\
     assert!(error_matches_typed(\"python\", \"ResourceWarning: open\", \"ResourceWarning\"));\n\

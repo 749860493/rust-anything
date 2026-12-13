@@ -297,8 +297,8 @@ enum Cmd {
         again: bool,
     },
     /// What the recording holds: per function, its cases, how many threw, the errors thrown
-    /// most and where the cases came from (generated, inputs, tests, fuzz). Read-only, except
-    /// `--minimize --write`.
+    /// most and where the cases came from (generated, inputs, tests, fuzz, shadow). Read-only,
+    /// except `--minimize --write`.
     Cases {
         /// Crate folder made by `bridge`.
         #[arg(default_value = ".", value_parser = absolute)]
@@ -2046,7 +2046,11 @@ fn run() -> Result<ExitCode> {
                             depth: explore_depth,
                         },
                     ),
-                    Profile::Android => harness::record_android(&opts, device.as_deref()),
+                    Profile::Android => harness::record_android_allowing(
+                        &opts,
+                        device.as_deref(),
+                        allow_dropped.unwrap_or(0),
+                    ),
                 }
             })();
             let outcome = match recorded {

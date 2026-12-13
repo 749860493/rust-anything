@@ -147,6 +147,14 @@ container. While you work, and when a port you are making needs a fix in rust-an
   - `tests/js_error_classes.rs`: a JS port's errors arrive as the original's — a thrown class
     constructor, an `AggregateError` prefix, and a returned built-in class.
   - `tests/plugin.rs`: the plugin ships the same skill and MCP server, at the crate version.
+    [Raúl Jiménez](https://github.com/Elecash) added [SkillUnit](https://skillunit.dev)
+    to keep CLI and MCP guidance in sync with the implementation. Edit marked paragraphs
+    in `scripts/skillunit/targets.mjs` and their checks in `scripts/skillunit/checks.mjs`.
+    Edit the surrounding prose directly in `skills/rust-anything/`. From `scripts/skillunit/`
+    with Node 24.11 or later, run `npm ci --ignore-scripts` once, then `npm run proof:write`
+    to refresh the blocks and both mirrors. Run `npm run proof` to verify the result.
+    The offline check `node --test scripts/skillunit/cli-proof.test.mjs` runs from the repo
+    root without an npm install. `cargo test --test cli_help` checks the CLI snapshot itself.
   - `tests/skill.rs`: every command the skill names exists in the CLI, and this guide names every
     file in `tests/`.
   - `tests/rules.rs`: `rules --add` appends to `rust/RULES.md` once per rule, a crate folder stands
@@ -154,6 +162,11 @@ container. While you work, and when a port you are making needs a fix in rust-an
   - `tests/recording.rs`, `tests/record_cwd.rs` and `tests/record_timeout.rs`: `record` flags a
     stale recording, leaves the working directory alone, and stops a case that never returns.
   - `tests/float_files.rs`: float files compared within the tolerance.
+  - `tests/audit2_effects.rs` and `tests/java_exports.rs` cover JVM property and static
+    initialization, imported calls and static methods in additional Java declaration forms.
+  - `tests/audit2_python.rs` covers class attributes, keyword arguments and factory returns.
+  - `tests/go_structs.rs` and `tests/audit2_go_c.rs` check Go package selection, defined
+    types, JSON tags and field collisions.
   - `tests/c_pointers.rs` and `tests/c_structs.rs`: C buffers and out-pointers, and structs passed
     or returned by value.
   - `tests/go_internal_packages.rs`, `tests/go_mod_directives.rs`, `tests/go_module_paths.rs` and

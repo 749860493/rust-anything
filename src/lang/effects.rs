@@ -221,6 +221,8 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             // The command line the process was started with, and the path of the `node` binary
             // that runs it: a recording holds the record driver's (#2227).
             "process.argv",
+            "process.argv0",
+            "process.execArgv",
             "process.execPath",
             // The five identity calls of `process`, the whole set Node documents beside `pid`
             // (`getuid`, `geteuid`, `getgid`, `getegid`, `getgroups`). Each reads which process is
@@ -246,6 +248,7 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "getenv(",
             // The command line the process was started with and the interpreter running it.
             "sys.argv",
+            "sys.orig_argv",
             "sys.executable",
             "os.getcwd(",
             // `os.getcwd()` as bytes.
@@ -815,7 +818,9 @@ fn shared_state(lang: Lang) -> &'static [&'static str] {
     match lang {
         Lang::Python => &["global "],
         Lang::Php => &["global ", "static $", "$GLOBALS"],
-        Lang::Ruby => &["@"],
+        // A Ruby global (`$counter`) is module state, like the module's instance variable:
+        // the wrapper replaces the original file, so the port owns a second copy.
+        Lang::Ruby => &["@", "$"],
         Lang::Powershell => &["$script:", "$global:"],
         _ => &[],
     }
@@ -998,6 +1003,24 @@ pub fn blank(lang: Lang, code: &str) -> String {
             i = (end + close_len).min(b.len());
         } else {
             i += 1;
+        }
+    }
+    // Only a Ruby global-variable token denotes shared state. A dollar in a
+    // regexp such as /x$/ is an anchor, including inside a percent regexp.
+    if lang == Lang::Ruby
+        && out.contains(&b'$')
+        && let Some(tree) = super::syntax::parse(&tree_sitter_ruby::LANGUAGE.into(), code)
+    {
+        let mut globals = std::collections::HashSet::new();
+        super::syntax::walk(tree.root_node(), |n| {
+            if n.kind() == "global_variable" {
+                globals.extend(n.byte_range());
+            }
+        });
+        for (at, ch) in out.iter_mut().enumerate() {
+            if *ch == b'$' && !globals.contains(&at) {
+                *ch = b' ';
+            }
         }
     }
     String::from_utf8_lossy(&out).into_owned()
@@ -1193,6 +1216,7 @@ const WHOLE_MEMBERS: &[&str] = &[
     "os.Args",
     // `sys.argv` is not `sys.argv_bytes` and `sys.executable` is not `sys.executable_path`.
     "sys.argv",
+    "sys.orig_argv",
     "sys.executable",
     "FileHandle.standardOutput",
     "FileHandle.standardError",
@@ -1227,8 +1251,10 @@ const WHOLE_MEMBERS: &[&str] = &[
     // `process.pid` is not `process.pidfd` (#1565).
     "process.pid",
     "process.ppid",
-    // `process.argv` is not `process.argv0`, a string Node keeps apart (#2227).
+    // Match the distinct Node fields without catching longer names such as `argvParser`.
     "process.argv",
+    "process.argv0",
+    "process.execArgv",
     "process.execPath",
     // `Randomizer` is not `RandomizerFactory`.
     "Randomizer",
@@ -1317,7 +1343,7 @@ fn call_args(rest: &str) -> Option<&str> {
 /// between the name and `(` (e.g. `getenv ('HOME')`, `time (NULL)`). A call of
 /// `NOW_WITHOUT_ARGUMENTS` that passes an argument is not one.
 fn find_all<'a>(lang: Lang, hay: &'a str, needle: &'a str) -> impl Iterator<Item = usize> + 'a {
-    find_all_in_prefix(lang, hay, needle, hay.len())
+    find_all_in_prefix(lang, hay, needle, hay.len(), true)
 }
 
 /// Match names in the prefix, allowing their arguments to continue beyond it.
@@ -1326,6 +1352,7 @@ fn find_all_in_prefix<'a>(
     hay: &'a str,
     needle: &'a str,
     prefix_len: usize,
+    exempt_library_namespace: bool,
 ) -> impl Iterator<Item = usize> + 'a {
     let ends_ident = needle.chars().next_back().is_some_and(is_ident);
     let method = needle.starts_with('.') && ends_ident;
@@ -1378,7 +1405,9 @@ fn find_all_in_prefix<'a>(
             }) && !spread
                 && !kernel
                 || after_member_operator(lang, &hay[..i]))
-                && !after_system_namespace(&hay[..i], whole);
+                && !(exempt_library_namespace
+                    && (after_system_namespace(&hay[..i], whole)
+                        || after_jvm_package(lang, &hay[..i], needle)));
             let rest = &hay[i + search.len()..];
             let call_ok = !call_open || rest.trim_start_matches([' ', '\t']).starts_with('(');
             let ruby_suffix = rest.starts_with(is_ident)
@@ -1403,7 +1432,28 @@ fn find_all_in_prefix<'a>(
                 || (before == Some(':') && !hay[..i].ends_with("::") && !rest.starts_with('('))
                 || matches!(before, Some('@' | '$'))
                 || after_def(&hay[..i]));
+            // Recording swaps Ruby's $stdout for a capture stream. Only writes
+            // to that stream are observed. Rebinding or returning it still reads state.
+            let captured_write = lang == Lang::Ruby
+                && needle == "$"
+                && rest.strip_prefix("stdout").is_some_and(|s| {
+                    let suffix = s.trim_start();
+                    suffix.starts_with("<<")
+                        || suffix.strip_prefix('.').is_some_and(|tail| {
+                            let call = tail.trim_start();
+                            ["puts", "print", "printf", "write", "putc"]
+                                .iter()
+                                .any(|method| {
+                                    call.strip_prefix(method).is_some_and(|args| {
+                                        args.is_empty()
+                                            || args.starts_with(char::is_whitespace)
+                                            || args.starts_with(['(', ';', ')', ',', ']', '}'])
+                                    })
+                                })
+                        })
+                });
             ((!continues || needle.starts_with('$'))
+                && !captured_write
                 && call_ok
                 && !longer
                 && !fixed
@@ -1437,6 +1487,9 @@ const RUBY_BARE_CALLS: &[&str] = &["rand"];
 /// (`{ _ -> Random.nextInt(6) }`), so none of those counts.
 fn after_member_operator(lang: Lang, before: &str) -> bool {
     let before = before.trim_end();
+    if lang == Lang::Python && before.ends_with('.') && !before.ends_with("...") {
+        return true;
+    }
     if let Some(head) = before.strip_suffix("->") {
         let code = head.trim_end();
         let gap = &head[code.len()..];
@@ -1493,6 +1546,41 @@ fn after_system_namespace(before: &str, whole_member: bool) -> bool {
     })
 }
 
+const JVM_PACKAGES: &[(&str, &str)] = &[
+    ("System.", "java.lang."),
+    ("Runtime.", "java.lang."),
+    ("ProcessHandle.", "java.lang."),
+    ("Math.", "java.lang."),
+    ("InetAddress.", "java.net."),
+    ("Charset.", "java.nio.charset."),
+    ("ZoneId.", "java.time."),
+    ("Clock.", "java.time."),
+    ("Locale.", "java.util."),
+    ("TimeZone.", "java.util."),
+    ("UUID.", "java.util."),
+    ("Collections.", "java.util."),
+    ("Arrays.", "java.util."),
+    ("Random.", "kotlin.random."),
+    ("Random.", "java.util."),
+    ("print(", "kotlin.io."),
+    ("println(", "kotlin.io."),
+];
+
+/// Whether a JVM effect's class is written with its standard package in full. A package nested
+/// under another name (`com.acme.java.lang.System`) is a user class, not `java.lang.System`.
+fn after_jvm_package(lang: Lang, before: &str, needle: &str) -> bool {
+    matches!(lang, Lang::Java | Lang::Kotlin)
+        && JVM_PACKAGES.iter().any(|(class, package)| {
+            needle.starts_with(class)
+                && before.strip_suffix(package).is_some_and(|head| {
+                    !head
+                        .chars()
+                        .next_back()
+                        .is_some_and(|c| is_ident(c) || c == '.')
+                })
+        })
+}
+
 fn assigns(after: &str, lang: Lang) -> bool {
     let a = after.trim_start_matches([' ', '\t']);
     let mut chars = a.chars();
@@ -1534,6 +1622,25 @@ fn after_brackets(s: &str) -> Option<&str> {
 
 /// The parameter whose object `code` changes in place, if any.
 fn mutated_param(lang: Lang, params: &[&str], code: &str) -> Option<String> {
+    mutation(lang, params, code, false)
+}
+
+/// A JS rest binding owns a shallow copy. Only a second access can reach a
+/// location shared with the caller, e.g. copy.item.n or copy[0].push(...).
+fn through_rest_copy(after: &str) -> Option<&str> {
+    let after = after.trim_start();
+    let tail = if let Some(member) = after.strip_prefix('.') {
+        member.trim_start().trim_start_matches(is_ident)
+    } else if after.starts_with('[') {
+        after_brackets(after)?
+    } else {
+        return None;
+    };
+    let tail = tail.trim_start();
+    tail.starts_with(['.', '[']).then_some(tail)
+}
+
+fn mutation(lang: Lang, params: &[&str], code: &str, rest_copy: bool) -> Option<String> {
     let sigil = matches!(lang, Lang::Php | Lang::Powershell);
     let fold = lang == Lang::Powershell;
     let hay = if fold {
@@ -1552,11 +1659,21 @@ fn mutated_param(lang: Lang, params: &[&str], code: &str) -> Option<String> {
             (false, _) => name.to_string(),
         };
         let found = |what: String| Some(format!("mutates its argument `{p}` in place ({what})"));
-        for at in find_all(lang, &hay, &needle) {
+        // Qualified library calls can share a class name with a parameter.
+        // Only match the parameter when it stands on its own.
+        for at in find_all_in_prefix(lang, &hay, &needle, hay.len(), false) {
             let after = &hay[at + needle.len()..];
             if after.chars().next().is_some_and(is_ident) {
                 continue;
             }
+            let after = if rest_copy {
+                let Some(nested) = through_rest_copy(after) else {
+                    continue;
+                };
+                nested
+            } else {
+                after
+            };
             // `p.method(`, `p->field =`, `p.field =`, `p.a.b +=`
             let member = after
                 .strip_prefix('.')
@@ -1623,7 +1740,10 @@ fn mutated_param(lang: Lang, params: &[&str], code: &str) -> Option<String> {
         }
         // `del p[0]`, `delete p.x`, `unset($p[0])`
         for pat in [format!("del {needle}"), format!("delete {needle}")] {
-            if find_all(lang, &hay, &pat).any(|at| !hay[at + pat.len()..].starts_with(is_ident)) {
+            if find_all(lang, &hay, &pat).any(|at| {
+                let after = &hay[at + pat.len()..];
+                !after.starts_with(is_ident) && (!rest_copy || through_rest_copy(after).is_some())
+            }) {
                 return found("deletes from it".into());
             }
         }
@@ -1819,6 +1939,15 @@ fn call_text(code: &str, at: usize) -> &str {
 
 /// What `code` (a top-level function of a language that [`observes`]) changes and prints.
 pub fn observed(lang: Lang, params: &[&str], code: &str) -> Observed {
+    observed_with_rest(lang, params, code, &[])
+}
+
+pub(crate) fn observed_with_rest(
+    lang: Lang,
+    params: &[&str],
+    code: &str,
+    copies: &[String],
+) -> Observed {
     if !observes(lang) {
         return Observed::default();
     }
@@ -1828,7 +1957,10 @@ pub fn observed(lang: Lang, params: &[&str], code: &str) -> Observed {
     let params: &[&str] = if lang == Lang::Php { &[] } else { params };
     let mutates = params
         .iter()
-        .filter(|p| !p.is_empty() && mutated_param(lang, &[**p], &code).is_some())
+        .filter(|p| {
+            !p.is_empty()
+                && mutation(lang, &[**p], &code, copies.iter().any(|name| name == **p)).is_some()
+        })
         .map(|p| (*p).to_string())
         .collect();
     let prints = stdout_printers(lang)
@@ -2093,6 +2225,107 @@ pub fn function_reason(lang: Lang, params: &[&str], code: &str) -> Option<String
     reason_with(lang, params, code, observes(lang))
 }
 
+/// Restrict short JVM names to platform imports. A project's own System.getenv
+/// does not read the machine's environment.
+pub(super) fn is_platform_jvm_path(path: &str) -> bool {
+    ["java.", "javax.", "jdk.", "sun.", "com.sun.", "kotlin."]
+        .iter()
+        .any(|prefix| path.starts_with(prefix))
+}
+
+/// Map a local spelling to the qualified name used by the effect checks.
+pub fn import_aliases(lang: Lang, source: &str) -> Vec<(String, String)> {
+    if !source.contains("import") {
+        return Vec::new();
+    }
+    match lang {
+        Lang::Python => {
+            let mut names: Vec<_> = super::python::module_import_aliases(source)
+                .into_iter()
+                .collect();
+            names.sort();
+            names
+        }
+        Lang::Java => super::java::static_import_aliases(source),
+        Lang::Kotlin => super::kotlin::platform_import_aliases(source),
+        _ => Vec::new(),
+    }
+}
+
+/// Replace each unqualified name just once, in the original source. For example,
+/// with `import time as t; import math as time`, the inserted `time` in `t.time()`
+/// must never be processed as another alias.
+pub(super) fn expand_aliases(
+    code: &str,
+    params: &[&str],
+    aliases: &HashMap<String, String>,
+) -> String {
+    expand_visible_aliases(code, aliases, |name, _| !params.contains(&name))
+}
+
+pub(super) fn expand_visible_aliases(
+    code: &str,
+    aliases: &HashMap<String, String>,
+    visible: impl Fn(&str, usize) -> bool,
+) -> String {
+    if aliases.is_empty() {
+        return code.to_string();
+    }
+    let mut out = String::with_capacity(code.len());
+    let mut last = 0;
+    for (i, c) in code.char_indices() {
+        if !is_ident(c)
+            || code[..i]
+                .chars()
+                .next_back()
+                .is_some_and(|c| is_ident(c) || c == '.')
+        {
+            continue;
+        }
+        let tail = &code[i..];
+        let end = tail.find(|c| !is_ident(c)).unwrap_or(tail.len());
+        let name = &tail[..end];
+        if let Some(qualified) = aliases.get(name)
+            && visible(name, i)
+            && tail[end..]
+                .trim_start_matches([' ', '\t'])
+                .starts_with(['(', '.', '['])
+        {
+            out.push_str(&code[last..i]);
+            out.push_str(qualified);
+            last = i + end;
+        }
+    }
+    out.push_str(&code[last..]);
+    out
+}
+
+fn expand_imports(lang: Lang, source: &str, code: &str, params: &[&str]) -> String {
+    if lang == Lang::Java {
+        return super::java::resolve_static_calls(source, code);
+    }
+    if lang == Lang::Kotlin && source.len() == code.len() && source.contains("import") {
+        return super::kotlin::expand_platform_imports(source, code);
+    }
+    let aliases = import_aliases(lang, source).into_iter().collect();
+    expand_aliases(code, params, &aliases)
+}
+
+/// [`reason`] for a function whose file is known: the imports of `source` give the name in
+/// `code` its qualified spelling first, so a call through `import static` or an alias keeps the
+/// export in its language for the same reason the qualified call does.
+pub fn reason_with_imports(
+    lang: Lang,
+    params: &[&str],
+    code: &str,
+    source: &str,
+) -> Option<String> {
+    let expanded = expand_imports(lang, source, code, params);
+    // `function_reason`, not `reason`: the bridge observes a printing function through the
+    // recording, so it must stay bridged. Calling `reason` here refused every printer.
+    function_reason(lang, params, &expanded)
+}
+
 fn reason_with(lang: Lang, params: &[&str], code: &str, observed: bool) -> Option<String> {
     let raw = code;
     let code = blank(lang, code);
@@ -2117,6 +2350,9 @@ fn reason_with(lang: Lang, params: &[&str], code: &str, observed: bool) -> Optio
     };
     let find = |hay: &str, needles: &[&str]| -> Option<String> {
         needles.iter().find_map(|n| {
+            if lang == Lang::Ts && params.contains(&"process") && n.starts_with("process.") {
+                return None;
+            }
             let n = if lang == Lang::Powershell {
                 n.to_ascii_lowercase()
             } else {
@@ -2241,10 +2477,14 @@ pub fn scan_risks(lang: Lang, source: &str, facts: &mut crate::ts::scan::FileFac
     } else {
         code
     };
+    // A call can arrive under an imported local name (`import static ... getenv`, `import ...
+    // as R`); put the qualified spelling back so the scan counts the same call the function
+    // text would show when it is written in full.
+    let code = expand_imports(lang, source, &code, &[]);
     // A Ruby `@name` is the instance state of a class, ordinary in a file: only an export of a
     // module (a `def self.`) reading one is shared state, which `reason` judges.
     let state: &[&str] = if lang == Lang::Ruby {
-        &[]
+        &["$"]
     } else {
         shared_state(lang)
     };
@@ -2295,7 +2535,7 @@ pub fn scan_risks(lang: Lang, source: &str, facts: &mut crate::ts::scan::FileFac
                 } else {
                     (*needle).to_string()
                 };
-                find_all_in_prefix(lang, hay, &needle, prefix_len)
+                find_all_in_prefix(lang, hay, &needle, prefix_len, true)
                     .next()
                     .is_some()
             }) || (*risk == Risk::ClockAndRandom && time_only);
@@ -2753,6 +2993,19 @@ mod tests {
     }
 
     #[test]
+    fn fully_qualified_java_arrays_mutate_parameters() {
+        let code = "int f(int[] xs) { java.util.Arrays.sort(xs); return 1; }";
+        let why = reason(Lang::Java, &["xs"], code);
+        assert!(
+            why.as_deref().is_some_and(|w| w.contains("mutates")),
+            "{code}: {why:?}"
+        );
+
+        let code = "int f(int[] xs) { com.acme.Arrays.sort(xs); return 1; }";
+        assert_eq!(reason(Lang::Java, &["xs"], code), None, "{code}");
+    }
+
+    #[test]
     fn pure_code_has_no_effect() {
         let cases: &[(Lang, &str, &str)] = &[
             (
@@ -3180,6 +3433,9 @@ mod tests {
         // A longer name is another attribute, not the command line or the interpreter.
         for code in [
             "def f(x):\n    return sys.argv_bytes + x",
+            "def f(x):\n    return sys.orig_argvs + x",
+            "def f(x):\n    return parser.sys.argv[0] + x",
+            "def f(x):\n    return parser. sys.argv[0] + x",
             "def f(x):\n    return sys.executable_path + x",
         ] {
             assert_eq!(reason(Lang::Python, &[], code), None, "{code}");
@@ -3215,6 +3471,7 @@ mod tests {
                 "def f(x):\n    return os.uname().nodename + x",
             ),
             (Lang::Python, "def f(x):\n    return sys.argv[0] + x"),
+            (Lang::Python, "def f(x):\n    return len(sys.orig_argv) + x"),
             (Lang::Python, "def f(x):\n    return sys.executable + x"),
             (
                 Lang::Python,
@@ -3225,6 +3482,11 @@ mod tests {
             (Lang::Ts, "function f(x){ return os.tmpdir() + x }"),
             (Lang::Ts, "function f(x){ return process.pid + x }"),
             (Lang::Ts, "function f(x){ return process.argv[1] + x }"),
+            (Lang::Ts, "function f(x){ return process.argv0 + x }"),
+            (
+                Lang::Ts,
+                "function f(x){ return process.execArgv.length + x }",
+            ),
             (Lang::Ts, "function f(x){ return process.execPath + x }"),
             (Lang::Ts, "function f(x){ return os.cpus().length * x }"),
             (
@@ -4240,7 +4502,8 @@ function f(): string {
         // are not the running process.
         for code in [
             "function f(x){ return process.pidfd + x }",
-            "function f(x){ return process.argv0 + x }",
+            "function f(x){ return process.argvParser + x }",
+            "function f(x){ return options.process.argv[0] + x }",
             "function f(x){ return process.getuidAll() + x }",
             "function f(x){ return handler.process.getuid() + x }",
             "function f(x){ return registry.process.gid + x }",
@@ -5459,8 +5722,6 @@ end
             ),
             (Lang::Ruby, "STDOUT", "def self.label\n  STDOUT_PATH\nend"),
             (Lang::Ruby, "STDERR", "def self.label\n  STDERR_LOG\nend"),
-            (Lang::Ruby, "$stdout", "def self.label\n  $stdout_orig\nend"),
-            (Lang::Ruby, "$stderr", "def self.label\n  $stderr_buf\nend"),
             (
                 Lang::Ruby,
                 "SecureRandom",
@@ -5485,6 +5746,19 @@ end
             let args: &[&str] = if code.contains("(x)") { &["x"] } else { &[] };
             assert_eq!(reason(lang, args, code), None, "{lang:?} {name}: {code}");
         }
+        // A longer name after `$` is a different global, and a global is module state now, not a
+        // print: `$stdout_orig` is not the stream, and the port would own a second copy of it.
+        for code in [
+            "def self.label\n  $stdout_orig\nend",
+            "def self.label\n  $stderr_buf\nend",
+        ] {
+            let why = reason(Lang::Ruby, &[], code);
+            assert!(
+                why.as_deref()
+                    .is_some_and(|w| w.starts_with("uses state outside its arguments (`$`)")),
+                "{code}: {why:?}"
+            );
+        }
         // Genuine whole-member accesses still count.
         assert!(reason(Lang::Ruby, &[], "def self.f\n  STDOUT.puts 1\nend").is_some());
         assert!(reason(Lang::Ruby, &[], "def self.f\n  $stderr.puts 1\nend").is_some());
@@ -5505,6 +5779,199 @@ end
             )
             .is_some()
         );
+    }
+
+    #[test]
+    fn fully_qualified_kotlin_io_print_is_stdout() {
+        for code in [
+            "fun f(x: Int): Int { println(x); return x }",
+            "fun f(x: Int): Int { kotlin.io.println(x); return x }",
+        ] {
+            assert!(observed(Lang::Kotlin, &[], code).prints, "{code}");
+        }
+    }
+
+    #[test]
+    fn fully_qualified_java_charset_is_a_shared_state_risk() {
+        for code in [
+            "public static Object f() { return Charset.defaultCharset(); }",
+            "public static Object f() { return java.nio.charset.Charset.defaultCharset(); }",
+        ] {
+            let mut facts = crate::ts::scan::FileFacts::default();
+            scan_risks(Lang::Java, code, &mut facts);
+            assert!(
+                facts.risks.contains_key(&crate::risks::Risk::SharedState),
+                "{code}: {:?}",
+                facts.risks
+            );
+        }
+    }
+
+    #[test]
+    fn jvm_namespaces_do_not_reclassify_other_languages() {
+        assert_eq!(
+            reason(
+                Lang::Python,
+                &["kotlin", "x"],
+                "def f(kotlin, x): return kotlin.random(x)"
+            ),
+            None
+        );
+        let code = "def f(kotlin, x): return kotlin.print(x)";
+        assert_eq!(reason(Lang::Python, &["kotlin", "x"], code), None);
+        assert!(!observed(Lang::Python, &["kotlin", "x"], code).prints);
+        assert!(observed(Lang::Kotlin, &[], "kotlin.io.println(1)").prints);
+        assert_eq!(reason(Lang::Java, &[], "java.util.System.getenv(1)"), None);
+    }
+
+    #[test]
+    fn fully_qualified_jvm_effect_classes_are_found() {
+        use crate::risks::Risk;
+
+        let cases: &[(&str, Risk, &str)] = &[
+            (
+                "java.lang.System.getenv(\"HOME\")",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.lang.System.getProperty(\"user.home\")",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.lang.System.lineSeparator()",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.lang.System.getProperties()",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.lang.Runtime.getRuntime()",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.lang.ProcessHandle.current()",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.net.InetAddress.getLocalHost()",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.nio.charset.Charset.defaultCharset()",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.time.ZoneId.systemDefault()",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.util.Locale.getDefault()",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.util.TimeZone.getDefault()",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.lang.System.currentTimeMillis()",
+                Risk::ClockAndRandom,
+                "clock or randomness",
+            ),
+            (
+                "java.lang.System.nanoTime()",
+                Risk::ClockAndRandom,
+                "clock or randomness",
+            ),
+            (
+                "java.lang.Math.random()",
+                Risk::ClockAndRandom,
+                "clock or randomness",
+            ),
+            (
+                "java.time.Clock.systemUTC()",
+                Risk::ClockAndRandom,
+                "clock or randomness",
+            ),
+            (
+                "java.util.UUID.randomUUID()",
+                Risk::ClockAndRandom,
+                "clock or randomness",
+            ),
+            (
+                "java.util.Collections.shuffle(xs)",
+                Risk::ClockAndRandom,
+                "clock or randomness",
+            ),
+        ];
+        for lang in [Lang::Java, Lang::Kotlin] {
+            for &(code, risk, reason_text) in cases {
+                let why = reason(lang, &[], code);
+                assert!(
+                    why.as_deref().is_some_and(|w| w.contains(reason_text)),
+                    "{lang:?} {code}: {why:?}"
+                );
+                let mut facts = crate::ts::scan::FileFacts::default();
+                scan_risks(lang, code, &mut facts);
+                assert_eq!(facts.risks.get(&risk), Some(&vec![1]), "{lang:?} {code}");
+            }
+
+            assert!(reason(lang, &[], "java.lang.System.err.println(1)").is_some());
+            assert!(observed(lang, &[], "java.lang.System.out.println(1)").prints);
+            for code in [
+                "com.acme.System.getenv(\"HOME\")",
+                "my.java.lang.System.getenv(\"HOME\")",
+            ] {
+                assert_eq!(reason(lang, &[], code), None, "{lang:?} {code}");
+                let mut facts = crate::ts::scan::FileFacts::default();
+                scan_risks(lang, code, &mut facts);
+                assert!(facts.risks.is_empty(), "{lang:?} {code}");
+            }
+        }
+
+        let code = "kotlin.random.Random.nextInt(6)";
+        let why = reason(Lang::Kotlin, &[], code);
+        assert!(
+            why.as_deref()
+                .is_some_and(|w| w.contains("clock or randomness")),
+            "Kotlin {code}: {why:?}"
+        );
+        let mut facts = crate::ts::scan::FileFacts::default();
+        scan_risks(Lang::Kotlin, code, &mut facts);
+        assert_eq!(
+            facts.risks.get(&Risk::ClockAndRandom),
+            Some(&vec![1]),
+            "Kotlin {code}"
+        );
+    }
+
+    #[test]
+    fn library_class_names_do_not_count_as_mutated_parameters() {
+        for (lang, class, call) in [
+            (Lang::Java, "Arrays", "java.util.Arrays.sort"),
+            (Lang::Csharp, "Array", "System.Array.Sort"),
+        ] {
+            let other = format!("{call}(new int[]{{2,1}}); return {class}.length;");
+            assert_eq!(reason(lang, &[class], &other), None, "{lang:?}");
+            let direct = format!("{call}({class});");
+            let why = reason(lang, &[class], &direct);
+            assert!(
+                why.as_deref()
+                    .is_some_and(|r| r.contains("mutates its argument")),
+                "{lang:?}: {why:?}"
+            );
+        }
     }
 
     #[test]
@@ -5865,5 +6332,139 @@ end
                 .as_deref()
                 .is_some_and(|w| w.starts_with("reads the environment"))
         );
+    }
+
+    #[test]
+    fn an_imported_name_reads_the_same_effect_as_its_qualified_call() {
+        let java_env = "import static java.lang.System.getenv;\nclass S { static String e() { return getenv(\"HOME\"); } }";
+        let e = "static String e() { return getenv(\"HOME\"); }";
+        assert!(
+            reason_with_imports(Lang::Java, &[], e, java_env)
+                .as_deref()
+                .is_some_and(|w| w.starts_with("reads the environment")),
+            "{:?}",
+            reason_with_imports(Lang::Java, &[], e, java_env)
+        );
+        let java_clock = "import static java.time.Instant.now;\nclass S { static long c() { return now().toEpochMilli(); } }";
+        let c = "static long c() { return now().toEpochMilli(); }";
+        assert!(
+            reason_with_imports(Lang::Java, &[], c, java_clock)
+                .as_deref()
+                .is_some_and(|w| w.contains("clock or randomness")),
+            "{:?}",
+            reason_with_imports(Lang::Java, &[], c, java_clock)
+        );
+        let kotlin =
+            "import kotlin.random.Random as R\nobject Bits { fun r1(): Int = R.nextInt(10) }";
+        let r = "fun r1(): Int = R.nextInt(10)";
+        assert!(
+            reason_with_imports(Lang::Kotlin, &[], r, kotlin)
+                .as_deref()
+                .is_some_and(|w| w.contains("clock or randomness")),
+            "{:?}",
+            reason_with_imports(Lang::Kotlin, &[], r, kotlin)
+        );
+        let py = "from os import environ as E\nimport os as o\ndef env2(): return E.get(\"HOME\")\ndef env3(): return o.getenv(\"HOME\")";
+        for code in [
+            "def env2(): return E.get(\"HOME\")",
+            "def env3(): return o.getenv(\"HOME\")",
+        ] {
+            assert!(
+                reason_with_imports(Lang::Python, &[], code, py)
+                    .as_deref()
+                    .is_some_and(|w| w.starts_with("reads the environment")),
+                "{code}: {:?}",
+                reason_with_imports(Lang::Python, &[], code, py)
+            );
+        }
+        // Without the import the same text names nothing this table knows, as before.
+        assert_eq!(
+            reason_with_imports(Lang::Python, &[], "def env2(): return E.get(\"HOME\")", ""),
+            None
+        );
+    }
+
+    #[test]
+    fn ruby_globals_and_captured_output_are_distinct() {
+        use crate::risks::Risk;
+        let source = "def self.count; $counter; end\ndef own; @count; end\ndef self.say(x); $stdout.puts(x); x; end";
+        let mut facts = crate::ts::scan::FileFacts::default();
+        scan_risks(Lang::Ruby, source, &mut facts);
+        assert_eq!(facts.risks.get(&Risk::SharedState), Some(&vec![1]));
+        for literal in ["/x$/", "%r{x$}"] {
+            let body = format!("def self.label(x); x =~ {literal} ? 1 : 0; end");
+            assert_eq!(function_reason(Lang::Ruby, &["x"], &body), None);
+            let mut facts = crate::ts::scan::FileFacts::default();
+            scan_risks(Lang::Ruby, &body, &mut facts);
+            assert!(!facts.risks.contains_key(&Risk::SharedState));
+        }
+        for code in [
+            "$stdout.puts(x)",
+            "$stdout.print x",
+            "$stdout << x",
+            "$stdout.write(x)",
+            "$stdout. puts(x)",
+            "[$stdout.puts, x]",
+            "[x, $stdout.puts]",
+            "$stdout . print x",
+            "$stdout.\tprintf(x)",
+            "$stdout. write(x)",
+            "$stdout. putc(x)",
+        ] {
+            assert_eq!(function_reason(Lang::Ruby, &["x"], code), None, "{code}");
+            assert!(observed(Lang::Ruby, &["x"], code).prints, "{code}");
+        }
+        for code in [
+            "$stdout = x",
+            "$stdout",
+            "$stdout_orig.puts(x)",
+            "$stdout. puts_more(x)",
+            "[$stdout, x]",
+            "[$stdout.puts_more, x]",
+            "$stdout. read(x)",
+            "$stderr.puts(x)",
+            "$stdout.puts(x); $counter",
+        ] {
+            assert!(
+                function_reason(Lang::Ruby, &["x"], code).is_some(),
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn python_imports_are_parsed_once_and_do_not_rewrite_each_other() {
+        let code = "def f(): return os.getenv('HOME')";
+        assert!(reason_with_imports(Lang::Python, &[], code, "import os.path").is_some());
+        let fake = "\"\"\"\nfrom os import environ as E\n\"\"\"";
+        let dictionary = "def f():\n    E = {'key': 1}\n    return E.get('key', 0)";
+        assert_eq!(
+            reason_with_imports(Lang::Python, &[], dictionary, fake),
+            None
+        );
+        let real = "from os import (environ as E,)";
+        assert!(reason_with_imports(Lang::Python, &[], "E.get ('x')", real).is_some());
+        assert_eq!(
+            reason_with_imports(Lang::Python, &["E"], "E.get('x')", real),
+            None
+        );
+        for imports in [
+            "import time as t\nimport math as time",
+            "import math as time\nimport time as t",
+        ] {
+            assert_eq!(
+                expand_imports(Lang::Python, imports, "t.time() + time.ceil(x)", &[]),
+                "time.time() + math.ceil(x)"
+            );
+            assert!(reason_with_imports(Lang::Python, &[], "t.time()", imports).is_some());
+        }
+    }
+
+    #[test]
+    fn a_parameter_named_process_is_caller_data() {
+        let code = "export const label = (process: {argv0: string}) => process.argv0";
+        assert_eq!(function_reason(Lang::Ts, &["process"], code), None);
+        assert!(function_reason(Lang::Ts, &["other"], "return process.argv0").is_some());
+        assert!(function_reason(Lang::Ts, &["process"], "return os.hostname()").is_some());
     }
 }

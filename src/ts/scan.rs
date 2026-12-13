@@ -234,6 +234,7 @@ fn collect(path: &str, source: &str, test_credit: bool) -> FileFacts {
         }
     }
     let mut collector = Collector {
+        process_param: false,
         test_credit,
         module_state,
         line_starts: std::iter::once(0)
@@ -260,6 +261,7 @@ fn collect(path: &str, source: &str, test_credit: bool) -> FileFacts {
 }
 
 struct Collector {
+    process_param: bool,
     test_credit: bool,
     module_state: BTreeSet<String>,
     line_starts: Vec<u32>,
@@ -523,6 +525,18 @@ fn is_intl_member(expr: &Expression<'_>) -> bool {
     matches!(expr, Expression::StaticMemberExpression(m) if identifier(&m.object) == Some("Intl"))
 }
 
+pub(super) fn binds_process(params: &oxc_ast::ast::FormalParameters<'_>) -> bool {
+    params.items.iter().any(|param| {
+        param
+            .pattern
+            .any_binding_identifiers(&mut |id| id.name == "process")
+    }) || params.rest.as_ref().is_some_and(|rest| {
+        rest.rest
+            .argument
+            .any_binding_identifiers(&mut |id| id.name == "process")
+    })
+}
+
 fn identifier<'a>(expr: &Expression<'a>) -> Option<&'a str> {
     match expr {
         Expression::Identifier(id) => Some(id.name.as_str()),
@@ -615,7 +629,9 @@ impl<'a> Visit<'a> for Collector {
         match &it.callee {
             Expression::StaticMemberExpression(member) => {
                 let property = member.property.name.as_str();
-                match (identifier(&member.object), property) {
+                let receiver =
+                    identifier(&member.object).filter(|&id| id != "process" || !self.process_param);
+                match (receiver, property) {
                     (Some("JSON"), _) => self.add(Risk::Json, it.span),
                     (Some("Object"), "keys" | "values" | "entries" | "fromEntries") => {
                         self.add(Risk::OrderedCollections, it.span);
@@ -637,7 +653,9 @@ impl<'a> Visit<'a> for Collector {
                         self.add(Risk::ClockAndRandom, it.span);
                     }
                     // `process.hrtime.bigint()`
-                    (None, "bigint") if is_process_hrtime(&member.object) => {
+                    (None, "bigint")
+                        if !self.process_param && is_process_hrtime(&member.object) =>
+                    {
                         self.add(Risk::ClockAndRandom, it.span);
                     }
                     // What `bridge` keeps for reading the environment (`lang::effects`), so
@@ -763,13 +781,16 @@ impl<'a> Visit<'a> for Collector {
         // The identity calls of `process` (`getuid`, `geteuid`, `getgid`, `getegid`, `getgroups`)
         // read the running process as `pid` and `ppid` do: `bridge` keeps such an export for the
         // same reason (`lang::effects`), so `analyze` must list the risk beside it.
-        if identifier(&it.object) == Some("process")
+        if !self.process_param
+            && identifier(&it.object) == Some("process")
             && matches!(
                 it.property.name.as_str(),
                 "env"
                     | "pid"
                     | "ppid"
                     | "argv"
+                    | "argv0"
+                    | "execArgv"
                     | "execPath"
                     | "getuid"
                     | "geteuid"
@@ -813,14 +834,20 @@ impl<'a> Visit<'a> for Collector {
         if it.r#async {
             self.add(Risk::Async, it.span);
         }
+        let outer = self.process_param;
+        self.process_param |= binds_process(&it.params);
         walk::walk_function(self, it, flags);
+        self.process_param = outer;
     }
 
     fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
         if it.r#async {
             self.add(Risk::Async, it.span);
         }
+        let outer = self.process_param;
+        self.process_param |= binds_process(&it.params);
         walk::walk_arrow_function_expression(self, it);
+        self.process_param = outer;
     }
 
     fn visit_yield_expression(&mut self, it: &YieldExpression<'a>) {
@@ -922,7 +949,7 @@ impl<'a> Visit<'a> for Collector {
         let name = it.name.as_str();
         if BROWSER_GLOBALS.contains(&name) {
             self.facts.platforms.insert(Platform::Browser);
-        } else if NODE_GLOBALS.contains(&name) {
+        } else if NODE_GLOBALS.contains(&name) && !(name == "process" && self.process_param) {
             self.facts.platforms.insert(Platform::Node);
         } else if name == "Symbol" {
             self.add(Risk::Reflection, it.span);
@@ -950,6 +977,20 @@ impl Collector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_parameters_shadow_the_node_global_only_in_their_scope() {
+        let local = "export const label = (process: {argv0: string}) => process.argv0;\nfunction f({process}) { return () => process.cwd() + process.uptime() }";
+        let facts = scan("index.ts", local);
+        assert!(!facts.platforms.contains(&Platform::Node));
+        assert!(!facts.risks.contains_key(&Risk::SharedState));
+        assert!(!facts.risks.contains_key(&Risk::ClockAndRandom));
+        let facts = scan(
+            "index.ts",
+            &format!("{local}\nexport const g = () => process.argv0;"),
+        );
+        assert_eq!(facts.risks[&Risk::SharedState], [3]);
+    }
 
     /// `analyze` and `map` count a file's lines the way `gate`'s size check does: a licence
     /// header or JSDoc does not make a unit bigger.
@@ -1102,6 +1143,8 @@ mod tests {
             ("export const a = () => process.pid", Risk::SharedState),
             ("export const a = () => process.ppid", Risk::SharedState),
             ("export const a = () => process.argv[1]", Risk::SharedState),
+            ("export const a = () => process.argv0", Risk::SharedState),
+            ("export const a = () => process.execArgv", Risk::SharedState),
             ("export const a = () => process.execPath", Risk::SharedState),
             ("export const a = () => process.getuid()", Risk::SharedState),
             (

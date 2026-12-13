@@ -848,12 +848,39 @@ fn literal_default(d: &str) -> bool {
             c.is_ascii_hexdigit()
                 || matches!(c, 'x' | 'X' | 'o' | 'p' | 'P' | '_' | '.' | '+' | '-')
         });
-    let string = d.len() >= 2
-        && d.starts_with('"')
-        && d.ends_with('"')
-        && !d.starts_with("\"\"\"")
-        && !d.contains("\\(");
-    numeric || string || matches!(d, "true" | "false" | "nil" | "[]" | "[:]")
+    numeric || string_literal(d) || matches!(d, "true" | "false" | "nil" | "[]" | "[:]")
+}
+
+/// A single Swift string, with no interpolation or expression after its first closing quote.
+/// Escapes consume their next byte, so an escaped backslash cannot start an interpolation.
+fn string_literal(d: &str) -> bool {
+    if d.contains(['\n', '\r']) {
+        return false;
+    }
+    let bytes = d.as_bytes();
+    let n = bytes.iter().take_while(|&&b| b == b'#').count();
+    let hashes = &bytes[..n];
+    let Some(mut rest) = bytes[n..].strip_prefix(b"\"") else {
+        return false;
+    };
+    if rest.starts_with(b"\"\"") {
+        return false;
+    }
+    while let Some((&byte, next)) = rest.split_first() {
+        rest = next;
+        if byte == b'"' && rest.starts_with(hashes) {
+            return rest.len() == n;
+        }
+        if byte == b'\\'
+            && let Some(escaped) = rest.strip_prefix(hashes)
+        {
+            match escaped.split_first() {
+                None | Some((b'(', _)) => return false,
+                Some((_, tail)) => rest = tail,
+            }
+        }
+    }
+    false
 }
 
 fn is_name_path(d: &str) -> bool {
@@ -1127,8 +1154,11 @@ fn function_export(
     let end = function
         .child_by_field_name("body")
         .map_or(function.end_byte(), |b| b.start_byte());
+    // Flatten the declaration without rewriting spaces or tabs inside a default string.
     let declared: String = strip_comments(function, source, start..end)
-        .split_whitespace()
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
         .collect::<Vec<_>>()
         .join(" ");
     let prototype = if vis.as_deref() == Some("public") {
@@ -1400,7 +1430,7 @@ func generic(_ value: Pair<Int>) -> Int { 0 }
 
     #[test]
     fn exports_are_top_level_and_visible() {
-        let src = r#"import Foundation
+        let src = r###"import Foundation
 
 enum ParseError: Error { case empty }
 
@@ -1422,10 +1452,11 @@ let defaultWidth = 8
 public enum Fill { public static let dash = "-" }
 public func pad(_ s: String, width: Int = defaultWidth, fill: String = Fill.dash) -> String { s }
 func fill(_ s: String, fill: String = Fill.dash) -> String { s }
-func join(_ xs: [String], sep: String = ", ", width: Int = 8, neg: Int = -1, big: Int = 0x1_F, on: Bool = true, tag: String? = nil, more: [Int] = [], seen: [String: Int] = [:], k: Double = 1.5e3) -> String { sep }
+func join(_ xs: [String], sep: String = ", ", raw: String = #"\"#, raw2: String = ##"a"#b"##, width: Int = 8, neg: Int = -1, big: Int = 0x1_F, on: Bool = true, tag: String? = nil, more: [Int] = [], seen: [String: Int] = [:], k: Double = 1.5e3) -> String { sep }
 func scaled(by k: Double = Double.pi * 2) -> Double { k }
 func greet(_ name: String, note: String = "hi \(defaultWidth)") -> String { note }
-"#;
+func rawGreet(_ name: String, note: String = #"hi \#(defaultWidth)"#) -> String { note }
+"###;
         let out = exports("Sources/Lib/Text.swift", src);
         let got: Vec<(&str, Option<&str>)> = out
             .iter()
@@ -1465,6 +1496,12 @@ func greet(_ name: String, note: String = "hi \(defaultWidth)") -> String { note
                     "greet",
                     Some(
                         "has a default (`\"hi \\(defaultWidth)\"`) that is not a literal, which the wrapper cannot copy"
+                    )
+                ),
+                (
+                    "rawGreet",
+                    Some(
+                        "has a default (`#\"hi \\#(defaultWidth)\"#`) that is not a literal, which the wrapper cannot copy"
                     )
                 ),
             ]
@@ -1707,6 +1744,24 @@ func greet(_ name: String, note: String = "hi \(defaultWidth)") -> String { note
 
         assert_eq!(ws.packages[0].deps, ["Local"]);
         assert_eq!(ws.files[0].kind, FileKind::Ui);
+    }
+
+    #[test]
+    fn swift_defaults_require_one_literal_and_preserve_spaces() {
+        assert!(!literal_default(r###"#"a"# + secret + #"b"#"###));
+        assert!(!literal_default(r###"#"a"# + café"###));
+        assert!(!literal_default(r###"#"a\#(x)"#"###));
+        assert!(literal_default(r###"#"\#\#(x)"#"###));
+        assert!(!literal_default(r#""a" + other + "b""#));
+        assert!(!literal_default("#\"a\nb\"#"));
+        let src = r###"public func spaced(_ s: String = #"hello  world"#, suffix: String = "a  b") -> String { s + suffix }"###;
+        let functions = exports("Sources/Lib/Words.swift", src);
+        let sig = signature(functions[0].prototype.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            sig.params[0].default.as_deref(),
+            Some(r###"#"hello  world"#"###)
+        );
+        assert_eq!(sig.params[1].default.as_deref(), Some(r#""a  b""#));
     }
 
     #[test]

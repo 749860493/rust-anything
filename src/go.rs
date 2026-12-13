@@ -404,6 +404,7 @@ pub fn go_with_repeat_stop(opts: &Options, stop_on_repeat: bool) -> Result<Outco
     let lang = opts
         .lang
         .unwrap_or_else(|| Lang::for_workload(&root, opts.command));
+    let _go_tags = (lang == Lang::Go).then(|| crate::lang::go::workload_tags(opts.command));
     let mut steps = Vec::new();
 
     // The root as given, so the hints `profile_for` prints name it as the person typed it.
@@ -443,19 +444,22 @@ pub fn go_with_repeat_stop(opts: &Options, stop_on_repeat: bool) -> Result<Outco
             format!("kept the crate at {}", crate_dir.display()),
         );
     } else {
-        let outcome = crate::bridge::bridge(&crate::bridge::Options {
-            root: &root,
-            unit: &pick.file,
-            kind: None,
-            out: Some(crate_dir.clone()),
-            name: Some(name.clone()),
-            force: false,
-            keep: others(&root, lang, &pick.file, &pick.function)?,
-            lang: Some(lang),
-            batch: pick.batch.iter().cloned().collect(),
-            as_json: Vec::new(),
-            allocator: crate::bridge::Allocator::default(),
-        })?;
+        let outcome = crate::bridge::bridge_profiled(
+            &crate::bridge::Options {
+                root: &root,
+                unit: &pick.file,
+                kind: None,
+                out: Some(crate_dir.clone()),
+                name: Some(name.clone()),
+                force: false,
+                keep: others(&root, lang, &pick.file, &pick.function)?,
+                lang: Some(lang),
+                batch: pick.batch.iter().cloned().collect(),
+                as_json: Vec::new(),
+                allocator: crate::bridge::Allocator::default(),
+            },
+            &pick.function,
+        )?;
         say(
             &mut steps,
             format!(
@@ -1902,6 +1906,45 @@ mod tests {
         );
         let r = report(vec![kept(), hot("calc", 20.0, true, &["n"], None)]);
         assert_eq!(pick(&r, Some("calc")).unwrap().total_pct, 20.0);
+    }
+
+    #[test]
+    fn profiled_go_function_sees_package_types_without_porting_other_exports() {
+        let root = crate::app::temp_dir("go-profiled-package").unwrap();
+        std::fs::write(root.join("go.mod"), "module example.com/demo\n\ngo 1.22\n").unwrap();
+        std::fs::write(
+            root.join("api.go"),
+            "package demo\nfunc Hot(v ID) ID {return v}\nfunc Cold() int {return 2}",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("extra.go"),
+            "package demo\ntype ID string\nfunc Other() int {return 3}",
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(root.join("api.go")).unwrap();
+        let judged = crate::profile::exports_judged(&root, Lang::Go, "api.go", &text);
+        assert_eq!(judged[0].0.name, "Hot");
+        assert_eq!(judged[0].1, None);
+        let outcome = crate::bridge::bridge_profiled(
+            &crate::bridge::Options {
+                root: &root,
+                unit: "api.go",
+                kind: None,
+                out: Some(root.join("port")),
+                name: Some("demo-rs".into()),
+                force: false,
+                keep: others(&root, Lang::Go, "api.go", "Hot").unwrap(),
+                lang: Some(Lang::Go),
+                batch: vec![],
+                as_json: vec![],
+                allocator: Default::default(),
+            },
+            "Hot",
+        )
+        .unwrap();
+        assert_eq!(outcome.exports, ["Hot"]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

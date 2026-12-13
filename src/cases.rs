@@ -867,9 +867,10 @@ pub fn minimize_text(m: &Minimized) -> String {
         }
     }
     if m.written {
+        let noun = if m.kept == 1 { "case" } else { "cases" };
         let _ = writeln!(
             out,
-            "\nWrote {CASES}: {} cases left. If the original keeps state between calls, record \
+            "\nWrote {CASES}: {} {noun} left. If the original keeps state between calls, record \
              again instead: the cases left were recorded after the dropped ones ran.",
             m.kept
         );
@@ -1438,5 +1439,26 @@ mod tests {
             )
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn minimize_text_singularizes_one_case_left() {
+        let single_left = Minimized {
+            schema: "1".into(),
+            file: CASES.to_string(),
+            cases: 2,
+            kept: 1,
+            dropped: vec![Dropped {
+                line: 2,
+                function: "f".into(),
+                source: "generated".into(),
+                reason: "exact duplicate".into(),
+                same_as: 1,
+            }],
+            sources_known: true,
+            written: true,
+        };
+        let text = minimize_text(&single_left);
+        assert!(text.contains("Wrote cases.jsonl: 1 case left."), "{text}");
     }
 }

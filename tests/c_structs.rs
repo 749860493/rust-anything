@@ -62,6 +62,12 @@ int strstart(const char *str, const char *pfx, const char **ptr)
     return !*pfx;
 }
 
+int pick(const char *s, const char **out, int out_offset_len, int out_offset)
+{
+    if (out) *out = s;
+    return out_offset_len ^ out_offset;
+}
+
 long parse_num(const char *s, char **end)
 {
     long v = 0;
@@ -137,6 +143,11 @@ pub fn strstart(
 pub fn skip(s: Option<&[u8]>, n: c_int) -> Option<usize> {
     let s = s?;
     usize::try_from(n).ok().filter(|&n| n <= s.len() + 1)
+}
+
+pub fn pick(_: Option<&[u8]>, out: Option<&mut Option<usize>>, out_offset_len: c_int, out_offset: c_int) -> c_int {
+    if let Some(ptr) = out { *ptr = Some(0); }
+    out_offset_len ^ out_offset
 }
 
 pub fn parse_num(s: Option<&[u8]>, end: Option<&mut Option<usize>>) -> c_long {
@@ -235,6 +246,7 @@ fn structs_by_value_and_pointers_into_strings_cross_the_c_bridge() {
     assert_eq!(f("mul_q").returns, rational);
     assert_eq!(f("scale").returns, "struct:struct point:double x,double y");
     assert_eq!(kinds("strstart"), ["string", "string", "outptr:0"]);
+    assert_eq!(kinds("pick").len(), 4);
     assert_eq!(kinds("parse_num"), ["string", "outptr:0"]);
     assert!(
         manifest.exports.iter().all(|f| f.name != "held"),
@@ -262,6 +274,33 @@ fn structs_by_value_and_pointers_into_strings_cross_the_c_bridge() {
         "{lib}"
     );
 
+    // Run against the generated ABI helper, including a writable slot whose
+    // initial value points into the allocation but beyond the string.
+    let slot_test = r#"
+#[test]
+fn writable_slot_beyond_nul() {
+    use __rust_anything_c_abi::{offset_in, set_offset};
+    let backing = [0u8; 16];
+    let mut out = std::ptr::null();
+    assert_eq!(pick(backing.as_ptr().cast(), &mut out, 23, 7), 16);
+    assert_eq!(out, backing.as_ptr().cast());
+    let base = backing.as_ptr();
+    let mut slot = base.wrapping_add(8);
+    let mut state = offset_in(&mut slot, base, 3);
+    set_offset(&mut slot, base, 3, state);
+    assert_eq!(slot, base.wrapping_add(8), "unmodified slot changed");
+    set_offset(&mut slot, base, 3, Some(Some(2)));
+    assert_eq!(slot, base.wrapping_add(2));
+    slot = base.wrapping_add(8);
+    set_offset(&mut slot, base, 3, Some(Some(4)));
+    assert_eq!(slot, base.wrapping_add(8));
+    *state.as_mut().unwrap() = None;
+    set_offset(&mut slot, base, 3, state);
+    assert!(slot.is_null());
+    assert_eq!(offset_in::<u8>(std::ptr::null_mut(), base, 3), None);
+}
+"#;
+    std::fs::write(dir.join("src/lib.rs"), format!("{lib}\n{slot_test}")).unwrap();
     let head = port.split("\n/// Port of").next().unwrap();
     std::fs::write(dir.join("src/port.rs"), format!("{head}\n{PORT}")).unwrap();
     let fmt = Command::new("cargo")
@@ -270,6 +309,14 @@ fn structs_by_value_and_pointers_into_strings_cross_the_c_bridge() {
         .status()
         .unwrap();
     assert!(fmt.success());
+    assert!(
+        Command::new("cargo")
+            .args(["test", "--lib", "writable_slot_beyond_nul"])
+            .current_dir(&dir)
+            .status()
+            .unwrap()
+            .success()
+    );
 
     harness::record(&RecordOptions {
         crate_dir: &dir,
@@ -355,7 +402,11 @@ fn structs_by_value_and_pointers_into_strings_cross_the_c_bridge() {
         node_args: &[],
     })
     .unwrap();
-    assert_eq!(rows.len(), 5, "every function benchmarked");
+    assert_eq!(
+        rows.len(),
+        manifest.exports.len(),
+        "every function benchmarked"
+    );
 
     let gate = rust_anything::gate::gate(&dir, &[]).unwrap();
     assert!(gate.passed, "{:?}", gate.checks);
@@ -378,4 +429,70 @@ fn structs_by_value_and_pointers_into_strings_cross_the_c_bridge() {
         outcome.mismatches
     );
     std::fs::remove_dir_all(&repo).unwrap();
+}
+
+#[test]
+fn a_packed_struct_stays_in_c() {
+    let dir = std::env::temp_dir().join(format!("ra-c-packed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("p.h"),
+        "#pragma pack(push, 1)\ntypedef struct Packed { char tag; int value; } Packed;\n#pragma pack(pop)\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("p.c"),
+        "#include \"p.h\"\nint tag_of(Packed p) { return p.tag; }\n",
+    )
+    .unwrap();
+    rust_anything::lang::c::use_typedefs(&dir);
+    let source = std::fs::read_to_string(dir.join("p.c")).unwrap();
+    let fns = rust_anything::lang::c::exports("p.c", &source);
+    let why = fns
+        .iter()
+        .find(|f| f.name == "tag_of")
+        .expect("tag_of is exported")
+        .blocker
+        .clone()
+        .unwrap_or_default();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(why.contains("packed struct"), "{why}");
+    assert!(why.contains("layout"), "{why}");
+}
+
+#[test]
+fn a_struct_name_defined_twice_with_different_fields_is_refused() {
+    let dir = std::env::temp_dir().join(format!("ra-c-dup-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("a")).unwrap();
+    std::fs::create_dir_all(dir.join("b")).unwrap();
+    std::fs::write(
+        dir.join("a/one.h"),
+        "typedef struct Item { int x; } Item;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("b/two.h"),
+        "typedef struct Item { double x; double y; } Item;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("unit.c"),
+        "#include \"a/one.h\"\nint take(Item i) { return i.x; }\n",
+    )
+    .unwrap();
+    rust_anything::lang::c::use_typedefs(&dir);
+    let source = std::fs::read_to_string(dir.join("unit.c")).unwrap();
+    let fns = rust_anything::lang::c::exports("unit.c", &source);
+    let why = fns
+        .iter()
+        .find(|f| f.name == "take")
+        .expect("take is exported")
+        .blocker
+        .clone()
+        .unwrap_or_default();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(why.contains("defined twice"), "{why}");
+    assert!(why.contains("different fields"), "{why}");
 }

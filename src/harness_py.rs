@@ -197,6 +197,24 @@ pub fn package(crate_dir: &Path, manifest: &Manifest) -> (PathBuf, String) {
     (crate_dir.join("python"), manifest.lib_name())
 }
 
+/// A generated Rust batch test cannot link Python's extension ABI directly.
+/// Keep the source list alive while it asks the built module to replay errors.
+pub(crate) fn batch_error_driver(
+    cmd: &mut Command,
+    crate_dir: &Path,
+    manifest: &Manifest,
+) -> Result<impl Drop + use<>> {
+    let dir = crate_dir.canonicalize()?;
+    let sources = source_files(&dir, manifest, "batch-sources")?;
+    cmd.env("RUST_ANYTHING_BATCH_PYTHON", python()?)
+        .env("RUST_ANYTHING_BATCH_DRIVER", driver(&dir)?)
+        .env("RUST_ANYTHING_BATCH_SOURCES", &sources.0)
+        .env("RUST_ANYTHING_BATCH_MODULE", manifest.lib_name());
+    crate::pin::apply(cmd, &dir)?;
+    crate::enable::original_only(cmd, manifest);
+    Ok(sources)
+}
+
 pub fn record(crate_dir: &Path, cases: &[Value], sandbox: Option<&Path>) -> Result<PathBuf> {
     let driver = driver(crate_dir)?;
     let out = crate_dir.join(CASES);
@@ -715,11 +733,43 @@ def load(path):
 
 
 def error_text(e):
+    """The recorded error: a string for an exception raised with just its message (the usual
+    case), an object when the message holds a lone surrogate or the constructor got more than
+    the message. The object keeps the class's `args`, so a port can raise the same
+    `ValueError("negative", -2)` and `diff` can see a dropped argument."""
     message = str(e)
     encoded = enc_str(message)
+    cls = type(e)
+    kind = cls.__name__ if cls.__module__ == "builtins" else f"{cls.__module__}.{cls.__name__}"
+    args = getattr(e, "args", ())
+
+    def implied(value):
+        # A plain message reconstructs one string. Keep ValueError(2)
+        # distinct from ValueError("2") even when the text is identical.
+        # Only the builtin KeyError wrapper parses its key from repr.
+        if cls is not KeyError:
+            return isinstance(value, str) and value == message
+        try:
+            return repr(value) == message
+        except Exception:  # noqa: BLE001
+            return False
+
+    try:
+        extra = bool(args) and (len(args) > 1 or not implied(args[0]))
+    except TypeError:  # noqa: BLE001
+        extra = False
+    if extra:
+        details = {"type": kind, "message": encoded, "args": enc(list(args))}
+        if isinstance(e, OSError):
+            # OSError strips the paths from args, but renders them in str(e).
+            for key in ("filename", "filename2", "winerror"):
+                value = getattr(e, key, None)
+                if value is not None:
+                    details[key] = enc(value)
+        return {"$error": details}
     if isinstance(encoded, dict):
-        return {"$error": {"type": type(e).__name__, "message": encoded}}
-    return f"{type(e).__name__}: {message}"
+        return {"$error": {"type": kind, "message": encoded}}
+    return f"{kind}: {message}"
 
 
 def required_count(fn):
@@ -1056,10 +1106,41 @@ def native(package_dir, name):
     return importlib.import_module(name)
 
 
+def batch_errors():
+    # One interpreter per batch test. Do not let imports or __str__ write to
+    # the response channel. As in diff, the unit may live under a src/ root.
+    stream = sys.stdout.buffer
+    with contextlib.redirect_stdout(sys.stderr):
+        name = os.environ["RUST_ANYTHING_BATCH_MODULE"]
+        mod = native(os.path.abspath("python"), name + "._native")
+        with open(os.environ["RUST_ANYTHING_BATCH_SOURCES"], encoding="utf-8") as f:
+            for source in json.load(f):
+                directory = import_root(source)[0]
+                if directory not in sys.path:
+                    sys.path.insert(0, directory)
+        replay = getattr(mod, "_replay_error", None)
+        if not callable(replay):
+            raise SystemExit("Python batch error replay unavailable. Run rust-anything refresh and rebuild.")
+        stream.write(b"ready\n")
+        stream.flush()
+        for line in sys.stdin.buffer:
+            error = replay(json.loads(line))
+            stream.write(json.dumps(error_text(error)).encode("ascii") + b"\n")
+            stream.flush()
+
+
 def error_type(error):
     if isinstance(error, dict) and set(error) == {"$error"}:
         return error["$error"].get("type", "")
     return error.split(":", 1)[0]
+
+
+def error_args(error):
+    """The constructor arguments recorded with an error, when the original kept any but the
+    message; None for an error recorded as plain text."""
+    if isinstance(error, dict) and set(error) == {"$error"}:
+        return error["$error"].get("args")
+    return None
 
 
 def same(expected, actual, sort, messages=False):
@@ -1070,10 +1151,11 @@ def same(expected, actual, sort, messages=False):
     if "error" in expected or "error" in actual:
         if not ("error" in expected and "error" in actual):
             return False
-        if messages and actual["error"] == expected["error"]:
+        if messages and canon(actual["error"], sort) == canon(expected["error"], sort):
             return True
         if not messages and error_type(actual["error"]) == error_type(expected["error"]):
-            return True
+            # Compare the wire representation to preserve booleans, integers and key order.
+            return canon(error_args(expected["error"]), sort) == canon(error_args(actual["error"]), sort)
         return isinstance(actual["error"], str) and actual["error"].startswith("TypeError: argument '")
     return canon(expected.get("ok"), sort) == canon(actual.get("ok"), sort)
 
@@ -1219,6 +1301,8 @@ if __name__ == "__main__":
         record(*rest)
     elif mode == "diff":
         diff(*rest)
+    elif mode == "batch-errors":
+        batch_errors()
     elif mode == "bench":
         bench(rest[0], rest[1], rest[2], rest[3], rest[4], int(rest[5]))
 "#;
@@ -1331,6 +1415,27 @@ out = {k: m.enc(a) != m.enc(b) for k, (a, b) in pairs.items()}
 out["same_value_same_encoding"] = m.enc(decimal.Decimal("1.10")) == m.enc(decimal.Decimal("1.10"))
 out["wrong_type_rejected"] = not m.same({"error": "ValueError: x"}, {"error": "TypeError: whatever"}, False)
 out["same_type_accepted"] = m.same({"error": "ValueError: x"}, {"error": "ValueError: y"}, False)
+def failure(value):
+    return {"error": m.error_text(ValueError("bad", value))}
+DomainError = type("TypeError", (Exception,), {"__module__": "domain"})
+for args in [("bad",), ("bad", 1)]:
+    a, b = ({"error": m.error_text(kind(*args))} for kind in [DomainError, TypeError])
+    assert not m.same(a, b, False)
+    assert not m.same(a, b, False, True)
+out["bool_args_differ_from_int"] = not m.same(failure(True), failure(1), False)
+out["dropped_args_rejected"] = not m.same(failure(True), {"error": "ValueError: bad"}, False)
+out["kept_args_accepted"] = m.same(failure(2), failure(2), False)
+for kind in [ValueError, TypeError, RuntimeError]:
+    number = m.error_text(kind(2))
+    string = m.error_text(kind("2"))
+    assert number == {"$error": {"type": kind.__name__, "message": "2", "args": [2]}}
+    assert string == f"{kind.__name__}: 2"
+    for compare_messages in (True, False):
+        assert not m.same({"error": number}, {"error": string}, False, compare_messages)
+        assert not m.same({"error": string}, {"error": number}, False, compare_messages)
+out["key_error_keeps_literal_key"] = m.error_text(KeyError(b"x")) == "KeyError: b'x'"
+a, b = failure({"x": 1, "y": 2}), failure({"y": 2, "x": 1})
+out["args_order_policy"] = not m.same(a, b, False) and m.same(a, b, True)
 out["argument_refusal_accepted"] = m.same({"error": "ValueError: x"}, {"error": "TypeError: argument 's': bad"}, False)
 out["other_message_rejected_with_messages"] = not m.same({"error": "ValueError: x"}, {"error": "ValueError: y"}, False, True)
 out["same_message_accepted_with_messages"] = m.same({"error": "ValueError: x"}, {"error": "ValueError: x"}, False, True)

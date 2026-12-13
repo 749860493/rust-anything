@@ -197,11 +197,17 @@ pub fn port_rs(m: &Manifest) -> String {
             );
         }
         for p in f.params.iter().filter(|p| p.default.is_some()) {
+            let default = p
+                .default
+                .as_deref()
+                .unwrap_or_default()
+                .replace('\r', "\\r")
+                .replace('\n', "\\n");
             let _ = writeln!(
                 out,
                 "///\n/// `{}` defaults to `{}` in the source.",
                 snake_case(&p.name),
-                p.default.as_deref().unwrap_or_default()
+                default
             );
         }
         let _ = writeln!(
@@ -2586,6 +2592,44 @@ mod tests {
             })
             .collect();
         manifest(kind, exports, Vec::new())
+    }
+
+    #[test]
+    fn multiline_defaults_stay_inside_generated_rust_doc_comments() {
+        let m = manifest(
+            Kind::Ffi,
+            vec![ExportedFn {
+                name: "cap".into(),
+                file: "Pad.cs".into(),
+                line: 1,
+                params: vec![Param {
+                    name: "max".into(),
+                    ts_type: "number".into(),
+                    default: Some("int.\nMaxValue".into()),
+                    ..Default::default()
+                }],
+                returns: "number".into(),
+                ..Default::default()
+            }],
+            Vec::new(),
+        );
+
+        let port = port_rs(&m);
+        assert!(port.contains(r#"defaults to `int.\nMaxValue`"#), "{port}");
+        assert!(!port.lines().any(|line| line == "MaxValue"), "{port}");
+    }
+
+    #[test]
+    fn multiline_defaults_stay_inside_port_comments() {
+        let mut m = fn_manifest(Kind::Ffi, &["cap"]);
+        m.exports[0].params[0].default = Some("int.\r\nMaxValue".into());
+        let port = port_rs(&m);
+        assert!(
+            port.lines()
+                .any(|line| line.trim_start().starts_with("///") && line.contains("MaxValue")),
+            "{port}"
+        );
+        assert!(!port.contains('\r'));
     }
 
     #[test]
