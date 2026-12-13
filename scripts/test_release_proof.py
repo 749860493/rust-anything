@@ -48,6 +48,19 @@ class ReleaseProof(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "inventory"):
             proof["verify"](self.release, self.folder)
 
+    def test_wrong_archive_digest_in_an_otherwise_valid_manifest(self):
+        archive = self.assets[0]
+        contents = self.sums.read_bytes().replace(
+            archive["digest"][7:].encode(), b"0" * 64, 1
+        )
+        self.sums.write_bytes(contents)
+        self.assets[-1].update(
+            size=len(contents), digest="sha256:" + hashlib.sha256(contents).hexdigest()
+        )
+        with self.assertRaises(ValueError) as error:
+            proof["verify"](self.release, self.folder)
+        self.assertEqual(str(error.exception), f"SHA-256 mismatch for {archive['name']}")
+
     def test_replaced_manifest_digest(self):
         self.assets[-1]["digest"] = "sha256:" + "0" * 64
         with self.assertRaisesRegex(ValueError, "SHA-256"):

@@ -371,3 +371,35 @@ fn inspect_filters_and_counts_without_opening_saved_cases_by_default() {
     assert!(!invalid.status.success());
     assert!(!String::from_utf8_lossy(&invalid.stdout).contains("untrusted"));
 }
+
+#[test]
+fn inspect_accepts_custom_statuses_written_by_the_recorder() {
+    let root = scratch("custom");
+    let out = root.join("trace");
+    let custom = "HTTP/1.1 600 Custom\r\nContent-Length: 0\r\n\r\n";
+    let (original, server) = upstream(vec![custom]);
+    let (child, addr) = start(&out, original, 1, false);
+    assert_eq!(request(addr, "GET / HTTP/1.1\r\n\r\n"), custom);
+    assert!(child.wait_with_output().unwrap().status.success());
+    server.join().unwrap();
+    for (args, count) in [
+        (["--limit", "0"], 1),
+        (["--status", "600"], 1),
+        (["--status", "200"], 0),
+    ] {
+        let result = common::cli()
+            .args(["app", "inspect"])
+            .arg(&out)
+            .args(args)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(report["total"], 1);
+        assert_eq!(report["selected"], count);
+        if count == 1 {
+            assert_eq!(report["statuses"]["600"], 1);
+        }
+    }
+}

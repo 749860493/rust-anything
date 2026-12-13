@@ -66,3 +66,87 @@ fn record(root: &Path) -> anyhow::Result<()> {
     assert_eq!(recording.errors, 0);
     Ok(())
 }
+
+#[test]
+fn contract_replays_go_sentinels_after_the_original_module_is_removed() -> anyhow::Result<()> {
+    if !common::have("go") {
+        return Ok(());
+    }
+    let dir = common::Scratch::new(
+        std::env::temp_dir().join(format!("ra-go-contract-{}", std::process::id())),
+    );
+    let root = dir.join("original");
+    let out = dir.join("port");
+    std::fs::create_dir(&root)?;
+    std::fs::write(root.join("go.mod"), "module example.com/shop\n\ngo 1.22\n")?;
+    std::fs::write(
+        root.join("shop.go"),
+        r#"package shop
+
+import "errors"
+var ErrEmpty = errors.New("empty")
+var ErrBusy = errors.New(busyMessage())
+func busyMessage() string { return "not available" }
+func Echo(s string) (string,error) {
+    if s == "" { return "", ErrEmpty }
+    if s == "busy" { return "", ErrBusy }
+    return s, nil
+}
+"#,
+    )?;
+    bridge::bridge(&bridge::Options {
+        root: &root,
+        unit: "shop.go",
+        kind: None,
+        out: Some(out.clone()),
+        name: Some("shop-rs".into()),
+        force: false,
+        keep: vec![],
+        lang: None,
+        batch: vec![],
+        as_json: vec![],
+        allocator: Default::default(),
+    })?;
+    let calls = dir.join("calls.jsonl");
+    std::fs::write(
+        &calls,
+        r#"{"fn":"Echo","args":[""]}
+{"fn":"Echo","args":["busy"]}
+{"fn":"Echo","args":["order"]}
+"#,
+    )?;
+    let recorded = harness::record(&harness::RecordOptions {
+        crate_dir: &out,
+        count: 2,
+        inputs: Some(&calls),
+        module: None,
+        resolve_from: None,
+        node_args: &[],
+        sandbox: false,
+    })?;
+    assert!(recorded.errors > 0);
+    let recording = std::fs::read_to_string(out.join("cases.jsonl"))?;
+    assert!(recording.contains("ErrEmpty"));
+    assert!(recording.contains("ErrBusy"));
+    let original = rust_anything::contract::check(&out, None)?;
+    std::fs::write(
+        out.join("src/port.rs"),
+        r#"pub fn echo(s: String) -> Result<String, String> {
+    match s.as_str() {
+        "" => Err("ErrEmpty".into()),
+        "busy" => Err("ErrBusy".into()),
+        _ => Ok(s),
+    }
+}
+"#,
+    )?;
+    harness::build(&out)?;
+    std::fs::rename(&root, dir.join("removed"))?;
+    let checked = rust_anything::contract::check(&out, Some(&original.sha256))?;
+    assert_eq!(checked.matched, Some(recorded.cases));
+    assert!(checked.passed);
+    let module = std::fs::read_to_string(out.join(".rust-anything/go-rust/go.mod"))?;
+    assert!(module.lines().any(|l| l == "go 1.21"), "{module}");
+    assert!(!module.contains("example.com/shop"));
+    Ok(())
+}

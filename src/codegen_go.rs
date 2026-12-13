@@ -1550,6 +1550,37 @@ pub fn wire_rs(m: &Manifest, api: &crate::codegen::PortApi) -> String {
 
 /// A `main` package that calls `import_path`'s functions by name: record, diff and bench.
 pub fn driver(m: &Manifest, import_path: &str) -> String {
+    driver_with_sentinels(m, import_path, sentinel_errors_for(m))
+}
+
+/// The wrapper declares the sentinels it exports. For a dynamic error it
+/// substitutes the variable name as a placeholder message. Its lookup table
+/// still distinguishes that from a literal with the same text.
+pub(crate) fn wrapper_driver(m: &Manifest, import_path: &str, wrapper: &Path) -> String {
+    let mut generated = m.clone();
+    generated.root = wrapper.to_owned();
+    generated.unit = ".".into();
+    let sources = sentinel_sources(&generated);
+    let mut sentinels = crate::lang::go::sentinel_errors(&sources);
+    for sentinel in &mut sentinels {
+        if sentinel.alias_of.is_none() && sentinel.message.as_ref() == Some(&sentinel.name) {
+            let marker = format!("hasText: false, err: {}}},", sentinel.name);
+            if sources
+                .iter()
+                .any(|s| s.lines().any(|line| line.trim_end().ends_with(&marker)))
+            {
+                sentinel.message = None;
+            }
+        }
+    }
+    driver_with_sentinels(m, import_path, sentinels)
+}
+
+fn driver_with_sentinels(
+    m: &Manifest,
+    import_path: &str,
+    sentinels: Vec<crate::lang::go::SentinelError>,
+) -> String {
     let mut cases = String::new();
     let mut prepares = String::new();
     for f in &m.exports {
@@ -1619,7 +1650,6 @@ pub fn driver(m: &Manifest, import_path: &str) -> String {
             "\t\treturn map[string]any{{\"ok\": {ok}, \"fx\": fx, \"now\": now}}"
         );
     }
-    let sentinels = crate::lang::go::sentinel_errors(&sentinel_sources(m));
     let mut sentinel_fn = String::from("func rustAnythingSentinelName(err error) string {\n");
     if !sentinels.is_empty() {
         sentinel_fn.push_str("\tfor e := err; e != nil; e = errors.Unwrap(e) {\n");

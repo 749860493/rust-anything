@@ -115,10 +115,8 @@ pub fn inspect(root: &Path, filter: &Filter<'_>) -> Result<Report> {
         method.as_deref().is_none_or(valid_method),
         "unknown method category"
     );
-    ensure!(
-        filter.status.is_none_or(|s| (100..=599).contains(&s)),
-        "expected a status from 100 through 599"
-    );
+    // The wire reader stores any parsed u16, including custom status codes.
+    // Preserve those observations even when filtering for a different status.
     let mut trace = BufReader::new(open(root, Path::new("trace.jsonl"))?);
     let mut report = Report::default();
     let mut buf = Vec::new();
@@ -147,7 +145,6 @@ pub fn inspect(root: &Path, filter: &Filter<'_>) -> Result<Report> {
                         | "opaque_payload"
                 )
                 && row.case == saved.then(|| format!("capture-{index:010}"))
-                && row.status.is_none_or(|s| (100..=599).contains(&s))
                 && row.status.is_none() == failed
                 && row.response_bytes.is_none() == failed,
             "inconsistent trace at line {index}"
