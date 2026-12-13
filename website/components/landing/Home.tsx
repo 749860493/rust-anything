@@ -5,6 +5,7 @@ import Hl from '../Hl'
 import CONTRIBUTORS from '../../content/contributors.json'
 import './landing.css'
 
+const contributorCount = CONTRIBUTORS.length >= 100 ? `${Math.floor(CONTRIBUTORS.length / 100) * 100}+` : String(CONTRIBUTORS.length)
 const STEP_CMDS = ['record', 'bridge', 'diff, gate', 'app lift']
 const CMD_TONES = ['ports', 'records', 'checks', 'blocks', 'ships'] as const
 
@@ -421,7 +422,7 @@ export default function Home({ hero, install, locale = 'en' }: { hero: React.Rea
 
       <section className="section" aria-labelledby="people-title">
         <div className="wrap">
-          <Head id="people-title" title={fill(m.contributorsTitle, { n: CONTRIBUTORS.length >= 100 ? `${Math.floor(CONTRIBUTORS.length / 100) * 100}+` : String(CONTRIBUTORS.length) })} desc={m.contributorsDesc} locale={locale} />
+          <Head id="people-title" title={fill(m.contributorsTitle, { n: contributorCount })} desc={m.contributorsDesc} locale={locale} />
           <div className="people-row">
             <ul className="people">
               {CONTRIBUTORS.slice(0, 24).map((p) => (
@@ -433,7 +434,7 @@ export default function Home({ hero, install, locale = 'en' }: { hero: React.Rea
               ))}
             </ul>
             <a className="people-all" href={`${REPO_URL}/graphs/contributors`}>
-              {fill(m.contributorsAll, { n: String(CONTRIBUTORS.length) })}
+              {fill(m.contributorsAll, { n: contributorCount })}
             </a>
           </div>
         </div>
