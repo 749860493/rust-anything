@@ -238,7 +238,22 @@ fn manifest(root: &Path, dir: &str) -> Manifest {
 /// Validate before source remapping can strip an invalid segment. Decode each
 /// URL segment separately so an escaped slash cannot smuggle in a new boundary.
 fn export_path(target: &str) -> Option<String> {
-    let path = target.strip_prefix("./")?.split(['?', '#']).next()?;
+    fn reserved(part: &str) -> bool {
+        matches!(part, "." | "..") || part.eq_ignore_ascii_case("node_modules")
+    }
+    let target = target.strip_prefix("./")?;
+    let path = if let Some((path, suffix)) = target.split_once(['?', '#']) {
+        // Node checks reserved segments across the full target. The first
+        // suffix fragment continues the preceding segment until a separator.
+        for part in suffix.split(['/', '\\']).skip(1) {
+            if reserved(&percent_encoding::percent_decode_str(part).decode_utf8_lossy()) {
+                return None;
+            }
+        }
+        path
+    } else {
+        target
+    };
     if path.chars().any(char::is_control)
         || path.split('%').skip(1).any(|s| {
             !s.get(..2)
@@ -252,10 +267,7 @@ fn export_path(target: &str) -> Option<String> {
         let part = percent_encoding::percent_decode_str(part)
             .decode_utf8()
             .ok()?;
-        if matches!(part.as_ref(), "" | "." | "..")
-            || part.eq_ignore_ascii_case("node_modules")
-            || part.contains(['/', '\\', '\0'])
-        {
+        if part.is_empty() || reserved(&part) || part.contains(['/', '\\', '\0']) {
             return None;
         }
         parts.push(part);
@@ -760,6 +772,9 @@ mod tests {
             "./src/%zz.ts",
             "./src/%ff.ts",
             "./src/%00.ts",
+            "./src/a.ts?x/%2e%2E/y",
+            "./src/a.ts#x\\..\\y",
+            "./src/a.ts?x#y/%6Eode_modules",
         ] {
             assert_eq!(export_path(invalid), None, "{invalid}");
         }

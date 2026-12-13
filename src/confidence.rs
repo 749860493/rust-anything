@@ -393,13 +393,11 @@ pub fn inspect(dir: &Path, intervals: &[coverage::Interval]) -> Result<Report> {
         (None, None)
     };
     let build = match harness::replay_artifact(dir, &m) {
-        Some(p) if p.is_file() => {
-            if harness::sources_newer_than(dir, &p) {
-                "stale"
-            } else {
-                "present"
-            }
-        }
+        Some(p) if p.is_file() => match harness::check_freshness(dir, &p) {
+            Ok(true) => "stale",
+            Ok(false) => "present",
+            Err(_) => "unverified",
+        },
         _ => "missing",
     };
     let id = if verified && build == "present" {
@@ -559,7 +557,7 @@ fn diagnose(
             true,
         ));
     }
-    if r.build != "present" {
+    if matches!(r.build, "missing" | "stale") {
         return Ok(suggest(
             "incomplete",
             "build",

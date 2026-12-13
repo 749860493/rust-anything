@@ -235,7 +235,7 @@ pub(crate) fn gate_source_id(dir: &Path, had_lockfile: bool) -> anyhow::Result<S
     let dir = dir.canonicalize()?;
     let mut files = crate::gate::evidence_sources(&dir)?;
     if !had_lockfile {
-        let lock = dir.join("Cargo.lock");
+        let lock = crate::gate::cargo_lockfile(&dir)?;
         files.retain(|path| path != &lock);
     }
     source_id(&dir, files)

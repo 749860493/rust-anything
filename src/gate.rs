@@ -2387,7 +2387,11 @@ pub fn gate_with(
         harness::check_node_flags(None, None, node_args, &manifest)?;
     }
     let _lock = crate::fuzz::RecordingLock::take_recovered(crate_dir)?;
-    let had_lockfile = crate_dir.join("Cargo.lock").try_exists()?;
+    // Only the active Cargo lockfile may be created by this first build.
+    // If discovery fails, withhold the receipt and keep gate diagnostics.
+    let had_lockfile = cargo_lockfile(crate_dir)
+        .and_then(|path| path.try_exists().map_err(Into::into))
+        .unwrap_or(true);
     let before = crate::state::gate_source_id(crate_dir, had_lockfile).ok();
     let stamp = crate::state::Stamp::new(crate_dir, "gate");
     let mut outcome = run(crate_dir, node_args, opts)?;
@@ -3593,16 +3597,20 @@ fn named_path_deps(dir: &Path) -> Vec<(String, String)> {
     else {
         return Vec::new();
     };
-    dependency_paths(&doc, &["dependencies"], false)
+    dependencies(&doc, &["dependencies"])
+        .into_iter()
+        .filter_map(|(name, dep)| Some((name.to_owned(), dep.get("path")?.as_str()?.to_owned())))
+        .collect()
 }
 
-/// Collect explicit local Cargo inputs from ordinary and target-specific
-/// tables. Only the root manifest can override sources for the whole build.
-pub(crate) fn dependency_paths(
-    doc: &toml_edit::DocumentMut,
+const ALL_DEPENDENCIES: &[&str] = &["dependencies", "build-dependencies", "dev-dependencies"];
+
+/// Ordinary and target-specific tables. Keep the dependency names so an
+/// inherited entry can be looked up in the workspace that defines it.
+fn dependencies<'a>(
+    doc: &'a toml_edit::DocumentMut,
     sections: &[&str],
-    root_overrides: bool,
-) -> Vec<(String, String)> {
+) -> Vec<(&'a str, &'a toml_edit::Item)> {
     let mut tables = Vec::new();
     let mut add_section = |section: &str| {
         tables.extend(doc.get(section));
@@ -3612,35 +3620,242 @@ pub(crate) fn dependency_paths(
     };
     for &section in sections {
         add_section(section);
-        // Older editions still accept the underscore spellings.
         match section {
             "build-dependencies" => add_section("build_dependencies"),
             "dev-dependencies" => add_section("dev_dependencies"),
             _ => {}
         }
     }
-    if root_overrides {
-        if let Some(patches) = doc.get("patch").and_then(|t| t.as_table_like()) {
-            tables.extend(patches.iter().map(|(_, table)| table));
-        }
-        tables.extend(doc.get("replace"));
-        // A member may inherit a path the root does not itself use. Track
-        // every local workspace declaration relative to the declaring root.
-        tables.extend(doc.get("workspace").and_then(|w| w.get("dependencies")));
+    tables
+        .into_iter()
+        .filter_map(|t| t.as_table_like())
+        .flat_map(|t| t.iter())
+        .collect()
+}
+
+/// Some diagnostic replay fixtures contain only a loader. Missing is distinct
+/// from a manifest that exists but cannot be inspected.
+pub(crate) fn cargo_manifest(dir: &Path) -> Result<Option<toml_edit::DocumentMut>> {
+    let file = dir.join("Cargo.toml");
+    match std::fs::read_to_string(&file) {
+        Ok(text) => Ok(Some(
+            text.parse()
+                .with_context(|| format!("reading {}", file.display()))?,
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
     }
-    let mut out = Vec::new();
-    for table in tables.into_iter().filter_map(|t| t.as_table_like()) {
-        for (name, dep) in table.iter() {
-            if let Some(path) = dep
-                .as_table_like()
-                .and_then(|d| d.get("path"))
-                .and_then(|p| p.as_str())
-            {
-                out.push((name.to_string(), path.to_string()));
+}
+
+fn inherited(entry: &toml_edit::Item) -> bool {
+    entry.get("workspace").and_then(|v| v.as_bool()) == Some(true)
+}
+
+fn declared_paths(
+    dir: &Path,
+    doc: &toml_edit::DocumentMut,
+    sections: &[&str],
+    root: &Path,
+    workspace: Option<&toml_edit::Item>,
+) -> Result<Vec<PathBuf>> {
+    let mut paths = Vec::new();
+    for (name, dep) in dependencies(doc, sections) {
+        let (base, dep) = if inherited(dep) {
+            let entry = workspace
+                .and_then(|deps| deps.get(name))
+                .with_context(|| format!("missing workspace.dependencies.{name}"))?;
+            (root, entry)
+        } else {
+            (dir, dep)
+        };
+        if let Some(path) = dep.get("path").and_then(|v| v.as_str()) {
+            paths.push(base.join(path));
+        }
+    }
+    Ok(paths)
+}
+
+/// Cargo adds in-tree path dependencies of members to the workspace too.
+/// Only inspect manifests, and bind the root conservatively for larger or
+/// complex member globs rather than reproducing all of Cargo's glob engine.
+fn implicit_member(dir: &Path, root: &Path, workspace: &dyn toml_edit::TableLike) -> Result<bool> {
+    use crate::bridge::{WorkspaceMembership, workspace_membership};
+    let mut pending = vec![root.to_owned()];
+    let members = workspace.get("members").and_then(|m| m.as_array());
+    for member in members.into_iter().flat_map(|m| m.iter()) {
+        let pattern = member.as_str().context("invalid Cargo workspace member")?;
+        if !pattern.contains(['*', '?', '[']) {
+            pending.push(root.join(pattern));
+            continue;
+        }
+        let Some(prefix) = pattern
+            .strip_suffix("/*")
+            .filter(|s| !s.contains(['*', '?', '[']))
+        else {
+            return Ok(true);
+        };
+        let folder = root.join(prefix);
+        if !folder.is_dir() {
+            continue;
+        }
+        for child in std::fs::read_dir(folder)? {
+            if pending.len() > 256 {
+                return Ok(true);
+            }
+            pending.push(child?.path());
+        }
+    }
+    let mut seen = BTreeSet::new();
+    while let Some(member) = pending.pop() {
+        let member = lexical(&member);
+        if !seen.insert(member.clone()) {
+            continue;
+        }
+        if seen.len() > 256 || member == dir {
+            return Ok(true);
+        }
+        if let Ok(relative) = member.strip_prefix(root)
+            && workspace_membership(workspace, relative) == WorkspaceMembership::Excluded
+        {
+            continue;
+        }
+        if !member.is_dir() {
+            continue;
+        }
+        if let Some(doc) = cargo_manifest(&member)? {
+            if member != root && doc.contains_key("workspace") {
+                continue;
+            }
+            for path in declared_paths(
+                &member,
+                &doc,
+                ALL_DEPENDENCIES,
+                root,
+                workspace.get("dependencies"),
+            )? {
+                let path = lexical(&path);
+                if path.starts_with(root) {
+                    pending.push(path);
+                }
             }
         }
     }
-    out
+    Ok(false)
+}
+
+/// Resolve a separate workspace root without invoking Cargo from inspection.
+/// An explicit package.workspace can name a directory outside the ancestor chain.
+fn parent_workspace(
+    dir: &Path,
+    doc: &toml_edit::DocumentMut,
+    build_root: bool,
+) -> Result<Option<(PathBuf, toml_edit::DocumentMut)>> {
+    use crate::bridge::{WorkspaceMembership, workspace_membership};
+    let package = doc.get("package").and_then(|p| p.as_table_like());
+    let pointer = package.and_then(|p| p.get("workspace"));
+    if doc.contains_key("workspace") {
+        anyhow::ensure!(pointer.is_none(), "conflicting Cargo workspace roots");
+        return Ok(None);
+    }
+    if let Some(pointer) = pointer {
+        let root = dir
+            .join(pointer.as_str().context("invalid package.workspace")?)
+            .canonicalize()?;
+        let parent = cargo_manifest(&root)?.context("missing explicit Cargo workspace manifest")?;
+        anyhow::ensure!(
+            parent
+                .get("workspace")
+                .and_then(|w| w.as_table_like())
+                .is_some(),
+            "package.workspace does not point to a Cargo workspace"
+        );
+        return Ok(Some((root, parent)));
+    }
+    let requires_workspace = package.is_some_and(|p| {
+        p.iter()
+            .any(|(name, value)| name != "metadata" && inherited(value))
+    }) || doc.get("lints").is_some_and(inherited)
+        || dependencies(doc, ALL_DEPENDENCIES)
+            .iter()
+            .any(|(_, d)| inherited(d));
+    for root in dir.ancestors().skip(1) {
+        let Some(parent) = cargo_manifest(root)? else {
+            continue;
+        };
+        let Some(workspace) = parent.get("workspace").and_then(|w| w.as_table_like()) else {
+            continue;
+        };
+        let membership = workspace_membership(workspace, dir.strip_prefix(root)?);
+        if membership == WorkspaceMembership::Excluded {
+            break;
+        }
+        if membership == WorkspaceMembership::Listed
+            || requires_workspace
+            || (build_root && implicit_member(dir, root, workspace)?)
+        {
+            return Ok(Some((root.to_owned(), parent)));
+        }
+        break;
+    }
+    anyhow::ensure!(
+        !requires_workspace,
+        "cannot resolve inherited Cargo workspace settings"
+    );
+    Ok(None)
+}
+
+pub(crate) fn cargo_lockfile(dir: &Path) -> Result<PathBuf> {
+    let dir = dir.canonicalize()?;
+    if let Some(doc) = cargo_manifest(&dir)?
+        && let Some((root, _)) = parent_workspace(&dir, &doc, true)?
+    {
+        return Ok(root.join("Cargo.lock"));
+    }
+    Ok(dir.join("Cargo.lock"))
+}
+
+/// Shared by artifact freshness and receipt hashing. Resolve each path from
+/// the manifest declaring it, without scanning the entire workspace as code.
+pub(crate) fn cargo_input_paths(
+    dir: &Path,
+    doc: &toml_edit::DocumentMut,
+    sections: &[&str],
+    build_root: bool,
+    files: &mut Vec<PathBuf>,
+) -> Result<Vec<PathBuf>> {
+    let parent = parent_workspace(dir, doc, build_root)?;
+    let (root, manifest) = if let Some((root, manifest)) = &parent {
+        files.push(root.join("Cargo.toml"));
+        if build_root {
+            files.push(root.join("Cargo.lock"));
+        }
+        (root.as_path(), manifest)
+    } else {
+        (dir, doc)
+    };
+    let workspace = manifest
+        .get("workspace")
+        .and_then(|w| w.get("dependencies"));
+    let mut paths = declared_paths(dir, doc, sections, root, workspace)?;
+    if build_root {
+        // Only the workspace root can override sources for this build.
+        let mut tables = Vec::new();
+        if let Some(patches) = manifest.get("patch").and_then(|t| t.as_table_like()) {
+            tables.extend(patches.iter().map(|(_, table)| table));
+        }
+        tables.extend(manifest.get("replace"));
+        if parent.is_none() {
+            tables.extend(workspace);
+        }
+        for table in tables.into_iter().filter_map(|t| t.as_table_like()) {
+            for (_, dep) in table.iter() {
+                if let Some(path) = dep.get("path").and_then(|v| v.as_str()) {
+                    paths.push(root.join(path));
+                }
+            }
+        }
+    }
+    Ok(paths)
 }
 
 /// What the last gate of a rust-anything crate at `dir` said, when it passed on the code the crate
@@ -3854,13 +4069,13 @@ pub(crate) fn evidence_sources(dir: &Path) -> Result<Vec<PathBuf>> {
         anyhow::ensure!(seen.len() <= 64, "evidence exceeds 64 local crates");
         let manifest = root.join("Cargo.toml");
         let doc = std::fs::read_to_string(&manifest)?.parse::<toml_edit::DocumentMut>()?;
-        for (_, path) in dependency_paths(
+        pending.extend(cargo_input_paths(
+            &root,
             &doc,
-            &["dependencies", "build-dependencies", "dev-dependencies"],
+            ALL_DEPENDENCIES,
             seen.len() == 1,
-        ) {
-            pending.push(root.join(path));
-        }
+            &mut files,
+        )?);
         files.push(manifest);
         files.push(root.join("Cargo.lock"));
         let mut sources = walk_rs(&root);
@@ -4950,6 +5165,42 @@ mod tests {
         assert!(error.to_string().contains("call site"));
         fs::write(macros, r#"macro_rules! fixture { () => { "real" }; }"#).unwrap();
         assert!(crate::state::gate_source_id(dir, false).is_ok());
+    }
+
+    #[test]
+    fn first_gate_excludes_only_the_new_workspace_lockfile() {
+        use std::fs;
+        let scratch = crate::harness::Scratch(crate::app::temp_dir("gate-lockfile").unwrap());
+        let root = scratch.path().canonicalize().unwrap();
+        let member = root.join("port");
+        fs::create_dir_all(member.join("src")).unwrap();
+        fs::write(root.join("Cargo.toml"), "[workspace]\nmembers=['port']\n").unwrap();
+        fs::write(
+            member.join("Cargo.toml"),
+            "[package]\nname='port'\nversion='0.1.0'\n",
+        )
+        .unwrap();
+        fs::write(member.join("src/lib.rs"), "").unwrap();
+        let lock = root.join("Cargo.lock");
+        assert_eq!(super::cargo_lockfile(&member).unwrap(), lock);
+        let inputs = |existed| crate::state::gate_source_id(&member, existed).unwrap();
+        let before = inputs(false);
+        fs::write(&lock, "version = 3\n").unwrap();
+        assert_eq!(before, inputs(false));
+        let built = member.join("port.node");
+        let started = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        fs::write(root.join("linked"), b"compiled").unwrap();
+        crate::harness::install_dated(&root.join("linked"), &built, &member, started).unwrap();
+        assert!(!crate::harness::sources_newer_than(&member, &built));
+        let later = inputs(true);
+        fs::write(&lock, "version = 4\n").unwrap();
+        assert_ne!(later, inputs(true));
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers=['port']\nresolver='2'\n",
+        )
+        .unwrap();
+        assert_ne!(before, inputs(false));
     }
 
     #[test]

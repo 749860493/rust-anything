@@ -230,6 +230,32 @@ fn a_replay_is_bound_to_the_inputs_build_and_local_dependency() {
     std::fs::write(&data, "0").unwrap();
     common::mark_built(&unit);
     assert_eq!(inspect()["gate"]["status"], "current");
+    // The compiler chooses an include path at a macro's call site. A failed
+    // scan must never silently fall back to the .rs files alone.
+    let generated = unit.join("src/generated.rs");
+    std::fs::write(
+        &generated,
+        r#"macro_rules! text { () => { include_str!("../data.txt") }; }
+           pub const TEXT: &str = text!();"#,
+    )
+    .unwrap();
+    common::mark_built(&unit);
+    std::fs::write(&data, "1").unwrap();
+    let unknown = inspect();
+    assert_eq!(unknown["build"], "unverified");
+    assert_eq!(unknown["next"]["code"], "review_build_inputs");
+    assert_eq!(unknown["next"]["review_required"], true);
+    assert_eq!(unknown["replay"]["status"], "stale");
+    assert!(
+        run(&unit, "diff", &[], 2)
+            .to_string()
+            .contains("cannot verify build inputs")
+    );
+    run(&unit, "diff", &["--module", loader.to_str().unwrap()], 0);
+    assert_ne!(inspect()["replay"]["status"], "current");
+    std::fs::remove_file(generated).unwrap();
+    std::fs::write(&data, "0").unwrap();
+    common::mark_built(&unit);
     let gap = run(&unit, "next", &["--interval", "add:0:0:100"], 0);
     assert_eq!(gap["code"], "expand_coverage");
     assert!(

@@ -3105,6 +3105,8 @@ fn unavailable_workspace_condition_requires_review() {
         r#"{"default":"./src/entry.ts"}"#,
         r#"{"node":{"import":"./src/entry.ts"}}"#,
         r#""./src/%65ntry.ts""#,
+        r#""./src/entry.ts?x""#,
+        r#""./src/entry.ts?url=https://example.org/a%2Fb#x/y""#,
     ] {
         let report = inspect(targets);
         let plan = runtime_plan(&report, "src/use.ts");
@@ -3121,6 +3123,8 @@ fn unavailable_workspace_condition_requires_review() {
         r#"{"import":{"custom":"./src/entry.ts"}}"#,
         r#"{"import":"src/entry.ts"}"#,
         r#""././src/entry.ts""#,
+        r#""./src/entry.ts?x/../x""#,
+        r#""./src/entry.ts#x/./x""#,
         r#"{"node":"./%2E/src/entry.ts","default":"./src/entry.ts"}"#,
         r#"{"0":"./src/entry.ts","default":"./src/entry.ts"}"#,
         "null",

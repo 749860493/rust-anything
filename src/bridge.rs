@@ -3349,37 +3349,54 @@ fn member_of_workspace(crate_dir: &Path) -> bool {
         let Ok(relative) = dir.strip_prefix(above) else {
             return false;
         };
-        let relative: Vec<String> = relative
-            .components()
-            .map(|c| c.as_os_str().to_string_lossy().into_owned())
-            .collect();
-        let listed = |key: &str| -> Vec<String> {
-            workspace
-                .get(key)
-                .and_then(|v| v.as_array())
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|v| v.as_str().map(str::to_string))
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        let matches = |pattern: &String| {
-            let parts: Vec<&str> = pattern
-                .trim_start_matches("./")
-                .trim_end_matches('/')
-                .split(['/', '\\'])
-                .filter(|p| !p.is_empty() && *p != ".")
-                .collect();
-            path_glob(&parts, &relative)
-        };
-        let excluded = listed("exclude").iter().any(|e| {
-            let parts: Vec<&str> = e.trim_start_matches("./").split('/').collect();
-            relative.starts_with(&parts.iter().map(|p| p.to_string()).collect::<Vec<_>>())
-        });
-        return !excluded && listed("members").iter().any(matches);
+        return workspace_membership(workspace, relative) == WorkspaceMembership::Listed;
     }
     false
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WorkspaceMembership {
+    Listed,
+    Excluded,
+    Unlisted,
+}
+
+/// Reuse the bridge's member glob matching when inspecting Cargo inputs.
+/// An exact member declaration wins over excludes, unlike a glob match.
+pub(crate) fn workspace_membership(
+    workspace: &dyn toml_edit::TableLike,
+    relative: &Path,
+) -> WorkspaceMembership {
+    let relative: Vec<String> = relative
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    let listed = |key: &str| {
+        workspace
+            .get(key)
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flat_map(|a| a.iter())
+            .filter_map(|v| v.as_str())
+    };
+    fn parts(s: &str) -> Vec<&str> {
+        s.split(['/', '\\'])
+            .filter(|p| !p.is_empty() && *p != ".")
+            .collect()
+    }
+    if listed("members").any(|m| parts(m) == relative) {
+        return WorkspaceMembership::Listed;
+    }
+    if listed("exclude").any(|e| {
+        let prefix = parts(e);
+        prefix.len() <= relative.len() && relative[..prefix.len()] == prefix
+    }) {
+        return WorkspaceMembership::Excluded;
+    }
+    if listed("members").any(|m| path_glob(&parts(m), &relative)) {
+        return WorkspaceMembership::Listed;
+    }
+    WorkspaceMembership::Unlisted
 }
 
 /// A workspace member pattern against a path, folder by folder: `*` and `?` within a name, `**`

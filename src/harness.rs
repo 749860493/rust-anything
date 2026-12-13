@@ -1360,7 +1360,8 @@ pub(crate) fn install_dated(
     crate_dir: &Path,
     started: std::time::SystemTime,
 ) -> Result<()> {
-    let locked = std::fs::metadata(crate_dir.join("Cargo.lock")).and_then(|m| m.modified());
+    let locked =
+        std::fs::metadata(crate::gate::cargo_lockfile(crate_dir)?).and_then(|m| m.modified());
     let dated = match locked {
         Ok(at) if at > started => at,
         _ => started,
@@ -1475,9 +1476,13 @@ pub(crate) fn ensure_built(crate_dir: &Path, manifest: &Manifest) -> Result<()> 
 
 /// The library `diff` loads, when it is older than the crate's sources: a forgotten `build`
 /// would otherwise test the previous port.
-fn stale_build(crate_dir: &Path, manifest: &Manifest) -> Option<PathBuf> {
-    let built = replay_artifact(crate_dir, manifest)?;
-    sources_newer_than(crate_dir, &built).then_some(built)
+fn stale_build(crate_dir: &Path, manifest: &Manifest) -> Result<Option<PathBuf>> {
+    let Some(built) = replay_artifact(crate_dir, manifest) else {
+        return Ok(None);
+    };
+    let stale = check_freshness(crate_dir, &built)
+        .context("cannot verify build inputs for default replay. Resolve the source scan failure and rebuild before comparing")?;
+    Ok(stale.then_some(built))
 }
 
 /// The native library the driver loads, even when build returned a package directory.
@@ -1531,8 +1536,16 @@ pub(crate) fn replay_artifact(crate_dir: &Path, manifest: &Manifest) -> Option<P
 /// under WSL), is compared by whole seconds: the `Cargo.lock` its own build wrote a moment before
 /// the link can carry a fraction of the same second and would otherwise always look newer.
 pub(crate) fn sources_newer_than(crate_dir: &Path, built: &Path) -> bool {
-    let Ok(built_at) = std::fs::metadata(built).and_then(|m| m.modified()) else {
-        return false;
+    check_freshness(crate_dir, built).unwrap_or(true)
+}
+
+/// Preserve the reason for an incomplete scan in diagnostic commands. Package
+/// and device checks with a boolean interface must also reject unknown builds.
+pub(crate) fn check_freshness(crate_dir: &Path, built: &Path) -> Result<bool> {
+    let built_at = match std::fs::metadata(built) {
+        Ok(meta) => meta.modified()?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.into()),
     };
     let since_epoch = |t: std::time::SystemTime| t.duration_since(std::time::UNIX_EPOCH).ok();
     let whole_seconds = since_epoch(built_at).is_some_and(|d| d.subsec_nanos() == 0);
@@ -1543,16 +1556,22 @@ pub(crate) fn sources_newer_than(crate_dir: &Path, built: &Path) -> bool {
         &mut std::collections::BTreeSet::new(),
         &mut sources,
         &mut remaining,
-    );
-    sources
-        .iter()
-        .filter_map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
-        .any(
-            |changed| match (whole_seconds, since_epoch(changed), since_epoch(built_at)) {
-                (true, Some(changed), Some(built)) => changed.as_secs() > built.as_secs(),
-                _ => changed > built_at,
-            },
-        )
+    )?;
+    for source in sources {
+        let changed = match std::fs::metadata(&source) {
+            Ok(meta) => meta.modified()?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+        };
+        let newer = match (whole_seconds, since_epoch(changed), since_epoch(built_at)) {
+            (true, Some(changed), Some(built)) => changed.as_secs() > built.as_secs(),
+            _ => changed > built_at,
+        };
+        if newer {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The files a crate is built from: its manifest, lockfile, build script and sources, then those
@@ -1562,18 +1581,16 @@ fn crate_sources(
     seen: &mut std::collections::BTreeSet<PathBuf>,
     out: &mut Vec<PathBuf>,
     remaining: &mut usize,
-) {
+) -> Result<()> {
     let key = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
     if !seen.insert(key.clone()) {
-        return;
+        return Ok(());
     }
     let dir = key.as_path();
     out.extend(["Cargo.toml", "Cargo.lock"].map(|f| dir.join(f)));
-    let mut sources = walkdir_rs(&dir.join("src"));
+    let mut sources = walkdir_rs(&dir.join("src"))?;
     sources.retain(|p| p.extension().is_some_and(|e| e == "rs"));
-    let manifest = std::fs::read_to_string(dir.join("Cargo.toml"))
-        .ok()
-        .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok());
+    let manifest = crate::gate::cargo_manifest(dir)?;
     let build = manifest
         .as_ref()
         .and_then(|doc| doc.get("package")?.get("build")?.as_str());
@@ -1589,50 +1606,45 @@ fn crate_sources(
             sources.push(path);
         }
     }
-    // A diagnostic replay remains useful for crates whose entire source graph
-    // cannot be fingerprinted. Still check the ordinary sources in that case.
-    if crate::gate::collect_includes(dir, sources.clone(), out, remaining).is_err() {
-        out.extend(sources);
-    }
+    crate::gate::collect_includes(dir, sources, out, remaining)?;
     let Some(manifest) = manifest else {
-        return;
+        return Ok(());
     };
-    for (_, path) in crate::gate::dependency_paths(
+    for dependency in crate::gate::cargo_input_paths(
+        dir,
         &manifest,
         &["dependencies", "build-dependencies"],
         seen.len() == 1,
-    ) {
-        let dependency = dir.join(path);
-        if dependency.join("Cargo.toml").is_file() {
-            crate_sources(&dependency, seen, out, remaining);
+        out,
+    )? {
+        if dependency.join("Cargo.toml").try_exists()? {
+            crate_sources(&dependency, seen, out, remaining)?;
         }
     }
+    Ok(())
 }
 
-fn walkdir_rs(dir: &Path) -> Vec<PathBuf> {
+fn walkdir_rs(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut out = Vec::new();
+    if !dir.try_exists()? {
+        return Ok(out);
+    }
     let mut stack = vec![dir.to_owned()];
     let mut seen = std::collections::BTreeSet::new();
     while let Some(dir) = stack.pop() {
-        let Ok(path) = dir.canonicalize() else {
-            continue;
-        };
-        if !seen.insert(path) {
+        if !seen.insert(dir.canonicalize()?) {
             continue;
         }
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
+        for entry in std::fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.metadata()?.is_dir() {
                 stack.push(path);
             } else {
                 out.push(path);
             }
         }
     }
-    out
+    Ok(out)
 }
 
 /// Builds a JNI crate for Android: one library per ABI, installed into `jniLibs/`.
@@ -1828,7 +1840,7 @@ fn build_unit(crate_dir: &Path) -> Result<PathBuf> {
             )
             .map_err(explain_wasm_target)?;
             // wasm-bindgen's CLI must match the crate's wasm-bindgen version exactly.
-            let lock = std::fs::read_to_string(crate_dir.join("Cargo.lock")).unwrap_or_default();
+            let lock = std::fs::read_to_string(crate::gate::cargo_lockfile(crate_dir)?)?;
             let wanted = locked_version(&lock, "wasm-bindgen")
                 .context("wasm-bindgen missing from Cargo.lock")?;
             if let Some(mismatch) =
@@ -3000,7 +3012,7 @@ fn replay(opts: &DiffOptions, limit: Option<std::time::Duration>) -> Result<(Dif
     let manifest = Manifest::load(opts.crate_dir)?;
     check_node_flags(opts.module, None, opts.node_args, &manifest)?;
     if opts.module.is_none()
-        && let Some(built) = stale_build(opts.crate_dir, &manifest)
+        && let Some(built) = stale_build(opts.crate_dir, &manifest)?
     {
         bail!(
             "{} is older than the crate's sources, so diff would test the previous port; run \
@@ -6349,6 +6361,169 @@ done"#;
                 "{declaration}: {error:#}"
             );
         }
+    }
+
+    #[test]
+    fn a_workspace_member_tracks_root_overrides_and_inherited_paths() {
+        use std::fs;
+        use std::time::{Duration, SystemTime};
+
+        let scratch = super::Scratch(crate::app::temp_dir("member-inputs").unwrap());
+        let root = scratch.path().canonicalize().unwrap();
+        let dir = root.join("crates/unit");
+        for name in [
+            "crates/unit",
+            "crates/other",
+            "helper",
+            "patched",
+            "codegen",
+        ] {
+            let path = root.join(name);
+            fs::create_dir_all(path.join("src")).unwrap();
+            fs::write(path.join("src/lib.rs"), "pub const VALUE: i32 = 1;").unwrap();
+            fs::write(
+                path.join("Cargo.toml"),
+                format!(
+                    "[package]\nname='{}'\nversion='0.1.0'\n",
+                    name.trim_start_matches("crates/")
+                ),
+            )
+            .unwrap();
+        }
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers=['crates/*']\n[workspace.dependencies]\n\
+             helper={path='helper'}\ncodegen={path='codegen'}\nunused={path='unrelated'}\n\
+             [patch.crates-io]\npatched={path='patched'}\n",
+        )
+        .unwrap();
+        fs::write(root.join("Cargo.lock"), "version = 3\n").unwrap();
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname='unit'\nversion='0.1.0'\n[dependencies]\n\
+             helper.workspace=true\nother={path='../other'}\npatched='0.1'\n\
+             [patch.crates-io]\nignored={path='not-used'}\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("crates/other/Cargo.toml"),
+            "[package]\nname='other'\nversion='0.1.0'\n[target.'cfg(unix)'.build-dependencies]\ncodegen.workspace=true\n",
+        ).unwrap();
+        let built = dir.join("unit.node");
+        let minute = Duration::from_secs(60);
+        let now = SystemTime::now();
+        fs::File::create(&built)
+            .unwrap()
+            .set_modified(now + minute)
+            .unwrap();
+        let inputs = || crate::state::gate_source_id(&dir, true).unwrap();
+        let before = inputs();
+        for name in [
+            "helper/src/lib.rs",
+            "codegen/src/lib.rs",
+            "patched/src/lib.rs",
+            "Cargo.toml",
+            "Cargo.lock",
+        ] {
+            assert!(!super::check_freshness(&dir, &built).unwrap(), "{name}");
+            let path = root.join(name);
+            let original = fs::read_to_string(&path).unwrap();
+            fs::write(&path, format!("{original}\n")).unwrap();
+            assert_ne!(inputs(), before, "{name}");
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(now + 2 * minute)
+                .unwrap();
+            assert!(super::check_freshness(&dir, &built).unwrap(), "{name}");
+            fs::write(path, original).unwrap();
+            assert_eq!(inputs(), before, "{name}");
+        }
+
+        // No workspace fields or explicit membership in this package. Cargo
+        // includes it through the listed sibling's path dependency.
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers=['crates/other']\n[patch.crates-io]\npatched={path='patched'}\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("crates/other/Cargo.toml"),
+            "[package]\nname='other'\nversion='0.1.0'\n[dependencies]\nunit={path='../unit'}\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname='unit'\nversion='0.1.0'\n[dependencies]\npatched='0.1'\n",
+        )
+        .unwrap();
+        assert_eq!(
+            crate::gate::cargo_lockfile(&dir).unwrap(),
+            root.join("Cargo.lock")
+        );
+        let implicit = inputs();
+        fs::write(root.join("patched/src/lib.rs"), "pub const VALUE: i32 = 2;").unwrap();
+        assert_ne!(inputs(), implicit);
+    }
+
+    #[test]
+    fn workspace_discovery_respects_explicit_roots_exclusions_and_standalone_packages() {
+        use std::fs;
+
+        let scratch = super::Scratch(crate::app::temp_dir("workspace-selection").unwrap());
+        let root = scratch.path().canonicalize().unwrap();
+        let workspace = root.join("shared");
+        let external = root.join("external");
+        fs::create_dir_all(&workspace).unwrap();
+        fs::create_dir_all(&external).unwrap();
+        fs::write(
+            workspace.join("Cargo.toml"),
+            "[workspace]\nmembers=['../external','crates/*']\nexclude=['crates/excluded']\n\
+             [workspace.dependencies]\nhelper={path='helper'}\n\
+             [replace]\n'legacy:1.0.0'={path='legacy'}\n",
+        )
+        .unwrap();
+        fs::write(
+            external.join("Cargo.toml"),
+            "[package]\nname='port'\nworkspace='../shared'\n[dependencies]\nhelper.workspace=true\n",
+        ).unwrap();
+        let lock = crate::gate::cargo_lockfile(&external).unwrap();
+        assert_eq!(lock, workspace.join("Cargo.lock"));
+        let doc = crate::gate::cargo_manifest(&external).unwrap().unwrap();
+        let paths = crate::gate::cargo_input_paths(
+            &external,
+            &doc,
+            &["dependencies"],
+            true,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(paths, [workspace.join("helper"), workspace.join("legacy")]);
+        for (name, own) in [
+            ("crates/excluded", ""),
+            ("crates/independent", "[workspace]"),
+            ("unrelated", ""),
+        ] {
+            let dir = workspace.join(name);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join("Cargo.toml"),
+                format!("[package]\nname='port'\n{own}\n"),
+            )
+            .unwrap();
+            assert_eq!(
+                crate::gate::cargo_lockfile(&dir).unwrap(),
+                dir.join("Cargo.lock")
+            );
+            assert_eq!(crate::gate::evidence_sources(&dir).unwrap().len(), 2);
+        }
+        fs::write(
+            external.join("Cargo.toml"),
+            "[package]\nname='port'\n[dependencies]\nhelper.workspace=true\n",
+        )
+        .unwrap();
+        assert!(crate::gate::evidence_sources(&external).is_err());
     }
 
     /// On a file system that keeps whole seconds, the library is dated on the second; a
