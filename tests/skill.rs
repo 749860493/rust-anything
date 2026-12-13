@@ -517,6 +517,7 @@ fn the_languages_enable_refuses_are_named_where_the_docs_tell_you_how_to_switch(
             "the first paragraph of Switch a port on and off does not name {name}: {paragraph}"
         );
     }
+    assert!(paragraph.contains("C at link time"), "{paragraph}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
