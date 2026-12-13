@@ -36,7 +36,7 @@ Input variety, source-line coverage and the gate's export check answer different
 
 - **Input variety** describes the recorded calls: which argument shapes and numeric regions appeared, including duplicates, class calls and errors. A gap suggests a useful next input; it does not prove a code path was missed.
 - **Source-line coverage** measures which lines of the original ran during recording. `record` measures lines for TypeScript/JavaScript using V8 coverage, and for Python using `sys.monitoring` on 3.12 and later (`sys.settrace` before). Other languages do not measure it yet. `gate` prints the reached-line share and files with the most lines missed as information only. It never fails gate on line coverage alone.
-- **The gate's export check** fails when an export of the unit has no recorded case and is not waived. Its `fix` lists the exports: record a case for each with `record --inputs`, or, for an export that needs no case, run `rust-anything obligations waive <id> --reason "<why>"` from the repository.
+- **The gate's export check** fails when an export of the unit has no recorded case and is not waived. Its `fix` gives the two ways out: record a case for each export it lists (`record --inputs`), or, for one that needs no case, run `rust-anything obligations waive <id> --reason "<why>"` from the repository.
 
 On Fuse.js, the cases ran 81% of the lines the unit imports ([status](/docs/project/status)).
 
