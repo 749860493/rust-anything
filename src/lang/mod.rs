@@ -345,32 +345,43 @@ fn ends_with_call(call: &str, name: &str) -> bool {
             .is_some_and(|prefix| prefix.ends_with('.'))
 }
 
+const CLOCK: [&str; 18] = [
+    "System.currentTimeMillis",
+    "System.nanoTime",
+    "measureTimeMillis",
+    "measureNanoTime",
+    "TimeSource.Monotonic.markNow",
+    "Instant.now",
+    "LocalDate.now",
+    "LocalTime.now",
+    "LocalDateTime.now",
+    "ZonedDateTime.now",
+    "OffsetDateTime.now",
+    "OffsetTime.now",
+    "Year.now",
+    "YearMonth.now",
+    "MonthDay.now",
+    "Clock.systemUTC",
+    "Clock.systemDefaultZone",
+    "Clock.system",
+];
+
 /// Why a Java or Kotlin export that reads the clock stays in the original.
 pub fn reads_clock(calls: &[String]) -> Option<String> {
-    const CLOCK: [&str; 18] = [
-        "System.currentTimeMillis",
-        "System.nanoTime",
-        "measureTimeMillis",
-        "measureNanoTime",
-        "TimeSource.Monotonic.markNow",
-        "Instant.now",
-        "LocalDate.now",
-        "LocalTime.now",
-        "LocalDateTime.now",
-        "ZonedDateTime.now",
-        "OffsetDateTime.now",
-        "OffsetTime.now",
-        "Year.now",
-        "YearMonth.now",
-        "MonthDay.now",
-        "Clock.systemUTC",
-        "Clock.systemDefaultZone",
-        "Clock.system",
-    ];
     calls
         .iter()
         .find(|call| CLOCK.iter().any(|name| ends_with_call(call, name)))
         .map(|call| format!("reads the clock (`{call}`)"))
+}
+
+/// Why Kotlin code that mentions a clock call stays in the original. This catches a call
+/// reached through a property getter, which is not in the function's own call list.
+pub fn reads_clock_text(lang: Lang, code: &str) -> Option<String> {
+    let code = effects::blank(lang, code);
+    CLOCK
+        .iter()
+        .find(|name| code.contains(**name))
+        .map(|name| format!("reads the clock (`{name}`)"))
 }
 
 /// The JVM calls that read the machine's default locale, time zone or charset.

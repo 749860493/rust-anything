@@ -182,7 +182,10 @@ pub fn unit_sources(m: &Manifest) -> Vec<String> {
     files.sort();
     files
         .iter()
-        .filter_map(|p| std::fs::read_to_string(p).ok())
+        .filter_map(|p| {
+            let src = std::fs::read_to_string(p).ok()?;
+            crate::lang::go::host_applies(p.file_name()?.to_str()?, &src).then_some(src)
+        })
         .collect()
 }
 
@@ -194,138 +197,7 @@ pub fn package_name(m: &Manifest) -> String {
 }
 
 pub(crate) fn sentinel_errors_for(m: &Manifest) -> Vec<crate::lang::go::SentinelError> {
-    crate::lang::go::sentinel_errors(&sentinel_sources(m))
-}
-
-/// The Go sources of the unit selected for the active Go build target (excludes other-OS/arch
-/// files such as `errors_windows.go` on Linux so generated sentinel references always compile).
-fn sentinel_sources(m: &Manifest) -> Vec<String> {
-    let dir = m.root.join(m.unit.trim_end_matches('/'));
-    let dir = if dir.is_file() {
-        dir.parent().map(Path::to_path_buf).unwrap_or(dir)
-    } else {
-        dir
-    };
-    let mut files: Vec<_> = std::fs::read_dir(&dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.extension().is_some_and(|e| e == "go")
-                && !p.to_string_lossy().ends_with("_test.go")
-                && go_file_matches_host(p)
-        })
-        .collect();
-    files.sort();
-    files
-        .iter()
-        .filter_map(|p| std::fs::read_to_string(p).ok())
-        .filter(|src| go_build_tag_matches_host(src))
-        .collect()
-}
-
-fn host_goos() -> &'static str {
-    match std::env::consts::OS {
-        "macos" => "darwin",
-        other => other,
-    }
-}
-
-fn host_goarch() -> &'static str {
-    match std::env::consts::ARCH {
-        "x86_64" => "amd64",
-        "aarch64" => "arm64",
-        "x86" => "386",
-        other => other,
-    }
-}
-
-fn go_file_matches_host(path: &Path) -> bool {
-    const KNOWN_GOOS: &[&str] = &[
-        "aix",
-        "android",
-        "darwin",
-        "dragonfly",
-        "freebsd",
-        "hurd",
-        "illumos",
-        "ios",
-        "js",
-        "linux",
-        "netbsd",
-        "openbsd",
-        "plan9",
-        "solaris",
-        "wasip1",
-        "windows",
-    ];
-    const KNOWN_GOARCH: &[&str] = &[
-        "386", "amd64", "arm", "arm64", "loong64", "mips", "mips64", "mips64le", "mipsle", "ppc64",
-        "ppc64le", "riscv64", "s390x", "wasm",
-    ];
-    let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-        return true;
-    };
-    let mut parts: Vec<&str> = stem.split('_').collect();
-    if parts.len() < 2 {
-        return true;
-    }
-    if let Some(&last) = parts.last()
-        && KNOWN_GOARCH.contains(&last)
-    {
-        if last != host_goarch() {
-            return false;
-        }
-        parts.pop();
-    }
-    if parts.len() >= 2
-        && let Some(&last) = parts.last()
-        && KNOWN_GOOS.contains(&last)
-        && last != host_goos()
-    {
-        return false;
-    }
-    true
-}
-
-fn go_build_tag_matches_host(source: &str) -> bool {
-    let host_os = host_goos();
-    let is_unix = matches!(
-        host_os,
-        "darwin" | "dragonfly" | "freebsd" | "linux" | "netbsd" | "openbsd" | "solaris"
-    );
-    for line in source.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("package ") {
-            break;
-        }
-        if let Some(expr) = trimmed.strip_prefix("//go:build ") {
-            let expr = expr.trim();
-            if matches!(
-                expr,
-                "linux" | "windows" | "darwin" | "freebsd" | "openbsd" | "netbsd" | "plan9"
-            ) {
-                return expr == host_os;
-            }
-            if expr == "unix" {
-                return is_unix;
-            }
-            if let Some(neg) = expr.strip_prefix('!') {
-                let neg = neg.trim();
-                if matches!(
-                    neg,
-                    "linux" | "windows" | "darwin" | "freebsd" | "openbsd" | "netbsd"
-                ) {
-                    return neg != host_os;
-                }
-                if neg == "unix" {
-                    return !is_unix;
-                }
-            }
-        }
-    }
-    true
+    crate::lang::go::sentinel_errors(&unit_sources(m))
 }
 
 /// Re-declares exported sentinel errors and emits `rustAnythingToErr` so `errors.Is` and `==`
@@ -532,7 +404,7 @@ pub fn wrapper(m: &Manifest, api: &crate::codegen::PortApi) -> String {
     let functions: Vec<String> = m.exports.iter().map(|export| export.name.clone()).collect();
     used_types.extend(crate::lang::go::used_exported_aliases(&sources, &functions));
     let types = crate::lang::go::type_decls(&sources, &used_types);
-    let sentinels = crate::lang::go::sentinel_errors(&sentinel_sources(m));
+    let sentinels = crate::lang::go::sentinel_errors(&unit_sources(m));
     let any_effects = api
         .functions
         .iter()
@@ -2294,7 +2166,7 @@ func main() {
 /// `RUST_ANYTHING_MODE=old` runs the original only, `new` the port only.
 pub fn shadow(m: &Manifest, original: &str) -> String {
     let wrapper = crate::harness_go::wrapper_module(m);
-    let sentinels = crate::lang::go::sentinel_errors(&sentinel_sources(m));
+    let sentinels = crate::lang::go::sentinel_errors(&unit_sources(m));
     let remap_sentinels = !sentinels.is_empty() && m.exports.iter().any(|f| results(f).1);
     let extra_imports = if remap_sentinels {
         "\t\"errors\"\n\t\"fmt\"\n\t\"strings\"\n"
@@ -2793,11 +2665,7 @@ func Lookup(id int) (string, error) {
 "#;
         std::fs::write(dir.join("store/store.go"), src).unwrap();
         // Platform-specific file for another OS must be excluded from sentinel discovery.
-        let other_os = if host_goos() == "windows" {
-            "linux"
-        } else {
-            "windows"
-        };
+        let other_os = if cfg!(windows) { "linux" } else { "windows" };
         std::fs::write(
             dir.join(format!("store/errors_{other_os}.go")),
             "package store\nimport \"errors\"\nvar ErrOtherOS = errors.New(\"other\")\n",

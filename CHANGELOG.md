@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Kotlin: a function that reads a property through another property's getter (`val a get() = b`,
+  `val b get() = System.currentTimeMillis()`) stays in Kotlin, as one that reads the effectful
+  property directly already did. A parameter or the function's own name no longer counts as a read.
+- Java: a blank `static final` field set in a `static { ... }` initializer from the clock, the
+  environment or another machine-dependent source stays in Java, as one initialized in its
+  declaration already did.
+- Python: a `Literal["User"]` return hint no longer keeps a function in Python as if it returned
+  a `User` instance, and a nested class's public attributes no longer block its outer class.
 - `analyze` explains runtime order, dependencies, state and boundary risks. It defers
   broken candidates and names both sources of colliding exports.
 - `coverage` inspects input gaps and `mutate` tests whether a trusted JS/TS N-API

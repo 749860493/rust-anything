@@ -760,3 +760,135 @@ fn ruby_ports_raise_classes_whose_initialize_takes_other_arguments() {
         "{report:#}"
     );
 }
+
+/// A port of a Python unit that raises the unit's own class must raise that class, not a builtin
+/// with the same name: `ParseError` is not `builtins.ParseError`, and a unit's `TypeError` is not
+/// `builtins.TypeError`. Without resolving the bare recorded name against the unit's package,
+/// the port raised `ValueError` for one and `builtins.TypeError` for the other.
+#[test]
+fn python_ports_raise_the_units_own_exception_class() {
+    let Some(python) = common::python() else {
+        return;
+    };
+    let root = project(
+        "py-own-error",
+        &[
+            (
+                "pyproject.toml",
+                "[project]\nname = \"parse\"\nversion = \"0.1.0\"\n",
+            ),
+            (
+                "parse/__init__.py",
+                "class ParseError(ValueError):\n    pass\n\n\n\
+                 class TypeError(Exception):\n    pass\n\n\n\
+                 def parse(s: str) -> int:\n    \
+                 if s == \"}\":\n        raise ParseError(\"unexpected }\")\n    \
+                 if s == \"!\":\n        raise TypeError(\"own type\")\n    \
+                 return len(s)\n",
+            ),
+        ],
+    );
+    let dir = bridged(&root, "parse/", None, "parse-own-error-rs", false);
+    port_with(
+        &dir,
+        "if s == \"}\" {\n        return Err(\"ParseError: unexpected }\".into());\n    }\n    \
+         if s == \"!\" {\n        return Err(\"TypeError: own type\".into());\n    }\n    \
+         Ok(s.chars().count() as i64)",
+    );
+    let report = record_and_diff(
+        &dir,
+        "{\"fn\": \"parse\", \"args\": [\"}\"]}\n{\"fn\": \"parse\", \"args\": [\"!\"]}\n\
+         {\"fn\": \"parse\", \"args\": [\"ab\"]}\n",
+    );
+    assert_eq!(
+        (report["passed"].as_u64(), report["failed"].as_u64()),
+        (Some(3), Some(0)),
+        "{report:#}"
+    );
+    // `diff` compares classes by name, so a builtin-collision bug would still look exact: ask the
+    // module which class it raised.
+    let script = format!(
+        "import sys\nsys.path[:0] = [{:?}, {:?}]\nimport parse_own_error_rs as m\n\
+         for arg in (\"}}\", \"!\"):\n    try:\n        m.parse(arg)\n    \
+         except BaseException as error:\n        print(type(error).__module__, type(error).__name__)\n",
+        dir.join("python"),
+        &root.0,
+    );
+    let out = Command::new(python).arg("-c").arg(script).output().unwrap();
+    succeeded(&out);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "parse ParseError\nparse TypeError",
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+
+/// A Python exception's constructor arguments are part of the contract. `ValueError("negative", -2)`
+/// keeps `args == ("negative", -2)`: the recorder writes them next to the message, the wrapper
+/// calls the class with them, and a port that raises one string instead is not exact.
+#[test]
+fn python_ports_keep_exception_constructor_arguments() {
+    let Some(python) = common::python() else {
+        return;
+    };
+    let files = [
+        (
+            "pyproject.toml",
+            "[project]\nname = \"pick\"\nversion = \"0.1.0\"\n",
+        ),
+        (
+            "pick/__init__.py",
+            "def pick(n: int) -> str:\n    if n < 0:\n        raise ValueError(\"negative\", n)\n    return str(n)\n",
+        ),
+    ];
+    let good = project("py-error-args-good", &files);
+    let dir = bridged(&good, "pick/", None, "pick-error-args-rs", false);
+    port_with(
+        &dir,
+        "if n < 0 {\n        return Err(serde_json::json!({\"$error\": {\"type\": \"ValueError\", \"message\": \"negative\", \"args\": [\"negative\", n]}}).to_string());\n    }\n    Ok(n.to_string())",
+    );
+    let input = "{\"fn\": \"pick\", \"args\": [-2]}\n{\"fn\": \"pick\", \"args\": [2]}\n";
+    let report = record_and_diff(&dir, input);
+    assert_eq!(
+        (report["passed"].as_u64(), report["failed"].as_u64()),
+        (Some(2), Some(0)),
+        "{report:#}"
+    );
+    let cases = std::fs::read_to_string(dir.join("cases.jsonl")).unwrap();
+    let case = cases
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .find(|case| case["args"] == serde_json::json!([-2]))
+        .expect(&cases);
+    assert_eq!(
+        case["error"]["$error"]["args"],
+        serde_json::json!(["negative", -2]),
+        "{cases}"
+    );
+    // The raised exception carries the two arguments, not one string.
+    let script = format!(
+        "import sys\nsys.path[:0] = [{:?}, {:?}]\nimport pick_error_args_rs as m\n\
+         try:\n    m.pick(-2)\nexcept BaseException as error:\n    print(repr(error.args))\n",
+        dir.join("python"),
+        &good.0
+    );
+    let out = Command::new(python).arg("-c").arg(script).output().unwrap();
+    succeeded(&out);
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "('negative', -2)");
+
+    // A port that returns one string is not exact: the arguments differ.
+    let bad = project("py-error-args-bad", &files);
+    let dir = bridged(&bad, "pick/", None, "pick-error-drops-rs", false);
+    port_with(
+        &dir,
+        "if n < 0 {\n        return Err(\"ValueError: negative\".into());\n    }\n    Ok(n.to_string())",
+    );
+    let report = record_and_diff(&dir, input);
+    assert_eq!(
+        (report["passed"].as_u64(), report["failed"].as_u64()),
+        (Some(1), Some(1)),
+        "{report:#}"
+    );
+}

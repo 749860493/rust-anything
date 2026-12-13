@@ -928,9 +928,12 @@ pub fn observed_effects(
             } else if lang == crate::lang::Lang::Go {
                 // A slice's elements and a map change under the caller; an array, a struct and a
                 // scalar are copies.
-                !p.native_type
-                    .as_deref()
-                    .is_some_and(|t| t.starts_with("[]") || t.starts_with("map["))
+                !p.native_type.as_deref().is_some_and(|t| {
+                    t.starts_with("[]")
+                        || t.starts_with("map[")
+                        || (!t.starts_with('[')
+                            && (p.ts_type.ends_with("[]") || p.ts_type.starts_with("Record<")))
+                })
             } else {
                 matches!(
                     p.ts_type.as_str(),

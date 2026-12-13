@@ -715,8 +715,28 @@ def load(path):
 
 
 def error_text(e):
+    """The recorded error: a string for an exception raised with just its message (the usual
+    case), an object when the message holds a lone surrogate or the constructor got more than
+    the message. The object keeps the class's `args`, so a port can raise the same
+    `ValueError("negative", -2)` and `diff` can see a dropped argument."""
     message = str(e)
     encoded = enc_str(message)
+    args = getattr(e, "args", ())
+
+    def implied(value):
+        # One argument the message already spells (`ValueError("x")`, `KeyError(key)`,
+        # `KeyError(b"x")`): the plain text form raises the same class with the same value.
+        try:
+            return str(value) == message or repr(value) == message
+        except Exception:  # noqa: BLE001
+            return False
+
+    try:
+        extra = bool(args) and (len(args) > 1 or not implied(args[0]))
+    except TypeError:  # noqa: BLE001
+        extra = False
+    if extra:
+        return {"$error": {"type": type(e).__name__, "message": encoded, "args": enc(list(args))}}
     if isinstance(encoded, dict):
         return {"$error": {"type": type(e).__name__, "message": encoded}}
     return f"{type(e).__name__}: {message}"
@@ -1062,6 +1082,14 @@ def error_type(error):
     return error.split(":", 1)[0]
 
 
+def error_args(error):
+    """The constructor arguments recorded with an error, when the original kept any but the
+    message; None for an error recorded as plain text."""
+    if isinstance(error, dict) and set(error) == {"$error"}:
+        return error["$error"].get("args")
+    return None
+
+
 def same(expected, actual, sort, messages=False):
     """Exception types are part of a Python contract and must match, and with `record --messages`
     the whole `Type: message` text. The one allowance: the bindings refusing an argument of the
@@ -1073,6 +1101,11 @@ def same(expected, actual, sort, messages=False):
         if messages and actual["error"] == expected["error"]:
             return True
         if not messages and error_type(actual["error"]) == error_type(expected["error"]):
+            # The constructor arguments are part of the contract when both sides recorded
+            # them: `ValueError("negative", -2)` is not `ValueError("negative")`.
+            want, got = error_args(expected["error"]), error_args(actual["error"])
+            if want is not None and got is not None and want != got:
+                return False
             return True
         return isinstance(actual["error"], str) and actual["error"].startswith("TypeError: argument '")
     return canon(expected.get("ok"), sort) == canon(actual.get("ok"), sort)

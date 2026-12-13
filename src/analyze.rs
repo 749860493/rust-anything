@@ -524,8 +524,17 @@ fn analyze_inner(
     // A file read with replacement characters is a file the scan may have misread: count it as
     // a parse error, so its unit is `caution` and says the results are partial.
     let mut not_utf8 = Vec::<String>::new();
+    let mut unreadable_go = Vec::new();
     let mut facts: Vec<Option<FileFacts>> = Vec::with_capacity(scanned.len());
     for (file, scan) in ws.files.iter().zip(scanned) {
+        if lang == Lang::Go && scan.is_none() && file.kind == FileKind::Source {
+            facts.push(Some(FileFacts {
+                parse_errors: 1,
+                ..FileFacts::default()
+            }));
+            unreadable_go.push(file.path.as_str());
+            continue;
+        }
         facts.push(scan.map(|(mut f, lossy)| {
             if lossy {
                 f.parse_errors += 1;
@@ -536,6 +545,12 @@ fn analyze_inner(
     }
     let (mut report, seam_input, mut steps) =
         build(root, &ws, &facts, lang, requested_lang, scope)?;
+    if !unreadable_go.is_empty() {
+        report.warnings.push(format!(
+            "Partial Go results, unable to read {}.",
+            unreadable_go.join(", ")
+        ));
+    }
     if !not_utf8.is_empty() {
         let (what, them) = if not_utf8.len() == 1 {
             ("1 source file is", "it")
@@ -749,6 +764,19 @@ fn check_bridgeable(
     .into_iter();
     let csharp_project_aliases = (lang == Lang::Csharp)
         .then(|| crate::lang::csharp::project_global_aliases(root, workspace));
+    // Scope limits reported exports. A selected Go file still sees the active
+    // declarations of its entire package, including sources outside --include.
+    let mut go_packages: HashMap<&str, Vec<&String>> = HashMap::new();
+    if lang == Lang::Go {
+        for file in &workspace.files {
+            if file.kind == FileKind::Source {
+                go_packages
+                    .entry(file.path.rsplit_once('/').map_or("", |(d, _)| d))
+                    .or_default()
+                    .push(&file.path);
+            }
+        }
+    }
     for (unit, step) in report.units.iter_mut().zip(steps) {
         let csharp_alias_collisions = if lang == Lang::Csharp {
             let global_aliases = crate::lang::csharp::unit_global_aliases(
@@ -759,6 +787,30 @@ fn check_bridgeable(
         } else {
             crate::lang::csharp::UnitAliasCollisions::default()
         };
+        let mut go_sources = Vec::new();
+        if lang == Lang::Go {
+            let dirs = unit
+                .files
+                .iter()
+                .map(|file| file.rsplit_once('/').map_or("", |(d, _)| d))
+                .collect::<BTreeSet<_>>();
+            for dir in dirs {
+                for &file in go_packages.get(dir).into_iter().flatten() {
+                    if let Ok(text) = std::fs::read_to_string(root.join(file)) {
+                        go_sources.push((file, text));
+                    } else if !unit.parse_error_files.contains(file) {
+                        unit.parse_errors += 1;
+                        unit.parse_error_files.push(file.clone());
+                        if unit.status == Status::Ready {
+                            unit.status = Status::Caution;
+                        }
+                        unit.notes.push(format!(
+                            "Partial results, could not read Go package source `{file}` as UTF-8."
+                        ));
+                    }
+                }
+            }
+        }
         let (mut exports, mut bridgeable) = (0, 0);
         let mut names = order::Names::default();
         let mut foreign = Vec::new();
@@ -776,6 +828,24 @@ fn check_bridgeable(
                             Vec::new(),
                         )
                     })
+                } else if lang == Lang::Go {
+                    let dir = file.rsplit_once('/').map_or("", |(d, _)| d);
+                    let others: Vec<&str> = go_sources
+                        .iter()
+                        .filter(|(path, _)| {
+                            *path != file && path.rsplit_once('/').map_or("", |(d, _)| d) == dir
+                        })
+                        .map(|(_, text)| text.as_str())
+                        .collect();
+                    go_sources
+                        .iter()
+                        .find(|(path, _)| *path == file)
+                        .map(|(_, text)| {
+                            (
+                                crate::lang::go::exports_with_sources(file, text, &others),
+                                Vec::new(),
+                            )
+                        })
                 } else {
                     python_exports.next().unwrap_or_else(|| {
                         let (text, _) = read_source(&root.join(file))?;
@@ -2017,6 +2087,16 @@ fn unit_id(package: &Package, path: &str) -> String {
     };
     match rel.rsplit_once('/') {
         Some((parent, _)) => format!("{}/", discover::join(base, parent)),
+        // A Go unit is the package folder, even when its files sit at the module root: the
+        // functions of one package share its types across files, and the go tool builds them
+        // together.
+        None if path.ends_with(".go") => {
+            if base.is_empty() {
+                ".".to_string()
+            } else {
+                format!("{base}/")
+            }
+        }
         None => path.to_string(),
     }
 }
