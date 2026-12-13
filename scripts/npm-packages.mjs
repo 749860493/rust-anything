@@ -36,7 +36,7 @@ for (const { key, from } of inputs) {
 const bundle = mode === '--bundle'
 const parentDir = path.dirname(outDir)
 fs.mkdirSync(parentDir, { recursive: true })
-const stageRoot = fs.mkdtempSync(path.join(parentDir, `. ${path.basename(outDir)}-`.replace('. ', '.')))
+const stageRoot = fs.mkdtempSync(path.join(parentDir, `.${path.basename(outDir)}-`))
 const stageDir = path.join(stageRoot, path.basename(outDir))
 const mainDir = path.join(stageDir, 'rust-anything')
 let backupDir
