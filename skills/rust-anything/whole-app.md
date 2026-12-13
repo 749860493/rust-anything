@@ -125,17 +125,21 @@ contract? should the output be sorted?), and narrow a `lines` wildcard by hand, 
 that makes the output stable, where you can. Normalize noise in the case, never in the port.
 `rust-anything app record <repo> -- <command that runs the original>` does all of this: the
 app's documented examples, `--inputs` for the tests, workloads and error paths you collect, the
-traps, two runs, `--normalize` for named noise. A CLI's cases are trycmd files in
-`rust/app-cases/`. For a server add `--http`: the command starts it, taking its port from `PORT`
-or `{port}` (`--port` if it is fixed), and requests come from `curl` lines in its docs and
-`--inputs` (`{"method", "path", "headers", "body"}`), stored in `rust/app-cases/http/`. A PHP
+traps (`--no-traps` skips them), two runs, `--normalize` for named noise, `--fresh <path>` to run
+each case against a clean snapshot of repository files (`--no-fresh` clears it), `--stderr`
+(`exact` or `status-only`) for failing CLI stderr, and `--sandbox` to isolate the original. A CLI's
+cases are trycmd files in `rust/app-cases/`. For a server add `--http`: the command starts it,
+taking its port from `PORT` or `{port}` (`--port` if it is fixed, `--arg` for extra server
+arguments, `--ready "GET /health"` and `--ready-timeout` for startup readiness, `--error-bodies`
+for `4xx`/`5xx` comparison), and requests come from `curl` lines in its docs and `--inputs`
+(`{"method", "path", "headers", "body"}`), stored in `rust/app-cases/http/`. A PHP
 server runs as `php -S 127.0.0.1:{port} router.php`; a C# app is recorded built
 (`dotnet out/app.dll`, a server with `--urls http://127.0.0.1:{port}`). If the
 app sends email, calls webhooks or APIs, or writes a database, record those too: `--effects
-http,smtp` (and `--effect-env VAR=KIND` for its own URL or mail settings), `--db-reset` and
-`--db-dump` for the database. Ask the user for the reset and dump commands when the database is
-not a local file. Then `rust-anything app replay <repo>`: the original must pass 100%. Flags are
-saved in `rust/app-cases/rust-anything.json`; see
+http,smtp` (and `--effect-env VAR=KIND` for its own URL or mail settings, `--effect-response` for
+canned HTTP sink replies), `--db-reset` and `--db-dump` for the database. Ask the user for the
+reset and dump commands when the database is not a local file. Then `rust-anything app replay
+<repo>`: the original must pass 100%. Flags are saved in `rust/app-cases/rust-anything.json`; see
 [Saved settings](https://github.com/erkamyaman/rust-anything/blob/main/docs/whole-apps.md#saved-settings-rustapp-casesrust-anythingjson)
 for which settings stick, merge, or clear on re-record.
 
@@ -298,9 +302,17 @@ indirection the bridge needed), one change at a time, with `app replay` passing 
 For a server, offer to check the build on live traffic before the cutover: `rust-anything app
 shadow <repo> --build <binary> --listen <port>` in front of the original (or `--upstream
 HOST:PORT` for one already running) answers every request with the original and logs the build's
-mismatches as shapes in `rust/app-cases/shadow/mismatches.jsonl`. With `--keep`, each mismatching
-request goes to `rust/app-cases/shadow/inputs.jsonl`; `app record --inputs` on it turns them into
-cases to fix with `app replay --case`.
+mismatches as shapes in `rust/app-cases/shadow/mismatches.jsonl`. Limit traffic with `--path-prefix
+/v1`, `--sample-every <N>` and `--requests <N>`: enabling `--path-prefix` or `--sample-every`
+restricts build comparison to read-only `GET`, `HEAD` and `OPTIONS` requests. With `--keep`, each
+mismatching request goes to `rust/app-cases/shadow/inputs.jsonl`; `app record --inputs` on it turns
+them into cases to fix with `app replay --case`.
+
+To capture traffic from a single running local HTTP server before there is a second build, run
+`rust-anything app capture --upstream 127.0.0.1:3000 --out <dir>` (metadata-only `trace.jsonl` by
+default; `--save-cases` saves plaintext replay fixtures for synthetic traffic) and review it
+offline with `rust-anything app inspect <dir>` (`--method`, `--status`, `--min-ms`, `--limit`, or
+`--show-case <N>`, which conflicts with those filter flags).
 
 Report to the user: replay results, gate results for every crate, speed against the original, and
 every known behavior difference. The user decides the cutover. Leave the original in place as

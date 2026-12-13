@@ -1,9 +1,11 @@
 # PHP ports
 
-The bridge is a JSON dispatcher over PHP's FFI extension: a unit's top-level functions with scalar,
-string, list and assoc-array parameters, and parameters taken by reference (`int &$n`), which the
-port takes as `&mut`. Classes, `public static` methods, `callable` and class parameters, `...$args`
-and generators stay in PHP. Each call costs about 1 µs, so
+The bridge is a JSON dispatcher over PHP's FFI extension: a unit's top-level functions (and
+`public static` methods of a single-declaration `final` class with no public/protected instance
+methods, non-public `__construct`, static or public properties, public constants, inheritance,
+interfaces or trait `use`) with scalar, string, list and assoc-array parameters, and parameters
+taken by reference (`int &$n`), which the port takes as `&mut`. Other classes, instance methods,
+`callable` and class parameters, `...$args` and generators stay in PHP. Each call costs about 1 µs, so
 `bench` shows small functions slower than PHP. There is no `shadow` and no `--batch`: once `diff`
 passes, require the generated `php/<crate>.php` (`foo-rs` gives `php/foo_rs.php`) where the app
 required the original. It replaces that file, so whatever else the file holds (classes, constants,

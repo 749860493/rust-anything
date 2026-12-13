@@ -57,7 +57,8 @@ rust-anything go -- python3 app.py          # build, diff, gate, and enable when
 It picks the outermost exported function of a portable unit that takes arguments, batched where
 `profile` advises it (`--function` picks another), and records generated cases plus the calls the
 workload makes. You are the agent: port only that function, and do not pass `--agent` (that hands
-the port to another agent process). `go` switches the unit on only when every case matches, gate
+the port to another agent process, with `--rounds` turns and `--stop-on-repeat` to halt after two
+identical full replay failures). `go` switches the unit on only when every case matches, gate
 passes and `bench` shows it is not slower as its callers call it; a `slower` stage names the
 batch class to call from the loop or the caller to port with it. Report its stage and next step
 to the user. `rust-anything report <crate>` then writes
@@ -75,6 +76,8 @@ rust-anything profile <repo> -- node bench.mjs      # or: python3 bench.py, ruby
 It runs a real workload under the runtime's own profiler and lists hot functions with their
 callers and advice. Go profiles only through `go test`. C, Kotlin, PHP, C#, PowerShell and Swift
 are not supported: `profile` refuses them and names the profiler to use instead (`perf` for C).
+To time every function inside an existing Rust port instead, run `rust-anything profile --hotpath
+<crate>` (conflicts with `--lang` and a workload command).
 
 - A small function called once per item is **not** worth porting alone: one call into Rust costs
   more than its work, and JITs (V8, the JVM, Go) run it in nanoseconds. Port it together with its
@@ -118,8 +121,13 @@ rust-anything cases <crate>                    # what the recording holds: kinds
 ```
 
 - If the original has tests, record their calls too: `record <crate> --from-tests -- npx jest`
-  (TS/JS, any runner) or `-- pytest` (Python). Every call the suite makes to the unit's exported
-  functions becomes a case; the source is restored afterwards.
+  (TS/JS, any runner), `-- pytest` (Python) or `-- bundle exec rspec` (Ruby, any runner). Every
+  call the suite makes to the unit's exported functions becomes a case; the source is restored
+  afterwards. `--sandbox` isolates the original during recording (no network, read-only repo, CPU
+  limit), but does not combine with `--from-tests`. Use `--pin-clock` (`--no-pin-clock` to undo) on
+  TS/JS napi and Python crates when results depend on the clock or random numbers, and
+  `bridge --as-json <TYPE_PARAM>` on TS/JS units to bridge a generic data parameter as JSON instead
+  of keeping the export in TS.
 - Add real-world inputs with `--inputs inputs.jsonl` (`{"fn": name, "args": [...]}` per line; a file of your own, not the recording) when
   the generated ones cannot reach the interesting paths (structured arguments, domain strings).
   A string argument there that holds JSON or base64 JSON gets cases with its inner values changed
@@ -162,7 +170,7 @@ unit and the next agent keep it.
 - Read each risk the plan lists for the unit, at its `file:line`, before writing code.
 - Errors: return the original's error class and its exact message text, built the same way
   (same words, quoting and numbers), as the language file says: `Err("TypeName: message")` in
-  most languages. Never reword an error. Go and Swift compare the text on every case, the other
+  most languages. Never reword an error. Go, C and Swift compare the text on every case, the other
   languages under `record --messages` and in the shadow module; a case that fails only on the
   text is labelled `error wording only`. Inside
   `port.rs`, a small error enum is clearer; turn it into that string only in the exported
@@ -213,7 +221,8 @@ Close the batch when done in Go and Java (finalizers are only a fallback).
   Java) the port itself must be fast: handle ASCII without Unicode tables, build each result in one
   pre-sized `String`, avoid intermediate copies. Keep `diff` passing.
 - Items and other arguments: numbers, booleans and strings (Ruby: any value); results: numbers,
-  booleans or strings. Not for C, PHP, C#, PowerShell or Swift: `bridge --batch` refuses them.
+  booleans, strings or `Vec<u16>` (napi). Not for C, PHP, C#, PowerShell or Swift: `bridge --batch`
+  refuses them.
 - Crates allocate with mimalloc, batches or not (TS/JS, Python, Ruby, Go, Java, Kotlin), which is
   built from C. Pass `--allocator rusty_alloc` to `bridge` if the target has no C compiler.
 - To drop a batch the port can no longer serve and keep the rest: `rust-anything refresh <crate>
@@ -318,8 +327,10 @@ The public API does not change. PHP, C#, PowerShell and Swift have no shadow mod
 refuses them and names what to do instead once `diff` passes (require or compile the generated
 wrapper in place of the original; for PowerShell, `enable`).
 
-For TS/JS, Python and PowerShell, `rust-anything enable <crate>` switches a gated unit on in place instead: one
-marked block in the original files rebinds its functions to Rust for every caller.
+For TS/JS, Python and PowerShell, `rust-anything enable <crate>` switches a gated unit on in place
+instead: one marked block in the original files rebinds its functions to Rust for every caller
+(`--only <fn>` switches on selected exports; `--partial` switches on only the functions whose
+recorded cases all match and conflicts with `--only` and `--force`).
 `rust-anything disable <crate>` removes it byte for byte; `RUST_ANYTHING_UNIT_<NAME>=original`
 runs the original for one run. Ask the user before enabling: it edits their source files.
 
@@ -328,6 +339,10 @@ runs the original for one run. Ask the user before enabling: it edits their sour
 ```sh
 rust-anything gate <crate>
 ```
+
+To verify a recording and its built Rust bridge independently with no accepted differences, run
+`rust-anything contract <crate>` to print the recording's SHA-256 digest and
+`rust-anything contract <crate> --check <SHA256>` against the built port.
 
 fmt, clippy with warnings as errors, cargo tests, `unsafe` only with SAFETY comments, nothing
 `unimplemented!`, every place the original fails on purpose (`throw`, `raise`, an `error` result)
