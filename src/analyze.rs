@@ -2305,6 +2305,26 @@ mod tests {
         assert_eq!(Status::Caution.label(), "caution");
         assert_eq!(Status::Blocked.label(), "blocked");
         assert_eq!(Status::Keep.label(), "keep");
+        // `analyze` decides two statuses before readiness, so the one place that explains the
+        // statuses has to name all four; the plan's summary table has a column for each.
+        let doc = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/how-it-works.md"),
+        )
+        .unwrap();
+        let start = doc
+            .find("- **Status**")
+            .expect("how-it-works.md has a Status bullet");
+        let bullet = doc[start..]
+            .split("\n- **")
+            .next()
+            .expect("the Status bullet is not empty");
+        for status in [Status::Ready, Status::Caution, Status::Blocked, Status::Keep] {
+            let label = format!("`{}`", status.label());
+            assert!(
+                bullet.contains(&label),
+                "the Status bullet does not name {label}: {bullet}"
+            );
+        }
     }
 
     #[test]

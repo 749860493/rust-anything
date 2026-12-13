@@ -479,6 +479,53 @@ fn the_languages_shadow_refuses_are_named_where_the_docs_tell_you_to_run_it() {
 }
 
 #[test]
+fn enable_names_the_manual_switch_for_c_php_csharp_and_swift() {
+    let dir = std::env::temp_dir().join(format!("ra-enable-manual-{}", std::process::id()));
+    let doc = std::fs::read_to_string(
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs/how-it-works.md"),
+    )
+    .unwrap();
+    let section = doc
+        .split("## Switch a port on and off")
+        .nth(1)
+        .expect("how-it-works.md has a Switch a port on and off section");
+    let intro = section
+        .split("\n\n")
+        .nth(1)
+        .expect("the section has an opening paragraph");
+    for (language, name) in [
+        ("c", "C"),
+        ("php", "PHP"),
+        ("csharp", "C#"),
+        ("swift", "Swift"),
+    ] {
+        let crate_dir = dir.join(language);
+        std::fs::create_dir_all(&crate_dir).unwrap();
+        std::fs::write(
+            crate_dir.join(rust_anything::bridge::MANIFEST),
+            format!(
+                r#"{{"schema": "rust-anything/bridge@1", "root": ".", "unit": "a", "language": "{language}", "kind": "ffi", "crate_name": "a-rs", "exports": []}}"#
+            ),
+        )
+        .unwrap();
+        let manifest = rust_anything::bridge::Manifest::load(&crate_dir).unwrap();
+        assert!(
+            rust_anything::enable::supported_in(&crate_dir, &manifest).is_err(),
+            "`enable` switched a {name} crate in place"
+        );
+        assert!(
+            intro.contains(name),
+            "the first paragraph of the section does not name {name}: {intro}"
+        );
+    }
+    assert!(
+        intro.contains("C at link time"),
+        "the first paragraph does not say how a C unit switches: {intro}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn the_skill_names_every_language_profile_refuses() {
     use rust_anything::lang::Lang;
     let dir = std::env::temp_dir().join(format!("ra-profile-refusals-{}", std::process::id()));
