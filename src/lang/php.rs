@@ -730,6 +730,7 @@ fn function_fn(
     sep: &str,
     node: Node,
     source: &str,
+    function_aliases: &HashMap<String, String>,
 ) -> Option<ExportedFn> {
     let name = text(node.child_by_field_name("name")?, source).to_string();
     let doc = phpdoc(node, source);
@@ -862,7 +863,14 @@ fn function_fn(
                 .child_by_field_name("function")
                 .map_or("", |f| text(f, source))
                 .trim_start_matches('\\');
-            if !matches!(callee, "func_get_args" | "func_num_args" | "func_get_arg") {
+            // PHP function names are case-insensitive, and `use function func_get_args as
+            // args;` makes `args()` read the same arguments. Resolve the local alias before
+            // the comparison, then accept any casing of the target name.
+            let callee = function_aliases.get(callee).map_or(callee, String::as_str);
+            if !matches!(
+                callee.to_ascii_lowercase().as_str(),
+                "func_get_args" | "func_num_args" | "func_get_arg"
+            ) {
                 return;
             }
             let mut ancestor = n.parent();
@@ -875,7 +883,10 @@ fn function_fn(
                 }
                 if matches!(
                     a.kind(),
-                    "anonymous_function" | "arrow_function" | "function_definition"
+                    "anonymous_function"
+                        | "arrow_function"
+                        | "function_definition"
+                        | "method_declaration"
                 ) {
                     break;
                 }
@@ -1060,6 +1071,77 @@ fn imported_constants(root: Node, source: &str) -> Vec<String> {
         }
     }
     let mut out = Vec::new();
+    collect(named_children(root), source, &mut out);
+    out
+}
+
+/// Function aliases imported with `use function ... as ...`, from the local name to the
+/// imported function's name without its namespace. PHP resolves an unqualified call through
+/// them, so `args()` can be `func_get_args()`.
+fn imported_functions(root: Node, source: &str) -> HashMap<String, String> {
+    fn clause_parts(clause: Node, source: &str) -> Option<(String, String)> {
+        let name = clause.named_child(0).map(|n| text(n, source))?;
+        let target = name
+            .trim_start_matches('\\')
+            .rsplit('\\')
+            .next()
+            .unwrap_or(name)
+            .to_string();
+        let alias = clause
+            .child_by_field_name("alias")
+            .map(|a| text(a, source).to_string())
+            .unwrap_or_else(|| target.clone());
+        Some((alias, target))
+    }
+    fn collect(items: Vec<Node>, source: &str, out: &mut HashMap<String, String>) {
+        for item in items {
+            match item.kind() {
+                "namespace_definition" => {
+                    if let Some(body) = item.child_by_field_name("body") {
+                        collect(named_children(body), source, out);
+                    }
+                }
+                "namespace_use_declaration" => {
+                    let declared = item.child_by_field_name("type").map(|t| text(t, source));
+                    if let Some(group) = item.child_by_field_name("body") {
+                        for clause in named_children(group)
+                            .into_iter()
+                            .filter(|c| c.kind() == "namespace_use_clause")
+                        {
+                            let kind = clause
+                                .child_by_field_name("type")
+                                .map(|t| text(t, source))
+                                .or(declared);
+                            if kind.is_some_and(|k| k.eq_ignore_ascii_case("function"))
+                                && let Some((alias, target)) = clause_parts(clause, source)
+                            {
+                                out.insert(alias, target);
+                            }
+                        }
+                    } else {
+                        let mut kind = declared;
+                        for clause in named_children(item)
+                            .into_iter()
+                            .filter(|c| c.kind() == "namespace_use_clause")
+                        {
+                            if let Some(t) =
+                                clause.child_by_field_name("type").map(|t| text(t, source))
+                            {
+                                kind = Some(t);
+                            }
+                            if kind.is_some_and(|k| k.eq_ignore_ascii_case("function"))
+                                && let Some((alias, target)) = clause_parts(clause, source)
+                            {
+                                out.insert(alias, target);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = HashMap::new();
     collect(named_children(root), source, &mut out);
     out
 }
@@ -1278,6 +1360,7 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     };
     let file_reason = file_class_reason(tree.root_node());
     let imported_consts = imported_constants(tree.root_node(), source);
+    let imported_fns = imported_functions(tree.root_node(), source);
     let declared_consts = declared_constants(tree.root_node(), source);
     let mut out = Vec::new();
     let mut namespace = String::new();
@@ -1292,14 +1375,15 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
                 }
                 "function_definition" => {
                     out.extend(
-                        function_fn(path, namespace, "\\", item, source).map(|mut f| {
-                            if let Some(reason) =
-                                constant_default(&f, &declared_consts, &imported_consts)
-                            {
-                                f.blocker.get_or_insert(reason);
-                            }
-                            f
-                        }),
+                        function_fn(path, namespace, "\\", item, source, &imported_fns)
+                            .map(|mut f| {
+                                if let Some(reason) =
+                                    constant_default(&f, &declared_consts, &imported_consts)
+                                {
+                                    f.blocker.get_or_insert(reason);
+                                }
+                                f
+                            }),
                     );
                 }
                 "class_declaration" => {
@@ -1325,7 +1409,9 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
                         .into_iter()
                         .filter(|m| m.kind() == "method_declaration")
                         .filter(|m| is_public_static(*m, source))
-                        .filter_map(|m| function_fn(path, &receiver, "::", m, source))
+                        .filter_map(|m| {
+                            function_fn(path, &receiver, "::", m, source, &imported_fns)
+                        })
                         .collect();
                     // The wrapper replaces the class's file and the class as a whole: top-level
                     // code or another declaration, one method that cannot cross the bridge, or a
@@ -1551,6 +1637,38 @@ eval('1;');
 
         // A closure reads its own arguments, so it does not make the outer function refuse.
         let src = "<?php\nfunction first(int $a): int {\n    $rest = fn () => func_num_args();\n    return $a + count($rest());\n}\n";
+        let fns = exports("src/first.php", src);
+        assert_eq!(fns.len(), 1, "{fns:?}");
+        assert!(fns[0].blocker.is_none(), "{:?}", fns[0].blocker);
+
+        // Function names are case-insensitive in PHP.
+        let src = "<?php\nfunction add_all(int $a, int $b): int {\n    return array_sum(FUNC_GET_ARGS());\n}\n";
+        let fns = exports("src/all.php", src);
+        assert_eq!(fns.len(), 1, "{fns:?}");
+        assert!(
+            fns[0]
+                .blocker
+                .as_deref()
+                .is_some_and(|why| why.contains("FUNC_GET_ARGS")),
+            "{:?}",
+            fns[0].blocker
+        );
+
+        // A function imported with `use function ... as ...` reads the same arguments.
+        let src = "<?php\nuse function func_get_args as args;\nfunction add_all(int $a, int $b): int {\n    return array_sum(args());\n}\n";
+        let fns = exports("src/all.php", src);
+        assert_eq!(fns.len(), 1, "{fns:?}");
+        assert!(
+            fns[0]
+                .blocker
+                .as_deref()
+                .is_some_and(|why| why.contains("func_get_args")),
+            "{:?}",
+            fns[0].blocker
+        );
+
+        // A method of an anonymous class reads its own arguments, not the outer function's.
+        let src = "<?php\nfunction first(int $a): int {\n    $o = new class {\n        public function x(): int { return func_num_args(); }\n    };\n    return $a;\n}\n";
         let fns = exports("src/first.php", src);
         assert_eq!(fns.len(), 1, "{fns:?}");
         assert!(fns[0].blocker.is_none(), "{:?}", fns[0].blocker);
