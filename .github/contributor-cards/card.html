@@ -31,6 +31,13 @@
   .avatar { width: 228px; height: 228px; border-radius: 50%; flex: none;
     box-shadow: 0 0 0 6px var(--bg), 0 0 0 10px var(--orange), 0 24px 50px rgb(0 0 0 / 0.35); }
   .name { font-size: 60px; font-weight: 800; letter-spacing: -1.8px; line-height: 1.02; }
+  /* Raúl’s personal crest, from FC Barcelona. It stays beside his name on both themes.
+     https://www.fcbarcelona.com/resources/v14.2.2-9645/i/favicon/favicon-196x196.png */
+  .name[data-login="Elecash"]::after {
+    content: ""; display: inline-block; width: 54px; height: 54px;
+    margin-inline-start: 16px; vertical-align: -4px;
+    background: url("{{barca_crest}}") center / contain no-repeat;
+  }
   .login { margin-top: 10px; font-size: 28px; font-weight: 500; color: var(--muted); }
   .claim { margin-top: 26px; font-size: 34px; font-weight: 650; letter-spacing: -0.6px; line-height: 1.2; }
   .claim b { color: var(--orange-ink); font-weight: 850; }
@@ -52,7 +59,7 @@
   <div class="who">
     <img class="avatar" src="{{avatar}}" alt="">
     <div>
-      <div class="name">{{name}}</div>
+      <div class="name" data-login="{{login}}">{{name}}</div>
       <div class="login">@{{login}}</div>
       <div class="claim" dir="auto">{{l_claim}}</div>
     </div>
