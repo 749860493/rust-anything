@@ -759,16 +759,23 @@ fn untyped_javascript_keeps_a_parameter_it_calls() {
 }
 
 #[test]
-fn go_keeps_a_named_type_it_cannot_generate() {
-    assert_split(
+fn go_bridges_a_defined_type_and_keeps_a_struct_with_a_pointer() {
+    // `type Color int` crosses as the builtin it is defined over, so `Paint` is bridged now.
+    // `Opt` has a pointer field, which JSON cannot carry, so `UseOpt` still stays in Go.
+    let (exports, kept) = bridge_one(
         Lang::Go,
         "t.go",
         "package t\n\ntype Color int\n\ntype Opt struct{ V *int }\n\ntype Point struct{ X int `json:\"x\"` }\n\n\
          func Paint(c Color) string { if c == 1 { return \"red\" }; return \"other\" }\n\n\
          func UseOpt(o Opt) int { return 1 }\n\n\
          func Norm(p Point) int { return p.X }\n",
-        "Norm",
-        &[("Paint", "`Color`"), ("UseOpt", "`Opt`")],
+    );
+    assert!(exports.contains(&"Paint".to_string()), "{exports:?}");
+    assert!(exports.contains(&"Norm".to_string()), "{exports:?}");
+    assert!(
+        kept.iter()
+            .any(|r| r.starts_with("UseOpt: ") && r.contains("`Opt`")),
+        "{kept:?}"
     );
 }
 
@@ -957,6 +964,20 @@ fn typescript_tells_property_keys_and_quoted_methods_from_types() {
                 .iter()
                 .any(|r| r.starts_with(&format!("{name}: ")) && r.contains(why)),
             "`{name}` should be kept for `{why}`; bridged {exports:?}, kept {reasons:?}"
+        );
+    }
+}
+
+#[test]
+fn a_ruby_global_is_kept_because_the_port_would_own_a_second_copy() {
+    let source = "module G\n  $counter = 0\n  # @return [Integer]\n  def self.read_it\n    $counter\n  end\n  # @param [Integer] n\n  # @return [Integer]\n  def self.write_it(n)\n    $counter = n\n  end\n  # @param [Integer] a\n  # @param [Integer] b\n  # @return [Integer]\n  def self.add(a, b)\n    a + b\n  end\nend\n";
+    let (exports, kept) = bridge_one(Lang::Ruby, "g.rb", source);
+    assert_eq!(exports, ["add"], "kept {kept:?}");
+    for name in ["read_it", "write_it"] {
+        assert!(
+            kept.iter().any(|k| k.starts_with(&format!("{name}: "))
+                && k.contains("uses state outside its arguments (`$`)")),
+            "`{name}` should be kept for the global: {kept:?}"
         );
     }
 }

@@ -759,6 +759,16 @@ fn check_bridgeable(
         } else {
             crate::lang::csharp::UnitAliasCollisions::default()
         };
+        // A Go package is one unit: its files see each other's types, as the go tool does.
+        let go_sources: Vec<(String, String)> = if lang == Lang::Go {
+            unit.files
+                .iter()
+                .filter(|f| f.ends_with(".go"))
+                .filter_map(|f| read_source(&root.join(f)).map(|(text, _)| ((*f).clone(), text)))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let (mut exports, mut bridgeable) = (0, 0);
         let mut names = order::Names::default();
         let mut foreign = Vec::new();
@@ -773,6 +783,21 @@ fn check_bridgeable(
                                 &text,
                                 &csharp_alias_collisions.for_file(file),
                             ),
+                            Vec::new(),
+                        )
+                    })
+                } else if lang == Lang::Go {
+                    let dir = file.rsplit_once('/').map_or("", |(d, _)| d);
+                    let others: Vec<&str> = go_sources
+                        .iter()
+                        .filter(|(path, _)| {
+                            path != file && path.rsplit_once('/').map_or("", |(d, _)| d) == dir
+                        })
+                        .map(|(_, text)| text.as_str())
+                        .collect();
+                    read_source(&root.join(file)).map(|(text, _)| {
+                        (
+                            crate::lang::go::exports_with_sources(file, &text, &others),
                             Vec::new(),
                         )
                     })
@@ -2017,6 +2042,16 @@ fn unit_id(package: &Package, path: &str) -> String {
     };
     match rel.rsplit_once('/') {
         Some((parent, _)) => format!("{}/", discover::join(base, parent)),
+        // A Go unit is the package folder, even when its files sit at the module root: the
+        // functions of one package share its types across files, and the go tool builds them
+        // together.
+        None if path.ends_with(".go") => {
+            if base.is_empty() {
+                ".".to_string()
+            } else {
+                format!("{base}/")
+            }
+        }
         None => path.to_string(),
     }
 }
