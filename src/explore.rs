@@ -1709,8 +1709,10 @@ pub fn run_original(
     if classes.is_empty() {
         return Ok(Vec::new());
     }
-    let _point = crate::fuzz::RestorePoint::save(opts.crate_dir)?;
-    explore_classes(opts, manifest, bounds, &classes, &Values::default())
+    let point = crate::fuzz::RestorePoint::save(opts.crate_dir)?;
+    let graphs = explore_classes(opts, manifest, bounds, &classes, &Values::default())?;
+    point.restore()?;
+    Ok(graphs)
 }
 
 pub(crate) fn run_fresh(
@@ -1723,7 +1725,10 @@ pub(crate) fn run_fresh(
     if classes.is_empty() {
         return Ok(Vec::new());
     }
-    explore_classes(opts, manifest, bounds, &classes, values)
+    let point = crate::fuzz::RestorePoint::nested(opts.crate_dir)?;
+    let graphs = explore_classes(opts, manifest, bounds, &classes, values)?;
+    point.restore()?;
+    Ok(graphs)
 }
 
 fn to_explore<'a>(
@@ -1767,7 +1772,6 @@ fn explore_classes(
 ) -> Result<Vec<Graph>> {
     let settings = load_settings(opts.crate_dir, &manifest.classes)?;
     let given = given_inputs(opts, manifest)?;
-    let _restore = crate::fuzz::Restore::new(&crate::fuzz::round_files(opts.crate_dir));
     let _leftovers = crate::fuzz::Leftovers::of(opts.crate_dir);
     let mut graphs = Vec::new();
     for class in classes {

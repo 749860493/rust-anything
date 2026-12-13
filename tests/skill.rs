@@ -490,11 +490,11 @@ fn the_languages_enable_refuses_are_named_where_the_docs_tell_you_how_to_switch(
         .nth(1)
         .and_then(|rest| rest.trim_start().split("\n\n").next())
         .expect("how-it-works.md has a Switch a port on and off section");
-    for (language, name) in [
-        ("c", "C"),
-        ("php", "PHP"),
-        ("csharp", "C#"),
-        ("swift", "Swift"),
+    for (language, name, advice) in [
+        ("c", "C", "link time"),
+        ("php", "PHP", ".php"),
+        ("csharp", "C#", ".cs"),
+        ("swift", "Swift", ".swift"),
     ] {
         let crate_dir = dir.join(language);
         std::fs::create_dir_all(&crate_dir).unwrap();
@@ -506,10 +506,10 @@ fn the_languages_enable_refuses_are_named_where_the_docs_tell_you_how_to_switch(
         )
         .unwrap();
         let manifest = rust_anything::bridge::Manifest::load(&crate_dir).unwrap();
-        assert!(
-            rust_anything::enable::supported_in(&crate_dir, &manifest).is_err(),
-            "enable accepts a {name} unit"
-        );
+        let reason = rust_anything::enable::supported_in(&crate_dir, &manifest)
+            .unwrap_err()
+            .to_string();
+        assert!(reason.contains(advice), "{name}: {reason}");
         assert!(
             paragraph
                 .split(|c: char| !(c.is_alphanumeric() || c == '#'))

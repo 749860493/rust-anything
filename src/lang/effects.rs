@@ -1446,6 +1446,9 @@ const RUBY_BARE_CALLS: &[&str] = &["rand"];
 /// (`{ _ -> Random.nextInt(6) }`), so none of those counts.
 fn after_member_operator(lang: Lang, before: &str) -> bool {
     let before = before.trim_end();
+    if lang == Lang::Python && before.ends_with('.') && !before.ends_with("...") {
+        return true;
+    }
     if let Some(head) = before.strip_suffix("->") {
         let code = head.trim_end();
         let gap = &head[code.len()..];
@@ -3404,6 +3407,7 @@ mod tests {
             "def f(x):\n    return sys.argv_bytes + x",
             "def f(x):\n    return sys.orig_argvs + x",
             "def f(x):\n    return parser.sys.argv[0] + x",
+            "def f(x):\n    return parser. sys.argv[0] + x",
             "def f(x):\n    return sys.executable_path + x",
         ] {
             assert_eq!(reason(Lang::Python, &[], code), None, "{code}");
