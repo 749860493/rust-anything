@@ -1287,6 +1287,12 @@ mod tests {
     }
 
     #[test]
+    fn a_lone_carriage_return_ends_a_comment() {
+        let text = "@{\rModuleVersion = '1.0'\r# note\rRequiredModules = @('Pester')\r}\r";
+        assert_eq!(required_modules(text), ["Pester"]);
+    }
+
+    #[test]
     fn a_double_here_string_keeps_quotes_literal() {
         let text = "@{\n    ModuleVersion = '1.0'\n    Description = @\"\nA \u{201c}quoted\u{201d} \"value\".\n\"@\n    RequiredModules = @(\n        # 'OldModule'\n        'Pester'\n    )\n}\n";
         assert_eq!(required_modules(text), ["Pester"]);
