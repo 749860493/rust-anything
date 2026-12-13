@@ -6,7 +6,9 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
+import signal
 import subprocess
 import tempfile
 import tomllib
@@ -40,16 +42,38 @@ def recording(cases):
     return digest.hexdigest()
 
 
+def run_cli(command, work, timeout=300):
+    # A killed CLI cannot run the HTTP server's normal cleanup. Keep its scratch
+    # files inside the temporary directory and stop the whole tree on timeout.
+    env = dict(os.environ, JSON_SERVER_LOOPBACK_ONLY="1", TMPDIR=str(work), TEMP=str(work), TMP=str(work))
+    with subprocess.Popen(
+        command, cwd=work, env=env, stdout=subprocess.PIPE, start_new_session=os.name == "posix",
+    ) as process:
+        try:
+            stdout, _ = process.communicate(timeout=timeout)
+        except (subprocess.TimeoutExpired, KeyboardInterrupt):
+            if os.name == "posix":
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            elif process.poll() is None:
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], check=False)
+            if process.poll() is None:
+                process.kill()
+            process.wait()
+            raise
+        return process.returncode, stdout
+
+
 def replay(work, cli, server, *, changed):
-    command = [cli, "app", "replay", ".", "--build", server, "--json"]
+    # --build accepts a command line. The CLI parses this argument a second time.
+    command = [cli, "app", "replay", ".", "--build", shlex.quote(str(server)), "--json"]
     if changed:
         command.extend(["--case", CASE])
-    result = subprocess.run(
-        command, cwd=work, env={**os.environ, "JSON_SERVER_LOOPBACK_ONLY": "1"},
-        stdout=subprocess.PIPE, timeout=300,
-    )
-    check(result.returncode == (1 if changed else 0), f"Unexpected replay exit {result.returncode}")
-    data = json.loads(result.stdout)
+    code, stdout = run_cli(command, work)
+    check(code == (1 if changed else 0), f"Unexpected replay exit {code}")
+    data = json.loads(stdout)
     # Only the machine-specific paths are omitted from the two CLI reports.
     del data["report"], data["build"]
     check(data["skipped"] == 0, "Replay skipped cases")
