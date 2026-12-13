@@ -1378,7 +1378,7 @@ fn find_all_in_prefix<'a>(
             }) && !spread
                 && !kernel
                 || after_member_operator(lang, &hay[..i]))
-                && !after_library_namespace(&hay[..i], whole);
+                && !after_library_namespace(lang, &hay[..i], whole);
             let rest = &hay[i + search.len()..];
             let call_ok = !call_open || rest.trim_start_matches([' ', '\t']).starts_with('(');
             let ruby_suffix = rest.starts_with(is_ident)
@@ -1462,16 +1462,21 @@ fn after_member_operator(lang: Lang, before: &str) -> bool {
     let owner = &head[start..];
     !owner.is_empty() && !matches!(owner, "global" | "Kernel" | "Random")
 }
-const LIBRARY_NAMESPACES: &[&str] = &[
+/// .NET namespaces. `System.` counts in every language, as it always has.
+const DOTNET_LIBRARY_NAMESPACES: &[&str] = &[
     "System.IO.",
     "System.Diagnostics.",
     "System.Globalization.",
     "System.Net.",
     "System.",
-    // A fully qualified JVM call is the library call, not a member of a local object:
-    // `java.lang.System.getenv` and `kotlin.random.Random.nextInt` read the machine exactly as
-    // the short forms do. Only these exact package prefixes count, so a user class in another
-    // package (`com.acme.System.getenv`) keeps the member-access reason.
+];
+
+/// A fully qualified JVM call is the library call, not a member of a local object:
+/// `java.lang.System.getenv` and `kotlin.random.Random.nextInt` read the machine exactly as
+/// the short forms do. Only these exact package prefixes count, so a user class in another
+/// package (`com.acme.System.getenv`) keeps the member-access reason. They are JVM-only:
+/// in Python `kotlin.print(x)` is a method of a parameter named `kotlin`.
+const JVM_LIBRARY_NAMESPACES: &[&str] = &[
     "java.lang.",
     "java.util.",
     "java.io.",
@@ -1484,10 +1489,11 @@ const LIBRARY_NAMESPACES: &[&str] = &[
 ];
 
 /// Whether `before` ends with a library namespace written in full (`.NET` `System.`,
-/// `System.IO.`, `global::System.`, or a standard JVM package such as `java.lang.`):
-/// `System.DateTime.Now` is `DateTime.Now` and `java.lang.System.getenv` is `System.getenv`,
-/// while `x.Now` and `obj.Random` after any other name are members of something else.
-fn after_library_namespace(before: &str, whole_member: bool) -> bool {
+/// `System.IO.`, `global::System.`, or, in Java and Kotlin, a standard JVM package such as
+/// `java.lang.`): `System.DateTime.Now` is `DateTime.Now` and `java.lang.System.getenv` is
+/// `System.getenv`, while `x.Now` and `obj.Random` after any other name are members of
+/// something else.
+fn after_library_namespace(lang: Lang, before: &str, whole_member: bool) -> bool {
     // `System.` is a .NET namespace, and no .NET type owns a `standardOutput` member: every
     // whole-member needle is Swift's `FileHandle`, Node's `process` or PowerShell's `$pid`
     // (which has no dot), so a user-defined `System.FileHandle` there must not slip past the
@@ -1495,15 +1501,18 @@ fn after_library_namespace(before: &str, whole_member: bool) -> bool {
     if whole_member {
         return false;
     }
-    LIBRARY_NAMESPACES.iter().any(|ns| {
-        before.strip_suffix(ns).is_some_and(|head| {
+    let namespace_ends = |ns: &&str| {
+        before.strip_suffix(*ns).is_some_and(|head| {
             head.strip_suffix("global::").is_some()
                 || !head
                     .chars()
                     .next_back()
                     .is_some_and(|c| is_ident(c) || c == '.' || c == ':')
         })
-    })
+    };
+    DOTNET_LIBRARY_NAMESPACES.iter().any(namespace_ends)
+        || (matches!(lang, Lang::Java | Lang::Kotlin)
+            && JVM_LIBRARY_NAMESPACES.iter().any(namespace_ends))
 }
 
 fn assigns(after: &str, lang: Lang) -> bool {
@@ -5536,6 +5545,17 @@ end
         ] {
             let why = reason(lang, &[], code);
             assert!(why.is_some(), "{lang:?} {code}");
+        }
+        // The JVM prefixes are not library calls in another language: in Python a parameter
+        // named `kotlin` has a method `print`, and that is not the builtin print.
+        for code in [
+            "def f(kotlin, x):\n    return kotlin.print(x)",
+            "def f(kotlin, x):\n    return kotlin.random(x)",
+        ] {
+            assert!(
+                reason(Lang::Python, &["kotlin", "x"], code).is_none(),
+                "{code:?}"
+            );
         }
         // An in-place mutation is one only when the first argument is a parameter.
         for code in [
