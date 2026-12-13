@@ -46,11 +46,16 @@ fn without_comments(text: &str) -> String {
         match state {
             State::Code => {
                 if c == '#' {
-                    while i < chars.len() && chars[i] != '\n' {
+                    // PowerShell ends a line comment at CR, LF or CRLF. Lone CR files are
+                    // valid, so stop there too and keep one newline for the line.
+                    while i < chars.len() && chars[i] != '\n' && chars[i] != '\r' {
                         i += 1;
                     }
                     if i < chars.len() {
                         out.push('\n');
+                        if chars[i] == '\r' && chars.get(i + 1) == Some(&'\n') {
+                            i += 1;
+                        }
                     }
                 } else if c == '<' && chars.get(i + 1) == Some(&'#') {
                     i += 2;
@@ -1323,6 +1328,12 @@ mod tests {
     #[test]
     fn a_double_here_string_keeps_quotes_literal() {
         let text = "@{\n    ModuleVersion = '1.0'\n    Description = @\"\nA \u{201c}quoted\u{201d} \"value\".\n\"@\n    RequiredModules = @(\n        # 'OldModule'\n        'Pester'\n    )\n}\n";
+        assert_eq!(required_modules(text), ["Pester"]);
+    }
+
+    #[test]
+    fn a_lone_carriage_return_ends_a_comment() {
+        let text = "@{\rModuleVersion = '1.0'\r# note\rRequiredModules = @('Pester')\r}\r";
         assert_eq!(required_modules(text), ["Pester"]);
     }
 
