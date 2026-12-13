@@ -7,7 +7,7 @@ from discover import discover_prs
 class DiscoveryTests(unittest.TestCase):
     def test_regular_owner_merge_discovers_contributor_pr(self):
         responses = {
-            "repos/acme/project/compare/old...new": [[{"commits": [{"sha": "merge"}]}]],
+            "repos/acme/project/compare/old...new": [[{"commits": [{"sha": "merge"}]}],
             "repos/acme/project/commits/merge/pulls": [[{
                 "number": 42,
                 "merged_at": "2026-12-13T10:00:00Z",
@@ -26,7 +26,7 @@ class DiscoveryTests(unittest.TestCase):
                 {"sha": "first"},
                 {"sha": "second"},
                 {"sha": "third"},
-            ]}]],
+            ]}],
             "repos/acme/project/commits/first/pulls": [[
                 {"number": 10, "merged_at": "now", "merge_commit_sha": "first",
                  "user": {"login": "Alice"}},
