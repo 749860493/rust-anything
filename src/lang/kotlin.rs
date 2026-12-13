@@ -1339,11 +1339,14 @@ fn collect(
                     }
                 };
                 let ts_type = kotlin_to_ts_param(resolved_type).unwrap_or_else(|reason| {
-                    let reason = resolved.as_ref().map_or(reason.clone(), |r| {
-                        super::alias_mapping_reason(r, reason, |target| {
+                    // When alias resolution failed, that error is the real reason: converting
+                    // the unresolved spelling again would report a false class name.
+                    let reason = match &resolved {
+                        Ok(r) => super::alias_mapping_reason(r, reason, |target| {
                             kotlin_to_ts_param(target).err()
-                        })
-                    });
+                        }),
+                        Err(alias_reason) => alias_reason.clone(),
+                    };
                     keep_blocker(&mut blocker, reason);
                     "unknown".into()
                 });
@@ -1408,9 +1411,12 @@ fn collect(
             }
         };
         let returns = kotlin_to_ts(resolved_type).unwrap_or_else(|reason| {
-            let reason = resolved.as_ref().map_or(reason.clone(), |r| {
-                super::alias_mapping_reason(r, reason, |target| kotlin_to_ts(target).err())
-            });
+            let reason = match &resolved {
+                Ok(r) => {
+                    super::alias_mapping_reason(r, reason, |target| kotlin_to_ts(target).err())
+                }
+                Err(alias_reason) => alias_reason.clone(),
+            };
             keep_blocker(&mut blocker, reason);
             "unknown".into()
         });
