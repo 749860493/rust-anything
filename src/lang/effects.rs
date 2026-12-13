@@ -1317,7 +1317,7 @@ fn call_args(rest: &str) -> Option<&str> {
 /// between the name and `(` (e.g. `getenv ('HOME')`, `time (NULL)`). A call of
 /// `NOW_WITHOUT_ARGUMENTS` that passes an argument is not one.
 fn find_all<'a>(lang: Lang, hay: &'a str, needle: &'a str) -> impl Iterator<Item = usize> + 'a {
-    find_all_in_prefix(lang, hay, needle, hay.len())
+    find_all_in_prefix(lang, hay, needle, hay.len(), true)
 }
 
 /// Match names in the prefix, allowing their arguments to continue beyond it.
@@ -1326,6 +1326,7 @@ fn find_all_in_prefix<'a>(
     hay: &'a str,
     needle: &'a str,
     prefix_len: usize,
+    exempt_library_namespace: bool,
 ) -> impl Iterator<Item = usize> + 'a {
     let ends_ident = needle.chars().next_back().is_some_and(is_ident);
     let method = needle.starts_with('.') && ends_ident;
@@ -1378,7 +1379,7 @@ fn find_all_in_prefix<'a>(
             }) && !spread
                 && !kernel
                 || after_member_operator(lang, &hay[..i]))
-                && !after_library_namespace(lang, &hay[..i], whole);
+                && !(exempt_library_namespace && after_library_namespace(lang, &hay[..i], whole));
             let rest = &hay[i + search.len()..];
             let call_ok = !call_open || rest.trim_start_matches([' ', '\t']).starts_with('(');
             let ruby_suffix = rest.starts_with(is_ident)
@@ -1574,7 +1575,9 @@ fn mutated_param(lang: Lang, params: &[&str], code: &str) -> Option<String> {
             (false, _) => name.to_string(),
         };
         let found = |what: String| Some(format!("mutates its argument `{p}` in place ({what})"));
-        for at in find_all(lang, &hay, &needle) {
+        // A parameter named after a library type is still a parameter: `Arrays` in
+        // `java.util.Arrays.sort(...)` is not a mutation of that parameter.
+        for at in find_all_in_prefix(lang, &hay, &needle, hay.len(), false) {
             let after = &hay[at + needle.len()..];
             if after.chars().next().is_some_and(is_ident) {
                 continue;
@@ -2317,7 +2320,7 @@ pub fn scan_risks(lang: Lang, source: &str, facts: &mut crate::ts::scan::FileFac
                 } else {
                     (*needle).to_string()
                 };
-                find_all_in_prefix(lang, hay, &needle, prefix_len)
+                find_all_in_prefix(lang, hay, &needle, prefix_len, true)
                     .next()
                     .is_some()
             }) || (*risk == Risk::ClockAndRandom && time_only);
@@ -5568,6 +5571,9 @@ end
                 "{code}: {why:?}"
             );
         }
+        // A parameter that shares a library class name is not mutated by a qualified call.
+        let code = "public static int f(int[] Arrays) {\n    java.util.Arrays.sort(new int[]{2,1});\n    return Arrays.length;\n}";
+        assert_eq!(reason(Lang::Java, &["Arrays"], code), None);
         // A class named `System` in another package is still a member of that class.
         for code in [
             "public static String f() { return com.acme.System.getenv(\"HOME\"); }",
