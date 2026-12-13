@@ -120,7 +120,7 @@ For a single unit, `bridge` creates the Rust crate and its bindings. Run `record
 
 1. **Record the original first.** Start with integration tests, golden files or sanitized examples of real requests. Use `record --from-tests` where supported. Include failures and [observable side effects](docs/how-it-works.md#what-a-call-is-compared-on).
 2. **Move one slice at a time.** Pick a module and its endpoints that you can roll back independently. Keep both versions running. Where supported, `shadow` compares calls while the original still answers.
-3. **Make the interface explicit.** Use language bindings, a C ABI or a shared request and response schema. Run the same contract tests against both implementations.
+3. **Make the interface explicit.** Use language bindings, a C ABI or a shared request and response schema. Use [`contract`](docs/how-it-works.md#check-one-boundary-in-two-jobs) to verify the original recording and replay the same cases through the built Rust bindings.
 4. **Automate repeatable edits.** For recurring changes like renaming symbols, review a deterministic script once, test it on fixtures and replay its output in CI. [Project rules](docs/how-it-works.md#port-rules) guide agents. Tests enforce the behavior.
 5. **Choose when to use AI.** Let a generator handle bindings. Ask an agent to draft unfamiliar code or suggest edge cases when that helps. You can write the port and run every check without a model.
 6. **Review before rollout.** Have a person review generated code, unexplained differences and proposed exceptions. For a service, [test the rollback](docs/rollout.md#exercise-the-kill-switch-before-anything-moves), then use your proxy to send a small share of traffic to Rust and compare results.
@@ -141,6 +141,8 @@ For a single unit, `bridge` creates the Rust crate and its bindings. Run `record
 
 ```sh
 rust-anything app capture --upstream 127.0.0.1:3000 --listen 8080 --out trace-01
+# After stopping capture, inspect the trace offline.
+rust-anything app inspect trace-01 --status 404
 ```
 
 For a CLI or server, `app record` captures real interactions. Include the side effects you care about, such as [webhooks, mail or database changes](docs/whole-apps.md#side-effects-email-webhooks-and-databases). `app front-door` lets Rust handle some requests and forward the rest. Use `app replay` to track both matches and fallbacks as you migrate each route.
@@ -196,6 +198,9 @@ Shopify did not use Rust Anything. It is the same approach, packaged for your ap
 | `rust-anything selftest` | Plant wrong ports in a scratch folder and check that `diff` and `gate` refuse each |
 | `rust-anything enable` / `disable <crate>` | Switch callers to Rust, or back |
 | `rust-anything report <crate>` | `REPORT.md` and a card for a pull request |
+| `rust-anything contract` | Check the [original recording and built bridge](docs/how-it-works.md#check-one-boundary-in-two-jobs) independently |
+| `rust-anything app inspect` | Filter [offline HTTP traces](docs/whole-apps.md#inspect-a-capture-offline) by status, method and latency |
+| `rust-anything app shadow` | Compare [every Nth read request under one route](docs/whole-apps.md#shadow-live-traffic) while the original answers |
 | `rust-anything app capture` | Trace one local server and optionally save HTTP cases for replay |
 | `rust-anything app record` / `front-door` / `wire` / `replay` / `lift` / `drift` | Port a whole CLI or server |
 | `rust-anything obligations <repo>` | What the original offers, and with `--check` what still blocks `app lift` |

@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- `app inspect` filters offline HTTP captures and can show one explicitly saved fixture.
+- `app shadow --path-prefix /catalog --sample-every 20` compares every twentieth eligible
+  read. Reports separate requests, eligible reads, selected requests and actual comparisons.
+  Rust struct literals for `ShadowOutcome` need the new counters.
+- `contract` checks the original recording and the built Rust bridge independently using a
+  shared SHA-256. `go` stops when the verification inputs change during an agent run.
+  `--stop-on-repeat` can end identical failed replays early.
+- Live HTTP comparisons catch extra response headers and literal `[..]` or `...` changes.
+  Record again to preserve literal markers in older HTTP fixtures.
+- Go replays can use the generated wrapper without the original module. A bare computed
+  error name needs a fresh recording showing the original returned it directly.
+  Go fingerprints now include package siblings and local source imports relative to the
+  enclosing module. Re-record when the wider fingerprint marks an old recording stale.
+- `go` refuses automatic activation on an incomplete benchmark or a failing repeat check.
+- The install guide now includes the release downloads checked by `scripts/release-proof.py`.
+
 - `app capture` traces requests to one running loopback HTTP server. Use `--save-cases` with
   synthetic data to save plaintext replay cases in a separate directory. The default trace
   omits URLs, headers and bodies.

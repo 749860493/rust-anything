@@ -2078,6 +2078,7 @@ pub(crate) fn write_capture(
         &optional,
         &resp.body,
         binary,
+        &[],
     )
 }
 
@@ -2091,6 +2092,7 @@ fn write_case(
     optional: &[String],
     body: &[u8],
     binary: bool,
+    literals: &[String],
 ) -> Result<()> {
     let mut doc = DocumentMut::new();
     let mut request = Table::new();
@@ -2107,6 +2109,13 @@ fn write_case(
     doc.insert("request", Item::Table(request));
     let mut response = Table::new();
     response["status"] = value(i64::from(status));
+    if !literals.is_empty() {
+        let mut list = toml_edit::Array::new();
+        for field in literals {
+            list.push(field.as_str());
+        }
+        response["literal"] = value(list);
+    }
     if binary {
         response["binary"] = value(true);
     }
@@ -2259,6 +2268,7 @@ pub(crate) fn record(
         binary: bool,
         headers: BTreeMap<String, String>,
         header_noisy: bool,
+        literals: Vec<String>,
         optional: Vec<String>,
         fx: Option<Vec<u8>>,
         fx_noise: Option<app::NoiseKind>,
@@ -2320,6 +2330,24 @@ pub(crate) fn record(
         {
             literal.push(format!("{name} ({})", crate::effects::EXT));
         }
+        // Only differences between observations create patterns. Keep stable
+        // wildcard-looking text literal, including alongside other noisy headers.
+        let mut literals = Vec::new();
+        if !binary && !varied(body_noise) && wild(&body) {
+            literals.push(BODY.to_string());
+        }
+        if !varied(fx_noise) && fx.as_deref().is_some_and(wild) {
+            literals.push(crate::effects::EXT.to_string());
+        }
+        for (k, value) in &headers {
+            if !presence_only(k)
+                && value.contains("[..]")
+                && a.headers.get(k).is_some_and(|v| norm.apply(v) == *value)
+                && b.headers.get(k).is_some_and(|v| norm.apply(v) == *value)
+            {
+                literals.push(format!("header {k}"));
+            }
+        }
         let mut texts = vec![
             body.clone(),
             req.path.clone().into_bytes(),
@@ -2349,6 +2377,7 @@ pub(crate) fn record(
             binary,
             headers,
             header_noisy,
+            literals,
             optional,
             fx,
             fx_noise,
@@ -2382,12 +2411,15 @@ pub(crate) fn record(
         binary,
         headers,
         header_noisy,
+        literals,
         optional,
         fx,
         fx_noise,
     } in settled
     {
-        write_case(&dir, name, req, status, &headers, &optional, &body, binary)?;
+        write_case(
+            &dir, name, req, status, &headers, &optional, &body, binary, &literals,
+        )?;
         if let Some(flow) = flow {
             let path = dir.join(format!("{name}.toml"));
             let mut doc: DocumentMut = std::fs::read_to_string(&path)?.parse()?;
@@ -2439,6 +2471,7 @@ struct Spec {
     req: Req,
     status: u16,
     headers: BTreeMap<String, String>,
+    literals: BTreeSet<String>,
     /// Headers the original sent in some runs and not in others; `None` for a case recorded
     /// before the list was kept.
     optional: Option<Vec<String>>,
@@ -2629,6 +2662,8 @@ fn load_spec(dir: &Path, path: &Path) -> Result<Spec> {
         },
         status: head.status,
         headers: strings(response.get("headers")),
+        literals: literal_fields(&doc)
+            .with_context(|| format!("{}: invalid literal fields", path.display()))?,
         optional: response
             .get("optional_headers")
             .and_then(Item::as_array)
@@ -2659,6 +2694,30 @@ pub(crate) const HTTP_TEXT_FIELDS: [(&str, bool); 2] = [(BODY, true), (crate::ef
 /// has no text key for them: the file is the only source.
 pub(crate) fn expected_file(name: &str, field: &str) -> String {
     format!("{name}.{field}")
+}
+
+/// Old and hand-written cases without this list keep their wildcard syntax.
+pub(crate) fn literal_fields(doc: &DocumentMut) -> Result<BTreeSet<String>> {
+    let Some(fields) = doc.get("response").and_then(|r| r.get("literal")) else {
+        return Ok(BTreeSet::new());
+    };
+    fields
+        .as_array()
+        .context("expected an array of literal response fields")?
+        .iter()
+        .map(|v| {
+            let field = v
+                .as_str()
+                .context("expected a literal response field name")?;
+            ensure!(
+                field == BODY
+                    || field == crate::effects::EXT
+                    || field.strip_prefix("header ").is_some_and(|k| !k.is_empty()),
+                "unknown literal response field"
+            );
+            Ok(field.to_ascii_lowercase())
+        })
+        .collect()
 }
 
 /// Whether an HTTP case marks its response as bytes (`response.binary = true`).
@@ -2709,15 +2768,34 @@ pub(crate) fn unrecorded_examples(repo: &Path, repo_arg: &Path) -> Result<Vec<St
     )
 }
 
-/// Response headers whose value differed between the original's own runs in some recorded case.
-pub(crate) fn noisy_headers(repo: &Path) -> BTreeSet<String> {
-    load_specs(&app::cases_dir(repo).join(HTTP_DIR), &record_hint(repo))
-        .unwrap_or_default()
-        .iter()
-        .flat_map(|spec| &spec.headers)
-        .filter(|(_, v)| v.contains("[..]"))
-        .map(|(k, _)| k.to_ascii_lowercase())
-        .collect()
+#[derive(Default)]
+pub(crate) struct ShadowHeaders {
+    /// Present on both runs, with a varying value.
+    pub noisy: BTreeSet<String>,
+    /// Only present on one run. Either side may omit it.
+    pub optional: BTreeSet<String>,
+}
+
+/// Scope a recording's header rules to that method and full request target.
+pub(crate) fn shadow_headers(repo: &Path) -> BTreeMap<String, BTreeMap<String, ShadowHeaders>> {
+    let mut result = BTreeMap::<String, BTreeMap<String, ShadowHeaders>>::new();
+    for spec in
+        load_specs(&app::cases_dir(repo).join(HTTP_DIR), &record_hint(repo)).unwrap_or_default()
+    {
+        let rules = result
+            .entry(spec.req.method)
+            .or_default()
+            .entry(spec.recorded_path)
+            .or_default();
+        rules.optional.extend(spec.optional.into_iter().flatten());
+        for (key, value) in &spec.headers {
+            let key = key.to_ascii_lowercase();
+            if value.contains("[..]") && !spec.literals.contains(&format!("header {key}")) {
+                rules.noisy.insert(key);
+            }
+        }
+    }
+    result
 }
 
 /// A recorded HTTP case, as much as the obligation ledger reads of it.
@@ -2922,13 +3000,21 @@ pub(crate) fn replay(
                         Some(actual) => {
                             let expected = app::redact_repo(expected, &repo_forms);
                             let (e, a) = (norm.apply(&expected), norm.apply(actual));
-                            let same = if key == "content-type" && !e.contains("[..]") {
+                            let wild = e.contains("[..]")
+                                && !spec.literals.contains(&format!("header {key}"));
+                            let same = if wild {
+                                app::line_matches(&e, &a)
+                            } else if key == "content-type" {
                                 same_media_type(&e, &a)
                             } else {
-                                app::line_matches(&e, &a)
+                                e == a
                             };
                             if !same {
-                                let literal = e.split("[..]").next().unwrap_or_default();
+                                let literal = if wild {
+                                    e.split("[..]").next().unwrap_or_default()
+                                } else {
+                                    &e
+                                };
                                 let at = crate::mismatch::text_at("text", literal, &a);
                                 problems
                                     .push(Problem::new(field, format!("- {e}\n+ {a}\n")).at(at));
@@ -2965,7 +3051,8 @@ pub(crate) fn replay(
                         );
                     }
                 }
-                let unordered = norm.unordered(&spec.name, "body");
+                let unordered = norm.unordered(&spec.name, BODY);
+                let wild = !spec.literals.contains(BODY);
                 if resp.status == spec.status && spec.status >= 400 {
                     failed_alike = Some(spec.status);
                 }
@@ -2976,14 +3063,16 @@ pub(crate) fn replay(
                 if let Some(expected) = expected
                     && !(failed_alike.is_some() && norm.error_bodies.passes(&expected, &resp.body))
                     && let Some(detail) =
-                        app::compare(norm, &expected, &resp.body, spec.binary, unordered)
+                        app::compare_with(norm, &expected, &resp.body, spec.binary, unordered, wild)
                 {
-                    let at = app::locate(norm, &expected, &resp.body, spec.binary, unordered);
+                    let at =
+                        app::locate_with(norm, &expected, &resp.body, spec.binary, unordered, wild);
                     problems.push(Problem::new("body", detail).at(at));
                 }
             }
         }
         let unordered = norm.unordered(&spec.name, crate::effects::EXT);
+        let wild = !spec.literals.contains(crate::effects::EXT);
         let got = effects.as_deref().unwrap_or_default();
         if let Some(failure) = crate::effects::dump_failure(got) {
             problems.push(
@@ -2995,9 +3084,9 @@ pub(crate) fn replay(
             );
         }
         if let Some(expected) = &spec.effects
-            && let Some(detail) = app::compare(norm, expected, got, false, unordered)
+            && let Some(detail) = app::compare_with(norm, expected, got, false, unordered, wild)
         {
-            let at = app::locate(norm, expected, got, false, unordered);
+            let at = app::locate_with(norm, expected, got, false, unordered, wild);
             problems.push(Problem::new(crate::effects::EXT, detail).at(at));
         }
         if let (Some(status), [only]) = (failed_alike, problems.as_mut_slice())
@@ -4247,6 +4336,7 @@ binary = true
             &[],
             b"ok",
             false,
+            &[],
         )
         .unwrap();
         let loaded = load_spec(&http_dir, &http_dir.join("b64.toml")).unwrap();

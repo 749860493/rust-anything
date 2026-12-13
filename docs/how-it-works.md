@@ -69,6 +69,71 @@ analyze --whole-app ──> app record ──> app front-door ──> per unit: 
 | Cache | `rust-anything clean` | Removes the build folder every port and bridge shares ([One build cache](#one-build-cache)) |
 | Agents | `rust-anything setup` | Registers the MCP server (`rust-anything mcp`, every step as a tool) and the workflow skill ([`skills/rust-anything/SKILL.md`](../skills/rust-anything/SKILL.md)) with your coding agents |
 
+### Check one boundary in two jobs
+
+The generated `rust-anything.json` describes the exported functions, classes, types and
+comparison settings. `cases.jsonl` supplies the calls and expected answers. For example, to
+check a Python unit before building the Rust extension, run these commands from the project root.
+
+```sh
+rust-anything record rust/score-rs --inputs calls.jsonl
+rust-anything contract rust/score-rs --json
+```
+
+The original runs during `record`. The first `contract` check validates its source fingerprint
+and recording, including coverage of each exported function and class. It refuses missing
+source, legacy evidence and empty recordings. It prints a SHA-256 over the exact manifest,
+cases, recording metadata and optional `pinned.json`. Keep that digest in a trusted job output.
+
+After building the Rust implementation, use the same files and the digest from the original
+job. Independent replay has been tested with the original source removed on Python and Go.
+Keep the entire generated crate, including the Go wrapper, and the bridge's runtime.
+
+```sh
+rust-anything build rust/score-rs
+rust-anything contract rust/score-rs --check "$ORIGINAL_SHA256" --json
+```
+
+The second check exercises the direct exports. Each case must run and match under the
+recorded comparison settings. Known differences cannot turn this check green. Use `gate`
+for the full checks, including custom batch indexes. A digest binds the two jobs to one
+recording. It cannot establish that the chosen inputs represent all production calls.
+
+Go uses the same enclosing `go.mod` as the driver, even if the selected project root is
+a subdirectory. File names in the fingerprint are relative to that module. It includes
+`go.mod`, `go.sum` when present, non-test Go files in the package and source imports
+resolved within the module. Unix filenames with invalid UTF-8 are tracked by their
+bytes and shown as percent-encoded keys under `./bytes/` in the file digests.
+Re-record if an older fingerprint covered fewer files.
+External dependencies, build tools and embedded data still need separate checks.
+
+A computed Go package error such as `ErrBusy` can use its name as a placeholder
+only when the original returned that error directly. A wrapped error must preserve its
+context. For example, return `ErrBusy: retry: not available` from Rust to reproduce
+`retry: not available` with that identity. Older recordings lack the evidence for the
+bare name. Record again with the original present before relying on that shorthand.
+
+### Bound automatic retries
+
+```sh
+rust-anything go --agent codex --rounds 5 --stop-on-repeat -- python3 main.py
+```
+
+`go` checks the original source and its tracked imports, recording, manifest, pins,
+accepted differences and gate settings after each agent turn. Changes stop the run.
+Review them before starting a new run.
+It leaves the files in place for inspection. Run agents only in a trusted environment.
+
+`--stop-on-repeat` also stops on two consecutive complete failed comparisons with identical
+mismatches, source and built library. The result stays `mismatch`. A different implementation
+gets a new check even if the number of failures stays the same. The option leaves incomplete
+runs, wasm, batch checks, compile errors and gate failures to the normal turn limit.
+It never reuses a passing result. The MCP `go` tool accepts `stop_on_repeat: true`.
+
+Before switching on a port, `go` requires the benchmark's own replay to match every case
+again. Each export needs a valid timing from both sides. Missing, duplicate or failed
+measurements stop the switch even when earlier checks passed.
+
 ## Fuzz with your own inputs
 
 The built-in generator does not know a function's real input domain: dates in many formats, a

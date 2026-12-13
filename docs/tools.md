@@ -178,6 +178,7 @@ May overwrite files, runs the original's code or commands.
 | `function` | string |  | Port this hot function instead of the profile's pick. |
 | `lang` | string |  | Detected from the repository when omitted. |
 | `count` | integer |  | Generated cases per function (default 200); fewer come out for untyped parameters, and the outcome says how many were generated and how many captured. |
+| `stop_on_repeat` | boolean |  | Stop on two identical complete replay failures with the same port and binary. Requires agent. |
 | `rounds` | integer |  | Agent turns: the port, then one per failing diff or gate (default 3). |
 | `min_cases` | integer |  | Recorded cases that did not throw in the original, at least, before the port goes to the agent or is switched on (default 20); the stage is `thin` below it. |
 

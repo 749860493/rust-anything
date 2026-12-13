@@ -331,6 +331,12 @@ fn go_build_tag_matches_host(source: &str) -> bool {
 /// Re-declares exported sentinel errors and emits `rustAnythingToErr` so `errors.Is` and `==`
 /// match the package's own error values.
 fn emit_sentinel_lookup(out: &mut String, sentinels: &[crate::lang::go::SentinelError]) {
+    // JSON allows U+FEFF in a string. Go only permits a literal BOM at file start.
+    let quote = |text: &str| {
+        serde_json::to_string(text)
+            .expect("a string always serializes")
+            .replace('\u{feff}', r"\uFEFF")
+    };
     if sentinels.is_empty() {
         out.push_str("\nfunc rustAnythingToErr(msg string) error {\n\treturn errors.New(msg)\n}\n");
         return;
@@ -341,7 +347,7 @@ fn emit_sentinel_lookup(out: &mut String, sentinels: &[crate::lang::go::Sentinel
             let _ = writeln!(out, "var {} = {target}", s.name);
         } else {
             let text = s.message.as_deref().unwrap_or(&s.name);
-            let quoted = serde_json::to_string(text).unwrap_or_else(|_| format!("{text:?}"));
+            let quoted = quote(text);
             let _ = writeln!(out, "var {} = errors.New({quoted})", s.name);
         }
     }
@@ -355,10 +361,7 @@ fn emit_sentinel_lookup(out: &mut String, sentinels: &[crate::lang::go::Sentinel
     for s in sentinels {
         let name_q = serde_json::to_string(&s.name).unwrap_or_else(|_| format!("{:?}", s.name));
         let (has_text, text_q) = match &s.message {
-            Some(t) => (
-                "true",
-                serde_json::to_string(t).unwrap_or_else(|_| format!("{t:?}")),
-            ),
+            Some(t) => ("true", quote(t)),
             None => ("false", "\"\"".into()),
         };
         let _ = writeln!(
@@ -1548,8 +1551,19 @@ pub fn wire_rs(m: &Manifest, api: &crate::codegen::PortApi) -> String {
         .collect()
 }
 
+/// Replay uses only names from the wrapper. The recording itself says when the
+/// original returned a computed sentinel directly, so replay never infers that
+/// permission from a placeholder string or from the formatting of generated Go.
+pub(crate) fn wrapper_driver(m: &Manifest, import_path: &str, wrapper: &Path) -> String {
+    let mut generated = m.clone();
+    generated.root = wrapper.to_owned();
+    generated.unit = ".".into();
+    driver(&generated, import_path)
+}
+
 /// A `main` package that calls `import_path`'s functions by name: record, diff and bench.
 pub fn driver(m: &Manifest, import_path: &str) -> String {
+    let sentinels = sentinel_errors_for(m);
     let mut cases = String::new();
     let mut prepares = String::new();
     for f in &m.exports {
@@ -1600,7 +1614,7 @@ pub fn driver(m: &Manifest, import_path: &str) -> String {
         );
         if fallible {
             cases.push_str(
-                "\t\tif err != nil {\n\t\t\tres := map[string]any{\"error\": err.Error(), \"fx\": fx, \"now\": now}\n\t\t\tif s := rustAnythingSentinelName(err); s != \"\" {\n\t\t\t\tres[\"sentinel\"] = s\n\t\t\t}\n\t\t\treturn res\n\t\t}\n",
+                "\t\tif err != nil {\n\t\t\tres := map[string]any{\"error\": err.Error(), \"fx\": fx, \"now\": now}\n\t\t\tif s, placeholder := rustAnythingSentinelName(err); s != \"\" {\n\t\t\t\tres[\"sentinel\"] = s\n\t\t\t\tif placeholder { res[\"sentinel_placeholder\"] = true }\n\t\t\t}\n\t\t\treturn res\n\t\t}\n",
             );
         }
         let ok = match results.len() {
@@ -1619,16 +1633,21 @@ pub fn driver(m: &Manifest, import_path: &str) -> String {
             "\t\treturn map[string]any{{\"ok\": {ok}, \"fx\": fx, \"now\": now}}"
         );
     }
-    let sentinels = crate::lang::go::sentinel_errors(&sentinel_sources(m));
-    let mut sentinel_fn = String::from("func rustAnythingSentinelName(err error) string {\n");
+    let mut sentinel_fn =
+        String::from("func rustAnythingSentinelName(err error) (string, bool) {\n");
     if !sentinels.is_empty() {
-        sentinel_fn.push_str("\tfor e := err; e != nil; e = errors.Unwrap(e) {\n");
+        sentinel_fn.push_str("\tfor e := err; e != nil; e = errors.Unwrap(e) {\n\t\tif !reflect.ValueOf(e).Comparable() { continue }\n");
         for s in &sentinels {
             let name_q = serde_json::to_string(&s.name).unwrap_or_else(|_| format!("{:?}", s.name));
             let _ = writeln!(
                 sentinel_fn,
-                "\t\tif e == pkg.{} {{\n\t\t\treturn {name_q}\n\t\t}}",
-                s.name
+                "\t\tif e == pkg.{} {{\n\t\t\treturn {name_q}, {}\n\t\t}}",
+                s.name,
+                if s.message.is_none() && s.alias_of.is_none() {
+                    "err == e"
+                } else {
+                    "false"
+                }
             );
         }
         sentinel_fn.push_str("\t}\n");
@@ -1637,19 +1656,11 @@ pub fn driver(m: &Manifest, import_path: &str) -> String {
         let name_q = serde_json::to_string(&s.name).unwrap_or_else(|_| format!("{:?}", s.name));
         let _ = writeln!(
             sentinel_fn,
-            "\tif errors.Is(err, pkg.{}) {{\n\t\treturn {name_q}\n\t}}",
+            "\tif errors.Is(err, pkg.{}) {{\n\t\treturn {name_q}, false\n\t}}",
             s.name
         );
     }
-    sentinel_fn.push_str("\treturn \"\"\n}\n\nvar rustAnythingDynamic = map[string]bool{");
-    for s in sentinels
-        .iter()
-        .filter(|s| s.message.is_none() && s.alias_of.is_none())
-    {
-        let name_q = serde_json::to_string(&s.name).unwrap_or_else(|_| format!("{:?}", s.name));
-        let _ = write!(sentinel_fn, "{name_q}: true, ");
-    }
-    sentinel_fn.push_str("}\n");
+    sentinel_fn.push_str("\treturn \"\", false\n}\n");
     DRIVER_GO
         .replace("IMPORT_PATH", import_path)
         .replace("// CASES\n", &cases)
@@ -2177,15 +2188,12 @@ func diff(cases, out string) {
 			delete(got, "effects_error")
 			legacy++
 		}
-		if s, ok := got["sentinel"].(string); ok && rustAnythingDynamic[s] {
-			var wantS, wantE string
-			json.Unmarshal(c["sentinel"], &wantS)
-			json.Unmarshal(c["error"], &wantE)
-			if e, ok := got["error"].(string); ok && wantS == s {
-				rest, wrapped := strings.CutPrefix(e, s+": ")
-				if e == s || (wrapped && strings.HasSuffix(wantE, ": "+rest)) {
-					got["error"] = c["error"]
-				}
+		// This is evidence from record, never a property the port can assert.
+		delete(got, "sentinel_placeholder")
+		if s, ok := got["sentinel"].(string); ok && got["error"] == s && string(c["sentinel_placeholder"]) == "true" {
+			var wantS string
+			if json.Unmarshal(c["sentinel"], &wantS) == nil && wantS == s {
+				got["error"] = c["error"]
 			}
 		}
 		if e, ok := got["error"]; ok && os.Getenv("RUST_ANYTHING_ERROR_TEXT") == "ignore" {

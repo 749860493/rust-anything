@@ -3052,3 +3052,159 @@ HTTPServer(("127.0.0.1", int(os.environ["PORT"])), Handler).serve_forever()
     assert_eq!(partial.names, ["b"]);
     assert_eq!(partial.unreported, ["a", "c"]);
 }
+
+#[test]
+fn shadow_samples_only_read_requests_under_a_whole_path_and_never_passes_an_empty_sample() {
+    if !common::have("node") {
+        return;
+    }
+    let repo = fixture("ts", "shadow-slice");
+    record(&repo, "node server.js", false);
+    let source = std::fs::read_to_string(repo.join("server.js")).unwrap();
+    let log = repo.join("calls.jsonl");
+    std::fs::write(
+        repo.join("build.js"),
+        source.replace(
+            "const path = req.url",
+            &format!(
+                r#"require("fs").appendFileSync({}, req.method + " " + req.url + "\n");
+    const path = req.url"#,
+                serde_json::to_string(&log).unwrap()
+            ),
+        ),
+    )
+    .unwrap();
+    let run = |paths: &[&str]| {
+        let port = common::fixed_port();
+        let child = common::cli()
+            .args(["app", "shadow"])
+            .arg(&repo)
+            .args([
+                "--listen",
+                &port.to_string(),
+                "--build",
+                "node build.js",
+                "--requests",
+                &paths.len().to_string(),
+                "--sample-every",
+                "2",
+                "--path-prefix",
+                "/div",
+                "--json",
+            ])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        for path in paths {
+            let response = ask(
+                port,
+                &format!("{path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
+            );
+            assert!(response.starts_with("HTTP/1.1"), "{response}");
+        }
+        let out = child.wait_with_output().unwrap();
+        let json: serde_json::Value =
+            serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{out:?}"));
+        (out.status.success(), json)
+    };
+    let (ok, result) = run(&[
+        "GET /div/1/2",
+        "GET /divert",
+        "POST /div/2/3",
+        "GET /div/4/2?q=x",
+        "GET /hello?path=/div",
+        "GET /div/8/1",
+    ]);
+    assert!(ok, "{result}");
+    assert_eq!(result["requests"], 6);
+    assert_eq!(result["eligible"], 3);
+    assert_eq!(result["selected"], 1);
+    assert_eq!(result["compared"], 1);
+    assert_eq!(result["matched"], 1);
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "GET /div/4/2?q=x\n");
+    let (ok, result) = run(&["GET /div/1/2"]);
+    assert!(!ok);
+    assert_eq!(result["compared"], 0);
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "GET /div/4/2?q=x\n");
+    std::fs::remove_dir_all(repo).unwrap();
+}
+
+#[test]
+fn shadow_and_replay_do_not_treat_live_values_as_patterns() {
+    if !common::have("node") {
+        return;
+    }
+    let repo = fixture("ts", "literal-responses");
+    let original = std::fs::read_to_string(repo.join("server.js"))
+        .unwrap()
+        .replace(
+            r#"return send(res, 200, "application/json", JSON.stringify({ message: "hello" }));"#,
+            r#"res.setHeader("x-note", "v[..]");
+               return send(res, 200, TEXT, "line [..]\n...\nend\n");"#,
+        )
+        .replace(
+            r#"path === "/now") {"#,
+            r#"path === "/now") {
+            res.setHeader("x-note", process.hrtime.bigint().toString());"#,
+        );
+    std::fs::write(repo.join("server.js"), &original).unwrap();
+    let build = original
+        .replace("v[..]", "vCHANGED")
+        .replace(r"line [..]\n...\n", r"line changed\nunexpected\n")
+        .replace(
+            r#"res.setHeader("x-note", "vCHANGED");"#,
+            r#"res.setHeader("x-note", "vCHANGED");
+            res.setHeader("x-debug", "optional");
+            res.setHeader("x-extra", "private-header-value");"#,
+        );
+    std::fs::write(repo.join("changed.js"), build).unwrap();
+    record(&repo, "node server.js", false);
+    let hello = app::cases_dir(&repo).join("http/example-001-get-hello.toml");
+    let saved = std::fs::read_to_string(&hello).unwrap();
+    std::fs::write(
+        &hello,
+        saved.replace("optional_headers = []", r#"optional_headers = ["x-debug"]"#),
+    )
+    .unwrap();
+    assert!(replay(&repo, Some("node server.js")).failures.is_empty());
+    let changed = replay(&repo, Some("node changed.js"));
+    let port = common::fixed_port();
+    let shadow = {
+        let repo = repo.clone();
+        std::thread::spawn(move || {
+            rust_anything::app_shadow::shadow(&rust_anything::app_shadow::ShadowOptions {
+                repo: &repo,
+                upstream: None,
+                listen: Some(port),
+                build: "node changed.js",
+                requests: Some(1),
+                timeout_secs: None,
+                keep: false,
+                progress: None,
+            })
+            .unwrap()
+        })
+    };
+    let reply = ask(
+        port,
+        "GET /hello HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    );
+    assert!(reply.contains("line [..]\n...\nend"), "{reply}");
+    let live = shadow.join().unwrap();
+    assert!(!format!("{live:?}").contains("private-header-value"));
+    for failures in [&changed.failures, &live.mismatches] {
+        assert_eq!(failures.len(), 1, "{changed:?} {live:?}");
+        let fields: Vec<_> = failures[0]
+            .problems
+            .iter()
+            .map(|p| p.field.as_str())
+            .collect();
+        assert_eq!(
+            fields,
+            ["header x-note", "header x-extra", "body"],
+            "{changed:?} {live:?}"
+        );
+    }
+    std::fs::remove_dir_all(&repo).unwrap();
+}

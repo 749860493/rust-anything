@@ -1137,6 +1137,7 @@ fn tool_schemas() -> Value {
                 "function": { "type": "string", "description": "Port this hot function instead of the profile's pick." },
                 "lang": { "type": "string", "enum": ["ts", "python", "go", "java", "ruby"], "description": "Detected from the repository when omitted." },
                 "count": { "type": "integer", "description": "Generated cases per function (default 200); fewer come out for untyped parameters, and the outcome says how many were generated and how many captured." },
+                "stop_on_repeat": { "type": "boolean", "description": "Stop on two identical complete replay failures with the same port and binary. Requires agent." },
                 "rounds": { "type": "integer", "description": "Agent turns: the port, then one per failing diff or gate (default 3)." },
                 "min_cases": { "type": "integer", "description": "Recorded cases that did not throw in the original, at least, before the port goes to the agent or is switched on (default 20); the stage is `thin` below it." },
             }, "required": ["root", "command"] },
@@ -2199,16 +2200,19 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             let count = opt_usize(args, "count")?.unwrap_or(200);
             let min_cases = opt_usize(args, "min_cases")?.unwrap_or(crate::go::DEFAULT_MIN_CASES);
             let function = opt_string(args, "function")?;
-            serde_json::to_value(crate::go::go(&crate::go::Options {
-                root: &root,
-                command: &command,
-                lang,
-                agent: agent.as_deref().filter(|a| !a.trim().is_empty()),
-                function: function.as_deref(),
-                count,
-                rounds,
-                min_cases,
-            })?)?
+            serde_json::to_value(crate::go::go_with_repeat_stop(
+                &crate::go::Options {
+                    root: &root,
+                    command: &command,
+                    lang,
+                    agent: agent.as_deref().filter(|a| !a.trim().is_empty()),
+                    function: function.as_deref(),
+                    count,
+                    rounds,
+                    min_cases,
+                },
+                opt_bool(args, "stop_on_repeat")?.unwrap_or(false),
+            )?)?
         }
         "enable" => {
             let crate_dir = std::path::absolute(path("crate")?)?;

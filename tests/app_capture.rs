@@ -306,3 +306,100 @@ fn refuses_remote_targets_invalid_limits_and_existing_destinations() {
     assert!(!new.exists());
     assert!(!root.join("trace.jsonl").exists());
 }
+
+#[test]
+fn inspect_filters_and_counts_without_opening_saved_cases_by_default() {
+    let root = scratch("inspect");
+    let out = root.join("session");
+    let (original, server) = upstream(vec![
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+        "HTTP/1.1 404 Missing\r\nContent-Length: 6\r\n\r\nhidden",
+        "HTTP/1.1 404 Missing\r\nContent-Length: 6\r\n\r\nhidden",
+        "",
+    ]);
+    let (child, addr) = start(&out, original, 4, true);
+    for path in ["/", "/synthetic", "/?token=abc", "/"] {
+        request(addr, &format!("GET {path} HTTP/1.1\r\n\r\n"));
+    }
+    server.join().unwrap();
+    assert!(!child.wait_with_output().unwrap().status.success());
+    let inspect = |args: &[&str]| {
+        common::cli()
+            .args(["app", "inspect"])
+            .arg(&out)
+            .arg("--json")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let result = inspect(&["--method", "get", "--status", "404", "--limit", "1"]);
+    assert!(result.status.success(), "{result:?}");
+    let summary = String::from_utf8(result.stdout).unwrap();
+    for text in ["synthetic", "hidden", "token", "abc"] {
+        assert!(!summary.contains(text));
+    }
+    let report: serde_json::Value = serde_json::from_str(&summary).unwrap();
+    assert_eq!(report["selected"], 2);
+    assert_eq!(report["total"], 4);
+    assert_eq!(report["statuses"]["404"], 2);
+    assert_eq!(report["outcomes"]["sensitive"], 1);
+    assert_eq!(report["rows"].as_array().unwrap().len(), 1);
+    let item = inspect(&["--show-case", "2"]);
+    assert!(item.status.success(), "{item:?}");
+    let detail: serde_json::Value = serde_json::from_slice(&item.stdout).unwrap();
+    assert_eq!(detail["payload"]["response_body"], "hidden");
+    assert!(
+        detail["payload"]["fixture_toml"]
+            .as_str()
+            .unwrap()
+            .contains("/synthetic")
+    );
+    assert!(!inspect(&["--show-case", "3"]).status.success());
+    assert!(!inspect(&["--show-case", "999"]).status.success());
+    let totals = inspect(&["--limit", "0"]);
+    let totals: serde_json::Value = serde_json::from_slice(&totals.stdout).unwrap();
+    assert_eq!(totals["outcomes"]["upstream_error"], 1);
+    assert_eq!(totals["rows"], serde_json::json!([]));
+    let trace = out.join("trace.jsonl");
+    let text = std::fs::read_to_string(&trace).unwrap();
+    std::fs::write(
+        &trace,
+        text.replace("capture-0000000002", "../../untrusted"),
+    )
+    .unwrap();
+    let invalid = inspect(&["--show-case", "2"]);
+    assert!(!invalid.status.success());
+    assert!(!String::from_utf8_lossy(&invalid.stdout).contains("untrusted"));
+}
+
+#[test]
+fn inspect_accepts_custom_statuses_written_by_the_recorder() {
+    let root = scratch("custom");
+    let out = root.join("trace");
+    let custom = "HTTP/1.1 600 Custom\r\nContent-Length: 0\r\n\r\n";
+    let (original, server) = upstream(vec![custom]);
+    let (child, addr) = start(&out, original, 1, false);
+    assert_eq!(request(addr, "GET / HTTP/1.1\r\n\r\n"), custom);
+    assert!(child.wait_with_output().unwrap().status.success());
+    server.join().unwrap();
+    for (args, count) in [
+        (["--limit", "0"], 1),
+        (["--status", "600"], 1),
+        (["--status", "200"], 0),
+    ] {
+        let result = common::cli()
+            .args(["app", "inspect"])
+            .arg(&out)
+            .args(args)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(report["total"], 1);
+        assert_eq!(report["selected"], count);
+        if count == 1 {
+            assert_eq!(report["statuses"]["600"], 1);
+        }
+    }
+}

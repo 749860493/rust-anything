@@ -182,6 +182,18 @@ pub struct LeftOut {
 }
 
 impl DiffOutcome {
+    /// Direct replay is evidence for automatic decisions only if every call
+    /// ran and matched without a known-difference allowance.
+    pub(crate) fn all_replayed(&self) -> bool {
+        self.total > 0
+            && self.passed == self.total
+            && self.failed == 0
+            && self.accepted == 0
+            && self.missing.is_empty()
+            && self.left_out.is_empty()
+            && self.not_rerun == 0
+    }
+
     /// The recorded cases there were to compare: those compared and those left out.
     pub fn available(&self) -> usize {
         self.total + self.left_out.iter().map(|l| l.cases).sum::<usize>()
@@ -1425,7 +1437,13 @@ pub(crate) fn ensure_built(crate_dir: &Path, manifest: &Manifest) -> Result<()> 
 /// The library `diff` loads, when it is older than the crate's sources: a forgotten `build`
 /// would otherwise test the previous port.
 fn stale_build(crate_dir: &Path, manifest: &Manifest) -> Option<PathBuf> {
-    let built = match manifest.kind {
+    let built = replay_artifact(crate_dir, manifest)?;
+    sources_newer_than(crate_dir, &built).then_some(built)
+}
+
+/// The native library the driver loads, even when build returned a package directory.
+pub(crate) fn replay_artifact(crate_dir: &Path, manifest: &Manifest) -> Option<PathBuf> {
+    Some(match manifest.kind {
         Kind::Napi => crate_dir.join(format!("{}.node", manifest.lib_name())),
         Kind::Pyo3 => crate::harness_py::native_file(crate_dir, manifest),
         Kind::Ffi if manifest.language == crate::lang::Lang::Php => {
@@ -1465,8 +1483,7 @@ fn stale_build(crate_dir: &Path, manifest: &Manifest) -> Option<PathBuf> {
             }
         }
         _ => return None,
-    };
-    sources_newer_than(crate_dir, &built).then_some(built)
+    })
 }
 
 /// True when the crate's `Cargo.toml`, `Cargo.lock`, `build.rs` or any `.rs` file under `src/`,
@@ -1965,9 +1982,15 @@ pub fn bench_rows(
         .filter_map(|f| {
             let (old, new) = (original.get(&f.name)?, rust.get(&f.name)?);
             let (o, n) = (old["ns"].as_f64()?, new["ns"].as_f64()?);
+            let cases = old["cases"].as_u64()?;
+            if cases == 0 || new["cases"].as_u64() != Some(cases)
+                || ![o, n, o / n].iter().all(|v| v.is_finite() && *v > 0.0) {
+                eprintln!("bench: omitted {} because the two timings are invalid or cover different case counts", f.name);
+                return None;
+            }
             Some(BenchRow {
                 name: f.name.clone(),
-                cases: usize::try_from(old["cases"].as_u64().unwrap_or(0)).unwrap_or(0),
+                cases: usize::try_from(cases).ok()?,
                 original_ns: o,
                 rust_ns: n,
                 speedup: o / n,
@@ -2028,6 +2051,14 @@ pub fn bench(opts: &BenchOptions) -> Result<Vec<BenchRow>> {
 }
 
 pub fn bench_with(opts: &BenchOptions, counts: bool) -> Result<Vec<BenchRow>> {
+    bench_replay(opts, counts).map(|(rows, _)| rows)
+}
+
+/// `go` needs the full replay verdict even if a failing export has no timing row.
+pub(crate) fn bench_replay(
+    opts: &BenchOptions,
+    counts: bool,
+) -> Result<(Vec<BenchRow>, DiffOutcome)> {
     if opts.min_ms == 0 {
         bail!("`--min-ms` must be at least 1");
     }
@@ -2071,7 +2102,7 @@ pub fn bench_with(opts: &BenchOptions, counts: bool) -> Result<Vec<BenchRow>> {
         row.failing = failing(&row.name, &outcome, &counts);
     }
     crate::gate_settings::save_bench(&crate_dir, stamp, &rows);
-    Ok(rows)
+    Ok((rows, outcome))
 }
 
 fn failing(row: &str, outcome: &DiffOutcome, counts: &BTreeMap<String, (usize, usize)>) -> bool {
@@ -5620,6 +5651,29 @@ writeFileSync(outPath, JSON.stringify(summary, null, 2))
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn all_replayed_requires_every_case_without_exceptions() {
+        let mut d = super::DiffOutcome::default();
+        assert!(!d.all_replayed());
+        d.total = 2;
+        d.passed = 2;
+        assert!(d.all_replayed());
+        d.accepted = 1;
+        assert!(!d.all_replayed());
+        d.accepted = 0;
+        d.not_rerun = 1;
+        assert!(!d.all_replayed());
+        d.not_rerun = 0;
+        d.missing.push("other".into());
+        assert!(!d.all_replayed());
+        d.missing.clear();
+        d.left_out.push(super::LeftOut {
+            cases: 1,
+            why: "not run".into(),
+        });
+        assert!(!d.all_replayed());
+    }
+
     /// The watchdog stops timing at the line the driver writes after its last case; a driver that
     /// wrote another would have its summary timed as part of the last case.
     #[test]
