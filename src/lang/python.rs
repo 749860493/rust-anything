@@ -2487,10 +2487,14 @@ fn visit_imported_uses(
                 {
                     // The assignment target itself is not a read. Its previous
                     // binding is still visible in the right hand expression.
-                    if let Some(left) = node.child_by_field_name("left") {
-                        stack.push(left);
-                    }
                     if let Some(right) = node.child_by_field_name("right") {
+                        // An annotation alone or an identity assignment keeps
+                        // the current binding. Still visit the RHS as a read.
+                        if let Some(left) = node.child_by_field_name("left")
+                            && text(left, source) != text(unwrap_parens(right), source)
+                        {
+                            stack.push(left);
+                        }
                         stack.push(right);
                     }
                     continue;
@@ -5193,6 +5197,35 @@ def clock() -> float: return t.time()
         assert!(blocker("clock").unwrap().contains("time.time"));
         for name in ["shadow", "local", "nested"] {
             assert_eq!(blocker(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn self_assignment_keeps_the_import_binding() {
+        for (assignment, read) in [
+            ("o = o", true),
+            ("o = (o)", true),
+            ("o: object", true),
+            ("o = other", false),
+            ("o = other(o)", false),
+        ] {
+            let source = format!(
+                "def f():\n    import os as o\n    {assignment}\n    return o.getenv('HOME', '')\n"
+            );
+            let (fns, _) = exports("scope.py", &source);
+            assert_eq!(
+                fns[0]
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|s| s.contains("os.getenv")),
+                read,
+                "{assignment}: {fns:?}"
+            );
+            assert_eq!(
+                scan(&source).risks.contains_key(&Risk::SharedState),
+                read,
+                "{assignment}"
+            );
         }
     }
 

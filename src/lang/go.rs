@@ -1386,7 +1386,9 @@ fn nested_write(node: Node, source: &str, param: &str) -> bool {
     let Some(body) = node.child_by_field_name("body") else {
         return false;
     };
-    let mut names = HashMap::from([(param, body.end_byte())]);
+    // A range declaration can temporarily hide an alias of the same name.
+    // Keep both bindings and look up the innermost one still in scope.
+    let mut names = HashMap::from([(param, vec![(body.end_byte(), true)])]);
     let origin = |mut expr: Node| {
         while matches!(
             expr.kind(),
@@ -1404,15 +1406,17 @@ fn nested_write(node: Node, source: &str, param: &str) -> bool {
         if changed {
             return;
         }
-        let tracked = |name: &str| names.get(name).is_some_and(|end| *end > n.start_byte());
+        let tracked = |name: &str| {
+            names
+                .get(name)
+                .and_then(|bindings| bindings.iter().rev().find(|(end, _)| *end > n.start_byte()))
+                .is_some_and(|(_, alias)| *alias)
+        };
         match n.kind() {
             "range_clause" => {
                 // Only the second binding is a value. A declared variable
                 // ends with the loop, while an assigned one may escape it.
-                if n.child_by_field_name("right")
-                    .and_then(origin)
-                    .is_some_and(tracked)
-                    && let Some(left) = n.child_by_field_name("left")
+                if let Some(left) = n.child_by_field_name("left")
                     && let Some(value) = named_children(left)
                         .into_iter()
                         .filter(|v| v.kind() != "comment")
@@ -1420,13 +1424,23 @@ fn nested_write(node: Node, source: &str, param: &str) -> bool {
                     && value.kind() == "identifier"
                     && text(value, source) != "_"
                 {
+                    let alias = n
+                        .child_by_field_name("right")
+                        .and_then(origin)
+                        .is_some_and(tracked);
                     let end = if n.children(&mut n.walk()).any(|op| op.kind() == ":=") {
                         n.parent()
                             .map_or(body.end_byte(), |parent| parent.end_byte())
-                    } else {
+                    } else if alias {
                         body.end_byte()
+                    } else {
+                        // An assignment may not run if the range is empty.
+                        return;
                     };
-                    names.insert(text(value, source), end);
+                    names
+                        .entry(text(value, source))
+                        .or_default()
+                        .push((end, alias));
                 }
             }
             "short_var_declaration" | "assignment_statement" => {
@@ -1437,16 +1451,18 @@ fn nested_write(node: Node, source: &str, param: &str) -> bool {
                     return;
                 };
                 let rhs = named_children(right);
+                let mut aliases = Vec::new();
                 for (i, lhs) in named_children(left).into_iter().enumerate() {
-                    let tracked =
-                        |name: &str| names.get(name).is_some_and(|end| *end > n.start_byte());
                     if lhs.kind() == "index_expression" && origin(lhs).is_some_and(tracked) {
                         changed = true;
                     } else if lhs.kind() == "identifier"
                         && rhs.get(i).and_then(|r| origin(*r)).is_some_and(tracked)
                     {
-                        names.insert(text(lhs, source), body.end_byte());
+                        aliases.push(text(lhs, source));
                     }
+                }
+                for name in aliases {
+                    names.entry(name).or_default().push((body.end_byte(), true));
                 }
             }
             "inc_statement" | "dec_statement" => {

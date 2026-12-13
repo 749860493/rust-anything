@@ -858,7 +858,8 @@ fn effect_names<'a>(params: &'a [Param], bindings: &FormalParameters) -> Vec<&'a
     names
 }
 
-/// A write through any destructured binding changes its parent wire argument.
+/// Rest bindings own shallow copies. Distinguish writes to those copies
+/// from writes through the references shared with the wire argument.
 /// Report each wire name once, in parameter order, even for nested patterns.
 fn observed_ts_effects(
     params: &[Param],
@@ -873,9 +874,23 @@ fn observed_ts_effects(
     {
         return observed_effects(lang, params, code);
     }
+    use oxc_ast_visit::Visit;
+
+    struct RestCopies(Vec<String>);
+    impl<'a> Visit<'a> for RestCopies {
+        fn visit_binding_rest_element(&mut self, rest: &oxc_ast::ast::BindingRestElement<'a>) {
+            if let BindingPattern::BindingIdentifier(id) = &rest.argument {
+                self.0.push(id.name.to_string());
+            } else {
+                self.visit_binding_pattern(&rest.argument);
+            }
+        }
+    }
+    let mut copies = RestCopies(Vec::new());
     let mut names = Vec::new();
     let mut owners = Vec::new();
     for (param, binding) in params.iter().zip(&bindings.items) {
+        copies.visit_binding_pattern(&binding.pattern);
         if matches!(
             param.ts_type.as_str(),
             "string" | "number" | "boolean" | "bigint"
@@ -887,7 +902,7 @@ fn observed_ts_effects(
             owners.push(&param.name);
         }
     }
-    let seen = crate::lang::effects::observed(lang, &names, code);
+    let seen = crate::lang::effects::observed_with_rest(lang, &names, code, &copies.0);
     let mut mutates = Vec::new();
     for (binding, owner) in names.into_iter().zip(owners) {
         if mutates.last() != Some(owner) && seen.mutates.iter().any(|s| s == binding) {
@@ -1654,6 +1669,27 @@ mod tests {
         ] {
             let found = exported_functions("a.ts", source);
             assert!(found[0].warnings.is_empty(), "{source}");
+        }
+    }
+
+    #[test]
+    fn rest_containers_are_copies_but_their_nested_objects_remain_shared() {
+        let fns = exported_functions(
+            "rest.ts",
+            r#"
+            export function own({...copy}: {n:number}): number { copy.n = 7; return copy.n }
+            export const array = ([...copy]: number[]) => { copy.push(1); copy[0] = 2; return copy }
+            export function nested({...copy}: any) { copy.obj.n = 7; return copy }
+            export const indexed = ([...copy]: any[]) => { copy[0].n = 7; return copy }
+            export function shared({obj}: any) { obj.n = 7; return obj }
+        "#,
+        );
+        assert_eq!(fns.len(), 5);
+        for f in &fns[..2] {
+            assert!(f.mutates.is_empty(), "{f:?}");
+        }
+        for f in &fns[2..] {
+            assert_eq!(f.mutates, ["arg0"], "{f:?}");
         }
     }
 

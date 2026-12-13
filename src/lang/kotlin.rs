@@ -688,6 +688,37 @@ fn implicit_argument(lambda: Node, source: &str) -> bool {
     let Some(callee) = named_children(call).into_iter().next() else {
         return false;
     };
+    // The trailing lambda in repeat(n) { ... } attaches to a call_expression.
+    // A local declaration or a non-standard import can change its arity.
+    let target = if callee.kind() == "call_expression" {
+        named_children(callee).into_iter().next().unwrap_or(callee)
+    } else {
+        callee
+    };
+    match text(target, source) {
+        "kotlin.repeat" => return true,
+        "repeat" => {
+            return !std::iter::successors(lambda.parent(), |n| n.parent()).any(|scope| {
+                named_children(scope)
+                    .into_iter()
+                    .any(|item| match item.kind() {
+                        "function_declaration" | "property_declaration" => {
+                            declared_name(item, source).as_deref() == Some("repeat")
+                        }
+                        "function_value_parameters" | "lambda_parameters" => named_children(item)
+                            .into_iter()
+                            .any(|p| declared_name(p, source).as_deref() == Some("repeat")),
+                        "import" => {
+                            let path = text(item, source).trim_end_matches(';').trim();
+                            !path.ends_with(" kotlin.repeat")
+                                && (path.ends_with(".repeat") || path.ends_with(" as repeat"))
+                        }
+                        _ => false,
+                    })
+            });
+        }
+        _ => {}
+    }
     // A bare map or a method on an unknown receiver may take () -> T.
     // Infer the collection overload only for a known collection receiver.
     if callee.kind() != "navigation_expression" {
@@ -3294,6 +3325,32 @@ fun three(): Long = run { it }
             assert!(
                 f.blocker.as_deref().is_some_and(|b| b.contains("clock")),
                 "{fns:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn standard_repeat_binds_its_index_but_custom_repeat_does_not() {
+        for (declaration, stateful) in [
+            ("", false),
+            (
+                "private fun repeat(n: Int, block: () -> Unit) { block() }",
+                true,
+            ),
+            ("import custom.repeat", true),
+        ] {
+            let src = format!(
+                "{declaration}\nvar it = 10\nfun total(n: Int): Int {{ var sum = 0; repeat(n) {{ sum += it }}; return sum }}"
+            );
+            let fns = exports("Sum.kt", &src);
+            let total = fns.iter().find(|f| f.name == "total").unwrap();
+            assert_eq!(
+                total
+                    .blocker
+                    .as_deref()
+                    .is_some_and(super::super::holds_state),
+                stateful,
+                "{src}: {fns:?}"
             );
         }
     }

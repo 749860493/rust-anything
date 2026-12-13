@@ -132,6 +132,7 @@ func Read(b Bytes) int { return len(b) }
 func Size(c Count) Count { return c }
 func CycleSize(c Cycle) int { return len(c) }
 func Put(m M) { m["x"] = nil }
+func PutFlat(m map[string]string) { m["x"] = "ok" }
 "#;
     let out = rust_anything::lang::go::exports("api.go", code);
     assert_eq!(out[0].params[0].ts_type, "string[]");
@@ -139,8 +140,18 @@ func Put(m M) { m["x"] = nil }
     assert_eq!(out[1].returns, "Record<string, string[]>");
     assert_eq!(out[1].params[0].native_type.as_deref(), Some("M"));
     let put = out.iter().find(|f| f.name == "Put").unwrap();
-    assert!(put.blocker.is_none(), "{put:?}");
+    // Go copy-back rebuilds the whole map. Replacing even one entry
+    // would detach caller-held aliases to slices at untouched keys.
+    assert!(
+        put.blocker
+            .as_deref()
+            .is_some_and(|why| why.contains("nested container")),
+        "{put:?}"
+    );
     assert_eq!(put.mutates, ["m"]);
+    let flat = out.iter().find(|f| f.name == "PutFlat").unwrap();
+    assert_eq!(flat.blocker, None, "{flat:?}");
+    assert_eq!(flat.mutates, ["m"]);
     for (f, reason) in out[2..5]
         .iter()
         .zip(["base64", "unsigned", "refers to itself"])
@@ -314,6 +325,30 @@ func ViaAlias(a Rows) { row := a[0]; row[0] = 7 }
             "{f:?}"
         );
     }
+}
+
+#[test]
+fn range_shadowing_preserves_outer_aliases_and_expires_inner_ones() {
+    let src = r#"package p
+type Rows [][]int
+func Set(xs Rows) { row := xs[0]; for _, row := range xs { _ = row }; row[0] = 7 }
+func Nested(xs Rows) { for _, row := range xs { for _, row := range xs { _ = row }; row[0]++ } }
+func Other(xs Rows, ys Rows) { row := xs[0]; for _, row := range ys { row[0] = 7 }; _ = row }
+func Read(xs Rows) int { row := []int{1}; for _, row := range xs { _ = row }; row[0]++; return row[0] }
+"#;
+    let out = rust_anything::lang::go::exports("api.go", src);
+    assert_eq!(out.len(), 4);
+    for (f, param) in out.iter().zip(["xs", "xs", "ys"]) {
+        assert!(
+            f.blocker
+                .as_deref()
+                .is_some_and(|why| why.contains("nested container")),
+            "{f:?}"
+        );
+        assert_eq!(f.mutates, [param], "{f:?}");
+    }
+    assert_eq!(out[3].blocker, None);
+    assert!(out[3].mutates.is_empty());
 }
 
 #[test]

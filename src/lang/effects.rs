@@ -1447,7 +1447,7 @@ fn find_all_in_prefix<'a>(
                                     call.strip_prefix(method).is_some_and(|args| {
                                         args.is_empty()
                                             || args.starts_with(char::is_whitespace)
-                                            || args.starts_with(['(', ';', ')'])
+                                            || args.starts_with(['(', ';', ')', ',', ']', '}'])
                                     })
                                 })
                         })
@@ -1622,6 +1622,25 @@ fn after_brackets(s: &str) -> Option<&str> {
 
 /// The parameter whose object `code` changes in place, if any.
 fn mutated_param(lang: Lang, params: &[&str], code: &str) -> Option<String> {
+    mutation(lang, params, code, false)
+}
+
+/// A JS rest binding owns a shallow copy. Only a second access can reach a
+/// location shared with the caller, e.g. copy.item.n or copy[0].push(...).
+fn through_rest_copy(after: &str) -> Option<&str> {
+    let after = after.trim_start();
+    let tail = if let Some(member) = after.strip_prefix('.') {
+        member.trim_start().trim_start_matches(is_ident)
+    } else if after.starts_with('[') {
+        after_brackets(after)?
+    } else {
+        return None;
+    };
+    let tail = tail.trim_start();
+    tail.starts_with(['.', '[']).then_some(tail)
+}
+
+fn mutation(lang: Lang, params: &[&str], code: &str, rest_copy: bool) -> Option<String> {
     let sigil = matches!(lang, Lang::Php | Lang::Powershell);
     let fold = lang == Lang::Powershell;
     let hay = if fold {
@@ -1647,6 +1666,14 @@ fn mutated_param(lang: Lang, params: &[&str], code: &str) -> Option<String> {
             if after.chars().next().is_some_and(is_ident) {
                 continue;
             }
+            let after = if rest_copy {
+                let Some(nested) = through_rest_copy(after) else {
+                    continue;
+                };
+                nested
+            } else {
+                after
+            };
             // `p.method(`, `p->field =`, `p.field =`, `p.a.b +=`
             let member = after
                 .strip_prefix('.')
@@ -1713,7 +1740,10 @@ fn mutated_param(lang: Lang, params: &[&str], code: &str) -> Option<String> {
         }
         // `del p[0]`, `delete p.x`, `unset($p[0])`
         for pat in [format!("del {needle}"), format!("delete {needle}")] {
-            if find_all(lang, &hay, &pat).any(|at| !hay[at + pat.len()..].starts_with(is_ident)) {
+            if find_all(lang, &hay, &pat).any(|at| {
+                let after = &hay[at + pat.len()..];
+                !after.starts_with(is_ident) && (!rest_copy || through_rest_copy(after).is_some())
+            }) {
                 return found("deletes from it".into());
             }
         }
@@ -1909,6 +1939,15 @@ fn call_text(code: &str, at: usize) -> &str {
 
 /// What `code` (a top-level function of a language that [`observes`]) changes and prints.
 pub fn observed(lang: Lang, params: &[&str], code: &str) -> Observed {
+    observed_with_rest(lang, params, code, &[])
+}
+
+pub(crate) fn observed_with_rest(
+    lang: Lang,
+    params: &[&str],
+    code: &str,
+    copies: &[String],
+) -> Observed {
     if !observes(lang) {
         return Observed::default();
     }
@@ -1918,7 +1957,10 @@ pub fn observed(lang: Lang, params: &[&str], code: &str) -> Observed {
     let params: &[&str] = if lang == Lang::Php { &[] } else { params };
     let mutates = params
         .iter()
-        .filter(|p| !p.is_empty() && mutated_param(lang, &[**p], &code).is_some())
+        .filter(|p| {
+            !p.is_empty()
+                && mutation(lang, &[**p], &code, copies.iter().any(|name| name == **p)).is_some()
+        })
         .map(|p| (*p).to_string())
         .collect();
     let prints = stdout_printers(lang)
@@ -6362,6 +6404,8 @@ end
             "$stdout << x",
             "$stdout.write(x)",
             "$stdout. puts(x)",
+            "[$stdout.puts, x]",
+            "[x, $stdout.puts]",
             "$stdout . print x",
             "$stdout.\tprintf(x)",
             "$stdout. write(x)",
@@ -6375,6 +6419,8 @@ end
             "$stdout",
             "$stdout_orig.puts(x)",
             "$stdout. puts_more(x)",
+            "[$stdout, x]",
+            "[$stdout.puts_more, x]",
             "$stdout. read(x)",
             "$stderr.puts(x)",
             "$stdout.puts(x); $counter",

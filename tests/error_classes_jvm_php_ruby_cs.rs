@@ -1053,6 +1053,15 @@ class FrozenError(OSError):
     def __setattr__(self, name, value):
         raise AttributeError("read-only")
 
+class PathError(FrozenError):
+    @property
+    def filename(self):
+        return self.path
+
+    @filename.setter
+    def filename(self, value):
+        object.__setattr__(self, "path", value)
+
 class RewrittenError(Exception):
     def __init__(self, n):
         super().__init__("bad", n)
@@ -1106,13 +1115,19 @@ def parse(n: int) -> int:
 import sys, pickle
 sys.path[:0] = sys.argv[1:]
 import pkg_errors_rs as m
-from pkg.parser import ParseError, Bad, FrozenError
+from pkg.parser import ParseError, Bad, FrozenError, PathError
 import json
 from pkg_errors_rs import _native
 frozen = _native._replay_error(json.dumps({"$error": {"type": "pkg.parser.FrozenError",
-    "message": "missing", "args": [2, "missing"], "filename": "first", "filename2": "second"}}))
+    "message": "missing", "args": [2, "missing"], "filename": "first", "filename2": "second",
+    "winerror": 5}}))
 assert type(frozen) is FrozenError
-assert (frozen.filename, frozen.filename2) == ("first", "second")
+assert (frozen.filename, frozen.filename2, frozen.winerror) == ("first", "second", 5)
+path = _native._replay_error(json.dumps({"$error": {"type": "pkg.parser.PathError",
+    "message": "missing", "args": [2, "missing"], "filename": "first"}}))
+assert type(path) is PathError
+assert path.filename == path.path == "first"
+assert str(path) == str(PathError(2, "missing"))
 try:
     m.parse(2)
 except ParseError as e:

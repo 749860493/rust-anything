@@ -510,10 +510,20 @@ fn encoded_error(message: &str) -> Option<PyErr> {
             if value.is_instance_of::<pyo3::exceptions::PyOSError>() {
                 for key in ["filename", "filename2", "winerror"] {
                     if let Some(v) = error.get(key) {
-                        // An inherited OSError constructor can set these fields even
-                        // if a subclass forbids ordinary attribute assignment.
-                        builtins.getattr("OSError").ok()?.getattr(key).ok()?
-                            .call_method1("__set__", (&value, pyconv::to_py(py, v).ok()?)).ok()?;
+                        // Resolve the actual field without running getters or
+                        // __setattr__. A subclass may override a slot with a property.
+                        let lookup = py.import("inspect").ok()?.getattr("getattr_static").ok()?;
+                        let field = lookup.call1((value.get_type(), key, py.None())).ok()?;
+                        let setter = lookup.call1((field.get_type(), "__set__", py.None())).ok()?;
+                        let restored = pyconv::to_py(py, v).ok()?;
+                        if setter.is_none() {
+                            // On Unix, winerror can be an ordinary instance attribute.
+                            builtins.getattr("BaseException").ok()?.getattr("__dict__").ok()?
+                                .get_item("__dict__").ok()?.call_method1("__get__", (&value,)).ok()?
+                                .set_item(key, restored).ok()?;
+                        } else {
+                            setter.call1((&field, &value, restored)).ok()?;
+                        }
                     }
                 }
             }

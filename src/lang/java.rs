@@ -1295,6 +1295,22 @@ fn java_locals<'a>(method: Node, source: &'a str) -> Vec<(&'a str, std::ops::Ran
     locals
 }
 
+/// Read a qualified owner from syntax, ignoring trivia around the dots.
+/// Calls, subscripts and other expressions cannot be class names.
+fn field_owner(mut node: Node, source: &str) -> Option<String> {
+    let mut names = Vec::new();
+    while node.kind() == "field_access" {
+        names.push(text(node.child_by_field_name("field")?, source));
+        node = node.child_by_field_name("object")?;
+    }
+    if !matches!(node.kind(), "identifier" | "this") {
+        return None;
+    }
+    names.push(text(node, source));
+    names.reverse();
+    Some(names.join("."))
+}
+
 fn field_reads<'a>(
     body: Node,
     source: &'a str,
@@ -1322,8 +1338,10 @@ fn field_reads<'a>(
                 let Some(object) = parent.child_by_field_name("object") else {
                     return;
                 };
-                let owner = text(object, source);
-                if local(owner.split('.').next().unwrap_or(owner)) {
+                let Some(owner) = field_owner(object, source) else {
+                    return;
+                };
+                if local(owner.split('.').next().unwrap_or(&owner)) {
                     return;
                 }
                 if owner == "this" {
@@ -1332,7 +1350,7 @@ fn field_reads<'a>(
                     scopes.iter().rposition(|s| {
                         s.owner == owner
                             || s.owner
-                                .strip_suffix(owner)
+                                .strip_suffix(&owner)
                                 .is_some_and(|head| head.ends_with('.'))
                     })
                 }
@@ -2321,6 +2339,26 @@ public class Outer {
             );
             assert_eq!(fns[1].blocker, None, "{fns:?}");
         }
+    }
+
+    #[test]
+    fn qualified_initializer_ignores_trivia_but_respects_local_owners() {
+        let src = r#"package demo;
+public class T {
+  static final int VALUE = Registry.getInstance().value();
+  static final int COPY = demo /* package */ . T . VALUE;
+  public static int read() { return demo . T . COPY; }
+  public static int local() { Holder demo = new Holder(); return demo . T . VALUE; }
+}"#;
+        let fns = exports("demo/T.java", src);
+        assert!(
+            fns[0]
+                .blocker
+                .as_deref()
+                .is_some_and(|b| b.contains("static field")),
+            "{fns:?}"
+        );
+        assert_eq!(fns[1].blocker, None, "{fns:?}");
     }
 
     #[test]

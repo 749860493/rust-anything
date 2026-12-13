@@ -907,7 +907,7 @@ fn pragma_pack_ranges(source: &str) -> Vec<(usize, usize)> {
                 });
                 active = active.filter(|_| condition != Some(false));
             }
-            "elif" | "else" => {
+            "elif" | "elifdef" | "elifndef" | "else" => {
                 if let Some(frame) = branches.last_mut() {
                     frame.completed = Packing::join(frame.completed, active);
                     active = frame.remaining.filter(|_| condition != Some(false));
@@ -2369,6 +2369,8 @@ int same(struct T p) { struct T { int x; }; return p.x; }
     #[test]
     fn pack_state_is_joined_across_feasible_branches() {
         for directives in [
+            "#if 0\n#elifdef FEATURE\n#pragma pack(1)\n#endif",
+            "#if 0\n#elifndef FEATURE\n#pragma pack(1)\n#endif",
             "#if FEATURE\n#pragma pack(push, 1)\n#else\n#pragma pack(pop)\n#endif",
             "#ifdef A\n#if B\n#pragma pack(1)\n#endif\n#elif 0\n#pragma pack()\n#endif",
             "#pragma pack(2)\n#if FEATURE\n#pragma pack()\n#endif",
@@ -2389,6 +2391,8 @@ int same(struct T p) { struct T { int x; }; return p.x; }
         for directives in [
             "#if 0\n#pragma pack(1)\n#endif",
             "#if FEATURE\n#pragma pack(push, 1)\n#pragma pack(pop)\n#else\n#pragma pack()\n#endif",
+            "#if 1\n#elifdef FEATURE\n#pragma pack(1)\n#endif",
+            "#if 1\n#elifndef FEATURE\n#pragma pack(1)\n#endif",
             "#if 1\n#pragma pack()\n#elif FEATURE\n#pragma pack(1)\n#endif",
         ] {
             let src = format!("{directives}\nstruct S {{char c; int n;}};");
