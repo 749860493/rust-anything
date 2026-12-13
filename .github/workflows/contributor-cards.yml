@@ -3,6 +3,10 @@ name: contributor cards
 on:
   push:
     branches: [main]
+  pull_request:
+    paths:
+      - .github/contributor-cards/**
+      - .github/workflows/contributor-cards.yml
   workflow_dispatch:
     inputs:
       pr:
@@ -17,7 +21,20 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  test:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+      - name: Test contributor-card refresh
+        run: python3 -m unittest discover -s .github/contributor-cards -p 'test_*.py' -v
+
   cards:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -46,8 +63,6 @@ jobs:
           ref: contributors
           path: branch
           persist-credentials: false
-      - name: Test contributor-card refresh
-        run: python3 -m unittest discover -s base/.github/contributor-cards -p 'test_*.py' -v
       - name: Install fonts
         run: |
           sudo apt-get update -q
