@@ -11,7 +11,7 @@ Passing `diff` means the port matches every recorded case. Coverage tells you wh
 
 The `coverage` command inspects the inputs already in a unit's recording. It reports input shapes, duplicates, class calls and error counts; it does not execute the port or measure source lines.
 
-After completing the [first-port recording walkthrough](/docs/examples/first-port), inspect its inputs with:
+After completing the [first-port recording walkthrough](https://github.com/erkamyaman/rust-anything/blob/main/docs/examples/first-port.md), inspect its inputs with:
 
 ```sh
 rust-anything coverage rust/check-rs
