@@ -53,6 +53,12 @@ without \`--lang\` or a workload command.`,
   parse from the recorded description. Other languages check text under \`record --messages\`.
   A mismatch only in the text is labelled \`error wording only\`.`,
 
+  'cli-batch-sweep': `For a trusted JS/TS N-API port with a generated batch, use a recording where only the batch
+parameter varies. Run \`rust-anything bench <crate> --batch-sweep <function> --json\` to find
+the smallest tested batch size with a sustained win. Choose sizes with \`--batch-sizes <sizes>\`
+or use the defaults. MCP \`bench\` accepts \`batch_sweep\` and \`batch_sizes\`. A mismatch stops the
+sweep. This experiment does not replace the scalar benchmark or approve activation.`,
+
   'cli-batch-types': `- Items and other arguments: numbers, booleans and strings. The same types work for results.
   Ruby also accepts JSON values, and N-API can return \`Vec<u16>\`. C, PHP, C#, PowerShell
   and Swift refuse \`bridge --batch\`.`,

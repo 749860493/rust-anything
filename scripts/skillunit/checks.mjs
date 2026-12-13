@@ -100,6 +100,17 @@ unit('cli-error-matching', skill, { record: ['--messages', '--no-messages'] }, (
   assert.match(text, /--no-messages.*sentinels.*Swift.*parse/);
 });
 
+unit('cli-batch-sweep', skill, { bench: ['--batch-sweep', '--batch-sizes', '--json'] }, (text) => {
+  assert.match(text, /generated batch.*only the batch parameter varies/);
+  assert.match(text, /`batch_sweep` and `batch_sizes`/);
+  assert.match(text, /does not replace the scalar benchmark/);
+  const tool = read('src/mcp.rs').split('"name": "bench"')[1]?.split('"name": "')[0];
+  assert.ok(tool, 'MCP bench tool missing');
+  for (const name of ['batch_sweep', 'batch_sizes']) {
+    assert.ok(tool.includes(`"${name}": { "type": "string"`), `bench missing ${name}`);
+  }
+});
+
 unit('cli-batch-types', skill, { bridge: ['--batch'] }, (text) => {
   assert.match(read('src/codegen_batch.rs'), /const RESULTS:[^;]*"Vec<u16>"/);
   assert.match(text, /N-API can return `Vec<u16>`/);

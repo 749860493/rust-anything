@@ -284,6 +284,14 @@ dominates per function (allocations per call, and the original's regex, Date, JS
 `--instructions` counts instructions with callgrind on Linux. `bench --baseline` times a TS/JS
 original before there is a port.
 
+<!-- skillunit:start cli-batch-sweep -->
+For a trusted JS/TS N-API port with a generated batch, use a recording where only the batch
+parameter varies. Run `rust-anything bench <crate> --batch-sweep <function> --json` to find
+the smallest tested batch size with a sustained win. Choose sizes with `--batch-sizes <sizes>`
+or use the defaults. MCP `bench` accepts `batch_sweep` and `batch_sizes`. A mismatch stops the
+sweep. This experiment does not replace the scalar benchmark or approve activation.
+<!-- skillunit:end cli-batch-sweep -->
+
 `diff` groups the mismatches into distinct differences (fix the largest group first) and names
 where each first differs (`at`: the channel, the JSON path, the character). `diff --group <id>
 --show 5` prints the mismatches of one difference, and `.rust-anything/last-diff.json` keeps a few
