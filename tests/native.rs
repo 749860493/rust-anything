@@ -2929,6 +2929,7 @@ fn batch_sweep_checks_real_calls_and_keeps_scalar_evidence_separate() {
     assert_eq!(report["schema"], "rust-anything/batch-sweep@1");
     assert_eq!(report["cases"], 5);
     assert_eq!(report["parameter"], "b");
+    assert_eq!(report["original_file"], "src/add.ts");
     assert_eq!(report["rows"][0]["tail"], 1);
     assert_eq!(report["rows"][1]["samples"].as_array().unwrap().len(), 5);
     assert_eq!(std::fs::read(&scalar).unwrap(), b"existing scalar result");
@@ -2936,10 +2937,26 @@ fn batch_sweep_checks_real_calls_and_keeps_scalar_evidence_separate() {
     let wrapper = dir.join("index.cjs");
     let source = std::fs::read_to_string(&wrapper).unwrap();
     // A replacement computing exactly the right answers in JS is not a Rust benchmark.
-    std::fs::write(
-        &wrapper,
-        "module.exports.AddBatch = class { constructor(xs) { this.xs = xs } run(a) { return this.xs.map(x => a+x) } }",
-    ).unwrap();
+    let stand_in = "module.exports.AddBatch = class { constructor(xs) { this.xs = xs } run(a) { return this.xs.map(x => a+x) } }";
+    #[cfg(unix)]
+    {
+        let unit = rust_anything::bridge::Manifest::load(&dir).unwrap();
+        let addon = dir.join(format!("{}.node", unit.lib_name()));
+        let backup = dir.join("real.node");
+        let stub = dir.join("stand-in.cjs");
+        std::fs::write(&stub, stand_in).unwrap();
+        std::fs::rename(&addon, &backup).unwrap();
+        std::os::unix::fs::symlink(&stub, &addon).unwrap();
+        let output = bench();
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("regular file"),
+            "{output:?}"
+        );
+        std::fs::remove_file(&addon).unwrap();
+        std::fs::rename(backup, &addon).unwrap();
+    }
+    std::fs::write(&wrapper, stand_in).unwrap();
     let output = bench();
     assert!(!output.status.success());
     assert!(

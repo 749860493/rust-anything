@@ -323,7 +323,9 @@ export default function Verify() {
           </div>
         </section>
 
-        <CurveProof />\n\n        <section className="section" aria-labelledby="gate">
+        <CurveProof />
+
+        <section className="section" aria-labelledby="gate">
           <div className="wrap">
             <Head
               id="gate"

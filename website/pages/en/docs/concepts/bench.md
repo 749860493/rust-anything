@@ -26,6 +26,11 @@ rust-anything bench --batch-sweep score
 rust-anything bench --batch-sweep score --batch-sizes 1,2,5,10,20 --json
 ```
 
+The report names the JavaScript baseline in `original_file`. The sweep imports
+that source file from the bridge manifest. If you recorded a compiled entry
+point with `record --module`, verify that the reported file is the one you
+want to time.
+
 The sweep needs a current build and a fingerprinted recording. It uses all calls
 to the selected function in recorded order. Only the batch parameter can vary.
 Supply every argument, use numbers, booleans or strings, and keep only successful

@@ -24,7 +24,18 @@ all three independent sweeps. Rust won 2 of 15 pairs at 20 and 14 of 15 at 50.
 We did not test the sizes between them. A different workload or machine can move
 that threshold.
 
-| Curves per call | Run 1 | Run 2 | Run 3 | Faster pairs |\n| ---: | ---: | ---: | ---: | ---: |\n| 1 | 0.20× | 0.24× | 0.20× | 0 / 15 |\n| 2 | 0.33× | 0.34× | 0.32× | 0 / 15 |\n| 5 | 0.60× | 0.58× | 0.59× | 0 / 15 |\n| 10 | 0.75× | 0.79× | 0.75× | 0 / 15 |\n| 20 | 0.96× | 0.92× | 0.97× | 2 / 15 |\n| 50 | 1.27× | 1.14× | 1.11× | 14 / 15 |\n| 100 | 1.18× | 1.16× | 1.17× | 15 / 15 |\n| 200 | 1.20× | 1.21× | 1.21× | 15 / 15 |\n| 300 | 1.22× | 1.23× | 1.22× | 15 / 15 |\n| 600 | 1.24× | 1.23× | 1.22× | 15 / 15 |
+| Curves per call | Run 1 | Run 2 | Run 3 | Faster pairs |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 0.20× | 0.24× | 0.20× | 0 / 15 |
+| 2 | 0.33× | 0.34× | 0.32× | 0 / 15 |
+| 5 | 0.60× | 0.58× | 0.59× | 0 / 15 |
+| 10 | 0.75× | 0.79× | 0.75× | 0 / 15 |
+| 20 | 0.96× | 0.92× | 0.97× | 2 / 15 |
+| 50 | 1.27× | 1.14× | 1.11× | 14 / 15 |
+| 100 | 1.18× | 1.16× | 1.17× | 15 / 15 |
+| 200 | 1.20× | 1.21× | 1.21× | 15 / 15 |
+| 300 | 1.22× | 1.23× | 1.22× | 15 / 15 |
+| 600 | 1.24× | 1.23× | 1.22× | 15 / 15 |
 
 Each column gives the median of five paired JS time / Rust time ratios. Every
 trial uses the same 600 calls in order. Each size starts with warmup, then
@@ -32,6 +43,10 @@ alternates which side runs first. Each side runs for at least 300 ms total per
 size. The timing includes packing and result validation with `Object.is` on
 every pass. The earlier 1.34× measurement used a checksum during timing and
 validated before and after. Those timings belong to separate experiments.
+
+The archived timings use Git blob `8a7e03d65384af5ab809bb6211f17a68adb7e19b`
+for `src/batch_sweep.mjs`. The current driver adds a check for unordered
+or duplicate sizes when summarizing saved results. The timing loop is unchanged.
 
 The [shared sweep driver](../../../src/batch_sweep.mjs) requires at least 4 of 5
 wins and a median ratio of at least 1.05 at the selected size and each larger
@@ -84,9 +99,12 @@ The full library reproduced 4,812 of 4,812 recorded outputs through the adapter.
 
 ## Reproduce
 
-Use the two pinned checkouts above and a Rust Anything build with `contract` support. Run the [verification script](https://github.com/erkamyaman/three-rs/blob/6b2b96501e5bd5c6db78f831cb86102bdad4530c/tools/verify/run.sh) in the trusted Three-rs checkout. Use the printed evidence directory for `VERIFY_DIR`. Set `BENCH_DIR` to the folder containing [batch.mjs](batch.mjs) and [batch.Cargo.lock](batch.Cargo.lock).
+Use the two pinned checkouts above. To reproduce the recording, build Rust Anything at [the development revision with `contract` support](https://github.com/erkamyaman/rust-anything/tree/478d7b0ee5d2e85c8895e4bfdd415bd41f547411). The published 5.3.1 package lacks this command. Run the [verification script](https://github.com/erkamyaman/three-rs/blob/6b2b96501e5bd5c6db78f831cb86102bdad4530c/tools/verify/run.sh) in the trusted Three-rs checkout. Use the printed evidence directory for `VERIFY_DIR`. Set `BENCH_DIR` to the folder containing [batch.mjs](batch.mjs) and [batch.Cargo.lock](batch.Cargo.lock).
 
 ```sh
+cargo install --locked --git https://github.com/erkamyaman/rust-anything --rev 478d7b0ee5d2e85c8895e4bfdd415bd41f547411 --root "$PWD/target/ra-bench" rust-anything
+export PATH="$PWD/target/ra-bench/bin:$PATH"
+export RUST_ANYTHING="$PWD/target/ra-bench/bin/rust-anything"
 export THREE_JS_DIR=/path/to/three.js
 export BENCH_DIR=/path/to/benchmark-folder
 sh tools/verify/run.sh

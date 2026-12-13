@@ -36,6 +36,7 @@ pub struct Report {
     pub schema: String,
     pub function: String,
     pub parameter: String,
+    pub original_file: String,
     pub machine: bench::Machine,
     pub notes: Vec<String>,
     #[serde(flatten)]
@@ -47,6 +48,7 @@ impl Report {
         let t = &self.timings;
         let mut lines = bench::machine_lines(&self.machine);
         lines.extend(self.notes.iter().cloned());
+        lines.push(format!("JavaScript baseline from {}", self.original_file));
         lines.push(format!(
             "{} over {} recorded calls, batching {}. Includes construction, packing and readback.",
             self.function, t.cases, self.parameter
@@ -103,8 +105,24 @@ pub fn run(opts: &BenchOptions, function: &str, list: Option<&str>) -> Result<Re
     );
     let batch = manifest.batches.iter().find(|b| b.function == function)
         .with_context(|| format!("no generated batch for `{function}`. Add one with `rust-anything refresh {} --batch {function}:<parameter>` and rebuild", crate::app::cli_path(&dir)))?;
+    let mut exports = manifest.exports.iter().filter(|f| f.name == function);
+    let original = exports
+        .next()
+        .context("missing batch function in the manifest")?;
+    ensure!(
+        exports.next().is_none(),
+        "ambiguous batch function in the manifest"
+    );
     let addon = format!("{}.node", manifest.lib_name());
     let snapshot = || {
+        // Node resolves symlinks before selecting a loader. A .node symlink
+        // can lead to a .cjs file that implements the whole batch in JS.
+        for name in ["index.cjs", addon.as_str()] {
+            ensure!(
+                dir.join(name).symlink_metadata().is_ok_and(|m| m.is_file()),
+                "batch sweeps need a regular file for {name}. Run refresh and rebuild"
+            );
+        }
         let mut files = contract::FILES.to_vec();
         files.extend(["index.cjs", "src/port.rs", &addon]);
         contract::fingerprint(&dir, &files)
@@ -118,11 +136,10 @@ pub fn run(opts: &BenchOptions, function: &str, list: Option<&str>) -> Result<Re
     let (loader, expected) = crate::bridge::loader_file(&manifest, &api);
     let loader = dir.join(loader);
     ensure!(
-        loader.symlink_metadata().is_ok_and(|m| m.is_file())
-            && std::fs::read_to_string(&loader)
-                .context("reading index.cjs")?
-                .replace("\r\n", "\n")
-                == expected,
+        std::fs::read_to_string(&loader)
+            .context("reading index.cjs")?
+            .replace("\r\n", "\n")
+            == expected,
         "batch sweeps require the generated index.cjs. Save any changes, then run `rust-anything refresh` and rebuild"
     );
     let (_, invalid) = super::check_recorded(&dir.join(CASES))?;
@@ -184,6 +201,7 @@ pub fn run(opts: &BenchOptions, function: &str, list: Option<&str>) -> Result<Re
         schema: crate::state::schema("batch-sweep"),
         function: function.into(),
         parameter: batch.param.clone(),
+        original_file: original.file.clone(),
         machine,
         notes: verified.notes,
         timings,

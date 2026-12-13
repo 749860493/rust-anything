@@ -27,6 +27,7 @@ for (const width of [320, 1360]) {
   test(`inspect the Three-rs curve sweep at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 850 })
     await page.goto('/verify#three-rs')
+    await expect(page.locator('body')).not.toContainText('\\n\\n')
     const table = page.getByRole('table', { name: 'Rust batch throughput relative to Three.js' })
     await expect(table.getByRole('rowheader')).toHaveCount(10)
     await expect(table.locator('tr').filter({ has: page.getByRole('rowheader', { name: '50', exact: true }) })).toContainText('14 / 15')

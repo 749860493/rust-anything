@@ -43,6 +43,17 @@ function measureSweep(pass, cases, targetNs) {
 // Pair each speedup with its own baseline, so background load in one trial
 // cannot turn an unrelated pair of measurements into a win.
 export function summarizeSweep(cases, observations) {
+  // Raw observations can also come from a saved experiment. A suffix of
+  // faster sizes is meaningful only in strictly increasing size order.
+  if (!Number.isSafeInteger(cases) || cases < 1 || !Array.isArray(observations) ||
+      !observations.length || observations.length > 16)
+    throw new RangeError('expected a positive case count and 1 to 16 observations')
+  let previous = 0
+  for (const row of observations) {
+    if (!Number.isSafeInteger(row?.size) || row.size <= previous || row.size > cases)
+      throw new RangeError('expected strictly increasing batch sizes within the case count')
+    previous = row.size
+  }
   const median = values => values.sort((a, b) => a - b)[2]
   const rows = observations.map(({size, samples}) => {
     const positive = n => n > 0 && Number.isFinite(n)

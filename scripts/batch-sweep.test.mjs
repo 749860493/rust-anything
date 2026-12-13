@@ -28,6 +28,9 @@ test('only a sustained crossover qualifies, with both trial wins and median spee
   assert.equal(summarizeSweep(21, [fast, noisy]).recommended_size, null)
   assert.equal(summarizeSweep(21, [fast, marginal]).recommended_size, null)
   assert.equal(summarizeSweep(21, [fast, large]).recommended_size, 1)
+  for (const rows of [[], [large, fast], [fast, fast], [{...fast, size: 0}], [{...large, size: 22}]])
+    assert.throws(() => summarizeSweep(21, rows), RangeError)
+  assert.throws(() => summarizeSweep(0, [fast]), RangeError)
 })
 
 test('paired ratios are aggregated independently of the two timing medians', () => {
@@ -142,6 +145,12 @@ test('the published Three-rs table can be recomputed from all 150 paired trials'
     assert.equal(run.sha256.cases, runs[0].sha256.cases)
   }
   const wins = size => runs.reduce((sum, run) => sum + run.result.rows.find(r => r.size === size).wins, 0)
+  const guide = await readFile(new URL('../docs/examples/three-rs/README.md', import.meta.url), 'utf8')
+  const table = guide.split('\n').filter(l => /^\| \d+ \| .* \/ 15 \|$/.test(l))
+  assert.deepEqual(table, runs[0].result.rows.map(({size}, i) => {
+    const ratios = runs.map(run => run.result.rows[i].speedup.toFixed(2) + '×')
+    return '| ' + [size, ...ratios, wins(size) + ' / 15'].join(' | ') + ' |'
+  }))
   assert.equal(wins(20), 2)
   assert.equal(wins(50), 14)
   assert.equal(wins(600), 15)
