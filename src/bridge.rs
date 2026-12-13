@@ -2791,10 +2791,14 @@ pub fn bridge_as(opts: &Options, batch_flag: &str) -> Result<Outcome> {
             .map(|u| {
                 let mut one = u.clone();
                 one.id = wanted.to_string();
-                one.files = vec![wanted.to_string()];
-                // Only the selected file's own errors count when it is bridged on its own.
-                one.parse_errors = usize::from(u.parse_error_files.iter().any(|f| f == wanted));
-                one.parse_error_files.retain(|f| f == wanted);
+                // A Go file is not buildable on its own: its package is the unit, so the whole
+                // unit's files stay, and a type in a sibling file is still visible.
+                if lang != crate::lang::Lang::Go {
+                    one.files = vec![wanted.to_string()];
+                    // Only the selected file's own errors count when it is bridged on its own.
+                    one.parse_errors = usize::from(u.parse_error_files.iter().any(|f| f == wanted));
+                    one.parse_error_files.retain(|f| f == wanted);
+                }
                 one
             })
     };
@@ -2872,6 +2876,20 @@ pub fn bridge_as(opts: &Options, batch_flag: &str) -> Result<Outcome> {
     } else {
         crate::lang::csharp::UnitAliasCollisions::default()
     };
+    // A Go package shares its types across files, so every file is read with its siblings.
+    let go_package_texts: Vec<(String, String)> = if lang == crate::lang::Lang::Go {
+        unit.files
+            .iter()
+            .filter(|f| f.ends_with(".go"))
+            .filter_map(|f| {
+                std::fs::read_to_string(root.join(f))
+                    .ok()
+                    .map(|text| (f.clone(), crate::recording::strip_enable_blocks(text)))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     // The files of a unit share barrels and workspace packages: parse each once.
     let mut type_cache = TypeCache::default();
     for file in &unit.files {
@@ -2889,6 +2907,20 @@ pub fn bridge_as(opts: &Options, batch_flag: &str) -> Result<Outcome> {
                         &text,
                         &csharp_alias_collisions.for_file(file),
                     ),
+                    Vec::new(),
+                )
+            } else if lang == crate::lang::Lang::Go {
+                // A struct in `types.go` is visible to a function in `api.go`.
+                let dir = file.rsplit_once('/').map_or("", |(d, _)| d);
+                let others: Vec<&str> = go_package_texts
+                    .iter()
+                    .filter(|(path, _)| {
+                        path != file && path.rsplit_once('/').map_or("", |(d, _)| d) == dir
+                    })
+                    .map(|(_, text)| text.as_str())
+                    .collect();
+                (
+                    crate::lang::go::exports_with_sources(file, &text, &others),
                     Vec::new(),
                 )
             } else {
