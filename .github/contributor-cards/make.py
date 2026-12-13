@@ -13,7 +13,8 @@ CHROME = os.environ.get("CHROME", "/Applications/Google Chrome.app/Contents/MacO
 CACHE = os.path.join(WORK, ".cache.json")
 TIERS = [(50, "Top contributor"), (10, "Core contributor"), (0, "Contributor")]
 TIERS_ZH = {"Maintainer": "维护者", "Top contributor": "顶级贡献者", "Core contributor": "核心贡献者", "Contributor": "贡献者"}
-LANGS = json.load(open(os.path.join(HERE, "langs.json")))
+with open(os.path.join(HERE, "langs.json"), encoding="UTF-8") as file:
+    LANGS = json.load(file)
 CJK = re.compile(r"[一-鿿]")
 
 

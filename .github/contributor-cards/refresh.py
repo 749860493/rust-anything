@@ -142,7 +142,8 @@ def refresh(pr):
         print(f"#{pr} already has a thank-you comment")
     else:
         tmp = os.path.join(make.WORK, ".c.md")
-        open(tmp, "w").write(thanks(login, s, url) + "\n")
+        with open(tmp, "w", encoding="UTF-8") as file:
+        file.write(thanks(login, s, url) + "\n")
         run("gh", "pr", "comment", str(pr), "-R", REPO, "-F", tmp)
         os.remove(tmp)
     print(f"{login}: {s['tier']} #{s['rank']} lang={s['lang']} {url}")
