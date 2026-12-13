@@ -46,6 +46,22 @@ fn a_defined_type_in_another_file_crosses_as_its_underlying_type() {
 }
 
 #[test]
+fn a_named_slice_or_map_is_seen_as_mutated() {
+    let src = "package demo\n\ntype Items []int\ntype Counts map[string]int\n\nfunc Set(xs Items) { xs[0] = 1 }\n\nfunc Put(m Counts) { m[\"a\"] = 1 }\n";
+    let fns = rust_anything::lang::go::exports("api.go", src);
+    for name in ["Set", "Put"] {
+        let f = fns.iter().find(|f| f.name == name).unwrap();
+        assert_eq!(f.blocker, None, "{name}: {:?}", f.blocker);
+        let (mutates, _) = rust_anything::ts::exports::observed_effects(
+            rust_anything::lang::Lang::Go,
+            &f.params,
+            src,
+        );
+        assert!(!mutates.is_empty(), "{name} writes through its parameter");
+    }
+}
+
+#[test]
 fn discover_skips_a_file_the_host_cannot_build() {
     let dir = scratch("discover");
     std::fs::write(dir.join("go.mod"), "module example.com/demo\n\ngo 1.22\n").unwrap();
@@ -76,11 +92,16 @@ fn discover_skips_a_file_the_host_cannot_build() {
         paths.contains(&"linux.go"),
         "a plain `linux.go` name is not a build suffix: {paths:?}"
     );
-    assert!(!paths.contains(&"win_windows.go"), "{paths:?}");
+    assert_eq!(
+        paths.contains(&"win_windows.go"),
+        std::env::consts::OS == "windows",
+        "a Windows source belongs to the Windows package only: {paths:?}"
+    );
     assert!(!paths.contains(&"gen.go"), "{paths:?}");
     assert_eq!(
         rust_anything::lang::go::host_applies("x.go", "//go:build linux\npackage x\n"),
-        std::env::consts::OS == "linux"
+        matches!(std::env::consts::OS, "linux" | "android"),
+        "Go treats the linux tag as true on Android"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

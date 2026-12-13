@@ -182,7 +182,11 @@ pub fn unit_sources(m: &Manifest) -> Vec<String> {
     files.sort();
     files
         .iter()
-        .filter_map(|p| std::fs::read_to_string(p).ok())
+        .filter_map(|p| {
+            let text = std::fs::read_to_string(p).ok()?;
+            let name = p.file_name()?.to_str()?;
+            crate::lang::go::host_applies(name, &text).then_some(text)
+        })
         .collect()
 }
 
@@ -197,135 +201,18 @@ pub(crate) fn sentinel_errors_for(m: &Manifest) -> Vec<crate::lang::go::Sentinel
     crate::lang::go::sentinel_errors(&sentinel_sources(m))
 }
 
-/// The Go sources of the unit selected for the active Go build target (excludes other-OS/arch
-/// files such as `errors_windows.go` on Linux so generated sentinel references always compile).
+/// The Go sources of the unit selected for the active Go build target. Discovery and code
+/// generation share `host_applies`, so the wrapper sees the same files as the export analysis.
 fn sentinel_sources(m: &Manifest) -> Vec<String> {
-    let dir = m.root.join(m.unit.trim_end_matches('/'));
-    let dir = if dir.is_file() {
-        dir.parent().map(Path::to_path_buf).unwrap_or(dir)
-    } else {
-        dir
-    };
-    let mut files: Vec<_> = std::fs::read_dir(&dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.extension().is_some_and(|e| e == "go")
-                && !p.to_string_lossy().ends_with("_test.go")
-                && go_file_matches_host(p)
-        })
-        .collect();
-    files.sort();
-    files
-        .iter()
-        .filter_map(|p| std::fs::read_to_string(p).ok())
-        .filter(|src| go_build_tag_matches_host(src))
-        .collect()
+    unit_sources(m)
 }
 
+#[cfg(test)]
 fn host_goos() -> &'static str {
     match std::env::consts::OS {
         "macos" => "darwin",
         other => other,
     }
-}
-
-fn host_goarch() -> &'static str {
-    match std::env::consts::ARCH {
-        "x86_64" => "amd64",
-        "aarch64" => "arm64",
-        "x86" => "386",
-        other => other,
-    }
-}
-
-fn go_file_matches_host(path: &Path) -> bool {
-    const KNOWN_GOOS: &[&str] = &[
-        "aix",
-        "android",
-        "darwin",
-        "dragonfly",
-        "freebsd",
-        "hurd",
-        "illumos",
-        "ios",
-        "js",
-        "linux",
-        "netbsd",
-        "openbsd",
-        "plan9",
-        "solaris",
-        "wasip1",
-        "windows",
-    ];
-    const KNOWN_GOARCH: &[&str] = &[
-        "386", "amd64", "arm", "arm64", "loong64", "mips", "mips64", "mips64le", "mipsle", "ppc64",
-        "ppc64le", "riscv64", "s390x", "wasm",
-    ];
-    let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-        return true;
-    };
-    let mut parts: Vec<&str> = stem.split('_').collect();
-    if parts.len() < 2 {
-        return true;
-    }
-    if let Some(&last) = parts.last()
-        && KNOWN_GOARCH.contains(&last)
-    {
-        if last != host_goarch() {
-            return false;
-        }
-        parts.pop();
-    }
-    if parts.len() >= 2
-        && let Some(&last) = parts.last()
-        && KNOWN_GOOS.contains(&last)
-        && last != host_goos()
-    {
-        return false;
-    }
-    true
-}
-
-fn go_build_tag_matches_host(source: &str) -> bool {
-    let host_os = host_goos();
-    let is_unix = matches!(
-        host_os,
-        "darwin" | "dragonfly" | "freebsd" | "linux" | "netbsd" | "openbsd" | "solaris"
-    );
-    for line in source.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("package ") {
-            break;
-        }
-        if let Some(expr) = trimmed.strip_prefix("//go:build ") {
-            let expr = expr.trim();
-            if matches!(
-                expr,
-                "linux" | "windows" | "darwin" | "freebsd" | "openbsd" | "netbsd" | "plan9"
-            ) {
-                return expr == host_os;
-            }
-            if expr == "unix" {
-                return is_unix;
-            }
-            if let Some(neg) = expr.strip_prefix('!') {
-                let neg = neg.trim();
-                if matches!(
-                    neg,
-                    "linux" | "windows" | "darwin" | "freebsd" | "openbsd" | "netbsd"
-                ) {
-                    return neg != host_os;
-                }
-                if neg == "unix" {
-                    return !is_unix;
-                }
-            }
-        }
-    }
-    true
 }
 
 /// Re-declares exported sentinel errors and emits `rustAnythingToErr` so `errors.Is` and `==`

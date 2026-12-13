@@ -746,11 +746,25 @@ fn check_bridgeable(
             crate::lang::csharp::UnitAliasCollisions::default()
         };
         // A Go package is one unit: its files see each other's types, as the go tool does.
+        // Every source file of the package, not only the files in this unit: with
+        // `--include api.go`, `types.go` is still visible to the functions in `api.go`, as
+        // the Go compiler sees it. `unit.files` remains the scope filter for the report.
+        let go_dir = unit
+            .files
+            .first()
+            .map_or("", |f| f.rsplit_once('/').map_or("", |(d, _)| d));
         let go_sources: Vec<(String, String)> = if lang == Lang::Go {
-            unit.files
+            workspace
+                .files
                 .iter()
-                .filter(|f| f.ends_with(".go"))
-                .filter_map(|f| read_source(&root.join(f)).map(|(text, _)| ((*f).clone(), text)))
+                .filter(|f| {
+                    f.path.rsplit_once('/').map_or("", |(d, _)| d) == go_dir
+                        && f.kind != FileKind::Test
+                        && f.path.ends_with(".go")
+                })
+                .filter_map(|f| {
+                    read_source(&root.join(&f.path)).map(|(text, _)| (f.path.clone(), text))
+                })
                 .collect()
         } else {
             Vec::new()
@@ -1128,6 +1142,17 @@ fn build(
             }
             FileKind::Ui if in_plan[i] => summary.ui_files += 1,
             FileKind::Source | FileKind::Ui | FileKind::Test => {}
+        }
+        // A discovered Go file that cannot be read contributes no facts. Count it so the
+        // package is partial, not ready with a silently shorter export list.
+        if lang == Lang::Go
+            && file.kind != FileKind::Test
+            && facts[i].is_none()
+            && let Some(u) = unit_of[i]
+        {
+            let unit = &mut units[u];
+            unit.parse_errors += 1;
+            unit.parse_error_files.push(i);
         }
         let Some(f) = &facts[i] else { continue };
         summary.parse_errors += usize::from(f.parse_errors > 0);

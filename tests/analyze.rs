@@ -2183,6 +2183,40 @@ fn ids(report: &Report) -> Vec<&str> {
 }
 
 #[test]
+fn a_file_filtered_go_plan_still_sees_sibling_types() {
+    use rust_anything::analyze::Scope;
+    let root = std::env::temp_dir().join(format!("ra-go-scope-{}", std::process::id()));
+    write_tree(
+        &root,
+        &[
+            ("go.mod", "module example.com/demo\n\ngo 1.22\n"),
+            (
+                "api.go",
+                "package demo\n\nfunc Move(p Point, dx int) Point { p.X += dx; return p }\n",
+            ),
+            (
+                "types.go",
+                "package demo\n\ntype Point struct { X int `json:\"x\"` }\n",
+            ),
+        ],
+    );
+    let report = scoped(
+        &root,
+        Scope::for_plan(Vec::new(), vec!["api.go".into()], Vec::new(), false),
+    )
+    .unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+
+    let unit = &report.units[0];
+    assert_eq!(unit.files, ["api.go"]);
+    assert_eq!(
+        unit.bridgeable, 1,
+        "Move needs the Point declared in the filtered-out types.go: {:?}",
+        unit.notes
+    );
+}
+
+#[test]
 fn the_plan_covers_the_published_code_and_says_what_it_left_out() {
     use rust_anything::analyze::{Reason, Scope};
     let root = std::env::temp_dir().join(format!("ra-scope-{}", std::process::id()));

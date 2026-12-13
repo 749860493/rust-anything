@@ -137,8 +137,12 @@ fn is_unix_goos(os: &str) -> bool {
 /// Whether a `//go:build` tag is satisfied on this host. An unknown tag is false, as the go
 /// tool treats it; `cgo` is false because the generated port uses cgo itself only on the other
 /// side of the wire, and `go1.N` is assumed satisfied because the toolchain is current.
+fn goos_matches(host: &str, tag: &str) -> bool {
+    tag == host || (tag == "linux" && host == "android")
+}
+
 fn tag_on(tag: &str) -> bool {
-    if tag == host_goos() || tag == host_goarch() || (tag == "linux" && host_goos() == "android") {
+    if goos_matches(host_goos(), tag) || tag == host_goarch() {
         return true;
     }
     if tag == "unix" {
@@ -245,13 +249,13 @@ fn file_suffix_holds(name: &str) -> bool {
     if parts.len() >= 3 {
         let n = parts.len();
         if GOOS.contains(&parts[n - 2]) && GOARCH.contains(&parts[n - 1]) {
-            return parts[n - 2] == host_goos() && parts[n - 1] == host_goarch();
+            return goos_matches(host_goos(), parts[n - 2]) && parts[n - 1] == host_goarch();
         }
     }
     if parts.len() >= 2 {
         let last = parts[parts.len() - 1];
         if GOOS.contains(&last) {
-            return last == host_goos();
+            return goos_matches(host_goos(), last);
         }
         if GOARCH.contains(&last) {
             return last == host_goarch();
@@ -269,23 +273,52 @@ pub fn host_applies(name: &str, source: &str) -> bool {
     }
     let mut go_build = None;
     let mut plus_build: Vec<&str> = Vec::new();
+    let mut plus_terminated = false;
+    let mut in_block_comment = false;
     for line in source.lines() {
         let line = line.trim();
+        if in_block_comment {
+            if line.contains("*/") {
+                in_block_comment = false;
+            }
+            continue;
+        }
+        if line.is_empty() {
+            if !plus_build.is_empty() {
+                plus_terminated = true;
+            }
+            continue;
+        }
+        if line.starts_with("/*") {
+            if !line.contains("*/") {
+                in_block_comment = true;
+            }
+            continue;
+        }
         if line == "package" || line.starts_with("package ") {
             break;
         }
-        if let Some(expr) = line.strip_prefix("//go:build ") {
-            go_build = Some(expr.trim());
+        // The go tool accepts any whitespace after `//go:build`, including a tab, and a
+        // directive inside a block comment is not a directive.
+        if let Some(rest) = line.strip_prefix("//go:build")
+            && rest.chars().next().is_some_and(char::is_whitespace)
+        {
+            go_build = Some(rest.trim());
             break;
         }
-        if let Some(expr) = line.strip_prefix("// +build ") {
-            plus_build.push(expr.trim());
+        if let Some(rest) = line.strip_prefix("// +build")
+            && rest.chars().next().is_some_and(char::is_whitespace)
+        {
+            plus_build.push(rest.trim());
+            plus_terminated = false;
         }
     }
     if let Some(expr) = go_build {
         return build_expr_holds(expr);
     }
-    if !plus_build.is_empty() {
+    // A legacy `// +build` line above the package clause is a constraint only when a blank
+    // line separates it from the code; gofmt adds that line and `go list` ignores it without.
+    if plus_terminated {
         return legacy_build_holds(&plus_build);
     }
     true
@@ -383,7 +416,8 @@ fn structs(root: Node, source: &str) -> Structs {
     let mut out = HashMap::new();
     let mut defined = Defined::new();
     collect_structs(&mut out, &mut defined, root, source);
-    resolve_defined(&mut out, &defined);
+    let aliases = type_aliases(root, source);
+    resolve_defined(&mut out, &defined, &aliases);
     out
 }
 
@@ -702,57 +736,126 @@ fn collect_structs(out: &mut Structs, defined: &mut Defined, root: Node, source:
 
 /// Turns the defined types into wire types: a chain of names is followed to the type that
 /// crosses, a cycle and a type the wire cannot carry get a reason that names the underlying type.
-fn resolve_defined(out: &mut Structs, defined: &Defined) {
-    let mut names: Vec<&String> = defined.keys().collect();
+fn resolve_defined(out: &mut Structs, defined: &Defined, aliases: &[super::TypeAlias]) {
+    let mut names: Vec<String> = defined.keys().cloned().collect();
     names.sort();
-    for name in names {
-        if out.contains_key(name.as_str()) {
-            continue;
+    // Resolve dependencies before the containers that mention them: `type A []Z` needs Z in
+    // `out` before A can be mapped. Retry until no name makes progress; the remaining names
+    // are cycles or declarations that cannot resolve, and get their reason below.
+    let mut pending: Vec<String> = names.clone();
+    loop {
+        let mut progressed = false;
+        let mut still = Vec::new();
+        for name in pending {
+            if out.contains_key(name.as_str()) {
+                continue;
+            }
+            let defer = defined.get(&name).is_some_and(|value| {
+                value.as_ref().is_ok_and(|text| {
+                    names.iter().any(|other| {
+                        other != &name
+                            && !out.contains_key(other.as_str())
+                            && mentions_type(text, other)
+                    })
+                })
+            });
+            if defer {
+                still.push(name);
+                continue;
+            }
+            let value = resolve_one(&name, defined, out, aliases);
+            out.insert(name, value);
+            progressed = true;
         }
-        let mut chain = vec![name.clone()];
-        let mut current = name.clone();
-        let mut underlying = String::new();
-        let mut failure = None;
-        loop {
-            match defined.get(&current) {
-                Some(Ok(text)) => {
-                    let next = text.trim();
-                    if defined.contains_key(next) {
-                        if chain.iter().any(|c| c == next) {
-                            chain.push(next.to_string());
-                            failure = Some(format!(
-                                "uses the type `{name}`, a defined type that refers to itself: {}",
-                                chain.join(" -> ")
-                            ));
-                            break;
-                        }
+        pending = still;
+        if !progressed {
+            break;
+        }
+    }
+    for name in pending {
+        let value = resolve_one(&name, defined, out, aliases);
+        out.insert(name, value);
+    }
+}
+
+fn mentions_type(text: &str, name: &str) -> bool {
+    text.match_indices(name).any(|(i, _)| {
+        let before = text[..i].chars().next_back();
+        let after = text[i + name.len()..].chars().next();
+        !before.is_some_and(|c| c.is_alphanumeric() || c == '_')
+            && !after.is_some_and(|c| c.is_alphanumeric() || c == '_')
+    })
+}
+
+fn resolve_one(
+    name: &str,
+    defined: &Defined,
+    out: &Structs,
+    aliases: &[super::TypeAlias],
+) -> Result<String, String> {
+    let mut chain = vec![name.to_string()];
+    let mut current = name.to_string();
+    let mut underlying = String::new();
+    let mut failure = None;
+    loop {
+        match defined.get(&current) {
+            Some(Ok(text)) => {
+                let next = text.trim();
+                if defined.contains_key(next) {
+                    if chain.iter().any(|c| c == next) {
                         chain.push(next.to_string());
-                        current = next.to_string();
-                        continue;
+                        failure = Some(format!(
+                            "uses the type `{name}`, a defined type that refers to itself: {}",
+                            chain.join(" -> ")
+                        ));
+                        break;
                     }
-                    underlying = next.to_string();
-                    break;
+                    chain.push(next.to_string());
+                    current = next.to_string();
+                    continue;
                 }
-                Some(Err(reason)) => {
-                    failure = Some(format!("uses the type `{name}`, which {reason}"));
-                    break;
-                }
-                None => {
-                    failure = Some(format!(
-                        "uses the type `{name}`, which is not declared in this package"
-                    ));
-                    break;
-                }
+                underlying = next.to_string();
+                break;
+            }
+            Some(Err(reason)) => {
+                failure = Some(format!("uses the type `{name}`, which {reason}"));
+                break;
+            }
+            None => {
+                failure = Some(format!(
+                    "uses the type `{name}`, which is not declared in this package"
+                ));
+                break;
             }
         }
-        let value = match failure {
-            Some(reason) => Err(reason),
-            None => nested_go_to_ts(&underlying, out).map_err(|reason| {
-                format!("uses the type `{name}`, a defined type of `{underlying}`: {reason}")
-            }),
-        };
-        out.insert(name.clone(), value);
     }
+    if let Some(reason) = failure {
+        return Err(reason);
+    }
+    // `type Base = string; type ID Base`: the chain ends at an alias, not a defined type.
+    let underlying = match super::resolve_type_aliases(&underlying, aliases) {
+        Ok(resolved) => resolved.text,
+        Err(reason) => return Err(format!("uses the type `{name}`, which {reason}")),
+    };
+    if holds_byte_slice(&underlying) {
+        return Err(format!(
+            "uses the type `{name}`, a defined type of `{underlying}`: encoding/json writes a byte slice as a base64 string"
+        ));
+    }
+    if holds_wide_unsigned(&underlying) {
+        return Err(format!(
+            "uses the type `{name}`, a defined type of `{underlying}`, wider than a JSON-safe integer"
+        ));
+    }
+    nested_go_to_ts(&underlying, out).map_err(|reason| {
+        format!("uses the type `{name}`, a defined type of `{underlying}`: {reason}")
+    })
+}
+
+fn holds_wide_unsigned(text: &str) -> bool {
+    ["uint", "uint64", "uintptr"]
+        .iter()
+        .any(|name| mentions_type(text, name))
 }
 
 fn insert_struct(out: &mut Structs, name: String, value: Result<String, String>) {
@@ -935,7 +1038,7 @@ pub fn exports_with_sources(path: &str, source: &str, others: &[&str]) -> Vec<Ex
             }
         }
     }
-    resolve_defined(&mut structs, &defined);
+    resolve_defined(&mut structs, &defined, &aliases);
     let mut out = Vec::new();
     for node in named_children(root) {
         if node.kind() != "function_declaration" {
@@ -2138,6 +2241,11 @@ func Echo(p Point) Point { return p }"#,
         ));
         assert!(!host_applies(
             "a.go",
+            &format!("// +build !{}\n\npackage demo\n", host_goos())
+        ));
+        // Without the blank line the line is documentation, not a constraint.
+        assert!(host_applies(
+            "a.go",
             &format!("// +build !{}\npackage demo\n", host_goos())
         ));
     }
@@ -2154,6 +2262,55 @@ func Echo(p Point) Point { return p }"#,
         assert_eq!(mv.blocker, None, "{:?}", mv.blocker);
         assert_eq!(mv.params[0].ts_type, "{ x: int; y: int }");
         assert!(together.iter().all(|f| f.name != "Nope"));
+    }
+
+    #[test]
+    fn build_directives_follow_the_go_header_rules() {
+        // A tab is valid after `//go:build`; the tag itself still has to hold.
+        assert!(!host_applies("x.go", "//go:build\tignore\n\npackage x\n"));
+        // A directive inside a block comment is not a directive.
+        assert!(host_applies(
+            "x.go",
+            "/*\n//go:build ignore\n*/\n\npackage x\n"
+        ));
+        // An old-style line with no blank line before the package is not a constraint.
+        assert!(host_applies("x.go", "// +build ignore\npackage x\n"));
+        assert!(!host_applies("x.go", "// +build ignore\n\npackage x\n"));
+        // Go accepts the linux build tag and the _linux suffix on Android.
+        assert!(goos_matches("android", "linux"));
+        assert!(!goos_matches("windows", "linux"));
+    }
+
+    #[test]
+    fn a_container_of_a_later_defined_type_resolves() {
+        let source =
+            "package demo\n\ntype A []Z\n\ntype Z string\n\nfunc Use(a A) int { return 0 }\n";
+        let out = exports("x.go", source);
+        let use_fn = out.iter().find(|f| f.name == "Use").unwrap();
+        assert_eq!(use_fn.blocker, None, "{:?}", use_fn.blocker);
+        assert_eq!(use_fn.params[0].ts_type, "string[]");
+    }
+
+    #[test]
+    fn a_defined_type_over_a_local_alias_resolves() {
+        let source = "package demo\n\ntype Base = string\n\ntype ID Base\n\nfunc Echo(id ID) ID { return id }\n";
+        let out = exports("x.go", source);
+        let echo = out.iter().find(|f| f.name == "Echo").unwrap();
+        assert_eq!(echo.blocker, None, "{:?}", echo.blocker);
+        assert_eq!(echo.params[0].ts_type, "string");
+        assert_eq!(echo.params[0].native_type.as_deref(), Some("ID"));
+        assert_eq!(echo.returns, "string");
+    }
+
+    #[test]
+    fn defined_byte_slices_and_wide_unsigneds_stay_in_go() {
+        let source = "package demo\n\ntype Blob []byte\n\ntype Count uint64\n\nfunc Size(b Blob) int { return 0 }\n\nfunc Big(c Count) int { return 0 }\n";
+        let out = exports("x.go", source);
+        let find = |name: &str| out.iter().find(|f| f.name == name).unwrap();
+        let bytes = find("Size").blocker.as_deref().unwrap_or("");
+        assert!(bytes.contains("base64"), "{bytes}");
+        let wide = find("Big").blocker.as_deref().unwrap_or("");
+        assert!(wide.contains("JSON-safe integer"), "{wide}");
     }
 
     #[test]

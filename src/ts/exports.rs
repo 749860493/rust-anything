@@ -756,10 +756,18 @@ pub fn observed_effects(
                 })
             } else if lang == crate::lang::Lang::Go {
                 // A slice's elements and a map change under the caller; an array, a struct and a
-                // scalar are copies.
-                !p.native_type
+                // scalar are copies. A named `Items []int` keeps its name in `native_type`, so
+                // its resolved dialect shape identifies it; a fixed-size array also maps to a
+                // list but is a copy, and its native type starts with `[`.
+                let named_container = !p
+                    .native_type
                     .as_deref()
-                    .is_some_and(|t| t.starts_with("[]") || t.starts_with("map["))
+                    .is_some_and(|t| t.starts_with('[') || t.starts_with("map["))
+                    && (p.ts_type.ends_with("[]") || p.ts_type.starts_with("Record<"));
+                !(named_container
+                    || p.native_type
+                        .as_deref()
+                        .is_some_and(|t| t.starts_with("[]") || t.starts_with("map[")))
             } else {
                 matches!(
                     p.ts_type.as_str(),

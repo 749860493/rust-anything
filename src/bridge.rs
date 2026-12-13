@@ -2876,15 +2876,39 @@ pub fn bridge_as(opts: &Options, batch_flag: &str) -> Result<Outcome> {
     } else {
         crate::lang::csharp::UnitAliasCollisions::default()
     };
-    // A Go package shares its types across files, so every file is read with its siblings.
+    // A Go package shares its types across files. Read the package directory, not only the
+    // unit's scope-filtered files: with `--include api.go`, `types.go` still declares the types
+    // `api.go` uses. Host build constraints apply, as they do in discovery.
     let go_package_texts: Vec<(String, String)> = if lang == crate::lang::Lang::Go {
-        unit.files
+        let dir = unit
+            .files
+            .first()
+            .map_or("", |f| f.rsplit_once('/').map_or("", |(d, _)| d));
+        let mut sources: Vec<_> = std::fs::read_dir(root.join(dir))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.extension().is_some_and(|ext| ext == "go")
+                    && !path.to_string_lossy().ends_with("_test.go")
+            })
+            .collect();
+        sources.sort();
+        sources
             .iter()
-            .filter(|f| f.ends_with(".go"))
-            .filter_map(|f| {
-                std::fs::read_to_string(root.join(f))
-                    .ok()
-                    .map(|text| (f.clone(), crate::recording::strip_enable_blocks(text)))
+            .filter_map(|path| {
+                let text = std::fs::read_to_string(path).ok()?;
+                let name = path.file_name()?.to_str()?;
+                if !crate::lang::go::host_applies(name, &text) {
+                    return None;
+                }
+                let rel = path
+                    .strip_prefix(&root)
+                    .ok()?
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                Some((rel, crate::recording::strip_enable_blocks(text)))
             })
             .collect()
     } else {
@@ -2896,9 +2920,23 @@ pub fn bridge_as(opts: &Options, batch_flag: &str) -> Result<Outcome> {
         if file.ends_with(".vue") || file.ends_with(".svelte") || file.ends_with(".astro") {
             continue;
         }
-        let text = crate::recording::strip_enable_blocks(
-            std::fs::read_to_string(root.join(file)).with_context(|| format!("reading {file}"))?,
-        );
+        // Reuse the Go package read that already skipped unreadable siblings under --force;
+        // rereading here would abort on the file the preload deliberately skipped.
+        let text = if lang == crate::lang::Lang::Go {
+            match go_package_texts.iter().find(|(path, _)| path == file) {
+                Some((_, text)) => text.clone(),
+                None if opts.force => continue,
+                None => crate::recording::strip_enable_blocks(
+                    std::fs::read_to_string(root.join(file))
+                        .with_context(|| format!("reading {file}"))?,
+                ),
+            }
+        } else {
+            crate::recording::strip_enable_blocks(
+                std::fs::read_to_string(root.join(file))
+                    .with_context(|| format!("reading {file}"))?,
+            )
+        };
         if lang != crate::lang::Lang::Ts {
             let (functions, foreign_classes) = if lang == crate::lang::Lang::Csharp {
                 (
