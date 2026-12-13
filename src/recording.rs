@@ -96,7 +96,29 @@ fn snapshot_with(m: &Manifest, ran: &[std::path::PathBuf]) -> Option<Snapshot> {
             .collect();
         files.extend(ran.iter().filter(|f| !walked.contains(*f)).cloned());
     }
-    hash_files(m, files)
+    if m.language == crate::lang::Lang::Go {
+        // The driver imports the package from the nearest module, even
+        // when the user selected a project root inside that module.
+        let (root, _, module) = crate::harness_go::module_of(m).ok()?;
+        let unit = m.root.join(&m.unit);
+        let dir = if unit.is_file() {
+            unit.parent()?
+        } else {
+            &unit
+        };
+        let files = go_package_files(&root, &module, dir, files)?;
+        return hash_files(&root, files);
+    }
+    hash_files(&m.root, files)
+}
+
+/// The live evidence to compare across agent turns, including runtime imports.
+pub(crate) fn original_digests(
+    dir: &Path,
+    m: &Manifest,
+) -> Option<std::collections::BTreeMap<String, String>> {
+    let ran = ran_files(dir, m).unwrap_or_default();
+    snapshot_with(m, &ran).map(|s| s.digests)
 }
 
 /// The unit as it is now, over the files `saved` (a parsed `recorded-from.json`) says the
@@ -226,6 +248,77 @@ pub(crate) fn unwalked(m: &Manifest, ran: &[std::path::PathBuf]) -> Vec<String> 
     ran_keys(m, &missing)
 }
 
+/// The Go tool matches ASCII prefixes and suffixes even when a Unix file
+/// name cannot be represented as UTF-8.
+fn go_source_name(name: &std::ffi::OsStr) -> bool {
+    let name = name.as_encoded_bytes();
+    !name.starts_with(b".")
+        && !name.starts_with(b"_")
+        && name.ends_with(b".go")
+        && !name.ends_with(b"_test.go")
+}
+
+/// Keep the package's non-test sources, module metadata and first-party Go
+/// imports within the physical module directory. Include the selected unit's
+/// existing inputs as well, including non-Go files in directory units.
+fn go_package_files(
+    root: &Path,
+    module: &str,
+    dir: &Path,
+    selected: Vec<std::path::PathBuf>,
+) -> Option<Vec<std::path::PathBuf>> {
+    use std::collections::BTreeSet;
+    let boundary = root.canonical().ok()?;
+    let local_file = |file: &Path| {
+        (file.is_file() && file.canonical().ok()?.starts_with(&boundary)).then_some(())
+    };
+    let mut files: BTreeSet<_> = selected.into_iter().collect();
+    files.insert(root.join("go.mod"));
+    let sum = root.join("go.sum");
+    if sum.try_exists().ok()? {
+        files.insert(sum);
+    }
+    for file in &files {
+        local_file(file)?;
+    }
+    let mut pending = vec![dir.to_owned()];
+    let mut seen = BTreeSet::new();
+    while let Some(package) = pending.pop() {
+        if !seen.insert(package.canonical().ok()?) {
+            continue;
+        }
+        for entry in std::fs::read_dir(&package).ok()? {
+            let entry = entry.ok()?;
+            if !go_source_name(&entry.file_name()) || entry.file_type().ok()?.is_dir() {
+                continue;
+            }
+            let file = entry.path();
+            local_file(&file)?;
+            files.insert(file.clone());
+            let source = std::fs::read_to_string(&file).ok()?;
+            for import in crate::lang::go::scan(&source).imports {
+                let Ok(relative) = Path::new(&import.specifier).strip_prefix(module) else {
+                    continue;
+                };
+                if !relative
+                    .components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_)))
+                {
+                    continue;
+                }
+                let candidate = root.join(relative);
+                if candidate.is_dir() {
+                    if !candidate.canonical().ok()?.starts_with(&boundary) {
+                        return None;
+                    }
+                    pending.push(candidate);
+                }
+            }
+        }
+    }
+    Some(files.into_iter().collect())
+}
+
 /// The unit's own files: the file, or every file under the folder.
 fn unit_files(m: &Manifest) -> Option<Vec<std::path::PathBuf>> {
     let unit = m.root.join(&m.unit);
@@ -250,10 +343,10 @@ fn unit_files(m: &Manifest) -> Option<Vec<std::path::PathBuf>> {
     }
 }
 
-fn hash_files(m: &Manifest, mut files: Vec<std::path::PathBuf>) -> Option<Snapshot> {
+fn hash_files(root: &Path, mut files: Vec<std::path::PathBuf>) -> Option<Snapshot> {
     files.sort();
     // TS/JS files come by their real path, the others as the root spells them.
-    let real_root = m.root.canonical().unwrap_or_else(|_| m.root.clone());
+    let real_root = root.canonical().unwrap_or_else(|_| root.to_owned());
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     let mut eat = |bytes: &[u8]| {
         for b in bytes {
@@ -264,10 +357,14 @@ fn hash_files(m: &Manifest, mut files: Vec<std::path::PathBuf>) -> Option<Snapsh
     let mut digests = std::collections::BTreeMap::new();
     for file in &files {
         let relative = file
-            .strip_prefix(&m.root)
+            .strip_prefix(root)
             .or_else(|_| file.strip_prefix(&real_root))
             .unwrap_or(file);
-        eat(relative.to_string_lossy().replace('\\', "/").as_bytes());
+        if let Some(path) = relative.to_str() {
+            eat(path.replace('\\', "/").as_bytes());
+        } else {
+            eat(relative.as_os_str().as_encoded_bytes());
+        }
         eat(&[0]);
         let bytes = original_bytes(file)?;
         eat(&bytes);
@@ -292,6 +389,15 @@ fn digest_key(relative: &Path) -> String {
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         return format!("(outside the repository)/{name}");
+    }
+    if relative.to_str().is_none() {
+        // A normal key cannot start with "./" because the component walk
+        // below removes it. Reserve that prefix for lossless byte names.
+        let bytes = relative.as_os_str().as_encoded_bytes();
+        return format!(
+            "./bytes/{}",
+            percent_encoding::percent_encode(bytes, percent_encoding::NON_ALPHANUMERIC)
+        );
     }
     let mut parts: Vec<String> = Vec::new();
     for c in relative.components() {
@@ -417,7 +523,7 @@ fn stale_against(saved: &Value, now: &Snapshot, m: &Manifest, crate_dir: &Path) 
 /// made: relative imports only, each file under every path it was reached by (an import cycle
 /// between two folders repeats a file until the path is too long to open).
 fn legacy_fingerprint(m: &Manifest) -> Option<(String, usize)> {
-    hash_files(m, legacy_closure(&m.root, unit_files(m)?)).map(|s| (s.hash, s.files))
+    hash_files(&m.root, legacy_closure(&m.root, unit_files(m)?)).map(|s| (s.hash, s.files))
 }
 
 /// The import walk of rust-anything 5.2 and earlier, kept as it was so the fingerprints it gave
@@ -1400,6 +1506,9 @@ pub struct Verification {
     pub legacy: bool,
     #[serde(skip)]
     pub(crate) minimized: Option<Minimization>,
+    /// Recheck the exact original files seen by verification after a long audit.
+    #[serde(skip)]
+    pub(crate) original_digests: Option<std::collections::BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1485,7 +1594,7 @@ pub struct VerifyOptions {
 /// `missing`) and what the call did besides (`post`, `args_after`, `kwargs_after`, `stdout`,
 /// `stdout_empty`, and `output` from PHP, C# and PowerShell), and [`FROM`], where the case came
 /// from.
-pub const CASE_FIELDS: [&str; 22] = [
+pub const CASE_FIELDS: [&str; 23] = [
     "fn",
     "args",
     "kwargs",
@@ -1506,6 +1615,7 @@ pub const CASE_FIELDS: [&str; 22] = [
     "output",
     "panic",
     "sentinel",
+    "sentinel_placeholder",
     "missing",
     FROM,
 ];
@@ -1574,6 +1684,14 @@ fn class_schedule(case: &Value) -> bool {
 }
 
 pub(crate) fn outcome_problem(case: &Value) -> Option<&'static str> {
+    if let Some(flag) = case.get("sentinel_placeholder")
+        && (flag != true
+            || !case["error"].is_string()
+            || !case["fn"].is_string()
+            || case["sentinel"].as_str().is_none_or(str::is_empty))
+    {
+        return Some("a sentinel placeholder needs a named function error and a true flag");
+    }
     match (case.get("fn"), case.get("class")) {
         (Some(Value::String(name)), None) if !name.is_empty() => {
             if !case["args"].is_array() || case.get("kwargs").is_some_and(|kw| !kw.is_object()) {
@@ -1631,6 +1749,10 @@ fn inspect_cases(text: &str, v: &mut Verification, per_export: Option<&Manifest>
         .enumerate()
         .filter(|(_, line)| !line.trim().is_empty())
     {
+        if crate::mcp::cancelled() {
+            v.problems.push("recording inspection was cancelled".into());
+            return;
+        }
         v.cases += 1;
         let problem = match crate::harness::parse_deep(line) {
             Err(_) => "invalid JSON".to_string(),
@@ -1742,7 +1864,12 @@ pub fn verify(crate_dir: &Path, m: &Manifest, opts: VerifyOptions) -> Verificati
         Err(_) => return v,
     };
     let dir = crate::app::cli_path(crate_dir);
-    inspect_cases(&text, &mut v, opts.per_export.then_some(m), &dir);
+    if let Err(error) = crate::coverage::inspect_rows(&text, || {
+        inspect_cases(&text, &mut v, opts.per_export.then_some(m), &dir);
+    }) {
+        v.problems.push(error.to_string());
+        return v;
+    }
     let legacy = legacy_marked(crate_dir);
     let saved: Option<Value> = std::fs::read_to_string(crate_dir.join(RECORDED_FROM))
         .ok()
@@ -1808,6 +1935,7 @@ pub fn verify(crate_dir: &Path, m: &Manifest, opts: VerifyOptions) -> Verificati
                         if let Some(reason) = stale_against(saved, &now, m, crate_dir) {
                             v.problems.push(reason);
                         }
+                        v.original_digests = Some(now.digests);
                     }
                 }
                 let n = usize::try_from(saved["cases"].as_u64().unwrap_or(0)).unwrap_or(0);
@@ -2106,16 +2234,20 @@ fn recorded_errors(crate_dir: &Path) -> usize {
     let Ok(text) = std::fs::read_to_string(crate_dir.join(crate::harness::CASES)) else {
         return 0;
     };
-    text.lines()
-        .filter(|l| !l.trim().is_empty())
-        .filter_map(|l| crate::harness::parse_deep(l).ok())
-        .filter(|c| {
-            (c.get("error").is_some() && c["error_type"].as_str() != Some("trap"))
-                || c["results"]
-                    .as_array()
-                    .is_some_and(|r| r.iter().any(|step| step.get("error").is_some()))
-        })
-        .count()
+    crate::coverage::inspect_rows(&text, || {
+        text.lines()
+            .take_while(|_| !crate::mcp::cancelled())
+            .filter(|l| !l.trim().is_empty())
+            .filter_map(|l| crate::harness::parse_deep(l).ok())
+            .filter(|c| {
+                (c.get("error").is_some() && c["error_type"].as_str() != Some("trap"))
+                    || c["results"]
+                        .as_array()
+                        .is_some_and(|r| r.iter().any(|step| step.get("error").is_some()))
+            })
+            .count()
+    })
+    .unwrap_or_default()
 }
 
 const HISTORY: &str = ".rust-anything/diff-history.jsonl";
@@ -3893,6 +4025,23 @@ mod verify_tests {
             )) && note.contains("`America/St_Johns`"),
             "{note}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn go_source_names_and_digest_keys_keep_non_utf8_bytes() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let one = OsStr::from_bytes(b"h\xff.go");
+        let two = OsStr::from_bytes(b"h\xfe.go");
+        assert!(go_source_name(one) && go_source_name(two));
+        assert!(!go_source_name(OsStr::from_bytes(b"h\xff_test.go")));
+        assert!(!go_source_name(OsStr::from_bytes(b"_h\xff.go")));
+        let key = digest_key(Path::new("pkg").join(one).as_path());
+        assert_ne!(key, digest_key(Path::new("pkg").join(two).as_path()));
+        assert_ne!(key, digest_key(Path::new("pkg/h\u{fffd}.go")));
+        assert_ne!(key, digest_key(Path::new(&key)));
+        assert!(key.contains("%FF"));
     }
 
     #[test]

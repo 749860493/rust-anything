@@ -84,8 +84,87 @@ pub struct ExportedClass {
     pub blocker: Option<String>,
 }
 
-/// Top-level `export class` declarations.
+/// A JS constructor assigning `this.x = ...` exposes a field just like a class declaration
+/// `x = ...`. The generated bindings only expose methods. In TypeScript the field declarations
+/// say which assignments are private. In JavaScript private fields use `#x`.
+fn js_constructor_field(constructor: &oxc_ast::ast::Function) -> Option<String> {
+    use oxc_ast::ast::{Class, Function, SimpleAssignmentTarget};
+    use oxc_ast_visit::{Visit, walk};
+    use oxc_syntax::scope::ScopeFlags;
+
+    struct Field(Option<String>);
+    impl<'a> Visit<'a> for Field {
+        // Nested functions have their own `this`. Arrows share the constructor's.
+        fn visit_function(&mut self, _: &Function<'a>, _: ScopeFlags) {}
+
+        fn visit_class(&mut self, class: &Class<'a>) {
+            // A nested class evaluates its base and computed keys in the enclosing
+            // scope. Methods, field initializers and static blocks have their own `this`.
+            if let Some(heritage) = &class.heritage {
+                self.visit_class_heritage(heritage);
+            }
+            for element in &class.body.body {
+                if element.computed()
+                    && let Some(key) = element.property_key()
+                {
+                    self.visit_property_key(key);
+                }
+            }
+        }
+
+        // Oxc reaches these leaf targets through assignments, nested patterns, updates
+        // and loop heads. Looking only at the outer assignment misses `[this.x] = xs`.
+        fn visit_simple_assignment_target(&mut self, it: &SimpleAssignmentTarget<'a>) {
+            if self.0.is_some() {
+                return;
+            }
+            match it {
+                SimpleAssignmentTarget::StaticMemberExpression(m)
+                    if matches!(
+                        m.object.get_inner_expression(),
+                        Expression::ThisExpression(_)
+                    ) =>
+                {
+                    self.0 = Some(format!("public field `{}`", m.property.name));
+                }
+                SimpleAssignmentTarget::ComputedMemberExpression(m)
+                    if matches!(
+                        m.object.get_inner_expression(),
+                        Expression::ThisExpression(_)
+                    ) =>
+                {
+                    self.0 = Some("computed public field".into());
+                }
+                _ => walk::walk_simple_assignment_target(self, it),
+            }
+        }
+    }
+    let mut field = Field(None);
+    field.visit_formal_parameters(&constructor.params);
+    if let Some(body) = &constructor.body {
+        field.visit_function_body(body);
+    }
+    field.0
+}
+
+/// Module export names are more permissive than bindings declared in strict mode.
+pub(crate) fn valid_module_binding(name: &str) -> bool {
+    oxc_syntax::identifier::is_identifier_name(name)
+        && !oxc_syntax::keyword::is_reserved_keyword(name)
+        && !matches!(name, "eval" | "arguments")
+}
+
+/// Runtime classes exported directly or by a local ESM export list.
 pub fn exported_classes(path: &str, source: &str) -> Vec<ExportedClass> {
+    classes_with_stdout(path, source)
+        .into_iter()
+        .map(|(class, _)| class)
+        .collect()
+}
+
+/// A class recording observes calls, but never captures constructor stdout. Keep
+/// this observation in the plan and out of the bridge signature.
+pub(crate) fn classes_with_stdout(path: &str, source: &str) -> Vec<(ExportedClass, Option<u32>)> {
     use oxc_ast::ast::{ClassElement, MethodDefinitionKind, TSAccessibility};
     let source_type = SourceType::from_path(path).unwrap_or_else(|_| SourceType::ts());
     let allocator = Allocator::default();
@@ -94,37 +173,90 @@ pub fn exported_classes(path: &str, source: &str) -> Vec<ExportedClass> {
     let line = |offset: u32| {
         u32::try_from(source[..offset as usize].matches('\n').count() + 1).unwrap_or(u32::MAX)
     };
-    let annotation = |ann: Option<&TSTypeAnnotation>| {
-        ann.map_or_else(|| "unknown".to_string(), |a| text(a.type_annotation.span()))
-    };
-    let params_of = |params: &FormalParameters| -> Vec<Param> {
-        params
-            .items
-            .iter()
-            .enumerate()
-            .map(|(i, p)| Param {
-                name: binding_name(&p.pattern).unwrap_or_else(|| format!("arg{i}")),
-                ts_type: annotation(p.type_annotation.as_deref()),
-                optional: p.optional || p.initializer.is_some(),
-                rest: false,
-                ..Default::default()
-            })
-            .collect()
-    };
-    let mut out = Vec::new();
+    // Export lists can precede the declaration. Resolve only classes declared in this file:
+    // re-exports of imported names are followed separately by `reexports`.
+    let mut local = std::collections::HashMap::new();
+    let mut listed = Vec::new();
     for statement in &ret.program.body {
-        let Statement::ExportDeclaration(export) = statement else {
-            continue;
-        };
-        let Declaration::ClassDeclaration(class) = &export.declaration else {
-            continue;
+        let (class, direct) = match statement {
+            Statement::ExportDeclaration(export) => {
+                let Declaration::ClassDeclaration(class) = &export.declaration else {
+                    continue;
+                };
+                (class, true)
+            }
+            Statement::ClassDeclaration(class) => (class, false),
+            Statement::ExportDefaultDeclaration(export) => {
+                let ExportDefaultDeclarationKind::ClassDeclaration(class) = &export.declaration
+                else {
+                    if let Some(Expression::Identifier(id)) = export
+                        .declaration
+                        .as_expression()
+                        .map(Expression::get_inner_expression)
+                    {
+                        listed.push((id.name.to_string(), "default".to_string()));
+                    }
+                    continue;
+                };
+                if let Some(id) = &class.id {
+                    listed.push((id.name.to_string(), "default".to_string()));
+                }
+                (class, false)
+            }
+            Statement::ExportNamedDeclaration(export) if !export.export_kind.is_type() => {
+                for spec in &export.specifiers {
+                    if !spec.export_kind.is_type() {
+                        listed.push((
+                            spec.local.name().to_string(),
+                            spec.exported.name().to_string(),
+                        ));
+                    }
+                }
+                continue;
+            }
+            _ => continue,
         };
         let Some(id) = &class.id else { continue };
+        if class.declare {
+            continue;
+        }
+        local.insert(id.name.as_str(), class);
+        if direct {
+            listed.push((id.name.to_string(), id.name.to_string()));
+        }
+    }
+    // Each generated class is a distinct constructor. Even one original alias alongside a
+    // wrapper would change equality and instanceof, so keep every name for the same class.
+    let mut counts = std::collections::HashMap::new();
+    for (binding, _) in &listed {
+        *counts.entry(binding.as_str()).or_insert(0usize) += 1;
+    }
+    let prints =
+        |span| crate::lang::effects::observed(crate::lang::Lang::Ts, &[], &text(span)).prints;
+    let mut out = Vec::new();
+    for (binding, name) in &listed {
+        let Some(class) = local.get(binding.as_str()) else {
+            continue;
+        };
         let mut blockers: Vec<String> = Vec::new();
+        if counts[binding.as_str()] > 1 {
+            blockers.push("multiple export names share one constructor".into());
+        }
+        if !valid_module_binding(name)
+            || crate::bridge::rust_ident(name) != *name
+            || !name.starts_with(|c: char| c.is_alphabetic() || c == '_')
+            || !name.chars().all(|c| c.is_alphanumeric() || c == '_')
+        {
+            blockers.push("the export name cannot be used as a class binding".into());
+        }
         if class.heritage.is_some() {
             blockers.push("extends another class".into());
         }
+        if class.r#abstract {
+            blockers.push("abstract class".into());
+        }
         let mut constructor = Vec::new();
+        let mut stdout = None;
         let mut methods = Vec::new();
         for element in &class.body.body {
             match element {
@@ -138,9 +270,26 @@ pub fn exported_classes(path: &str, source: &str) -> Vec<ExportedClass> {
                         .key
                         .static_name()
                         .and_then(|n| n.as_str().map(str::to_string));
+                    let doc = jsdoc::leading(source, m.span.start as usize).unwrap_or_default();
                     match m.kind {
                         MethodDefinitionKind::Constructor => {
-                            constructor = params_of(&m.value.params);
+                            constructor = params_of(source, &m.value.params, &doc);
+                            if stdout.is_none()
+                                && (m.value.params.items.iter().any(|p| {
+                                    p.initializer.as_ref().is_some_and(|e| prints(e.span()))
+                                }) || m
+                                    .value
+                                    .body
+                                    .as_ref()
+                                    .is_some_and(|body| prints(body.span)))
+                            {
+                                stdout = Some(line(m.span.start));
+                            }
+                            if source_type.is_javascript()
+                                && let Some(reason) = js_constructor_field(&m.value)
+                            {
+                                blockers.push(reason);
+                            }
                             if m.value.params.rest.is_some() {
                                 blockers.push("the constructor takes a rest parameter".into());
                             }
@@ -165,7 +314,7 @@ pub fn exported_classes(path: &str, source: &str) -> Vec<ExportedClass> {
                                 continue;
                             };
                             let f = &m.value;
-                            let params = params_of(&f.params);
+                            let params = params_of(source, &f.params, &doc);
                             // A rest parameter is not part of the bridged signature: keep the class.
                             if f.params.rest.is_some() {
                                 blockers.push(format!("method `{name}` takes a rest parameter"));
@@ -182,7 +331,11 @@ pub fn exported_classes(path: &str, source: &str) -> Vec<ExportedClass> {
                                 file: path.to_string(),
                                 line: line(m.span.start),
                                 params,
-                                returns: annotation(f.return_type.as_deref()),
+                                returns: annotation(
+                                    source,
+                                    f.return_type.as_deref(),
+                                    doc.returns.as_ref(),
+                                ),
                                 is_async: f.r#async,
                                 is_generator: f.generator,
                                 type_params: Vec::new(),
@@ -194,6 +347,12 @@ pub fn exported_classes(path: &str, source: &str) -> Vec<ExportedClass> {
                     }
                 }
                 ClassElement::PropertyDefinition(p) => {
+                    if !p.r#static
+                        && stdout.is_none()
+                        && p.value.as_ref().is_some_and(|e| prints(e.span()))
+                    {
+                        stdout = Some(line(p.span.start));
+                    }
                     let hidden = p.key.is_private_identifier()
                         || matches!(
                             p.accessibility,
@@ -213,7 +372,6 @@ pub fn exported_classes(path: &str, source: &str) -> Vec<ExportedClass> {
                 ClassElement::TSIndexSignature(_) => {}
             }
         }
-        let name = id.name.as_str().to_string();
         for m in &methods {
             if m.is_async || m.is_generator {
                 blockers.push(format!("async or generator method `{}`", m.name));
@@ -221,19 +379,24 @@ pub fn exported_classes(path: &str, source: &str) -> Vec<ExportedClass> {
             let returns_self = m
                 .returns
                 .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-                .any(|w| w == name || w == "this");
+                .any(|w| w == binding.as_str() || w == "this");
             if returns_self {
                 blockers.push(format!("method `{}` returns an instance", m.name));
+                // A fluent API may return the same instance from dozens of methods.
+                break;
             }
         }
-        out.push(ExportedClass {
-            name,
-            file: path.to_string(),
-            line: line(class.span.start),
-            constructor,
-            methods,
-            blocker: (!blockers.is_empty()).then(|| blockers.join(", ")),
-        });
+        out.push((
+            ExportedClass {
+                name: name.clone(),
+                file: path.to_string(),
+                line: line(class.span.start),
+                constructor,
+                methods,
+                blocker: (!blockers.is_empty()).then(|| blockers.join(", ")),
+            },
+            stdout,
+        ));
     }
     out
 }
@@ -317,94 +480,98 @@ pub fn declared_functions(path: &str, source: &str) -> Vec<ExportedFn> {
     functions(path, source, true)
 }
 
+fn annotation(source: &str, ann: Option<&TSTypeAnnotation>, doc: Option<&String>) -> String {
+    match ann {
+        Some(a) => {
+            let span = a.type_annotation.span();
+            source[span.start as usize..span.end as usize].to_string()
+        }
+        None => doc.cloned().unwrap_or_else(|| "unknown".into()),
+    }
+}
+
+/// Class methods and free functions use the same types: explicit TS, then JSDoc, then defaults.
+fn params_of(source: &str, params: &FormalParameters, doc: &JsDoc) -> Vec<Param> {
+    let mut out: Vec<Param> = params
+        .items
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let name = binding_name(&p.pattern).unwrap_or_else(|| format!("arg{i}"));
+            let tag = doc.param(&name);
+            let documented = tag.and_then(|t| t.ts_type.clone());
+            Param {
+                ts_type: match (&p.type_annotation, documented, p.initializer.as_deref()) {
+                    (Some(a), _, _) => annotation(source, Some(a), None),
+                    (None, Some(t), _) => t,
+                    // `namespaced = true`: the type comes from the default value.
+                    (None, None, Some(Expression::BooleanLiteral(_))) => "boolean".into(),
+                    (None, None, Some(Expression::NumericLiteral(_))) => "number".into(),
+                    (None, None, Some(Expression::UnaryExpression(u)))
+                        if matches!(
+                            u.operator,
+                            UnaryOperator::UnaryNegation | UnaryOperator::UnaryPlus
+                        ) && matches!(u.argument, Expression::NumericLiteral(_)) =>
+                    {
+                        "number".into()
+                    }
+                    (
+                        None,
+                        None,
+                        Some(Expression::StringLiteral(_) | Expression::TemplateLiteral(_)),
+                    ) => "string".into(),
+                    (None, None, _) => "unknown".into(),
+                },
+                optional: p.optional
+                    || p.initializer.is_some()
+                    || (p.type_annotation.is_none() && tag.is_some_and(|t| t.optional)),
+                rest: false,
+                name,
+                ..Default::default()
+            }
+        })
+        .collect();
+    if let Some(rest) = &params.rest {
+        let name = binding_name(&rest.rest.argument).unwrap_or_else(|| "rest".into());
+        let ts_type = match (&rest.type_annotation, doc.param(&name)) {
+            (
+                None,
+                Some(ParamTag {
+                    ts_type: Some(t), ..
+                }),
+            ) => t.clone(),
+            (ann, _) => annotation(source, ann.as_deref(), None),
+        };
+        out.push(Param {
+            name,
+            ts_type,
+            optional: true,
+            rest: true,
+            ..Default::default()
+        });
+    }
+    out
+}
+
 fn functions(path: &str, source: &str, declarations: bool) -> Vec<ExportedFn> {
     let source_type = SourceType::from_path(path).unwrap_or_else(|_| SourceType::ts());
     let allocator = Allocator::default();
     let ret = Parser::new(&allocator, source, source_type).parse();
     let process_aliases = process_aliases(&ret.program.body);
     let text = |span: oxc_span::Span| source[span.start as usize..span.end as usize].to_string();
-    let annotation = |ann: Option<&TSTypeAnnotation>| {
-        ann.map_or_else(|| "unknown".to_string(), |a| text(a.type_annotation.span()))
-    };
     let line = |offset: u32| {
         u32::try_from(source[..offset as usize].matches('\n').count() + 1).unwrap_or(u32::MAX)
     };
-    let params = |params: &FormalParameters, doc: &JsDoc| -> Vec<Param> {
-        let mut out: Vec<Param> = params
-            .items
-            .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                let name = binding_name(&p.pattern).unwrap_or_else(|| format!("arg{i}"));
-                let tag = doc.param(&name);
-                let documented = tag.and_then(|t| t.ts_type.clone());
-                Param {
-                    ts_type: match (&p.type_annotation, documented, p.initializer.as_deref()) {
-                        (Some(a), _, _) => annotation(Some(a)),
-                        (None, Some(t), _) => t,
-                        // `namespaced = true`: the type comes from the default value.
-                        (None, None, Some(Expression::BooleanLiteral(_))) => "boolean".into(),
-                        (None, None, Some(Expression::NumericLiteral(_))) => "number".into(),
-                        (None, None, Some(Expression::UnaryExpression(u)))
-                            if matches!(
-                                u.operator,
-                                UnaryOperator::UnaryNegation | UnaryOperator::UnaryPlus
-                            ) && matches!(u.argument, Expression::NumericLiteral(_)) =>
-                        {
-                            "number".into()
-                        }
-                        (
-                            None,
-                            None,
-                            Some(Expression::StringLiteral(_) | Expression::TemplateLiteral(_)),
-                        ) => "string".into(),
-                        (None, None, _) => "unknown".into(),
-                    },
-                    optional: p.optional
-                        || p.initializer.is_some()
-                        || (p.type_annotation.is_none() && tag.is_some_and(|t| t.optional)),
-                    rest: false,
-                    name,
-                    ..Default::default()
-                }
-            })
-            .collect();
-        if let Some(rest) = &params.rest {
-            let name = binding_name(&rest.rest.argument).unwrap_or_else(|| "rest".into());
-            let ts_type = match (&rest.type_annotation, doc.param(&name)) {
-                (
-                    None,
-                    Some(ParamTag {
-                        ts_type: Some(t), ..
-                    }),
-                ) => t.clone(),
-                (ann, _) => annotation(ann.as_deref()),
-            };
-            out.push(Param {
-                name,
-                ts_type,
-                optional: true,
-                rest: true,
-                ..Default::default()
-            });
-        }
-        out
-    };
-    let returns_of = |ann: Option<&TSTypeAnnotation>, doc: &JsDoc| match (ann, &doc.returns) {
-        (None, Some(t)) => t.clone(),
-        (ann, _) => annotation(ann),
-    };
-
     let function_entry = |f: &oxc_ast::ast::Function, doc: &JsDoc, exported: Option<String>| {
         let name = match (&exported, f.id.as_ref()) {
             (Some(e), _) => e.clone(),
             (None, Some(id)) => id.name.as_str().to_string(),
             (None, None) => return None,
         };
-        let params = params(&f.params, doc);
+        let params = params_of(source, &f.params, doc);
         let code = text(f.span);
         let returns = inferred_returns(
-            returns_of(f.return_type.as_deref(), doc),
+            annotation(source, f.return_type.as_deref(), doc.returns.as_ref()),
             &code,
             f.generator,
             f.body.is_some(),
@@ -462,7 +629,7 @@ fn functions(path: &str, source: &str, declarations: bool) -> Vec<ExportedFn> {
                 ),
                 _ => return None,
             };
-            let params = params(fn_params, doc);
+            let params = params_of(source, fn_params, doc);
             let code = text(span);
             let block_body = match init {
                 Some(Expression::ArrowFunctionExpression(f)) => {
@@ -470,8 +637,12 @@ fn functions(path: &str, source: &str, declarations: bool) -> Vec<ExportedFn> {
                 }
                 _ => true,
             };
-            let returns =
-                inferred_returns(returns_of(returns, doc), &code, is_generator, block_body);
+            let returns = inferred_returns(
+                annotation(source, returns, doc.returns.as_ref()),
+                &code,
+                is_generator,
+                block_body,
+            );
             let (mutates, prints) = observed_effects(crate::lang::Lang::Ts, &params, &code);
             Some(ExportedFn {
                 mutates,
@@ -1076,6 +1247,159 @@ mod tests {
         assert_eq!(
             types(3),
             [("number", true), ("number", true), ("number", true)]
+        );
+    }
+
+    #[test]
+    fn listed_classes_use_the_export_name_and_keep_local_blockers() {
+        let classes = exported_classes(
+            "api.ts",
+            "export { Local as Meter, type Private };\n\
+             class Local { read(): number { return 1 } }\n\
+             class Private {}\n\
+             class Point { clone(): Point { return new Point() } }\n\
+             class Hidden {}\n\
+             export type { Hidden };\n\
+             export { Point as Vector, Point };\n\
+             export { Hidden as Other } from './other';\n\
+             export class Direct { ping() {} }\n\
+             export { Direct as Alias };\n",
+        );
+        assert_eq!(classes.len(), 5, "{classes:?}");
+        let by = |n: &str| classes.iter().find(|c| c.name == n).unwrap();
+        assert_eq!(by("Meter").line, 2);
+        assert_eq!(by("Meter").methods[0].returns, "number");
+        assert!(by("Meter").blocker.is_none());
+        for name in ["Point", "Vector"] {
+            assert!(
+                by(name)
+                    .blocker
+                    .as_deref()
+                    .unwrap()
+                    .contains("returns an instance")
+            );
+        }
+        assert_eq!(by("Direct").methods, by("Alias").methods);
+    }
+
+    #[test]
+    fn all_aliases_of_one_class_share_a_blocker() {
+        for text in [
+            "class C {} export { C as A, C as B };",
+            "export class C {} export { C as 'other-name' };",
+            "export default class C {} export { C };",
+            "class C {} export { C }; export default (C);",
+            "class C {} export { C as A, C as default };",
+        ] {
+            let classes = exported_classes("named.mjs", text);
+            assert_eq!(classes.len(), 2, "{text}");
+            for c in &classes {
+                assert!(
+                    c.blocker
+                        .as_deref()
+                        .is_some_and(|b| b.contains("share one constructor")),
+                    "{text}: {c:?}"
+                );
+            }
+        }
+        let single = exported_classes("named.ts", "class C {} export { C as A, type C as B };");
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].blocker, None);
+    }
+
+    #[test]
+    fn constructor_field_analysis_follows_the_enclosing_this() {
+        for src in [
+            "class C { constructor(n = (this.x = 1)) {} } export { C };",
+            "class C { constructor() { class I { [this.x = 1]() {} } } } export { C };",
+            "class C { constructor() { const I = class { [this.x = 1] = 2 }; } } export { C };",
+            "class C { constructor() { class I extends (this.x = 1, Object) {} } } export { C };",
+        ] {
+            let classes = exported_classes("fields.mjs", src);
+            assert_eq!(
+                classes[0].blocker.as_deref(),
+                Some("public field `x`"),
+                "{src}"
+            );
+        }
+        let safe = exported_classes(
+            "safe.js",
+            "class C { constructor() { class I { x = (this.y = 1); static { this.z = 2 } f() { this.w = 3 } } } } export { C };",
+        );
+        assert_eq!(safe[0].blocker, None);
+        for name in ["eval", "arguments"] {
+            let src = format!("class C {{}} export {{ C as {name} }};");
+            let classes = exported_classes("strict.js", &src);
+            assert!(
+                classes[0]
+                    .blocker
+                    .as_deref()
+                    .unwrap()
+                    .contains("class binding")
+            );
+        }
+    }
+
+    #[test]
+    fn class_fields_include_nested_assignment_targets_but_not_reads() {
+        for (body, reason) in [
+            ("[this.x] = [1]", "public field `x`"),
+            ("({ point: [this.x = 1] } = input)", "public field `x`"),
+            ("({ x: this[k] } = input)", "computed public field"),
+            ("[...this.x] = values", "public field `x`"),
+            ("for (this.x of input) {}", "public field `x`"),
+            ("this.x++", "public field `x`"),
+            ("(() => { [this.x] = [1] })()", "public field `x`"),
+        ] {
+            let src = format!("class C {{ constructor() {{ {body} }} }} export {{ C }};");
+            let classes = exported_classes("fields.js", &src);
+            assert_eq!(classes[0].blocker.as_deref(), Some(reason), "{body}");
+        }
+        let classes = exported_classes(
+            "private.js",
+            "class C { #n; constructor() { [this.#n] = [this.x]; function inner() { [this.y] = [1] } } } export { C };",
+        );
+        assert_eq!(classes[0].blocker, None);
+    }
+
+    #[test]
+    fn constructor_assignments_keep_public_javascript_fields_in_the_original() {
+        let classes = exported_classes(
+            "objects.js",
+            "class Backend { constructor(input) { if (input) this.gl = input.gl } }\n\
+             class Dynamic { constructor(key) { this[key] = 1 } }\n\
+             class Counter { #n; /**/ constructor() { this.#n = 1; function nested() { this.x = 2 } } }\n\
+             export { Backend, Dynamic, Counter };\n",
+        );
+        assert_eq!(classes[0].blocker.as_deref(), Some("public field `gl`"));
+        assert_eq!(classes[1].blocker.as_deref(), Some("computed public field"));
+        assert_eq!(classes[2].blocker, None);
+    }
+
+    #[test]
+    fn listed_javascript_classes_use_documented_signatures_and_default_parameters() {
+        let classes = exported_classes(
+            "coords.js",
+            "class Spherical {\n\
+                 /** @param {number} [radius=1] */\n\
+                 constructor(radius = 1, enabled = false) {}\n\
+                 /** @param {number} value\n\
+                  * @return {Spherical} The same instance. */\n\
+                 set(value) { this.radius = value; return this; }\n\
+             }\n\
+             export { Spherical as Coordinates };\n",
+        );
+        let c = &classes[0];
+        assert_eq!(c.constructor[0].ts_type, "number");
+        assert!(c.constructor[0].optional);
+        assert_eq!(c.constructor[1].ts_type, "boolean");
+        assert_eq!(c.methods[0].params[0].ts_type, "number");
+        assert_eq!(c.methods[0].returns, "Spherical");
+        assert!(
+            c.blocker
+                .as_deref()
+                .unwrap()
+                .contains("returns an instance")
         );
     }
 

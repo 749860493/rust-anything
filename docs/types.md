@@ -48,6 +48,14 @@ that is not limited to data, are refused too.
 Types are read from JSDoc `@param {T}` and `@returns {T}` tags, or from a `.d.ts` file next to the
 source.
 
+For local classes, `analyze` and `bridge` follow named export lists such as
+`class Counter { ... } export { Counter as Tally }`. They read JSDoc on constructors
+and instance methods. An assignment such as `this.count = 0` in a JavaScript
+constructor exposes a field that a methods-only binding would lose. The plan
+reports the blocker when the unit has no bridgeable exports. To compare the
+math inside a class like `Vector3`, expose a function that takes component
+values and returns plain data, then check the class separately with its callers.
+
 | Source type | Port type | Notes |
 |---|---|---|
 | `{string}`, `{String}` | `String` | |

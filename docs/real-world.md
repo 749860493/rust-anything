@@ -135,6 +135,15 @@ app ported end to end with the whole-app flow (`app record`, `front-door`, `wire
 the result is one Rust binary that answers what the Node server answers. Everything is in
 [`demo/real-world/json-server-rs`](../demo/real-world/json-server-rs).
 
+**Try a deliberate failure.** From the repository root, run `python3 scripts/replay-proof.py`
+with Python 3.11+ and Rust installed. The check changes one title in a temporary database
+and selects one of 514 cases with `--case`.
+`GET /posts` still returns 200, but `app replay` must flag the body at line 4, column 17.
+With the original title back, all 514 recorded cases must match with no skips.
+[Inspect the two results](https://github.com/erkamyaman/rust-anything/blob/main/website/content/replay-proof.json).
+The replay uses the saved Node responses and reports `null` for fallback. The standalone
+build and the earlier fallback measurements below are separate checks.
+
 | Step | Result |
 | --- | --- |
 | `analyze --whole-app` | a server, 9 units (7 ready, 2 caution), 13 dependencies to replace (tinyhttp, lowdb, sirv, eta, milliparsec, dot-prop, sort-on, inflection...) |

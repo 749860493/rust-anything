@@ -1354,6 +1354,43 @@ fn map_refuses_write_and_json_together() {
 }
 
 #[test]
+fn named_class_exports_have_the_same_blockers_in_the_plan_and_the_bridge() {
+    let root = std::env::temp_dir().join(format!("ra-listed-class-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("package.json"),
+        r#"{"name":"vectors","type":"module","exports":"./src/vector.js"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/vector.js"),
+        "class Vector3 { static { this.prototype.isVector3 = true } length() { return 0 } }\n\
+         export { Vector3 };\n",
+    )
+    .unwrap();
+    let report = analyze(&root).unwrap();
+    let out = common::cli()
+        .arg("bridge")
+        .arg(&root)
+        .arg("src/vector.js")
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    let vector = unit(&report, "src/vector.js");
+    assert_eq!((vector.exports, vector.bridgeable), (1, 0));
+    assert_eq!(vector.status, Status::Caution);
+    assert!(report.start_here.is_empty());
+    assert!(vector.notes[0].contains("Vector3") && vector.notes[0].contains("static block"));
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("Vector3") && err.contains("static block"),
+        "{err}"
+    );
+}
+
+#[test]
 fn bridgeable_exports_are_counted_as_bridge_judges_them() {
     let root = std::env::temp_dir().join(format!("ra-analyze-dts-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -2482,6 +2519,38 @@ fn a_default_export_is_counted_with_the_named_ones() {
 }
 
 #[test]
+fn a_kept_default_class_still_collides_with_a_sibling_default_function() {
+    let root = common::Scratch::new(
+        std::env::temp_dir().join(format!("ra-default-class-{}", std::process::id())),
+    );
+    std::fs::create_dir_all(root.join("src/leaf")).unwrap();
+    std::fs::write(
+        root.join("package.json"),
+        r#"{"name":"mixed","type":"module"}"#,
+    )
+    .unwrap();
+    std::fs::write(root.join("src/leaf/a.js"), "export default class C {}").unwrap();
+    std::fs::write(
+        root.join("src/leaf/b.js"),
+        "export default function add(a,b) {return a+b}",
+    )
+    .unwrap();
+    let report = analyze(&root).unwrap();
+    let leaf = unit(&report, "src/leaf/");
+    assert_eq!((leaf.exports, leaf.bridgeable), (2, 0));
+    assert_eq!(leaf.status, Status::Caution);
+    assert!(leaf.notes[0].contains("more than one default"));
+    let out = common::cli()
+        .arg("bridge")
+        .arg(root.as_ref())
+        .arg("src/leaf/")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("more than one default"));
+}
+
+#[test]
 fn duplicate_default_exports_are_named_in_the_note() {
     let root = std::env::temp_dir().join(format!("ra-dup-default-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -2508,4 +2577,793 @@ fn duplicate_default_exports_are_named_in_the_note() {
         notes.iter().any(|n| n.contains("more than one default")),
         "{notes:?}"
     );
+}
+
+fn runtime_plan<'a>(report: &'a Report, id: &str) -> &'a rust_anything::analyze::Plan {
+    report
+        .next
+        .iter()
+        .find(|n| n.about == id)
+        .and_then(|n| n.plan.as_ref())
+        .unwrap_or_else(|| panic!("no plan for {id}: {:?}", report.next))
+}
+
+#[test]
+fn runtime_order_keeps_small_prerequisites_and_ignores_type_cycles_and_type_only_tests() {
+    use rust_anything::analyze::{Action, Scope};
+    let root = std::env::temp_dir().join(format!("ra-runtime-order-{}", std::process::id()));
+    let large = format!(
+        "import {{ add }} from './small'\nexport type T = number\nexport function publicApi(n: number): number {{\n{} return n\n}}\n",
+        " n = add(n)\n".repeat(20)
+    );
+    write_tree(
+        &root,
+        &[
+            (
+                "package.json",
+                r#"{"name":"public","main":"dist/index.js"}"#,
+            ),
+            ("src/index.ts", &large),
+            (
+                "src/small.ts",
+                "import type { T } from './index'\nexport function add(n: number): number { return n + 1 }\n",
+            ),
+            (
+                "test/only-types.test.ts",
+                "import type { T } from '../src/index'\n",
+            ),
+        ],
+    );
+    let report = scoped(&root, Scope::default()).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    let entry = unit(&report, "src/index.ts");
+    let small = unit(&report, "src/small.ts");
+    assert_eq!(entry.wave, small.wave);
+    assert!(entry.loc >= 20 && small.loc < 20);
+    assert_eq!(entry.direct_tests, 0);
+    assert_eq!(entry.seam, 1);
+    assert_eq!(report.start_here, ["src/small.ts", "src/index.ts"]);
+    let md = rust_anything::report::markdown(&report, "cycle");
+    assert!(md.contains("| Full import wave | Unit |"));
+    assert!(!md.contains("port by wave"));
+    let first = runtime_plan(&report, "src/small.ts");
+    assert_eq!(first.action, Action::Record);
+    assert_eq!(first.runtime_wave, 0);
+    assert!(first.runtime_dependencies.is_empty());
+    assert!(small.notes.iter().any(|n| n.starts_with("Share types")));
+    let second = runtime_plan(&report, "src/index.ts");
+    assert_eq!(second.runtime_wave, 1);
+    assert_eq!(second.runtime_dependencies, ["src/small.ts"]);
+    let json = serde_json::to_value(&report).unwrap();
+    assert_eq!(json["next"][0]["plan"]["action"], "record");
+    assert_eq!(
+        json["next"][1]["plan"]["runtime_dependencies"][0],
+        "src/small.ts"
+    );
+}
+
+#[test]
+fn blocked_and_partial_runtime_paths_are_deferred_through_barrels_but_types_are_safe() {
+    use rust_anything::analyze::{Action, Check, Scope};
+    let root = std::env::temp_dir().join(format!("ra-runtime-stop-{}", std::process::id()));
+    write_tree(
+        &root,
+        &[
+            ("package.json", r#"{"name":"blocked"}"#),
+            (
+                "src/blocked.ts",
+                "export type T = string\nexport function run(s: string): string { return eval(s) }\n",
+            ),
+            ("src/barrel.ts", "export * from './blocked'\n"),
+            (
+                "src/uses.ts",
+                "import { run } from './barrel'\nexport function call(s: string): string { return run(s) }\n",
+            ),
+            (
+                "src/type.ts",
+                "import type { T } from './blocked'\nexport function pass(s: string): string { return s }\n",
+            ),
+            (
+                "src/partial/a.ts",
+                "export function valid(s: string): string { return s }\n",
+            ),
+            ("src/partial/b.ts", "export function syntax( {\n"),
+            (
+                "src/indirect.ts",
+                "import { valid } from './partial/a'\nexport function consume(s: string): string { return valid(s) }\n",
+            ),
+        ],
+    );
+    let report = scoped(&root, Scope::default()).unwrap();
+    let plain = analyze(&root).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(report.start_here, ["src/type.ts"]);
+    assert_eq!(plain.start_here, report.start_here);
+    assert_eq!(runtime_plan(&report, "src/type.ts").action, Action::Record);
+    let caller = runtime_plan(&report, "src/uses.ts");
+    assert_eq!((caller.action, caller.runtime_wave), (Action::Defer, 2));
+    assert!(
+        caller
+            .checks
+            .iter()
+            .any(|c| c.kind == Check::Blocked && c.unit == "src/blocked.ts")
+    );
+    for id in ["src/partial/", "src/indirect.ts"] {
+        let p = runtime_plan(&report, id);
+        assert_eq!(p.action, Action::Defer);
+        assert!(
+            p.checks
+                .iter()
+                .any(|c| c.kind == Check::Parse && c.at.as_deref() == Some("src/partial/b.ts"))
+        );
+    }
+    let md = rust_anything::report::markdown(&report, "blocked");
+    assert!(md.contains("Runtime dependency `src/blocked.ts`."), "{md}");
+}
+
+#[test]
+fn a_shared_runtime_dependency_contributes_each_effect_once_and_does_not_lower_peer_scores() {
+    use rust_anything::analyze::{Action, Check, Scope};
+    let root = std::env::temp_dir().join(format!("ra-runtime-effects-{}", std::process::id()));
+    write_tree(
+        &root,
+        &[
+            ("package.json", r#"{"name":"diamond"}"#),
+            (
+                "src/effects.ts",
+                "export function log(xs: number[]): number { xs.push(1); console.log(xs.length); return xs.length }\nexport const seed = Math.random()\nexport const home = process.env.HOME\n",
+            ),
+            (
+                "src/a.ts",
+                "import './effects'\nexport function a(n: number): number { return n }\n",
+            ),
+            (
+                "src/b.ts",
+                "import './effects'\nexport function b(n: number): number { return n }\n",
+            ),
+            (
+                "src/c.ts",
+                "import './b'\nimport './a'\nimport './b'\nexport function c(n: number): number { return n }\n",
+            ),
+            (
+                "src/plain.ts",
+                "export function plain(n: number): number { return n }\n",
+            ),
+        ],
+    );
+    let report = scoped(&root, Scope::default()).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(report.start_here[0], "src/plain.ts");
+    assert_eq!(unit(&report, "src/c.ts").status, Status::Ready);
+    let caller = runtime_plan(&report, "src/c.ts");
+    assert_eq!(caller.action, Action::Review);
+    assert_eq!(caller.runtime_wave, 2);
+    assert_eq!(caller.runtime_dependencies, ["src/a.ts", "src/b.ts"]);
+    for (kind, line) in [
+        (Check::State, 3),
+        (Check::ClockOrRandom, 2),
+        (Check::Mutation, 1),
+        (Check::Stdout, 1),
+    ] {
+        let witnesses: Vec<_> = caller.checks.iter().filter(|c| c.kind == kind).collect();
+        assert_eq!(witnesses.len(), 1, "{caller:?}");
+        assert_eq!(witnesses[0].unit, "src/effects.ts");
+        assert_eq!(
+            witnesses[0].at.as_deref(),
+            Some(format!("src/effects.ts:{line}").as_str())
+        );
+    }
+    let pick = report.next.iter().find(|n| n.about == "src/c.ts").unwrap();
+    assert_eq!(pick.look_at.len(), 3);
+    assert!(pick.undecided.iter().any(|n| n.contains("stdout")));
+}
+
+#[test]
+fn cycle_review_counts_same_line_definitions_and_deduplicates_barrel_aliases() {
+    use rust_anything::analyze::{Action, Check, Scope};
+    let root = std::env::temp_dir().join(format!("ra-runtime-cycle-{}", std::process::id()));
+    write_tree(
+        &root,
+        &[
+            (
+                "package.json",
+                r#"{"name":"aliases","main":"dist/index.js"}"#,
+            ),
+            (
+                "src/index.ts",
+                "export { a as x, a as y, b } from './first'\n",
+            ),
+            (
+                "src/first.ts",
+                "import './second'\nexport function a(): number { return 1 } export function b(): number { return 2 }\n",
+            ),
+            ("src/second.ts", "import './first'\n"),
+        ],
+    );
+    let report = scoped(&root, Scope::default()).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(unit(&report, "src/first.ts").seam, 2);
+    assert_eq!(report.seam.len(), 3);
+    let first = runtime_plan(&report, "src/first.ts");
+    assert_eq!(first.action, Action::Review);
+    assert_eq!(first.runtime_wave, 0);
+    assert!(first.runtime_dependencies.is_empty());
+    assert!(first.checks.iter().any(|c| c.kind == Check::Cycle));
+}
+
+#[test]
+fn bridge_refusals_for_duplicate_names_defer_whole_units_and_their_callers() {
+    use rust_anything::analyze::{Action, Check, Scope};
+    let root = std::env::temp_dir().join(format!("ra-runtime-collisions-{}", std::process::id()));
+    write_tree(
+        &root,
+        &[
+            ("package.json", r#"{"name":"duplicates"}"#),
+            (
+                "src/nodes/base.ts",
+                "export function reference(n: number): number { return n }\n",
+            ),
+            (
+                "src/nodes/other.ts",
+                "export function reference(cb: () => void): void { cb() }\n",
+            ),
+            (
+                "src/consumer.ts",
+                "import { reference } from './nodes/base'\nexport function use(n: number): number { return reference(n) }\n",
+            ),
+            (
+                "src/spelling.ts",
+                "export function fooBar(n: number): number { return n }\nexport function foo_bar(n: number): number { return n }\n",
+            ),
+        ],
+    );
+    let report = scoped(&root, Scope::default()).unwrap();
+    assert!(report.start_here.is_empty());
+    assert_eq!(unit(&report, "src/nodes/").bridgeable, 1);
+    let md = rust_anything::report::markdown(&report, "conflicts");
+    assert!(md.contains("All candidate units are deferred."), "{md}");
+    assert!(md.contains("`reference` is defined twice."), "{md}");
+    assert!(md.contains("both become `foo_bar` in Rust."), "{md}");
+    for id in ["src/nodes/", "src/consumer.ts", "src/spelling.ts"] {
+        let plan = runtime_plan(&report, id);
+        assert_eq!(plan.action, Action::Defer);
+        let cause = plan
+            .checks
+            .iter()
+            .find(|c| c.kind == Check::NameCollision)
+            .unwrap();
+        if id == "src/consumer.ts" {
+            assert_eq!(cause.unit, "src/nodes/");
+            continue;
+        }
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_rust-anything"))
+            .arg("bridge")
+            .arg(&root)
+            .arg(id)
+            .output()
+            .unwrap();
+        let reason = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{id}");
+        assert!(reason.contains(cause.at.as_deref().unwrap()), "{reason}");
+        assert!(
+            reason.contains(cause.also_at.as_deref().unwrap()),
+            "{reason}"
+        );
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_runtime_import_outside_the_plan_needs_review_and_a_type_only_one_does_not() {
+    use rust_anything::analyze::{Action, Check, Scope};
+    let root = std::env::temp_dir().join(format!("ra-runtime-excluded-{}", std::process::id()));
+    write_tree(
+        &root,
+        &[
+            ("package.json", r#"{"name":"excluded"}"#),
+            (
+                "src/boundary.ts",
+                "export type T = number\nexport function f(n: number): number { return n }\n",
+            ),
+            (
+                "src/types.ts",
+                "import type { T } from './boundary'\nexport function a(n: number): number { return n }\n",
+            ),
+            (
+                "src/values.ts",
+                "import { f } from './boundary'\nexport function b(n: number): number { return f(n) }\n",
+            ),
+        ],
+    );
+    let scope = Scope::for_plan(
+        Vec::new(),
+        vec!["src/**".into()],
+        vec!["src/boundary.ts".into()],
+        false,
+    );
+    let report = scoped(&root, scope).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(report.start_here, ["src/types.ts", "src/values.ts"]);
+    assert_eq!(runtime_plan(&report, "src/types.ts").action, Action::Record);
+    let value = runtime_plan(&report, "src/values.ts");
+    assert_eq!(value.action, Action::Review);
+    assert!(value.checks.iter().any(|c| c.kind == Check::OutsideScope));
+    let md = rust_anything::report::markdown(&report, "excluded");
+    assert!(md.contains("| `src/types.ts` | ready | record |"), "{md}");
+    assert!(md.contains("| `src/values.ts` | ready | review |"), "{md}");
+}
+
+#[test]
+fn native_c_names_and_kept_java_overloads_do_not_create_false_name_collisions() {
+    use rust_anything::analyze::{Check, Scope};
+    let root = std::env::temp_dir().join(format!("ra-overload-plan-{}", std::process::id()));
+    for (file, body) in [
+        (
+            "src/spelling.c",
+            "int fooBar(int n) { return n; }\nint foo_bar(int n) { return n; }\n",
+        ),
+        (
+            "src/Pad.java",
+            "public final class Pad {\n public static String pad(String s, int n) { return s; }\n public static String pad(String s) { return s; }\n public static int twice(int n) { return n * 2; }\n}\n",
+        ),
+    ] {
+        write_tree(&root, &[(file, body)]);
+        let report = scoped(&root, Scope::default()).unwrap();
+        assert_eq!(report.start_here.len(), 1, "{report:?}");
+        assert!(
+            !runtime_plan(&report, &report.start_here[0])
+                .checks
+                .iter()
+                .any(|c| c.kind == Check::NameCollision)
+        );
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn kept_default_exports_do_not_add_effects_or_public_entry_credit() {
+    use rust_anything::analyze::{Action, Scope};
+    let root = std::env::temp_dir().join(format!("ra-overload-default-{}", std::process::id()));
+    write_tree(
+        &root,
+        &[
+            (
+                "package.json",
+                r#"{"name":"defaults","main":"dist/index.js"}"#,
+            ),
+            (
+                "src/index.ts",
+                "export { default as a, plain } from './unit/a'\nexport { default as b } from \"./unit/b file's.ts\"\n",
+            ),
+            (
+                "src/unit/a.ts",
+                "export default function first(n: number): number { console.log(n); return n }\nexport function plain(n: number): number { return n }\n",
+            ),
+            (
+                "src/unit/b file's.ts",
+                "export default function second(xs: number[]): number { xs.push(0); return xs.length }\n",
+            ),
+        ],
+    );
+    let report = scoped(&root, Scope::default()).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(report.start_here, ["src/unit/"]);
+    assert_eq!(unit(&report, "src/unit/").seam, 1);
+    assert_eq!(unit(&report, "src/unit/").bridgeable, 1);
+    assert_eq!(report.seam.iter().filter(|item| item.bridgeable).count(), 1);
+    let md = rust_anything::report::markdown(&report, "defaults");
+    assert!(
+        md.contains("Bridge files with competing default exports separately"),
+        "{md}"
+    );
+    assert!(md.contains("rust-anything bridge <root> src/unit/a.ts"));
+    let command = report
+        .next
+        .iter()
+        .flat_map(|n| &n.undecided)
+        .find(|n| n.contains("src/unit/b file"))
+        .expect("quoted command");
+    #[cfg(unix)]
+    {
+        let arg = command
+            .split_once("<root> ")
+            .unwrap()
+            .1
+            .split_once('`')
+            .unwrap()
+            .0;
+        assert_eq!(
+            rust_anything::app::shell_split(arg).unwrap(),
+            ["src/unit/b file's.ts"]
+        );
+    }
+    #[cfg(not(unix))]
+    assert!(command.contains("src/unit/b file"));
+    assert!(!md.contains("data-only function"));
+    assert_eq!(runtime_plan(&report, "src/unit/").action, Action::Record);
+}
+
+#[test]
+fn native_recording_keeps_inline_type_loads_across_compiler_modes() {
+    use rust_anything::analyze::{Action, Check, Scope};
+    let root = std::env::temp_dir().join(format!("ra-inline-types-{}", std::process::id()));
+    write_tree(
+        &root,
+        &[
+            ("package.json", r#"{"name":"inline"}"#),
+            (
+                "src/index.ts",
+                "import { f } from './small'\nexport type T = number\nexport function a(n: number): number { return f(n) }\n",
+            ),
+            (
+                "src/small.ts",
+                "import { type T } from './index'\nexport function f(n: number): number { return n }\n",
+            ),
+            (
+                "src/reexport.ts",
+                "export { type T } from './index'\nexport function plain(): number { return 1 }\n",
+            ),
+            (
+                "src/mixed.ts",
+                "import { type T, a } from './index'\nexport function mixed(n: number): number { return a(n) }\n",
+            ),
+            (
+                "src/side.ts",
+                "import './index'\nexport function side(): number { return 1 }\n",
+            ),
+            (
+                "test/inline.test.ts",
+                "import { type T } from '../src/index'\n",
+            ),
+            (
+                "tsconfig.app.json",
+                r#"{"compilerOptions":{"verbatimModuleSyntax":true}}"#,
+            ),
+            (
+                "src/blocked.ts",
+                "export type T = string\nexport function run(s: string): string { return eval(s) }\n",
+            ),
+            (
+                "src/inline.ts",
+                "import { type T } from './blocked.ts'\nexport function f(n: number): number { return n }\n",
+            ),
+            (
+                "src/forward.ts",
+                "export { type T } from './blocked.ts'\nexport function f(n: number): number { return n }\n",
+            ),
+            (
+                "src/decl.ts",
+                "import type { T } from './blocked.ts'\nexport type { T } from './blocked.ts'\nexport function f(n: number): number { return n }\n",
+            ),
+        ],
+    );
+    // The recorder runs native Node. Compiler options don't establish that it
+    // will ever run emitted JS, even for a fully resolved project.
+    for config in [
+        None,
+        Some(r#"{"extends":"@org/config/base.json"}"#),
+        Some("{"),
+        Some(r#"{"files":[],"references":[{"path":"./tsconfig.app.json"}]}"#),
+        Some(r#"{"extends":"./tsconfig.app.json"}"#),
+        Some(
+            r#"{"compilerOptions":{"verbatimModuleSyntax":false,"importsNotUsedAsValues":"remove"}}"#,
+        ),
+    ] {
+        if let Some(config) = config {
+            std::fs::write(root.join("tsconfig.json"), config).unwrap();
+        }
+        let report = scoped(&root, Scope::everything()).unwrap();
+        assert_eq!(unit(&report, "src/index.ts").merged, ["src/small.ts"]);
+        assert_eq!(unit(&report, "src/index.ts").direct_tests, 0);
+        assert_eq!(runtime_plan(&report, "src/index.ts").runtime_wave, 0);
+        for id in ["src/mixed.ts", "src/side.ts", "src/reexport.ts"] {
+            assert_eq!(
+                runtime_plan(&report, id).runtime_dependencies,
+                ["src/index.ts"]
+            );
+        }
+        for id in ["src/inline.ts", "src/forward.ts"] {
+            let plan = runtime_plan(&report, id);
+            assert_eq!(plan.runtime_dependencies, ["src/blocked.ts"]);
+            assert_eq!(plan.action, Action::Defer, "{config:?} {id}");
+            assert!(plan.checks.iter().any(|c| c.kind == Check::Blocked));
+        }
+        let decl = runtime_plan(&report, "src/decl.ts");
+        assert!(decl.runtime_dependencies.is_empty());
+        assert_eq!(decl.action, Action::Record);
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn unavailable_workspace_condition_requires_review() {
+    use rust_anything::analyze::{Action, Check, Scope};
+    let root = std::env::temp_dir().join(format!("ra-workspace-null-{}", std::process::id()));
+    write_tree(
+        &root,
+        &[
+            (
+                "src/entry.ts",
+                "export function foo(n: number): number { return n }\n",
+            ),
+            (
+                "src/use.ts",
+                "import { foo } from 'pkg'\nexport function f(n: number): number { return foo(n) }\n",
+            ),
+        ],
+    );
+    let inspect = |exports: &str| {
+        std::fs::write(
+            root.join("package.json"),
+            format!(r#"{{"name":"pkg","exports":{{".":{exports}}}}}"#),
+        )
+        .unwrap();
+        scoped(&root, Scope::everything()).unwrap()
+    };
+    for targets in [
+        r#"{"types":null,"import":"./src/entry.ts","require":"./src/entry.ts"}"#,
+        r#"{"default":"./src/entry.ts"}"#,
+        r#"{"node":{"import":"./src/entry.ts"}}"#,
+        r#""./src/%65ntry.ts""#,
+        r#""./src/entry.ts?x""#,
+        r#""./src/entry.ts?url=https://example.org/a%2Fb#x/y""#,
+    ] {
+        let report = inspect(targets);
+        let plan = runtime_plan(&report, "src/use.ts");
+        assert_eq!(plan.action, Action::Record, "{targets}");
+        assert_eq!(plan.runtime_dependencies, ["src/entry.ts"]);
+    }
+    for targets in [
+        r#"{"import":null,"require":"./src/entry.ts"}"#,
+        r#"{"import":"./src/entry.ts","require":null}"#,
+        r#"{"node":{"import":null,"require":"./src/entry.ts"},"default":"./src/entry.ts"}"#,
+        r#"{"import":[],"require":"./src/entry.ts"}"#,
+        r#"{"require":"./src/entry.ts"}"#,
+        r#"{"custom":"./src/entry.ts"}"#,
+        r#"{"import":{"custom":"./src/entry.ts"}}"#,
+        r#"{"import":"src/entry.ts"}"#,
+        r#""././src/entry.ts""#,
+        r#""./src/entry.ts?x/../x""#,
+        r#""./src/entry.ts#x/./x""#,
+        r#"{"node":"./%2E/src/entry.ts","default":"./src/entry.ts"}"#,
+        r#"{"0":"./src/entry.ts","default":"./src/entry.ts"}"#,
+        "null",
+    ] {
+        let report = inspect(targets);
+        let plan = runtime_plan(&report, "src/use.ts");
+        assert_eq!(plan.action, Action::Review, "{targets}");
+        assert!(plan.runtime_dependencies.is_empty());
+        assert!(plan.checks.iter().any(|c| c.kind == Check::Workspace));
+    }
+    std::fs::write(
+        root.join("package.json"),
+        r#"{"name":"pkg","exports":{".":"./src/entry.ts","import":"./src/entry.ts"}}"#,
+    )
+    .unwrap();
+    let mixed = scoped(&root, Scope::everything()).unwrap();
+    assert_eq!(runtime_plan(&mixed, "src/use.ts").action, Action::Review);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn node_requirements_follow_every_package_in_a_runtime_cycle() {
+    use rust_anything::analyze::Scope;
+    let root = std::env::temp_dir().join(format!("ra-node-cycle-{}", std::process::id()));
+    write_tree(
+        &root,
+        &[
+            (
+                "package.json",
+                r#"{"name":"mono","private":true,"workspaces":["packages/*"]}"#,
+            ),
+            (
+                "packages/a/package.json",
+                r#"{"name":"a","exports":"./src/a.ts"}"#,
+            ),
+            (
+                "packages/b/package.json",
+                r#"{"name":"b","exports":"./src/b.ts"}"#,
+            ),
+            (
+                "packages/c/package.json",
+                r#"{"name":"c","exports":"./src/c.ts"}"#,
+            ),
+            (
+                "packages/a/src/a.ts",
+                "import 'b'\nexport function a(): number { return 1 }\n",
+            ),
+            (
+                "packages/b/src/b.ts",
+                "import 'a'\nimport 'node:fs'\nexport type T = number\nexport function b(): number { return 2 }\n",
+            ),
+            (
+                "packages/b/src/helper.ts",
+                "export function helper(): number { return 3 }\n",
+            ),
+            (
+                "packages/c/src/c.ts",
+                "import type { T } from 'b'\nexport function c(): number { return 4 }\n",
+            ),
+            ("packages/c/build.ts", "import 'node:fs'\n"),
+        ],
+    );
+    let inspect = || scoped(&root, Scope::everything()).unwrap();
+    let report = inspect();
+    let runtime = |name: &str| {
+        report
+            .packages
+            .iter()
+            .find(|p| p.name == name)
+            .unwrap()
+            .runtime
+    };
+    let merged = unit(&report, "packages/a/src/a.ts");
+    assert_eq!(merged.merged, ["packages/b/src/b.ts"]);
+    assert_eq!(merged.bridge, Bridge::NapiRs);
+    assert_eq!(runtime("a"), "node");
+    assert_eq!(runtime("b"), "node");
+    assert_eq!(
+        unit(&report, "packages/b/src/helper.ts").bridge,
+        Bridge::NapiRs
+    );
+    // Neither a declaration-only import nor a build script makes c/src use Node.
+    assert_eq!(runtime("c"), "portable");
+    assert_eq!(
+        unit(&report, "packages/c/src/c.ts").bridge,
+        Bridge::WasmBindgen
+    );
+
+    // If only b's separate helper uses Node, the merged unit still belongs
+    // to b for the package-wide bridge decision, even though a owns its id.
+    std::fs::write(
+        root.join("packages/b/src/b.ts"),
+        "import 'a'\nexport type T = number\nexport function b(): number { return 2 }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("packages/b/src/helper.ts"),
+        "import 'node:fs'\nexport function helper(): number { return 3 }\n",
+    )
+    .unwrap();
+    let report = inspect();
+    assert_eq!(unit(&report, "packages/a/src/a.ts").bridge, Bridge::NapiRs);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn workspace_entry_edges_propagate_stops_and_leave_ambiguous_packages_for_review() {
+    use rust_anything::analyze::{Action, Check, Scope};
+    let root = std::env::temp_dir().join(format!("ra-workspace-runtime-{}", std::process::id()));
+    write_tree(
+        &root,
+        &[
+            (
+                "package.json",
+                r#"{"name":"mono","private":true,"workspaces":["packages/*"]}"#,
+            ),
+            (
+                "packages/a/package.json",
+                r#"{"name":"a","main":"dist/index.js"}"#,
+            ),
+            (
+                "packages/a/src/index.ts",
+                "import { run } from '@x/b'\nexport function call(s: string): string { return run(s) }\n",
+            ),
+            (
+                "packages/b/package.json",
+                r#"{"name":"@x/b","exports":{".":{"types":"./dist/index.d.ts","import":"./dist/index.js"},"./helper":"./src/helper.ts"}}"#,
+            ),
+            (
+                "packages/b/src/index.ts",
+                "export function run(s: string): string { return eval(s) }\n",
+            ),
+            (
+                "packages/b/src/helper.ts",
+                "export function plus(n: number): number { return n+1 }\n",
+            ),
+            (
+                "packages/c/package.json",
+                r#"{"name":"c","main":"src/index.ts"}"#,
+            ),
+            (
+                "packages/c/src/index.ts",
+                "import { plus } from '@x/b/helper'\nexport function use(n: number): number { return plus(n) }\n",
+            ),
+            (
+                "packages/d/package.json",
+                r#"{"name":"d","exports":{".":{"require":"./src/require.ts","import":"./src/import.ts"}}}"#,
+            ),
+            (
+                "packages/d/src/require.ts",
+                "export function run(s: string): string { return eval(s) }\n",
+            ),
+            (
+                "packages/d/src/import.ts",
+                "export function run(s: string): string { return s }\n",
+            ),
+            (
+                "packages/e/package.json",
+                r#"{"name":"e","main":"src/index.ts"}"#,
+            ),
+            (
+                "packages/e/src/index.ts",
+                "import { run } from 'd'\nexport function call(s: string): string { return run(s) }\n",
+            ),
+        ],
+    );
+    let report = scoped(&root, Scope::default()).unwrap();
+    // The recording hook tries both of these source paths before package exports.
+    std::fs::write(
+        root.join("packages/b/package.json"),
+        r#"{"name":"@x/b","exports":{".":"./src/entry.ts","./helper":"./src/entry.ts"}}"#,
+    )
+    .unwrap();
+    std::fs::write(root.join("packages/b/src/entry.ts"),
+        "export function run(s: string): string { return s }\nexport function plus(n: number): number { return n+1 }\n").unwrap();
+    let conflict = scoped(&root, Scope::default()).unwrap();
+    for id in ["packages/a/src/index.ts", "packages/c/src/index.ts"] {
+        let step = runtime_plan(&conflict, id);
+        assert_eq!(step.action, Action::Review);
+        assert!(step.checks.iter().any(|c| c.kind == Check::Workspace));
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+    let blocked = runtime_plan(&report, "packages/a/src/index.ts");
+    assert_eq!(blocked.action, Action::Defer);
+    assert_eq!(blocked.runtime_dependencies, ["packages/b/src/index.ts"]);
+    assert!(
+        blocked
+            .checks
+            .iter()
+            .any(|c| c.kind == Check::Blocked && c.unit == "packages/b/src/index.ts")
+    );
+    let sub = runtime_plan(&report, "packages/c/src/index.ts");
+    assert_eq!(sub.runtime_dependencies, ["packages/b/src/helper.ts"]);
+    assert_eq!(sub.action, Action::Record);
+    let unknown = runtime_plan(&report, "packages/e/src/index.ts");
+    assert_eq!(unknown.action, Action::Review);
+    assert!(unknown.runtime_dependencies.is_empty());
+    assert!(unknown.checks.iter().any(|c| c.kind == Check::Workspace));
+}
+
+#[test]
+fn constructor_stdout_requires_review_and_retains_the_constructor_location() {
+    use rust_anything::analyze::{Action, Check, Scope};
+    let root = std::env::temp_dir().join(format!("ra-ctor-output-{}", std::process::id()));
+    write_tree(
+        &root,
+        &[
+            (
+                "src/noisy.ts",
+                "export class Noisy {\n constructor() { console.log('started') }\n value(): number { return 1 }\n}\n",
+            ),
+            (
+                "src/field.ts",
+                "export class Field {\n #seed = console.log('started');\n value(): number { return 1 }\n}\n",
+            ),
+            (
+                "src/param.ts",
+                "export class Param {\n constructor(n: number = (console.log('started'), 1)) {}\n value(): number { return 1 }\n}\n",
+            ),
+            (
+                "src/quiet.ts",
+                "export class Quiet {\n constructor() { const text = \"console.log('ignored')\" }\n value(): number { return 2 }\n}\n",
+            ),
+        ],
+    );
+    let report = scoped(&root, Scope::default()).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    for id in ["src/noisy.ts", "src/field.ts", "src/param.ts"] {
+        let noisy = runtime_plan(&report, id);
+        assert_eq!(unit(&report, id).bridgeable, 1);
+        assert_eq!(noisy.action, Action::Review);
+        let expected = format!("{id}:2");
+        assert!(
+            noisy
+                .checks
+                .iter()
+                .any(|c| c.kind == Check::Stdout && c.at.as_ref() == Some(&expected)),
+            "{noisy:?}"
+        );
+    }
+    assert_eq!(runtime_plan(&report, "src/quiet.ts").action, Action::Record);
 }

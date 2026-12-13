@@ -12,6 +12,7 @@ use serde::Serialize;
 use crate::bridge::Manifest;
 use crate::lang::Lang;
 use crate::profile::{Hot, Report};
+use crate::walk::Canonical;
 
 pub const TASK: &str = "TASK.md";
 
@@ -383,6 +384,15 @@ fn say(steps: &mut Vec<String>, line: String) {
 }
 
 pub fn go(opts: &Options) -> Result<Outcome> {
+    go_with_repeat_stop(opts, false)
+}
+
+/// A repeat can only end a run in failure. No successes or partial comparisons are cached.
+pub fn go_with_repeat_stop(opts: &Options, stop_on_repeat: bool) -> Result<Outcome> {
+    anyhow::ensure!(
+        !stop_on_repeat || opts.agent.is_some(),
+        "`--stop-on-repeat` needs `--agent`"
+    );
     if let Some(r) = opts.rounds {
         anyhow::ensure!(r >= 1, "`--rounds` must be at least 1");
         if opts.agent.is_none() {
@@ -423,6 +433,11 @@ pub fn go(opts: &Options) -> Result<Outcome> {
     if crate_dir.join("rust-anything.json").is_file() {
         let m = Manifest::load(&crate_dir)?;
         check_kept_crate(&crate_dir, &m, &pick)?;
+        anyhow::ensure!(
+            m.root.canonical()? == root.canonical()? && m.language == lang,
+            "{} belongs to another project or language. Move it aside before running go.",
+            crate_dir.display()
+        );
         say(
             &mut steps,
             format!("kept the crate at {}", crate_dir.display()),
@@ -610,6 +625,39 @@ pub fn go(opts: &Options) -> Result<Outcome> {
     } else {
         0
     };
+    // The lock must be released for an agent to run diff. Check the original
+    // evidence again when the lock returns, even if the agent ran record itself.
+    let original_files = || crate::recording::original_digests(&crate_dir, &manifest);
+    let baseline = if opts.agent.is_some() {
+        Some((
+            crate::contract::agent_inputs(&crate_dir)?,
+            original_files().context("cannot fingerprint the original before the agent run")?,
+        ))
+    } else {
+        None
+    };
+    let changed = || -> Result<bool> {
+        Ok(match &baseline {
+            Some((key, original)) => {
+                *key != crate::contract::agent_inputs(&crate_dir)?
+                    || original_files().as_ref() != Some(original)
+            }
+            None => false,
+        })
+    };
+    let refuse = |steps| {
+        let problem = "The original source, recording, bridge manifest or verification settings changed during the agent run.";
+        let next = "Review the verification inputs and restore or re-record the intended cases before running go again. No port was enabled by go.";
+        outcome(
+            Stage::GateFailed,
+            steps,
+            None,
+            None,
+            vec![problem.into()],
+            next.into(),
+        )
+    };
+    let mut previous = None;
     let mut round = 0;
     let mut need_port = !crate::gate::ported_check(&crate_dir).passed;
     let (cases, matched) = loop {
@@ -649,7 +697,11 @@ pub fn go(opts: &Options) -> Result<Outcome> {
             if !status.success() {
                 bail!("`{agent}` failed ({status})");
             }
+            if changed()? {
+                return Ok(refuse(steps));
+            }
             if !crate::gate::ported_check(&crate_dir).passed {
+                previous = None;
                 say(&mut steps, "the agent left stubs in src/port.rs".into());
                 prompt = format!(
                     "{task}\n\nsrc/port.rs still has `todo!`, `unimplemented!` or functions that only panic. Finish them.\n"
@@ -658,7 +710,29 @@ pub fn go(opts: &Options) -> Result<Outcome> {
             }
         }
 
-        let checked = check(&crate_dir, &mut steps)?;
+        let mut current = None;
+        let mut checked = check(
+            &crate_dir,
+            &mut steps,
+            stop_on_repeat.then_some(&mut current),
+        )?;
+        if changed()? {
+            return Ok(refuse(steps));
+        }
+        if round < rounds && !checked.stop && current.is_some() && current == previous {
+            say(
+                &mut steps,
+                format!(
+                    "stopped after {round} agent turns: two consecutive checks found the same failure on the same port and binary"
+                ),
+            );
+            checked.stop = true;
+            checked.next = Some(format!(
+                "No progress. Inspect the mismatch in {} before retrying. The unit stays off.",
+                crate::app::cli_path(&crate_dir)
+            ));
+        }
+        previous = current;
         if checked.problems.is_empty() {
             break (checked.cases, checked.matched);
         }
@@ -692,12 +766,39 @@ pub fn go(opts: &Options) -> Result<Outcome> {
         need_port = true;
     };
 
-    let rows = crate::harness::bench(&crate::harness::BenchOptions {
-        crate_dir: &crate_dir,
-        min_ms: 200,
-        resolve_from: None,
-        node_args: &[],
-    })?;
+    let (rows, replay) = crate::harness::bench_replay(
+        &crate::harness::BenchOptions {
+            crate_dir: &crate_dir,
+            min_ms: 200,
+            resolve_from: None,
+            node_args: &[],
+        },
+        false,
+    )?;
+    if changed()? {
+        return Ok(refuse(steps));
+    }
+    if !replay.all_replayed() || replay.total != cases || !valid_timings(&rows, &manifest) {
+        return Ok(outcome(
+            Stage::GateFailed,
+            steps,
+            Some(replay.available()),
+            Some(
+                replay
+                    .passed
+                    .saturating_sub(replay.accepted)
+                    .saturating_sub(replay.not_rerun),
+            ),
+            vec![
+                "The benchmark did not confirm every match and a valid timing for every export."
+                    .into(),
+            ],
+            format!(
+                "Check `rust-anything diff {0}` and `rust-anything bench {0}` before retrying. The unit stays off.",
+                crate::app::cli_path(&crate_dir)
+            ),
+        ));
+    }
     let speedup = crate::harness::verdict(&rows, manifest.language, &crate_dir).speedup;
     say(
         &mut steps,
@@ -768,6 +869,28 @@ pub fn go(opts: &Options) -> Result<Outcome> {
     };
     out.speedup = Some(speedup);
     Ok(out)
+}
+
+/// A display verdict defaults to 1x when nothing was timed. That is not a
+/// measurement and must never switch on a port, even in a reused crate.
+fn valid_timings(rows: &[crate::harness::BenchRow], manifest: &Manifest) -> bool {
+    let mut expected: std::collections::BTreeSet<_> = manifest
+        .exports
+        .iter()
+        .map(|e| e.name.clone())
+        .chain(manifest.classes.iter().map(|c| format!("class {}", c.name)))
+        .collect();
+    !rows.is_empty()
+        && rows.iter().all(|row| {
+            expected.remove(&row.name)
+                && !row.failing
+                && row.cases > 0
+                && [row.original_ns, row.rust_ns, row.speedup]
+                    .iter()
+                    .all(|n| n.is_finite() && *n > 0.0)
+                && ((row.original_ns / row.rust_ns) / row.speedup - 1.0).abs() < 1e-9
+        })
+        && expected.is_empty()
 }
 
 pub(crate) use crate::harness::speed_phrase as times;
@@ -846,8 +969,45 @@ fn diff_failure(diff: &crate::harness::DiffOutcome, crate_dir: &Path) -> Option<
     None
 }
 
+/// Only compare complete, ordinary failed replays. A changing report, a missing
+/// artifact or a multi-file wasm build cannot establish a repeat.
+fn retry_key(dir: &Path, diff: &crate::harness::DiffOutcome) -> Option<String> {
+    let manifest = Manifest::load(dir).ok()?;
+    let binary = crate::harness::replay_artifact(dir, &manifest)?;
+    if diff.failed == 0
+        || diff.accepted != 0
+        || diff.not_rerun != 0
+        || diff.failed != diff.mismatches.len()
+        || !diff.batches.is_empty()
+        || !manifest.batches.is_empty()
+        || !diff.left_out.is_empty()
+        || !diff.missing.is_empty()
+        || !binary.is_file()
+        || manifest.kind == crate::bridge::Kind::Wasm
+    {
+        return None;
+    }
+    let inputs = ["Cargo.lock", "build.rs", binary.to_str()?];
+    let original = crate::recording::snapshot(&manifest)?;
+    let data = serde_json::to_vec(&(
+        crate::state::port_version(dir),
+        crate::contract::agent_inputs(dir).ok()?,
+        crate::contract::fingerprint(dir, &inputs).ok()?,
+        original.digests,
+        diff.total,
+        diff.passed,
+        &diff.mismatches,
+    ))
+    .ok()?;
+    Some(crate::recording::sha256_hex(&data))
+}
+
 /// Build, diff and gate: the cases, how many match, and what still fails.
-fn check(crate_dir: &Path, steps: &mut Vec<String>) -> Result<CheckResult> {
+fn check(
+    crate_dir: &Path,
+    steps: &mut Vec<String>,
+    repeat: Option<&mut Option<String>>,
+) -> Result<CheckResult> {
     if !Manifest::load(crate_dir)?.batches.is_empty()
         && let Err(e) = crate::bridge::refresh(crate_dir)
     {
@@ -883,13 +1043,20 @@ fn check(crate_dir: &Path, steps: &mut Vec<String>) -> Result<CheckResult> {
             stop: false,
         });
     }
-    let diff = crate::harness::diff(&crate::harness::DiffOptions {
-        crate_dir,
-        module: None,
-        ignore_key_order: false,
-        node_args: &[],
-        float_tolerance: None,
-    })?;
+    let mut diff = crate::harness::diff_keeping_all(
+        &crate::harness::DiffOptions {
+            crate_dir,
+            module: None,
+            ignore_key_order: false,
+            node_args: &[],
+            float_tolerance: None,
+        },
+        &[],
+    )?;
+    if let Some(key) = repeat {
+        *key = retry_key(crate_dir, &diff);
+    }
+    crate::harness::shown_only(&mut diff);
     say(steps, diff_line(&diff));
     if let Some(failed) = diff_failure(&diff, crate_dir) {
         return Ok(failed);
@@ -970,7 +1137,7 @@ fn wasm_preflight(crate_dir: &Path) -> Option<anyhow::Error> {
             ),
         )));
     }
-    let lock = crate_dir.join("Cargo.lock");
+    let lock = crate::gate::cargo_lockfile(crate_dir).ok()?;
     if !lock.is_file() {
         let _ = crate::process::output(
             Command::new("cargo")
@@ -979,8 +1146,7 @@ fn wasm_preflight(crate_dir: &Path) -> Option<anyhow::Error> {
             crate::process::TESTS,
         );
     }
-    let wanted =
-        crate::harness::locked_version(&std::fs::read_to_string(lock).ok()?, "wasm-bindgen")?;
+    let wanted = crate::harness::locked_wasm_bindgen(crate_dir)?;
     crate::harness::wasm_bindgen_mismatch(
         &wanted,
         crate::harness::wasm_bindgen_version().as_deref(),
@@ -1843,6 +2009,60 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
         let names: Vec<&str> = kept.iter().map(|k| k.split(':').next().unwrap()).collect();
         assert_eq!(names, ["cold", "Table"], "{kept:?}");
+    }
+
+    #[test]
+    fn automatic_switch_requires_complete_measured_timings() {
+        let m: Manifest = serde_json::from_value(serde_json::json!({
+            "schema": crate::bridge::SCHEMA, "root": ".", "unit": "calc.py",
+            "crate_name": "score-rs", "kind": "pyo3", "language": "python",
+            "exports": [{"name":"score", "file":"calc.py", "line":1, "params":[], "returns":"int", "is_async":false}]
+        })).unwrap();
+        let row = || crate::harness::BenchRow {
+            name: "score".into(),
+            cases: 2,
+            original_ns: 200.0,
+            rust_ns: 100.0,
+            speedup: 2.0,
+            ..Default::default()
+        };
+        use crate::harness::BenchRow;
+        let timings = |cases, ns| serde_json::json!({"score": {"cases": cases, "ns": ns}});
+        let original = timings(2, 200);
+        let paired = |rust: serde_json::Value| {
+            crate::harness::bench_rows(&m, original.as_object().unwrap(), rust.as_object().unwrap())
+        };
+        assert!(valid_timings(&paired(timings(2, 100)), &m));
+        assert!(!valid_timings(&paired(timings(1, 100)), &m));
+        assert!(!valid_timings(&paired(timings(2, 0)), &m));
+        assert!(valid_timings(&[row()], &m));
+        assert!(!valid_timings(&[], &m));
+        assert!(!valid_timings(&[row(), row()], &m));
+        for bad in [
+            BenchRow {
+                name: "other".into(),
+                ..row()
+            },
+            BenchRow { cases: 0, ..row() },
+            BenchRow {
+                failing: true,
+                ..row()
+            },
+            BenchRow {
+                speedup: 10.0,
+                ..row()
+            },
+            BenchRow {
+                rust_ns: 0.0,
+                ..row()
+            },
+            BenchRow {
+                speedup: f64::INFINITY,
+                ..row()
+            },
+        ] {
+            assert!(!valid_timings(&[bad], &m));
+        }
     }
 
     #[test]

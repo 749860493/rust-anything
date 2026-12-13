@@ -17,6 +17,26 @@ missing, you can still run `rust-anything analyze .` in a project you trust and
 To [connect your agents](#agents), preview the changes with `rust-anything setup --dry-run`.
 Run `rust-anything setup` to apply them, then run `rust-anything doctor` again.
 
+## Release evidence
+
+[v5.3.1](https://github.com/erkamyaman/rust-anything/releases/tag/v5.3.1) was published on 2026-12-10. All 7 downloads below matched both the GitHub asset digests and [SHA256SUMS](https://github.com/erkamyaman/rust-anything/releases/download/v5.3.1/SHA256SUMS). This checks the files published for that tag. Runtime compatibility requires separate testing.
+
+| Platform | Download | SHA-256 prefix |
+| --- | --- | --- |
+| macOS (Apple silicon) | [tar.gz](https://github.com/erkamyaman/rust-anything/releases/download/v5.3.1/rust-anything-v5.3.1-aarch64-apple-darwin.tar.gz) | `15c3324a5a2b` |
+| macOS (Intel) | [tar.gz](https://github.com/erkamyaman/rust-anything/releases/download/v5.3.1/rust-anything-v5.3.1-x86_64-apple-darwin.tar.gz) | `8f0cc1eca272` |
+| Linux (glibc, arm64) | [tar.gz](https://github.com/erkamyaman/rust-anything/releases/download/v5.3.1/rust-anything-v5.3.1-aarch64-unknown-linux-gnu.tar.gz) | `1d0c74d03be6` |
+| Linux (glibc, x64) | [tar.gz](https://github.com/erkamyaman/rust-anything/releases/download/v5.3.1/rust-anything-v5.3.1-x86_64-unknown-linux-gnu.tar.gz) | `65ac50b4a4b5` |
+| Windows (x64) | [zip](https://github.com/erkamyaman/rust-anything/releases/download/v5.3.1/rust-anything-v5.3.1-x86_64-pc-windows-msvc.zip) | `545518645a13` |
+| Debian / Ubuntu (amd64) | [deb](https://github.com/erkamyaman/rust-anything/releases/download/v5.3.1/rust-anything_5.3.1-1_amd64.deb) | `d07a1bf367bf` |
+| Debian / Ubuntu (arm64) | [deb](https://github.com/erkamyaman/rust-anything/releases/download/v5.3.1/rust-anything_5.3.1-1_arm64.deb) | `b0a09dcc63e2` |
+
+Compare the **full** SHA-256 of your download with the linked checksum file. The prefixes above are for identification only.
+
+Checksum file SHA-256 · `8e6816fb729f8eaebccc99696ac4e0d2d2cf2b0f46935e2c5161d8827290c3e8`
+
+From a checkout, run `python3 scripts/release-proof.py` with Python 3.11+ and the authenticated GitHub CLI to check the latest stable release against this table. After reviewing a new release, add `--update` to refresh the table.
+
 ## Package managers
 
 ```sh
@@ -30,8 +50,7 @@ nix profile install github:erkamyaman/rust-anything                     # Nix, o
 Homebrew and Scoop install the prebuilt binary from the GitHub release. Nix builds it from source
 with the Rust toolchain from nixpkgs-unstable.
 
-On Debian and Ubuntu, each [release](https://github.com/erkamyaman/rust-anything/releases/latest)
-has a `.deb` for x86_64 (`amd64`) and arm64. Download the one for your machine, then:
+For Debian and Ubuntu, download the `.deb` for your architecture from the table above, then run
 
 ```sh
 sudo apt install ./rust-anything_*_amd64.deb   # or ./rust-anything_*_arm64.deb

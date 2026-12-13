@@ -196,6 +196,12 @@ fn known_failures_let_a_port_pass_on_what_is_done_and_ratchet_when_it_improves()
     // A fresh clone passes only after the exact number of entries is accepted.
     let g = gate(5, Some(p.listed));
     assert!(g.passed, "{}", rust_anything::gate::text(&g));
+    let evidence = rust_anything::confidence::inspect(&dir, &[]).unwrap();
+    let receipt = evidence.gate.data.as_ref().unwrap();
+    assert!(receipt.passed);
+    assert_eq!(receipt.known_failing, before.failed);
+    assert_eq!(evidence.replay.data.unwrap().failed, before.failed);
+    assert_eq!(evidence.next.code, "fix_replay");
     let held_out = check(&g, "held-out").unwrap();
     assert!(held_out.detail.starts_with("skipped: "), "{held_out:?}");
     assert!(check(&g, "known failures").unwrap().passed);

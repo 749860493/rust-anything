@@ -6,7 +6,7 @@ Generated from the MCP server's tool list by `tests/tools.rs`; do not edit by ha
 
 Tool `analyze` · CLI `rust-anything analyze`
 
-Map a repository (TypeScript/JavaScript, Python, C, Go, Ruby, Java, Kotlin, PHP, C#, PowerShell or Swift): units, port order (waves), risks with file:line, bridge per unit, dependency-to-crate fit, and `start_here`: the best first ports.
+Map a repository (TypeScript/JavaScript, Python, C, Go, Ruby, Java, Kotlin, PHP, C#, PowerShell or Swift): units, port order (waves), risks with file:line, bridge per unit, dependency-to-crate fit, `start_here` in dependency order and `next[].plan` with evidence for recording, reviewing or deferring each candidate.
 
 Read-only.
 
@@ -178,6 +178,7 @@ May overwrite files, runs the original's code or commands.
 | `function` | string |  | Port this hot function instead of the profile's pick. |
 | `lang` | string |  | Detected from the repository when omitted. |
 | `count` | integer |  | Generated cases per function (default 200); fewer come out for untyped parameters, and the outcome says how many were generated and how many captured. |
+| `stop_on_repeat` | boolean |  | Stop on two identical complete replay failures with the same port and binary. Requires agent. |
 | `rounds` | integer |  | Agent turns: the port, then one per failing diff or gate (default 3). |
 | `min_cases` | integer |  | Recorded cases that did not throw in the original, at least, before the port goes to the agent or is switched on (default 20); the stage is `thin` below it. |
 
@@ -307,6 +308,52 @@ Read-only.
 | --- | --- | --- | --- |
 | `repo` | string | yes | Repository root, or a crate folder made by `bridge`. |
 
+## Find recorded input gaps
+
+Tool `coverage` · CLI `rust-anything coverage`
+
+Inspect recorded input variety and gaps without executing the port.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `crate` | string | yes | Folder of the generated crate (holds rust-anything.json). |
+| `intervals` | string[] |  | Numeric domains, each FUNCTION:INDEX:LOWER:UPPER with zero-based input index. |
+
+## Inspect migration evidence
+
+Tool `confidence` · CLI `rust-anything confidence`
+
+Summarize current evidence and limits for one bridge. A successful inspection never authorizes rollout.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `crate` | string | yes | Folder of the generated crate (holds rust-anything.json). |
+| `intervals` | string[] |  | Numeric domains, each FUNCTION:INDEX:LOWER:UPPER with zero-based input index. |
+
+## Diagnose the next migration step
+
+Tool `next` · CLI `rust-anything next`
+
+Diagnose one next step without executing it. Honor review_required and inspect argv before use.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `crate` | string | yes | Repository root or generated bridge. |
+| `intervals` | string[] |  | Numeric domains, each FUNCTION:INDEX:LOWER:UPPER with zero-based input index. |
+
+## Test mutations in private builds
+
+Tool `mutate` · CLI `rust-anything mutate`
+
+Rebuild and replay deliberate changes to a trusted JS/TS N-API bridge in private copies. Runs local code. Review the source first.
+
+Builds and runs trusted local JS/TS N-API code.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `crate` | string | yes | Folder of the generated crate (holds rust-anything.json). |
+| `limit` | integer |  |  |
+
 ## Summarize the recording
 
 Tool `cases` · CLI `rust-anything cases`
@@ -425,7 +472,7 @@ Runs the original's code or commands.
 
 Tool `app_replay` · CLI `rust-anything app replay`
 
-Replay `<repo>/rust/app-cases/` against a build (the original, the front door, the final Rust binary): passed/total, fallback rate when the build reports it, and a report with a diff per failing case (rust/app-cases/replay-report.md).
+Replay `<repo>/rust/app-cases/` against a build (the original, the front door, the final Rust binary): passed/total, selection for filtered runs, and a diff per failure (rust/app-cases/replay-report.md). A null fallback means the rate is unknown. Check partial_fallback for incomplete logs. Library fallback counts exports.
 
 Runs the original's code or commands.
 

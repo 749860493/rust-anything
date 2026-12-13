@@ -41,11 +41,11 @@ fn unit_dir(m: &Manifest) -> PathBuf {
 }
 
 /// The module that holds the unit: its folder, `go.mod` text and module path.
-fn module_of(m: &Manifest) -> Result<(PathBuf, String, String)> {
+pub(crate) fn module_of(m: &Manifest) -> Result<(PathBuf, String, String)> {
     let mut dir = unit_dir(m);
     loop {
         let go_mod = dir.join("go.mod");
-        if go_mod.exists() {
+        if go_mod.try_exists()? {
             let text = std::fs::read_to_string(&go_mod)?;
             let path = crate::lang::go::module_path(&text)
                 .with_context(|| format!("no `module` line in {}", go_mod.display()))?;
@@ -105,36 +105,47 @@ fn local_module_version(module: &str) -> String {
 /// Writes and builds a driver module for the original (`rust: false`) or the wrapper.
 fn build_driver(crate_dir: &Path, m: &Manifest, rust: bool) -> Result<PathBuf> {
     let crate_dir = &crate_dir.canonical()?;
-    let (module_dir, go_mod, module) = module_of(m)?;
     let name = if rust { "go-rust" } else { "go-original" };
     let dir = crate_dir.join(WORK_DIR).join(name);
     std::fs::create_dir_all(&dir)?;
-    let (target_module, target_dir, import) = if rust {
-        (
-            wrapper_module(m),
-            crate_dir.join("go").canonical()?,
-            wrapper_module(m),
-        )
+    // A Rust replay may have only the generated crate. Both the driver module
+    // and the sentinel lookup must describe the wrapper it actually imports.
+    let (target_dir, go_mod, target_module, source) = if rust {
+        let wrapper = crate_dir.join("go").canonical()?;
+        let text =
+            std::fs::read_to_string(wrapper.join("go.mod")).context("reading wrapper go/go.mod")?;
+        let module = wrapper_module(m);
+        anyhow::ensure!(
+            crate::lang::go::module_path(&text).as_ref() == Some(&module),
+            "go/go.mod must declare the generated wrapper module {module}"
+        );
+        let source = crate::codegen_go::wrapper_driver(m, &module, &wrapper);
+        (wrapper, text, module, source)
     } else {
-        (module.clone(), module_dir.clone(), import_path(m)?)
+        let (dir, text, module) = module_of(m)?;
+        let source = crate::codegen_go::driver(m, &import_path(m)?);
+        (dir, text, module, source)
     };
     let driver_module = format!("{target_module}/rust-anything-driver");
-    let mut text = format!(
+    let text = format!(
         "module {driver_module}\n\ngo {}\n\nrequire {target_module} {}\n\nreplace {target_module} => {}\n",
         go_version(&go_mod),
         local_module_version(&target_module),
         serde_json::to_string(&target_dir.to_str().context("Go module path is not UTF-8")?)?
     );
-    if rust {
-        // The wrapper copies the original's types only; it needs nothing from the original module.
-        text.push('\n');
-    }
     std::fs::write(dir.join("go.mod"), text)?;
-    // The original's checksums let its dependencies resolve without editing its go.sum.
-    if let Ok(sum) = std::fs::read_to_string(module_dir.join("go.sum")) {
-        std::fs::write(dir.join("go.sum"), sum)?;
+    // Never carry the original module's checksums into a wrapper-only build.
+    let sum = dir.join("go.sum");
+    match std::fs::read(target_dir.join("go.sum")) {
+        Ok(bytes) => std::fs::write(sum, bytes)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if sum.try_exists()? {
+                std::fs::remove_file(sum)?;
+            }
+        }
+        Err(e) => return Err(e.into()),
     }
-    std::fs::write(dir.join("main.go"), crate::codegen_go::driver(m, &import))?;
+    std::fs::write(dir.join("main.go"), source)?;
     let bin = dir.join("driver");
     remove_stale(crate_dir, m, &bin, rust)?;
     let mut command = go();

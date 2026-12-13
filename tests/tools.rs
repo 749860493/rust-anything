@@ -18,6 +18,8 @@ fn cli_only(tool: &str, option: &str) -> bool {
         || (tool == "record" && option == "again")
         || (tool == "profile" && option == "hotpath")
         || (tool == "cases" && option == "write")
+        // Only the CLI can supply whole, executable replacement files.
+        || (tool == "mutate" && option == "variant")
         // The MCP server only reads: writing the registry is the person's decision.
         || (tool == "obligations" && matches!(option, "write" | "check"))
         || (tool == "obligations_check"
@@ -71,6 +73,7 @@ fn canonical(name: &str) -> String {
     let name = name.strip_prefix("no_").unwrap_or(&name).to_string();
     match name.as_str() {
         "crate_dir" => "crate".into(),
+        "interval" | "intervals" => "intervals".into(),
         "node_arg" | "node_args" => "node_args".into(),
         "from_tests" => "test_command".into(),
         "command" | "commands" => "commands".into(),

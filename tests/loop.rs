@@ -1747,6 +1747,103 @@ fn benchmark_marks_functions_whose_cases_do_not_match() {
 }
 
 #[test]
+fn a_listed_class_records_and_replays_under_its_public_name() {
+    if !common::have("node") {
+        return;
+    }
+    let (_root, dir) = bridged_file(
+        "listed-class",
+        "counter.mjs",
+        "class Internal { #n = 0;\n\
+             /** @return {number} */\n\
+             next() { return ++this.#n }\n\
+         }\n\
+         class Legacy {}\n\
+         export { Internal as Counter, Legacy as 'counter-v1' };\n",
+    );
+    let m = Manifest::load(&dir).unwrap();
+    assert_eq!(m.classes.len(), 1);
+    assert_eq!(m.classes[0].name, "Counter");
+    assert_eq!(m.js_only[0].name, "counter-v1");
+    let shadow = std::fs::read_to_string(shadow::shadow(&dir, None).unwrap().path).unwrap();
+    assert!(shadow.contains("export class Counter"));
+    assert!(!shadow.contains("export const counter-v1"));
+    let run = |args: &[&str]| {
+        let out = common::cli().args(args).arg(&dir).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run(&["record", "--count", "3", "--explore-states", "2"]);
+    let cases = std::fs::read_to_string(dir.join(harness::CASES)).unwrap();
+    assert!(cases.contains(r#""class":"Counter""#));
+    assert!(cases.contains(r#""method":"next""#));
+    std::fs::write(
+        dir.join("index.cjs"),
+        "exports.Counter = class { #n = 0; next() { return ++this.#n } }",
+    )
+    .unwrap();
+    common::mark_built(&dir);
+    run(&["diff"]);
+}
+
+#[test]
+fn the_shadow_preserves_class_identity_and_destructured_fields_in_every_mode() {
+    if !common::have("node") {
+        return;
+    }
+    let (_root, dir) = bridged_file(
+        "class-aliases",
+        "api.mjs",
+        "class C {} export { C as A, C as B };\n\
+         class D {} export { D as Legacy, D as 'counter-v1',\n\
+             D as default };\n\
+         class Point { constructor() { [this.x] = [1]; ({ y: this.y } = { y: 2 }); } }\n\
+         class E {} class F { static {} } export { E as eval, F as arguments };\n\
+         class Param { /** @param {number} [n] */ constructor(n = (this.x = 3)) {} }\n\
+         class Nested { constructor() { const I = class extends (this.x = 4, Object) { [this.y = 5]() {} }; } }\n\
+         export { Point, Param, Nested };\n\
+         export function add(a, b) { return a + b }\n",
+    );
+    let m = Manifest::load(&dir).unwrap();
+    assert!(m.classes.is_empty());
+    assert_eq!(m.js_only.len(), 10);
+    std::fs::write(dir.join("index.cjs"), "exports.add = (a, b) => a + b").unwrap();
+    let module = shadow::shadow(&dir, None).unwrap().path;
+    for mode in ["old", "shadow", "new"] {
+        let out = Command::new("node")
+            .args(["--input-type=module", "-e"])
+            .arg(
+                "import assert from 'node:assert/strict';\n\
+                 import { pathToFileURL } from 'node:url';\n\
+                 const m = await import(pathToFileURL(process.argv[1]));\n\
+                 assert.equal(m.A, m.B);\n\
+                 assert.ok(new m.B() instanceof m.A);\n\
+                 assert.equal(m.Legacy, m['counter-v1']);\n\
+                 assert.equal(m.Legacy, m.default);\n\
+                 const p = new m.Point();\n\
+                 assert.deepEqual([p.x, p.y], [1, 2]);\n\
+                 assert.equal(new m.eval().constructor.name, 'E');\n\
+                 assert.equal(new m.arguments().constructor.name, 'F');\n\
+                 assert.equal(new m.Param().x, 3);\n\
+                 const nested = new m.Nested();\n\
+                 assert.deepEqual([nested.x, nested.y], [4, 5]);",
+            )
+            .arg(&module)
+            .env("RUST_ANYTHING_MODE", mode)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{mode}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+#[test]
 fn classes_are_bridged_recorded_and_replayed() {
     if !common::have("node") {
         return;

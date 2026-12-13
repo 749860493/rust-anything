@@ -334,17 +334,8 @@ fn ns(v: f64) -> String {
     }
 }
 
-/// Only none or all of the cases print as `0.0%` or `100.0%`; a share that rounds to either
-/// reads `<0.1%` or `>99.9%`.
 fn fallback_percent(card: &Card) -> String {
-    let share = format!("{:.1}", 100.0 * card.fallback_rate());
-    if card.fallback_cases > 0 && share == "0.0" {
-        "<0.1%".into()
-    } else if card.fallback_cases < card.cases && share == "100.0" {
-        ">99.9%".into()
-    } else {
-        format!("{share}%")
-    }
+    crate::report::fallback_percent(card.fallback_cases, card.cases)
 }
 
 fn state(card: &Card) -> &'static str {

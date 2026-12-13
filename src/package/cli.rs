@@ -354,12 +354,11 @@ fn replay_shipped(repo: &Path, built: &Path) -> Result<String> {
         built.display(),
         replay.report.display()
     );
-    let fell_back = replay.fallback.as_ref().map_or(0, |f| f.cases);
+    let fallback = replay.fallback_summary();
     Ok(format!(
-        "Verified: {0}/{0} recorded cases pass against {1}, the binary that ships ({2} of them are answered by the original it falls back to).",
+        "Verified: {0}/{0} recorded cases pass against {1}, the binary that ships. {fallback}",
         replay.total,
-        built.display(),
-        fell_back
+        built.display()
     ))
 }
 

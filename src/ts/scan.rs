@@ -7,10 +7,11 @@ use oxc_ast::ast::{
     Argument, ArrowFunctionExpression, AssignmentExpression, AssignmentTarget, AwaitExpression,
     BinaryExpression, CallExpression, Class, Declaration, DoWhileStatement, ExportAllDeclaration,
     ExportFromDeclaration, Expression, ForInStatement, ForOfStatement, ForStatement, Function,
-    IdentifierReference, ImportDeclaration, ImportExpression, NewExpression, Program,
-    RegExpLiteral, SimpleAssignmentTarget, Statement, StaticMemberExpression, TSAnyKeyword,
-    TSFunctionType, TSMethodSignature, ThrowStatement, TryStatement, UnaryExpression,
-    UpdateExpression, VariableDeclarationKind, WhileStatement, YieldExpression,
+    IdentifierReference, ImportDeclaration, ImportDeclarationSpecifier, ImportExpression,
+    NewExpression, Program, RegExpLiteral, SimpleAssignmentTarget, Statement,
+    StaticMemberExpression, TSAnyKeyword, TSFunctionType, TSMethodSignature, ThrowStatement,
+    TryStatement, UnaryExpression, UpdateExpression, VariableDeclarationKind, WhileStatement,
+    YieldExpression,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
@@ -193,6 +194,18 @@ pub fn platform_of(specifier: &str) -> Option<Platform> {
 
 /// Parses one file and collects its facts. Never fails: syntax errors are counted.
 pub fn scan(path: &str, source: &str) -> FileFacts {
+    // Native Node strips inline type bindings but loads their modules, even
+    // when a project's compiler would erase the entire import or re-export.
+    collect(path, source, false)
+}
+
+/// A test containing only type bindings may never run the imported code under
+/// its test runner. Do not award direct test credit based on that syntax alone.
+pub(crate) fn test_imports(path: &str, source: &str) -> FileFacts {
+    collect(path, source, true)
+}
+
+fn collect(path: &str, source: &str, test_credit: bool) -> FileFacts {
     let source_type = SourceType::from_path(path).unwrap_or_else(|_| SourceType::ts());
     let allocator = Allocator::default();
     let ret = Parser::new(&allocator, source, source_type).parse();
@@ -221,6 +234,7 @@ pub fn scan(path: &str, source: &str) -> FileFacts {
         }
     }
     let mut collector = Collector {
+        test_credit,
         module_state,
         line_starts: std::iter::once(0)
             .chain(
@@ -237,7 +251,7 @@ pub fn scan(path: &str, source: &str) -> FileFacts {
     };
     collector.visit_program(&ret.program);
     collector.facts.decoded = decoded_params(&ret.program, source, &collector.line_starts);
-    for import in &collector.facts.imports {
+    for import in collector.facts.imports.iter().filter(|i| !i.type_only) {
         if let Some(platform) = platform_of(&import.specifier) {
             collector.facts.platforms.insert(platform);
         }
@@ -246,6 +260,7 @@ pub fn scan(path: &str, source: &str) -> FileFacts {
 }
 
 struct Collector {
+    test_credit: bool,
     module_state: BTreeSet<String>,
     line_starts: Vec<u32>,
     facts: FileFacts,
@@ -554,9 +569,14 @@ fn is_number_literal(arg: Option<&Argument>) -> bool {
 
 impl<'a> Visit<'a> for Collector {
     fn visit_import_declaration(&mut self, it: &ImportDeclaration<'a>) {
+        let only_type_bindings = self.test_credit && it.specifiers.as_ref().is_some_and(|specs| {
+            !specs.is_empty() && specs.iter().all(|s| {
+                matches!(s, ImportDeclarationSpecifier::ImportSpecifier(i) if i.import_kind.is_type())
+            })
+        });
         self.import(
             it.source.value.display().to_string(),
-            it.import_kind.is_type(),
+            it.import_kind.is_type() || only_type_bindings,
             false,
         );
         walk::walk_import_declaration(self, it);
@@ -565,7 +585,10 @@ impl<'a> Visit<'a> for Collector {
     fn visit_export_from_declaration(&mut self, it: &ExportFromDeclaration<'a>) {
         self.import(
             it.source.value.display().to_string(),
-            it.export_kind.is_type(),
+            it.export_kind.is_type()
+                || (self.test_credit
+                    && !it.specifiers.is_empty()
+                    && it.specifiers.iter().all(|s| s.export_kind.is_type())),
             false,
         );
         walk::walk_export_from_declaration(self, it);
