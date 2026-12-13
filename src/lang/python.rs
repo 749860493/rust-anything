@@ -426,6 +426,9 @@ fn import_aliases(
                         text(alias, source).to_string(),
                         text(name, source).to_string(),
                     );
+                } else if matches!(child.kind(), "identifier" | "dotted_name") {
+                    let name = text(child, source).split('.').next().unwrap_or_default();
+                    out.insert(name.to_string(), name.to_string());
                 }
             }
         }
@@ -490,6 +493,26 @@ fn resolve_alias(callee: &str, aliases: &HashMap<String, String>) -> String {
         Some(full) if rest.is_empty() => full.clone(),
         Some(full) => format!("{full}.{rest}"),
         None => callee.to_string(),
+    }
+}
+
+/// A dotted reference without formatting or parentheses around it.
+fn dotted_reference(node: Node, source: &str) -> Option<String> {
+    let mut node = unwrap_parens(node);
+    let mut parts = Vec::new();
+    loop {
+        match node.kind() {
+            "identifier" => {
+                parts.push(text(node, source));
+                parts.reverse();
+                return Some(parts.join("."));
+            }
+            "attribute" => {
+                parts.push(text(node.child_by_field_name("attribute")?, source));
+                node = unwrap_parens(node.child_by_field_name("object")?);
+            }
+            _ => return None,
+        }
     }
 }
 
@@ -2439,6 +2462,9 @@ fn visit_imported_uses(
         if !changed {
             continue;
         }
+        // A method can close over the scope containing its class, but bare
+        // names in its body do not resolve through the class namespace.
+        let aliases_outside_class = aliases.clone();
         let mut nested = Vec::new();
         let mut closures = HashMap::new();
         let mut called = BTreeSet::new();
@@ -2504,10 +2530,24 @@ fn visit_imported_uses(
                         p.kind() == "assignment" && p.child_by_field_name("left") == Some(node)
                     }) =>
                 {
-                    if !inside_conditional(node, scope)
-                        && aliases.remove(text(node, source)).is_some()
-                    {
-                        revision += 1;
+                    if !inside_conditional(node, scope) {
+                        let name = text(node, source);
+                        let binding = node
+                            .parent()
+                            .and_then(|assignment| assignment.child_by_field_name("right"))
+                            .and_then(|right| dotted_reference(right, source))
+                            .filter(|right| !right.contains('.'))
+                            .filter(|_| scope.kind() != "module")
+                            .and_then(|right| aliases.get(&right).cloned());
+                        let changed = match binding {
+                            Some(binding) => {
+                                let changed = aliases.get(name) != Some(&binding);
+                                aliases.insert(name.to_string(), binding);
+                                changed
+                            }
+                            None => aliases.remove(name).is_some(),
+                        };
+                        revision += usize::from(changed);
                     }
                     continue;
                 }
@@ -2516,19 +2556,23 @@ fn visit_imported_uses(
                 }
                 "call"
                     if let Some(f) = node.child_by_field_name("function")
-                        && matches!(f.kind(), "identifier" | "attribute") =>
+                        && let Some(callee) = dotted_reference(f, source) =>
                 {
-                    let callee = text(f, source);
                     // Evaluate a captured body once per distinct set of
                     // bindings reaching its direct calls.
-                    if let Some((inner, last)) = closures.get_mut(callee)
+                    if let Some((inner, last)) = closures.get_mut(callee.as_str())
                         && *last != Some(revision)
                     {
                         *last = Some(revision);
                         called.insert(inner.id());
-                        scopes.push((*inner, aliases.clone()));
+                        let aliases = if scope.kind() == "class_definition" {
+                            aliases_outside_class.clone()
+                        } else {
+                            aliases.clone()
+                        };
+                        scopes.push((*inner, aliases));
                     }
-                    visit(node, resolve_alias(callee, &aliases));
+                    visit(node, resolve_alias(&callee, &aliases));
                 }
                 _ => {}
             }
@@ -2538,7 +2582,12 @@ fn visit_imported_uses(
         // made after their definition. Defer bodies until their scope ends.
         for inner in nested {
             if !called.contains(&inner.id()) && inner.child_by_field_name("body").is_some() {
-                scopes.push((inner, aliases.clone()));
+                let aliases = if scope.kind() == "class_definition" {
+                    aliases_outside_class.clone()
+                } else {
+                    aliases.clone()
+                };
+                scopes.push((inner, aliases));
             }
         }
     }
@@ -5227,6 +5276,76 @@ def clock() -> float: return t.time()
                 "{assignment}"
             );
         }
+    }
+
+    #[test]
+    fn getenv_calls_follow_import_bindings() {
+        let mut direct_reason = None::<String>;
+        for (body, read) in [
+            ("import os\n    return os.getenv('HOME', '')", true),
+            (
+                "import os\n    p = os\n    return p.getenv('HOME', '')",
+                true,
+            ),
+            ("import os as o\n    return (o.getenv)('HOME', '')", true),
+            ("import os as o\n    return o . getenv('HOME', '')", true),
+            (
+                "import os as o\n    p = o\n    return p.getenv('HOME', '')",
+                true,
+            ),
+            (
+                "import os as o\n    p = o\n    p = value\n    return p.getenv('HOME', '')",
+                false,
+            ),
+            ("return value.getenv('HOME', '')", false),
+        ] {
+            let source = format!("def f(value=object()):\n    {body}\n");
+            let (fns, _) = exports("scope.py", &source);
+            let blocker = fns[0].blocker.as_deref();
+            assert_eq!(
+                blocker.is_some_and(|reason| reason.contains("os.getenv")),
+                read,
+                "{body}: {fns:?}"
+            );
+            if read {
+                match direct_reason.as_deref() {
+                    Some(reason) => assert_eq!(blocker, Some(reason), "{body}"),
+                    None => direct_reason = blocker.map(str::to_string),
+                }
+            }
+            assert_eq!(
+                scan(&source).risks.contains_key(&Risk::SharedState),
+                read,
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn module_copy_bindings_do_not_diverge_between_scan_and_exports() {
+        let source = "import os as o\np = o\ndef f():\n    return p.getenv('HOME', '')\n";
+        let (fns, _) = exports("scope.py", source);
+        assert_eq!(fns[0].blocker, None);
+        assert!(!scan(source).risks.contains_key(&Risk::SharedState));
+    }
+
+    #[test]
+    fn class_copy_bindings_do_not_flow_into_methods() {
+        let source = r#"import os as o
+env = object()
+class C:
+    env = o
+    def read(self):
+        return env.getenv("HOME", "")
+"#;
+        let (_, classes) = exports("scope.py", source);
+        assert!(
+            !classes[0]
+                .blocker
+                .as_deref()
+                .is_some_and(|reason| reason.contains("os.getenv"))
+        );
+        assert!(!scan(source).risks.contains_key(&Risk::SharedState));
     }
 
     #[test]
