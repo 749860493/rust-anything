@@ -2065,6 +2065,9 @@ fn literal_default(node: Node) -> bool {
                 && node
                     .child(0)
                     .is_some_and(|op| matches!(op.kind(), "-" | "+"))
+                // C# accepts a line break after the sign, but the stored default is copied
+                // into a single generated line, so a multiline form is not a literal here.
+                && node.start_position().row == node.end_position().row
         }
         // `int.MaxValue` is a constant of a built-in type, so the wrapper can see it
         // too. `System.Int32.MaxValue` and a constant of the original class stay out.
@@ -2073,6 +2076,7 @@ fn literal_default(node: Node) -> bool {
             operand.len() == 2
                 && operand[0].kind() == "predefined_type"
                 && operand[1].kind() == "identifier"
+                && node.start_position().row == node.end_position().row
         }
         _ => false,
     }
@@ -3397,6 +3401,8 @@ mod tests {
                    public static string Lit(int n = 0, string s = \"a\", bool b = false, double d = -1.5, int m = -3, string? t = null, int z = default, long l = 10L, string v = @\"x\\y\") => s;\n\
                    public static int Caps(int n = 0, int max = int.MaxValue, long min = long.MinValue, byte b = byte.MaxValue) => n;\n\
                    public static int Sys(int n = System.Int32.MaxValue) => n;\n\
+                   public static int Multi(int n = int.\nMaxValue) => n;\n\
+                   public static int Sign(int n = -\n5) => n;\n\
                    public static int Typed(int n = default(int)) => n;\n\
                    public static int Hidden(System.Collections.Generic.List<int> xs = default(Inner)) => 1;\n\
                    }\n";
@@ -3432,6 +3438,20 @@ mod tests {
                 .is_some_and(|b| b.contains("`System.Int32.MaxValue`")),
             "{:?}",
             blocker("Sys")
+        );
+        assert!(
+            blocker("Multi")
+                .as_deref()
+                .is_some_and(|b| b.contains("MaxValue")),
+            "{:?}",
+            blocker("Multi")
+        );
+        assert!(
+            blocker("Sign")
+                .as_deref()
+                .is_some_and(|b| b.contains("not a literal")),
+            "{:?}",
+            blocker("Sign")
         );
         assert_eq!(blocker("Typed"), None);
         assert!(
