@@ -1153,6 +1153,7 @@ fn build(
             let unit = &mut units[u];
             unit.parse_errors += 1;
             unit.parse_error_files.push(i);
+            summary.parse_errors += 1;
         }
         let Some(f) = &facts[i] else { continue };
         summary.parse_errors += usize::from(f.parse_errors > 0);

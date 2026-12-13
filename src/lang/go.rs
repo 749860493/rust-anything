@@ -416,6 +416,11 @@ fn structs(root: Node, source: &str) -> Structs {
     let mut out = HashMap::new();
     let mut defined = Defined::new();
     collect_structs(&mut out, &mut defined, root, source);
+    for name in custom_json_types(root, source) {
+        if defined.contains_key(&name) {
+            defined.insert(name, Err("has a custom JSON representation".to_string()));
+        }
+    }
     let aliases = type_aliases(root, source);
     resolve_defined(&mut out, &defined, &aliases);
     out
@@ -642,6 +647,36 @@ fn hidden_field(field: &str, json_name: Option<&str>) -> Option<&'static str> {
     }
 }
 
+/// Defined types whose `MarshalJSON` or `UnmarshalJSON` method writes a representation of its
+/// own: copying the type declaration into the generated package would drop that method, so the
+/// wire would stop matching the original.
+fn custom_json_types(root: Node, source: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for method in named_children(root)
+        .into_iter()
+        .filter(|n| n.kind() == "method_declaration")
+    {
+        let name = method
+            .child_by_field_name("name")
+            .map_or("", |n| text(n, source));
+        if name != "MarshalJSON" && name != "UnmarshalJSON" {
+            continue;
+        }
+        let Some(receiver) = method.child_by_field_name("receiver") else {
+            continue;
+        };
+        let mut stack = vec![receiver];
+        while let Some(node) = stack.pop() {
+            if node.kind() == "type_identifier" {
+                out.push(text(node, source).to_string());
+                break;
+            }
+            stack.extend(named_children(node));
+        }
+    }
+    out
+}
+
 /// Adds one file's structs to `out`. A name that two files define with different fields is
 /// refused: only one of the two can describe the value on the wire.
 fn collect_structs(out: &mut Structs, defined: &mut Defined, root: Node, source: &str) {
@@ -752,10 +787,14 @@ fn resolve_defined(out: &mut Structs, defined: &Defined, aliases: &[super::TypeA
             }
             let defer = defined.get(&name).is_some_and(|value| {
                 value.as_ref().is_ok_and(|text| {
+                    // An alias may hide the real dependency (`type A Alias`, `type Alias = Z`):
+                    // follow it before deciding that A can resolve without Z.
+                    let expanded = super::resolve_type_aliases(text, aliases)
+                        .map_or_else(|_| text.clone(), |r| r.text);
                     names.iter().any(|other| {
                         other != &name
                             && !out.contains_key(other.as_str())
-                            && mentions_type(text, other)
+                            && mentions_type(&expanded, other)
                     })
                 })
             });
@@ -1023,6 +1062,7 @@ pub fn exports_with_sources(path: &str, source: &str, others: &[&str]) -> Vec<Ex
     let mut defined = Defined::new();
     collect_structs(&mut structs, &mut defined, root, source);
     let mut aliases = type_aliases(root, source);
+    let mut custom = custom_json_types(root, source);
     let package = package_name(source);
     for other in others {
         if package.is_some() && package_name(other) != package {
@@ -1032,10 +1072,16 @@ pub fn exports_with_sources(path: &str, source: &str, others: &[&str]) -> Vec<Ex
             continue;
         };
         collect_structs(&mut structs, &mut defined, other_tree.root_node(), other);
+        custom.extend(custom_json_types(other_tree.root_node(), other));
         for alias in type_aliases(other_tree.root_node(), other) {
             if !aliases.iter().any(|known| known.name == alias.name) {
                 aliases.push(alias);
             }
+        }
+    }
+    for name in custom {
+        if defined.contains_key(&name) {
+            defined.insert(name, Err("has a custom JSON representation".to_string()));
         }
     }
     resolve_defined(&mut structs, &defined, &aliases);
@@ -2279,6 +2325,31 @@ func Echo(p Point) Point { return p }"#,
         // Go accepts the linux build tag and the _linux suffix on Android.
         assert!(goos_matches("android", "linux"));
         assert!(!goos_matches("windows", "linux"));
+    }
+
+    #[test]
+    fn a_defined_type_from_a_custom_json_method_stays_in_go() {
+        let source = "package demo\n\n\
+                      type ID string\n\n\
+                      func (i ID) MarshalJSON() ([]byte, error) { return []byte(\"123\"), nil }\n\n\
+                      func Echo(id ID) ID { return id }\n";
+        let out = exports("x.go", source);
+        let echo = out.iter().find(|f| f.name == "Echo").unwrap();
+        let why = echo.blocker.as_deref().unwrap_or("");
+        assert!(why.contains("custom JSON representation"), "{why}");
+    }
+
+    #[test]
+    fn a_defined_type_behind_a_local_alias_waits_for_its_target() {
+        let source = "package demo\n\n\
+                      type A Alias\n\n\
+                      type Alias = Z\n\n\
+                      type Z string\n\n\
+                      func Use(a A) int { return 0 }\n";
+        let out = exports("x.go", source);
+        let use_fn = out.iter().find(|f| f.name == "Use").unwrap();
+        assert_eq!(use_fn.blocker, None, "{:?}", use_fn.blocker);
+        assert_eq!(use_fn.params[0].ts_type, "string");
     }
 
     #[test]

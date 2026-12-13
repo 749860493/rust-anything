@@ -347,6 +347,35 @@ func rustAnythingDecode(raw json.RawMessage, target any) error {
 		*fs = out
 		return nil
 	}
+	// A defined float type (`type Ratio float64`) keeps its name but carries the same markers.
+	if rv := reflect.ValueOf(target); rv.Kind() == reflect.Pointer && len(raw) > 0 && raw[0] == '{' {
+		if rv.Elem().Kind() == reflect.Float64 || rv.Elem().Kind() == reflect.Float32 {
+			var f float64
+			if err := rustAnythingDecode(raw, &f); err != nil {
+				return err
+			}
+			rv.Elem().SetFloat(f)
+			return nil
+		}
+	}
+	// A slice of a defined float type (`[]Ratio`) reads the markers item by item.
+	if rv := reflect.ValueOf(target); rv.Kind() == reflect.Pointer && rv.Elem().Kind() == reflect.Slice && len(raw) > 0 && raw[0] == '[' {
+		kind := rv.Elem().Type().Elem().Kind()
+		if kind == reflect.Float64 || kind == reflect.Float32 {
+			var items []json.RawMessage
+			if err := json.Unmarshal(raw, &items); err != nil {
+				return err
+			}
+			out := reflect.MakeSlice(rv.Elem().Type(), len(items), len(items))
+			for i, item := range items {
+				if err := rustAnythingDecode(item, out.Index(i).Addr().Interface()); err != nil {
+					return err
+				}
+			}
+			rv.Elem().Set(out)
+			return nil
+		}
+	}
 	// A fixed-size array: encoding/json pads a short list with zero values and drops the items of
 	// a long one past the end, so a wrong length would reach the call as a different argument.
 	// Only a list of exactly its length decodes, item by item for the markers above.
@@ -376,24 +405,32 @@ func rustAnythingDecode(raw json.RawMessage, target any) error {
 
 // rustAnythingEncode marks the floats JSON cannot carry.
 func rustAnythingEncode(v any) any {
+	rv := reflect.ValueOf(v)
 	// A fixed-size array, item by item: rustAnythingDecode reads markers in one, so a NaN that
 	// reached the original's call must reach the port's too instead of failing json.Marshal.
-	if rv := reflect.ValueOf(v); rv.Kind() == reflect.Array {
+	if rv.Kind() == reflect.Array {
 		items := make([]any, rv.Len())
 		for i := range items {
 			items[i] = rustAnythingEncode(rv.Index(i).Interface())
 		}
 		return items
 	}
-	var f float64
-	switch x := v.(type) {
-	case float64:
-		f = x
-	case float32:
-		f = float64(x)
-	default:
+	// A slice of a defined float type (`[]Ratio`) needs the same markers, item by item.
+	if rv.Kind() == reflect.Slice && (rv.Type().Elem().Kind() == reflect.Float64 || rv.Type().Elem().Kind() == reflect.Float32) {
+		if rv.IsNil() {
+			return v
+		}
+		items := make([]any, rv.Len())
+		for i := range items {
+			items[i] = rustAnythingEncode(rv.Index(i).Interface())
+		}
+		return items
+	}
+	// A defined float type keeps its name but is still a float on the wire.
+	if rv.Kind() != reflect.Float64 && rv.Kind() != reflect.Float32 {
 		return v
 	}
+	f := rv.Float()
 	switch {
 	case math.IsNaN(f):
 		return map[string]string{"$num": "NaN"}
