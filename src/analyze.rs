@@ -791,19 +791,18 @@ fn check_bridgeable(
         // `bridge` keeps every default export in TS when a unit has more than one.
         let mut dup_defaults = false;
         if lang == Lang::Ts {
-            let defaults: usize = unit
+            // An already-kept default (for example a class) still occupies its name.
+            // Only subtract the entries included in the bridgeable count above.
+            let defaults = unit
                 .files
                 .iter()
                 .filter_map(|f| ts_memo.get(f))
-                .map(|defs| {
-                    defs.iter()
-                        .filter(|d| d.name == "default" && d.reason.is_none())
-                        .count()
-                })
-                .sum();
-            if defaults > 1 {
-                bridgeable -= defaults;
-                dup_defaults = true;
+                .flatten()
+                .filter(|d| d.name == "default");
+            if defaults.clone().nth(1).is_some() {
+                let replaced = defaults.filter(|d| d.reason.is_none()).count();
+                bridgeable -= replaced;
+                dup_defaults = replaced > 0;
             }
         }
         // The same call chain `bridge` follows: a helper in another unit carries the state it reads
@@ -861,9 +860,30 @@ fn check_bridgeable(
                      on its own (`rust-anything bridge <root> <file>`)."
                         .to_string()
                 }
-                Lang::Ts => "Every export is JS-shaped (functions, plugin objects, iterators): \
-                     porting the logic means adding a data-only function, an API change."
-                    .to_string(),
+                Lang::Ts => {
+                    let class = unit
+                        .files
+                        .iter()
+                        .filter_map(|file| ts_memo.get(file))
+                        .flatten()
+                        .find(|d| d.kind == "class" && d.reason.is_some());
+                    if let Some(seam::Def {
+                        name,
+                        reason: Some(why),
+                        ..
+                    }) = class
+                    {
+                        format!(
+                            "No export can be bridged. Class `{name}` stays in {} ({why}). \
+                                 Expose the logic through a function that takes and returns plain data.",
+                            lang.name()
+                        )
+                    } else {
+                        "Every export is JS-shaped (functions, plugin objects, iterators): \
+                         porting the logic means adding a data-only function, an API change."
+                            .to_string()
+                    }
+                }
                 // Other languages keep an export for the reason `bridge` gives (#1402): the
                 // clock, the environment, app state, a type the wrapper cannot carry.
                 _ => match kept.first() {

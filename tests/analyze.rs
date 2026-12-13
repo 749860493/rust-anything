@@ -1354,6 +1354,43 @@ fn map_refuses_write_and_json_together() {
 }
 
 #[test]
+fn named_class_exports_have_the_same_blockers_in_the_plan_and_the_bridge() {
+    let root = std::env::temp_dir().join(format!("ra-listed-class-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("package.json"),
+        r#"{"name":"vectors","type":"module","exports":"./src/vector.js"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/vector.js"),
+        "class Vector3 { static { this.prototype.isVector3 = true } length() { return 0 } }\n\
+         export { Vector3 };\n",
+    )
+    .unwrap();
+    let report = analyze(&root).unwrap();
+    let out = common::cli()
+        .arg("bridge")
+        .arg(&root)
+        .arg("src/vector.js")
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    let vector = unit(&report, "src/vector.js");
+    assert_eq!((vector.exports, vector.bridgeable), (1, 0));
+    assert_eq!(vector.status, Status::Caution);
+    assert!(report.start_here.is_empty());
+    assert!(vector.notes[0].contains("Vector3") && vector.notes[0].contains("static block"));
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("Vector3") && err.contains("static block"),
+        "{err}"
+    );
+}
+
+#[test]
 fn bridgeable_exports_are_counted_as_bridge_judges_them() {
     let root = std::env::temp_dir().join(format!("ra-analyze-dts-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -2479,6 +2516,38 @@ fn a_default_export_is_counted_with_the_named_ones() {
     let _ = std::fs::remove_dir_all(&root);
     let total: usize = report.units.iter().map(|u| u.exports).sum();
     assert_eq!(total, 2);
+}
+
+#[test]
+fn a_kept_default_class_still_collides_with_a_sibling_default_function() {
+    let root = common::Scratch::new(
+        std::env::temp_dir().join(format!("ra-default-class-{}", std::process::id())),
+    );
+    std::fs::create_dir_all(root.join("src/leaf")).unwrap();
+    std::fs::write(
+        root.join("package.json"),
+        r#"{"name":"mixed","type":"module"}"#,
+    )
+    .unwrap();
+    std::fs::write(root.join("src/leaf/a.js"), "export default class C {}").unwrap();
+    std::fs::write(
+        root.join("src/leaf/b.js"),
+        "export default function add(a,b) {return a+b}",
+    )
+    .unwrap();
+    let report = analyze(&root).unwrap();
+    let leaf = unit(&report, "src/leaf/");
+    assert_eq!((leaf.exports, leaf.bridgeable), (2, 0));
+    assert_eq!(leaf.status, Status::Caution);
+    assert!(leaf.notes[0].contains("more than one default"));
+    let out = common::cli()
+        .arg("bridge")
+        .arg(root.as_ref())
+        .arg("src/leaf/")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("more than one default"));
 }
 
 #[test]

@@ -694,6 +694,11 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
         ));
     }
     for j in manifest.js_only.iter().filter(|j| j.name != "default") {
+        // A quoted alias or keyword can be an export name without being a legal local
+        // binding. The `export *` below already forwards it from the original.
+        if !crate::ts::exports::valid_module_binding(&j.name) {
+            continue;
+        }
         let i = files.iter().position(|file| *file == j.file).unwrap_or(0);
         code.push_str(&format!(
             "\n/** Stays in TS ({}). */\nexport const {name} = legacy{i}.{name}\n",
@@ -703,7 +708,13 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
     }
     let defaults: Vec<&&str> = files
         .iter()
-        .filter(|file| has_default_export(&manifest.root.join(file)))
+        .filter(|file| {
+            manifest
+                .js_only
+                .iter()
+                .any(|j| j.name == "default" && j.file == **file)
+                || has_default_export(&manifest.root.join(file))
+        })
         .collect();
     for file in &files {
         let target = relative(&dir, &manifest.root.join(file));
