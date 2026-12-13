@@ -530,6 +530,14 @@ fn unit_class<'py>(py: Python<'py>, name: &str) -> Option<pyo3::Bound<'py, pyo3:
         let Ok(class) = class.cast_into::<pyo3::types::PyType>() else {
             continue;
         };
+        // An ordinary class may share a builtin exception's name (`class RuntimeError`).
+        // Only an exception class can stand in for the recorded error; keep looking otherwise.
+        if !class
+            .is_subclass_of::<pyo3::exceptions::PyException>()
+            .ok()?
+        {
+            continue;
+        }
         return Some(class);
     }
     None
@@ -615,7 +623,28 @@ fn encoded_error(message: &str) -> Option<PyErr> {
                 list.append(py_value(py, argument)?).ok()?;
             }
             let tuple = pyo3::types::PyTuple::new(py, list.iter()).ok()?;
-            class.call1(tuple).ok()?
+            match class.call1(tuple) {
+                Ok(value) => value,
+                Err(_) => {
+                    // An exception's `args` are not always its constructor inputs: a
+                    // `ParseError(code)` that calls `super().__init__("bad", code)` records
+                    // `["bad", code]`, which its `__init__` rejects. Keep the class and the
+                    // recorded args by making the instance without running `__init__`.
+                    let value = class.call_method1("__new__", (&class,)).ok()?;
+                    if !value.is_instance(&class).ok()? {
+                        return None;
+                    }
+                    let tuple = pyo3::types::PyTuple::new(py, list.iter()).ok()?;
+                    builtins
+                        .getattr("BaseException")
+                        .ok()?
+                        .getattr("args")
+                        .ok()?
+                        .call_method1("__set__", (&value, tuple))
+                        .ok()?;
+                    value
+                }
+            }
         } else if kind == "KeyError" {
             let key = py
                 .import("ast")

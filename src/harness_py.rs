@@ -726,6 +726,10 @@ def error_text(e):
     def implied(value):
         # One argument the message already spells (`ValueError("x")`, `KeyError(key)`,
         # `KeyError(b"x")`): the plain text form raises the same class with the same value.
+        # `ValueError(2)` prints "2", but rebuilding it from that text makes it the string
+        # "2", so a non-string argument keeps the structured form.
+        if isinstance(e, ValueError) and not isinstance(value, str):
+            return False
         try:
             return str(value) == message or repr(value) == message
         except Exception:  # noqa: BLE001
@@ -1101,10 +1105,12 @@ def same(expected, actual, sort, messages=False):
         if messages and actual["error"] == expected["error"]:
             return True
         if not messages and error_type(actual["error"]) == error_type(expected["error"]):
-            # The constructor arguments are part of the contract when both sides recorded
-            # them: `ValueError("negative", -2)` is not `ValueError("negative")`.
+            # The constructor arguments are part of the contract when the recording has them:
+            # `ValueError("negative", -2)` is not `ValueError("negative")`, and a port that
+            # raises the plain-text form drops the argument. When the recording has no args,
+            # the plain-text forms still agree.
             want, got = error_args(expected["error"]), error_args(actual["error"])
-            if want is not None and got is not None and canon(want, sort) != canon(got, sort):
+            if want is not None and (got is None or canon(want, sort) != canon(got, sort)):
                 return False
             return True
         return isinstance(actual["error"], str) and actual["error"].startswith("TypeError: argument '")
@@ -1374,6 +1380,10 @@ out["typed_args_distinguish_order"] = not m.same(structured([{"a": 1, "b": 2}]),
 out["typed_args_ignore_order_when_asked"] = m.same(structured([{"a": 1, "b": 2}]), structured([{"b": 2, "a": 1}]), True)
 out["other_type_rejected_with_messages"] = not m.same({"error": "ValueError: x"}, {"error": "KeyError: x"}, False, True)
 out["argument_refusal_accepted_with_messages"] = m.same({"error": "ValueError: x"}, {"error": "TypeError: argument 's': bad"}, False, True)
+out["dropped_argument_rejected"] = not m.same(structured(["negative", -2]), {"error": "ValueError: negative"}, False)
+out["kept_argument_accepted"] = m.same(structured(["negative", -2]), structured(["negative", -2]), False)
+out["int_value_error_is_structured"] = m.error_text(ValueError(2)) == {"$error": {"type": "ValueError", "message": "2", "args": [2]}}
+out["string_value_error_stays_plain"] = m.error_text(ValueError("2")) == "ValueError: 2"
 surr = b"a\xe9\xf0\x9f\x98\x80".decode("utf-8", "surrogateescape")
 encoded = m.enc(surr)
 out["surrogate_encoded_as_utf16"] = encoded == {"$utf16": [97, 56553, 55357, 56832]}
