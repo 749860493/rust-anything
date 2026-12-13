@@ -83,7 +83,8 @@ pub(crate) fn unsupported_shadow_advice(crate_dir: &Path, manifest: &Manifest) -
 
 /// The environment variable that names the file a TS or Python shadow appends each mismatching
 /// call to, one JSON line in `record --inputs` format with what each side gave. `fuzz --journal`
-/// reads it back. Only calls of functions are journaled: a class method or constructor
+/// reads it back, and `record --inputs` accepts a line as it is, dropping `expected`, `actual`
+/// and `at` before it runs the call again. Only calls of functions are journaled: a class method or constructor
 /// (`Counter.add`, `Counter constructor`) is reported on stderr but never written to the file,
 /// since a journal line holds one call and a class mismatch depends on the calls before it.
 pub const JOURNAL_ENV: &str = "RUST_ANYTHING_SHADOW_JOURNAL";
