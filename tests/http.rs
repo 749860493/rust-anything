@@ -3129,3 +3129,74 @@ fn shadow_samples_only_read_requests_under_a_whole_path_and_never_passes_an_empt
     assert_eq!(std::fs::read_to_string(&log).unwrap(), "GET /div/4/2?q=x\n");
     std::fs::remove_dir_all(repo).unwrap();
 }
+
+#[test]
+fn shadow_and_replay_do_not_treat_live_values_as_patterns() {
+    if !common::have("node") {
+        return;
+    }
+    let repo = fixture("ts", "literal-responses");
+    let original = std::fs::read_to_string(repo.join("server.js"))
+        .unwrap()
+        .replace(
+            r#"return send(res, 200, "application/json", JSON.stringify({ message: "hello" }));"#,
+            r#"res.setHeader("x-note", "v[..]");
+               return send(res, 200, TEXT, "line [..]\n...\nend\n");"#,
+        )
+        .replace(
+            r#"path === "/now") {"#,
+            r#"path === "/now") {
+            res.setHeader("x-note", process.hrtime.bigint().toString());"#,
+        );
+    std::fs::write(repo.join("server.js"), &original).unwrap();
+    let build = original
+        .replace("v[..]", "vCHANGED")
+        .replace(r"line [..]\n...\n", r"line changed\nunexpected\n")
+        .replace(
+            r#"res.setHeader("x-note", "vCHANGED");"#,
+            r#"res.setHeader("x-note", "vCHANGED");
+            res.setHeader("x-extra", "private-header-value");"#,
+        );
+    std::fs::write(repo.join("changed.js"), build).unwrap();
+    record(&repo, "node server.js", false);
+    assert!(replay(&repo, Some("node server.js")).failures.is_empty());
+    let changed = replay(&repo, Some("node changed.js"));
+    let port = common::fixed_port();
+    let shadow = {
+        let repo = repo.clone();
+        std::thread::spawn(move || {
+            rust_anything::app_shadow::shadow(&rust_anything::app_shadow::ShadowOptions {
+                repo: &repo,
+                upstream: None,
+                listen: Some(port),
+                build: "node changed.js",
+                requests: Some(1),
+                timeout_secs: None,
+                keep: false,
+                progress: None,
+            })
+            .unwrap()
+        })
+    };
+    let reply = ask(
+        port,
+        "GET /hello HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    );
+    assert!(reply.contains("line [..]\n...\nend"), "{reply}");
+    let live = shadow.join().unwrap();
+    assert!(!format!("{live:?}").contains("private-header-value"));
+    for failures in [&changed.failures, &live.mismatches] {
+        assert_eq!(failures.len(), 1, "{changed:?} {live:?}");
+        let fields: Vec<_> = failures[0]
+            .problems
+            .iter()
+            .map(|p| p.field.as_str())
+            .collect();
+        assert_eq!(
+            fields,
+            ["header x-note", "header x-extra", "body"],
+            "{changed:?} {live:?}"
+        );
+    }
+    std::fs::remove_dir_all(&repo).unwrap();
+}

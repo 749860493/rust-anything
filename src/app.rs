@@ -4331,6 +4331,7 @@ pub(crate) fn has_wildcard_text(text: &str) -> bool {
     text.contains("[..]") || text.split('\n').any(|l| l == "...")
 }
 
+#[cfg(test)]
 pub(crate) fn compare(
     norm: &Normalizers,
     expected: &[u8],
@@ -4398,6 +4399,7 @@ pub(crate) fn compare_with(
 /// Where `compare` found the outputs to part: the first changed line and the column where its
 /// literal text stops matching, or the first difference inside JSON; the channel is left to the
 /// caller.
+#[cfg(test)]
 pub(crate) fn locate(
     norm: &Normalizers,
     expected: &[u8],

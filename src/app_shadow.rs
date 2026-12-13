@@ -131,18 +131,24 @@ fn compare(
                 let same = if k == "content-type" {
                     http::same_media_type(&e, &a)
                 } else {
-                    app::line_matches(&e, &a)
+                    e == a
                 };
                 if same {
                     continue;
                 }
-                text_at("text", e.split("[..]").next().unwrap_or_default(), &a)
+                text_at("text", &e, &a)
             }
         };
         problems.push(shape(format!("header {k}"), at));
     }
-    if app::compare(norm, &original.body, &build.body, false, false).is_some() {
-        let at = app::locate(norm, &original.body, &build.body, false, false);
+    for k in build.headers.keys() {
+        if !http::never_compared(k) && !original.headers.contains_key(k) {
+            problems.push(shape(format!("header {k}"), At::new("extra key")));
+        }
+    }
+    // A live response has no generated wildcards. Compare normalized values literally.
+    if app::compare_with(norm, &original.body, &build.body, false, false, false).is_some() {
+        let at = app::locate_with(norm, &original.body, &build.body, false, false, false);
         problems.push(shape("body", at));
     }
     problems
@@ -229,6 +235,7 @@ pub fn shadow_slice(
     );
     let timeout = Duration::from_secs(timeout_secs);
     let noisy = http::noisy_headers(&repo);
+    let none = BTreeSet::new();
     let ready = http::ready_timeout(&http_config);
 
     let listener = TcpListener::bind(("127.0.0.1", opts.listen.unwrap_or(0)))
@@ -332,7 +339,10 @@ pub fn shadow_slice(
                 let problems = match http::exchange(build.addr, &req, timeout) {
                     Ok((built, _)) => {
                         outcome.compared += 1;
-                        compare(&norm, &noisy, &answer, &built)
+                        let route = noisy
+                            .get(&req.method)
+                            .and_then(|paths| paths.get(&req.path));
+                        compare(&norm, route.unwrap_or(&none), &answer, &built)
                     }
                     Err(_) => {
                         outcome.build_errors += 1;
