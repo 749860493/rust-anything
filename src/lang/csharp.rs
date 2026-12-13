@@ -546,8 +546,13 @@ pub fn using_directives(source: &str) -> Vec<String> {
     let Some(tree) = syntax::parse(&language(), source) else {
         return Vec::new();
     };
+    using_directives_in(tree.root_node(), source)
+}
+
+/// [`using_directives`] for a file that is already parsed.
+fn using_directives_in(root: Node<'_>, source: &str) -> Vec<String> {
     let mut out = Vec::new();
-    syntax::walk(tree.root_node(), |node| {
+    syntax::walk(root, |node| {
         if node.kind() == "using_directive" {
             out.push(text(node, source).trim().to_string());
         }
@@ -661,12 +666,9 @@ fn compilation_unit_aliases(root: Node<'_>, source: &str) -> Vec<super::TypeAlia
     aliases
 }
 
-fn compilation_unit_non_global_alias_names(source: &str) -> HashSet<String> {
-    let Some(tree) = syntax::parse(&language(), source) else {
-        return HashSet::new();
-    };
+fn compilation_unit_non_global_alias_names(root: Node<'_>, source: &str) -> HashSet<String> {
     let mut names = HashSet::new();
-    for child in named_children(tree.root_node()) {
+    for child in named_children(root) {
         if matches!(
             child.kind(),
             "namespace_declaration" | "file_scoped_namespace_declaration"
@@ -808,7 +810,9 @@ pub(crate) fn unit_alias_collisions(
         // Only compilation-unit aliases govern every exported signature in this file. A
         // namespace-scoped alias elsewhere in the file must not exempt an unrelated signature
         // from cross-file capture detection.
-        let declared = compilation_unit_non_global_alias_names(&source);
+        let declared = syntax::parse(&language(), &source)
+            .map(|tree| compilation_unit_non_global_alias_names(tree.root_node(), &source))
+            .unwrap_or_default();
         for directive in using_directives(&source) {
             let Some(parsed) = parse_using_directive(&directive) else {
                 if let Some((_, name)) = potential_using_alias_name(&directive) {
@@ -2086,7 +2090,16 @@ pub fn exports_with_alias_collisions(
     let Some(tree) = syntax::parse(&language(), source) else {
         return Vec::new();
     };
-    let root = tree.root_node();
+    exports_in(path, tree.root_node(), source, unit_alias_collisions)
+}
+
+/// [`exports_with_alias_collisions`] for a file that is already parsed.
+fn exports_in(
+    path: &str,
+    root: Node<'_>,
+    source: &str,
+    unit_alias_collisions: &std::collections::HashSet<String>,
+) -> Vec<ExportedFn> {
     let mut project_type_names = declared_type_names(root, source);
     project_type_names.extend(known_project_type_names());
     let mut declared = project_type_names.clone();
