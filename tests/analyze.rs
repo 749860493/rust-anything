@@ -2519,6 +2519,38 @@ fn a_default_export_is_counted_with_the_named_ones() {
 }
 
 #[test]
+fn a_kept_default_class_still_collides_with_a_sibling_default_function() {
+    let root = common::Scratch::new(
+        std::env::temp_dir().join(format!("ra-default-class-{}", std::process::id())),
+    );
+    std::fs::create_dir_all(root.join("src/leaf")).unwrap();
+    std::fs::write(
+        root.join("package.json"),
+        r#"{"name":"mixed","type":"module"}"#,
+    )
+    .unwrap();
+    std::fs::write(root.join("src/leaf/a.js"), "export default class C {}").unwrap();
+    std::fs::write(
+        root.join("src/leaf/b.js"),
+        "export default function add(a,b) {return a+b}",
+    )
+    .unwrap();
+    let report = analyze(&root).unwrap();
+    let leaf = unit(&report, "src/leaf/");
+    assert_eq!((leaf.exports, leaf.bridgeable), (2, 0));
+    assert_eq!(leaf.status, Status::Caution);
+    assert!(leaf.notes[0].contains("more than one default"));
+    let out = common::cli()
+        .arg("bridge")
+        .arg(root.as_ref())
+        .arg("src/leaf/")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("more than one default"));
+}
+
+#[test]
 fn duplicate_default_exports_are_named_in_the_note() {
     let root = std::env::temp_dir().join(format!("ra-dup-default-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);

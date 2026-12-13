@@ -1758,7 +1758,8 @@ fn a_listed_class_records_and_replays_under_its_public_name() {
              /** @return {number} */\n\
              next() { return ++this.#n }\n\
          }\n\
-         export { Internal as Counter, Internal as 'counter-v1' };\n",
+         class Legacy {}\n\
+         export { Internal as Counter, Legacy as 'counter-v1' };\n",
     );
     let m = Manifest::load(&dir).unwrap();
     assert_eq!(m.classes.len(), 1);
@@ -1786,6 +1787,52 @@ fn a_listed_class_records_and_replays_under_its_public_name() {
     .unwrap();
     common::mark_built(&dir);
     run(&["diff"]);
+}
+
+#[test]
+fn the_shadow_preserves_class_identity_and_destructured_fields_in_every_mode() {
+    if !common::have("node") {
+        return;
+    }
+    let (_root, dir) = bridged_file(
+        "class-aliases",
+        "api.mjs",
+        "class C {} export { C as A, C as B };\n\
+         class D {} export { D as Legacy, D as 'counter-v1',\n\
+             D as default };\n\
+         class Point { constructor() { [this.x] = [1]; ({ y: this.y } = { y: 2 }); } }\n\
+         export { Point };\n\
+         export function add(a, b) { return a + b }\n",
+    );
+    let m = Manifest::load(&dir).unwrap();
+    assert!(m.classes.is_empty());
+    assert_eq!(m.js_only.len(), 6);
+    std::fs::write(dir.join("index.cjs"), "exports.add = (a, b) => a + b").unwrap();
+    let module = shadow::shadow(&dir, None).unwrap().path;
+    for mode in ["old", "shadow", "new"] {
+        let out = Command::new("node")
+            .args(["--input-type=module", "-e"])
+            .arg(
+                "import assert from 'node:assert/strict';\n\
+                 import { pathToFileURL } from 'node:url';\n\
+                 const m = await import(pathToFileURL(process.argv[1]));\n\
+                 assert.equal(m.A, m.B);\n\
+                 assert.ok(new m.B() instanceof m.A);\n\
+                 assert.equal(m.Legacy, m['counter-v1']);\n\
+                 assert.equal(m.Legacy, m.default);\n\
+                 const p = new m.Point();\n\
+                 assert.deepEqual([p.x, p.y], [1, 2]);",
+            )
+            .arg(&module)
+            .env("RUST_ANYTHING_MODE", mode)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{mode}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
 }
 
 #[test]

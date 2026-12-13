@@ -710,7 +710,13 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
     }
     let defaults: Vec<&&str> = files
         .iter()
-        .filter(|file| has_default_export(&manifest.root.join(file)))
+        .filter(|file| {
+            manifest
+                .js_only
+                .iter()
+                .any(|j| j.name == "default" && j.file == **file)
+                || has_default_export(&manifest.root.join(file))
+        })
         .collect();
     for file in &files {
         let target = relative(&dir, &manifest.root.join(file));

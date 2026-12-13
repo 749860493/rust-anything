@@ -88,7 +88,7 @@ pub struct ExportedClass {
 /// `x = ...`. The generated bindings only expose methods. In TypeScript the field declarations
 /// say which assignments are private. In JavaScript private fields use `#x`.
 fn js_constructor_field(body: &oxc_ast::ast::FunctionBody) -> Option<String> {
-    use oxc_ast::ast::{AssignmentExpression, AssignmentTarget, Class, Function};
+    use oxc_ast::ast::{Class, Function, SimpleAssignmentTarget};
     use oxc_ast_visit::{Visit, walk};
     use oxc_syntax::scope::ScopeFlags;
 
@@ -98,12 +98,14 @@ fn js_constructor_field(body: &oxc_ast::ast::FunctionBody) -> Option<String> {
         fn visit_function(&mut self, _: &Function<'a>, _: ScopeFlags) {}
         fn visit_class(&mut self, _: &Class<'a>) {}
 
-        fn visit_assignment_expression(&mut self, it: &AssignmentExpression<'a>) {
+        // Oxc reaches these leaf targets through assignments, nested patterns, updates
+        // and loop heads. Looking only at the outer assignment misses `[this.x] = xs`.
+        fn visit_simple_assignment_target(&mut self, it: &SimpleAssignmentTarget<'a>) {
             if self.0.is_some() {
                 return;
             }
-            match &it.left {
-                AssignmentTarget::StaticMemberExpression(m)
+            match it {
+                SimpleAssignmentTarget::StaticMemberExpression(m)
                     if matches!(
                         m.object.get_inner_expression(),
                         Expression::ThisExpression(_)
@@ -111,7 +113,7 @@ fn js_constructor_field(body: &oxc_ast::ast::FunctionBody) -> Option<String> {
                 {
                     self.0 = Some(format!("public field `{}`", m.property.name));
                 }
-                AssignmentTarget::ComputedMemberExpression(m)
+                SimpleAssignmentTarget::ComputedMemberExpression(m)
                     if matches!(
                         m.object.get_inner_expression(),
                         Expression::ThisExpression(_)
@@ -119,7 +121,7 @@ fn js_constructor_field(body: &oxc_ast::ast::FunctionBody) -> Option<String> {
                 {
                     self.0 = Some("computed public field".into());
                 }
-                _ => walk::walk_assignment_expression(self, it),
+                _ => walk::walk_simple_assignment_target(self, it),
             }
         }
     }
@@ -154,8 +156,18 @@ pub fn exported_classes(path: &str, source: &str) -> Vec<ExportedClass> {
             Statement::ExportDefaultDeclaration(export) => {
                 let ExportDefaultDeclarationKind::ClassDeclaration(class) = &export.declaration
                 else {
+                    if let Some(Expression::Identifier(id)) = export
+                        .declaration
+                        .as_expression()
+                        .map(Expression::get_inner_expression)
+                    {
+                        listed.push((id.name.to_string(), "default".to_string()));
+                    }
                     continue;
                 };
+                if let Some(id) = &class.id {
+                    listed.push((id.name.to_string(), "default".to_string()));
+                }
                 (class, false)
             }
             Statement::ExportNamedDeclaration(export) if !export.export_kind.is_type() => {
@@ -180,14 +192,23 @@ pub fn exported_classes(path: &str, source: &str) -> Vec<ExportedClass> {
             listed.push((id.name.to_string(), id.name.to_string()));
         }
     }
+    // Each generated class is a distinct constructor. Even one original alias alongside a
+    // wrapper would change equality and instanceof, so keep every name for the same class.
+    let mut counts = std::collections::HashMap::new();
+    for (binding, _) in &listed {
+        *counts.entry(binding.as_str()).or_insert(0usize) += 1;
+    }
     let mut out = Vec::new();
-    for (binding, name) in listed {
+    for (binding, name) in &listed {
         let Some(class) = local.get(binding.as_str()) else {
             continue;
         };
         let mut blockers: Vec<String> = Vec::new();
-        if oxc_syntax::keyword::is_reserved_keyword(&name)
-            || crate::bridge::rust_ident(&name) != name
+        if counts[binding.as_str()] > 1 {
+            blockers.push("multiple export names share one constructor".into());
+        }
+        if oxc_syntax::keyword::is_reserved_keyword(name)
+            || crate::bridge::rust_ident(name) != *name
             || !name.starts_with(|c: char| c.is_alphabetic() || c == '_')
             || !name.chars().all(|c| c.is_alphanumeric() || c == '_')
         {
@@ -306,7 +327,7 @@ pub fn exported_classes(path: &str, source: &str) -> Vec<ExportedClass> {
             let returns_self = m
                 .returns
                 .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-                .any(|w| w == binding || w == "this");
+                .any(|w| w == binding.as_str() || w == "this");
             if returns_self {
                 blockers.push(format!("method `{}` returns an instance", m.name));
                 // A fluent API may return the same instance from dozens of methods.
@@ -314,7 +335,7 @@ pub fn exported_classes(path: &str, source: &str) -> Vec<ExportedClass> {
             }
         }
         out.push(ExportedClass {
-            name,
+            name: name.clone(),
             file: path.to_string(),
             line: line(class.span.start),
             constructor,
@@ -1204,6 +1225,53 @@ mod tests {
             );
         }
         assert_eq!(by("Direct").methods, by("Alias").methods);
+    }
+
+    #[test]
+    fn all_aliases_of_one_class_share_a_blocker() {
+        for text in [
+            "class C {} export { C as A, C as B };",
+            "export class C {} export { C as 'other-name' };",
+            "export default class C {} export { C };",
+            "class C {} export { C }; export default (C);",
+            "class C {} export { C as A, C as default };",
+        ] {
+            let classes = exported_classes("named.mjs", text);
+            assert_eq!(classes.len(), 2, "{text}");
+            for c in &classes {
+                assert!(
+                    c.blocker
+                        .as_deref()
+                        .is_some_and(|b| b.contains("share one constructor")),
+                    "{text}: {c:?}"
+                );
+            }
+        }
+        let single = exported_classes("named.ts", "class C {} export { C as A, type C as B };");
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].blocker, None);
+    }
+
+    #[test]
+    fn class_fields_include_nested_assignment_targets_but_not_reads() {
+        for (body, reason) in [
+            ("[this.x] = [1]", "public field `x`"),
+            ("({ point: [this.x = 1] } = input)", "public field `x`"),
+            ("({ x: this[k] } = input)", "computed public field"),
+            ("[...this.x] = values", "public field `x`"),
+            ("for (this.x of input) {}", "public field `x`"),
+            ("this.x++", "public field `x`"),
+            ("(() => { [this.x] = [1] })()", "public field `x`"),
+        ] {
+            let src = format!("class C {{ constructor() {{ {body} }} }} export {{ C }};");
+            let classes = exported_classes("fields.js", &src);
+            assert_eq!(classes[0].blocker.as_deref(), Some(reason), "{body}");
+        }
+        let classes = exported_classes(
+            "private.js",
+            "class C { #n; constructor() { [this.#n] = [this.x]; function inner() { [this.y] = [1] } } } export { C };",
+        );
+        assert_eq!(classes[0].blocker, None);
     }
 
     #[test]
