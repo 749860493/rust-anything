@@ -240,8 +240,6 @@ fn number(v: &Value, lang: Lang) -> Option<f64> {
     }
 }
 
-// Use a fixed vocabulary. Even an unusual object key or a custom sentinel can
-// contain private data and must never become a histogram label.
 /// The `f64` for an integer written as digits, when binary64 holds it exactly:
 /// 2^54 does, 2^54 + 1 does not, and 2^128 does although it is past `i128`. A
 /// rounded value would make the interval arithmetic wrong, and a count of it
@@ -264,6 +262,8 @@ fn exact_integer(text: &str) -> Option<f64> {
     (digits(&format!("{n:.0}")) == digits(text)).then_some(n)
 }
 
+// Use a fixed vocabulary. Even an unusual object key or a custom sentinel can
+// contain private data and must never become a histogram label.
 fn shape(v: &Value, lang: Lang) -> &'static str {
     if let Some(n) = number(v, lang) {
         return match n {
