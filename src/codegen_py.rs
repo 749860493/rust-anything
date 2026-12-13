@@ -916,6 +916,9 @@ pub fn lib_rs(m: &Manifest, api: &PortApi, modules: &Modules) -> Result<String, 
         "//! Python bindings for `{}`: generated from the signatures in `port.rs` by rust-anything.\n\
          //! Regenerate with `rust-anything refresh` after changing them.\n\n\
          #![allow(clippy::too_many_arguments)]\n\
+         // A name that ends in `_` (`N_`, `self_`) gives `n__inner`, `n__py` and PyO3's hidden module\n\
+         // `n__py`; `mod port` below turns the lint back on for the hand-written port.\n\
+         #![allow(non_snake_case)]\n\
          // Without the module (a front door links the crate as a plain library) nothing calls these.\n\
          #![cfg_attr(not(feature = \"python-module\"), allow(dead_code, unused_imports))]\n\n\
          use pyo3::prelude::*;\n\n",
@@ -924,7 +927,7 @@ pub fn lib_rs(m: &Manifest, api: &PortApi, modules: &Modules) -> Result<String, 
     if modules.js {
         out.push_str("pub mod js;\n");
     }
-    out.push_str("pub mod port;\n");
+    out.push_str("#[warn(non_snake_case)]\npub mod port;\n");
     if api.needs_json() {
         out.push_str(
             "pub mod pyconv;\npub mod pynum;\n\n#[allow(unused_imports)]\nuse pynum::Num;\n",
@@ -2919,6 +2922,36 @@ print('ok')
             "{lib}"
         );
         assert!(lib.contains("m.add_class::<crate::Hpdet>()?;"), "{lib}");
+    }
+
+    #[test]
+    fn the_bindings_of_a_name_ending_in_an_underscore_pass_the_snake_case_lint() {
+        // gettext's `N_` is `n_` in Rust, so its bindings are `n__inner` and `n__py`, and PyO3
+        // adds a hidden `n__py` module: rustc's `non_snake_case` lint names all three, and `gate`
+        // runs clippy with `-D warnings`. The hand-written port keeps the lint.
+        // `a_bridged_pyo3_crate_passes_clippy` in tests/native.rs runs clippy on such a crate.
+        let api = PortApi {
+            functions: vec![PortFn {
+                js_name: "N_".into(),
+                rust_name: "n_".into(),
+                params: vec![("message".into(), "String".into())],
+                ret: "String".into(),
+                fallible: false,
+                is_async: false,
+            }],
+            ..Default::default()
+        };
+        let modules = Modules {
+            utf16: false,
+            js: false,
+        };
+        let lib = lib_rs(&verdict_manifest(), &api, &modules).unwrap();
+        let header = &lib[..lib.find("use pyo3::prelude::*;").unwrap()];
+        assert!(header.contains("\n#![allow(non_snake_case)]\n"), "{lib}");
+        assert!(
+            lib.contains("\n#[warn(non_snake_case)]\npub mod port;\n"),
+            "{lib}"
+        );
     }
 
     #[test]

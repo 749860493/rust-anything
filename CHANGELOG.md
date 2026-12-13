@@ -4,6 +4,9 @@
 
 - Fixed `bench --batch-sweep` rejecting matching boolean results from generated
   N-API batches. The sweep now reads bytes 0 and 1 as false and true.
+- Fixed the Python bindings of an export whose name ends in `_` (gettext's `N_`)
+  failing `cargo clippy -- -D warnings`, and so `gate`. `N_` is `n_` in Rust, and
+  its generated `n__inner` and `n__py` broke rustc's `non_snake_case` lint.
 
 ## 6.0.0 (2026-12-13)
 
