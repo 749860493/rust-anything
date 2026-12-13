@@ -678,6 +678,20 @@ fn is_python_exception_name(kind: &str) -> bool {
     !kind.is_empty() && kind.split('.').all(is_ident)
 }
 
+/// The class and message of a Python `error`: the plain `"Type: message"` text, or the
+/// `{"$error": {"type": ..., "message": ...}}` object used when the constructor kept extra
+/// arguments or the message held a lone surrogate.
+fn python_error_parts(error: &Value) -> Option<(&str, Option<&str>)> {
+    if let Some(text) = error.as_str() {
+        let (kind, message) = text.split_once(':').unwrap_or((text, ""));
+        return Some((kind, Some(message.strip_prefix(' ').unwrap_or(message))));
+    }
+    let structured = error.get("$error")?;
+    let kind = structured.get("type")?.as_str()?;
+    let message = structured.get("message").and_then(Value::as_str);
+    Some((kind, message))
+}
+
 fn recorded_error(obj: &Value, lang: Lang) -> ExpectedError {
     if let Some(ty) = obj
         .get("error_type")
@@ -688,8 +702,7 @@ fn recorded_error(obj: &Value, lang: Lang) -> ExpectedError {
     }
     match lang {
         Lang::Python => {
-            if let Some(err) = obj.get("error").and_then(Value::as_str)
-                && let Some((kind, _)) = err.split_once(':')
+            if let Some((kind, _)) = obj.get("error").and_then(python_error_parts)
                 && is_python_exception_name(kind)
             {
                 let simple = kind.rsplit('.').next().unwrap_or(kind);
@@ -725,14 +738,18 @@ fn recorded_error_with(
             sentinel.map_or(ExpectedError::Any, ExpectedError::GoSentinel)
         }
         ExpectedError::Typed(error_type) if messages => {
-            let text = obj["error"].as_str().unwrap_or_default();
             let message = match lang {
-                Lang::Python => text.split_once(": ").map_or(text, |(_, rest)| rest),
-                _ => text,
+                Lang::Python => python_error_parts(&obj["error"]).and_then(|(_, message)| message),
+                _ => obj["error"].as_str(),
             };
-            ExpectedError::TypedMessage {
-                error_type,
-                message: message.to_string(),
+            match message {
+                Some(message) => ExpectedError::TypedMessage {
+                    error_type,
+                    message: message.to_string(),
+                },
+                // A structured message can itself be an encoding marker (`$utf16`); the type is
+                // still checked, but there is no plain text to compare.
+                None => ExpectedError::Typed(error_type),
             }
         }
         other => other,
@@ -3774,6 +3791,36 @@ mod tests {
                 Lang::Java
             ),
             ExpectedError::Typed("IllegalArgumentException".into())
+        );
+    }
+
+    #[test]
+    fn structured_python_errors_keep_the_recorded_type_and_message() {
+        let structured = json!({
+            "error": {"$error": {"type": "ValueError", "message": "negative", "args": ["negative", -2]}}
+        });
+        assert_eq!(
+            recorded_error(&structured, Lang::Python),
+            ExpectedError::Typed("ValueError".into())
+        );
+        assert_eq!(
+            recorded_error_with(&structured, Lang::Python, true, false),
+            ExpectedError::TypedMessage {
+                error_type: "ValueError".into(),
+                message: "negative".into(),
+            }
+        );
+        // A marker message cannot be compared as text; the type is still enforced.
+        let marker = json!({
+            "error": {"$error": {"type": "ValueError", "message": {"$utf16": [0xD800]}, "args": ["x", 1]}}
+        });
+        assert_eq!(
+            recorded_error(&marker, Lang::Python),
+            ExpectedError::Typed("ValueError".into())
+        );
+        assert_eq!(
+            recorded_error_with(&marker, Lang::Python, true, false),
+            ExpectedError::Typed("ValueError".into())
         );
     }
 

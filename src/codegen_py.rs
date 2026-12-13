@@ -384,7 +384,7 @@ fn py_value<'py>(
     py: Python<'py>,
     value: &serde_json::Value,
 ) -> Option<pyo3::Bound<'py, pyo3::PyAny>> {
-    use pyo3::types::{PyDict, PyList};
+    use pyo3::types::{PyDict, PyList, PySet, PyString};
     use pyo3::IntoPyObjectExt;
     match value {
         serde_json::Value::Null => Some(py.None().into_bound(py)),
@@ -447,6 +447,37 @@ fn py_value<'py>(
                             .into_bound_py_any(py)
                             .ok();
                     }
+                    "$set" => {
+                        let set = PySet::empty(py).ok()?;
+                        for item in inner.as_array()? {
+                            set.add(py_value(py, item)?).ok()?;
+                        }
+                        return Some(set.into_any());
+                    }
+                    "$utf16" => {
+                        let mut raw = Vec::new();
+                        for unit in inner.as_array()? {
+                            let unit = unit
+                                .as_u64()
+                                .filter(|unit| *unit <= u16::MAX as u64)?
+                                as u16;
+                            raw.extend_from_slice(&unit.to_le_bytes());
+                        }
+                        return pyo3::types::PyBytes::new(py, &raw)
+                            .call_method1("decode", ("utf-16-le", "surrogatepass"))
+                            .ok();
+                    }
+                    "$codepoints" => {
+                        let chr = py.import("builtins").ok()?.getattr("chr").ok()?;
+                        let chars = PyList::empty(py);
+                        for point in inner.as_array()? {
+                            let point = point.as_u64().filter(|point| *point <= 0x10FFFF)?;
+                            chars.append(chr.call1((point,)).ok()?).ok()?;
+                        }
+                        return PyString::new(py, "")
+                            .call_method1("join", (chars,))
+                            .ok();
+                    }
                     "$dict" => {
                         let dict = PyDict::new(py);
                         for pair in inner.as_array()? {
@@ -481,14 +512,17 @@ fn py_value<'py>(
 /// unit raises, and only falls back to a builtin when the unit has no class of that name.
 fn unit_class<'py>(py: Python<'py>, name: &str) -> Option<pyo3::Bound<'py, pyo3::types::PyType>> {
     const ORIGINAL_PACKAGES: &[&str] = &ORIGINAL_PACKAGES_LIST;
+    const ORIGINAL_MODULES: &[&str] = &ORIGINAL_MODULES_LIST;
     let modules = py.import("sys").ok()?.getattr("modules").ok()?;
-    for package in ORIGINAL_PACKAGES {
-        let module = match modules.get_item(*package) {
+    for module_name in ORIGINAL_MODULES {
+        let top = module_name.split('.').next().unwrap_or(module_name);
+        let module = match modules.get_item(*module_name) {
             Ok(module) => module,
-            Err(_) => match py.import(*package) {
+            Err(_) if ORIGINAL_PACKAGES.contains(&top) => match py.import(*module_name) {
                 Ok(module) => module.into_any(),
                 Err(_) => continue,
             },
+            Err(_) => continue,
         };
         let Ok(class) = module.getattr(name) else {
             continue;
@@ -564,8 +598,10 @@ fn encoded_error(message: &str) -> Option<PyErr> {
                 };
                 target.getattr(name).ok()?.cast_into::<PyType>().ok()?
             }
-            None => unit_class(py, kind)
-                .unwrap_or(builtins.getattr(kind).ok()?.cast_into::<PyType>().ok()?),
+            None => match unit_class(py, kind) {
+                Some(class) => class,
+                None => builtins.getattr(kind).ok()?.cast_into::<PyType>().ok()?,
+            },
         };
         if !class
             .is_subclass_of::<pyo3::exceptions::PyException>()
@@ -747,6 +783,14 @@ def make(rebuild):
         }
         Python::attach(|py| {
             let class = unit_class(py, kind)?;
+            // `from builtins import KeyError` makes the package expose the builtin. Its text is
+            // the key's repr (`KeyError: 'x'`), which `key_error` parses; calling the class with
+            // the text first would keep the quotes in `args`. A unit's own `KeyError` subclass
+            // still goes through the unit path.
+            let builtin_key_error = py.import("builtins").ok()?.getattr("KeyError").ok()?;
+            if class.is(&builtin_key_error) {
+                return None;
+            }
             if !class
                 .is_subclass_of::<pyo3::exceptions::PyException>()
                 .ok()?
@@ -999,6 +1043,40 @@ fn convert(n: &str, t: &str, mutable: bool) -> String {
     }
 }
 
+/// The importable module of every source file, so a bare exception name can be resolved in the
+/// module that defines it (`pkg.parser.ParseError`), not only where it is re-exported.
+fn original_modules(m: &Manifest) -> Vec<String> {
+    let files = m
+        .exports
+        .iter()
+        .map(|f| f.file.as_str())
+        .chain(m.classes.iter().map(|c| c.file.as_str()));
+    let mut modules = std::collections::BTreeSet::new();
+    for file in files {
+        if !file.ends_with(".py") {
+            continue;
+        }
+        let path = m.root.join(file);
+        let Some(stem) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) else {
+            continue;
+        };
+        let mut parts = vec![stem];
+        let mut dir = path.parent();
+        while let Some(d) = dir.filter(|d| d.join("__init__.py").is_file()) {
+            if let Some(name) = d.file_name() {
+                parts.insert(0, name.to_string_lossy().into_owned());
+            }
+            dir = d.parent();
+        }
+        parts.retain(|part| part != "__init__");
+        if parts.is_empty() {
+            continue;
+        }
+        modules.insert(parts.join("."));
+    }
+    modules.into_iter().collect()
+}
+
 fn original_packages(m: &Manifest) -> Vec<String> {
     let files = m
         .exports
@@ -1041,10 +1119,17 @@ pub fn lib_rs(m: &Manifest, api: &PortApi, modules: &Modules) -> Result<String, 
     if modules.utf16 {
         out.push_str("pub mod utf16;\n");
     }
-    out.push_str(&PY_ERROR.replace(
-        "ORIGINAL_PACKAGES_LIST",
-        &format!("{:?}", original_packages(m)),
-    ));
+    out.push_str(
+        &PY_ERROR
+            .replace(
+                "ORIGINAL_PACKAGES_LIST",
+                &format!("{:?}", original_packages(m)),
+            )
+            .replace(
+                "ORIGINAL_MODULES_LIST",
+                &format!("{:?}", original_modules(m)),
+            ),
+    );
     if let Some(module) = py_str_module(api) {
         out.push_str(&module);
     }

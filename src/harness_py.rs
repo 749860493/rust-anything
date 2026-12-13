@@ -1104,7 +1104,7 @@ def same(expected, actual, sort, messages=False):
             # The constructor arguments are part of the contract when both sides recorded
             # them: `ValueError("negative", -2)` is not `ValueError("negative")`.
             want, got = error_args(expected["error"]), error_args(actual["error"])
-            if want is not None and got is not None and want != got:
+            if want is not None and got is not None and canon(want, sort) != canon(got, sort):
                 return False
             return True
         return isinstance(actual["error"], str) and actual["error"].startswith("TypeError: argument '")
@@ -1367,6 +1367,11 @@ out["same_type_accepted"] = m.same({"error": "ValueError: x"}, {"error": "ValueE
 out["argument_refusal_accepted"] = m.same({"error": "ValueError: x"}, {"error": "TypeError: argument 's': bad"}, False)
 out["other_message_rejected_with_messages"] = not m.same({"error": "ValueError: x"}, {"error": "ValueError: y"}, False, True)
 out["same_message_accepted_with_messages"] = m.same({"error": "ValueError: x"}, {"error": "ValueError: x"}, False, True)
+structured = lambda args: {"error": {"$error": {"type": "ValueError", "message": "bad", "args": args}}}
+out["typed_args_distinguish_bool_and_int"] = not m.same(structured(["bad", True]), structured(["bad", 1]), False)
+out["typed_args_same_value"] = m.same(structured(["bad", 1]), structured(["bad", 1]), False)
+out["typed_args_distinguish_order"] = not m.same(structured([{"a": 1, "b": 2}]), structured([{"b": 2, "a": 1}]), False)
+out["typed_args_ignore_order_when_asked"] = m.same(structured([{"a": 1, "b": 2}]), structured([{"b": 2, "a": 1}]), True)
 out["other_type_rejected_with_messages"] = not m.same({"error": "ValueError: x"}, {"error": "KeyError: x"}, False, True)
 out["argument_refusal_accepted_with_messages"] = m.same({"error": "ValueError: x"}, {"error": "TypeError: argument 's': bad"}, False, True)
 surr = b"a\xe9\xf0\x9f\x98\x80".decode("utf-8", "surrogateescape")

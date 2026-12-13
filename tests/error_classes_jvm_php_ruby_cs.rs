@@ -824,7 +824,6 @@ fn python_ports_raise_the_units_own_exception_class() {
     );
 }
 
-
 /// A Python exception's constructor arguments are part of the contract. `ValueError("negative", -2)`
 /// keeps `args == ("negative", -2)`: the recorder writes them next to the message, the wrapper
 /// calls the class with them, and a port that raises one string instead is not exact.
@@ -876,7 +875,10 @@ fn python_ports_keep_exception_constructor_arguments() {
     );
     let out = Command::new(python).arg("-c").arg(script).output().unwrap();
     succeeded(&out);
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "('negative', -2)");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "('negative', -2)"
+    );
 
     // A port that returns one string is not exact: the arguments differ.
     let bad = project("py-error-args-bad", &files);
@@ -890,5 +892,156 @@ fn python_ports_keep_exception_constructor_arguments() {
         (report["passed"].as_u64(), report["failed"].as_u64()),
         (Some(1), Some(1)),
         "{report:#}"
+    );
+}
+
+/// A class defined in a submodule, not re-exported by the package root, is still the unit's
+/// class: the bare recorded name is resolved in the unit's source modules. A structured error
+/// with constructor arguments also proves the builtin fallback is lazy (there is no builtin
+/// `ParseError`).
+#[test]
+fn python_submodule_classes_and_structured_arguments_resolve() {
+    let Some(python) = common::python() else {
+        return;
+    };
+    let files = [
+        (
+            "pyproject.toml",
+            "[project]\nname = \"nested\"\nversion = \"0.1.0\"\n",
+        ),
+        ("nested/__init__.py", "from .parser import parse\n"),
+        (
+            "nested/parser.py",
+            "class ParseError(ValueError):\n    pass\n\n\n\
+             def parse(s: str) -> int:\n    \
+             if s == \"}\":\n        raise ParseError(\"unexpected }\", 3)\n    \
+             return len(s)\n",
+        ),
+    ];
+    let root = project("py-nested-error", &files);
+    let dir = bridged(&root, "nested/", None, "nested-error-rs", false);
+    port_with(
+        &dir,
+        "if s == \"}\" {\n        return Err(serde_json::json!({\"$error\": {\"type\": \"ParseError\", \"message\": \"unexpected }\", \"args\": [\"unexpected }\", 3]}}).to_string());\n    }\n    Ok(s.chars().count() as i64)",
+    );
+    let input = "{\"fn\": \"parse\", \"args\": [\"}\"]}\n{\"fn\": \"parse\", \"args\": [\"ab\"]}\n";
+    let report = record_and_diff(&dir, input);
+    assert_eq!(
+        (report["passed"].as_u64(), report["failed"].as_u64()),
+        (Some(2), Some(0)),
+        "{report:#}"
+    );
+    let script = format!(
+        "import sys\nsys.path[:0] = [{:?}, {:?}]\nimport nested_error_rs as m\n\
+         try:\n    m.parse(\"}}\")\nexcept BaseException as error:\n    \
+         print(type(error).__module__, type(error).__name__, repr(error.args))\n",
+        dir.join("python"),
+        &root.0
+    );
+    let out = Command::new(python).arg("-c").arg(script).output().unwrap();
+    succeeded(&out);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "nested.parser ParseError ('unexpected }', 3)"
+    );
+}
+
+/// `from builtins import KeyError` must not change how `KeyError: 'x'` is rebuilt: the text is
+/// the key's repr, so the key itself belongs in `args`, not the quoted text.
+#[test]
+fn python_imported_builtin_key_error_keeps_the_key() {
+    let Some(python) = common::python() else {
+        return;
+    };
+    let files = [
+        (
+            "pyproject.toml",
+            "[project]\nname = \"keys\"\nversion = \"0.1.0\"\n",
+        ),
+        (
+            "keys/__init__.py",
+            "from builtins import KeyError\n\n\n\
+             def find(k: str) -> str:\n    \
+             if k == \"missing\":\n        raise KeyError(k)\n    \
+             return k\n",
+        ),
+    ];
+    let root = project("py-imported-key-error", &files);
+    let dir = bridged(&root, "keys/", None, "imported-key-error-rs", false);
+    port_with(
+        &dir,
+        "if k == \"missing\" {\n        return Err(\"KeyError: 'missing'\".into());\n    }\n    Ok(k.to_string())",
+    );
+    let report = record_and_diff(
+        &dir,
+        "{\"fn\": \"find\", \"args\": [\"missing\"]}\n{\"fn\": \"find\", \"args\": [\"present\"]}\n",
+    );
+    assert_eq!(
+        (report["passed"].as_u64(), report["failed"].as_u64()),
+        (Some(2), Some(0)),
+        "{report:#}"
+    );
+    let script = format!(
+        "import sys\nsys.path[:0] = [{:?}, {:?}]\nimport imported_key_error_rs as m\n\
+         try:\n    m.find(\"missing\")\nexcept BaseException as error:\n    \
+         print(repr(error.args), type(error) is KeyError)\n",
+        dir.join("python"),
+        &root.0
+    );
+    let out = Command::new(python).arg("-c").arg(script).output().unwrap();
+    succeeded(&out);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "('missing',) True"
+    );
+}
+
+/// Recorded constructor arguments can hold recorder markers: a set (`$set`) and a string with a
+/// lone surrogate (`$utf16`). The wrapper must rebuild those types before calling the class.
+#[test]
+fn python_ports_keep_marker_arguments() {
+    let Some(python) = common::python() else {
+        return;
+    };
+    let files = [
+        (
+            "pyproject.toml",
+            "[project]\nname = \"markers\"\nversion = \"0.1.0\"\n",
+        ),
+        (
+            "markers/__init__.py",
+            "def tags(n: int) -> str:\n    \
+             if n == 1:\n        raise ValueError(\"tags\", {\"x\"})\n    \
+             if n == 2:\n        raise ValueError(\"half\", \"\\ud800\")\n    \
+             return str(n)\n",
+        ),
+    ];
+    let root = project("py-marker-args", &files);
+    let dir = bridged(&root, "markers/", None, "marker-args-rs", false);
+    port_with(
+        &dir,
+        "if n == 1 {\n        return Err(serde_json::json!({\"$error\": {\"type\": \"ValueError\", \"message\": \"tags\", \"args\": [\"tags\", {\"$set\": [\"x\"]}]}}).to_string());\n    }\n    \
+         if n == 2 {\n        return Err(serde_json::json!({\"$error\": {\"type\": \"ValueError\", \"message\": \"half\", \"args\": [\"half\", {\"$utf16\": [55296]}]}}).to_string());\n    }\n    \
+         Ok(n.to_string())",
+    );
+    let input = "{\"fn\": \"tags\", \"args\": [1]}\n{\"fn\": \"tags\", \"args\": [2]}\n{\"fn\": \"tags\", \"args\": [3]}\n";
+    let report = record_and_diff(&dir, input);
+    assert_eq!(
+        (report["passed"].as_u64(), report["failed"].as_u64()),
+        (Some(3), Some(0)),
+        "{report:#}"
+    );
+    let script = format!(
+        "import sys\nsys.path[:0] = [{:?}, {:?}]\nimport marker_args_rs as m\n\
+         for n in (1, 2):\n    try:\n        m.tags(n)\n    \
+         except BaseException as error:\n        print(repr(error.args), type(error.args[1]).__name__)\n",
+        dir.join("python"),
+        &root.0
+    );
+    let out = Command::new(python).arg("-c").arg(script).output().unwrap();
+    succeeded(&out);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "('tags', {'x'}) set\n('half', '\\ud800') str"
     );
 }
