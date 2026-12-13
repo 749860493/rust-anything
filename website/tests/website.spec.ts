@@ -259,3 +259,19 @@ test('Pro links to a separate free verification example', async ({ page }) => {
   await page.getByRole('link', { name: /See the free verifier catch/ }).click()
   await expect(page.locator('#replay')).toBeInViewport()
 })
+
+test('the install guide links to seven files from one verified release', async ({ page }) => {
+  await page.setViewportSize({width: 390, height: 844})
+  await page.goto('/')
+  await page.getByRole('link', {name: 'downloads and checksums', exact: true}).click()
+  await expect(page).toHaveURL(/\/docs\/introduction\/install#release-evidence$/)
+  await expect(page.locator('#release-evidence')).toBeVisible()
+  const base = 'https://github.com/erkamyaman/rust-anything/releases/download/'
+  const links = page.locator(`a[href^="${base}"]`)
+  await expect(links).toHaveCount(8)
+  const files = await links.evaluateAll(nodes => nodes.map(link => link.getAttribute('href')!))
+  expect(new Set(files).size).toBe(8)
+  expect(new Set(files.map(url => url.slice(base.length).split('/')[0])).size).toBe(1)
+  expect(files.filter(url => url.endsWith('/SHA256SUMS'))).toHaveLength(1)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+})
