@@ -1384,7 +1384,8 @@ fn find_all_in_prefix<'a>(
             }) && !spread
                 && !kernel
                 || after_member_operator(lang, &hay[..i]))
-                && !after_library_namespace(&hay[..i], whole);
+                && !after_system_namespace(&hay[..i], whole)
+                && !after_jvm_package(lang, &hay[..i], needle);
             let rest = &hay[i + search.len()..];
             let call_ok = !call_open || rest.trim_start_matches([' ', '\t']).starts_with('(');
             let ruby_suffix = rest.starts_with(is_ident)
@@ -1468,32 +1469,19 @@ fn after_member_operator(lang: Lang, before: &str) -> bool {
     let owner = &head[start..];
     !owner.is_empty() && !matches!(owner, "global" | "Kernel" | "Random")
 }
-const LIBRARY_NAMESPACES: &[&str] = &[
+const SYSTEM_NAMESPACES: &[&str] = &[
     "System.IO.",
     "System.Diagnostics.",
     "System.Globalization.",
     "System.Net.",
     "System.",
-    // A fully qualified JVM call is the library call, not a member of a local object:
-    // `java.lang.System.getenv` and `kotlin.random.Random.nextInt` read the machine exactly as
-    // the short forms do. Only these exact package prefixes count, so a user class in another
-    // package (`com.acme.System.getenv`) keeps the member-access reason.
-    "java.lang.",
-    "java.util.",
-    "java.io.",
-    "java.nio.",
-    "java.net.",
-    "java.time.",
-    "kotlin.",
-    "kotlin.random.",
-    "kotlin.system.",
 ];
 
-/// Whether `before` ends with a library namespace written in full (`.NET` `System.`,
-/// `System.IO.`, `global::System.`, or a standard JVM package such as `java.lang.`):
-/// `System.DateTime.Now` is `DateTime.Now` and `java.lang.System.getenv` is `System.getenv`,
-/// while `x.Now` and `obj.Random` after any other name are members of something else.
-fn after_library_namespace(before: &str, whole_member: bool) -> bool {
+/// Whether `before` ends with a .NET `System` namespace written in full (`System.`,
+/// `System.IO.`, `System.Diagnostics.`, `global::System.`): `System.DateTime.Now` is
+/// `DateTime.Now`, while `x.Now` and `obj.Random` after any other name are members of something
+/// else.
+fn after_system_namespace(before: &str, whole_member: bool) -> bool {
     // `System.` is a .NET namespace, and no .NET type owns a `standardOutput` member: every
     // whole-member needle is Swift's `FileHandle`, Node's `process` or PowerShell's `$pid`
     // (which has no dot), so a user-defined `System.FileHandle` there must not slip past the
@@ -1501,7 +1489,7 @@ fn after_library_namespace(before: &str, whole_member: bool) -> bool {
     if whole_member {
         return false;
     }
-    LIBRARY_NAMESPACES.iter().any(|ns| {
+    SYSTEM_NAMESPACES.iter().any(|ns| {
         before.strip_suffix(ns).is_some_and(|head| {
             head.strip_suffix("global::").is_some()
                 || !head
@@ -1510,6 +1498,41 @@ fn after_library_namespace(before: &str, whole_member: bool) -> bool {
                     .is_some_and(|c| is_ident(c) || c == '.' || c == ':')
         })
     })
+}
+
+const JVM_PACKAGES: &[(&str, &str)] = &[
+    ("System.", "java.lang."),
+    ("Runtime.", "java.lang."),
+    ("ProcessHandle.", "java.lang."),
+    ("Math.", "java.lang."),
+    ("InetAddress.", "java.net."),
+    ("Charset.", "java.nio.charset."),
+    ("ZoneId.", "java.time."),
+    ("Clock.", "java.time."),
+    ("Locale.", "java.util."),
+    ("TimeZone.", "java.util."),
+    ("UUID.", "java.util."),
+    ("Collections.", "java.util."),
+    ("Arrays.", "java.util."),
+    ("Random.", "kotlin.random."),
+    ("Random.", "java.util."),
+    ("print(", "kotlin.io."),
+    ("println(", "kotlin.io."),
+];
+
+/// Whether a JVM effect's class is written with its standard package in full. A package nested
+/// under another name (`com.acme.java.lang.System`) is a user class, not `java.lang.System`.
+fn after_jvm_package(lang: Lang, before: &str, needle: &str) -> bool {
+    matches!(lang, Lang::Java | Lang::Kotlin)
+        && JVM_PACKAGES.iter().any(|(class, package)| {
+            needle.starts_with(class)
+                && before.strip_suffix(package).is_some_and(|head| {
+                    !head
+                        .chars()
+                        .next_back()
+                        .is_some_and(|c| is_ident(c) || c == '.')
+                })
+        })
 }
 
 fn assigns(after: &str, lang: Lang) -> bool {
@@ -2769,6 +2792,19 @@ mod tests {
                 "{lang:?} {code}: {why:?}"
             );
         }
+    }
+
+    #[test]
+    fn fully_qualified_java_arrays_mutate_parameters() {
+        let code = "int f(int[] xs) { java.util.Arrays.sort(xs); return 1; }";
+        let why = reason(Lang::Java, &["xs"], code);
+        assert!(
+            why.as_deref().is_some_and(|w| w.contains("mutates")),
+            "{code}: {why:?}"
+        );
+
+        let code = "int f(int[] xs) { com.acme.Arrays.sort(xs); return 1; }";
+        assert_eq!(reason(Lang::Java, &["xs"], code), None, "{code}");
     }
 
     #[test]
@@ -5536,40 +5572,144 @@ end
     }
 
     #[test]
-    fn jvm_calls_written_with_their_package_are_found() {
-        for (lang, code) in [
+    fn jvm_namespaces_do_not_reclassify_other_languages() {
+        let code = "def f(kotlin, x): return kotlin.print(x)";
+        assert_eq!(reason(Lang::Python, &["kotlin", "x"], code), None);
+        assert!(!observed(Lang::Python, &["kotlin", "x"], code).prints);
+        assert!(observed(Lang::Kotlin, &[], "kotlin.io.println(1)").prints);
+        assert_eq!(reason(Lang::Java, &[], "java.util.System.getenv(1)"), None);
+    }
+
+    #[test]
+    fn fully_qualified_jvm_effect_classes_are_found() {
+        use crate::risks::Risk;
+
+        let cases: &[(&str, Risk, &str)] = &[
             (
-                Lang::Java,
-                "public static String f() { return java.lang.System.getenv(\"HOME\"); }",
+                "java.lang.System.getenv(\"HOME\")",
+                Risk::SharedState,
+                "reads the environment",
             ),
-            (Lang::Kotlin, "fun f() = java.lang.System.getenv(\"HOME\")"),
             (
-                Lang::Java,
-                "public static long f() { return java.lang.System.currentTimeMillis(); }",
+                "java.lang.System.getProperty(\"user.home\")",
+                Risk::SharedState,
+                "reads the environment",
             ),
-            (Lang::Kotlin, "fun f() = kotlin.random.Random.nextInt(6)"),
-        ] {
-            let why = reason(lang, &[], code);
-            assert!(why.is_some(), "{lang:?} {code}");
+            (
+                "java.lang.System.lineSeparator()",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.lang.System.getProperties()",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.lang.Runtime.getRuntime()",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.lang.ProcessHandle.current()",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.net.InetAddress.getLocalHost()",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.nio.charset.Charset.defaultCharset()",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.time.ZoneId.systemDefault()",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.util.Locale.getDefault()",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.util.TimeZone.getDefault()",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.lang.System.currentTimeMillis()",
+                Risk::ClockAndRandom,
+                "clock or randomness",
+            ),
+            (
+                "java.lang.System.nanoTime()",
+                Risk::ClockAndRandom,
+                "clock or randomness",
+            ),
+            (
+                "java.lang.Math.random()",
+                Risk::ClockAndRandom,
+                "clock or randomness",
+            ),
+            (
+                "java.time.Clock.systemUTC()",
+                Risk::ClockAndRandom,
+                "clock or randomness",
+            ),
+            (
+                "java.util.UUID.randomUUID()",
+                Risk::ClockAndRandom,
+                "clock or randomness",
+            ),
+            (
+                "java.util.Collections.shuffle(xs)",
+                Risk::ClockAndRandom,
+                "clock or randomness",
+            ),
+        ];
+        for lang in [Lang::Java, Lang::Kotlin] {
+            for &(code, risk, reason_text) in cases {
+                let why = reason(lang, &[], code);
+                assert!(
+                    why.as_deref().is_some_and(|w| w.contains(reason_text)),
+                    "{lang:?} {code}: {why:?}"
+                );
+                let mut facts = crate::ts::scan::FileFacts::default();
+                scan_risks(lang, code, &mut facts);
+                assert_eq!(facts.risks.get(&risk), Some(&vec![1]), "{lang:?} {code}");
+            }
+
+            assert!(reason(lang, &[], "java.lang.System.err.println(1)").is_some());
+            assert!(observed(lang, &[], "java.lang.System.out.println(1)").prints);
+            for code in [
+                "com.acme.System.getenv(\"HOME\")",
+                "my.java.lang.System.getenv(\"HOME\")",
+            ] {
+                assert_eq!(reason(lang, &[], code), None, "{lang:?} {code}");
+                let mut facts = crate::ts::scan::FileFacts::default();
+                scan_risks(lang, code, &mut facts);
+                assert!(facts.risks.is_empty(), "{lang:?} {code}");
+            }
         }
-        // An in-place mutation is one only when the first argument is a parameter.
-        for code in [
-            "public static void f(Integer[] xs) { java.util.Arrays.sort(xs); }",
-            "public static void f(Integer[] xs) { Arrays.sort(xs); }",
-        ] {
-            let why = reason(Lang::Java, &["xs"], code);
-            assert!(
-                why.as_deref().is_some_and(|w| w.contains("mutates")),
-                "{code}: {why:?}"
-            );
-        }
-        // A class named `System` in another package is still a member of that class.
-        for code in [
-            "public static String f() { return com.acme.System.getenv(\"HOME\"); }",
-            "public static long f() { return com.acme.System.currentTimeMillis(); }",
-        ] {
-            assert_eq!(reason(Lang::Java, &[], code), None, "{code}");
-        }
+
+        let code = "kotlin.random.Random.nextInt(6)";
+        let why = reason(Lang::Kotlin, &[], code);
+        assert!(
+            why.as_deref()
+                .is_some_and(|w| w.contains("clock or randomness")),
+            "Kotlin {code}: {why:?}"
+        );
+        let mut facts = crate::ts::scan::FileFacts::default();
+        scan_risks(Lang::Kotlin, code, &mut facts);
+        assert_eq!(
+            facts.risks.get(&Risk::ClockAndRandom),
+            Some(&vec![1]),
+            "Kotlin {code}"
+        );
     }
 
     #[test]

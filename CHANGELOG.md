@@ -70,6 +70,11 @@
 - How it works' "Switch a port on and off" names C with PHP, C# and Swift as the languages `enable`
   explains a manual switch for, and its table has a row for running a C unit in Rust alone: link
   the crate's static library in place of the C objects (#2238).
+- Java and Kotlin: a standard JVM call written with its full package, such as
+  `java.lang.System.getenv()`, Java's `java.util.Arrays.sort()` or Kotlin's
+  `kotlin.random.Random.nextInt()`, keeps its effect visible. Before, the package hid the call and
+  the function was ported as pure; a class under another package (`com.acme.System`) still is not
+  read as the standard one (#2293).
 - `rules` and every agent prompt read a hand-written `rust/RULES.md` saved with a byte-order mark
   or as UTF-16 (Notepad, PowerShell 5's `>`), as the other hand-edited files are read. Before, the
   mark hid the first rule and a UTF-16 file read as no rules (#2258).
