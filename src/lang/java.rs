@@ -687,7 +687,15 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     let package = package_name_in(tree.root_node(), source);
     let mut out = Vec::new();
     for node in named_children(tree.root_node()) {
-        visit_type(path, source, package.as_deref(), node, None, false, &mut out);
+        visit_type(
+            path,
+            source,
+            package.as_deref(),
+            node,
+            None,
+            false,
+            &mut out,
+        );
     }
     // The reflection driver keys methods by name alone: an overload would pick an arbitrary
     // signature. Block every export sharing a name, not just the later declaration.
@@ -774,11 +782,22 @@ fn visit_type(
     for method in members {
         if matches!(
             method.kind(),
-            "class_declaration" | "record_declaration" | "interface_declaration" | "enum_declaration"
+            "class_declaration"
+                | "record_declaration"
+                | "interface_declaration"
+                | "enum_declaration"
         ) {
             // A type inside an interface is public implicitly; inside a class, record or enum
             // it needs the keyword.
-            visit_type(path, source, package, method, Some(&qualified), is_interface, out);
+            visit_type(
+                path,
+                source,
+                package,
+                method,
+                Some(&qualified),
+                is_interface,
+                out,
+            );
             continue;
         }
         if method.kind() != "method_declaration" {
@@ -888,11 +907,8 @@ fn visit_type(
                 source,
             );
         }
-        let (mutates, prints) = crate::ts::exports::observed_effects(
-            super::Lang::Java,
-            &params,
-            text(method, source),
-        );
+        let (mutates, prints) =
+            crate::ts::exports::observed_effects(super::Lang::Java, &params, text(method, source));
         out.push(ExportedFn {
             mutates,
             prints,
@@ -943,8 +959,13 @@ fn effectful_static_fields(body: Node, source: &str) -> Vec<String> {
             ) else {
                 continue;
             };
-            if super::effects::reason_with_imports(super::Lang::Java, &[], text(value, source), source)
-                .is_some()
+            if super::effects::reason_with_imports(
+                super::Lang::Java,
+                &[],
+                text(value, source),
+                source,
+            )
+            .is_some()
             {
                 out.push(text(name, source).to_string());
             }
@@ -956,8 +977,8 @@ fn effectful_static_fields(body: Node, source: &str) -> Vec<String> {
         if initializer.kind() != "static_initializer" {
             continue;
         }
-        // A block-local declaration hides a field of the same name. Collect the names first,
-        // so `long START; START = clock();` does not mark the class's `START` as effectful.
+        // A declaration hides its field from that position to the end of its own block.
+        // A local inside a preceding nested block no longer shadows a later assignment.
         let mut locals = Vec::new();
         syntax::walk(initializer, |node| {
             if node.kind() != "local_variable_declaration" {
@@ -967,7 +988,10 @@ fn effectful_static_fields(body: Node, source: &str) -> Vec<String> {
                 if declarator.kind() == "variable_declarator"
                     && let Some(name) = declarator.child_by_field_name("name")
                 {
-                    locals.push(text(name, source).to_string());
+                    let end = node
+                        .parent()
+                        .map_or(node.end_byte(), |block| block.end_byte());
+                    locals.push((text(name, source), name.start_byte()..end));
                 }
             }
         });
@@ -982,7 +1006,10 @@ fn effectful_static_fields(body: Node, source: &str) -> Vec<String> {
                 return;
             };
             let name = text(left, source);
-            if locals.iter().any(|local| local == name) {
+            if locals
+                .iter()
+                .any(|(local, scope)| *local == name && scope.contains(&left.start_byte()))
+            {
                 return;
             }
             if name.chars().all(|c| c.is_alphanumeric() || c == '_')
@@ -990,8 +1017,13 @@ fn effectful_static_fields(body: Node, source: &str) -> Vec<String> {
                     .chars()
                     .next()
                     .is_some_and(|c| c.is_alphabetic() || c == '_')
-                && super::effects::reason_with_imports(super::Lang::Java, &[], text(value, source), source)
-                    .is_some()
+                && super::effects::reason_with_imports(
+                    super::Lang::Java,
+                    &[],
+                    text(value, source),
+                    source,
+                )
+                .is_some()
             {
                 out.push(name.to_string());
             }
