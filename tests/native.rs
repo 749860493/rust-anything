@@ -2855,12 +2855,6 @@ fn built_library(dir: &Path, extension: &str) -> PathBuf {
     found.remove(0)
 }
 
-/// Two crates with batches, as an app with two bridged units has them, in one Node process. With
-/// mimalloc's default TLS model each takes static TLS, of which glibc keeps a small reserve for
-/// `dlopen`: the second failed with "cannot allocate memory in static TLS block", and the block
-/// `enable` writes would have run the original in its place without a word. On macOS, Node
-/// printed nothing, not even an error: mimalloc v3 keeps a thread's heap in Apple thread slots
-/// that every copy in the process shares, so Apple targets build mimalloc v2.
 #[test]
 fn batch_sweep_checks_real_calls_and_keeps_scalar_evidence_separate() {
     if !common::have("node") {
@@ -2941,14 +2935,18 @@ fn batch_sweep_checks_real_calls_and_keeps_scalar_evidence_separate() {
 
     let wrapper = dir.join("index.cjs");
     let source = std::fs::read_to_string(&wrapper).unwrap();
-    std::fs::write(&wrapper, format!("{source}\nmodule.exports.AddBatch = class {{ constructor(xs) {{ this.xs = xs }} run() {{ return this.xs }} }}\n")).unwrap();
+    // A replacement computing exactly the right answers in JS is not a Rust benchmark.
+    std::fs::write(
+        &wrapper,
+        "module.exports.AddBatch = class { constructor(xs) { this.xs = xs } run(a) { return this.xs.map(x => a+x) } }",
+    ).unwrap();
     let output = bench();
     assert!(!output.status.success());
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("mismatch at case 1"),
+        String::from_utf8_lossy(&output.stderr).contains("generated index.cjs"),
         "{output:?}"
     );
-    std::fs::write(&wrapper, source).unwrap();
+    std::fs::write(&wrapper, source.replace('\n', "\r\n")).unwrap();
 
     record(3);
     let output = bench();
@@ -2971,8 +2969,38 @@ fn batch_sweep_checks_real_calls_and_keeps_scalar_evidence_separate() {
     )
     .unwrap();
     assert!(!bench().status.success());
+    // A freshly recorded subtraction now disagrees with the real native batch.
+    record(2);
+    let output = bench();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("mismatch at case 1"),
+        "{output:?}"
+    );
+
+    // Node need not expose an aliased CommonJS export as a named ESM binding.
+    std::fs::write(
+        root.join("package.json"),
+        r#"{"name":"sweep","version":"1.0.0","type":"commonjs"}"#,
+    )
+    .unwrap();
+    std::fs::write(root.join("src/add.ts"),
+        "function sum(a: number, b: number): number { return a+b; }\nmodule.exports = { add: sum };\n",
+    ).unwrap();
+    record(2);
+    let output = bench();
+    assert!(output.status.success(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["cases"], 5);
+    assert_eq!(std::fs::read(&scalar).unwrap(), b"existing scalar result");
 }
 
+/// Two crates with batches, as an app with two bridged units has them, in one Node process. With
+/// mimalloc's default TLS model each takes static TLS, of which glibc keeps a small reserve for
+/// `dlopen`: the second failed with "cannot allocate memory in static TLS block", and the block
+/// `enable` writes would have run the original in its place without a word. On macOS, Node
+/// printed nothing, not even an error: mimalloc v3 keeps a thread's heap in Apple thread slots
+/// that every copy in the process shares, so Apple targets build mimalloc v2.
 #[test]
 fn napi_batch_crates_load_side_by_side() {
     if !common::have("node") {

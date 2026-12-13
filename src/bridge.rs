@@ -2381,7 +2381,7 @@ fn mimalloc_with_feature(deps: &mut toml_edit::Item, version: &str, feature: &st
 }
 
 /// The language-side loader: `index.cjs` for JS, the wrapper package for Python.
-fn loader_file(m: &Manifest, api: &codegen::PortApi) -> (String, String) {
+pub(crate) fn loader_file(m: &Manifest, api: &codegen::PortApi) -> (String, String) {
     match m.kind {
         Kind::Pyo3 => (
             format!("python/{}/__init__.py", m.lib_name()),

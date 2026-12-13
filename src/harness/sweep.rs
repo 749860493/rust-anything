@@ -103,8 +103,6 @@ pub fn run(opts: &BenchOptions, function: &str, list: Option<&str>) -> Result<Re
     );
     let batch = manifest.batches.iter().find(|b| b.function == function)
         .with_context(|| format!("no generated batch for `{function}`. Add one with `rust-anything refresh {} --batch {function}:<parameter>` and rebuild", crate::app::cli_path(&dir)))?;
-    let api = codegen::parse_port(&std::fs::read_to_string(dir.join("src/port.rs"))?);
-    let spec = codegen_batch::spec_with(batch, &api, false).map_err(anyhow::Error::msg)?;
     let addon = format!("{}.node", manifest.lib_name());
     let snapshot = || {
         let mut files = contract::FILES.to_vec();
@@ -112,6 +110,21 @@ pub fn run(opts: &BenchOptions, function: &str, list: Option<&str>) -> Result<Re
         contract::fingerprint(&dir, &files)
     };
     let before = snapshot()?;
+    // A JS stand-in can reproduce every answer without loading the built addon.
+    // Check the generated loader before timing and keep it in the input snapshot.
+    let mut api = codegen::parse_port(&std::fs::read_to_string(dir.join("src/port.rs"))?);
+    crate::bridge::match_export_names(&manifest, &mut api);
+    let spec = codegen_batch::spec_with(batch, &api, false).map_err(anyhow::Error::msg)?;
+    let (loader, expected) = crate::bridge::loader_file(&manifest, &api);
+    let loader = dir.join(loader);
+    ensure!(
+        loader.symlink_metadata().is_ok_and(|m| m.is_file())
+            && std::fs::read_to_string(&loader)
+                .context("reading index.cjs")?
+                .replace("\r\n", "\n")
+                == expected,
+        "batch sweeps require the generated index.cjs. Save any changes, then run `rust-anything refresh` and rebuild"
+    );
     let (_, invalid) = super::check_recorded(&dir.join(CASES))?;
     if let Some(reason) = invalid {
         anyhow::bail!("{reason}");
