@@ -36,7 +36,7 @@ fn required_modules(text: &str) -> Vec<String> {
     let Some(start) = lower
         .match_indices("requiredmodules")
         .find_map(|(start, _)| {
-            let line_start = lower[..start].rfind('\n').map_or(0, |at| at + 1);
+            let line_start = lower[..start].rfind(['\n', '\r']).map_or(0, |at| at + 1);
             (!lower[line_start..start].trim_start().starts_with('#')).then_some(start)
         })
     else {
@@ -1170,6 +1170,8 @@ mod tests {
         let text = "@{ ModuleVersion = '1.0'; RequiredModules = @('Pester') }\n";
         assert_eq!(required_modules(text), ["Pester"]);
         assert!(required_modules("@{\n    # RequiredModules = @('OldModule')\n}\n").is_empty());
+        let text = "# header\r@{\rModuleVersion = '1.0'\rRequiredModules = @('Pester')\r}";
+        assert_eq!(required_modules(text), ["Pester"]);
     }
 
     fn local(spec: &str) -> Option<String> {
