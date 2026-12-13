@@ -84,7 +84,7 @@ export function summarizeSweep(cases, observations) {
   return {cases, trials: sweepTrials, recommended_size, rows}
 }
 
-export async function sweep({rows, expected, original, batch, sizes = [], minMs = 200}) {
+export async function sweep({rows, expected, original, batch, sizes = [], minMs = 200, booleanBytes = false}) {
   const vector = v => Array.isArray(v) || (ArrayBuffer.isView(v) && !(v instanceof DataView))
   const primitive = v => typeof v === 'number' || typeof v === 'boolean' || typeof v === 'string'
   if (!Array.isArray(rows) || !rows.length || !vector(expected) || expected.length !== rows.length)
@@ -121,7 +121,12 @@ export async function sweep({rows, expected, original, batch, sizes = [], minMs 
         if (!vector(output) || output.length !== end - start)
           throw new Error(`batch size ${size} must return ${end - start} result${end - start === 1 ? "" : "s"} at case ${start + 1}`)
         for (let i = start; i < end; i++) {
-          if (!Object.is(output[i - start], reference[i]))
+          const value = output[i - start]
+          // N-API returns bool batches as Uint8Array. No other byte represents a boolean.
+          const matches = booleanBytes
+            ? (value === 0 || value === 1) && (value === 1) === reference[i]
+            : Object.is(value, reference[i])
+          if (!matches)
             throw new Error(`batch size ${size} mismatch at case ${i + 1}`)
         }
       }

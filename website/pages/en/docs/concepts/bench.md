@@ -43,7 +43,9 @@ overwriting the main verification recording.
   You can request up to 16 distinct sizes within the case count. Every pass includes
   the final partial batch. The `tail` column gives its length, or zero for an exact fit.
 - Both paths check each result against the recording with `Object.is`, including
-  during timing. A mismatch stops the sweep. Each Rust chunk pays for input packing,
+  during timing. For a Rust `bool` result, the sweep reads the N-API batch bytes
+  `0` and `1` as `false` and `true`. Any other byte or a mismatch stops the sweep.
+  Each Rust chunk pays for input packing,
   constructing the batch and reading the results. An index reused across queries
   needs its own benchmark.
 - Five paired trials alternate which path runs first. `--min-ms` sets total measured

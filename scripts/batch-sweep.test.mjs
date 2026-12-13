@@ -109,6 +109,18 @@ test('wrong results, lengths, asynchronous callbacks and late drift fail closed'
   await assert.rejects(() => sweep({...fixture(1), batch: () => [++calls === 3 ? 1 : 0]}), /mismatch/)
 })
 
+test('only declared boolean batches decode bytes 0 and 1', async () => {
+  const input = {
+    rows: [[true], [false]], expected: [true, false], sizes: [2], minMs: 0.1,
+    original: x => x, batch: () => Uint8Array.of(1, 0),
+  }
+  await assert.rejects(() => sweep(input), /mismatch at case 1/)
+  assert.equal((await sweep({...input, booleanBytes: true})).cases, 2)
+  for (const bytes of [[0, 0], [1, 1], [2, 0], [1, 2]]) {
+    await assert.rejects(() => sweep({...input, booleanBytes: true, batch: () => Uint8Array.from(bytes)}), /mismatch/)
+  }
+})
+
 test('Object.is equality includes NaN and distinguishes signed zero', async () => {
   const input = {
     rows: [[NaN], [-0], [true], ['text']], expected: [NaN, -0, true, 'text'], minMs: 0.1,
