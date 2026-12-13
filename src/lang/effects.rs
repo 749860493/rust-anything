@@ -1482,9 +1482,12 @@ const JVM_LIBRARY_NAMESPACES: &[&str] = &[
     "java.util.",
     "java.io.",
     "java.nio.",
+    "java.nio.charset.",
     "java.net.",
     "java.time.",
     "kotlin.",
+    "kotlin.io.",
+    "kotlin.io.path.",
     "kotlin.random.",
     "kotlin.system.",
 ];
@@ -5623,6 +5626,32 @@ end
             &mut clean,
         );
         assert!(clean.risks.is_empty(), "{:?}", clean.risks);
+    }
+
+    #[test]
+    fn fully_qualified_kotlin_io_print_is_stdout() {
+        for code in [
+            "fun f(x: Int): Int { println(x); return x }",
+            "fun f(x: Int): Int { kotlin.io.println(x); return x }",
+        ] {
+            assert!(observed(Lang::Kotlin, &[], code).prints, "{code}");
+        }
+    }
+
+    #[test]
+    fn fully_qualified_java_charset_is_a_shared_state_risk() {
+        for code in [
+            "public static Object f() { return Charset.defaultCharset(); }",
+            "public static Object f() { return java.nio.charset.Charset.defaultCharset(); }",
+        ] {
+            let mut facts = crate::ts::scan::FileFacts::default();
+            scan_risks(Lang::Java, code, &mut facts);
+            assert!(
+                facts.risks.contains_key(&crate::risks::Risk::SharedState),
+                "{code}: {:?}",
+                facts.risks
+            );
+        }
     }
 
     #[test]
