@@ -707,6 +707,10 @@ pub(crate) fn project_global_aliases(root: &Path, workspace: &Workspace) -> Proj
         let Ok(source) = std::fs::read_to_string(root.join(&file.path)) else {
             continue;
         };
+        // Only a `global using` counts here, and it is spelled with the word `global`.
+        if !source.contains("global") {
+            continue;
+        }
         for directive in using_directives(&source) {
             match parse_using_directive(&directive) {
                 Some(parsed) if parsed.global => {
