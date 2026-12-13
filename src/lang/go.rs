@@ -68,6 +68,212 @@ fn requirements(go_mod: &str) -> Vec<String> {
     out
 }
 
+// ---- host build constraints ------------------------------------------------------------------
+
+/// GOOS values a file name can name.
+const GOOS: &[&str] = &[
+    "aix", "android", "darwin", "dragonfly", "freebsd", "hurd", "illumos", "ios", "js", "linux",
+    "nacl", "netbsd", "openbsd", "plan9", "solaris", "wasip1", "windows", "zos",
+];
+
+/// GOARCH values a file name can name.
+const GOARCH: &[&str] = &[
+    "386", "amd64", "arm", "arm64", "loong64", "mips", "mips64", "mips64le", "mipsle", "ppc64",
+    "ppc64le", "riscv64", "s390x", "wasm",
+];
+
+fn host_goos() -> &'static str {
+    match std::env::consts::OS {
+        "macos" => "darwin",
+        other => other,
+    }
+}
+
+fn host_goarch() -> &'static str {
+    match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "x86" => "386",
+        "aarch64" => "arm64",
+        "loongarch64" => "loong64",
+        "powerpc64" => "ppc64",
+        other => other,
+    }
+}
+
+fn is_unix_goos(os: &str) -> bool {
+    matches!(
+        os,
+        "aix" | "android"
+            | "darwin"
+            | "dragonfly"
+            | "freebsd"
+            | "hurd"
+            | "illumos"
+            | "ios"
+            | "linux"
+            | "netbsd"
+            | "openbsd"
+            | "solaris"
+    )
+}
+
+/// Whether a `//go:build` tag is satisfied on this host. An unknown tag is false, as the go
+/// tool treats it; `cgo` is false because the generated port uses cgo itself only on the other
+/// side of the wire, and `go1.N` is assumed satisfied because the toolchain is current.
+fn tag_on(tag: &str) -> bool {
+    if tag == host_goos() || tag == host_goarch() || (tag == "linux" && host_goos() == "android") {
+        return true;
+    }
+    if tag == "unix" {
+        return is_unix_goos(host_goos());
+    }
+    if tag == "gc" {
+        return true;
+    }
+    if let Some(rest) = tag.strip_prefix("go1.") {
+        return !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit());
+    }
+    false
+}
+
+/// A tiny evaluator for a `//go:build` expression: `!`, `&&`, `||`, parentheses and tags.
+fn build_expr_holds(expr: &str) -> bool {
+    struct Parser<'a> {
+        s: &'a [u8],
+        i: usize,
+    }
+    impl Parser<'_> {
+        fn skip(&mut self) {
+            while self.i < self.s.len() && (self.s[self.i] as char).is_whitespace() {
+                self.i += 1;
+            }
+        }
+        fn take(&mut self, token: &str) -> bool {
+            self.skip();
+            let token = token.as_bytes();
+            if self.s[self.i..].starts_with(token) {
+                self.i += token.len();
+                true
+            } else {
+                false
+            }
+        }
+        fn or(&mut self) -> bool {
+            let mut value = self.and();
+            while self.take("||") {
+                let right = self.and();
+                value = value || right;
+            }
+            value
+        }
+        fn and(&mut self) -> bool {
+            let mut value = self.unary();
+            while self.take("&&") {
+                let right = self.unary();
+                value = value && right;
+            }
+            value
+        }
+        fn unary(&mut self) -> bool {
+            if self.take("!") {
+                return !self.unary();
+            }
+            if self.take("(") {
+                let value = self.or();
+                self.take(")");
+                return value;
+            }
+            self.skip();
+            let start = self.i;
+            while self.i < self.s.len() {
+                let c = self.s[self.i] as char;
+                if c.is_ascii_alphanumeric() || c == '_' || c == '.' {
+                    self.i += 1;
+                } else {
+                    break;
+                }
+            }
+            tag_on(std::str::from_utf8(&self.s[start..self.i]).unwrap_or(""))
+        }
+    }
+    let mut parser = Parser {
+        s: expr.as_bytes(),
+        i: 0,
+    };
+    let value = parser.or();
+    parser.skip();
+    value && parser.i == parser.s.len()
+}
+
+/// The old `// +build` lines: each line is an OR of comma-separated ANDs, and the lines AND.
+fn legacy_build_holds(lines: &[&str]) -> bool {
+    lines.iter().all(|line| {
+        line.split_whitespace().any(|term| {
+            term.split(',').all(|part| {
+                let (negated, tag) = match part.strip_prefix('!') {
+                    Some(tag) => (true, tag),
+                    None => (false, part),
+                };
+                tag_on(tag) != negated
+            })
+        })
+    })
+}
+
+/// Whether a file name's `_GOOS`, `_GOARCH` or `_GOOS_GOARCH` suffix names this host.
+fn file_suffix_holds(name: &str) -> bool {
+    let stem = name.strip_suffix(".go").unwrap_or(name);
+    let stem = stem.strip_suffix("_test").unwrap_or(stem);
+    let parts: Vec<&str> = stem.split('_').collect();
+    if parts.len() >= 3 {
+        let n = parts.len();
+        if GOOS.contains(&parts[n - 2]) && GOARCH.contains(&parts[n - 1]) {
+            return parts[n - 2] == host_goos() && parts[n - 1] == host_goarch();
+        }
+    }
+    if parts.len() >= 2 {
+        let last = parts[parts.len() - 1];
+        if GOOS.contains(&last) {
+            return last == host_goos();
+        }
+        if GOARCH.contains(&last) {
+            return last == host_goarch();
+        }
+    }
+    true
+}
+
+/// Whether the go tool would compile this file on the host: the file-name suffix, and the
+/// `//go:build` (or old `// +build`) lines before the package clause. A file that the host
+/// cannot build is not a unit, and must not be offered as one.
+pub fn host_applies(name: &str, source: &str) -> bool {
+    if !file_suffix_holds(name) {
+        return false;
+    }
+    let mut go_build = None;
+    let mut plus_build: Vec<&str> = Vec::new();
+    for line in source.lines() {
+        let line = line.trim();
+        if line == "package" || line.starts_with("package ") {
+            break;
+        }
+        if let Some(expr) = line.strip_prefix("//go:build ") {
+            go_build = Some(expr.trim());
+            break;
+        }
+        if let Some(expr) = line.strip_prefix("// +build ") {
+            plus_build.push(expr.trim());
+        }
+    }
+    if let Some(expr) = go_build {
+        return build_expr_holds(expr);
+    }
+    if !plus_build.is_empty() {
+        return legacy_build_holds(&plus_build);
+    }
+    true
+}
+
 pub fn discover(root: &Path) -> Result<Workspace> {
     let mut modules = Vec::new();
     let mut files = Vec::new();
@@ -103,6 +309,11 @@ pub fn discover(root: &Path) -> Result<Workspace> {
                 namespaces: Vec::new(),
             });
         } else if name.ends_with(".go") {
+            // A file the host cannot build is not part of the package the go tool sees.
+            let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
+            if !host_applies(name, &text) {
+                continue;
+            }
             let kind = if name.ends_with("_test.go") {
                 FileKind::Test
             } else {
@@ -366,6 +577,13 @@ fn hidden_field(field: &str, json_name: Option<&str>) -> Option<&'static str> {
 /// Struct types of a file: name to dialect object type, from their JSON field names.
 fn structs(root: Node, source: &str) -> Structs {
     let mut out = HashMap::new();
+    collect_structs(&mut out, root, source);
+    out
+}
+
+/// Adds one file's structs to `out`. A name that two files define with different fields is
+/// refused: only one of the two can describe the value on the wire.
+fn collect_structs(out: &mut Structs, root: Node, source: &str) {
     for decl in named_children(root)
         .into_iter()
         .filter(|n| n.kind() == "type_declaration")
@@ -425,13 +643,27 @@ fn structs(root: Node, source: &str) -> Structs {
                 }
             }
             if let Some(reason) = hidden {
-                out.insert(type_name, Err(reason));
+                insert_struct(out, type_name, Err(reason));
             } else if ok {
-                out.insert(type_name, Ok(format!("{{ {} }}", fields.join("; "))));
+                insert_struct(out, type_name, Ok(format!("{{ {} }}", fields.join("; "))));
             }
         }
     }
-    out
+}
+
+fn insert_struct(out: &mut Structs, name: String, value: Result<String, String>) {
+    match out.get(&name) {
+        None => {
+            out.insert(name, value);
+        }
+        Some(previous) if *previous == value => {}
+        Some(_) => {
+            let why = format!(
+                "uses the type `{name}`, which is declared with different fields in two files of the package"
+            );
+            out.insert(name, Err(why));
+        }
+    }
 }
 
 fn type_aliases(root: Node<'_>, source: &str) -> Vec<super::TypeAlias> {
@@ -566,6 +798,13 @@ fn nested_go_to_ts(t: &str, structs: &Structs) -> Result<String, String> {
 
 /// Exported top-level functions. Methods stay with their types: Go has no classes to bridge.
 pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
+    exports_with_sources(path, source, &[])
+}
+
+/// Exports of one file of a package, with the package's other files: a struct declared in
+/// `types.go` is visible to a function in `api.go`, as the Go compiler sees it. A source whose
+/// package name differs is ignored.
+pub fn exports_with_sources(path: &str, source: &str, others: &[&str]) -> Vec<ExportedFn> {
     if !path.ends_with(".go") || path.ends_with("_test.go") {
         return Vec::new();
     }
@@ -573,8 +812,23 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
         return Vec::new();
     };
     let root = tree.root_node();
-    let structs = structs(root, source);
-    let aliases = type_aliases(root, source);
+    let mut structs = structs(root, source);
+    let mut aliases = type_aliases(root, source);
+    let package = package_name(source);
+    for other in others {
+        if package.is_some() && package_name(other) != package {
+            continue;
+        }
+        let Some(other_tree) = syntax::parse(&language(), other) else {
+            continue;
+        };
+        collect_structs(&mut structs, other_tree.root_node(), other);
+        for alias in type_aliases(other_tree.root_node(), other) {
+            if !aliases.iter().any(|known| known.name == alias.name) {
+                aliases.push(alias);
+            }
+        }
+    }
     let mut out = Vec::new();
     for node in named_children(root) {
         if node.kind() != "function_declaration" {
@@ -1664,5 +1918,69 @@ func Echo(p Point) Point { return p }"#,
             requirements("\u{feff}require example.com/dep v1.0.0\n"),
             ["example.com/dep"]
         );
+    }
+
+    #[test]
+    fn build_constraints_follow_the_host() {
+        let base = "package demo\n";
+        assert!(host_applies("a.go", base));
+        // A file-name suffix the host does not match is out, and a plain word is not a suffix.
+        assert_eq!(host_applies("a_windows.go", base), host_goos() == "windows");
+        assert_eq!(
+            host_applies("a_linux_amd64.go", base),
+            host_goos() == "linux" && host_goarch() == "amd64"
+        );
+        assert!(host_applies("linux.go", base));
+        // A build line before the package clause decides.
+        assert_eq!(
+            host_applies("a.go", "//go:build windows\npackage demo\n"),
+            host_goos() == "windows"
+        );
+        assert_eq!(
+            host_applies("a.go", "//go:build linux && amd64\npackage demo\n"),
+            host_goos() == "linux" && host_goarch() == "amd64"
+        );
+        assert!(host_applies(
+            "a.go",
+            &format!("//go:build {}\npackage demo\n", host_goos())
+        ));
+        assert!(!host_applies(
+            "a.go",
+            &format!("//go:build !{}\npackage demo\n", host_goos())
+        ));
+        assert!(!host_applies("a.go", "//go:build ignore\npackage demo\n"));
+        // Old `// +build` lines: OR inside a line, AND across lines.
+        assert!(host_applies(
+            "a.go",
+            &format!("// +build {}\n\npackage demo\n", host_goos())
+        ));
+        assert!(!host_applies(
+            "a.go",
+            &format!("// +build !{}\npackage demo\n", host_goos())
+        ));
+    }
+
+    #[test]
+    fn a_struct_in_a_sibling_file_is_visible_to_the_package() {
+        let types = "package demo\n\ntype Point struct {\n    X int `json:\"x\"`\n    Y int `json:\"y\"`\n}\n";
+        let api = "package demo\n\nfunc Move(p Point, dx int) Point { p.X += dx; return p }\n";
+        let alone = exports("api.go", api);
+        assert!(alone[0].blocker.is_some(), "{:?}", alone[0].blocker);
+        let other_package = "package other\n\nfunc Nope(x Other) int { return 0 }\n";
+        let together = exports_with_sources("api.go", api, &[types, other_package]);
+        let mv = together.iter().find(|f| f.name == "Move").unwrap();
+        assert_eq!(mv.blocker, None, "{:?}", mv.blocker);
+        assert_eq!(mv.params[0].ts_type, "{ x: int; y: int }");
+        assert!(together.iter().all(|f| f.name != "Nope"));
+    }
+
+    #[test]
+    fn the_same_struct_defined_twice_with_different_fields_is_refused() {
+        let first = "package demo\n\ntype Item struct { X int }\n";
+        let second = "package demo\n\ntype Item struct { Y int }\n\nfunc Use(i Item) int { return 0 }\n";
+        let out = exports_with_sources("b.go", second, &[first]);
+        let use_fn = out.iter().find(|f| f.name == "Use").unwrap();
+        let why = use_fn.blocker.as_deref().unwrap_or("");
+        assert!(why.contains("different fields"), "{why}");
     }
 }
