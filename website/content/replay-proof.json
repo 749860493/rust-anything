@@ -45,6 +45,11 @@
         ]
       }
     ],
+    "selection": {
+      "kind": "cases",
+      "selected": 1,
+      "available": 514
+    },
     "fallback": null,
     "groups": [
       {

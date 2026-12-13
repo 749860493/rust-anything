@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `app replay --case` reports the selection alongside the result. Incomplete fallback logs
+  now give `fallback: null` and a `partial_fallback` breakdown. Packaging and lift report
+  missing evidence, and library fallback counts identify exports. Small nonzero rates
+  display as `<0.1%`. The verification page shows the recorded HTTP status counts.
+  Older JSON still loads. Rust callers constructing `ReplayOutcome` need the new `selection`
+  and `partial_fallback` fields, and `Fallback` literals need `basis`.
+
 - [Verify](https://rustanything.ai/verify#replay) shows a real HTTP mismatch and the
   restored json-server replay. Run `python3 scripts/replay-proof.py` from the repository
   root to check the published results against the current CLI and saved responses.

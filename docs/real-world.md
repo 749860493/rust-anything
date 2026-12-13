@@ -136,7 +136,8 @@ the result is one Rust binary that answers what the Node server answers. Everyth
 [`demo/real-world/json-server-rs`](../demo/real-world/json-server-rs).
 
 **Try a deliberate failure.** From the repository root, run `python3 scripts/replay-proof.py`
-with Python 3.11+ and Rust installed. The check changes one title in a temporary database.
+with Python 3.11+ and Rust installed. The check changes one title in a temporary database
+and selects one of 514 cases with `--case`.
 `GET /posts` still returns 200, but `app replay` must flag the body at line 4, column 17.
 With the original title back, all 514 recorded cases must match with no skips.
 [Inspect the two results](https://github.com/erkamyaman/rust-anything/blob/main/website/content/replay-proof.json).

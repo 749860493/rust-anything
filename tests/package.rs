@@ -774,7 +774,10 @@ fn cli_package_replays_the_binary_it_ships() {
     })
     .unwrap();
     assert!(
-        outcome.notes.iter().any(|n| n.starts_with("Verified: 1/1")),
+        outcome
+            .notes
+            .iter()
+            .any(|n| n.starts_with("Verified: 1/1") && n.contains("Fallback rate: not reported")),
         "{:?}",
         outcome.notes
     );

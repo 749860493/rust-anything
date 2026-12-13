@@ -425,7 +425,7 @@ Runs the original's code or commands.
 
 Tool `app_replay` · CLI `rust-anything app replay`
 
-Replay `<repo>/rust/app-cases/` against a build (the original, the front door, the final Rust binary): passed/total, fallback rate when the build reports it, and a report with a diff per failing case (rust/app-cases/replay-report.md).
+Replay `<repo>/rust/app-cases/` against a build (the original, the front door, the final Rust binary): passed/total, selection for filtered runs, and a diff per failure (rust/app-cases/replay-report.md). A null fallback means the rate is unknown. Check partial_fallback for incomplete logs. Library fallback counts exports.
 
 Runs the original's code or commands.
 

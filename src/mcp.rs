@@ -1313,7 +1313,7 @@ fn tool_schemas() -> Value {
         },
         {
             "name": "app_replay",
-            "description": "Replay `<repo>/rust/app-cases/` against a build (the original, the front door, the final Rust binary): passed/total, fallback rate when the build reports it, and a report with a diff per failing case (rust/app-cases/replay-report.md).",
+            "description": "Replay `<repo>/rust/app-cases/` against a build (the original, the front door, the final Rust binary): passed/total, selection for filtered runs, and a diff per failure (rust/app-cases/replay-report.md). A null fallback means the rate is unknown. Check partial_fallback for incomplete logs. Library fallback counts exports.",
             "inputSchema": { "type": "object", "properties": {
                 "repo": { "type": "string", "description": "Repository root." },
                 "build": { "type": "string", "description": "Command line of the build to test; the original when omitted." },

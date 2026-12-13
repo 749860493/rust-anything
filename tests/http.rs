@@ -2828,6 +2828,13 @@ fn http_flow_reuses_new_ids_and_checks_the_mutating_prefix() {
     let partial = flow_success(&flow_replay(&repo, python, "correct", Some("04-confirm")));
     assert_eq!(partial["passed"], 4);
     assert_eq!(partial["total"], 4);
+    assert_eq!(
+        partial["selection"],
+        serde_json::json!({"kind":"cases","selected":4,"available":5})
+    );
+    let report = std::fs::read_to_string(app::cases_dir(&repo).join(app::REPORT_FILE)).unwrap();
+    assert!(report.contains("Selected 4 of 5 cases"), "{report}");
+    assert!(!report.contains("Every case matches"));
     assert!(
         !repo.join("deleted").exists(),
         "prefix replay sent a later write"
@@ -2994,4 +3001,53 @@ fn a_recorded_http_case_whose_files_are_gone_is_not_a_case_that_passed() {
         "{}",
         aside.problems[0].detail
     );
+}
+
+#[test]
+fn http_replay_keeps_known_fallbacks_when_the_log_starts_late_or_shrinks() {
+    let Some(python) = common::python() else {
+        return;
+    };
+    let repo = common::Scratch::new(
+        std::env::temp_dir().join(format!("http-coverage-{}", std::process::id())),
+    );
+    let cases = app::cases_dir(&repo);
+    let http = cases.join("http");
+    std::fs::create_dir_all(&http).unwrap();
+    std::fs::write(cases.join(app::CONFIG_FILE), serde_json::json!({
+        "schema":"rust-anything/app-cases@1", "name":"test", "run":[python, "server.py"], "http":{}
+    }).to_string()).unwrap();
+    for name in ["a", "b", "c"] {
+        std::fs::write(
+            http.join(format!("{name}.toml")),
+            format!("[request]\nmethod = \"GET\"\npath = \"/{name}\"\n[response]\nstatus = 200\n"),
+        )
+        .unwrap();
+        std::fs::write(http.join(format!("{name}.body")), "ok").unwrap();
+    }
+    std::fs::write(
+        repo.join("server.py"),
+        r#"import os
+from http.server import BaseHTTPRequestHandler, HTTPServer
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/b":
+            with open(os.environ["RUST_ANYTHING_FALLBACK_LOG"], "a") as log:
+                log.write("fallback\n")
+        if self.path == "/c":
+            open(os.environ["RUST_ANYTHING_FALLBACK_LOG"], "w").close()
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"ok")
+HTTPServer(("127.0.0.1", int(os.environ["PORT"])), Handler).serve_forever()
+"#,
+    )
+    .unwrap();
+    let result = replay(&repo, None);
+    assert_eq!(result.passed, 3, "{result:?}");
+    assert!(result.fallback.is_none());
+    let partial = result.partial_fallback.unwrap();
+    assert_eq!((partial.reported, partial.total), (1, 3));
+    assert_eq!(partial.names, ["b"]);
+    assert_eq!(partial.unreported, ["a", "c"]);
 }

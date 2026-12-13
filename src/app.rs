@@ -4658,15 +4658,146 @@ pub struct Failure {
     pub problems: Vec<Problem>,
 }
 
+/// A library's fallback count measures the entire API, even for a single-unit replay.
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FallbackBasis {
+    #[default]
+    Cases,
+    LibraryExports,
+}
+
+impl FallbackBasis {
+    fn is_cases(&self) -> bool {
+        *self == Self::Cases
+    }
+}
+
 /// Cases the build handed to the original: the front door appends a line to the file named by
 /// `RUST_ANYTHING_FALLBACK_LOG` for every fallback (and may create it empty to report none).
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Fallback {
+    #[serde(default, skip_serializing_if = "FallbackBasis::is_cases")]
+    pub basis: FallbackBasis,
     pub cases: usize,
     pub total: usize,
     pub rate: f64,
     /// The cases that fell back.
     pub names: Vec<String>,
+}
+
+impl std::fmt::Display for Fallback {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let what = match self.basis {
+            FallbackBasis::Cases => "cases answered by the original",
+            FallbackBasis::LibraryExports => "library exports still in the original",
+        };
+        write!(
+            f,
+            "Fallback rate: {} ({}/{} {what})",
+            crate::report::fallback_percent(self.cases, self.total),
+            self.cases,
+            self.total
+        )
+    }
+}
+
+/// A filtered replay can include an HTTP flow prefix or all calls in a library unit.
+/// Keep its scope separate from the number of passing comparisons.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ReplaySelection {
+    Cases { selected: usize, available: usize },
+    Units { selected: usize, available: usize },
+}
+
+impl std::fmt::Display for ReplaySelection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Cases {
+                selected,
+                available,
+            } => write!(
+                f,
+                "Selected {selected} of {}",
+                crate::report::count(*available, "case")
+            ),
+            Self::Units {
+                selected,
+                available,
+            } => write!(
+                f,
+                "Selected {selected} of {}",
+                crate::report::count(*available, "library unit")
+            ),
+        }
+    }
+}
+
+/// Only some cases supplied fallback evidence. No rate can describe the run.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PartialFallback {
+    pub reported: usize,
+    pub total: usize,
+    pub names: Vec<String>,
+    pub unreported: Vec<String>,
+}
+
+impl std::fmt::Display for PartialFallback {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Fallback rate unknown. Only {}/{} cases reported fallback status ({}).",
+            self.reported,
+            self.total,
+            crate::report::count(self.names.len(), "confirmed fallback")
+        )
+    }
+}
+
+/// A missing log is different from a log reporting zero calls to the original.
+#[derive(Default)]
+pub(crate) struct FallbackReports {
+    reported: usize,
+    names: Vec<String>,
+    unreported: Vec<String>,
+}
+
+impl FallbackReports {
+    pub(crate) fn record(&mut self, name: &str, observed: Option<bool>) {
+        if let Some(fell_back) = observed {
+            self.reported += 1;
+            if fell_back {
+                self.names.push(name.to_owned());
+            }
+        } else {
+            self.unreported.push(name.to_owned());
+        }
+    }
+
+    pub(crate) fn finish(self, outcome: &mut ReplayOutcome) {
+        let total = outcome.total;
+        let reported = self.reported;
+        if reported == 0 {
+            return;
+        }
+        if reported < total {
+            outcome.partial_fallback = Some(PartialFallback {
+                reported,
+                total,
+                names: self.names,
+                unreported: self.unreported,
+            });
+        } else {
+            outcome.fallback = Some(Fallback {
+                basis: FallbackBasis::Cases,
+                cases: self.names.len(),
+                total,
+                rate: self.names.len() as f64 / total as f64,
+                names: self.names,
+            });
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -4676,11 +4807,28 @@ pub struct ReplayOutcome {
     pub total: usize,
     pub skipped: usize,
     pub failures: Vec<Failure>,
+    /// Present for --case, including when the selected subset passes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<ReplaySelection>,
+    /// A complete measurement, or None if absent or partial.
     pub fallback: Option<Fallback>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partial_fallback: Option<PartialFallback>,
     pub report: PathBuf,
     /// The distinct differences among the failing cases, most cases first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<crate::mismatch::Group>,
+}
+
+impl ReplayOutcome {
+    /// Use the same measurement and caveats in the CLI, Markdown and package notes.
+    pub fn fallback_summary(&self) -> String {
+        match (&self.fallback, &self.partial_fallback) {
+            (Some(f), _) => f.to_string(),
+            (_, Some(partial)) => partial.to_string(),
+            _ => "Fallback rate: not reported by this build".to_string(),
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4992,20 +5140,19 @@ fn report_body(outcome: &ReplayOutcome) -> String {
             .join(" ")
     );
     out += &format!("Passed: {}/{}\n\n", outcome.passed, outcome.total);
+    if let Some(selection) = &outcome.selection {
+        out += &format!("{selection} (--case).\n\n");
+    }
     if outcome.skipped > 0 {
         out += &format!("Skipped: {}\n\n", outcome.skipped);
     }
-    out += &match &outcome.fallback {
-        Some(f) => format!(
-            "Fallback rate: {:.1}% ({}/{} cases answered by the original)\n\n",
-            f.rate * 100.0,
-            f.cases,
-            f.total
-        ),
-        None => "Fallback rate: not reported by this build\n\n".to_string(),
-    };
+    out += &format!("{}\n\n", outcome.fallback_summary());
     if outcome.failures.is_empty() {
-        out += "Every case matches.\n";
+        out += if outcome.selection.is_some() {
+            "All selected comparisons match.\n"
+        } else {
+            "Every case matches.\n"
+        };
         return out;
     }
     if !outcome.groups.is_empty() {
@@ -5287,7 +5434,19 @@ fn replay_cases(opts: &ReplayOptions) -> Result<ReplayOutcome> {
             &repo, &config, &norm, &command, opts.port, opts.case, timeout,
         );
     }
-    let specs = only_case(load_specs_or(&dir, &record)?, opts.case, |s| &s.name)?;
+    let specs = load_specs_or(&dir, &record)?;
+    let meta = CaseMeta::load(&dir)?;
+    // Legacy recordings may only have the config list. Use the same missing names
+    // for both the filtered denominator and the full replay's failures.
+    let on_disk: BTreeSet<_> = specs.iter().map(|s| &s.name).collect();
+    let removed: BTreeSet<_> = config
+        .recorded
+        .iter()
+        .chain(meta.iter().flat_map(|m| m.cases.keys()))
+        .filter(|name| !on_disk.contains(*name))
+        .collect();
+    let available = opts.case.map(|_| on_disk.len() + removed.len());
+    let specs = only_case(specs, opts.case, |s| &s.name)?;
     let effects = config.effects.as_ref();
     let base = if config.fresh.is_empty() {
         None
@@ -5301,7 +5460,6 @@ fn replay_cases(opts: &ReplayOptions) -> Result<ReplayOutcome> {
         Some(base)
     };
     // What `app record` wrote: which cases were edited since, which fields hold its wildcards.
-    let meta = CaseMeta::load(&dir)?;
     let mut edited: BTreeMap<String, &str> = BTreeMap::new();
     let mut legacy: Vec<&str> = Vec::new();
     for spec in &specs {
@@ -5335,7 +5493,7 @@ fn replay_cases(opts: &ReplayOptions) -> Result<ReplayOutcome> {
         // Hand-written cases or a build-only replay: nothing was recorded to compare with.
     } else if meta.is_none() {
         note_once(
-            "note: legacy recording: it has no rust-anything.cases.json, so edited, skipped or removed cases cannot be told from the recording and `[..]` / `...` lines are read as wildcards. Record again to fix both.",
+            "note: legacy recording: it has no rust-anything.cases.json, so file edits cannot be detected and `[..]` / `...` lines are read as wildcards. Record again to fix both.",
         );
     } else if !legacy.is_empty() {
         let (verb, their) = if legacy.len() == 1 {
@@ -5385,15 +5543,21 @@ fn replay_cases(opts: &ReplayOptions) -> Result<ReplayOutcome> {
         total: 0,
         skipped: 0,
         failures: Vec::new(),
+        selection: available.map(|available| ReplaySelection::Cases {
+            selected: specs.len(),
+            available,
+        }),
+        partial_fallback: None,
         fallback: None,
         report: dir.join(REPORT_FILE),
         groups: Vec::new(),
     };
-    let (mut reported, mut fell_back) = (false, Vec::new());
+    let mut reports = FallbackReports::default();
     for (spec, result) in specs.iter().zip(results) {
         if matches!(spec.status, Expect::Skip) {
             // A skipped case is a case that was not checked: it counts as one that did not pass,
             // so neither the count nor `app lift` can read it as green.
+            reports.record(&spec.name, None);
             outcome.skipped += 1;
             outcome.total += 1;
             outcome.failures.push(Failure {
@@ -5417,10 +5581,7 @@ fn replay_cases(opts: &ReplayOptions) -> Result<ReplayOutcome> {
             );
         }
         outcome.total += 1;
-        reported |= fallback.is_some();
-        if fallback == Some(true) {
-            fell_back.push(spec.name.clone());
-        }
+        reports.record(&spec.name, fallback);
         if problems.is_empty() {
             outcome.passed += 1;
         } else {
@@ -5431,13 +5592,9 @@ fn replay_cases(opts: &ReplayOptions) -> Result<ReplayOutcome> {
             });
         }
     }
-    if opts.case.is_none()
-        && let Some(meta) = &meta
-    {
-        for name in meta.cases.keys() {
-            if specs.iter().any(|s| &s.name == name) {
-                continue;
-            }
+    if opts.case.is_none() {
+        for name in removed {
+            reports.record(name, None);
             outcome.total += 1;
             outcome.failures.push(Failure {
                 case: name.clone(),
@@ -5445,21 +5602,14 @@ fn replay_cases(opts: &ReplayOptions) -> Result<ReplayOutcome> {
                 problems: vec![
                     Problem::new(
                         "recording",
-                        "the case was recorded and its files are gone: record again, or delete its entry from rust-anything.cases.json to drop it\n",
+                        "the case was recorded and its files are gone: record again, or remove the name from the recorded list in rust-anything.json and from rust-anything.cases.json if present\n",
                     )
                     .at(crate::mismatch::At::new("removed")),
                 ],
             });
         }
     }
-    if reported {
-        outcome.fallback = Some(Fallback {
-            cases: fell_back.len(),
-            total: outcome.total,
-            rate: fell_back.len() as f64 / outcome.total.max(1) as f64,
-            names: fell_back,
-        });
-    }
+    reports.finish(&mut outcome);
     Ok(outcome)
 }
 
@@ -6255,6 +6405,18 @@ mod tests {
     }
 
     #[test]
+    fn older_replay_reports_still_load_and_a_rare_fallback_stays_visible() {
+        let old = serde_json::json!({
+            "build": ["app"], "passed": 10000, "total": 10000, "skipped": 0,
+            "failures": [], "report": "r.md",
+            "fallback": {"cases": 1, "total": 10000, "rate": 0.0001, "names": ["rare"]}
+        });
+        let replay: ReplayOutcome = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&replay).unwrap(), old);
+        assert!(report_markdown(&replay).contains("<0.1% (1/10000"));
+    }
+
+    #[test]
     fn the_replay_report_writes_arguments_as_one_code_span() {
         let case = |name: &str, args: &[&str]| Failure {
             case: name.to_string(),
@@ -6267,6 +6429,8 @@ mod tests {
             total: 2,
             skipped: 0,
             failures: vec![case("tick", &["a`b c"]), case("bare", &[])],
+            selection: None,
+            partial_fallback: None,
             fallback: None,
             report: PathBuf::new(),
             groups: Vec::new(),
@@ -7749,6 +7913,8 @@ mod tests {
             total: 2,
             skipped: 0,
             failures,
+            selection: None,
+            partial_fallback: None,
             fallback: None,
             report: PathBuf::from("r.md"),
             groups: Vec::new(),

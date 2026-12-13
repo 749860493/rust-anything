@@ -6,6 +6,19 @@ use crate::analyze::{Report, Status, UnitReport};
 
 const DETAILED_CANDIDATES: usize = 5;
 
+/// Only none or all of the cases print as `0.0%` or `100.0%`; a share that rounds to either
+/// reads `<0.1%` or `>99.9%`.
+pub(crate) fn fallback_percent(fallbacks: usize, total: usize) -> String {
+    let share = format!("{:.1}", 100.0 * (fallbacks as f64 / total.max(1) as f64));
+    if fallbacks > 0 && share == "0.0" {
+        "<0.1%".into()
+    } else if fallbacks < total && share == "100.0" {
+        ">99.9%".into()
+    } else {
+        format!("{share}%")
+    }
+}
+
 pub fn markdown(report: &Report, title: &str) -> String {
     let mut out = String::new();
     // Writing to a String cannot fail.

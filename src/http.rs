@@ -20,8 +20,7 @@ mod flow;
 use flow::{Bindings, Flow};
 
 use crate::app::{
-    self, Config, Failure, Fallback, Normalizers, Problem, RecordOptions, RecordOutcome,
-    ReplayOutcome,
+    self, Config, Failure, Normalizers, Problem, RecordOptions, RecordOutcome, ReplayOutcome,
 };
 
 pub const HTTP_DIR: &str = "http";
@@ -1301,7 +1300,11 @@ fn run_all(
         if let Some(pace) = launch.pace {
             std::thread::sleep(pace);
         }
-        let fell_back = server.fallbacks().map(|after| after > before);
+        // The journal is append-only. A truncated log cannot establish zero fallbacks.
+        let fell_back = server
+            .fallbacks()
+            .filter(|&after| after >= before)
+            .map(|after| after > before);
         let effects = server.sinks.as_ref().map(|s| s.take(&server.cwd, repo));
         out.push((resp, fell_back, effects, req.path.clone()));
     }
@@ -2741,6 +2744,14 @@ pub(crate) fn replay(
         Err(error) if config.recorded.is_empty() => return Err(error),
         Err(_) => Vec::new(),
     };
+    let available = case.map(|_| {
+        specs
+            .iter()
+            .map(|s| &s.name)
+            .chain(config.recorded.iter())
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+    });
     if let Some(name) = case
         && let Some(index) = specs
             .iter()
@@ -2775,17 +2786,19 @@ pub(crate) fn replay(
         total: 0,
         skipped: 0,
         failures: Vec::new(),
+        selection: available.map(|available| app::ReplaySelection::Cases {
+            selected: specs.len(),
+            available,
+        }),
+        partial_fallback: None,
         fallback: None,
         report: dir.join(app::REPORT_FILE),
         groups: Vec::new(),
     };
-    let (mut reported, mut fell_back) = (false, Vec::new());
+    let mut reports = crate::app::FallbackReports::default();
     for (spec, (answer, fallback, effects, _)) in specs.iter().zip(answers) {
         outcome.total += 1;
-        reported |= fallback.is_some();
-        if fallback == Some(true) {
-            fell_back.push(spec.name.clone());
-        }
+        reports.record(&spec.name, fallback);
         let mut problems = Vec::new();
         // `app record` writes a `.body` for every case it records, even an empty one: without it
         // the expected body is read as "compare nothing", so a build that answers anything there
@@ -2940,6 +2953,7 @@ pub(crate) fn replay(
             if specs.iter().any(|s| &s.name == name) {
                 continue;
             }
+            reports.record(name, None);
             outcome.total += 1;
             outcome.failures.push(Failure {
                 case: name.clone(),
@@ -2957,14 +2971,7 @@ pub(crate) fn replay(
             });
         }
     }
-    if reported {
-        outcome.fallback = Some(Fallback {
-            cases: fell_back.len(),
-            total: outcome.total,
-            rate: fell_back.len() as f64 / outcome.total.max(1) as f64,
-            names: fell_back,
-        });
-    }
+    reports.finish(&mut outcome);
     Ok(outcome)
 }
 

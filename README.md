@@ -93,9 +93,10 @@ A Rust front door can send a request back to the original program. That request 
 Prettier produced byte-identical output. ESLint matched stdout, stderr and exit codes. The final json-server binary served all 514 recorded HTTP requests without Node.
 
 [See a failed HTTP replay and the recovery](https://rustanything.ai/verify#replay).
-Changing one post title in a copy of the database leaves the status at 200. The verifier
-flags the response body at line 4, column 17. Restore the data and all 514 cases match,
-including 145 that expect a 4xx or 5xx response.
+First we replay **1 of 514** HTTP cases after changing a post title. The server still
+returns 200, but the verifier flags the body at line 4, column 17. After we restore the
+title, **514/514** cases match with zero skips. That includes 145 recorded errors, 35 of
+them HTTP 500. A match means the port preserved that behavior.
 [Run the check locally](demo/real-world/json-server-rs/README.md#check-the-verifier) or
 [inspect both JSON reports](website/content/replay-proof.json). This replay checks the
 recorded responses. The standalone build was verified separately.
