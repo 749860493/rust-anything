@@ -151,12 +151,7 @@ pub fn check(dir: &Path, expected: Option<&str>) -> Result<Contract> {
         let diff = harness::settle_replay(&opts, harness::diff_exact(&opts)?, &[], None)?;
         report.cases = diff.available();
         report.matched = Some(diff.passed.saturating_sub(diff.not_rerun));
-        report.passed = diff.total > 0
-            && diff.passed == diff.total
-            && diff.failed == 0
-            && diff.missing.is_empty()
-            && diff.left_out.is_empty()
-            && diff.not_rerun == 0;
+        report.passed = diff.all_replayed();
         report.missing = diff.missing;
         report.notes = diff.notes;
         if diff.not_rerun != 0 || !diff.left_out.is_empty() {

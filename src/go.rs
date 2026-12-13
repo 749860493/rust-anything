@@ -12,6 +12,7 @@ use serde::Serialize;
 use crate::bridge::Manifest;
 use crate::lang::Lang;
 use crate::profile::{Hot, Report};
+use crate::walk::Canonical;
 
 pub const TASK: &str = "TASK.md";
 
@@ -432,6 +433,11 @@ pub fn go_with_repeat_stop(opts: &Options, stop_on_repeat: bool) -> Result<Outco
     if crate_dir.join("rust-anything.json").is_file() {
         let m = Manifest::load(&crate_dir)?;
         check_kept_crate(&crate_dir, &m, &pick)?;
+        anyhow::ensure!(
+            m.root.canonical()? == root.canonical()? && m.language == lang,
+            "{} belongs to another project or language. Move it aside before running go.",
+            crate_dir.display()
+        );
         say(
             &mut steps,
             format!("kept the crate at {}", crate_dir.display()),
@@ -621,19 +627,29 @@ pub fn go_with_repeat_stop(opts: &Options, stop_on_repeat: bool) -> Result<Outco
     };
     // The lock must be released for an agent to run diff. Check the original
     // evidence again when the lock returns, even if the agent ran record itself.
-    let baseline = opts
-        .agent
-        .map(|_| crate::contract::agent_inputs(&crate_dir))
-        .transpose()?;
+    let original_files = || {
+        let ran = crate::recording::ran_files(&crate_dir, &manifest).unwrap_or_default();
+        crate::recording::snapshot_with(&manifest, &ran).map(|s| s.digests)
+    };
+    let baseline = if opts.agent.is_some() {
+        Some((
+            crate::contract::agent_inputs(&crate_dir)?,
+            original_files().context("cannot fingerprint the original before the agent run")?,
+        ))
+    } else {
+        None
+    };
     let changed = || -> Result<bool> {
         Ok(match &baseline {
-            Some(key) => *key != crate::contract::agent_inputs(&crate_dir)?,
+            Some((key, original)) => {
+                *key != crate::contract::agent_inputs(&crate_dir)?
+                    || original_files().as_ref() != Some(original)
+            }
             None => false,
         })
     };
     let refuse = |steps| {
-        let problem =
-            "The recording, bridge manifest or verification settings changed during the agent run.";
+        let problem = "The original source, recording, bridge manifest or verification settings changed during the agent run.";
         let next = "Review the verification inputs and restore or re-record the intended cases before running go again. No port was enabled by go.";
         outcome(
             Stage::GateFailed,
@@ -753,14 +769,38 @@ pub fn go_with_repeat_stop(opts: &Options, stop_on_repeat: bool) -> Result<Outco
         need_port = true;
     };
 
-    let rows = crate::harness::bench(&crate::harness::BenchOptions {
-        crate_dir: &crate_dir,
-        min_ms: 200,
-        resolve_from: None,
-        node_args: &[],
-    })?;
+    let (rows, replay) = crate::harness::bench_replay(
+        &crate::harness::BenchOptions {
+            crate_dir: &crate_dir,
+            min_ms: 200,
+            resolve_from: None,
+            node_args: &[],
+        },
+        false,
+    )?;
     if changed()? {
         return Ok(refuse(steps));
+    }
+    if !replay.all_replayed() || replay.total != cases || !valid_timings(&rows, &manifest) {
+        return Ok(outcome(
+            Stage::GateFailed,
+            steps,
+            Some(replay.available()),
+            Some(
+                replay
+                    .passed
+                    .saturating_sub(replay.accepted)
+                    .saturating_sub(replay.not_rerun),
+            ),
+            vec![
+                "The benchmark did not confirm every match and a valid timing for every export."
+                    .into(),
+            ],
+            format!(
+                "Check `rust-anything diff {0}` and `rust-anything bench {0}` before retrying. The unit stays off.",
+                crate::app::cli_path(&crate_dir)
+            ),
+        ));
     }
     let speedup = crate::harness::verdict(&rows, manifest.language, &crate_dir).speedup;
     say(
@@ -832,6 +872,28 @@ pub fn go_with_repeat_stop(opts: &Options, stop_on_repeat: bool) -> Result<Outco
     };
     out.speedup = Some(speedup);
     Ok(out)
+}
+
+/// A display verdict defaults to 1x when nothing was timed. That is not a
+/// measurement and must never switch on a port, even in a reused crate.
+fn valid_timings(rows: &[crate::harness::BenchRow], manifest: &Manifest) -> bool {
+    let mut expected: std::collections::BTreeSet<_> = manifest
+        .exports
+        .iter()
+        .map(|e| e.name.clone())
+        .chain(manifest.classes.iter().map(|c| format!("class {}", c.name)))
+        .collect();
+    !rows.is_empty()
+        && rows.iter().all(|row| {
+            expected.remove(&row.name)
+                && !row.failing
+                && row.cases > 0
+                && [row.original_ns, row.rust_ns, row.speedup]
+                    .iter()
+                    .all(|n| n.is_finite() && *n > 0.0)
+                && ((row.original_ns / row.rust_ns) / row.speedup - 1.0).abs() < 1e-9
+        })
+        && expected.is_empty()
 }
 
 pub(crate) use crate::harness::speed_phrase as times;
@@ -1951,6 +2013,60 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
         let names: Vec<&str> = kept.iter().map(|k| k.split(':').next().unwrap()).collect();
         assert_eq!(names, ["cold", "Table"], "{kept:?}");
+    }
+
+    #[test]
+    fn automatic_switch_requires_complete_measured_timings() {
+        let m: Manifest = serde_json::from_value(serde_json::json!({
+            "schema": crate::bridge::SCHEMA, "root": ".", "unit": "calc.py",
+            "crate_name": "score-rs", "kind": "pyo3", "language": "python",
+            "exports": [{"name":"score", "file":"calc.py", "line":1, "params":[], "returns":"int", "is_async":false}]
+        })).unwrap();
+        let row = || crate::harness::BenchRow {
+            name: "score".into(),
+            cases: 2,
+            original_ns: 200.0,
+            rust_ns: 100.0,
+            speedup: 2.0,
+            ..Default::default()
+        };
+        use crate::harness::BenchRow;
+        let timings = |cases, ns| serde_json::json!({"score": {"cases": cases, "ns": ns}});
+        let original = timings(2, 200);
+        let paired = |rust: serde_json::Value| {
+            crate::harness::bench_rows(&m, original.as_object().unwrap(), rust.as_object().unwrap())
+        };
+        assert!(valid_timings(&paired(timings(2, 100)), &m));
+        assert!(!valid_timings(&paired(timings(1, 100)), &m));
+        assert!(!valid_timings(&paired(timings(2, 0)), &m));
+        assert!(valid_timings(&[row()], &m));
+        assert!(!valid_timings(&[], &m));
+        assert!(!valid_timings(&[row(), row()], &m));
+        for bad in [
+            BenchRow {
+                name: "other".into(),
+                ..row()
+            },
+            BenchRow { cases: 0, ..row() },
+            BenchRow {
+                failing: true,
+                ..row()
+            },
+            BenchRow {
+                speedup: 10.0,
+                ..row()
+            },
+            BenchRow {
+                rust_ns: 0.0,
+                ..row()
+            },
+            BenchRow {
+                speedup: f64::INFINITY,
+                ..row()
+            },
+        ] {
+            assert!(!valid_timings(&[bad], &m));
+        }
     }
 
     #[test]

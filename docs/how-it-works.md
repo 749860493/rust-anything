@@ -86,7 +86,8 @@ source, legacy evidence and empty recordings. It prints a SHA-256 over the exact
 cases, recording metadata and optional `pinned.json`. Keep that digest in a trusted job output.
 
 After building the Rust implementation, use the same files and the digest from the original
-job. The Rust job can run without the original source. It still needs the bridge's runtime.
+job. Independent replay has been tested with the original source removed on Python and Go.
+Keep the entire generated crate, including the Go wrapper, and the bridge's runtime.
 
 ```sh
 rust-anything build rust/score-rs
@@ -98,14 +99,21 @@ recorded comparison settings. Known differences cannot turn this check green. Us
 for the full checks, including custom batch indexes. A digest binds the two jobs to one
 recording. It cannot establish that the chosen inputs represent all production calls.
 
+For Go, a computed package error such as `ErrBusy` can use its name as a placeholder
+only when the original returned that error directly. A wrapped error must preserve its
+context. For example, return `ErrBusy: retry: not available` from Rust to reproduce
+`retry: not available` with that identity. Older recordings lack the evidence for the
+bare name. Record again with the original present before relying on that shorthand.
+
 ### Bound automatic retries
 
 ```sh
 rust-anything go --agent codex --rounds 5 --stop-on-repeat -- python3 main.py
 ```
 
-`go` checks the recording, manifest, pins, accepted differences and gate settings after
-each agent turn. If those inputs change it stops. Review them before starting a new run.
+`go` checks the original source and its tracked imports, recording, manifest, pins,
+accepted differences and gate settings after each agent turn. Changes stop the run.
+Review them before starting a new run.
 It leaves the files in place for inspection. Run agents only in a trusted environment.
 
 `--stop-on-repeat` also stops on two consecutive complete failed comparisons with identical
@@ -113,6 +121,10 @@ mismatches, source and built library. The result stays `mismatch`. A different i
 gets a new check even if the number of failures stays the same. The option leaves incomplete
 runs, wasm, batch checks, compile errors and gate failures to the normal turn limit.
 It never reuses a passing result. The MCP `go` tool accepts `stop_on_repeat: true`.
+
+Before switching on a port, `go` requires the benchmark's own replay to match every case
+again. Each export needs a valid timing from both sides. Missing, duplicate or failed
+measurements stop the switch even when earlier checks passed.
 
 ## Fuzz with your own inputs
 

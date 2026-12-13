@@ -31,7 +31,9 @@ with attempts.open("a") as f:
     f.write("x")
 n = len(attempts.read_text())
 mode = sys.argv[1]
-if mode == "record":
+if mode == "source":
+    path("../../calc.py").write_text("def score(s: str) -> int:\n    return 0\n")
+elif mode == "record":
     subprocess.run([os.environ["RA_BIN"], "record", ".", "--count", "1"], check=True, stdout=sys.stderr)
 else:
     # Two different binaries give the same answers on all recorded calls.
@@ -76,6 +78,26 @@ fn agent_cannot_replace_the_recording_even_with_a_valid_smaller_one() {
             .as_str()
             .unwrap()
             .contains("changed during")
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("rust/score-rs/attempts")).unwrap(),
+        "x"
+    );
+}
+
+#[test]
+fn agent_cannot_edit_the_original_instead_of_porting_it() {
+    let Some(python) = common::python() else {
+        return;
+    };
+    let root = project("source");
+    let report = run(&root, python, "source");
+    assert_eq!(report["stage"], "gate_failed", "{report}");
+    assert!(
+        report["failed_checks"][0]
+            .as_str()
+            .unwrap()
+            .contains("original source")
     );
     assert_eq!(
         std::fs::read_to_string(root.join("rust/score-rs/attempts")).unwrap(),

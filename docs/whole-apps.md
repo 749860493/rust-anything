@@ -294,6 +294,10 @@ rust-anything app lift .
   and `Last-Modified` must be there when the original sent them, with any value. Every other
   header the original sent is compared, and one the build sends that the original did not is a
   difference (`optional_headers` lists the ones only some runs of the original sent).
+  When the server consistently returns text like `[..]` or a line containing just `...`,
+  new recordings list those fields under `response.literal` in the case TOML. Replay
+  compares their normalized values literally. Older fixtures keep wildcard behavior.
+  Record again if your server returns such text.
   `Content-Type` is compared as a media type: letter case, spaces around `;`, the order of the
   parameters and `charset=utf-8` on JSON do not count. An error answer (status 400 or above)
   whose status and headers match but whose body differs reads `body (..., error message; status
@@ -473,8 +477,9 @@ rust-anything app shadow . --build ./server-rs --path-prefix /catalog --sample-e
   copied from the repository into a working directory of its own when it starts. Its effects are
   dropped, not compared. `--db-reset` and `--db-dump` are not run, and a database the build
   reaches over the network is not isolated: point the build at a copy.
-- A header whose value differed between the original's own runs when it was recorded is checked
-  for presence only.
+- Shadow compares literal response text after normalization, including `[..]` and `...`,
+  and reports unexpected headers. A header whose recorded value varied is checked for
+  presence only on the same method and request target, including the query.
 - Each mismatch is a line in `rust/app-cases/shadow/mismatches.jsonl` with the method, a hash of
   the path and, for each field that differed (`body`, `status`, `header content-type`), its
   shape as `app replay --redact` writes it: where it first differs, kind, line and column,
