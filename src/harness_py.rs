@@ -1360,6 +1360,12 @@ out = {k: m.enc(a) != m.enc(b) for k, (a, b) in pairs.items()}
 out["same_value_same_encoding"] = m.enc(decimal.Decimal("1.10")) == m.enc(decimal.Decimal("1.10"))
 out["wrong_type_rejected"] = not m.same({"error": "ValueError: x"}, {"error": "TypeError: whatever"}, False)
 out["same_type_accepted"] = m.same({"error": "ValueError: x"}, {"error": "ValueError: y"}, False)
+def failure(value):
+    return {"error": m.error_text(ValueError("bad", value))}
+out["bool_args_differ_from_int"] = not m.same(failure(True), failure(1), False)
+out["dropped_args_rejected"] = not m.same(failure(True), {"error": "ValueError: bad"}, False)
+a, b = failure({"x": 1, "y": 2}), failure({"y": 2, "x": 1})
+out["args_order_policy"] = not m.same(a, b, False) and m.same(a, b, True)
 out["argument_refusal_accepted"] = m.same({"error": "ValueError: x"}, {"error": "TypeError: argument 's': bad"}, False)
 out["other_message_rejected_with_messages"] = not m.same({"error": "ValueError: x"}, {"error": "ValueError: y"}, False, True)
 out["same_message_accepted_with_messages"] = m.same({"error": "ValueError: x"}, {"error": "ValueError: x"}, False, True)
