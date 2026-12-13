@@ -4,7 +4,7 @@ import {pathToFileURL} from 'node:url'
 
 const [modulesPath, nativePath, casesPath, outPath, minMs] = process.argv.slice(2)
 const config = JSON.parse(readFileSync(modulesPath, 'utf8'))
-const {name, item, class: className, arity, sizes} = config.sweep
+const {name, item, class: className, arity, sizes, booleanBytes} = config.sweep
 const selected = readFileSync(casesPath, 'utf8').split('\n').filter(l => l.trim())
   .map(l => JSON.parse(l)).filter(row => row.fn === name && !Object.hasOwn(row, 'class'))
 if (selected.length === 0) throw new Error('No recorded calls for ' + name)
@@ -35,5 +35,5 @@ const batch = (data, start, end) => {
   for (let i = start; i < end; i++) values[i - start] = data[i][item]
   return new Batch(values).run(...fixed)
 }
-const result = await sweep({rows, expected, original, batch, sizes, minMs:Number(minMs)})
+const result = await sweep({rows, expected, original, batch, sizes, booleanBytes, minMs:Number(minMs)})
 writeFileSync(outPath, JSON.stringify(result))

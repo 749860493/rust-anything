@@ -2856,6 +2856,65 @@ fn built_library(dir: &Path, extension: &str) -> PathBuf {
 }
 
 #[test]
+fn batch_sweep_reads_boolean_bytes_including_the_partial_batch() {
+    if !common::have("node") {
+        return;
+    }
+    let root = project(
+        "boolean-sweep",
+        &[(
+            "check.ts",
+            "export function hasAt(text: string): boolean { return text.includes('@'); }",
+        )],
+    );
+    let dir = batch_unit(
+        &root,
+        "check.ts",
+        ("sweep-check", Some(Kind::Napi)),
+        "hasAt:text",
+        "Ok(text.contains('@'))",
+    );
+    let inputs = root.join("inputs.jsonl");
+    std::fs::write(
+        &inputs,
+        r#"{"fn":"hasAt","args":["a@b"]}
+{"fn":"hasAt","args":["plain"]}
+{"fn":"hasAt","args":["@"]}"#,
+    )
+    .unwrap();
+    let record = common::cli()
+        .arg("record")
+        .arg(&dir)
+        .args(["--count", "0", "--inputs"])
+        .arg(inputs)
+        .output()
+        .unwrap();
+    assert!(record.status.success(), "{record:?}");
+    let output = common::cli()
+        .arg("bench")
+        .arg(&dir)
+        .args([
+            "--batch-sweep",
+            "hasAt",
+            "--batch-sizes",
+            "1,2",
+            "--min-ms",
+            "1",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["cases"], 3);
+    assert_eq!(report["rows"][1]["tail"], 1);
+}
+
+#[test]
 fn batch_sweep_checks_real_calls_and_keeps_scalar_evidence_separate() {
     if !common::have("node") {
         return;

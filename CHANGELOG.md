@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fixed `bench --batch-sweep` rejecting matching boolean results from generated
+  N-API batches. The sweep now reads bytes 0 and 1 as false and true.
+
 ## 6.0.0 (2026-12-13)
 
 ### Check what a passing replay covers

@@ -173,7 +173,11 @@ pub fn run(opts: &BenchOptions, function: &str, list: Option<&str>) -> Result<Re
         resolve_from: resolve.as_deref(),
         ..*opts
     };
-    let config = json!({"name":function,"item":spec.item,"class":spec.class,"arity":spec.f.params.len(),"sizes":sizes});
+    let config = json!({
+        "name": function, "item": spec.item, "class": spec.class,
+        "arity": spec.f.params.len(), "sizes": sizes,
+        "booleanBytes": spec.f.ret.trim() == "bool",
+    });
     ensure!(
         verified.original_digests.is_some(),
         "could not verify the original source files"
