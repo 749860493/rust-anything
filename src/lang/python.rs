@@ -2694,7 +2694,12 @@ fn function(
         blocker = if method {
             super::effects::reason(super::Lang::Python, &names, text(node, source))
         } else {
-            super::effects::function_reason(super::Lang::Python, &names, text(node, source))
+            super::effects::reason_with_imports(
+                super::Lang::Python,
+                &names,
+                text(node, source),
+                source,
+            )
         };
     }
     let (mutates, prints) = if method {

@@ -1429,10 +1429,11 @@ fn collect(
         }
         if blocker.is_none() {
             let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
-            blocker = super::effects::function_reason(
+            blocker = super::effects::reason_with_imports(
                 super::Lang::Kotlin,
                 &names,
                 text(function, source),
+                source,
             );
         }
         let (mutates, prints) = crate::ts::exports::observed_effects(

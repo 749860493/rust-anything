@@ -843,3 +843,43 @@ fn shadow_lets_the_original_mail_once_and_sends_the_build_mail_to_a_sink() {
 
     std::fs::remove_dir_all(&repo).unwrap();
 }
+
+#[test]
+fn a_python_alias_for_the_environment_is_kept_by_bridge() {
+    let root = std::env::temp_dir().join(format!(
+        "rust-anything-effects-alias-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(
+        root.join("env.py"),
+        "from os import environ as E\n\ndef env2():\n    return E.get(\"HOME\")\n\ndef add(a: int, b: int) -> int:\n    return a + b\n",
+    )
+    .unwrap();
+    let crate_dir = root.join("rust/env-rs");
+    rust_anything::bridge::bridge(&rust_anything::bridge::Options {
+        root: &root,
+        unit: "env.py",
+        kind: None,
+        out: Some(crate_dir.clone()),
+        name: Some("env-rs".into()),
+        force: false,
+        keep: Vec::new(),
+        lang: None,
+        batch: Vec::new(),
+        as_json: Vec::new(),
+        allocator: Default::default(),
+    })
+    .unwrap();
+    let port = std::fs::read_to_string(crate_dir.join("src/port.rs")).unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(
+        port.contains("pub fn add"),
+        "the plain function was not bridged:\n{port}"
+    );
+    assert!(
+        !port.contains("pub fn env2"),
+        "an aliased environment read was bridged:\n{port}"
+    );
+}
