@@ -899,8 +899,141 @@ fn is_integer(c_type: &str) -> bool {
 /// `const char *` strings: a byte pointer followed by an integer is a buffer of that length
 /// (`bytes` when `const`, `buffer` when the function writes it; the length is `len:<index>`),
 /// a mutable pointer to a scalar is `out` (read and written by the function), a `char **` is
-/// `outptr:<index>` (the pointer it holds points into the first `char` string or buffer
+/// `outptr:<index>` (the pointer it holds is kept as an offset from that `char` string or buffer
 /// parameter), and a struct of scalars is passed by value (see `struct_type`).
+/// The name an expression starts from, through casts, parentheses, fields, subscripts and
+/// pointer arithmetic: `((char *)b) + 1` starts from `b`.
+fn root_name(node: Node, source: &str) -> Option<String> {
+    match node.kind() {
+        "identifier" => Some(text(node, source).to_string()),
+        "cast_expression" => node
+            .child_by_field_name("value")
+            .and_then(|v| root_name(v, source)),
+        "parenthesized_expression" => named_children(node)
+            .first()
+            .and_then(|n| root_name(*n, source)),
+        "binary_expression" => node
+            .child_by_field_name("left")
+            .and_then(|n| root_name(n, source)),
+        "field_expression" | "subscript_expression" | "pointer_expression"
+        | "unary_expression" => node
+            .child_by_field_name("argument")
+            .and_then(|n| root_name(n, source)),
+        _ => None,
+    }
+}
+
+/// The identifier a declarator declares, through a pointer or array wrapper (`*p`, `p[4]`).
+fn declarator_name(node: Node, source: &str) -> Option<String> {
+    let mut current = Some(node);
+    while let Some(n) = current {
+        if n.kind() == "identifier" {
+            return Some(text(n, source).to_string());
+        }
+        current = n.child_by_field_name("declarator");
+    }
+    None
+}
+
+/// Locals that hold a cursor into `base`: `const char *p = s;` then `p++`. A write from one of
+/// them is still a write into `base`.
+fn locals_from_base(body: Node, base: &str, source: &str) -> Vec<String> {
+    let mut locals: Vec<String> = Vec::new();
+    for _ in 0..4 {
+        let before = locals.len();
+        syntax::walk(body, |n| {
+            let (name, value) = match n.kind() {
+                "init_declarator" => {
+                    let name = n
+                        .child_by_field_name("declarator")
+                        .and_then(|d| declarator_name(d, source));
+                    (name, n.child_by_field_name("value"))
+                }
+                "assignment_expression" => {
+                    let left = n.child_by_field_name("left");
+                    let right = n.child_by_field_name("right");
+                    let name = left
+                        .filter(|l| l.kind() == "identifier")
+                        .map(|l| text(l, source).to_string());
+                    (name, right)
+                }
+                _ => return,
+            };
+            let (Some(name), Some(value)) = (name, value) else {
+                return;
+            };
+            if name == base || locals.iter().any(|l| *l == name) {
+                return;
+            }
+            if root_name(value, source)
+                .is_some_and(|root| root == base || locals.iter().any(|l| *l == root))
+            {
+                locals.push(name.to_string());
+            }
+        });
+        if locals.len() == before {
+            break;
+        }
+    }
+    locals
+}
+
+/// Why a `char **` out-parameter cannot stay in the bridge: the pointer it holds is kept as an
+/// offset from `base`, so every write to `*out` must come from `base`, from the slot itself, or be
+/// `NULL`. A pointer into another argument cannot be expressed as one offset.
+fn outptr_write_reason(
+    body: Node,
+    out: &str,
+    base: &str,
+    params: &[String],
+    source: &str,
+) -> Option<String> {
+    let locals = locals_from_base(body, base, source);
+    let mut why = None;
+    syntax::walk(body, |n| {
+        if why.is_some() || n.kind() != "assignment_expression" {
+            return;
+        }
+        let (Some(left), Some(right)) = (
+            n.child_by_field_name("left"),
+            n.child_by_field_name("right"),
+        ) else {
+            return;
+        };
+        if !text(left, source).starts_with('*')
+            || left
+                .child_by_field_name("argument")
+                .map(|a| text(a, source))
+                .as_deref()
+                != Some(out)
+        {
+            return;
+        }
+        match right.kind() {
+            "null" | "null_pointer" | "number_literal" => return,
+            _ => {}
+        }
+        match root_name(right, source).as_deref() {
+            Some(name)
+                if name == base
+                    || name == out
+                    || matches!(name, "NULL" | "nullptr")
+                    || locals.iter().any(|l| l == name) => {}
+            Some(name) if params.iter().any(|p| p == name) => {
+                why = Some(format!(
+                    "writes the pointer behind `{out}` from `{name}`, and the bridge keeps it relative to `{base}`: one offset cannot name the other argument"
+                ));
+            }
+            _ => {
+                why = Some(format!(
+                    "writes the pointer behind `{out}` from an expression the bridge cannot follow: it keeps the pointer relative to `{base}`"
+                ));
+            }
+        }
+    });
+    why
+}
+
 fn classify_params(types: &[(String, Option<String>)]) -> Vec<Result<String, String>> {
     let mut out: Vec<Option<Result<String, String>>> = vec![None; types.len()];
     let lens = |out: &[Option<Result<String, String>>], i: usize| -> bool {
@@ -1407,6 +1540,25 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
                 ..Default::default()
             });
         }
+        // An out-pointer is one offset from one base string, so a body that writes it from a
+        // different argument cannot be represented: say so instead of generating a broken port.
+        if let Some(body) = node.child_by_field_name("body") {
+            let names: Vec<String> = params.iter().map(|p| p.name.clone()).collect();
+            let targets: Vec<(String, usize)> = params
+                .iter()
+                .filter_map(|p| {
+                    let target = p.ts_type.strip_prefix("outptr:")?.parse::<usize>().ok()?;
+                    Some((p.name.clone(), target))
+                })
+                .collect();
+            for (out, target) in targets {
+                if let Some(why) =
+                    outptr_write_reason(body, &out, &names[target], &names, source)
+                {
+                    blocker.get_or_insert(why);
+                }
+            }
+        }
         let ret = resolve_type(&ret);
         let returns = match ret.as_str() {
             "void" => "void".to_string(),
@@ -1908,6 +2060,25 @@ mod tests {
                 .unwrap()
                 .contains("pointer to a pointer")
         );
+    }
+
+    #[test]
+    fn an_out_pointer_written_from_another_argument_is_refused() {
+        let source = "int pick(const char *a, const char *b, const char **out) { *out = b + 1; return 0; }\n\
+            int tok(const char *s, const char *delim, const char **end) { *end = s + 1; return 0; }\n\
+            int clear(const char *s, const char **end) { *end = NULL; return 0; }\n";
+        let found = exports("t.c", source);
+        let pick = found.iter().find(|f| f.name == "pick").unwrap();
+        let why = pick.blocker.as_deref().unwrap_or_default();
+        assert!(
+            why.contains("from `b`") && why.contains("relative to `a`"),
+            "{why}"
+        );
+        let tok = found.iter().find(|f| f.name == "tok").unwrap();
+        assert!(tok.blocker.is_none(), "{:?}", tok.blocker);
+        assert_eq!(tok.params[2].ts_type, "outptr:0");
+        let clear = found.iter().find(|f| f.name == "clear").unwrap();
+        assert!(clear.blocker.is_none(), "{:?}", clear.blocker);
     }
 
     #[test]
