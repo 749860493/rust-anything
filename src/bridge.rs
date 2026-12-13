@@ -2880,7 +2880,6 @@ fn bridge_selected(opts: &Options, batch_flag: &str, function: Option<&str>) -> 
         crate::lang::csharp::use_shapes(&root);
     }
     let mut foreign = Vec::new();
-    let mut pending_foreign_classes = Vec::new();
     let mut php_functions = Vec::new();
     let csharp_alias_collisions = if lang == crate::lang::Lang::Csharp {
         crate::lang::csharp::discover_unit_alias_collisions(&root, &unit.files)
@@ -2945,7 +2944,19 @@ fn bridge_selected(opts: &Options, batch_flag: &str, function: Option<&str>) -> 
             } else {
                 foreign.extend(functions);
             }
-            pending_foreign_classes.extend(foreign_classes);
+            for class in foreign_classes {
+                match keep_reason(&opts.keep, &class.name)
+                    .or_else(|| class_reason(&class, &[], false))
+                {
+                    Some(reason) => js_only.push(JsOnly {
+                        name: class.name,
+                        file: class.file,
+                        line: class.line,
+                        reason: format!("class: {reason}"),
+                    }),
+                    None => classes.push(class),
+                }
+            }
             continue;
         }
         let types = types_in_scope_cached(&root, file, &text, &mut type_cache);
@@ -3007,20 +3018,6 @@ fn bridge_selected(opts: &Options, batch_flag: &str, function: Option<&str>) -> 
                 reason,
             }),
             None => exports.push(f),
-        }
-    }
-    // Keep functions before classes in the manifest, matching the bridge's export grouping.
-    for class in pending_foreign_classes {
-        match keep_reason(&opts.keep, &class.name)
-            .or_else(|| class_reason(&class, &[], false))
-        {
-            Some(reason) => js_only.push(JsOnly {
-                name: class.name,
-                file: class.file,
-                line: class.line,
-                reason: format!("class: {reason}"),
-            }),
-            None => classes.push(class),
         }
     }
     if lang == crate::lang::Lang::Php {
