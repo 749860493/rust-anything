@@ -2101,6 +2101,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_defined_type_from_a_custom_json_method_stays_in_go() {
+        let source = "package demo\n\n\
+                      type ID string\n\n\
+                      func (i ID) MarshalJSON() ([]byte, error) { return []byte(\"123\"), nil }\n\n\
+                      func Echo(id ID) ID { return id }\n";
+        let out = exports("x.go", source);
+        let echo = out.iter().find(|f| f.name == "Echo").unwrap();
+        let why = echo.blocker.as_deref().unwrap_or("");
+        assert!(why.contains("custom JSON"), "{why}");
+    }
+
+    #[test]
+    fn a_defined_type_behind_a_local_alias_waits_for_its_target() {
+        let source = "package demo\n\n\
+                      type A Alias\n\n\
+                      type Alias = Z\n\n\
+                      type Z string\n\n\
+                      func Use(a A) int { return 0 }\n";
+        let out = exports("x.go", source);
+        let use_fn = out.iter().find(|f| f.name == "Use").unwrap();
+        assert_eq!(use_fn.blocker, None, "{:?}", use_fn.blocker);
+        assert_eq!(use_fn.params[0].ts_type, "string");
+    }
+
+    #[test]
     fn same_file_aliases_and_defined_types_resolve() {
         let source = "package rows\n\n\
                       type Row = []int\n\
