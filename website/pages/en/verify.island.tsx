@@ -4,6 +4,7 @@ import { Head } from '../../components/landing/Home'
 import { messages } from '../../lib/i18n'
 import { localizedNav } from '../../lib/nav'
 import proof from '../../content/replay-proof.json'
+import sweeps from '../../content/three-rs-sweeps.json'
 import { REPO_URL } from '../../lib/site'
 
 const LOCALE = 'en'
@@ -179,6 +180,72 @@ const CHECKS = [
   ['Recordings and tests', 'Gate checks recording integrity and compares test and assertion counts against a saved baseline. Counts alone cannot establish that the same behavior is tested.'],
 ] as const
 
+const curveTrials = sweeps[0].sizes.map((size, index) => {
+  const rows = sweeps.map(run => run.result.rows[index])
+  const ratios = rows.map(row => row.speedup)
+  return {
+    size,
+    low: Math.min(...ratios),
+    high: Math.max(...ratios),
+    wins: rows.reduce((sum, row) => sum + row.wins, 0),
+    trials: rows.reduce((sum, row) => sum + row.samples.length, 0),
+  }
+})
+
+function CurveProof() {
+  return (
+    <section className="section" aria-labelledby="three-rs">
+      <div className="wrap">
+        <Head
+          id="three-rs"
+          title="When did batching beat JavaScript?"
+          desc="JavaScript won all 15 scalar comparisons in our Three-rs math port. We tried a custom Rust batch on 600 curves. On one Apple M4, all three runs found the first sustained win at 50 curves per call."
+          locale={LOCALE}
+        />
+        <div className="panel vs-panel">
+          <table className="vs curve-trials" aria-label="Rust batch throughput relative to Three.js">
+            <thead>
+              <tr>
+                <th scope="col">Curves per call</th>
+                <th scope="col">Throughput vs JS</th>
+                <th scope="col">Rust wins</th>
+              </tr>
+            </thead>
+            <tbody>
+              {curveTrials.map(({ size, low, high, wins, trials }) => (
+                <tr key={size}>
+                  <th scope="row">{size}</th>
+                  <td data-label="Throughput vs JS">
+                    {low.toFixed(2)}–{high.toFixed(2)}×
+                    <span className="curve-scale" aria-hidden="true">
+                      <span style={{ width: `${Math.min(low / 1.5, 1) * 100}%` }} />
+                    </span>
+                  </td>
+                  <td data-label="Rust wins">{wins} / {trials}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p className="vs-more">
+          Each range spans three runs of five paired trials. The bar shows the lowest median speedup.
+          The tick marks 1×, where JS and Rust tie. A sustained win requires at least four faster
+          trials out of five and a median speedup of 1.05× or more at that size and every larger size tested.
+        </p>
+        <p className="vs-more">
+          Each trial includes packing the inputs and checking every result. This custom Node addon
+          uses the isolated math modules. Browser rendering and end-to-end app performance are outside this test.
+        </p>
+        <p className="vs-more">
+          <a href={`${REPO_URL}/tree/main/docs/examples/three-rs`}>Reproduce the experiment</a>
+          {' · '}<a href={`${REPO_URL}/blob/main/website/content/three-rs-sweeps.json`}>All 150 timing pairs</a>
+          {' · '}<a href="/docs/concepts/bench#find-a-batch-size">Test a generated batch</a>
+        </p>
+      </div>
+    </section>
+  )
+}
+
 export default function Verify() {
   const m = messages(LOCALE)
   return (
@@ -255,6 +322,8 @@ export default function Verify() {
             </div>
           </div>
         </section>
+
+        <CurveProof />
 
         <section className="section" aria-labelledby="gate">
           <div className="wrap">

@@ -1201,6 +1201,8 @@ fn tool_schemas() -> Value {
                 "explain": { "type": "boolean", "description": "Say per function which dominates (the original, the port alone or the crossing) and what to do about it." },
                 "counts": { "type": "boolean", "description": "Count the port's heap allocations per call and, for TS/JS, the original's calls into regex, Date, JSON, Intl and locale functions per call." },
                 "instructions": { "type": "boolean", "description": "Count the port's instructions per call with valgrind's callgrind (Linux)." },
+                "batch_sweep": { "type": "string", "description": "For one JS/TS N-API export with a generated batch, time the recording across sizes. Returns paired trials and the smallest sustained win, or null. Separate from ordinary bench options and activation." },
+                "batch_sizes": { "type": "string", "description": "Up to 16 comma-separated sizes for batch_sweep, such as 1,2,5,10. Default steps through 1/2/5 multiples to the recording size." },
                 "baseline": { "type": "boolean", "description": "Time the original alone, before there is a port (TS/JS; nothing is built)." },
             }, "required": ["crate"] },
         },
@@ -2106,7 +2108,7 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             let crate_dir = path("crate")?;
             let resolve_from = opt_path("resolve_from")?;
             let node_args = strings("node_args")?;
-            let report = crate::bench::run(&crate::bench::Options {
+            let options = crate::bench::Options {
                 bench: harness::BenchOptions {
                     crate_dir: &crate_dir,
                     min_ms,
@@ -2117,7 +2119,24 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 counts: opt_bool(args, "counts")?.unwrap_or(false),
                 instructions: opt_bool(args, "instructions")?.unwrap_or(false),
                 baseline: opt_bool(args, "baseline")?.unwrap_or(false),
-            })?;
+            };
+            let sizes = opt_string(args, "batch_sizes")?;
+            if let Some(function) = opt_string(args, "batch_sweep")? {
+                anyhow::ensure!(
+                    !(options.explain
+                        || options.counts
+                        || options.instructions
+                        || options.baseline),
+                    "batch_sweep cannot be combined with explain, counts, instructions or baseline"
+                );
+                return Ok(serde_json::to_value(harness::sweep::run(
+                    &options.bench,
+                    &function,
+                    sizes.as_deref(),
+                )?)?);
+            }
+            anyhow::ensure!(sizes.is_none(), "batch_sizes requires batch_sweep");
+            let report = crate::bench::run(&options)?;
             let mut value = serde_json::to_value(&report)?;
             if report.baseline.is_empty() {
                 let lang = bridge::Manifest::load(&crate_dir)

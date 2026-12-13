@@ -433,6 +433,12 @@ enum Cmd {
         /// Count the port's instructions per call with valgrind's callgrind (Linux).
         #[arg(long)]
         instructions: bool,
+        /// Find the smallest tested batch that consistently beats JS for this N-API export.
+        #[arg(long, value_name = "FUNCTION", conflicts_with_all = ["explain", "counts", "instructions", "baseline"])]
+        batch_sweep: Option<String>,
+        /// Comma-separated sizes for a sweep, e.g. 1,2,5,10 (default: 1/2/5 steps through the recording).
+        #[arg(long, requires = "batch_sweep")]
+        batch_sizes: Option<String>,
         /// Time the original alone, before there is a port (TS/JS; nothing is built).
         #[arg(long)]
         baseline: bool,
@@ -2814,14 +2820,28 @@ fn run() -> Result<ExitCode> {
             counts,
             instructions,
             baseline,
+            batch_sweep,
+            batch_sizes,
         } => {
+            let bench = harness::BenchOptions {
+                crate_dir: &crate_dir,
+                min_ms,
+                resolve_from: resolve_from.as_deref(),
+                node_args: &node_args,
+            };
+            if let Some(function) = batch_sweep {
+                let report = harness::sweep::run(&bench, &function, batch_sizes.as_deref())?;
+                if json {
+                    say!("{}", serde_json::to_string_pretty(&report)?);
+                } else {
+                    for line in report.lines() {
+                        say!("{line}");
+                    }
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
             let report = rust_anything::bench::run(&rust_anything::bench::Options {
-                bench: harness::BenchOptions {
-                    crate_dir: &crate_dir,
-                    min_ms,
-                    resolve_from: resolve_from.as_deref(),
-                    node_args: &node_args,
-                },
+                bench,
                 explain,
                 counts,
                 instructions,

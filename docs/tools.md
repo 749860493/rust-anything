@@ -242,6 +242,8 @@ Runs the original's code or commands.
 | `explain` | boolean |  | Say per function which dominates (the original, the port alone or the crossing) and what to do about it. |
 | `counts` | boolean |  | Count the port's heap allocations per call and, for TS/JS, the original's calls into regex, Date, JSON, Intl and locale functions per call. |
 | `instructions` | boolean |  | Count the port's instructions per call with valgrind's callgrind (Linux). |
+| `batch_sweep` | string |  | For one JS/TS N-API export with a generated batch, time the recording across sizes. Returns paired trials and the smallest sustained win, or null. Separate from ordinary bench options and activation. |
+| `batch_sizes` | string |  | Up to 16 comma-separated sizes for batch_sweep, such as 1,2,5,10. Default steps through 1/2/5 multiples to the recording size. |
 | `baseline` | boolean |  | Time the original alone, before there is a port (TS/JS; nothing is built). |
 
 ## Fuzz port against original

@@ -11,6 +11,24 @@ deliberate mistakes, `confidence` to review the evidence and `next` to choose a
 follow-up. The [Three-rs walkthrough](https://github.com/erkamyaman/rust-anything/blob/main/docs/examples/three-rs/README.md)
 shows how 504 extra inputs caught 63 mismatches in a deliberately changed port.
 
+### When does a Rust batch beat JavaScript?
+
+`rust-anything bench <crate> --batch-sweep <function>` now tests a generated N-API
+batch against the original JS/TS function. Each size gets five paired trials.
+Both sides must match every selected result. The sweep includes allocation,
+packing and readback. It recommends the smallest tested size that keeps
+winning at every larger size tested, or reports no sustained win.
+
+Use `--batch-sizes 1,2,5,10` to choose sizes and `--json` to see the raw pairs.
+MCP users can set `batch_sweep` and `batch_sizes`. This experiment leaves
+the saved scalar benchmark and activation decision unchanged.
+
+On one M4, JS won all 15 scalar comparisons in a Three-rs math port. In a
+separate experiment on 600 curves, a custom packed Rust export won 2 of 15
+paired trials at 20 curves per call and 14 of 15 at 50. All three sweeps
+picked 50. [See the raw results](https://rustanything.ai/verify#three-rs)
+and [try it on your own port](https://rustanything.ai/docs/concepts/bench#find-a-batch-size).
+
 ### Upgrading from 5.x
 
 - Re-run a full replay and gate to refresh old local evidence. Review any count-only
@@ -43,7 +61,7 @@ shows how 504 extra inputs caught 63 mismatches in a deliberately changed port.
   cases when cleanup fails.
 - [Raúl Jiménez](https://github.com/Elecash) audited the agent guides and added
   [SkillUnit](https://skillunit.dev) checks for the sections most likely to fall
-  behind the CLI. The 15 checked sections include the verification commands.
+  behind the CLI. The 16 checked sections include the verification and batch commands.
 - See the [bridge audit](https://github.com/erkamyaman/rust-anything/blob/main/docs/batch-2026-12/README.md)
   for the original reports and reproduction commands.
 

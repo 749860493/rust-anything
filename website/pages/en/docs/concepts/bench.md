@@ -15,6 +15,49 @@ Follow the verdict. Do not ship a port that makes callers slower without saying 
 
 `bench` saves its rows in `.rust-anything/last-bench.json`, stamped with the port version. A budget in the crate's `gate-settings.json` (`{"budgets": {"slugify": {"max_times_original": 1.5}}}`) then makes `gate` fail when the port is slower than allowed. See [Gate](/docs/concepts/gate#budgets).
 
+## Find a batch size
+
+For a trusted JS/TS N-API port with a [generated batch](/docs/concepts/batches),
+measure how many items it takes to beat a loop over the original. For example,
+if you built a batch for `score:text`, run the following in the crate directory.
+
+```sh
+rust-anything bench --batch-sweep score
+rust-anything bench --batch-sweep score --batch-sizes 1,2,5,10,20 --json
+```
+
+The report names the JavaScript baseline in `original_file`. The sweep imports
+that source file from the bridge manifest. If you recorded a compiled entry
+point with `record --module`, verify that the reported file is the one you
+want to time.
+
+The sweep needs a current build and a fingerprinted recording. It uses all calls
+to the selected function in recorded order. Only the batch parameter can vary.
+Supply every argument, use numbers, booleans or strings, and keep only successful
+calls without side effects. If `score(text, query)` varies both parameters, create
+a separate benchmark fixture with a fixed query. For example, use
+`record --count 0 --inputs calls.jsonl` in a **separate test crate** to avoid
+overwriting the main verification recording.
+
+- The default sizes follow 1, 2, 5, 10, 20, 50 and so on, ending with the full recording.
+  You can request up to 16 distinct sizes within the case count. Every pass includes
+  the final partial batch. The `tail` column gives its length, or zero for an exact fit.
+- Both paths check each result against the recording with `Object.is`, including
+  during timing. A mismatch stops the sweep. Each Rust chunk pays for input packing,
+  constructing the batch and reading the results. An index reused across queries
+  needs its own benchmark.
+- Five paired trials alternate which path runs first. `--min-ms` sets total measured
+  time per side and size, split across those trials. The two timing columns are
+  medians in nanoseconds per item. Speedup is the median of the five paired ratios.
+- A recommendation requires at least four wins and a median speedup of at least
+  1.05× at that size and every larger tested size. This heuristic applies only to
+  the tested inputs, sizes and machine. `recommended_size` is `null` when none qualify.
+
+The MCP `bench` tool accepts `batch_sweep` and `batch_sizes`. This experiment leaves
+the saved scalar timings and activation decision unchanged. See the
+[Three-rs example](/verify#three-rs) for a custom five-parameter batch using the
+same timing algorithm.
+
 ## Why a port can be slower
 
 A port called once per item pays the bridge once per item. What decides it:

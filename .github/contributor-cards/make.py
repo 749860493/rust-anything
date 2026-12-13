@@ -96,6 +96,7 @@ def render_cards(s, out, lang="en"):
     for theme in ("dark", "light"):
         page_html = tpl
         fill = dict(s, **labels(s, lang), theme=theme, logo="file://" + LOGO, avatar="file://" + avatar,
+                    barca_crest="file://" + os.path.join(HERE, "fc-barcelona.png"),
                     name=html.escape(s["name"]), login=html.escape(s["login"]))
         for k, v in fill.items():
             page_html = page_html.replace("{{" + k + "}}", str(v))
