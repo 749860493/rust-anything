@@ -6,6 +6,7 @@ RAW = f"https://raw.githubusercontent.com/{REPO}/contributors"
 HOME = f"https://github.com/{REPO}"
 TIER_ZH = {"Maintainer": "维护者", "Top contributor": "顶级贡献者", "Core contributor": "核心贡献者", "Contributor": "贡献者"}
 EXTRA = {
+    "Elecash": "Moltes gràcies, Raúl! Amb [SkillUnit](https://skillunit.dev) podem comprovar que els exemples de la guia continuen funcionant quan canvia la CLI. [L’auditoria](https://github.com/erkamyaman/rust-anything/pull/2321) i [les proves](https://github.com/erkamyaman/rust-anything/pull/2323) van de bracet.",
     "XiaoBinGan": "Thank you, Alben, for the [Juejin article](https://juejin.cn/post/7713510606993571875) too. It explains the project better than we do.",
 }
 

@@ -65,6 +65,14 @@ L = {
         stars="estrelas no repositório", date="%d/%m/%Y", work_pr="{n} pull requests mergeados", work_commit="{n} commits",
         cap="Contribuo com o Rust Anything: {work}, #{rank} de {total} contribuidores. O Rust Anything migra seu app para Rust e prova que a versão migrada se comporta exatamente como a original.",
     ),
+    "ca": dict(
+        name="Català", html="ca", cards="**Targetes en català** (en versió clara i fosca)", cap_h="**Text per compartir**",
+        tiers={"Maintainer": "Responsable del projecte", "Top contributor": "Col·laborador destacat", "Core contributor": "Col·laborador principal", "Contributor": "Col·laborador"},
+        claim_pr="PR integrades a Rust Anything · <b>{n}</b>", claim_commit="Commits a Rust Anything · <b>{n}</b>",
+        maint="Creador i responsable de Rust Anything", rank="de {total} col·laboradors", added="línies afegides", since="primera integració",
+        stars="estrelles a GitHub", date="%d/%m/%Y", work_pr="PR integrades · {n}", work_commit="Commits · {n}",
+        cap="Col·laboro amb Rust Anything. {work}. Ocupo el lloc {rank} entre {total} col·laboradors. L’eina compara el codi original i la versió en Rust amb les mateixes entrades i mostra on difereixen els resultats.",
+    ),
     "es": dict(
         name="Español", html="es", cards="**Tarjetas en español** (oscura y clara, descárgalas y compártelas en tus redes):", cap_h="**Texto en español:**",
         tiers={"Maintainer": "Mantenedor", "Top contributor": "Contribuidor destacado", "Core contributor": "Contribuidor principal", "Contributor": "Contribuidor"},
