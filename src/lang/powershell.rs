@@ -31,41 +31,70 @@ fn without_comments(text: &str) -> String {
         Code,
         Single,
         Double,
+        SmartSingle,
+        SmartDouble,
+        SingleHere,
+        DoubleHere,
         Block,
     }
+    let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
     let mut state = State::Code;
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
         match state {
-            State::Code => match c {
-                '#' => {
-                    for n in chars.by_ref() {
-                        if n == '\n' {
-                            out.push('\n');
-                            break;
-                        }
+            State::Code => {
+                if c == '#' {
+                    while i < chars.len() && chars[i] != '\n' {
+                        i += 1;
                     }
-                }
-                '<' if chars.peek() == Some(&'#') => {
-                    chars.next();
+                    if i < chars.len() {
+                        out.push('\n');
+                    }
+                } else if c == '<' && chars.get(i + 1) == Some(&'#') {
+                    i += 2;
                     state = State::Block;
-                }
-                '\'' => {
+                    continue;
+                } else if c == '@' && matches!(chars.get(i + 1), Some('\'' | '"')) {
+                    let quote = chars[i + 1];
+                    let mut next = i + 2;
+                    if chars.get(next) == Some(&'\r') {
+                        next += 1;
+                    }
+                    if chars.get(next) == Some(&'\n') {
+                        out.push('\n');
+                        i = next + 1;
+                        state = if quote == '\'' {
+                            State::SingleHere
+                        } else {
+                            State::DoubleHere
+                        };
+                        continue;
+                    }
+                    out.push(c);
+                } else if c == '\'' {
                     out.push(c);
                     state = State::Single;
-                }
-                '"' => {
+                } else if c == '"' {
                     out.push(c);
                     state = State::Double;
+                } else if matches!(c, '\u{2018}' | '\u{2019}') {
+                    out.push(c);
+                    state = State::SmartSingle;
+                } else if matches!(c, '\u{201c}' | '\u{201d}') {
+                    out.push(c);
+                    state = State::SmartDouble;
+                } else {
+                    out.push(c);
                 }
-                _ => out.push(c),
-            },
+            }
             State::Single => {
                 out.push(c);
                 if c == '\'' {
-                    if chars.peek() == Some(&'\'') {
-                        out.push(chars.next().expect("peeked"));
+                    if chars.get(i + 1) == Some(&'\'') {
+                        out.push('\'');
+                        i += 1;
                     } else {
                         state = State::Code;
                     }
@@ -73,31 +102,59 @@ fn without_comments(text: &str) -> String {
             }
             State::Double => {
                 out.push(c);
-                match c {
-                    '`' => {
-                        if let Some(n) = chars.next() {
-                            out.push(n);
-                        }
+                if c == '`' {
+                    if let Some(&n) = chars.get(i + 1) {
+                        out.push(n);
+                        i += 1;
                     }
-                    '"' => {
-                        if chars.peek() == Some(&'"') {
-                            out.push(chars.next().expect("peeked"));
-                        } else {
-                            state = State::Code;
-                        }
+                } else if c == '"' {
+                    if chars.get(i + 1) == Some(&'"') {
+                        out.push('"');
+                        i += 1;
+                    } else {
+                        state = State::Code;
                     }
-                    _ => {}
+                }
+            }
+            State::SmartSingle => {
+                out.push(c);
+                if matches!(c, '\u{2018}' | '\u{2019}') {
+                    state = State::Code;
+                }
+            }
+            State::SmartDouble => {
+                out.push(c);
+                if c == '`' {
+                    if let Some(&n) = chars.get(i + 1) {
+                        out.push(n);
+                        i += 1;
+                    }
+                } else if matches!(c, '\u{201c}' | '\u{201d}') {
+                    state = State::Code;
+                }
+            }
+            State::SingleHere | State::DoubleHere => {
+                out.push(c);
+                let close = if state == State::SingleHere { '\'' } else { '"' };
+                if c == close
+                    && chars.get(i + 1) == Some(&'@')
+                    && (i == 0 || chars[i - 1] == '\n')
+                {
+                    out.push('@');
+                    i += 1;
+                    state = State::Code;
                 }
             }
             State::Block => {
-                if c == '#' && chars.peek() == Some(&'>') {
-                    chars.next();
+                if c == '#' && chars.get(i + 1) == Some(&'>') {
+                    i += 1;
                     state = State::Code;
                 } else if c == '\n' {
                     out.push('\n');
                 }
             }
         }
+        i += 1;
     }
     out
 }
@@ -1234,6 +1291,24 @@ mod tests {
     #[test]
     fn a_commented_manifest_line_does_not_replace_the_real_list() {
         let text = "@{\n    ModuleVersion = '1.0'\n    # RequiredModules = @('OldModule')\n    <# RequiredModules = @('BlockModule') #>\n    RequiredModules = @('Pester')\n}\n";
+        assert_eq!(required_modules(text), ["Pester"]);
+    }
+
+    #[test]
+    fn smart_quotes_hide_a_comment_after_an_apostrophe() {
+        let text = "@{\n    ModuleVersion = '1.0'\n    Description = \u{201c}Bob's module\u{201d}\n    RequiredModules = @(\n        # 'OldModule'\n        'Pester'\n    )\n}\n";
+        assert_eq!(required_modules(text), ["Pester"]);
+    }
+
+    #[test]
+    fn a_here_string_hides_a_comment_after_an_apostrophe() {
+        let text = "@{\n    ModuleVersion = '1.0'\n    Description = @'\nIt's useful.\n'@\n    RequiredModules = @(\n        'Pester',\n        # 'OldModule'\n        'PSReadLine'\n    )\n}\n";
+        assert_eq!(required_modules(text), ["Pester", "PSReadLine"]);
+    }
+
+    #[test]
+    fn a_double_here_string_keeps_quotes_literal() {
+        let text = "@{\n    ModuleVersion = '1.0'\n    Description = @\"\nA \u{201c}quoted\u{201d} \"value\".\n\"@\n    RequiredModules = @(\n        # 'OldModule'\n        'Pester'\n    )\n}\n";
         assert_eq!(required_modules(text), ["Pester"]);
     }
 
