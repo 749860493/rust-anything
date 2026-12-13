@@ -379,3 +379,69 @@ fn structs_by_value_and_pointers_into_strings_cross_the_c_bridge() {
     );
     std::fs::remove_dir_all(&repo).unwrap();
 }
+
+#[test]
+fn a_packed_struct_stays_in_c() {
+    let dir = std::env::temp_dir().join(format!("ra-c-packed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("p.h"),
+        "#pragma pack(push, 1)\ntypedef struct Packed { char tag; int value; } Packed;\n#pragma pack(pop)\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("p.c"),
+        "#include \"p.h\"\nint tag_of(Packed p) { return p.tag; }\n",
+    )
+    .unwrap();
+    rust_anything::lang::c::use_typedefs(&dir);
+    let source = std::fs::read_to_string(dir.join("p.c")).unwrap();
+    let fns = rust_anything::lang::c::exports("p.c", &source);
+    let why = fns
+        .iter()
+        .find(|f| f.name == "tag_of")
+        .expect("tag_of is exported")
+        .blocker
+        .clone()
+        .unwrap_or_default();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(why.contains("packed struct"), "{why}");
+    assert!(why.contains("layout"), "{why}");
+}
+
+#[test]
+fn a_struct_name_defined_twice_with_different_fields_is_refused() {
+    let dir = std::env::temp_dir().join(format!("ra-c-dup-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("a")).unwrap();
+    std::fs::create_dir_all(dir.join("b")).unwrap();
+    std::fs::write(
+        dir.join("a/one.h"),
+        "typedef struct Item { int x; } Item;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("b/two.h"),
+        "typedef struct Item { double x; double y; } Item;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("unit.c"),
+        "#include \"a/one.h\"\nint take(Item i) { return i.x; }\n",
+    )
+    .unwrap();
+    rust_anything::lang::c::use_typedefs(&dir);
+    let source = std::fs::read_to_string(dir.join("unit.c")).unwrap();
+    let fns = rust_anything::lang::c::exports("unit.c", &source);
+    let why = fns
+        .iter()
+        .find(|f| f.name == "take")
+        .expect("take is exported")
+        .blocker
+        .clone()
+        .unwrap_or_default();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(why.contains("defined twice"), "{why}");
+    assert!(why.contains("different fields"), "{why}");
+}

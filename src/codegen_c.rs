@@ -447,6 +447,12 @@ pub fn lib_rs(m: &Manifest, port: &str) -> String {
     let any_buffer = all().any(|k| k == CKind::Buffer);
     let any_out = all().any(|k| k == CKind::Out);
     let any_outptr = all().any(|k| matches!(k, CKind::OutPtr(_)));
+    let any_str_base = m.exports.iter().any(|f| {
+        f.params.iter().any(|p| match kind(p) {
+            CKind::OutPtr(i) => kind(&f.params[i]) == CKind::Str,
+            _ => false,
+        })
+    });
     let any_len = all().any(|k| matches!(k, CKind::Len(_)));
     let mut out = format!(
         "//! C ABI for `{}`: drop-in replacements with the original names and signatures, generated\n\
@@ -538,24 +544,58 @@ pub fn lib_rs(m: &Manifest, port: &str) -> String {
 "#,
             );
         }
+        if any_str_base {
+            out.push_str(
+                r#"
+    /// The byte length of a C string an out-pointer is resolved against.
+    pub(super) fn str_len(ptr: *const std::ffi::c_char) -> usize {
+        if ptr.is_null() {
+            return 0;
+        }
+
+        // SAFETY: the C API passes NULL or a NUL-terminated string valid for the call.
+        unsafe { std::ffi::CStr::from_ptr(ptr) }.to_bytes().len()
+    }
+"#,
+            );
+        }
         if any_outptr {
             out.push_str(
                 r#"
-    /// Where the pointer behind `slot` points, as an offset from `base`: `None` for a `NULL`
-    /// `slot`, `Some(None)` when it holds `NULL`.
-    pub(super) fn offset_in<T>(slot: *mut *const T, base: *const u8) -> Option<Option<usize>> {
+    /// Where the pointer behind `slot` points, as an offset from `base`, when it points into
+    /// `base..base+len` (one past the last byte is allowed): `None` for a `NULL` slot or a
+    /// pointer outside the string, `Some(None)` when it holds `NULL`.
+    pub(super) fn offset_in<T>(
+        slot: *mut *const T,
+        base: *const u8,
+        len: usize,
+    ) -> Option<Option<usize>> {
         // SAFETY: the C API passes NULL or a valid, aligned pointer to a pointer, used by nothing
         // else during the call; NULL is handled by `as_ref`.
         let target = unsafe { slot.as_ref() }?;
-        Some((!target.is_null()).then(|| target.addr().wrapping_sub(base.addr())))
+        if target.is_null() {
+            return Some(None);
+        }
+        let from = base.addr();
+        let at = target.addr();
+        (at >= from && at <= from.saturating_add(len)).then(|| Some(at - from))
     }
 
     /// Points the pointer behind `slot` at `offset` bytes into `base` (`NULL` for `None`); a
-    /// `NULL` `slot` is left alone.
-    pub(super) fn set_offset<T>(slot: *mut *const T, base: *const u8, offset: Option<Option<usize>>) {
+    /// `NULL` `slot`, and an offset past the string, leave the pointer alone.
+    pub(super) fn set_offset<T>(
+        slot: *mut *const T,
+        base: *const u8,
+        len: usize,
+        offset: Option<Option<usize>>,
+    ) {
         // SAFETY: as in `offset_in`.
         if let (Some(target), Some(offset)) = (unsafe { slot.as_mut() }, offset) {
-            *target = offset.map_or(std::ptr::null(), |o| base.wrapping_add(o).cast());
+            match offset {
+                Some(o) if o <= len => *target = base.wrapping_add(o).cast(),
+                Some(_) => {}
+                None => *target = std::ptr::null(),
+            }
         }
     }
 "#,
@@ -645,18 +685,24 @@ pub fn lib_rs(m: &Manifest, port: &str) -> String {
             }
             None => call,
         };
-        let outptrs: Vec<(String, String)> = f
+        let outptrs: Vec<(String, String, String)> = f
             .params
             .iter()
             .filter_map(|p| match kind(p) {
                 CKind::OutPtr(i) => {
-                    let base = ident(&f.params[i].name);
-                    let base = if kind(&f.params[i]) == CKind::Buffer {
+                    let target = &f.params[i];
+                    let base = ident(&target.name);
+                    let len = if kind(target) == CKind::Str {
+                        format!("crate::__rust_anything_c_abi::str_len({base})")
+                    } else {
+                        len_of(i)
+                    };
+                    let base = if kind(target) == CKind::Buffer {
                         format!("{base}.cast::<u8>().cast_const()")
                     } else {
                         format!("{base}.cast::<u8>()")
                     };
-                    Some((ident(&p.name), base))
+                    Some((ident(&p.name), base, len))
                 }
                 _ => None,
             })
@@ -666,18 +712,18 @@ pub fn lib_rs(m: &Manifest, port: &str) -> String {
         } else {
             let before: String = outptrs
                 .iter()
-                .map(|(name, base)| {
+                .map(|(name, base, len)| {
                     format!(
-                        "let mut {}_offset = crate::__rust_anything_c_abi::offset_in({name}, {base});\n    ",
+                        "let mut {}_offset = crate::__rust_anything_c_abi::offset_in({name}, {base}, {len});\n    ",
                         name.trim_start_matches("r#")
                     )
                 })
                 .collect();
             let after: String = outptrs
                 .iter()
-                .map(|(name, base)| {
+                .map(|(name, base, len)| {
                     format!(
-                        "\n    crate::__rust_anything_c_abi::set_offset({name}, {base}, {}_offset);",
+                        "\n    crate::__rust_anything_c_abi::set_offset({name}, {base}, {len}, {}_offset);",
                         name.trim_start_matches("r#")
                     )
                 })
