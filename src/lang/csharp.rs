@@ -2043,7 +2043,8 @@ fn collect(
 }
 
 /// Whether a parameter's default can be copied into the wrapper as it is written: a number (a
-/// negative one too), a string, a char, `true`, `false`, `null` or `default`.
+/// negative one too), a string, a char, `true`, `false`, `null`, `default`, or a constant of a
+/// built-in type such as `int.MaxValue`.
 fn literal_default(node: Node) -> bool {
     match node.kind() {
         "integer_literal"
@@ -2064,6 +2065,14 @@ fn literal_default(node: Node) -> bool {
                 && node
                     .child(0)
                     .is_some_and(|op| matches!(op.kind(), "-" | "+"))
+        }
+        // `int.MaxValue` is a constant of a built-in type, so the wrapper can see it
+        // too. `System.Int32.MaxValue` and a constant of the original class stay out.
+        "member_access_expression" => {
+            let operand = named_children(node);
+            operand.len() == 2
+                && operand[0].kind() == "predefined_type"
+                && operand[1].kind() == "identifier"
         }
         _ => false,
     }
@@ -3386,6 +3395,8 @@ mod tests {
                    public static int Twice(int n = Width * 2) => n;\n\
                    public static string Name(string @event, int @params = 0) => @event;\n\
                    public static string Lit(int n = 0, string s = \"a\", bool b = false, double d = -1.5, int m = -3, string? t = null, int z = default, long l = 10L, string v = @\"x\\y\") => s;\n\
+                   public static int Caps(int n = 0, int max = int.MaxValue, long min = long.MinValue, byte b = byte.MaxValue) => n;\n\
+                   public static int Sys(int n = System.Int32.MaxValue) => n;\n\
                    public static int Typed(int n = default(int)) => n;\n\
                    public static int Hidden(System.Collections.Generic.List<int> xs = default(Inner)) => 1;\n\
                    }\n";
@@ -3414,6 +3425,14 @@ mod tests {
         );
         assert_eq!(blocker("Name"), None);
         assert_eq!(blocker("Lit"), None);
+        assert_eq!(blocker("Caps"), None);
+        assert!(
+            blocker("Sys")
+                .as_deref()
+                .is_some_and(|b| b.contains("`System.Int32.MaxValue`")),
+            "{:?}",
+            blocker("Sys")
+        );
         assert_eq!(blocker("Typed"), None);
         assert!(
             blocker("Hidden")
