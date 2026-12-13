@@ -3155,10 +3155,18 @@ fn shadow_and_replay_do_not_treat_live_values_as_patterns() {
         .replace(
             r#"res.setHeader("x-note", "vCHANGED");"#,
             r#"res.setHeader("x-note", "vCHANGED");
+            res.setHeader("x-debug", "optional");
             res.setHeader("x-extra", "private-header-value");"#,
         );
     std::fs::write(repo.join("changed.js"), build).unwrap();
     record(&repo, "node server.js", false);
+    let hello = app::cases_dir(&repo).join("http/example-001-get-hello.toml");
+    let saved = std::fs::read_to_string(&hello).unwrap();
+    std::fs::write(
+        &hello,
+        saved.replace("optional_headers = []", r#"optional_headers = ["x-debug"]"#),
+    )
+    .unwrap();
     assert!(replay(&repo, Some("node server.js")).failures.is_empty());
     let changed = replay(&repo, Some("node changed.js"));
     let port = common::fixed_port();

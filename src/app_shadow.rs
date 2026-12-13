@@ -1,7 +1,6 @@
 //! A shadow proxy always returns the original answer. It compares selected requests
 //! with the build and logs differences as shapes. Use disposable state for both sides.
 
-use std::collections::BTreeSet;
 use std::io::Write;
 use std::net::{SocketAddr, TcpListener, ToSocketAddrs};
 use std::path::{Path, PathBuf};
@@ -108,7 +107,7 @@ fn shape(field: impl Into<String>, mut at: At) -> Problem {
 /// names, where the body first differs and its size.
 fn compare(
     norm: &Normalizers,
-    noisy: &BTreeSet<String>,
+    rules: &http::ShadowHeaders,
     original: &Resp,
     build: &Resp,
 ) -> Vec<Problem> {
@@ -120,12 +119,12 @@ fn compare(
         ));
     }
     for (k, expected) in &original.headers {
-        if http::never_compared(k) {
+        if http::never_compared(k) || rules.optional.contains(k) {
             continue;
         }
         let at = match build.headers.get(k) {
             None => At::new("missing key"),
-            Some(_) if noisy.contains(k) || http::presence_only(k) => continue,
+            Some(_) if rules.noisy.contains(k) || http::presence_only(k) => continue,
             Some(actual) => {
                 let (e, a) = (norm.apply(expected), norm.apply(actual));
                 let same = if k == "content-type" {
@@ -142,7 +141,10 @@ fn compare(
         problems.push(shape(format!("header {k}"), at));
     }
     for k in build.headers.keys() {
-        if !http::never_compared(k) && !original.headers.contains_key(k) {
+        if !http::never_compared(k)
+            && !rules.optional.contains(k)
+            && !original.headers.contains_key(k)
+        {
             problems.push(shape(format!("header {k}"), At::new("extra key")));
         }
     }
@@ -234,8 +236,8 @@ pub fn shadow_slice(
         app::CONFIG_FILE
     );
     let timeout = Duration::from_secs(timeout_secs);
-    let noisy = http::noisy_headers(&repo);
-    let none = BTreeSet::new();
+    let headers = http::shadow_headers(&repo);
+    let none = http::ShadowHeaders::default();
     let ready = http::ready_timeout(&http_config);
 
     let listener = TcpListener::bind(("127.0.0.1", opts.listen.unwrap_or(0)))
@@ -339,7 +341,7 @@ pub fn shadow_slice(
                 let problems = match http::exchange(build.addr, &req, timeout) {
                     Ok((built, _)) => {
                         outcome.compared += 1;
-                        let route = noisy
+                        let route = headers
                             .get(&req.method)
                             .and_then(|paths| paths.get(&req.path));
                         compare(&norm, route.unwrap_or(&none), &answer, &built)
@@ -457,7 +459,7 @@ mod tests {
     #[test]
     fn answers_compare_by_status_headers_and_body_as_shapes() {
         let norm = Normalizers::new(&config(&["timestamps"])).unwrap();
-        let none = BTreeSet::new();
+        let none = http::ShadowHeaders::default();
         let a = resp(
             200,
             &[
@@ -492,7 +494,7 @@ mod tests {
     #[test]
     fn shadow_skips_the_headers_replay_skips_and_checks_tags_by_presence() {
         let norm = Normalizers::new(&config(&[])).unwrap();
-        let none = BTreeSet::new();
+        let none = http::ShadowHeaders::default();
         let original = resp(
             200,
             &[
@@ -520,7 +522,7 @@ mod tests {
     #[test]
     fn json_body_mismatch_hashes_quoted_keys_in_path_detail_and_groups() {
         let norm = Normalizers::new(&config(&[])).unwrap();
-        let none = BTreeSet::new();
+        let none = http::ShadowHeaders::default();
         let original = resp(
             200,
             &[("content-type", "application/json")],
@@ -563,12 +565,33 @@ mod tests {
     #[test]
     fn a_header_the_original_varied_on_is_checked_for_presence_only() {
         let norm = Normalizers::new(&config(&[])).unwrap();
-        let noisy: BTreeSet<String> = ["set-cookie".to_string()].into();
+        let noisy = http::ShadowHeaders {
+            noisy: ["set-cookie".to_string()].into(),
+            ..Default::default()
+        };
         let a = resp(200, &[("set-cookie", "id=1")], "");
         assert!(compare(&norm, &noisy, &a, &resp(200, &[("set-cookie", "id=2")], "")).is_empty());
         assert_eq!(
             fields(&compare(&norm, &noisy, &a, &resp(200, &[], ""))),
             ["header set-cookie"]
+        );
+    }
+
+    #[test]
+    fn optional_header_can_be_absent_from_either_response() {
+        let norm = Normalizers::new(&config(&[])).unwrap();
+        let rules = http::ShadowHeaders {
+            optional: ["x-debug".to_string()].into(),
+            ..Default::default()
+        };
+        let one = resp(200, &[("x-debug", "abc")], "");
+        let two = resp(200, &[], "");
+        assert!(compare(&norm, &rules, &one, &two).is_empty());
+        assert!(compare(&norm, &rules, &two, &one).is_empty());
+        let other = resp(200, &[("x-extra", "abc")], "");
+        assert_eq!(
+            fields(&compare(&norm, &rules, &one, &other)),
+            ["header x-extra"]
         );
     }
 

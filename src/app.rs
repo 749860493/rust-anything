@@ -4296,14 +4296,15 @@ fn compare_floats(
 /// Text with its wildcard syntax made plain, so it is compared as written: `[..]` and a `...`
 /// line become two-character codes after `\u{e000}`, which itself is doubled. Both sides go
 /// through it, and `unescape_literal` gives the text back for a message.
+/// Neither tag may start, extend or suppress a number in `tolerance::split_numbers`.
 fn escape_literal(text: &str) -> String {
     let text = text.replace('\u{e000}', "\u{e000}\u{e000}");
-    let text = text.replace("[..]", "\u{e000}1");
+    let text = text.replace("[..]", "\u{e000}\u{e001}");
     if !text.split('\n').any(|l| l == "...") {
         return text;
     }
     text.split('\n')
-        .map(|l| if l == "..." { "\u{e000}2" } else { l })
+        .map(|l| if l == "..." { "\u{e000}\u{e002}" } else { l })
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -4317,8 +4318,8 @@ fn unescape_literal(text: &str) -> String {
             continue;
         }
         match chars.next() {
-            Some('1') => out.push_str("[..]"),
-            Some('2') => out.push_str("..."),
+            Some('\u{e001}') => out.push_str("[..]"),
+            Some('\u{e002}') => out.push_str("..."),
             Some(other) => out.push(other),
             None => out.push(c),
         }
@@ -6810,6 +6811,17 @@ mod tests {
         assert!(!text_matches_exact("", "\n"));
         assert!(!text_matches_exact("\n", ""));
         assert!(text_matches_exact("a\n\nb\n", "a\n\nb\n"));
+    }
+
+    #[test]
+    fn a_literal_marker_keeps_the_number_next_to_it_at_its_own_magnitude() {
+        let norm = norm_with_tolerance(Some(1e-6));
+        let change = |actual: &[u8]| compare_with(&norm, b"[..]0.1", actual, false, false, false);
+        assert!(change(b"[..]0.100005").is_some());
+        assert!(change(b"[..]0.1000005").is_none());
+        assert!(change(b"[..]0.1").is_none());
+        let both = "1[..]-0.1\n...\n\u{e000}\u{e001}\u{e002}1";
+        assert_eq!(unescape_literal(&escape_literal(both)), both);
     }
 
     #[test]

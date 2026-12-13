@@ -479,7 +479,8 @@ rust-anything app shadow . --build ./server-rs --path-prefix /catalog --sample-e
   reaches over the network is not isolated: point the build at a copy.
 - Shadow compares literal response text after normalization, including `[..]` and `...`,
   and reports unexpected headers. A header whose recorded value varied is checked for
-  presence only on the same method and request target, including the query.
+  presence only on the same method and request target, including the query. An optional
+  header on that request can be absent from either side.
 - Each mismatch is a line in `rust/app-cases/shadow/mismatches.jsonl` with the method, a hash of
   the path and, for each field that differed (`body`, `status`, `header content-type`), its
   shape as `app replay --redact` writes it: where it first differs, kind, line and column,

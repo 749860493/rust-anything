@@ -2768,22 +2768,30 @@ pub(crate) fn unrecorded_examples(repo: &Path, repo_arg: &Path) -> Result<Vec<St
     )
 }
 
-/// Noise observed on one route is not permission to ignore the same header
-/// on a different request. Keep the method and full request target together.
-pub(crate) fn noisy_headers(repo: &Path) -> BTreeMap<String, BTreeMap<String, BTreeSet<String>>> {
-    let mut result = BTreeMap::<String, BTreeMap<String, BTreeSet<String>>>::new();
+#[derive(Default)]
+pub(crate) struct ShadowHeaders {
+    /// Present on both runs, with a varying value.
+    pub noisy: BTreeSet<String>,
+    /// Only present on one run. Either side may omit it.
+    pub optional: BTreeSet<String>,
+}
+
+/// Scope a recording's header rules to that method and full request target.
+pub(crate) fn shadow_headers(repo: &Path) -> BTreeMap<String, BTreeMap<String, ShadowHeaders>> {
+    let mut result = BTreeMap::<String, BTreeMap<String, ShadowHeaders>>::new();
     for spec in
         load_specs(&app::cases_dir(repo).join(HTTP_DIR), &record_hint(repo)).unwrap_or_default()
     {
+        let rules = result
+            .entry(spec.req.method)
+            .or_default()
+            .entry(spec.recorded_path)
+            .or_default();
+        rules.optional.extend(spec.optional.into_iter().flatten());
         for (key, value) in &spec.headers {
             let key = key.to_ascii_lowercase();
             if value.contains("[..]") && !spec.literals.contains(&format!("header {key}")) {
-                result
-                    .entry(spec.req.method.clone())
-                    .or_default()
-                    .entry(spec.recorded_path.clone())
-                    .or_default()
-                    .insert(key);
+                rules.noisy.insert(key);
             }
         }
     }
