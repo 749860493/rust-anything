@@ -508,8 +508,11 @@ pub(crate) fn module_path(opts: &RecordOptions, manifest: &Manifest, file: &str)
 }
 
 /// Fields an input line may hold besides the ones a recorded case has: what exploration and
-/// `fuzz --generator` pass through, and the module `parse_inputs` adds.
-const INPUT_FIELDS: [&str; 3] = ["snapshot", "ignore", "module"];
+/// `fuzz --generator` pass through, the module `parse_inputs` adds, and what a shadow journal
+/// adds to each line it writes (`expected`, `actual`, `at`). A journal line is an input line, so
+/// `record --inputs` reads it and drops the journal's own fields; keeping them would make the
+/// new case carry an outcome and a timestamp no recorder wrote.
+const INPUT_FIELDS: [&str; 6] = ["snapshot", "ignore", "module", "expected", "actual", "at"];
 
 /// Cases from lines in the `record --inputs` format (`{"fn": .., "args": [..]}`, `kwargs`, and
 /// `class` lines), each checked against the unit and given its module. `at(n)` names line `n`
@@ -563,6 +566,11 @@ pub(crate) fn parse_inputs(
                  `ctor` and `calls` (a line of a recording is read too)",
                 at(i + 1)
             );
+        }
+        if let Some(map) = case.as_object_mut() {
+            for field in ["expected", "actual", "at"] {
+                map.remove(field);
+            }
         }
         if let Some(class) = case["class"].as_str() {
             let Some(c) = manifest.classes.iter().find(|c| c.name == class) else {

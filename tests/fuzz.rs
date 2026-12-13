@@ -1516,3 +1516,68 @@ fn a_shadow_journal_becomes_cases_only_where_the_original_repeats_itself_and_the
     assert_eq!(again["kept"], 0, "{again}");
     std::fs::remove_dir_all(&repo).unwrap();
 }
+
+#[test]
+fn a_shadow_journal_line_is_a_record_input_line() {
+    if !common::have("python3") {
+        return;
+    }
+    let (repo, dir) = bridged_py(
+        "pyjournalinput",
+        "pyjournal_input.py",
+        "pyjournal-input-rs",
+        "def add(a: int, b: int) -> int:\n    return a + b\n",
+        "pub fn add(a: i64, b: i64) -> Result<i64, String> {\n    Ok(a - b)\n}\n",
+    );
+    harness::build(&dir).unwrap();
+    let shadow = rust_anything::shadow::shadow(&dir, None).unwrap();
+    let journal = repo.join("journal.jsonl");
+    let out = Command::new(common::python().unwrap())
+        .args([
+            "-c",
+            "import sys\nsys.path.insert(0, sys.argv[1])\nimport pyjournal_input_shadow as s\n\
+             s.on_mismatch(lambda m: None)\nprint(s.add(1, 2))\n",
+        ])
+        .arg(shadow.path.parent().unwrap())
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .env_remove("RUST_ANYTHING_MODE")
+        .env(rust_anything::shadow::JOURNAL_ENV, &journal)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let line = std::fs::read_to_string(&journal).unwrap();
+    let entry: serde_json::Value = serde_json::from_str(line.lines().next().unwrap()).unwrap();
+    assert_eq!(entry["fn"], "add", "{entry}");
+    assert!(
+        entry.get("expected").is_some()
+            && entry.get("actual").is_some()
+            && entry.get("at").is_some(),
+        "a shadow journal line carries what each side gave: {entry}"
+    );
+
+    let out = common::cli()
+        .args(["record", "--count", "0", "--inputs"])
+        .arg(&journal)
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "record did not read a real journal line: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let recorded = std::fs::read_to_string(dir.join(harness::CASES)).unwrap();
+    let case: serde_json::Value = serde_json::from_str(recorded.lines().last().unwrap()).unwrap();
+    assert_eq!(case["fn"], "add", "{case}");
+    assert_eq!(case["ok"], 3, "{case}");
+    assert_eq!(case["from"]["source"], "inputs", "{case}");
+    assert!(
+        case.get("expected").is_none(),
+        "the journal's own fields must not enter the new case: {case}"
+    );
+    std::fs::remove_dir_all(&repo).unwrap();
+}
