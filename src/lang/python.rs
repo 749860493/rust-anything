@@ -416,16 +416,28 @@ fn import_aliases(
         "import_statement" | "import_from_statement" if !keep(node) => {}
         "import_statement" => {
             for child in named_children(node) {
-                if child.kind() == "aliased_import"
-                    && let (Some(name), Some(alias)) = (
-                        child.child_by_field_name("name"),
-                        child.child_by_field_name("alias"),
-                    )
-                {
-                    out.insert(
-                        text(alias, source).to_string(),
-                        text(name, source).to_string(),
-                    );
+                match child.kind() {
+                    "aliased_import" => {
+                        if let (Some(name), Some(alias)) = (
+                            child.child_by_field_name("name"),
+                            child.child_by_field_name("alias"),
+                        ) {
+                            out.insert(
+                                text(alias, source).to_string(),
+                                text(name, source).to_string(),
+                            );
+                        }
+                    }
+                    // `import datetime` binds `datetime`; `import a.b` binds `a`. A later
+                    // import of the name replaces what an earlier one bound.
+                    "dotted_name" | "identifier" => {
+                        let name = text(child, source);
+                        let first = name.split('.').next().unwrap_or(name).trim();
+                        if !first.is_empty() {
+                            out.insert(first.to_string(), first.to_string());
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -483,13 +495,40 @@ fn enclosing_function(node: Node) -> Option<Node> {
     std::iter::successors(node.parent(), |n| n.parent()).find(|n| n.kind() == "function_definition")
 }
 
+/// The dotted name a node writes, read from its parts so spaces and line continuations
+/// between them (`o . getenv`) do not change it. Parentheses around a part are ignored;
+/// anything else is not a dotted name.
+fn dotted_name(node: Node, source: &str) -> Option<String> {
+    match node.kind() {
+        "identifier" => Some(text(node, source).to_string()),
+        "attribute" => {
+            let object = node.child_by_field_name("object")?;
+            let field = node.child_by_field_name("attribute")?;
+            Some(format!(
+                "{}.{}",
+                dotted_name(unwrap_parens(object), source)?,
+                text(field, source)
+            ))
+        }
+        _ => None,
+    }
+}
+
 /// `callee` with its first segment replaced by what that name was imported as.
 fn resolve_alias(callee: &str, aliases: &HashMap<String, String>) -> String {
-    let (first, rest) = callee.split_once('.').map_or((callee, ""), |(f, r)| (f, r));
+    let normalized = callee
+        .split('.')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(".");
+    let (first, rest) = normalized
+        .split_once('.')
+        .map_or((normalized.as_str(), ""), |(f, r)| (f, r));
     match aliases.get(first) {
         Some(full) if rest.is_empty() => full.clone(),
         Some(full) => format!("{full}.{rest}"),
-        None => callee.to_string(),
+        None => normalized,
     }
 }
 
@@ -497,7 +536,10 @@ fn resolve_alias(callee: &str, aliases: &HashMap<String, String>) -> String {
 /// it was imported as. The import itself, an attribute that is only called `environ`
 /// (`request.environ`) and a keyword's label, in a call or a `case` pattern, are not uses.
 fn reads_process_value(node: Node, source: &str, aliases: &HashMap<String, String>) -> bool {
-    if !READ_AS_VALUE.contains(&resolve_alias(text(node, source), aliases).as_str()) {
+    let Some(name) = dotted_name(node, source) else {
+        return false;
+    };
+    if !READ_AS_VALUE.contains(&resolve_alias(&name, aliases).as_str()) {
         return false;
     }
     node.parent().is_none_or(|p| match p.kind() {
@@ -2487,16 +2529,38 @@ fn visit_imported_uses(
                 {
                     // The assignment target itself is not a read. Its previous
                     // binding is still visible in the right hand expression.
-                    if let Some(right) = node.child_by_field_name("right") {
-                        // An annotation alone or an identity assignment keeps
-                        // the current binding. Still visit the RHS as a read.
-                        if let Some(left) = node.child_by_field_name("left")
-                            && text(left, source) != text(unwrap_parens(right), source)
-                        {
-                            stack.push(left);
+                    let Some(right) = node.child_by_field_name("right") else {
+                        // An annotation alone keeps the binding.
+                        continue;
+                    };
+                    let Some(left) = node.child_by_field_name("left") else {
+                        continue;
+                    };
+                    let name = text(left, source).to_string();
+                    let value = unwrap_parens(right);
+                    if !inside_conditional(node, scope) {
+                        // `p = o` copies the binding `o` holds. Another value clears it;
+                        // a name written as itself, or as itself in parentheses, keeps it.
+                        let copied = dotted_name(value, source).filter(|written| {
+                            aliases.contains_key(written.split('.').next().unwrap_or(written))
+                        });
+                        match copied {
+                            Some(written) => {
+                                let target = resolve_alias(&written, &aliases);
+                                if aliases.insert(name, target.clone()) != Some(target) {
+                                    revision += 1;
+                                }
+                            }
+                            None => {
+                                if text(left, source) != text(value, source)
+                                    && aliases.remove(&name).is_some()
+                                {
+                                    revision += 1;
+                                }
+                            }
                         }
-                        stack.push(right);
                     }
+                    stack.push(right);
                     continue;
                 }
                 "identifier"
@@ -2516,19 +2580,18 @@ fn visit_imported_uses(
                 }
                 "call"
                     if let Some(f) = node.child_by_field_name("function")
-                        && matches!(f.kind(), "identifier" | "attribute") =>
+                        && let Some(callee) = dotted_name(unwrap_parens(f), source) =>
                 {
-                    let callee = text(f, source);
                     // Evaluate a captured body once per distinct set of
                     // bindings reaching its direct calls.
-                    if let Some((inner, last)) = closures.get_mut(callee)
+                    if let Some((inner, last)) = closures.get_mut(callee.as_str())
                         && *last != Some(revision)
                     {
                         *last = Some(revision);
                         called.insert(inner.id());
                         scopes.push((*inner, aliases.clone()));
                     }
-                    visit(node, resolve_alias(callee, &aliases));
+                    visit(node, resolve_alias(&callee, &aliases));
                 }
                 _ => {}
             }
@@ -5226,6 +5289,86 @@ def clock() -> float: return t.time()
                 read,
                 "{assignment}"
             );
+        }
+    }
+
+    #[test]
+    fn a_plain_import_rebinds_a_name_an_earlier_alias_held() {
+        let source = r#"def hour() -> int:
+    import time as datetime
+    import datetime
+    return datetime.time().hour
+
+def control(x: int) -> int:
+    return x
+"#;
+        let (fns, _) = exports("scope.py", source);
+        assert_eq!(fns.len(), 2, "{fns:?}");
+        for f in &fns {
+            assert_eq!(f.blocker, None, "{f:?}");
+        }
+
+        let reversed = r#"def clock() -> float:
+    import datetime
+    import time as datetime
+    return datetime.time()
+"#;
+        let (fns, _) = exports("scope.py", reversed);
+        assert!(
+            fns[0]
+                .blocker
+                .as_deref()
+                .is_some_and(|s| s.contains("time.time")),
+            "{fns:?}"
+        );
+    }
+
+    #[test]
+    fn process_reads_reach_parentheses_spaces_and_copied_names() {
+        let source = r#"class Box:
+    def getenv(self, name: str, default: str) -> str:
+        return default
+
+def grouped() -> str:
+    import os as o
+    return (o.getenv)("HOME", "")
+
+def spaced() -> str:
+    import os as o
+    return o . getenv("HOME", "")
+
+def copied() -> str:
+    import os as o
+    p = o
+    return p.getenv("HOME", "")
+
+def cleared() -> str:
+    import os as o
+    p = o
+    p = Box()
+    return p.getenv("HOME", "")
+
+def method() -> str:
+    b = Box()
+    return b.getenv("HOME", "")
+
+def control(x: int) -> int:
+    return x
+"#;
+        let (fns, _) = exports("scope.py", source);
+        let blocker = |name: &str| {
+            fns.iter()
+                .find(|f| f.name == name)
+                .unwrap_or_else(|| panic!("{name}: {fns:?}"))
+                .blocker
+                .clone()
+        };
+        for name in ["grouped", "spaced", "copied"] {
+            let blocked = blocker(name).unwrap_or_default();
+            assert!(blocked.contains("os.getenv"), "{name}: {blocked}");
+        }
+        for name in ["cleared", "method", "control"] {
+            assert_eq!(blocker(name), None, "{name}");
         }
     }
 
