@@ -1697,7 +1697,11 @@ namespace B {
         assert_eq!(php_to_ts("array<int, int>"), "Record<int, int>");
         assert_eq!(php_to_ts("list<float>"), "number[]");
         assert_eq!(php_to_ts("list<int|string>"), "(int | string)[]");
-        assert_eq!(php_to_ts("array<int, int|string>"), "(int | string)[]");
+        assert_eq!(php_to_ts("array<int|string>"), "(int | string)[]");
+        assert_eq!(
+            php_to_ts("array<int, int|string>"),
+            "Record<int, int | string>"
+        );
         assert_eq!(php_to_ts("\\DateTime"), "unknown");
     }
 
