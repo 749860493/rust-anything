@@ -33,13 +33,16 @@ fn required_modules(text: &str) -> Vec<String> {
             .expect("valid regex")
     });
     let lower = text.to_ascii_lowercase();
-    let Some(start) = lower
-        .match_indices("requiredmodules")
-        .find_map(|(start, _)| {
-            let line_start = lower[..start].rfind(['\n', '\r']).map_or(0, |at| at + 1);
-            (!lower[line_start..start].trim_start().starts_with('#')).then_some(start)
-        })
-    else {
+    let mut offset = 0;
+    let Some(start) = lower.split(['\n', '\r']).find_map(|line| {
+        let start = if line.trim_start().starts_with('#') {
+            None
+        } else {
+            line.find("requiredmodules").map(|at| offset + at)
+        };
+        offset += line.len() + 1;
+        start
+    }) else {
         return Vec::new();
     };
     let rest = &text[start..];
@@ -52,7 +55,7 @@ fn required_modules(text: &str) -> Vec<String> {
         match c {
             '(' | '{' => depth += 1,
             ')' | '}' => depth -= 1,
-            '\n' if depth <= 0 => {
+            '\n' | '\r' if depth <= 0 => {
                 end = open + i;
                 break;
             }
@@ -64,7 +67,7 @@ fn required_modules(text: &str) -> Vec<String> {
         }
     }
     let body: String = rest[open..end]
-        .lines()
+        .split(['\n', '\r'])
         .map(|l| l.split('#').next().unwrap_or(""))
         .collect::<Vec<_>>()
         .join("\n");
@@ -1172,6 +1175,27 @@ mod tests {
         assert!(required_modules("@{\n    # RequiredModules = @('OldModule')\n}\n").is_empty());
         let text = "# header\r@{\rModuleVersion = '1.0'\rRequiredModules = @('Pester')\r}";
         assert_eq!(required_modules(text), ["Pester"]);
+    }
+
+    #[test]
+    fn a_cr_only_manifest_can_comment_inside_required_modules() {
+        let text =
+            "# RequiredModules = @('Pester')\rRequiredModules = @(\r# explanation\r'Pester'\r)";
+        assert_eq!(required_modules(text), ["Pester"]);
+    }
+
+    #[test]
+    fn many_required_modules_mentions_on_a_comment_line_are_scanned_quickly() {
+        let mut text = "# ".to_string();
+        text.push_str(&"RequiredModules ".repeat(5_000));
+        text.push_str("\nRequiredModules = @('Pester')\n");
+        let start = std::time::Instant::now();
+        assert_eq!(required_modules(&text), ["Pester"]);
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(1),
+            "comment scan took {:?}",
+            start.elapsed()
+        );
     }
 
     fn local(spec: &str) -> Option<String> {
