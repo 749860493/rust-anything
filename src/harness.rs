@@ -3940,6 +3940,9 @@ fn args_for(
         // that does not, so error paths get recorded too.
         let structured = |rng: &mut Rng| {
             let s = shape::parse(&p.ts_type);
+            if integer_record(&s).is_some() {
+                return shaped(&s, types, rng, 0);
+            }
             if s != Shape::BigInt && !built_in_class(&s, types, 0) && rng.below(100) < 15 {
                 value(&RType::Json, rng)
             } else {
@@ -4124,8 +4127,34 @@ const REGEXPS: &[(&str, &str)] = &[
     ("[\\s,]+", "y"),
 ];
 
+// A PHP array<int, T> uses JSON object keys, but its callers supply integers.
+fn integer_record(s: &Shape) -> Option<&Shape> {
+    if let Shape::Ref(name, args) = s
+        && name == "Record"
+        && let [Shape::Ref(key, params), item] = args.as_slice()
+        && key == "int"
+        && params.is_empty()
+    {
+        return Some(item);
+    }
+    None
+}
+
 /// A value that fits a TS shape. Named types resolve against `types`; recursion stops at a depth.
 pub(crate) fn shaped(s: &Shape, types: &[LocalType], rng: &mut Rng, depth: usize) -> Value {
+    if depth < 6
+        && let Some(item) = integer_record(s)
+    {
+        let keys = ["0", "1", "-1", "2", "10", "42"];
+        let mut map = serde_json::Map::new();
+        for _ in 0..rng.below(5) {
+            map.insert(
+                keys[rng.below(keys.len())].to_owned(),
+                shaped(item, types, rng, depth + 1),
+            );
+        }
+        return Value::Object(map);
+    }
     match s {
         Shape::Str => value(&RType::Str, rng),
         Shape::Num => value(&RType::F64, rng),
@@ -6007,6 +6036,24 @@ mod tests {
             "1 of 25 generated inputs are not in the recording, so no port is ever checked against them:"
         );
         assert!(!first.contains("  "), "{first}");
+    }
+
+    #[test]
+    fn php_integer_maps_generate_sparse_integer_keys() {
+        let p = crate::ts::exports::Param {
+            name: "xs".into(),
+            ts_type: crate::lang::php::php_to_ts("array<int, int>"),
+            ..Default::default()
+        };
+        let mut rng = super::Rng::new(42);
+        let mut sparse = false;
+        for _ in 0..100 {
+            let args = super::args_for(std::slice::from_ref(&p), &[], &mut rng);
+            let obj = args[0].as_object().unwrap();
+            assert!(obj.keys().all(|k| k.parse::<i64>().is_ok()));
+            sparse |= obj.contains_key("42");
+        }
+        assert!(sparse);
     }
 
     #[test]

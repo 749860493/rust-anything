@@ -592,7 +592,7 @@ pub fn php_to_ts(t: &str) -> String {
                 // `{"1":10,"2":20}`. An array with a key type is a map at the wire, so only
                 // `array<T>`, `list<T>` and `T[]` become a list in the port.
                 [k, v] if matches!(php_to_ts(k).as_str(), "string" | "int") => {
-                    format!("Record<string, {}>", php_to_ts(v))
+                    format!("Record<{}, {}>", php_to_ts(k), php_to_ts(v))
                 }
                 _ => "unknown".into(),
             };
@@ -728,6 +728,7 @@ fn function_fn(
     path: &str,
     receiver: &str,
     sep: &str,
+    imports: &HashMap<String, String>,
     node: Node,
     source: &str,
 ) -> Option<ExportedFn> {
@@ -858,10 +859,13 @@ fn function_fn(
             if n.kind() != "function_call_expression" {
                 return;
             }
-            let callee = n
+            let name = n
                 .child_by_field_name("function")
                 .map_or("", |f| text(f, source))
-                .trim_start_matches('\\');
+                .to_ascii_lowercase();
+            let callee = name
+                .strip_prefix('\\')
+                .unwrap_or_else(|| imports.get(&name).map_or(name.as_str(), String::as_str));
             if !matches!(callee, "func_get_args" | "func_num_args" | "func_get_arg") {
                 return;
             }
@@ -875,7 +879,10 @@ fn function_fn(
                 }
                 if matches!(
                     a.kind(),
-                    "anonymous_function" | "arrow_function" | "function_definition"
+                    "anonymous_function"
+                        | "arrow_function"
+                        | "function_definition"
+                        | "method_declaration"
                 ) {
                     break;
                 }
@@ -1268,6 +1275,47 @@ pub(crate) fn declared_types(source: &str) -> Vec<String> {
     types
 }
 
+/// PHP function imports apply from the declaration to the end of this namespace
+/// block. Names are case insensitive. A group prefix always names a namespace,
+/// so a grouped import cannot refer to a global argument reader.
+fn import_functions(item: Node, source: &str, imports: &mut HashMap<String, String>) {
+    let mut functions = item
+        .child_by_field_name("type")
+        .is_some_and(|t| text(t, source).eq_ignore_ascii_case("function"));
+    let group = item.child_by_field_name("body");
+    let prefix = group
+        .and_then(|_| {
+            named_children(item)
+                .into_iter()
+                .find(|n| n.kind() == "namespace_name")
+        })
+        .map(|n| text(n, source));
+    for clause in named_children(group.unwrap_or(item))
+        .into_iter()
+        .filter(|c| c.kind() == "namespace_use_clause")
+    {
+        if let Some(kind) = clause.child_by_field_name("type") {
+            functions = text(kind, source).eq_ignore_ascii_case("function");
+        }
+        if !functions {
+            continue;
+        }
+        let Some(name) = named_children(clause)
+            .into_iter()
+            .find(|n| matches!(n.kind(), "qualified_name" | "name" | "namespace_name"))
+        else {
+            continue;
+        };
+        let target = text(name, source).trim_start_matches('\\');
+        let local = clause.child_by_field_name("alias").map_or_else(
+            || target.rsplit('\\').next().unwrap_or(target),
+            |alias| text(alias, source),
+        );
+        let qualified = prefix.map_or_else(|| target.to_owned(), |ns| format!("{ns}\\{target}"));
+        imports.insert(local.to_ascii_lowercase(), qualified.to_ascii_lowercase());
+    }
+}
+
 /// Functions (`Ns\name(...)`) and public static methods of classes (`Ns\Class::name(...)`).
 pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     if !path.ends_with(".php") {
@@ -1281,10 +1329,19 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     let declared_consts = declared_constants(tree.root_node(), source);
     let mut out = Vec::new();
     let mut namespace = String::new();
-    let visit = |items: Vec<Node>, namespace: &mut String, out: &mut Vec<ExportedFn>| {
+    let mut imports = HashMap::new();
+    let mut visit = |items: Vec<Node>,
+                     namespace: &mut String,
+                     out: &mut Vec<ExportedFn>,
+                     reset: bool| {
+        if reset {
+            imports.clear();
+        }
         for item in items {
             match item.kind() {
+                "namespace_use_declaration" => import_functions(item, source, &mut imports),
                 "namespace_definition" => {
+                    imports.clear();
                     *namespace = item
                         .child_by_field_name("name")
                         .map(|n| text(n, source).to_string())
@@ -1292,7 +1349,7 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
                 }
                 "function_definition" => {
                     out.extend(
-                        function_fn(path, namespace, "\\", item, source).map(|mut f| {
+                        function_fn(path, namespace, "\\", &imports, item, source).map(|mut f| {
                             if let Some(reason) =
                                 constant_default(&f, &declared_consts, &imported_consts)
                             {
@@ -1325,7 +1382,7 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
                         .into_iter()
                         .filter(|m| m.kind() == "method_declaration")
                         .filter(|m| is_public_static(*m, source))
-                        .filter_map(|m| function_fn(path, &receiver, "::", m, source))
+                        .filter_map(|m| function_fn(path, &receiver, "::", &imports, m, source))
                         .collect();
                     // The wrapper replaces the class's file and the class as a whole: top-level
                     // code or another declaration, one method that cannot cross the bridge, or a
@@ -1418,9 +1475,9 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
                 .child_by_field_name("name")
                 .map(|n| text(n, source).to_string())
                 .unwrap_or_default();
-            visit(named_children(body), &mut namespace, &mut out);
+            visit(named_children(body), &mut namespace, &mut out, true);
         } else {
-            visit(vec![item], &mut namespace, &mut out);
+            visit(vec![item], &mut namespace, &mut out, false);
         }
     }
     out.sort_by_key(|f| f.line);
@@ -1557,6 +1614,36 @@ eval('1;');
     }
 
     #[test]
+    fn argument_readers_follow_php_aliases_case_and_method_scopes() {
+        let src = r#"<?php
+namespace A {
+    use function func_get_args as args, func_num_args as num;
+    function one(int $a): int { return count(ARGS()); }
+    function two(int $a): int { return NUM(); }
+    function three(int $a): int { return \FUNC_GET_ARG(0); }
+    function four(int $a): int { return count(FUNC_GET_ARGS()); }
+    function five(int $a): int {
+        $o = new class { public function x(): int { return func_num_args(); } };
+        return $a;
+    }
+}
+namespace B {
+    function six(int $a): int { return args(); }
+}"#;
+        let fns = exports("args.php", src);
+        assert_eq!(fns.len(), 6);
+        for (i, f) in fns.iter().enumerate() {
+            assert_eq!(
+                f.blocker
+                    .as_deref()
+                    .is_some_and(|b| b.contains("reads arguments")),
+                i < 4,
+                "{f:#?}"
+            );
+        }
+    }
+
+    #[test]
     fn comments_inside_the_parameter_list_are_not_parameters() {
         let src = "<?php\nfunction clamp(\n    int $v, // value to clamp\n    int $lo, int $hi /* inclusive bounds */\n): int { return min(max($v, $lo), $hi); }\n";
         let fns = exports("src/clamp.php", src);
@@ -1604,7 +1691,7 @@ eval('1;');
         assert_eq!(php_to_ts("list<int>"), "int[]");
         assert_eq!(php_to_ts("array<string, int>"), "Record<string, int>");
         // `[1 => 10, 2 => 20]` is a map on the wire, so it must not decode into a Vec.
-        assert_eq!(php_to_ts("array<int, int>"), "Record<string, int>");
+        assert_eq!(php_to_ts("array<int, int>"), "Record<int, int>");
         assert_eq!(php_to_ts("list<float>"), "number[]");
         assert_eq!(php_to_ts("\\DateTime"), "unknown");
     }
