@@ -2,7 +2,14 @@
 
 ## Unreleased
 
-## 6.1.0 (2026-12-13)
+## 6.0.0 (2026-12-13)
+
+### Check what a passing replay covers
+
+Use `coverage` to find gaps, `mutate` to test a trusted JS/TS N-API port against
+deliberate mistakes, `confidence` to review the evidence and `next` to choose a
+follow-up. The [Three-rs walkthrough](https://github.com/erkamyaman/rust-anything/blob/main/docs/examples/three-rs/README.md)
+shows how 504 extra inputs caught 63 mismatches in a deliberately changed port.
 
 ### When does a Rust batch beat JavaScript?
 
@@ -21,15 +28,6 @@ separate experiment on 600 curves, a custom packed Rust export won 2 of 15
 paired trials at 20 curves per call and 14 of 15 at 50. All three sweeps
 picked 50. [See the raw results](https://rustanything.ai/verify#three-rs)
 and [try it on your own port](https://rustanything.ai/docs/concepts/bench#find-a-batch-size).
-
-## 6.0.0 (2026-12-13)
-
-### Check what a passing replay covers
-
-Use `coverage` to find gaps, `mutate` to test a trusted JS/TS N-API port against
-deliberate mistakes, `confidence` to review the evidence and `next` to choose a
-follow-up. The [Three-rs walkthrough](https://github.com/erkamyaman/rust-anything/blob/main/docs/examples/three-rs/README.md)
-shows how 504 extra inputs caught 63 mismatches in a deliberately changed port.
 
 ### Upgrading from 5.x
 
@@ -63,7 +61,7 @@ shows how 504 extra inputs caught 63 mismatches in a deliberately changed port.
   cases when cleanup fails.
 - [Raúl Jiménez](https://github.com/Elecash) audited the agent guides and added
   [SkillUnit](https://skillunit.dev) checks for the sections most likely to fall
-  behind the CLI. The 15 checked sections include the verification commands.
+  behind the CLI. The 16 checked sections include the verification and batch commands.
 - See the [bridge audit](https://github.com/erkamyaman/rust-anything/blob/main/docs/batch-2026-12/README.md)
   for the original reports and reproduction commands.
 
