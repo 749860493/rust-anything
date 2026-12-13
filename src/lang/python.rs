@@ -1406,6 +1406,18 @@ fn target_names(node: Node<'_>, source: &str, out: &mut Vec<String>) {
     }
 }
 
+fn binding_target_names(node: Node<'_>, source: &str, out: &mut Vec<String>) {
+    match node.kind() {
+        "identifier" => out.push(text(node, source).into()),
+        "attribute" | "subscript" => {}
+        _ => {
+            for child in named_children(node) {
+                binding_target_names(child, source, out);
+            }
+        }
+    }
+}
+
 fn bindings(root: Node<'_>, source: &str, out: &mut Vec<String>) {
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
@@ -2494,7 +2506,12 @@ fn visit_imported_uses(
                 }
                 "class_definition" => {
                     if node.child_by_field_name("body").is_some() {
-                        scopes.push((node, aliases.clone()));
+                        let aliases = if scope.kind() == "class_definition" {
+                            aliases_outside_class.clone()
+                        } else {
+                            aliases.clone()
+                        };
+                        scopes.push((node, aliases));
                     }
                     if let Some(bases) = node.child_by_field_name("superclasses") {
                         stack.push(bases);
@@ -2506,46 +2523,115 @@ fn visit_imported_uses(
                     revision += 1;
                     continue;
                 }
-                "assignment"
-                    if node
-                        .child_by_field_name("left")
-                        .is_some_and(|n| n.kind() == "identifier") =>
-                {
+                "assignment" | "augmented_assignment" | "named_expression" => {
                     // The assignment target itself is not a read. Its previous
                     // binding is still visible in the right hand expression.
-                    if let Some(right) = node.child_by_field_name("right") {
-                        // An annotation alone or an identity assignment keeps
-                        // the current binding. Still visit the RHS as a read.
-                        if let Some(left) = node.child_by_field_name("left")
-                            && text(left, source) != text(unwrap_parens(right), source)
-                        {
-                            stack.push(left);
-                        }
+                    let left = node
+                        .child_by_field_name("left")
+                        .or_else(|| node.child_by_field_name("name"));
+                    let right = node
+                        .child_by_field_name("right")
+                        .or_else(|| node.child_by_field_name("value"));
+                    if let Some(left) = left
+                        && right.is_some()
+                    {
+                        stack.push(left);
+                    }
+                    if let Some(right) = right {
                         stack.push(right);
                     }
                     continue;
                 }
-                "identifier"
-                    if node.parent().is_some_and(|p| {
-                        p.kind() == "assignment" && p.child_by_field_name("left") == Some(node)
-                    }) =>
-                {
-                    if !inside_conditional(node, scope) {
-                        let name = text(node, source);
-                        let binding = node
-                            .parent()
-                            .and_then(|assignment| assignment.child_by_field_name("right"))
-                            .and_then(|right| dotted_reference(right, source))
-                            .filter(|right| !right.contains('.'))
-                            .filter(|_| scope.kind() != "module")
-                            .and_then(|right| aliases.get(&right).cloned());
-                        let changed = match binding {
-                            Some(binding) => {
-                                let changed = aliases.get(name) != Some(&binding);
-                                aliases.insert(name.to_string(), binding);
-                                changed
+                "for_statement" => {
+                    let left = node.child_by_field_name("left");
+                    let right = node.child_by_field_name("right");
+                    for child in named_children(node).into_iter().rev() {
+                        if Some(child) != left && Some(child) != right {
+                            stack.push(child);
+                        }
+                    }
+                    if let Some(left) = left {
+                        stack.push(left);
+                    }
+                    if let Some(right) = right {
+                        stack.push(right);
+                    }
+                    continue;
+                }
+                _ if node.parent().is_some_and(|parent| {
+                    !matches!(node.kind(), "attribute" | "subscript")
+                        && match parent.kind() {
+                            "assignment" | "augmented_assignment" | "for_statement" => {
+                                parent.child_by_field_name("left") == Some(node)
                             }
-                            None => aliases.remove(name).is_some(),
+                            "named_expression" => parent.child_by_field_name("name") == Some(node),
+                            "as_pattern" | "with_item" => {
+                                parent.child_by_field_name("alias") == Some(node)
+                            }
+                            _ => false,
+                        }
+                }) =>
+                {
+                    let parent = node.parent().unwrap();
+                    if parent.kind() == "for_statement" {
+                        continue;
+                    }
+                    let with_item = if parent.kind() == "with_item" {
+                        Some(parent)
+                    } else if parent.kind() == "as_pattern" {
+                        let guard = std::iter::successors(parent.parent(), |n| n.parent())
+                            .find(|n| matches!(n.kind(), "with_item" | "except_clause" | "case"));
+                        if guard.is_none_or(|guard| guard.kind() != "with_item") {
+                            continue;
+                        }
+                        guard
+                    } else {
+                        None
+                    };
+                    let conditional_parent = if let Some(with_item) = with_item {
+                        std::iter::successors(with_item.parent(), |n| n.parent())
+                            .find(|n| n.kind() == "with_statement")
+                            .and_then(|with_statement| with_statement.parent())
+                    } else {
+                        node.parent()
+                    };
+                    if inside_conditional_from(conditional_parent, scope) {
+                        continue;
+                    }
+                    let name = text(node, source);
+                    if parent.kind() == "assignment"
+                        && node.kind() == "identifier"
+                        && parent
+                            .child_by_field_name("right")
+                            .is_some_and(|right| text(unwrap_parens(right), source) == name)
+                    {
+                        continue;
+                    }
+                    if parent.kind() == "augmented_assignment"
+                        && node.kind() == "identifier"
+                        && reads_process_value(node, source, &aliases)
+                    {
+                        visit(node, resolve_alias(name, &aliases));
+                    }
+                    if parent.kind() == "augmented_assignment" {
+                        continue;
+                    }
+                    let mut names = Vec::new();
+                    binding_target_names(node, source, &mut names);
+                    let binding = (node.kind() == "identifier" && parent.kind() == "assignment")
+                        .then(|| parent.child_by_field_name("right"))
+                        .flatten()
+                        .and_then(|right| dotted_reference(right, source))
+                        .filter(|right| !right.contains('.'))
+                        .filter(|_| scope.kind() != "module")
+                        .and_then(|right| aliases.get(&right).cloned());
+                    for name in names {
+                        let changed = if let Some(binding) = &binding {
+                            let changed = aliases.get(&name) != Some(binding);
+                            aliases.insert(name, binding.clone());
+                            changed
+                        } else {
+                            aliases.remove(&name).is_some()
                         };
                         revision += usize::from(changed);
                     }
@@ -3057,7 +3143,10 @@ fn target_contains(target: Node, name: &str, source: &str) -> bool {
 
 /// Whether `node` sits inside a conditional/loop, so a reassignment is not definite.
 fn inside_conditional(node: Node, body: Node) -> bool {
-    let mut parent = node.parent();
+    inside_conditional_from(node.parent(), body)
+}
+
+fn inside_conditional_from(mut parent: Option<Node>, body: Node) -> bool {
     while let Some(p) = parent {
         if p.id() == body.id() {
             break;
@@ -5250,6 +5339,13 @@ def clock() -> float: return t.time()
     }
 
     #[test]
+    fn augmented_assignment_reads_process_values_before_rebinding_them() {
+        let source = "from os import environ\nenviron |= {\"A\": \"1\"}\nenviron[\"B\"]\n\
+            from sys import argv\nargv += [\"x\"]\nargv[0]\n";
+        assert_eq!(scan(source).risks[&Risk::SharedState], [2, 3, 5, 6]);
+    }
+
+    #[test]
     fn self_assignment_keeps_the_import_binding() {
         for (assignment, read) in [
             ("o = o", true),
@@ -5273,6 +5369,26 @@ def clock() -> float: return t.time()
             assert_eq!(
                 scan(&source).risks.contains_key(&Risk::SharedState),
                 read,
+                "{assignment}"
+            );
+        }
+    }
+
+    #[test]
+    fn module_self_assignment_keeps_the_import_binding() {
+        for assignment in ["o = o", "o = (o)"] {
+            let source =
+                format!("import os as o\n{assignment}\ndef f(): return o.getenv('HOME', '')\n");
+            let (fns, _) = exports("scope.py", &source);
+            assert!(
+                fns[0]
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|reason| reason.contains("os.getenv")),
+                "{assignment}: {fns:?}"
+            );
+            assert!(
+                scan(&source).risks.contains_key(&Risk::SharedState),
                 "{assignment}"
             );
         }
@@ -5345,6 +5461,145 @@ class C:
                 .as_deref()
                 .is_some_and(|reason| reason.contains("os.getenv"))
         );
+        assert!(!scan(source).risks.contains_key(&Risk::SharedState));
+    }
+
+    #[test]
+    fn copied_import_bindings_are_cleared_by_rebinding_targets() {
+        for statement in [
+            "p, unused = Lookup(), 0",
+            "[p, unused] = Lookup(), 0",
+            "*p, unused = [Lookup()], 0",
+            "p: object = Lookup()",
+            "with manager() as p:\n        pass",
+            "(p := Lookup())",
+        ] {
+            let source = format!(
+                "def f():\n    import os as o\n    p = o\n    {}\n    return p.getenv('HOME', '')\n",
+                statement.replace('\n', "\n    ")
+            );
+            assert!(
+                !parse(&source).unwrap().root_node().has_error(),
+                "{statement}"
+            );
+            let (fns, _) = exports("scope.py", &source);
+            assert!(
+                !fns[0]
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|reason| reason.contains("os.getenv")),
+                "{statement}: {fns:?}"
+            );
+            assert!(
+                !scan(&source).risks.contains_key(&Risk::SharedState),
+                "{statement}"
+            );
+        }
+
+        let source = "def f():\n    import os as p\n    p, unused = (p.getenv('HOME', ''), 0), 0\n";
+        assert!(
+            exports("scope.py", source).0[0]
+                .blocker
+                .as_deref()
+                .is_some_and(|reason| reason.contains("os.getenv"))
+        );
+        assert!(scan(source).risks.contains_key(&Risk::SharedState));
+    }
+
+    fn assert_conditional_binding_keeps_copied_import(statement: &str) {
+        let source = format!(
+            "def f(value=None):\n    import os as o\n    p = o\n    {}\n    return p.getenv('HOME', '')\n",
+            statement.replace('\n', "\n    ")
+        );
+        assert!(
+            !parse(&source).unwrap().root_node().has_error(),
+            "{statement}"
+        );
+        let (fns, _) = exports("scope.py", &source);
+        assert!(
+            fns[0]
+                .blocker
+                .as_deref()
+                .is_some_and(|reason| reason.contains("os.getenv")),
+            "{statement}: {fns:?}"
+        );
+        assert!(
+            scan(&source).risks.contains_key(&Risk::SharedState),
+            "{statement}"
+        );
+    }
+
+    #[test]
+    fn empty_for_target_keeps_copied_import_binding() {
+        assert_conditional_binding_keeps_copied_import("for p in []:\n        pass");
+    }
+
+    #[test]
+    fn non_running_except_target_keeps_copied_import_binding() {
+        assert_conditional_binding_keeps_copied_import(
+            "try:\n        pass\n    except Exception as p:\n        pass",
+        );
+    }
+
+    #[test]
+    fn unmatched_case_target_keeps_copied_import_binding() {
+        assert_conditional_binding_keeps_copied_import(
+            "match value:\n        case 0 as p:\n            pass",
+        );
+    }
+
+    #[test]
+    fn rebinding_targets_inside_outer_conditionals_keep_copied_bindings() {
+        for statement in [
+            "if condition:\n        for p in [Lookup()]:\n            pass",
+            "try:\n        with manager() as p:\n            pass\n    except Exception:\n        pass",
+            "match value:\n        case 0:\n            for p in [Lookup()]:\n                pass",
+            "while condition:\n        with manager() as p:\n            pass",
+            "for unused in []:\n        with manager() as p:\n            pass",
+            "if condition:\n        match value:\n            case object() as p:\n                pass",
+            "if condition:\n        try:\n            pass\n        except Exception as p:\n            pass",
+        ] {
+            let source = format!(
+                "def f(condition=False, value=None):\n    import os as o\n    p = o\n    {}\n    return p.getenv('HOME', '')\n",
+                statement.replace('\n', "\n    ")
+            );
+            assert!(
+                !parse(&source).unwrap().root_node().has_error(),
+                "{statement}"
+            );
+            let (fns, _) = exports("scope.py", &source);
+            assert!(
+                fns[0]
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|reason| reason.contains("os.getenv")),
+                "{statement}: {fns:?}"
+            );
+            assert!(
+                scan(&source).risks.contains_key(&Risk::SharedState),
+                "{statement}"
+            );
+        }
+    }
+
+    #[test]
+    fn nested_class_bindings_do_not_flow_into_methods() {
+        let source = r#"import os as o
+env = object()
+class A:
+    env = o
+    class B:
+        def read(self):
+            return env.getenv("HOME", "")
+"#;
+        let tree = parse(source).unwrap();
+        let mut reads = Vec::new();
+        visit_imported_uses(tree.root_node(), source, HashMap::new(), |node, name| {
+            if node.kind() == "call" {
+                reads.push(name);
+            }
+        });
+        assert!(!reads.iter().any(|name| name == "os.getenv"), "{reads:?}");
         assert!(!scan(source).risks.contains_key(&Risk::SharedState));
     }
 
