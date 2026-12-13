@@ -50,8 +50,13 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(discover_prs("acme/project", "old", "new", responses.__getitem__), [23])
 
     def test_direct_push_and_initial_push_do_not_discover_prs(self):
-        pages = mock.Mock()
+        pages = mock.Mock(side_effect=[
+            [{"commits": [{"sha": "direct"}]}],
+            [],
+        ])
         self.assertEqual(discover_prs("acme/project", "old", "new", pages), [])
+        self.assertEqual(pages.call_count, 2)
+        pages.reset_mock()
         self.assertEqual(discover_prs("acme/project", "0" * 40, "new", pages), [])
         pages.assert_not_called()
 
