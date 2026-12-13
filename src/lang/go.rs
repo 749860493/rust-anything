@@ -72,8 +72,24 @@ fn requirements(go_mod: &str) -> Vec<String> {
 
 /// GOOS values a file name can name.
 const GOOS: &[&str] = &[
-    "aix", "android", "darwin", "dragonfly", "freebsd", "hurd", "illumos", "ios", "js", "linux",
-    "nacl", "netbsd", "openbsd", "plan9", "solaris", "wasip1", "windows", "zos",
+    "aix",
+    "android",
+    "darwin",
+    "dragonfly",
+    "freebsd",
+    "hurd",
+    "illumos",
+    "ios",
+    "js",
+    "linux",
+    "nacl",
+    "netbsd",
+    "openbsd",
+    "plan9",
+    "solaris",
+    "wasip1",
+    "windows",
+    "zos",
 ];
 
 /// GOARCH values a file name can name.
@@ -103,7 +119,8 @@ fn host_goarch() -> &'static str {
 fn is_unix_goos(os: &str) -> bool {
     matches!(
         os,
-        "aix" | "android"
+        "aix"
+            | "android"
             | "darwin"
             | "dragonfly"
             | "freebsd"
@@ -358,6 +375,18 @@ pub fn discover(root: &Path) -> Result<Workspace> {
     })
 }
 
+/// Type declarations of a file: name to dialect type, from struct field JSON names and from the
+/// underlying type of a defined type. Only the unit tests read one file on its own; the bridge now
+/// goes through `exports_with_sources`.
+#[cfg(test)]
+fn structs(root: Node, source: &str) -> Structs {
+    let mut out = HashMap::new();
+    let mut defined = Defined::new();
+    collect_structs(&mut out, &mut defined, root, source);
+    resolve_defined(&mut out, &defined);
+    out
+}
+
 // ---- risks and imports -----------------------------------------------------------------------
 
 pub fn scan(source: &str) -> FileFacts {
@@ -557,9 +586,14 @@ fn direct_struct_fields(struct_type: Node<'_>) -> Vec<Node<'_>> {
         .unwrap_or_default()
 }
 
-/// Struct types of a file by name: the dialect object type built from their JSON field names, or
-/// the reason a struct that has a field JSON cannot carry stays in Go.
+/// Type declarations of a package by name: the dialect type the wire carries (an object for a
+/// struct, the underlying type for `type ID string` and the like), or the reason the type stays
+/// in Go.
 type Structs = HashMap<String, Result<String, String>>;
+
+/// Defined types (`type ID string`) by name: the underlying type as written, or the reason the
+/// declaration itself is refused (generic, or two files disagree).
+type Defined = HashMap<String, Result<String, String>>;
 
 /// The first field of a struct that never crosses the bridge, with why: an unexported field, or
 /// one tagged `json:"-"`. The generated wrapper writes only the visible fields onto the wire, so
@@ -574,16 +608,9 @@ fn hidden_field(field: &str, json_name: Option<&str>) -> Option<&'static str> {
     }
 }
 
-/// Struct types of a file: name to dialect object type, from their JSON field names.
-fn structs(root: Node, source: &str) -> Structs {
-    let mut out = HashMap::new();
-    collect_structs(&mut out, root, source);
-    out
-}
-
 /// Adds one file's structs to `out`. A name that two files define with different fields is
 /// refused: only one of the two can describe the value on the wire.
-fn collect_structs(out: &mut Structs, root: Node, source: &str) {
+fn collect_structs(out: &mut Structs, defined: &mut Defined, root: Node, source: &str) {
     for decl in named_children(root)
         .into_iter()
         .filter(|n| n.kind() == "type_declaration")
@@ -598,10 +625,32 @@ fn collect_structs(out: &mut Structs, root: Node, source: &str) {
             ) else {
                 continue;
             };
+            let type_name = text(name, source).to_string();
+            // `type ID string` is a defined type, not an alias: the name is what the original
+            // and the generated Go pass, while the wire carries the underlying type.
             if ty.kind() != "struct_type" {
+                let value = if spec.child_by_field_name("type_parameters").is_some() {
+                    Err("is a generic defined type".to_string())
+                } else {
+                    Ok(text(ty, source).trim().to_string())
+                };
+                match defined.get(&type_name) {
+                    None => {
+                        defined.insert(type_name, value);
+                    }
+                    Some(previous) if *previous == value => {}
+                    Some(_) => {
+                        defined.insert(
+                            type_name,
+                            Err(
+                                "is declared in two files of the package with different underlying types"
+                                    .to_string(),
+                            ),
+                        );
+                    }
+                }
                 continue;
             }
-            let type_name = text(name, source).to_string();
             let mut fields = Vec::new();
             let mut ok = true;
             let mut hidden = None;
@@ -648,6 +697,61 @@ fn collect_structs(out: &mut Structs, root: Node, source: &str) {
                 insert_struct(out, type_name, Ok(format!("{{ {} }}", fields.join("; "))));
             }
         }
+    }
+}
+
+/// Turns the defined types into wire types: a chain of names is followed to the type that
+/// crosses, a cycle and a type the wire cannot carry get a reason that names the underlying type.
+fn resolve_defined(out: &mut Structs, defined: &Defined) {
+    let mut names: Vec<&String> = defined.keys().collect();
+    names.sort();
+    for name in names {
+        if out.contains_key(name.as_str()) {
+            continue;
+        }
+        let mut chain = vec![name.clone()];
+        let mut current = name.clone();
+        let mut underlying = String::new();
+        let mut failure = None;
+        loop {
+            match defined.get(&current) {
+                Some(Ok(text)) => {
+                    let next = text.trim();
+                    if defined.contains_key(next) {
+                        if chain.iter().any(|c| c == next) {
+                            chain.push(next.to_string());
+                            failure = Some(format!(
+                                "uses the type `{name}`, a defined type that refers to itself: {}",
+                                chain.join(" -> ")
+                            ));
+                            break;
+                        }
+                        chain.push(next.to_string());
+                        current = next.to_string();
+                        continue;
+                    }
+                    underlying = next.to_string();
+                    break;
+                }
+                Some(Err(reason)) => {
+                    failure = Some(format!("uses the type `{name}`, which {reason}"));
+                    break;
+                }
+                None => {
+                    failure = Some(format!(
+                        "uses the type `{name}`, which is not declared in this package"
+                    ));
+                    break;
+                }
+            }
+        }
+        let value = match failure {
+            Some(reason) => Err(reason),
+            None => nested_go_to_ts(&underlying, out).map_err(|reason| {
+                format!("uses the type `{name}`, a defined type of `{underlying}`: {reason}")
+            }),
+        };
+        out.insert(name.clone(), value);
     }
 }
 
@@ -812,7 +916,9 @@ pub fn exports_with_sources(path: &str, source: &str, others: &[&str]) -> Vec<Ex
         return Vec::new();
     };
     let root = tree.root_node();
-    let mut structs = structs(root, source);
+    let mut structs = HashMap::new();
+    let mut defined = Defined::new();
+    collect_structs(&mut structs, &mut defined, root, source);
     let mut aliases = type_aliases(root, source);
     let package = package_name(source);
     for other in others {
@@ -822,13 +928,14 @@ pub fn exports_with_sources(path: &str, source: &str, others: &[&str]) -> Vec<Ex
         let Some(other_tree) = syntax::parse(&language(), other) else {
             continue;
         };
-        collect_structs(&mut structs, other_tree.root_node(), other);
+        collect_structs(&mut structs, &mut defined, other_tree.root_node(), other);
         for alias in type_aliases(other_tree.root_node(), other) {
             if !aliases.iter().any(|known| known.name == alias.name) {
                 aliases.push(alias);
             }
         }
     }
+    resolve_defined(&mut structs, &defined);
     let mut out = Vec::new();
     for node in named_children(root) {
         if node.kind() != "function_declaration" {
@@ -1012,7 +1119,8 @@ pub fn package_name(source: &str) -> Option<String> {
         .filter(|name| !name.is_empty())
 }
 
-/// Exported aliases used directly by the named functions' signatures, before alias expansion.
+/// Exported aliases and defined types used directly by the named functions' signatures, before
+/// alias expansion and before a defined type is turned into its underlying type.
 pub fn used_exported_aliases(sources: &[String], functions: &[String]) -> Vec<String> {
     let mut used = Vec::new();
     for source in sources {
@@ -1020,11 +1128,33 @@ pub fn used_exported_aliases(sources: &[String], functions: &[String]) -> Vec<St
             continue;
         };
         let root = tree.root_node();
-        let aliases: Vec<String> = type_aliases(root, source)
+        let mut aliases: Vec<String> = type_aliases(root, source)
             .into_iter()
             .map(|alias| alias.name)
             .filter(|name| name.starts_with(char::is_uppercase))
             .collect();
+        // A defined type must travel with the wrapper too: `func Lookup(id ID)` names `ID`, and
+        // the generated package needs `type ID string` to compile.
+        for decl in named_children(root)
+            .into_iter()
+            .filter(|n| n.kind() == "type_declaration")
+        {
+            for spec in named_children(decl)
+                .into_iter()
+                .filter(|n| n.kind() == "type_spec")
+            {
+                if spec.child_by_field_name("type_parameters").is_some() {
+                    continue;
+                }
+                let Some(name) = spec.child_by_field_name("name") else {
+                    continue;
+                };
+                let name = text(name, source).to_string();
+                if name.starts_with(char::is_uppercase) && !aliases.contains(&name) {
+                    aliases.push(name);
+                }
+            }
+        }
         for function in named_children(root)
             .into_iter()
             .filter(|node| node.kind() == "function_declaration")
@@ -1437,7 +1567,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn same_file_aliases_resolve_but_defined_types_do_not() {
+    fn same_file_aliases_and_defined_types_resolve() {
         let source = "package rows\n\n\
                       type Row = []int\n\
                       type row = []int\n\
@@ -1448,7 +1578,10 @@ mod tests {
                       type A = B\n\
                       type B = A\n\
                       type L[T any] = []T\n\
-                      type Defined []int\n\n\
+                      type Defined []int\n\
+                      type Label string\n\
+                      type Ratio float64\n\
+                      type BadDefined map[int]string\n\n\
                       func RowSum(row Row) int { return 0 }\n\
                       func UnexportedAlias(value row) int { return 0 }\n\
                       func Nested(rows Rows, byKey map[string]Row) int { return 0 }\n\
@@ -1457,7 +1590,9 @@ mod tests {
                       func Refused(value Bad) int { return 0 }\n\
                       func Cyclic(value A) int { return 0 }\n\
                       func Generic(value L[int]) int { return 0 }\n\
-                      func DefinedValue(value Defined) int { return 0 }\n";
+                      func DefinedValue(value Defined) int { return 0 }\n\
+                      func Named(value Label) Ratio { return 0 }\n\
+                      func BadDefinedValue(value BadDefined) int { return 0 }\n";
         let out = exports("rows.go", source);
         let find = |name: &str| out.iter().find(|f| f.name == name).unwrap();
         assert_eq!(find("RowSum").params[0].ts_type, "int[]");
@@ -1492,10 +1627,57 @@ mod tests {
             find("Generic").blocker.as_deref(),
             Some("generic type alias `L` is not supported")
         );
-        let defined = find("DefinedValue").blocker.as_deref().unwrap_or_default();
+        let defined = find("DefinedValue");
+        assert_eq!(defined.blocker, None, "{defined:?}");
+        assert_eq!(defined.params[0].ts_type, "int[]");
+        assert_eq!(defined.params[0].native_type.as_deref(), Some("Defined"));
+        let named = find("Named");
+        assert_eq!(named.blocker, None, "{named:?}");
+        assert_eq!(named.params[0].ts_type, "string");
+        assert_eq!(named.returns, "number");
+        let bad = find("BadDefinedValue")
+            .blocker
+            .as_deref()
+            .unwrap_or_default();
+        assert!(bad.contains("map[int]string"), "{bad}");
+        assert!(bad.contains("a defined type of"), "{bad}");
+        assert!(!bad.contains("not a struct of plain fields"), "{bad}");
+    }
+
+    #[test]
+    fn defined_types_follow_a_chain_and_a_cycle_is_refused() {
+        let source = "package p\n\n\
+                      type Inner string\n\
+                      type Outer Inner\n\
+                      type A B\n\
+                      type B A\n\n\
+                      func Forward(o Outer) Inner { return Inner(\"\") }\n\
+                      func Loop(a A) int { return 0 }\n";
+        let out = exports("chain.go", source);
+        let find = |name: &str| out.iter().find(|f| f.name == name).unwrap();
+        let forward = find("Forward");
+        assert_eq!(forward.blocker, None, "{forward:?}");
+        assert_eq!(forward.params[0].ts_type, "string");
+        assert_eq!(forward.returns, "string");
+        let looped = find("Loop").blocker.as_deref().unwrap_or_default();
+        assert!(looped.contains("refers to itself"), "{looped}");
+        assert!(looped.contains("A -> B -> A"), "{looped}");
+    }
+
+    #[test]
+    fn a_defined_type_used_by_an_export_is_copied_into_the_wrapper() {
+        let sources = vec![
+            "package p\n\n// Radius is a length.\ntype Radius float64\n\nfunc Area(r Radius) float64 { return 0 }\n"
+                .to_string(),
+        ];
+        let used = used_exported_aliases(&sources, &["Area".into()]);
+        assert_eq!(used, ["Radius"]);
+        let declarations = type_decls(&sources, &used);
         assert!(
-            defined.contains("not a struct of plain fields"),
-            "{defined}"
+            declarations
+                .iter()
+                .any(|decl| decl.starts_with("type Radius float64")),
+            "{declarations:?}"
         );
     }
 
@@ -1977,7 +2159,8 @@ func Echo(p Point) Point { return p }"#,
     #[test]
     fn the_same_struct_defined_twice_with_different_fields_is_refused() {
         let first = "package demo\n\ntype Item struct { X int }\n";
-        let second = "package demo\n\ntype Item struct { Y int }\n\nfunc Use(i Item) int { return 0 }\n";
+        let second =
+            "package demo\n\ntype Item struct { Y int }\n\nfunc Use(i Item) int { return 0 }\n";
         let out = exports_with_sources("b.go", second, &[first]);
         let use_fn = out.iter().find(|f| f.name == "Use").unwrap();
         let why = use_fn.blocker.as_deref().unwrap_or("");

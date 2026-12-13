@@ -4,10 +4,7 @@
 use std::path::PathBuf;
 
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ra-go-structs-{}-{name}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("ra-go-structs-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -15,8 +12,10 @@ fn scratch(name: &str) -> PathBuf {
 
 #[test]
 fn a_two_file_package_bridges_a_function_that_uses_the_other_files_struct() {
-    let api = "package demo\n\nfunc Move(p Point, dx int) Point {\n    p.X += dx\n    return p\n}\n";
-    let types = "package demo\n\ntype Point struct {\n    X int `json:\"x\"`\n    Y int `json:\"y\"`\n}\n";
+    let api =
+        "package demo\n\nfunc Move(p Point, dx int) Point {\n    p.X += dx\n    return p\n}\n";
+    let types =
+        "package demo\n\ntype Point struct {\n    X int `json:\"x\"`\n    Y int `json:\"y\"`\n}\n";
     // Alone, the file cannot see Point, so the export stays in Go.
     let alone = rust_anything::lang::go::exports("api.go", api);
     assert!(alone[0].blocker.is_some(), "{:?}", alone[0].blocker);
@@ -25,6 +24,25 @@ fn a_two_file_package_bridges_a_function_that_uses_the_other_files_struct() {
     let mv = together.iter().find(|f| f.name == "Move").expect("Move");
     assert_eq!(mv.blocker, None, "{:?}", mv.blocker);
     assert_eq!(mv.params[0].ts_type, "{ x: int; y: int }");
+}
+
+#[test]
+fn a_defined_type_in_another_file_crosses_as_its_underlying_type() {
+    let api = "package demo\n\nfunc Lookup(id ID) ID {\n    return id\n}\n";
+    let types = "package demo\n\ntype ID string\n";
+    // Alone, the name has no declaration and the export stays in Go.
+    let alone = rust_anything::lang::go::exports("api.go", api);
+    assert!(alone[0].blocker.is_some(), "{:?}", alone[0].blocker);
+    // With `types.go`, the wire carries the underlying string, the wrapper keeps the name.
+    let together = rust_anything::lang::go::exports_with_sources("api.go", api, &[types]);
+    let lookup = together
+        .iter()
+        .find(|f| f.name == "Lookup")
+        .expect("Lookup");
+    assert_eq!(lookup.blocker, None, "{:?}", lookup.blocker);
+    assert_eq!(lookup.params[0].ts_type, "string");
+    assert_eq!(lookup.params[0].native_type.as_deref(), Some("ID"));
+    assert_eq!(lookup.returns, "string");
 }
 
 #[test]
