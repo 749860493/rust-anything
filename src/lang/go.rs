@@ -459,7 +459,7 @@ fn structs(root: Node, source: &str) -> Structs {
     let mut out = HashMap::new();
     let mut defined = Defined::new();
     collect_structs(&mut out, &mut defined, root, source);
-    resolve_defined(&mut out, &defined);
+    resolve_defined(&mut out, &defined, &type_aliases(root, source));
     out
 }
 
@@ -2323,38 +2323,38 @@ import (
         let base = "package demo\n";
         assert!(host_applies("a.go", base));
         // A file-name suffix the host does not match is out, and a plain word is not a suffix.
-        assert_eq!(host_applies("a_windows.go", base), host_goos() == "windows");
+        assert_eq!(host_applies("a_windows.go", base), TARGET.os == "windows");
         assert_eq!(
             host_applies("a_linux_amd64.go", base),
-            host_goos() == "linux" && host_goarch() == "amd64"
+            TARGET.matches_os("linux") && TARGET.arch == "amd64"
         );
         assert!(host_applies("linux.go", base));
         // A build line before the package clause decides.
         assert_eq!(
             host_applies("a.go", "//go:build windows\npackage demo\n"),
-            host_goos() == "windows"
+            TARGET.os == "windows"
         );
         assert_eq!(
             host_applies("a.go", "//go:build linux && amd64\npackage demo\n"),
-            host_goos() == "linux" && host_goarch() == "amd64"
+            TARGET.matches_os("linux") && TARGET.arch == "amd64"
         );
         assert!(host_applies(
             "a.go",
-            &format!("//go:build {}\npackage demo\n", host_goos())
+            &format!("//go:build {}\npackage demo\n", TARGET.os)
         ));
         assert!(!host_applies(
             "a.go",
-            &format!("//go:build !{}\npackage demo\n", host_goos())
+            &format!("//go:build !{}\npackage demo\n", TARGET.os)
         ));
         assert!(!host_applies("a.go", "//go:build ignore\npackage demo\n"));
         // Old `// +build` lines: OR inside a line, AND across lines.
         assert!(host_applies(
             "a.go",
-            &format!("// +build {}\n\npackage demo\n", host_goos())
+            &format!("// +build {}\n\npackage demo\n", TARGET.os)
         ));
         assert!(!host_applies(
             "a.go",
-            &format!("// +build !{}\npackage demo\n", host_goos())
+            &format!("// +build !{}\n\npackage demo\n", TARGET.os)
         ));
     }
 

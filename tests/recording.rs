@@ -2147,7 +2147,6 @@ fn record_summarizes_each_function_and_warns_when_one_mostly_throws() {
     );
 }
 
-
 #[test]
 fn a_case_error_may_carry_the_exception_constructor_arguments() {
     let case = serde_json::json!({

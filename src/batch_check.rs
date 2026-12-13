@@ -697,8 +697,9 @@ fn recorded_error(obj: &Value, lang: Lang) -> ExpectedError {
     }
     match lang {
         Lang::Python => {
-            if let Some(err) = obj.get("error").and_then(Value::as_str)
-                && let Some((kind, _)) = err.split_once(':')
+            if let Some(kind) = obj["error"]["$error"]["type"]
+                .as_str()
+                .or_else(|| obj["error"].as_str()?.split_once(':').map(|(kind, _)| kind))
                 && is_python_exception_name(kind)
             {
                 let simple = kind.rsplit('.').next().unwrap_or(kind);
@@ -737,7 +738,9 @@ fn recorded_error_with(
         ExpectedError::Typed(error_type) if messages => {
             let text = obj["error"].as_str().unwrap_or_default();
             let message = match lang {
-                Lang::Python => text.split_once(": ").map_or(text, |(_, rest)| rest),
+                Lang::Python => obj["error"]["$error"]["message"]
+                    .as_str()
+                    .unwrap_or_else(|| text.split_once(": ").map_or(text, |(_, rest)| rest)),
                 _ => text,
             };
             ExpectedError::TypedMessage {
@@ -3757,6 +3760,19 @@ mod tests {
 
     #[test]
     fn recorded_error_extracts_language_specific_error_identities() {
+        let case =
+            json!({"error": {"$error":{"type":"ValueError","message":"bad","args":["bad",true]}}});
+        assert_eq!(
+            recorded_error(&case, Lang::Python),
+            ExpectedError::Typed("ValueError".into())
+        );
+        assert_eq!(
+            recorded_error_with(&case, Lang::Python, true, false),
+            ExpectedError::TypedMessage {
+                error_type: "ValueError".into(),
+                message: "bad".into()
+            }
+        );
         assert_eq!(
             recorded_error(
                 &json!({"error": "out of range", "error_type": "RangeError"}),

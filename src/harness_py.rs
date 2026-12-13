@@ -1098,15 +1098,11 @@ def same(expected, actual, sort, messages=False):
     if "error" in expected or "error" in actual:
         if not ("error" in expected and "error" in actual):
             return False
-        if messages and actual["error"] == expected["error"]:
+        if messages and canon(actual["error"], sort) == canon(expected["error"], sort):
             return True
         if not messages and error_type(actual["error"]) == error_type(expected["error"]):
-            # The constructor arguments are part of the contract when both sides recorded
-            # them: `ValueError("negative", -2)` is not `ValueError("negative")`.
-            want, got = error_args(expected["error"]), error_args(actual["error"])
-            if want is not None and got is not None and want != got:
-                return False
-            return True
+            # Compare the wire representation to preserve booleans, integers and key order.
+            return canon(error_args(expected["error"]), sort) == canon(error_args(actual["error"]), sort)
         return isinstance(actual["error"], str) and actual["error"].startswith("TypeError: argument '")
     return canon(expected.get("ok"), sort) == canon(actual.get("ok"), sort)
 

@@ -824,7 +824,6 @@ fn python_ports_raise_the_units_own_exception_class() {
     );
 }
 
-
 /// A Python exception's constructor arguments are part of the contract. `ValueError("negative", -2)`
 /// keeps `args == ("negative", -2)`: the recorder writes them next to the message, the wrapper
 /// calls the class with them, and a port that raises one string instead is not exact.
@@ -876,7 +875,10 @@ fn python_ports_keep_exception_constructor_arguments() {
     );
     let out = Command::new(python).arg("-c").arg(script).output().unwrap();
     succeeded(&out);
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "('negative', -2)");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "('negative', -2)"
+    );
 
     // A port that returns one string is not exact: the arguments differ.
     let bad = project("py-error-args-bad", &files);
@@ -891,4 +893,52 @@ fn python_ports_keep_exception_constructor_arguments() {
         (Some(1), Some(1)),
         "{report:#}"
     );
+}
+
+#[test]
+fn python_submodule_errors_round_trip_markers_and_imported_key_error() {
+    let Some(python) = common::python() else {
+        return;
+    };
+    let root = project(
+        "py-submodule-errors",
+        &[
+            (
+                "pyproject.toml",
+                "[project]\nname = \"parser\"\nversion = \"0.1.0\"\n",
+            ),
+            ("pkg/__init__.py", ""),
+            (
+                "pkg/parser.py",
+                r#"from builtins import KeyError
+
+class ParseError(ValueError):
+    pass
+
+def parse(n: int) -> int:
+    if n == 1:
+        raise KeyError("x")
+    raise ParseError("bad", {"x"}, {"$set": ["x"]}, "\ud800", "\ud800\udc00")
+"#,
+            ),
+        ],
+    );
+    let dir = bridged(&root, "pkg/", None, "pkg-errors-rs", false);
+    port_with(
+        &dir,
+        r#"if n == 1 {return Err("KeyError: 'x'".into());}
+    Err(serde_json::json!({"$error":{"type":"ParseError","message":"bad","args":[
+      "bad",{"$set":["x"]},{"$object":{"$set":["x"]}},{"$utf16":[55296]},{"$codepoints":[55296,56320]}]}}).to_string())"#,
+    );
+    let report = record_and_diff(
+        &dir,
+        "{\"fn\":\"parse\",\"args\":[1]}\n{\"fn\":\"parse\",\"args\":[2]}\n",
+    );
+    assert_eq!(report["passed"], 2, "{report:#}");
+    let script = format!(
+        "import sys\nsys.path[:0]=[{:?},{:?}]\nimport pkg_errors_rs as m\nfrom pkg.parser import ParseError\ntry:\n    m.parse(2)\nexcept ParseError as e:\n    assert e.args == ('bad', {{'x'}}, {{'$set':['x']}}, '\\ud800','\\ud800\\udc00')\nelse:\n    assert False",
+        dir.join("python"),
+        &root.0
+    );
+    succeeded(&Command::new(python).arg("-c").arg(script).output().unwrap());
 }
