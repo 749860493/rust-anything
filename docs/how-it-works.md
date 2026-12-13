@@ -102,7 +102,9 @@ recording. It cannot establish that the chosen inputs represent all production c
 Go uses the same enclosing `go.mod` as the driver, even if the selected project root is
 a subdirectory. File names in the fingerprint are relative to that module. It includes
 `go.mod`, `go.sum` when present, non-test Go files in the package and source imports
-resolved within the module. Re-record if an older fingerprint covered fewer files.
+resolved within the module. Unix filenames with invalid UTF-8 are tracked by their
+bytes and shown as percent-encoded keys under `./bytes/` in the file digests.
+Re-record if an older fingerprint covered fewer files.
 External dependencies, build tools and embedded data still need separate checks.
 
 A computed Go package error such as `ErrBusy` can use its name as a placeholder

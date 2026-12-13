@@ -104,6 +104,24 @@ fn record(root: &Path, module: &Path, escaped: bool) -> anyhow::Result<()> {
     );
     assert_eq!(recording.errors, 0);
     let receipt = rust_anything::contract::check(&out, None)?;
+    // Linux filesystems permit arbitrary bytes in names. Adding, editing and
+    // removing a sibling in an imported package must change the fingerprint.
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let path = module
+            .join("internal/norm")
+            .join(std::ffi::OsStr::from_bytes(b"h\xff.go"));
+        std::fs::write(&path, "package norm\nconst x = 1\n")?;
+        assert!(rust_anything::contract::check(&out, None).is_err());
+        let before = rust_anything::recording::snapshot(&manifest).unwrap();
+        std::fs::write(&path, "package norm\nconst x = 2\n")?;
+        let after = rust_anything::recording::snapshot(&manifest).unwrap();
+        assert_ne!(before.digests, after.digests);
+        assert_ne!(before.hash, after.hash);
+        std::fs::remove_file(&path)?;
+        assert!(rust_anything::contract::check(&out, None).is_ok());
+    }
     for name in ["go.mod", "go.sum"] {
         let path = module.join(name);
         let metadata = std::fs::read_to_string(&path)?;

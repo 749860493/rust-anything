@@ -248,6 +248,16 @@ pub(crate) fn unwalked(m: &Manifest, ran: &[std::path::PathBuf]) -> Vec<String> 
     ran_keys(m, &missing)
 }
 
+/// The Go tool matches ASCII prefixes and suffixes even when a Unix file
+/// name cannot be represented as UTF-8.
+fn go_source_name(name: &std::ffi::OsStr) -> bool {
+    let name = name.as_encoded_bytes();
+    !name.starts_with(b".")
+        && !name.starts_with(b"_")
+        && name.ends_with(b".go")
+        && !name.ends_with(b"_test.go")
+}
+
 /// Keep the package's non-test sources, module metadata and first-party Go
 /// imports within the physical module directory. Include the selected unit's
 /// existing inputs as well, including non-Go files in directory units.
@@ -279,15 +289,7 @@ fn go_package_files(
         }
         for entry in std::fs::read_dir(&package).ok()? {
             let entry = entry.ok()?;
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else {
-                continue;
-            };
-            if name.starts_with(['.', '_'])
-                || !name.ends_with(".go")
-                || name.ends_with("_test.go")
-                || entry.file_type().ok()?.is_dir()
-            {
+            if !go_source_name(&entry.file_name()) || entry.file_type().ok()?.is_dir() {
                 continue;
             }
             let file = entry.path();
@@ -358,7 +360,11 @@ fn hash_files(root: &Path, mut files: Vec<std::path::PathBuf>) -> Option<Snapsho
             .strip_prefix(root)
             .or_else(|_| file.strip_prefix(&real_root))
             .unwrap_or(file);
-        eat(relative.to_string_lossy().replace('\\', "/").as_bytes());
+        if let Some(path) = relative.to_str() {
+            eat(path.replace('\\', "/").as_bytes());
+        } else {
+            eat(relative.as_os_str().as_encoded_bytes());
+        }
         eat(&[0]);
         let bytes = original_bytes(file)?;
         eat(&bytes);
@@ -383,6 +389,15 @@ fn digest_key(relative: &Path) -> String {
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         return format!("(outside the repository)/{name}");
+    }
+    if relative.to_str().is_none() {
+        // A normal key cannot start with "./" because the component walk
+        // below removes it. Reserve that prefix for lossless byte names.
+        let bytes = relative.as_os_str().as_encoded_bytes();
+        return format!(
+            "./bytes/{}",
+            percent_encoding::percent_encode(bytes, percent_encoding::NON_ALPHANUMERIC)
+        );
     }
     let mut parts: Vec<String> = Vec::new();
     for c in relative.components() {
@@ -3993,6 +4008,23 @@ mod verify_tests {
             )) && note.contains("`America/St_Johns`"),
             "{note}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn go_source_names_and_digest_keys_keep_non_utf8_bytes() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let one = OsStr::from_bytes(b"h\xff.go");
+        let two = OsStr::from_bytes(b"h\xfe.go");
+        assert!(go_source_name(one) && go_source_name(two));
+        assert!(!go_source_name(OsStr::from_bytes(b"h\xff_test.go")));
+        assert!(!go_source_name(OsStr::from_bytes(b"_h\xff.go")));
+        let key = digest_key(Path::new("pkg").join(one).as_path());
+        assert_ne!(key, digest_key(Path::new("pkg").join(two).as_path()));
+        assert_ne!(key, digest_key(Path::new("pkg/h\u{fffd}.go")));
+        assert_ne!(key, digest_key(Path::new(&key)));
+        assert!(key.contains("%FF"));
     }
 
     #[test]
