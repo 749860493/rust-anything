@@ -778,6 +778,7 @@ fn python_ports_raise_the_units_own_exception_class() {
             (
                 "parse/__init__.py",
                 r##"import builtins
+__all__ = ["parse"]
 class ParseError(ValueError):
     pass
 class TypeError(Exception):
