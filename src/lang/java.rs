@@ -711,7 +711,8 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
         let Some(body) = class.child_by_field_name("body") else {
             continue;
         };
-        let fields = static_mutable_fields(body, source);
+        let mut fields = static_mutable_fields(body, source);
+        fields.extend(effectful_static_fields(body, source));
         for method in named_children(body) {
             if method.kind() != "method_declaration" {
                 continue;
@@ -852,6 +853,74 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
         if counts.get(&f.name).copied().unwrap_or(0) > 1 {
             f.blocker = Some(super::OVERLOADED.into());
         }
+    }
+    out
+}
+
+/// The names of a class body's static fields whose initializer reads the machine: the clock,
+/// the environment, a singleton or the default locale. `reads_static_field` blocks a method
+/// that reads one even when the field is `final`: a port would copy the value the recording
+/// machine happened to have, while the original reads its own at load.
+fn effectful_static_fields(body: Node, source: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for field in named_children(body) {
+        if field.kind() != "field_declaration" {
+            continue;
+        }
+        let is_static = named_children(field)
+            .into_iter()
+            .find(|c| c.kind() == "modifiers")
+            .map_or("", |m| text(m, source))
+            .split_whitespace()
+            .any(|w| w == "static");
+        if !is_static {
+            continue;
+        }
+        for declarator in named_children(field) {
+            if declarator.kind() != "variable_declarator" {
+                continue;
+            }
+            let (Some(name), Some(value)) = (
+                declarator.child_by_field_name("name"),
+                declarator.child_by_field_name("value"),
+            ) else {
+                continue;
+            };
+            if super::effects::function_reason(super::Lang::Java, &[], text(value, source))
+                .is_some()
+            {
+                out.push(text(name, source).to_string());
+            }
+        }
+    }
+    // `static { START = System.currentTimeMillis(); }` initializes a blank final field,
+    // which the declaration scan above cannot see.
+    for initializer in named_children(body) {
+        if initializer.kind() != "static_initializer" {
+            continue;
+        }
+        syntax::walk(initializer, |node| {
+            if node.kind() != "assignment_expression" {
+                return;
+            }
+            let (Some(left), Some(value)) = (
+                node.child_by_field_name("left"),
+                node.child_by_field_name("right"),
+            ) else {
+                return;
+            };
+            let name = text(left, source);
+            if name.chars().all(|c| c.is_alphanumeric() || c == '_')
+                && name
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_alphabetic() || c == '_')
+                && super::effects::function_reason(super::Lang::Java, &[], text(value, source))
+                    .is_some()
+            {
+                out.push(name.to_string());
+            }
+        });
     }
     out
 }
