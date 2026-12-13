@@ -3231,7 +3231,18 @@ fn map_type(hint: &str, assume_typing_names: bool) -> String {
     };
     let raw_head = head.trim();
     let typing_qualified = raw_head.strip_prefix("typing.");
-    let abc_qualified = raw_head.strip_prefix("collections.abc.");
+    let abc_qualified = raw_head.strip_prefix("collections.abc.").filter(|name| {
+        matches!(
+            *name,
+            "Sequence"
+                | "MutableSequence"
+                | "Iterable"
+                | "Collection"
+                | "Mapping"
+                | "MutableMapping"
+                | "Callable"
+        )
+    });
     let head = typing_qualified.or(abc_qualified).unwrap_or(raw_head);
     let arg = |i: usize| {
         args.get(i).map_or_else(
@@ -3294,12 +3305,12 @@ fn map_type(hint: &str, assume_typing_names: bool) -> String {
         "Callable" => "(...args: unknown[]) => unknown".into(),
         "Any" | "object" => "unknown".into(),
         // Tuples, sets, other dicts and named classes cross as JSON.
-        _ => raw_head.to_string(),
+        other => other.to_string(),
     }
 }
 
 fn wrap(ts: &str) -> String {
-    if ts.contains('|') {
+    if ts.contains('|') || ts.contains("=>") {
         format!("({ts})")
     } else {
         ts.to_string()
@@ -4199,6 +4210,10 @@ def mixed(x: Early) -> Later: return x
 
     #[test]
     fn maps_collections_abc_hints() {
+        assert_eq!(
+            to_ts_type("collections.abc.Sequence[collections.abc.Callable[[int], int]]"),
+            "((...args: unknown[]) => unknown)[]"
+        );
         assert_eq!(to_ts_type("collections.abc.Sequence[int]"), "int[]");
         assert_eq!(to_ts_type("collections.abc.Iterable[str]"), "string[]");
         assert_eq!(to_ts_type("collections.abc.MutableSequence[int]"), "int[]");

@@ -1203,6 +1203,16 @@ fn alias_target_shadowing_classifier(
     })
 }
 
+// A class in a later parameter or the return type also keeps callers in Kotlin.
+// A wire-only reason (for instance UInt) must not hide that state dependency.
+fn type_blocker(blocker: &mut Option<String>, reason: String) {
+    if blocker.is_none()
+        || (super::holds_state(&reason) && !blocker.as_deref().is_some_and(super::holds_state))
+    {
+        *blocker = Some(reason);
+    }
+}
+
 fn collect(
     container: Node<'_>,
     source: &str,
@@ -1309,13 +1319,13 @@ fn collect(
                     .find(|n| is_type_node(n.kind()))
                     .map_or_else(|| "Any".to_string(), |n| type_text(*n, source));
                 if let Some(class) = shadowing_classifier(function, &ptype, ctx) {
-                    blocker.get_or_insert_with(|| super::uses_class(&class));
+                    type_blocker(&mut blocker, super::uses_class(&class));
                 }
                 let resolved = super::resolve_type_aliases_at_use(&ptype, &aliases, ctx.aliases);
                 if let Ok(resolved) = &resolved
                     && let Some(class) = alias_target_shadowing_classifier(resolved, ctx)
                 {
-                    blocker.get_or_insert_with(|| super::uses_class(&class));
+                    type_blocker(&mut blocker, super::uses_class(&class));
                 }
                 let resolved_type = match &resolved {
                     Ok(resolved) => resolved.text.as_str(),
@@ -1330,7 +1340,7 @@ fn collect(
                             kotlin_to_ts_param(target).err()
                         })
                     });
-                    blocker.get_or_insert(reason);
+                    type_blocker(&mut blocker, reason);
                     "unknown".into()
                 });
                 let java_type = kotlin_to_java_param(resolved_type).unwrap_or_else(|| {
@@ -1372,7 +1382,7 @@ fn collect(
         });
         let resolved = if explicit_ret.is_some() {
             if let Some(class) = shadowing_classifier(function, &ret, ctx) {
-                blocker.get_or_insert_with(|| super::uses_class(&class));
+                type_blocker(&mut blocker, super::uses_class(&class));
             }
             super::resolve_type_aliases_at_use(&ret, &aliases, ctx.aliases)
         } else {
@@ -1384,7 +1394,7 @@ fn collect(
         if let Ok(resolved) = &resolved
             && let Some(class) = alias_target_shadowing_classifier(resolved, ctx)
         {
-            blocker.get_or_insert_with(|| super::uses_class(&class));
+            type_blocker(&mut blocker, super::uses_class(&class));
         }
         let resolved_type = match &resolved {
             Ok(resolved) => resolved.text.as_str(),
@@ -1397,7 +1407,7 @@ fn collect(
             let reason = resolved.as_ref().map_or(reason.clone(), |r| {
                 super::alias_mapping_reason(r, reason, |target| kotlin_to_ts(target).err())
             });
-            blocker.get_or_insert(reason);
+            type_blocker(&mut blocker, reason);
             "unknown".into()
         });
         let native_return = kotlin_to_java(resolved_type).unwrap_or_else(|| {

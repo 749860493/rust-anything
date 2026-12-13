@@ -219,6 +219,26 @@ fn a_kotlin_function_that_reaches_an_object_through_another_stays_in_kotlin() {
 }
 
 #[test]
+fn a_kotlin_class_after_an_unsigned_type_still_blocks_callers() {
+    let src = r#"package mini
+class Config(var n: Int)
+object Vault {
+    private val current = Config(7)
+    @JvmStatic fun lookup(x: UInt): Config = current
+    @JvmStatic fun read(n: Int): Int = lookup(n.toUInt()).n
+    @JvmStatic fun mix(x: UInt, c: Config): Int = c.n
+    @JvmStatic fun twice(n: Int): Int = mix(n.toUInt(), Config(n))
+    @JvmStatic fun pure(n: Int): Int = n + 1
+}
+"#;
+    let root = project("kotlin-unsigned-class", &[("mini/Vault.kt", src)]);
+    let result = bridge_unit(Lang::Kotlin, &root, "mini");
+    std::fs::remove_dir_all(&root).unwrap();
+    let (exports, kept) = result.unwrap();
+    assert_eq!(exports, ["pure"], "{kept:?}");
+}
+
+#[test]
 fn a_caller_of_a_kotlin_function_kept_for_an_unsigned_type_is_bridged() {
     // An unsigned type stays in Kotlin for the wire, not as an object of a class, so a caller that
     // takes and returns an `Int` is bridged, as a caller of a `Char` function is.

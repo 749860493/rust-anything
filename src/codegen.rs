@@ -201,7 +201,10 @@ pub fn port_rs(m: &Manifest) -> String {
                 out,
                 "///\n/// `{}` defaults to `{}` in the source.",
                 snake_case(&p.name),
-                p.default.as_deref().unwrap_or_default()
+                p.default
+                    .as_deref()
+                    .unwrap_or_default()
+                    .replace(['\r', '\n'], " ")
             );
         }
         let _ = writeln!(
@@ -2586,6 +2589,19 @@ mod tests {
             })
             .collect();
         manifest(kind, exports, Vec::new())
+    }
+
+    #[test]
+    fn multiline_defaults_stay_inside_port_comments() {
+        let mut m = fn_manifest(Kind::Ffi, &["cap"]);
+        m.exports[0].params[0].default = Some("int.\r\nMaxValue".into());
+        let port = port_rs(&m);
+        assert!(
+            port.lines()
+                .any(|line| line.trim_start().starts_with("///") && line.contains("MaxValue")),
+            "{port}"
+        );
+        assert!(!port.contains('\r'));
     }
 
     #[test]

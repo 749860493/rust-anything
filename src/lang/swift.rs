@@ -848,21 +848,39 @@ fn literal_default(d: &str) -> bool {
             c.is_ascii_hexdigit()
                 || matches!(c, 'x' | 'X' | 'o' | 'p' | 'P' | '_' | '.' | '+' | '-')
         });
-    let string = d.len() >= 2
-        && d.starts_with('"')
-        && d.ends_with('"')
-        && !d.starts_with("\"\"\"")
-        && !d.contains("\\(");
-    let hashes = d.bytes().take_while(|&b| b == b'#').count();
-    let raw = hashes > 0 && d.len() >= 2 * hashes + 2 && {
-        let rest = &d[hashes..d.len() - hashes];
-        d.bytes().rev().take(hashes).all(|b| b == b'#')
-            && rest.starts_with('"')
-            && rest.ends_with('"')
-            && !rest.starts_with("\"\"\"")
-            && !rest.contains(&format!("\\{}(", "#".repeat(hashes)))
+    numeric || string_literal(d) || matches!(d, "true" | "false" | "nil" | "[]" | "[:]")
+}
+
+/// A single Swift string, with no interpolation or expression after its first closing quote.
+/// Escapes consume their next byte, so an escaped backslash cannot start an interpolation.
+fn string_literal(d: &str) -> bool {
+    if d.contains(['\n', '\r']) {
+        return false;
+    }
+    let bytes = d.as_bytes();
+    let n = bytes.iter().take_while(|&&b| b == b'#').count();
+    let hashes = &bytes[..n];
+    let Some(mut rest) = bytes[n..].strip_prefix(b"\"") else {
+        return false;
     };
-    numeric || string || raw || matches!(d, "true" | "false" | "nil" | "[]" | "[:]")
+    if rest.starts_with(b"\"\"") {
+        return false;
+    }
+    while let Some((&byte, next)) = rest.split_first() {
+        rest = next;
+        if byte == b'"' && rest.starts_with(hashes) {
+            return rest.len() == n;
+        }
+        if byte == b'\\'
+            && let Some(escaped) = rest.strip_prefix(hashes)
+        {
+            match escaped.split_first() {
+                None | Some((b'(', _)) => return false,
+                Some((_, tail)) => rest = tail,
+            }
+        }
+    }
+    false
 }
 
 fn is_name_path(d: &str) -> bool {
@@ -1136,8 +1154,11 @@ fn function_export(
     let end = function
         .child_by_field_name("body")
         .map_or(function.end_byte(), |b| b.start_byte());
+    // Flatten the declaration without rewriting spaces or tabs inside a default string.
     let declared: String = strip_comments(function, source, start..end)
-        .split_whitespace()
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
         .collect::<Vec<_>>()
         .join(" ");
     let prototype = if vis.as_deref() == Some("public") {
@@ -1723,6 +1744,24 @@ func rawGreet(_ name: String, note: String = #"hi \#(defaultWidth)"#) -> String 
 
         assert_eq!(ws.packages[0].deps, ["Local"]);
         assert_eq!(ws.files[0].kind, FileKind::Ui);
+    }
+
+    #[test]
+    fn swift_defaults_require_one_literal_and_preserve_spaces() {
+        assert!(!literal_default(r###"#"a"# + secret + #"b"#"###));
+        assert!(!literal_default(r###"#"a"# + café"###));
+        assert!(!literal_default(r###"#"a\#(x)"#"###));
+        assert!(literal_default(r###"#"\#\#(x)"#"###));
+        assert!(!literal_default(r#""a" + other + "b""#));
+        assert!(!literal_default("#\"a\nb\"#"));
+        let src = r###"public func spaced(_ s: String = #"hello  world"#, suffix: String = "a  b") -> String { s + suffix }"###;
+        let functions = exports("Sources/Lib/Words.swift", src);
+        let sig = signature(functions[0].prototype.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            sig.params[0].default.as_deref(),
+            Some(r###"#"hello  world"#"###)
+        );
+        assert_eq!(sig.params[1].default.as_deref(), Some(r#""a  b""#));
     }
 
     #[test]

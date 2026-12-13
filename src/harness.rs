@@ -3419,6 +3419,21 @@ pub fn trap_args(
             }
             continue;
         }
+        // A bare Ruby Hash is an open string-keyed map. Keep the object boundary
+        // cases (key order and wide integers) without passing it an array.
+        if p.ts_type.trim() == "Record<string, unknown>" {
+            for value in trap_values(&RType::Json)
+                .into_iter()
+                .filter(Value::is_object)
+            {
+                if base[i] != value {
+                    let mut args = base.to_vec();
+                    args[i] = value;
+                    out.push(args);
+                }
+            }
+            continue;
+        }
         let structured = t.contains_json() && !matches!(t, RType::Json);
         let any = matches!(p.ts_type.trim(), "any" | "unknown" | "object" | "Object");
         if structured || (matches!(t, RType::Json) && !any) {
@@ -5692,6 +5707,22 @@ mod tests {
             "1 of 25 generated inputs are not in the recording, so no port is ever checked against them:"
         );
         assert!(!first.contains("  "), "{first}");
+    }
+
+    #[test]
+    fn bare_ruby_hash_keeps_object_traps() {
+        let p = crate::ts::exports::Param {
+            name: "h".into(),
+            ts_type: crate::lang::ruby::yard_to_ts("Hash"),
+            ..Default::default()
+        };
+        let traps = super::trap_args(&[p], &[json!({})], false);
+        assert!(traps.iter().all(|args| args[0].is_object()));
+        assert!(
+            traps
+                .iter()
+                .any(|args| args[0]["n"] == json!(9_007_199_254_740_993i64))
+        );
     }
 
     #[test]
