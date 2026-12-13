@@ -221,11 +221,15 @@ fn number(v: &Value, lang: Lang) -> Option<f64> {
         return None;
     }
     // The Python recorder preserves the type of an integral float with this
-    // marker. An identically shaped object in a JS recording is ordinary data.
-    if lang == Lang::Python
-        && let Some(text) = v["$float"].as_str()
-    {
-        return text.parse::<f64>().ok().filter(|n| n.is_finite());
+    // marker, and writes an int outside ±2^53 as `$int`. An identically shaped
+    // object in a JS recording is ordinary data.
+    if lang == Lang::Python {
+        if let Some(text) = v["$float"].as_str() {
+            return text.parse::<f64>().ok().filter(|n| n.is_finite());
+        }
+        if let Some(text) = v["$int"].as_str() {
+            return exact_integer(text.parse::<i128>().ok()?);
+        }
     }
     match v["$num"].as_str()? {
         "-0" => Some(-0.0),
@@ -238,6 +242,17 @@ fn number(v: &Value, lang: Lang) -> Option<f64> {
 
 // Use a fixed vocabulary. Even an unusual object key or a custom sentinel can
 // contain private data and must never become a histogram label.
+/// The `f64` for an integer, when binary64 holds it exactly: 2^54 does, 2^54 + 1
+/// does not. An interval arithmetic answer on a rounded value would be wrong, and
+/// a count of it would say the input was covered when the port cannot see it.
+fn exact_integer(i: i128) -> Option<f64> {
+    let bits = 128 - i.unsigned_abs().leading_zeros();
+    if bits > 53 && i.trailing_zeros() < bits - 53 {
+        return None;
+    }
+    Some(i as f64)
+}
+
 fn shape(v: &Value, lang: Lang) -> &'static str {
     if let Some(n) = number(v, lang) {
         return match n {

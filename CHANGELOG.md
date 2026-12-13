@@ -4,6 +4,10 @@
 
 - Fixed `bench --batch-sweep` rejecting matching boolean results from generated
   N-API batches. The sweep now reads bytes 0 and 1 as false and true.
+- `coverage` now reads a Python `$int` marker as a number when binary64 holds
+  the integer exactly, so 2^54 counts as an interior input and its result as
+  inside the interval. 2^54 + 1, a malformed marker and a JS object with the
+  same key stay nonnumeric (#2331).
 
 ## 6.0.0 (2026-12-13)
 
