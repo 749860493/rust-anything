@@ -1,4 +1,5 @@
 import unittest
+from unittest import mock
 
 from discover import discover_prs
 
@@ -60,7 +61,7 @@ class DiscoveryTests(unittest.TestCase):
         )
 
     def test_direct_push_and_initial_push_do_not_discover_prs(self):
-        pages = unittest.mock.Mock()
+        pages = mock.Mock()
         self.assertEqual(discover_prs("acme/project", "old", "new", pages), [])
         pages.assert_not_called()
         self.assertEqual(discover_prs("acme/project", "0" * 40, "new", pages), [])
