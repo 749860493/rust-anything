@@ -49,17 +49,6 @@ pub enum Input {
     Mcp,
 }
 
-fn shell_function(name: &str) -> String {
-    if name
-        .bytes()
-        .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
-    {
-        name.to_owned()
-    } else {
-        format!("'{}'", name.replace('\'', r"'\''"))
-    }
-}
-
 pub fn validate_function(function: &str, input: Input) -> Result<()> {
     let name = function
         .split_once(':')
@@ -75,7 +64,7 @@ pub fn validate_function(function: &str, input: Input) -> Result<()> {
         anyhow::bail!(match input {
             Input::Cli => format!(
                 "batch sweep takes the function name alone; use --batch-sweep {}",
-                shell_function(name)
+                crate::app::cli_arg(name)
             ),
             Input::Mcp => format!(
                 "`batch_sweep` must be the function name alone; use \"batch_sweep\": {}",

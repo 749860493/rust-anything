@@ -2931,6 +2931,7 @@ fn batch_sweep_validates_the_function_name_before_setup() {
             .output()
             .unwrap()
     };
+    let native_windows = cfg!(windows) && std::env::var_os("MSYSTEM").is_none();
 
     let copied = bench("hasAt:text");
     assert!(!copied.status.success());
@@ -2944,16 +2945,30 @@ fn batch_sweep_validates_the_function_name_before_setup() {
     let dollar = bench("has$At:text");
     assert!(!dollar.status.success());
     let error = String::from_utf8_lossy(&dollar.stderr);
+    let dollar_arg = if native_windows {
+        r#"has$"At""#
+    } else {
+        "'has$At'"
+    };
     assert!(
-        error.contains("batch sweep takes the function name alone; use --batch-sweep 'has$At'"),
+        error.contains(&format!(
+            "batch sweep takes the function name alone; use --batch-sweep {dollar_arg}"
+        )),
         "{error}"
     );
 
     let quoted = bench("has'At:text");
     assert!(!quoted.status.success());
     let error = String::from_utf8_lossy(&quoted.stderr);
+    let quoted_arg = if native_windows {
+        r#""has'At""#
+    } else {
+        r"'has'\''At'"
+    };
     assert!(
-        error.contains(r"batch sweep takes the function name alone; use --batch-sweep 'has'\''At'"),
+        error.contains(&format!(
+            "batch sweep takes the function name alone; use --batch-sweep {quoted_arg}"
+        )),
         "{error}"
     );
 
