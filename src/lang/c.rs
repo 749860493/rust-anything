@@ -475,6 +475,10 @@ thread_local! {
         std::cell::RefCell::new(HashMap::new());
     static STRUCTS: std::cell::RefCell<HashMap<String, Fields>> =
         std::cell::RefCell::new(HashMap::new());
+    /// Types the project defines in a way the bridge cannot copy honestly (a packed layout, or
+    /// one name with two different definitions), with the reason a parameter gets.
+    static REFUSED: std::cell::RefCell<HashMap<String, String>> =
+        std::cell::RefCell::new(HashMap::new());
 }
 
 /// A struct's fields in order, as `(C scalar type, name)`.
@@ -489,7 +493,13 @@ pub fn typedefs(root: &Path) -> HashMap<String, String> {
 /// The project's scalar typedefs (see `typedefs`), and its structs whose fields are all scalars
 /// (`typedef struct AVRational { int num, den; } AVRational;`), by the name a declaration uses
 /// (`AVRational`, `struct AVRational`).
-fn project_types(root: &Path) -> (HashMap<String, String>, HashMap<String, Fields>) {
+fn project_types(
+    root: &Path,
+) -> (
+    HashMap<String, String>,
+    HashMap<String, Fields>,
+    HashMap<String, String>,
+) {
     let files: Vec<PathBuf> = crate::walk::builder(root)
         .require_git(false)
         .build()
@@ -502,20 +512,52 @@ fn project_types(root: &Path) -> (HashMap<String, String>, HashMap<String, Field
     let parsed = crate::analyze::par_map(&files, 8 << 20, |path| {
         let source = std::fs::read_to_string(path).ok()?;
         let tree = syntax::parse(&language(), &source)?;
-        let (mut raw, mut bodies, mut aliases) = Default::default();
+        let (mut raw, mut bodies, mut aliases, mut refused) = Default::default();
         collect_typedefs_in(tree.root_node(), &source, &mut raw);
-        let opaque = collect_structs(tree.root_node(), &source, &mut bodies, &mut aliases);
-        Some((raw, bodies, aliases, opaque))
+        let opaque = collect_structs(
+            tree.root_node(),
+            &source,
+            &mut bodies,
+            &mut aliases,
+            &mut refused,
+        );
+        Some((raw, bodies, aliases, opaque, refused))
     });
     let mut raw = HashMap::new();
     let mut bodies = HashMap::new();
     let mut aliases = HashMap::new();
-    for (r, b, a, opaque) in parsed.into_iter().flatten() {
+    let mut refused: HashMap<String, String> = HashMap::new();
+    for (r, b, a, opaque, reasons) in parsed.into_iter().flatten() {
         raw.extend(r);
-        bodies.extend(b);
+        for (name, fields) in b {
+            if refused.contains_key(&name) {
+                continue;
+            }
+            match bodies.get(&name) {
+                // Two headers that define the same name with different fields: the unit may
+                // include either one, so neither layout is safe to generate.
+                Some(old) if *old != fields => {
+                    refused.insert(
+                        name.clone(),
+                        format!(
+                            "`{name}` is defined twice in this project with different fields: \
+                             the port cannot tell which C layout the unit uses"
+                        ),
+                    );
+                    bodies.remove(&name);
+                }
+                Some(_) => {}
+                None => {
+                    bodies.insert(name, fields);
+                }
+            }
+        }
         aliases.extend(a);
         for name in opaque {
             bodies.remove(&name);
+        }
+        for (name, why) in reasons {
+            refused.entry(name).or_insert(why);
         }
     }
     let mut out = HashMap::new();
@@ -557,7 +599,7 @@ fn project_types(root: &Path) -> (HashMap<String, String>, HashMap<String, Field
             structs.entry(name).or_insert(fields);
         }
     }
-    (out, structs)
+    (out, structs, refused)
 }
 
 #[cfg(test)]
@@ -642,12 +684,19 @@ fn collect_structs(
     source: &str,
     bodies: &mut HashMap<String, Fields>,
     aliases: &mut HashMap<String, String>,
+    refused: &mut HashMap<String, String>,
 ) -> Vec<String> {
     let mut opaque = Vec::new();
+    let packed = pragma_pack_ranges(source);
     syntax::walk(root, |node| match node.kind() {
         "struct_specifier" if node.child_by_field_name("body").is_some() => {
             if let Some(tag) = node.child_by_field_name("name") {
                 let name = format!("struct {}", text(tag, source));
+                if is_packed(node, source, &packed) {
+                    refuse_packed(refused, &name);
+                    opaque.push(name);
+                    return;
+                }
                 match struct_fields(node, source) {
                     Some(fields) => {
                         bodies.insert(name, fields);
@@ -668,6 +717,11 @@ fn collect_structs(
             }
             let name = text(declarator, source).to_string();
             if ty.child_by_field_name("body").is_some() {
+                if is_packed(node, source, &packed) || is_packed(ty, source, &packed) {
+                    refuse_packed(refused, &name);
+                    opaque.push(name);
+                    return;
+                }
                 match struct_fields(ty, source) {
                     Some(fields) => {
                         bodies.insert(name, fields);
@@ -686,12 +740,89 @@ fn collect_structs(
     opaque
 }
 
+/// Whether a record's layout is packed, either by an enclosing `#pragma pack` or by an
+/// `__attribute__((packed))` written on the definition or its declaration.
+fn is_packed(node: Node, source: &str, ranges: &[(usize, usize)]) -> bool {
+    if ranges
+        .iter()
+        .any(|&(from, to)| node.start_byte() >= from && node.start_byte() < to)
+    {
+        return true;
+    }
+    let mut current = Some(node);
+    for _ in 0..3 {
+        let Some(n) = current else { break };
+        let written = text(n, source);
+        if written.contains("__attribute__") && written.contains("packed") {
+            return true;
+        }
+        current = n.parent();
+    }
+    false
+}
+
+fn refuse_packed(refused: &mut HashMap<String, String>, name: &str) {
+    refused.insert(
+        name.to_string(),
+        format!("`{name}` is a packed struct: the port cannot promise its C layout"),
+    );
+}
+
+/// Byte ranges where `#pragma pack` gives records a layout of their own: from the directive
+/// that sets a non-default alignment to the one that restores it.
+fn pragma_pack_ranges(source: &str) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    let mut current = 8usize;
+    let mut stack: Vec<usize> = Vec::new();
+    let mut start: Option<usize> = None;
+    let mut offset = 0usize;
+    for line in source.split_inclusive('\n') {
+        let end = offset + line.len();
+        if let Some(rest) = line.trim_start().strip_prefix("#pragma pack") {
+            let before = current;
+            let inner = rest
+                .trim()
+                .strip_prefix('(')
+                .and_then(|r| r.strip_suffix(')'))
+                .map(str::trim)
+                .unwrap_or_default();
+            if let Some(n) = inner.strip_prefix("push") {
+                stack.push(current);
+                if let Some(n) = n.trim().strip_prefix(',').map(str::trim) {
+                    if let Ok(n) = n.parse::<usize>() {
+                        current = n;
+                    }
+                }
+            } else if inner == "pop" {
+                current = stack.pop().unwrap_or(8);
+            } else if inner.is_empty() {
+                current = 8;
+            } else if let Ok(n) = inner.parse::<usize>() {
+                current = n;
+            }
+            if before == 8 && current != 8 {
+                start = Some(end);
+            } else if before != 8 && current == 8 {
+                if let Some(from) = start.take() {
+                    ranges.push((from, offset));
+                }
+            }
+        }
+        offset = end;
+    }
+    if let Some(from) = start {
+        ranges.push((from, source.len()));
+    }
+    ranges
+}
+
 /// Makes `exports` read these typedefs and structs on this thread, for the project `root` it is
 /// looking at.
 pub fn use_typedefs(root: &Path) {
-    let (scalars, structs) = project_types(root);
+    let (scalars, structs, refused) = project_types(root);
     TYPEDEFS.with(|t| *t.borrow_mut() = scalars);
     STRUCTS.with(|t| *t.borrow_mut() = structs);
+    REFUSED.with(|r| *r.borrow_mut() = refused);
 }
 
 /// The dialect type of a struct passed by value whose fields are all scalars:
@@ -927,6 +1058,10 @@ fn classify(c_type: &str) -> Result<String, String> {
         return Err(format!(
             "passes a pointer (`{c_type}`): ownership must be designed"
         ));
+    }
+    let bare = without_qualifiers(c_type);
+    if let Some(why) = REFUSED.with(|r| r.borrow().get(&bare).cloned()) {
+        return Err(why);
     }
     if let Some(ts) = struct_type(c_type) {
         return Ok(ts);
@@ -1806,10 +1941,17 @@ mod tests {
                 let source = std::fs::read_to_string(entry.path()).unwrap();
                 let tree = syntax::parse(&language(), &source).unwrap();
                 collect_typedefs_in(tree.root_node(), &source, &mut raw);
-                collect_structs(tree.root_node(), &source, &mut bodies, &mut aliases);
+                let mut refused = HashMap::new();
+                collect_structs(
+                    tree.root_node(),
+                    &source,
+                    &mut bodies,
+                    &mut aliases,
+                    &mut refused,
+                );
             }
         }
-        let (types, structs) = project_types(&root);
+        let (types, structs, _) = project_types(&root);
         std::fs::remove_dir_all(&root).unwrap();
         // The folded `raw` resolves through chains; compare the entries that need no resolving.
         assert_eq!(
@@ -1866,11 +2008,11 @@ mod tests {
         // Definition, then opaque: gone. Empty the last file instead of removing it, so its
         // directory entry (and so the walk order) stays put when it is rewritten below.
         std::fs::write(&walked[2], "").unwrap();
-        let (_, structs) = project_types(&root);
+        let (_, structs, _) = project_types(&root);
         assert!(!structs.contains_key("struct S"), "{structs:?}");
         // Definition, opaque, then a redefinition: the last one stands.
         std::fs::write(&walked[2], texts[2]).unwrap();
-        let (_, structs) = project_types(&root);
+        let (_, structs, _) = project_types(&root);
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(structs.get("struct S"), Some(&int_x));
     }
