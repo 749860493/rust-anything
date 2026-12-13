@@ -87,16 +87,30 @@ pub struct ExportedClass {
 /// A JS constructor assigning `this.x = ...` exposes a field just like a class declaration
 /// `x = ...`. The generated bindings only expose methods. In TypeScript the field declarations
 /// say which assignments are private. In JavaScript private fields use `#x`.
-fn js_constructor_field(body: &oxc_ast::ast::FunctionBody) -> Option<String> {
+fn js_constructor_field(constructor: &oxc_ast::ast::Function) -> Option<String> {
     use oxc_ast::ast::{Class, Function, SimpleAssignmentTarget};
     use oxc_ast_visit::{Visit, walk};
     use oxc_syntax::scope::ScopeFlags;
 
     struct Field(Option<String>);
     impl<'a> Visit<'a> for Field {
-        // Nested functions and classes have their own `this`. Arrows share the constructor's.
+        // Nested functions have their own `this`. Arrows share the constructor's.
         fn visit_function(&mut self, _: &Function<'a>, _: ScopeFlags) {}
-        fn visit_class(&mut self, _: &Class<'a>) {}
+
+        fn visit_class(&mut self, class: &Class<'a>) {
+            // A nested class evaluates its base and computed keys in the enclosing
+            // scope. Methods, field initializers and static blocks have their own `this`.
+            if let Some(heritage) = &class.heritage {
+                self.visit_class_heritage(heritage);
+            }
+            for element in &class.body.body {
+                if element.computed()
+                    && let Some(key) = element.property_key()
+                {
+                    self.visit_property_key(key);
+                }
+            }
+        }
 
         // Oxc reaches these leaf targets through assignments, nested patterns, updates
         // and loop heads. Looking only at the outer assignment misses `[this.x] = xs`.
@@ -126,8 +140,18 @@ fn js_constructor_field(body: &oxc_ast::ast::FunctionBody) -> Option<String> {
         }
     }
     let mut field = Field(None);
-    field.visit_function_body(body);
+    field.visit_formal_parameters(&constructor.params);
+    if let Some(body) = &constructor.body {
+        field.visit_function_body(body);
+    }
     field.0
+}
+
+/// Module export names are more permissive than bindings declared in strict mode.
+pub(crate) fn valid_module_binding(name: &str) -> bool {
+    oxc_syntax::identifier::is_identifier_name(name)
+        && !oxc_syntax::keyword::is_reserved_keyword(name)
+        && !matches!(name, "eval" | "arguments")
 }
 
 /// Runtime classes exported directly or by a local ESM export list.
@@ -207,7 +231,7 @@ pub fn exported_classes(path: &str, source: &str) -> Vec<ExportedClass> {
         if counts[binding.as_str()] > 1 {
             blockers.push("multiple export names share one constructor".into());
         }
-        if oxc_syntax::keyword::is_reserved_keyword(name)
+        if !valid_module_binding(name)
             || crate::bridge::rust_ident(name) != *name
             || !name.starts_with(|c: char| c.is_alphabetic() || c == '_')
             || !name.chars().all(|c| c.is_alphanumeric() || c == '_')
@@ -239,8 +263,7 @@ pub fn exported_classes(path: &str, source: &str) -> Vec<ExportedClass> {
                         MethodDefinitionKind::Constructor => {
                             constructor = params_of(source, &m.value.params, &doc);
                             if source_type.is_javascript()
-                                && let Some(reason) =
-                                    m.value.body.as_deref().and_then(js_constructor_field)
+                                && let Some(reason) = js_constructor_field(&m.value)
                             {
                                 blockers.push(reason);
                             }
@@ -1250,6 +1273,39 @@ mod tests {
         let single = exported_classes("named.ts", "class C {} export { C as A, type C as B };");
         assert_eq!(single.len(), 1);
         assert_eq!(single[0].blocker, None);
+    }
+
+    #[test]
+    fn constructor_field_analysis_follows_the_enclosing_this() {
+        for src in [
+            "class C { constructor(n = (this.x = 1)) {} } export { C };",
+            "class C { constructor() { class I { [this.x = 1]() {} } } } export { C };",
+            "class C { constructor() { const I = class { [this.x = 1] = 2 }; } } export { C };",
+            "class C { constructor() { class I extends (this.x = 1, Object) {} } } export { C };",
+        ] {
+            let classes = exported_classes("fields.mjs", src);
+            assert_eq!(
+                classes[0].blocker.as_deref(),
+                Some("public field `x`"),
+                "{src}"
+            );
+        }
+        let safe = exported_classes(
+            "safe.js",
+            "class C { constructor() { class I { x = (this.y = 1); static { this.z = 2 } f() { this.w = 3 } } } } export { C };",
+        );
+        assert_eq!(safe[0].blocker, None);
+        for name in ["eval", "arguments"] {
+            let src = format!("class C {{}} export {{ C as {name} }};");
+            let classes = exported_classes("strict.js", &src);
+            assert!(
+                classes[0]
+                    .blocker
+                    .as_deref()
+                    .unwrap()
+                    .contains("class binding")
+            );
+        }
     }
 
     #[test]

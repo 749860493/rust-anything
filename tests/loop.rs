@@ -1801,12 +1801,15 @@ fn the_shadow_preserves_class_identity_and_destructured_fields_in_every_mode() {
          class D {} export { D as Legacy, D as 'counter-v1',\n\
              D as default };\n\
          class Point { constructor() { [this.x] = [1]; ({ y: this.y } = { y: 2 }); } }\n\
-         export { Point };\n\
+         class E {} class F { static {} } export { E as eval, F as arguments };\n\
+         class Param { /** @param {number} [n] */ constructor(n = (this.x = 3)) {} }\n\
+         class Nested { constructor() { const I = class extends (this.x = 4, Object) { [this.y = 5]() {} }; } }\n\
+         export { Point, Param, Nested };\n\
          export function add(a, b) { return a + b }\n",
     );
     let m = Manifest::load(&dir).unwrap();
     assert!(m.classes.is_empty());
-    assert_eq!(m.js_only.len(), 6);
+    assert_eq!(m.js_only.len(), 10);
     std::fs::write(dir.join("index.cjs"), "exports.add = (a, b) => a + b").unwrap();
     let module = shadow::shadow(&dir, None).unwrap().path;
     for mode in ["old", "shadow", "new"] {
@@ -1821,7 +1824,12 @@ fn the_shadow_preserves_class_identity_and_destructured_fields_in_every_mode() {
                  assert.equal(m.Legacy, m['counter-v1']);\n\
                  assert.equal(m.Legacy, m.default);\n\
                  const p = new m.Point();\n\
-                 assert.deepEqual([p.x, p.y], [1, 2]);",
+                 assert.deepEqual([p.x, p.y], [1, 2]);\n\
+                 assert.equal(new m.eval().constructor.name, 'E');\n\
+                 assert.equal(new m.arguments().constructor.name, 'F');\n\
+                 assert.equal(new m.Param().x, 3);\n\
+                 const nested = new m.Nested();\n\
+                 assert.deepEqual([nested.x, nested.y], [4, 5]);",
             )
             .arg(&module)
             .env("RUST_ANYTHING_MODE", mode)
