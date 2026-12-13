@@ -1,4 +1,0 @@
-skill: ../../skills/rust-anything
-proof:
-  run: "node --test ./cli-proof.test.mjs"
-  units: ./tmp/units

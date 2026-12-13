@@ -123,8 +123,27 @@ Never accept noise silently: an `order` or `lines` case is exactly the behavior 
 for real in a port. Ask the user about each one in the grilling (is the order part of the
 contract? should the output be sorted?), and narrow a `lines` wildcard by hand, or with an input
 that makes the output stable, where you can. Normalize noise in the case, never in the port.
+
 <!-- skillunit:start cli-app-record -->
-`rust-anything app record <repo> -- <command that runs the original>` does all of this: the app's documented examples, `--inputs` for the tests, workloads and error paths you collect, the traps (`--no-traps` skips them), two runs, `--normalize` for named noise, `--fresh <path>` to copy a snapshot of repository files into a clean working directory before every case for CLIs or before each server start for `--http` servers (`--no-fresh` clears it), `--stderr` (`exact` or `status-only`) for failing CLI stderr, and `--sandbox` to isolate the original. A CLI's cases are trycmd files in `rust/app-cases/`. For a server add `--http`: the command starts it, taking its port from `PORT` or `{port}` (`--port` if it is fixed, `--arg` for extra server arguments, `--ready "GET /health"` and `--ready-timeout` for startup readiness, `--error-bodies` accepting `exact` (default) or `status-only` for status 400 and above), and requests come from `curl` lines in its docs and `--inputs` (`{"method", "path", "headers", "body"}`), stored in `rust/app-cases/http/`. If the app sends email, calls webhooks or APIs, or writes a database, record those too: `--effects http,smtp` (and `--effect-env VAR=KIND` for its own URL or mail settings, `--effect-response` for canned HTTP sink replies), `--db-reset` and `--db-dump` for the database. Ask the user for the reset and dump commands when the database is not a local file. Then `rust-anything app replay <repo>`: the original must pass 100%.
+Run `rust-anything app record <repo> -- <command that runs the original>`. It runs the
+app's documented examples, `--inputs` and traps twice. Use `--no-traps` to skip the traps
+and `--normalize` for named noise. `--fresh <path>` copies a snapshot into a clean working
+directory before every CLI case or each HTTP server start. `--no-fresh` clears this setting.
+Use `--sandbox` to isolate the original. On Linux, `--sandbox` cannot run with `--http` or
+`--effects` because the server and effect sinks need loopback.
+
+- CLI cases are trycmd files in `rust/app-cases/`. Use `--stderr` with `exact` or `status-only`
+  for failing commands.
+- For servers add `--http`. The server takes the port from `PORT` or `{port}`. Use `--port`
+  for a fixed port, `--arg` for server arguments, and `--ready "GET /health"` with
+  `--ready-timeout` to check startup. For HTTP status 400 and above, `--error-bodies`
+  accepts `exact` (default) or `status-only`. Requests come from documented `curl` lines
+  and `--inputs`, and are saved under `rust/app-cases/http/`.
+- For email, webhooks or API calls, use `--effects http,smtp` with `--effect-env VAR=KIND`
+  for connection settings and `--effect-response` for canned HTTP replies. Use `--db-reset`
+  and `--db-dump` for a database. Ask the user for the commands when it is not a local file.
+
+Run `rust-anything app replay <repo>` and confirm the original passes 100% of cases.
 <!-- skillunit:end cli-app-record -->
 
 A PHP server runs as `php -S 127.0.0.1:{port} router.php`; a C# app is recorded built
@@ -296,11 +315,21 @@ request goes to `rust/app-cases/shadow/inputs.jsonl`; `app record --inputs` on i
 cases to fix with `app replay --case`.
 
 <!-- skillunit:start cli-app-shadow-sampling -->
-Limit `app shadow` traffic with `--path-prefix /v1`, `--sample-every <N>` and `--requests <N>`: enabling `--path-prefix` or `--sample-every` restricts build comparison to read-only `GET`, `HEAD` and `OPTIONS` requests.
+Use `--path-prefix /v1` or `--sample-every <N>` to restrict `app shadow` comparisons to
+eligible `GET`, `HEAD` and `OPTIONS` requests. `--requests <N>` stops the proxy after N
+parsed requests, including those excluded from comparison.
 <!-- skillunit:end cli-app-shadow-sampling -->
 
 <!-- skillunit:start cli-app-capture-inspect -->
-To capture traffic from a single running local HTTP server before there is a second build, run `rust-anything app capture --upstream <IP:PORT> --out <dir>` (pass `--listen <port>` to pick a fixed port; otherwise it binds a free loopback port and prints the listener address to stderr). Send client traffic to that capture listener address — not directly to the upstream — so requests are forwarded and logged (metadata-only `trace.jsonl` by default; `--save-cases` saves plaintext replay fixtures for synthetic traffic). Then review the capture offline with `rust-anything app inspect <dir>` (`--method`, `--status`, `--min-ms`, `--limit`, or `--show-case <N>`, which conflicts with those filter flags).
+To capture traffic with only the original server running, start
+`rust-anything app capture --upstream <IP:PORT> --out <dir>`. Choose `--listen <port>`
+or let the tool pick a free loopback port. Send clients to the listener address printed
+on stderr. It forwards requests to the upstream and saves only metadata in `trace.jsonl`
+by default. For synthetic traffic, `--save-cases` saves plaintext replay fixtures.
+
+Review the capture offline with `rust-anything app inspect <dir>`. Filter with `--method`,
+`--status`, `--min-ms` and `--limit`. Use `--show-case <N>` without those filters only
+for an exchange saved with `--save-cases`. Skipped exchanges have no fixture to show.
 <!-- skillunit:end cli-app-capture-inspect -->
 
 Report to the user: replay results, gate results for every crate, speed against the original, and

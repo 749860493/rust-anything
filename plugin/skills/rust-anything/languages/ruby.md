@@ -6,7 +6,8 @@ body does arithmetic with it, else `serde_json::Value`. `*args`, `**options`, bl
 that `yield` stay in Ruby. Building the extension needs Ruby 3.
 
 <!-- skillunit:start lang-ruby-from-tests -->
-Record calls from an existing test suite with `record <crate> --from-tests -- bundle exec rspec` (any runner), and pass keyword arguments in `--inputs` via `"kwargs": {...}`.
+Run `record <crate> --from-tests -- bundle exec rspec` to sample test calls. The limit is
+1,000 calls per exported function. Pass keyword arguments in `--inputs` via `"kwargs": {...}`.
 <!-- skillunit:end lang-ruby-from-tests -->
 
 ## Constructs
