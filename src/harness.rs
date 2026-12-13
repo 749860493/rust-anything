@@ -250,13 +250,49 @@ pub fn compared_of_available(compared: usize, left_out: &[LeftOut]) -> String {
 /// Stamps a diff of the crate's own port with `port`, the version taken before it ran, and saves
 /// it as `.rust-anything/last-diff.json`, with the first mismatches, as `diff` prints them, and a
 /// few of every distinct difference, each marked with its group.
-fn keep_last(crate_dir: &Path, outcome: &mut DiffOutcome, port: String, replay_id: Option<String>) {
+fn keep_last(
+    crate_dir: &Path,
+    outcome: &mut DiffOutcome,
+    port: String,
+    replay_id: Option<String>,
+    custom: bool,
+) {
     let stamp = crate::state::Stamp::of(port, "diff");
     outcome.schema = Some(stamp.schema);
     outcome.at = Some(stamp.at);
     outcome.port = Some(stamp.port);
     if let Ok(mut saved) = serde_json::to_value(&*outcome) {
-        if let Some(id) = replay_id {
+        if custom {
+            // Keep LAST_DIFF as the most recent diagnostic for existing callers.
+            // Save the previous default verdict, without arguments or results,
+            // only when an override would otherwise displace it.
+            use crate::state::{self, DEFAULT_DIFF, LAST_DIFF};
+            let preserved = state::load::<Value>(crate_dir, LAST_DIFF).is_some_and(|mut last| {
+                if last["uses_default_receipt"] == true {
+                    return true;
+                }
+                if !last["replay_id"].is_string() {
+                    return false;
+                }
+                last["mismatches"] = serde_json::json!([]);
+                if let Some(groups) = last.get_mut("groups").and_then(Value::as_array_mut) {
+                    for group in groups {
+                        if let Some(obj) = group.as_object_mut() {
+                            obj.insert("example".into(), Value::Null);
+                        }
+                    }
+                }
+                if let Some(batches) = last.get_mut("batches").and_then(Value::as_array_mut) {
+                    for batch in batches {
+                        if let Some(obj) = batch.as_object_mut() {
+                            obj.insert("mismatches".into(), serde_json::json!([]));
+                        }
+                    }
+                }
+                state::save_result(crate_dir, DEFAULT_DIFF, &last)
+            });
+            saved["uses_default_receipt"] = preserved.into();
+        } else if let Some(id) = replay_id {
             saved["replay_id"] = Value::String(id);
         }
         saved["mismatches"] = Value::Array(crate::mismatch::sampled(
@@ -1472,10 +1508,9 @@ pub(crate) fn replay_artifact(crate_dir: &Path, manifest: &Manifest) -> Option<P
         {
             crate::harness_c::built_library(crate_dir, manifest).ok()?
         }
-        Kind::Ffi if manifest.language == crate::lang::Lang::Ruby => ["so", "bundle"]
-            .iter()
-            .map(|ext| crate_dir.join(format!("ruby/{}_native.{ext}", manifest.lib_name())))
-            .find(|p| p.exists())?,
+        Kind::Ffi if manifest.language == crate::lang::Lang::Ruby => {
+            crate::harness_ruby::built_file(crate_dir, manifest)?
+        }
         Kind::Wasm => {
             let pkg = crate_dir.join("pkg");
             let wasm = pkg.join(format!("{}_bg.wasm", manifest.lib_name()));
@@ -1585,6 +1620,9 @@ pub fn build_android(
 }
 
 pub fn build(crate_dir: &Path) -> Result<PathBuf> {
+    // Host builds install the very library whose identity diff and gate record.
+    // The recording lock is reentrant for builds started by the gate itself.
+    let _lock = crate::fuzz::RecordingLock::take(crate_dir)?;
     build_unit(crate_dir)
         .map_err(|err| explain_linker(err, crate::doctor::missing_command("cc").as_deref()))
 }
@@ -2614,13 +2652,15 @@ pub fn diff_full(opts: &DiffOptions) -> Result<DiffOutcome> {
 }
 
 pub(crate) fn diff_reviewed(opts: &DiffOptions, entries: &[Value]) -> Result<DiffOutcome> {
+    let _lock = crate::fuzz::RecordingLock::take_recovered(&std::path::absolute(opts.crate_dir)?)?;
     let port = crate::state::port_version(opts.crate_dir);
-    let replay_id =
-        if opts.module.is_none() && !opts.ignore_key_order && opts.float_tolerance.is_none() {
-            crate::state::replay_id(opts.crate_dir)
-        } else {
-            None
-        };
+    let custom =
+        !opts.node_args.is_empty() || opts.ignore_key_order || opts.float_tolerance.is_some();
+    let replay_id = if opts.module.is_none() && !custom {
+        crate::state::replay_id(opts.crate_dir)
+    } else {
+        None
+    };
     let (exact, recording) = replay(opts, None)?;
     let mut outcome = located(settle_replay(
         opts,
@@ -2653,7 +2693,9 @@ pub(crate) fn diff_reviewed(opts: &DiffOptions, entries: &[Value]) -> Result<Dif
                 }
             }
         }
-        keep_last(opts.crate_dir, &mut outcome, port, replay_id);
+        let replay_id =
+            replay_id.filter(|id| crate::state::replay_id(opts.crate_dir).as_ref() == Some(id));
+        keep_last(opts.crate_dir, &mut outcome, port, replay_id, custom);
     }
     Ok(outcome)
 }
@@ -2758,7 +2800,7 @@ pub fn diff_android(
         "no recorded cases to compare; run `rust-anything record` first"
     );
     if opts.module.is_none() {
-        keep_last(opts.crate_dir, &mut outcome, port, None);
+        keep_last(opts.crate_dir, &mut outcome, port, None, true);
     }
     // After `keep_last`, which picks its examples from all of them.
     outcome.mismatches.truncate(SHOWN_MISMATCHES);
@@ -6420,7 +6462,7 @@ name = \"x\"
         let checked = crate::state::port_version(&dir);
         std::fs::write(dir.join("src/port.rs"), "pub fn f() { todo!() }\n").unwrap();
         let mut outcome = super::DiffOutcome::default();
-        super::keep_last(&dir, &mut outcome, checked.clone(), None);
+        super::keep_last(&dir, &mut outcome, checked.clone(), None, false);
         let saved: serde_json::Value = crate::state::load(&dir, crate::state::LAST_DIFF).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(saved["port"], serde_json::json!(checked));
@@ -6452,7 +6494,7 @@ name = \"x\"
             ..Default::default()
         };
         crate::mismatch::annotate(&mut outcome);
-        super::keep_last(&dir, &mut outcome, "p".into(), None);
+        super::keep_last(&dir, &mut outcome, "p".into(), None, false);
         let saved: serde_json::Value = crate::state::load(&dir, crate::state::LAST_DIFF).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         let kept = |f: &str| {
@@ -6925,6 +6967,25 @@ assert(enc(o).count === 1 && reads === 4, 'answers still read getters')
         let cases = generate(&f(&[("n", "number")]), 18, &[]);
         let text = serde_json::to_string(&cases).unwrap();
         assert!(text.contains("NaN") && text.contains("-0"));
+    }
+
+    #[test]
+    fn a_build_cannot_replace_the_artifact_during_a_replay() {
+        let dir = super::Scratch(crate::app::temp_dir("build-lock").unwrap());
+        let path = dir.path().to_owned();
+        // Once unlocked, a malformed manifest exits without invoking Cargo.
+        std::fs::write(path.join(crate::bridge::MANIFEST), "{").unwrap();
+        let held = crate::fuzz::RecordingLock::take(&path).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let build = std::thread::spawn(move || {
+            tx.send(()).unwrap();
+            super::build(&path)
+        });
+        rx.recv().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!build.is_finished());
+        drop(held);
+        assert!(build.join().unwrap().is_err());
     }
 
     #[test]

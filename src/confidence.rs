@@ -108,6 +108,7 @@ pub struct Replay {
     pub missing_exports: usize,
     pub failed_batches: usize,
     pub unchecked_effects: usize,
+    pub empty_writes: usize,
     pub untyped_errors: usize,
     pub mismatch_groups: usize,
 }
@@ -117,6 +118,8 @@ pub struct Gate {
     pub at: String,
     pub passed: bool,
     pub failed: Vec<String>,
+    #[serde(skip_deserializing)]
+    pub known_failing: usize,
     pub held_out: Option<gate::HeldOutCounts>,
 }
 
@@ -142,6 +145,7 @@ pub struct Report {
     pub kept_in_original: usize,
     pub comparison: recording::Loosening,
     pub coverage: Option<Coverage>,
+    pub coverage_unavailable: Option<String>,
     pub build: &'static str,
     pub replay: Saved<Replay>,
     pub gate: Saved<Gate>,
@@ -198,6 +202,9 @@ fn saved<T>(
     let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
         return Saved::empty(Status::Invalid);
     };
+    if file == state::LAST_DIFF && v["uses_default_receipt"] == true {
+        return saved(dir, state::DEFAULT_DIFF, command, port, id, decode);
+    }
     let field = if command == "mutate" {
         "inputs"
     } else {
@@ -220,7 +227,13 @@ fn saved<T>(
 
 fn replay(v: serde_json::Value, cases: usize) -> Option<Replay> {
     let d: harness::DiffOutcome = serde_json::from_value(v).ok()?;
-    if d.total != cases || d.passed.checked_add(d.failed)? != cases || !d.left_out.is_empty() {
+    if d.total != cases
+        || d.passed.checked_add(d.failed)? != cases
+        || !d.left_out.is_empty()
+        || d.legacy_cases > cases
+        || d.engine_limits > d.failed
+        || d.groups.len() > d.failed
+    {
         return None;
     }
     Some(Replay {
@@ -233,13 +246,14 @@ fn replay(v: serde_json::Value, cases: usize) -> Option<Replay> {
         missing_exports: d.missing.len(),
         failed_batches: d.batches.iter().filter(|b| !b.ok()).count(),
         unchecked_effects: d.legacy_cases,
+        empty_writes: d.empty_writes,
         untyped_errors: d.untyped_errors,
         mismatch_groups: d.groups.len(),
     })
 }
 
 fn gate_record(v: serde_json::Value, cases: usize) -> Option<Gate> {
-    let g = Gate::deserialize(&v).ok()?;
+    let mut g = Gate::deserialize(&v).ok()?;
     let checks = v["checks"].as_array()?;
     let mut failures = Vec::new();
     for c in checks {
@@ -254,9 +268,25 @@ fn gate_record(v: serde_json::Value, cases: usize) -> Option<Gate> {
     if checks.is_empty() || failures != g.failed || g.passed != failures.is_empty() {
         return None;
     }
+    // A gate may explicitly permit known failures. Keep the failing calls
+    // separate from its matched count and keep the underlying replay visible.
+    if v["progress"].is_object() {
+        let p = &v["progress"];
+        let matched = p["passing"].as_u64()?;
+        let known = p["known_failing"].as_u64()?;
+        let failing = p["failing"].as_u64()?;
+        if matched.checked_add(known)?.checked_add(failing)? != cases as u64
+            || p["total"].as_u64()? != cases as u64
+            || v["behavior"]["matched"].as_u64()? != matched
+            || (g.passed && failing > 0)
+        {
+            return None;
+        }
+        g.known_failing = usize::try_from(known).ok()?;
+    }
     if g.passed
         && (v["behavior"]["total"].as_u64()? != cases as u64
-            || v["behavior"]["matched"].as_u64()? != cases as u64
+            || v["behavior"]["matched"].as_u64()? != cases.checked_sub(g.known_failing)? as u64
             || ["build", "recording", "behavior", "api"]
                 .iter()
                 .any(|name| !checks.iter().any(|c| c["name"] == *name)))
@@ -341,10 +371,18 @@ pub fn inspect(dir: &Path, intervals: &[coverage::Interval]) -> Result<Report> {
     let contract_sha256 = verified
         .then(|| crate::contract::fingerprint(dir, crate::contract::FILES))
         .transpose()?;
-    let coverage = if verified {
-        Some(Coverage::from(&coverage::audit(dir, intervals)?))
+    ensure!(
+        verified || intervals.is_empty(),
+        "intervals require a verified recording. Check the original and run record before auditing intervals"
+    );
+    let (coverage, coverage_unavailable) = if verified {
+        match coverage::audit(dir, intervals) {
+            Ok(audit) => (Some(Coverage::from(&audit)), None),
+            Err(error) if error.is::<coverage::AuditLimit>() => (None, Some(error.to_string())),
+            Err(error) => return Err(error),
+        }
     } else {
-        None
+        (None, None)
     };
     let build = match harness::replay_artifact(dir, &m) {
         Some(p) if p.is_file() => {
@@ -376,6 +414,7 @@ pub fn inspect(dir: &Path, intervals: &[coverage::Interval]) -> Result<Report> {
         kept_in_original: m.js_only.len(),
         comparison,
         coverage,
+        coverage_unavailable,
         build,
         replay: saved(
             dir,
@@ -416,10 +455,27 @@ pub fn inspect(dir: &Path, intervals: &[coverage::Interval]) -> Result<Report> {
         r.port == state::port_version(dir),
         "port changed during inspection"
     );
+    if id.is_some() {
+        ensure!(
+            id == state::replay_id(dir),
+            "build or verification inputs changed during inspection. Run confidence again"
+        );
+    }
+    if inputs.is_some() {
+        ensure!(
+            inputs == state::evidence_id(dir).ok(),
+            "mutation inputs changed during inspection. Run confidence again"
+        );
+    }
     if r.recording == "missing" {
         return Ok(r);
     }
-    let (assessment, mut next) = diagnose(dir, &m, &r)?;
+    let (assessment, mut next) = diagnose(dir, &m, &r, id.is_some())?;
+    if let Some(reason) = &r.coverage_unavailable
+        && next.code != "coverage_unavailable"
+    {
+        let _ = write!(next.reason, " Input coverage unavailable. {reason}");
+    }
     if let Some(args) = &mut next.argv
         && args.get(1).is_some_and(|cmd| cmd == "coverage")
     {
@@ -432,7 +488,12 @@ pub fn inspect(dir: &Path, intervals: &[coverage::Interval]) -> Result<Report> {
     Ok(r)
 }
 
-fn diagnose(dir: &Path, m: &bridge::Manifest, r: &Report) -> Result<(&'static str, Next)> {
+fn diagnose(
+    dir: &Path,
+    m: &bridge::Manifest,
+    r: &Report,
+    fingerprinted: bool,
+) -> Result<(&'static str, Next)> {
     let suggest = |status, code, why: &str, cmd: &[&str], review| {
         (status, action(dir, code, why, cmd, review))
     };
@@ -479,6 +540,15 @@ fn diagnose(dir: &Path, m: &bridge::Manifest, r: &Report) -> Result<(&'static st
             "The native artifact is missing or older than its sources. Build before comparing it.",
             &["build"],
             false,
+        ));
+    }
+    if !fingerprinted {
+        return Ok(suggest(
+            "blocked",
+            "review_build_inputs",
+            "Could not fingerprint the build. Inspect local Cargo dependencies, loaders and unreadable inputs before relying on saved results.",
+            &[],
+            true,
         ));
     }
     if let Some(d) = &r.replay.data
@@ -582,6 +652,17 @@ fn diagnose(dir: &Path, m: &bridge::Manifest, r: &Report) -> Result<(&'static st
             false,
         ));
     }
+    if let Some(reason) = &r.coverage_unavailable {
+        return Ok(suggest(
+            "review",
+            "coverage_unavailable",
+            &format!(
+                "Could not audit input coverage. {reason} Review the input limits before proceeding."
+            ),
+            &[],
+            true,
+        ));
+    }
     if let Some(c) = &r.coverage
         && (c.warnings > 0
             || c.unrecognized_cases > 0
@@ -603,6 +684,24 @@ fn diagnose(dir: &Path, m: &bridge::Manifest, r: &Report) -> Result<(&'static st
         .and_then(|g| g.held_out.as_ref())
         .is_none_or(|h| h.fresh == 0 && h.perturbed == 0 && h.explored == 0)
     {
+        if let Some(reason) = crate::fuzz::unsupported(m.language, m.kind) {
+            return Ok(suggest(
+                "review",
+                "held_out_unsupported",
+                &reason,
+                &[],
+                true,
+            ));
+        }
+        if r.gate.data.as_ref().is_some_and(|g| g.held_out.is_some()) {
+            return Ok(suggest(
+                "review",
+                "held_out_empty",
+                "The generator produced no new comparisons. Review the input domain and add independent cases.",
+                &[],
+                true,
+            ));
+        }
         return Ok(suggest(
             "review",
             "held_out_missing",
@@ -630,6 +729,7 @@ fn diagnose(dir: &Path, m: &bridge::Manifest, r: &Report) -> Result<(&'static st
             .and_then(|g| g.held_out.as_ref())
             .is_some_and(|h| h.ill_typed > 0)
         || d.unchecked_effects > 0
+        || d.empty_writes > 0
         || r.coverage.as_ref().is_some_and(|c| c.suggestions > 0)
     {
         return Ok(suggest(
@@ -651,14 +751,18 @@ fn diagnose(dir: &Path, m: &bridge::Manifest, r: &Report) -> Result<(&'static st
 
 /// Save only completed experiments. Setup failures cannot establish detection.
 pub fn mutate(dir: &Path, limit: usize, variants: &[PathBuf]) -> Result<mutation::Report> {
-    let report = mutation::run(dir, limit, variants)?;
-    state::save(dir, state::LAST_MUTATION, &report);
+    let mut report = mutation::run(dir, limit, variants)?;
+    ensure!(!crate::mcp::cancelled(), "mutation testing was cancelled");
+    // Serialize the successful state into the file. On a failed atomic write
+    // still return the complete experiment, with its storage outcome separate.
+    report.saved = true;
+    report.saved = state::save_result(dir, state::LAST_MUTATION, &report);
     Ok(report)
 }
 
 pub fn text(r: &Report) -> String {
     let mut s = format!(
-        "Migration confidence • {}\n{} cases, recording {}. {} functions and {} classes in scope. {} exports kept in the original.\n",
+        "Migration confidence • {}\nRecorded cases {} · Recording {} · Functions {} · Classes {} · Kept in original {}\n",
         r.assessment, r.cases, r.recording, r.functions, r.classes, r.kept_in_original
     );
     if let Some(id) = &r.contract_sha256 {
@@ -682,8 +786,23 @@ pub fn text(r: &Report) -> String {
             d.matched, d.compared, d.accepted, d.failed, d.not_rerun, d.unchecked_effects
         );
     }
+    if let Some(d) = &r.replay.data
+        && (d.empty_writes > 0 || d.untyped_errors > 0)
+    {
+        let _ = writeln!(
+            s,
+            "Unobserved empty writes {} · Errors without a recorded class {}",
+            d.empty_writes, d.untyped_errors
+        );
+    }
     if let Some(g) = &r.gate.data {
-        if g.passed {
+        if g.passed && g.known_failing > 0 {
+            let _ = writeln!(
+                s,
+                "The saved gate passed with {} known failing cases.",
+                g.known_failing
+            );
+        } else if g.passed {
             s.push_str("The saved unit gate passed.\n");
         } else {
             let _ = writeln!(s, "Failed checks — {}", g.failed.join(", "));
@@ -698,10 +817,13 @@ pub fn text(r: &Report) -> String {
             s.push_str("No held-out comparison counts recorded.\n");
         }
     }
+    if let Some(reason) = &r.coverage_unavailable {
+        let _ = writeln!(s, "Input coverage unavailable. {reason}");
+    }
     if let Some(c) = &r.coverage {
         let _ = writeln!(
             s,
-            "Input coverage — {} warnings and {} suggestions. {} unrecognized cases.",
+            "Input coverage — warnings {} · suggestions {} · unrecognized cases {}",
             c.warnings, c.suggestions, c.unrecognized_cases
         );
         for (key, n) in &c.findings {

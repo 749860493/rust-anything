@@ -156,6 +156,15 @@ pub(crate) fn valid_module_binding(name: &str) -> bool {
 
 /// Runtime classes exported directly or by a local ESM export list.
 pub fn exported_classes(path: &str, source: &str) -> Vec<ExportedClass> {
+    classes_with_stdout(path, source)
+        .into_iter()
+        .map(|(class, _)| class)
+        .collect()
+}
+
+/// A class recording observes calls, but never captures constructor stdout. Keep
+/// this observation in the plan and out of the bridge signature.
+pub(crate) fn classes_with_stdout(path: &str, source: &str) -> Vec<(ExportedClass, Option<u32>)> {
     use oxc_ast::ast::{ClassElement, MethodDefinitionKind, TSAccessibility};
     let source_type = SourceType::from_path(path).unwrap_or_else(|_| SourceType::ts());
     let allocator = Allocator::default();
@@ -245,6 +254,7 @@ pub fn exported_classes(path: &str, source: &str) -> Vec<ExportedClass> {
             blockers.push("abstract class".into());
         }
         let mut constructor = Vec::new();
+        let mut stdout = None;
         let mut methods = Vec::new();
         for element in &class.body.body {
             match element {
@@ -262,6 +272,16 @@ pub fn exported_classes(path: &str, source: &str) -> Vec<ExportedClass> {
                     match m.kind {
                         MethodDefinitionKind::Constructor => {
                             constructor = params_of(source, &m.value.params, &doc);
+                            if let Some(body) = &m.value.body
+                                && crate::lang::effects::observed(
+                                    crate::lang::Lang::Ts,
+                                    &[],
+                                    &text(body.span),
+                                )
+                                .prints
+                            {
+                                stdout = Some(line(m.span.start));
+                            }
                             if source_type.is_javascript()
                                 && let Some(reason) = js_constructor_field(&m.value)
                             {
@@ -357,14 +377,17 @@ pub fn exported_classes(path: &str, source: &str) -> Vec<ExportedClass> {
                 break;
             }
         }
-        out.push(ExportedClass {
-            name: name.clone(),
-            file: path.to_string(),
-            line: line(class.span.start),
-            constructor,
-            methods,
-            blocker: (!blockers.is_empty()).then(|| blockers.join(", ")),
-        });
+        out.push((
+            ExportedClass {
+                name: name.clone(),
+                file: path.to_string(),
+                line: line(class.span.start),
+                constructor,
+                methods,
+                blocker: (!blockers.is_empty()).then(|| blockers.join(", ")),
+            },
+            stdout,
+        ));
     }
     out
 }

@@ -289,6 +289,7 @@ struct UnitBuild {
     deps: BTreeSet<usize>,
     runtime_deps: BTreeSet<usize>,
     runtime_packages: BTreeSet<String>,
+    unresolved_workspace: bool,
     workspace_deps: BTreeSet<String>,
     external_deps: BTreeSet<String>,
     unresolved: usize,
@@ -486,6 +487,18 @@ fn analyze_inner(
         Lang::Ts => discover::discover(root)?,
         _ => crate::lang::discover(lang, root)?,
     };
+    fn directory(file: &discover::SourceFile) -> &str {
+        file.path.rsplit_once('/').map_or("", |(dir, _)| dir)
+    }
+    let mut preserve_imports = HashMap::new();
+    if lang == Lang::Ts {
+        for file in &ws.files {
+            let dir = directory(file);
+            preserve_imports
+                .entry(dir)
+                .or_insert_with(|| crate::ts::tsconfig::preserves_imports(root, dir));
+        }
+    }
     let scan_file = |file: &discover::SourceFile| -> Option<(FileFacts, bool)> {
         let (text, lossy) = read_source(&root.join(&file.path))?;
         if lang == Lang::C {
@@ -505,7 +518,10 @@ fn analyze_inner(
             .iter()
             .any(|e| file.path.ends_with(e));
         let parse_as = if is_sfc { "sfc.ts" } else { file.path.as_str() };
-        Some((scan::scan(parse_as, &code), lossy))
+        Some((
+            scan::scan_with_imports(parse_as, &code, preserve_imports[directory(file)]),
+            lossy,
+        ))
     };
     let biggest = ws
         .files
@@ -828,7 +844,12 @@ fn check_bridgeable(
                         continue;
                     }
                     warnings.extend(d.warnings.iter().map(|w| port_warning(&d.name, w)));
-                    step.observe(file, d.line, d.mutates, d.prints);
+                    step.observe(
+                        file,
+                        d.stdout.unwrap_or(d.line),
+                        d.mutates,
+                        d.stdout.is_some(),
+                    );
                 }
             }
         }
@@ -996,18 +1017,18 @@ fn ts_defs(
         out.push(seam::Def {
             reason: crate::bridge::js_only_reason(&f, &types),
             mutates: !f.mutates.is_empty(),
-            prints: f.prints,
+            stdout: f.prints.then_some(f.line),
             warnings: f.warnings,
             name: f.name,
             kind: "function",
             line: f.line,
         });
     }
-    for class in crate::ts::exports::exported_classes(file, &code) {
+    for (class, stdout) in crate::ts::exports::classes_with_stdout(file, &code) {
         out.push(seam::Def {
             reason: crate::bridge::class_reason(&class, &types, true),
             mutates: false,
-            prints: false,
+            stdout,
             warnings: Vec::new(),
             name: class.name.clone(),
             kind: "class",
@@ -1135,7 +1156,17 @@ fn build(
         units[u].ui |= file.kind == FileKind::Ui;
         unit_of[i] = Some(u);
     }
-    merge_cycles(&mut units, &mut unit_of, ws, facts, &classify);
+    let resolve_workspace = |target: Target, spec: &str| {
+        if matches!(target, Target::Workspace(_))
+            && let Some(&i) = planned.runtime_entries.get(spec)
+        {
+            Target::File(i)
+        } else {
+            target
+        }
+    };
+    let resolve_import = |from: &str, spec: &str| resolve_workspace(classify(from, spec), spec);
+    merge_cycles(&mut units, &mut unit_of, ws, facts, &resolve_import);
 
     // Aggregate facts and imports per unit; credit tests to what they import.
     let mut package_tests = vec![0usize; ws.packages.len()];
@@ -1164,6 +1195,9 @@ fn build(
                 match classify(&file.path, &import.specifier) {
                     Target::File(j) => hit_units.extend(unit_of[j]),
                     Target::Workspace(name) => {
+                        if let Some(&i) = planned.runtime_entries.get(&import.specifier) {
+                            hit_units.extend(unit_of[i]);
+                        }
                         hit_packages.extend(ws.packages.iter().position(|p| p.name == name));
                     }
                     _ => {}
@@ -1218,7 +1252,16 @@ fn build(
             )
         }));
         for import in &f.imports {
-            match classify(&file.path, &import.specifier) {
+            let target = classify(&file.path, &import.specifier);
+            if let Target::Workspace(name) = &target
+                && name != &ws.packages[file.package].name
+            {
+                units[u].workspace_deps.insert(name.clone());
+                if !import.type_only {
+                    units[u].runtime_packages.insert(name.clone());
+                }
+            }
+            match resolve_workspace(target, &import.specifier) {
                 Target::File(j) => {
                     if let Some(v) = unit_of[j].filter(|&v| v != u) {
                         units[u].deps.insert(v);
@@ -1236,14 +1279,7 @@ fn build(
                         ));
                     }
                 }
-                Target::Workspace(name) => {
-                    if name != ws.packages[units[u].package].name {
-                        if !import.type_only {
-                            units[u].runtime_packages.insert(name.clone());
-                        }
-                        units[u].workspace_deps.insert(name);
-                    }
-                }
+                Target::Workspace(_) => units[u].unresolved_workspace |= !import.type_only,
                 Target::External(name) if !import.type_only => {
                     units[u].external_deps.insert(name);
                 }
@@ -1330,7 +1366,7 @@ fn build(
             let resolved: BTreeMap<String, String> = f
                 .imports
                 .iter()
-                .filter_map(|imp| match classify(&file.path, &imp.specifier) {
+                .filter_map(|imp| match resolve_import(&file.path, &imp.specifier) {
                     Target::File(j) => Some((imp.specifier.clone(), ws.files[j].path.clone())),
                     _ => None,
                 })

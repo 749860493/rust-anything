@@ -19,7 +19,7 @@ pub(super) struct Def {
     pub reason: Option<String>,
     pub warnings: Vec<String>,
     pub mutates: bool,
-    pub prints: bool,
+    pub stdout: Option<u32>,
 }
 
 #[derive(Clone, Debug, Serialize)]

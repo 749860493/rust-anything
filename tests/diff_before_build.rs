@@ -460,6 +460,11 @@ fn stale_crate(
 /// previous port would be tested and its verdict shown as this one's.
 #[test]
 fn diff_refuses_a_library_older_than_the_port_for_every_kind() {
+    let ruby_library = if cfg!(target_os = "macos") {
+        "ruby/test_rs_native.bundle"
+    } else {
+        "ruby/test_rs_native.so"
+    };
     let shapes = [
         ("wasm", "ts", "wasm", "pkg/test_rs.js", false),
         ("go", "go", "ffi", "target/release/libtest_rs.so", false),
@@ -472,7 +477,7 @@ fn diff_refuses_a_library_older_than_the_port_for_every_kind() {
             "target/release/libtest_rs.so",
             false,
         ),
-        ("ruby", "ruby", "ffi", "ruby/test_rs_native.so", false),
+        ("ruby", "ruby", "ffi", ruby_library, false),
         // The port lives in a crate it depends on by path.
         ("split", "go", "ffi", "target/release/libtest_rs.so", true),
     ];

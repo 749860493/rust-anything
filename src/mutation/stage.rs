@@ -54,6 +54,23 @@ struct Copier<'a> {
     bytes: u64,
 }
 
+// Path dependencies are staged as sibling packages. The original workspace
+// above a package is absent, so Cargo cannot resolve fields inherited from it.
+fn needs_parent_workspace(doc: &DocumentMut) -> bool {
+    fn inherited(section: &str, item: &Item) -> bool {
+        item.as_table_like().is_some_and(|table| {
+            table.get("workspace").and_then(Item::as_bool) == Some(true)
+                || table.iter().any(|(key, value)| {
+                    !(section == "package" && key == "metadata") && inherited(key, value)
+                })
+        })
+    }
+    doc.get("package")
+        .and_then(|p| p.get("workspace"))
+        .is_some_and(Item::is_str)
+        || (!doc.contains_key("workspace") && inherited("", doc.as_item()))
+}
+
 impl Copier<'_> {
     fn package(&mut self, from: &Path, to: &Path) -> Result<()> {
         ensure!(self.seen.len() < 64, "too many local crates to stage");
@@ -66,7 +83,48 @@ impl Copier<'_> {
         let path = to.join("Cargo.toml");
         let text = fs::read_to_string(&path).context("reading copied Cargo.toml")?;
         let mut doc: DocumentMut = text.parse().context("parsing copied Cargo.toml")?;
-        self.rebase(doc.as_item_mut(), from)?;
+        ensure!(
+            !needs_parent_workspace(&doc),
+            "cannot stage {} for mutation testing because it requires its parent workspace. Use a standalone manifest with explicit package fields, dependencies and lints",
+            from.join("Cargo.toml").display()
+        );
+        // Source files move with each trial. Keep their paths package-relative
+        // even when the original points at its own files by absolute path.
+        for (section, key) in [("lib", "path"), ("package", "build")] {
+            if let Some(field) = doc.get_mut(section).and_then(|t| t.get_mut(key))
+                && let Some(path) = field.as_str()
+            {
+                let file = from
+                    .join(path)
+                    .canonicalize()
+                    .context("resolving Cargo source path")?;
+                let relative = file
+                    .strip_prefix(from)
+                    .context("Cargo source paths must stay in their crate")?;
+                *field =
+                    toml_edit::value(relative.to_str().context("non-UTF-8 Cargo source path")?);
+            }
+        }
+        self.sections(doc.as_item_mut(), from)?;
+        if let Some(targets) = doc.get_mut("target").and_then(Item::as_table_like_mut) {
+            for (_, target) in targets.iter_mut() {
+                self.sections(target, from)?;
+            }
+        }
+        if let Some(deps) = doc
+            .get_mut("workspace")
+            .and_then(|w| w.get_mut("dependencies"))
+        {
+            self.dependencies(deps, from)?;
+        }
+        if let Some(patches) = doc.get_mut("patch").and_then(Item::as_table_like_mut) {
+            for (_, overrides) in patches.iter_mut() {
+                self.dependencies(overrides, from)?;
+            }
+        }
+        if let Some(replacements) = doc.get_mut("replace") {
+            self.dependencies(replacements, from)?;
+        }
         let rebased = doc.to_string();
         if text != rebased {
             fs::remove_file(&path)?;
@@ -75,25 +133,33 @@ impl Copier<'_> {
         Ok(())
     }
 
-    // Both inline and full dependency tables, including target-specific ones.
-    // Package files such as [lib].path are files, never crate directories.
-    fn rebase(&mut self, item: &mut Item, from: &Path) -> Result<()> {
+    // Restrict the walk to Cargo's own dependency tables. Tool metadata
+    // may contain arbitrary `path` values, even nested under `dependencies`.
+    fn sections(&mut self, item: &mut Item, from: &Path) -> Result<()> {
+        for section in [
+            "dependencies",
+            "build-dependencies",
+            "dev-dependencies",
+            "build_dependencies",
+            "dev_dependencies",
+        ] {
+            if let Some(deps) = item.get_mut(section) {
+                self.dependencies(deps, from)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn dependencies(&mut self, item: &mut Item, from: &Path) -> Result<()> {
         let Some(table) = item.as_table_like_mut() else {
             return Ok(());
         };
-        for (name, field) in table.iter_mut() {
-            if name == "path"
+        for (_, dep) in table.iter_mut() {
+            if let Some(field) = dep.get_mut("path")
                 && let Some(path) = field.as_str()
             {
-                let dependency = from.join(path);
-                if dependency.is_file() {
-                    ensure!(
-                        dependency.canonicalize()?.starts_with(from),
-                        "Cargo source paths must stay in their crate"
-                    );
-                    continue;
-                }
-                let dependency = dependency
+                let dependency = from
+                    .join(path)
                     .canonicalize()
                     .context("resolving local Cargo dependency")?;
                 if !self.seen.contains_key(&dependency) {
@@ -104,8 +170,6 @@ impl Copier<'_> {
                     .to_str()
                     .context("non-UTF-8 temporary path")?;
                 *field = toml_edit::value(dest);
-            } else {
-                self.rebase(field, from)?;
             }
         }
         Ok(())

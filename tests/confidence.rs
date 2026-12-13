@@ -83,6 +83,13 @@ fn a_replay_is_bound_to_the_inputs_build_and_local_dependency() {
         .unwrap();
     assert!(made.status.success(), "{made:?}");
     assert_eq!(next()["code"], "record");
+    for tool in ["confidence", "next"] {
+        let err = run(&unit, tool, &["--interval", "add:0:0:5"], 2);
+        assert!(
+            err.to_string()
+                .contains("intervals require a verified recording")
+        );
+    }
     let record = common::cli()
         .arg("record")
         .arg(&unit)
@@ -126,6 +133,13 @@ fn a_replay_is_bound_to_the_inputs_build_and_local_dependency() {
     assert_eq!(bad["assessment"], "blocked");
     assert_eq!(bad["next"]["code"], "fix_replay");
     assert!(!bad.to_string().contains("secret payload"));
+    run(&unit, "diff", &["--ignore-key-order"], 1);
+    assert_eq!(inspect()["replay"], bad["replay"]);
+    assert!(
+        !std::fs::read_to_string(unit.join(".rust-anything/last-default-diff.json"))
+            .unwrap()
+            .contains("secret payload")
+    );
     std::fs::write(&loader, "exports.add = (a,b) => a+b").unwrap();
     assert_eq!(inspect()["replay"]["status"], "stale");
     run(&unit, "diff", &[], 0);
@@ -133,6 +147,13 @@ fn a_replay_is_bound_to_the_inputs_build_and_local_dependency() {
     assert_eq!(good["replay"]["data"]["matched"], 2);
     assert_eq!(good["next"]["code"], "gate");
     let saved = unit.join(state::LAST_DIFF);
+    let host = read(&saved);
+    run(&unit, "diff", &["--float-tolerance", "1e-9"], 0);
+    assert!(read(&saved).get("replay_id").is_none());
+    assert_eq!(inspect()["replay"], good["replay"]);
+    run(&unit, "diff", &["--ignore-key-order"], 0);
+    assert_eq!(inspect()["replay"], good["replay"]);
+    write(&saved, &host);
     let receipt = read(&saved);
     let mut legacy = receipt.clone();
     legacy.as_object_mut().unwrap().remove("replay_id");

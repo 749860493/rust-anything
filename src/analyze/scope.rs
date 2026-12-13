@@ -91,6 +91,7 @@ pub(super) struct Planned {
     pub planned: Vec<bool>,
     pub report: Option<ScopeReport>,
     pub entries: Vec<(String, Vec<usize>)>,
+    pub runtime_entries: BTreeMap<String, usize>,
 }
 
 const DEMO_DIRS: &[&str] = &[
@@ -145,6 +146,7 @@ struct Manifest {
     found: bool,
     published: bool,
     declares_entry: bool,
+    runtime: BTreeMap<String, Vec<String>>,
     entries: Vec<String>,
     patterns: Vec<String>,
     files: Vec<String>,
@@ -164,6 +166,35 @@ fn manifest(root: &Path, dir: &str) -> Manifest {
             && json["private"].as_bool() != Some(true),
         ..Manifest::default()
     };
+    // Keep exact package subpaths separate. Multiple runtime conditions are
+    // unambiguous only when they all resolve to the same source file.
+    if let Some(map) = json["exports"]
+        .as_object()
+        .filter(|m| m.keys().any(|k| k.starts_with('.')))
+    {
+        for (key, value) in map {
+            if let Some(suffix) = key.strip_prefix('.')
+                && !suffix.contains('*')
+            {
+                runtime_targets(value, m.runtime.entry(suffix.to_string()).or_default());
+            }
+        }
+    } else if !json["exports"].is_null() {
+        runtime_targets(
+            &json["exports"],
+            m.runtime.entry(String::new()).or_default(),
+        );
+    } else {
+        let targets = m.runtime.entry(String::new()).or_default();
+        for key in ["main", "module", "source", "svelte", "browser"] {
+            if let Some(path) = json[key].as_str() {
+                targets.push(path.to_string());
+            }
+        }
+        if targets.is_empty() {
+            targets.push("index".into());
+        }
+    }
     let mut leaves = Vec::new();
     collect_strings(&json["exports"], &mut leaves);
     m.declares_entry = !json["exports"].is_null();
@@ -198,6 +229,21 @@ fn manifest(root: &Path, dir: &str) -> Manifest {
         }
     }
     m
+}
+
+fn runtime_targets(value: &serde_json::Value, out: &mut Vec<String>) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, target) in map {
+                if key != "types" && !key.starts_with("types@") {
+                    runtime_targets(target, out);
+                }
+            }
+        }
+        serde_json::Value::Array(items) => items.iter().for_each(|v| runtime_targets(v, out)),
+        serde_json::Value::String(path) => out.push(path.clone()),
+        _ => {}
+    }
 }
 
 fn collect_strings(value: &serde_json::Value, out: &mut Vec<String>) {
@@ -274,11 +320,54 @@ pub(super) fn plan(
     find: &dyn Fn(&str) -> Option<usize>,
 ) -> Result<Planned> {
     let n = ws.files.len();
+    let manifests: Vec<Manifest> = ws
+        .packages
+        .iter()
+        .map(|p| {
+            if lang == Lang::Ts {
+                manifest(root, &p.dir)
+            } else {
+                Manifest::default()
+            }
+        })
+        .collect();
+    let mut runtime_entries = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    let mut duplicates = BTreeSet::new();
+    for p in &ws.packages {
+        if !seen.insert(&p.name) {
+            duplicates.insert(&p.name);
+        }
+    }
+    for (pi, p) in ws.packages.iter().enumerate() {
+        if duplicates.contains(&p.name) {
+            continue;
+        }
+        for (suffix, targets) in &manifests[pi].runtime {
+            let resolve = |target: &String| {
+                source_bases(&p.dir, target)
+                    .iter()
+                    .find_map(|base| find(base))
+                    .or_else(|| {
+                        (target == "index")
+                            .then(|| find(&join(&p.dir, "src/index")))
+                            .flatten()
+                    })
+                    .filter(|&i| ws.files[i].package == pi && ws.files[i].kind != FileKind::Test)
+            };
+            if let Some(i) = targets.first().and_then(resolve)
+                && targets.iter().skip(1).all(|t| resolve(t) == Some(i))
+            {
+                runtime_entries.insert(format!("{}{suffix}", p.name), i);
+            }
+        }
+    }
     if scope.everything && scope.exclude.is_empty() {
         return Ok(Planned {
             planned: vec![true; n],
             report: None,
             entries: Vec::new(),
+            runtime_entries,
         });
     }
     let candidate = |i: usize| ws.files[i].kind != FileKind::Test;
@@ -310,17 +399,6 @@ pub(super) fn plan(
         chosen_packages.extend(found);
     }
 
-    let manifests: Vec<Manifest> = ws
-        .packages
-        .iter()
-        .map(|p| {
-            if lang == Lang::Ts {
-                manifest(root, &p.dir)
-            } else {
-                Manifest::default()
-            }
-        })
-        .collect();
     let mut entries: Vec<(Vec<usize>, Vec<String>)> = Vec::with_capacity(ws.packages.len());
     for (pi, p) in ws.packages.iter().enumerate() {
         let m = &manifests[pi];
@@ -588,6 +666,7 @@ pub(super) fn plan(
         }),
         planned,
         entries: planned_entries,
+        runtime_entries,
     })
 }
 

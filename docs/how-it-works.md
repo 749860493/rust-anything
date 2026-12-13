@@ -462,11 +462,16 @@ installed, and TS that needs transforming (enums, parameter properties) is retri
   counts only resolved runtime imports inside the plan. A leaf starts at zero and a caller
   comes one wave after its deepest dependency. For example, if `math` imports types from
   `animation` and `animation` imports functions from `math`, verify `math` first.
+  Inline type-only specifiers such as `import { type T }` follow the nearest tsconfig's
+  import preservation settings. Mixed imports and side-effect imports keep runtime edges.
+  The planner follows exact workspace entry points and exported subpaths that resolve
+  to a single source file. Ambiguous targets need manual review.
 - **Public API** (`seam` in `--json`, TS/JS): the functions and classes each planned package
   exports from its entry files, following `export *`, `export { a } from` and imported names
   exported again, each with whether it can cross the bridge as declared and why not. A unit's
   `seam` counts distinct bridgeable definitions. Re-exporting one definition under two
   names still counts once. Separate definitions on the same line count separately.
+  When default exports compete within a unit, bridge their files separately.
 - **Node version**: `engines.node` in `package.json`, `.nvmrc`, `.node-version`, `mise.toml` and
   `.tool-versions` are compared with the `node` on `PATH`, and a mismatch is a warning.
 - **Bridge** uses napi-rs when the unit, a runtime dependency or the package's source
@@ -525,6 +530,8 @@ imports. Trace the selected call to establish whether it actually reaches that c
 A `name-collision` check shows both definitions in `at` and `also_at`. Its `detail`
 identifies a repeated export or two function names that map to the same Rust identifier.
 Rename one export. If the definitions are in separate files, you can bridge a file alone.
+For a class constructor that prints, compare its output independently. Class replay
+checks the results of the constructor and subsequent method calls.
 
 The report highlights ties or gaps of at most two priority points between comparable
 picks. Other `next` entries describe public exports the bridge cannot carry and scope

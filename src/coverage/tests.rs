@@ -1,5 +1,5 @@
 use super::*;
-use crate::ts::exports::ExportedFn;
+use crate::ts::exports::{ExportedFn, Param};
 use serde_json::json;
 
 fn function(name: &str, names: &[&str]) -> ExportedFn {
@@ -267,22 +267,88 @@ fn preserves_selected_bounds_in_suggested_commands() {
 fn audits_the_original_after_an_interrupted_round() {
     use crate::fuzz::{RecordingLock, RestorePoint};
     use std::fs;
-    let dir = std::env::temp_dir().join(format!("rust-anything-coverage-{}", std::process::id()));
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "rust-anything-coverage-{}-{nonce}",
+        std::process::id()
+    ));
     fs::create_dir(&dir).unwrap();
-    manifest().save(&dir).unwrap();
+    let scratch = crate::harness::Scratch(dir);
+    let dir = scratch.path();
+    manifest().save(dir).unwrap();
     let original = r#"{"fn":"score","args":[0.5,1],"ok":1}"#;
     let path = dir.join(CASES);
     fs::write(&path, original).unwrap();
-    let _interrupted = RestorePoint::save(&dir).unwrap();
+    let _interrupted = RestorePoint::save(dir).unwrap();
     fs::write(&path, "temporary held-out data").unwrap();
-    let r = audit(&dir, &[]).unwrap();
+    let r = audit(dir, &[]).unwrap();
     assert_eq!(r.cases, 1);
     assert_eq!(fs::read_to_string(path).unwrap(), original);
     {
-        let _outer = RecordingLock::take_recovered(&dir).unwrap();
-        assert_eq!(audit(&dir, &[]).unwrap().cases, 1);
+        let _outer = RecordingLock::take_recovered(dir).unwrap();
+        assert_eq!(audit(dir, &[]).unwrap().cases, 1);
     }
-    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn c_derived_lengths_do_not_take_recorded_argument_positions() {
+    let mut m = manifest();
+    m.language = Lang::C;
+    m.kind = Kind::CAbi;
+    let mut f = function("encode", &["out", "out_size", "input", "in_size", "mode"]);
+    for (param, ty) in f
+        .params
+        .iter_mut()
+        .zip(["buffer", "len:0", "bytes", "len:2", "int"])
+    {
+        param.ts_type = ty.into();
+    }
+    m.exports = vec![f];
+    let rows = [json!({"fn":"encode", "args":[[0,0],[5],7], "ok":0})];
+    let audit = report(&m, &rows, &["encode:2:0:10"]);
+    let f = &audit.functions[0];
+    assert_eq!(f.parameters.len(), 3);
+    assert_eq!(f.parameters[1].name, "input");
+    assert_eq!(f.parameters[1].shapes["singleton_array"], 1);
+    assert_eq!(f.parameters[2].index, 2);
+    assert_eq!(f.parameters[2].name, "mode");
+    assert_eq!(f.intervals[0].interior, 1);
+    assert!(!f.parameters.iter().any(|p| p.omitted != 0));
+    assert!(scan(&m, &b""[..], &["encode:3:0:10".parse().unwrap()]).is_err());
+}
+
+#[test]
+fn deep_arguments_count_in_full_and_malformed_rows_still_fail() {
+    let nested =
+        |depth: usize, value: usize| format!("{}{value}{}", "[".repeat(depth), "]".repeat(depth));
+    let row = |value: String| format!(r#"{{"fn":"score","args":[0.5,{value}],"ok":1}}"#);
+    let a = row(nested(200, 1));
+    let b = row(nested(200, 2));
+    let edge = row(nested(MAX_DEPTH - 2, 1));
+    let quoted = row(serde_json::to_string(&format!("\\\"{}", "[".repeat(MAX_DEPTH * 2))).unwrap());
+    let input = format!("{a}\n{a}\n{b}\n{edge}\n{quoted}\n");
+    let r = scan(
+        &manifest(),
+        input.as_bytes(),
+        &["score:0:0:1".parse().unwrap()],
+    )
+    .unwrap();
+    let f = &r.functions[0];
+    assert_eq!(
+        (f.cases, f.distinct_inputs, f.intervals[0].interior),
+        (5, 4, 5)
+    );
+    let malformed = format!("{a}\n{b} trailing");
+    let e = scan(&manifest(), malformed.as_bytes(), &[]).unwrap_err();
+    assert!(!e.is::<AuditLimit>());
+    assert!(e.to_string().contains("line 2"));
+    let too_deep = format!("{a}\n{}", row(nested(MAX_DEPTH, 3)));
+    let e = scan(&manifest(), too_deep.as_bytes(), &[]).unwrap_err();
+    assert!(e.is::<AuditLimit>());
+    assert!(e.to_string().contains("line 2"));
 }
 
 #[test]

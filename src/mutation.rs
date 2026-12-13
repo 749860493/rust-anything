@@ -52,6 +52,9 @@ pub struct Report {
     pub inconclusive: usize,
     pub mutants: Vec<Mutant>,
     pub passed: bool,
+    /// Set only by the caller that persists the completed experiment.
+    #[serde(default)]
+    pub saved: bool,
 }
 
 pub fn text(report: &Report) -> String {
@@ -75,6 +78,11 @@ fn no_interrupted_recording(dir: &Path) -> Result<()> {
             .try_exists()?,
         "a recording round is in progress or was interrupted. Finish it or run diff to recover the recording first"
     );
+    Ok(())
+}
+
+fn ensure_active() -> Result<()> {
+    ensure!(!crate::mcp::cancelled(), "mutation testing was cancelled");
     Ok(())
 }
 
@@ -178,18 +186,54 @@ fn build(dir: &Path, target: &Path, lib: &str) -> Result<bool> {
     Ok(true)
 }
 
-fn returned(actual: &Value) -> bool {
-    match actual {
-        Value::Array(steps) => !steps.is_empty() && steps.iter().all(returned),
-        _ => {
-            actual.get("ok").is_some()
-                && actual.get("error").is_none()
-                && actual.get("panic").is_none()
+fn successful(actual: &Value) -> bool {
+    actual.get("ok").is_some()
+        && actual.get("error").is_none()
+        && actual.get("panic").is_none()
+        && actual.get("missing").is_none()
+}
+
+fn returned(expected: &Value, actual: &Value) -> bool {
+    // A class mismatch describes a whole scenario. An identical, recorded
+    // error at another step is harmless if the differing step returned.
+    match (expected.as_array(), actual.as_array()) {
+        (None, None) => successful(actual),
+        (Some(want), Some(got)) => {
+            let mut changed = false;
+            for (w, g) in want.iter().zip(got) {
+                if successful(g) {
+                    changed |= w != g || !crate::mismatch::same_object_order(w, g);
+                } else if w != g
+                    || g.get("ok").is_some()
+                    || g.get("panic").is_some()
+                    || g.get("missing").is_some()
+                    || g["error"]
+                        .as_str()
+                        .is_none_or(|e| e.starts_with("Rust panic:"))
+                {
+                    return false;
+                }
+            }
+            want.len() == got.len() && changed
         }
+        _ => false,
     }
 }
 
 fn classify(diff: harness::DiffOutcome, cases: usize) -> Result<(Status, usize)> {
+    ensure!(
+        diff.batches.iter().all(|b| {
+            b.ok()
+                && b.cases > 0
+                && b.groups > 0
+                && b.passed == b.cases
+                && b.rank_passed == b.rank_checks
+                && b.left_out == 0
+                && b.not_decoded == 0
+                && b.used_known_diffs.is_empty()
+        }),
+        "custom batch replay failed or left out recorded calls"
+    );
     ensure!(
         cases > 0
             && diff.total == cases
@@ -205,10 +249,31 @@ fn classify(diff: harness::DiffOutcome, cases: usize) -> Result<(Status, usize)>
         return Ok((Status::Surviving, 0));
     }
     ensure!(
-        diff.mismatches.iter().all(|m| returned(&m["actual"])),
+        diff.mismatches
+            .iter()
+            .all(|m| returned(&m["expected"], &m["actual"])),
         "the port threw an error or panicked during replay"
     );
     Ok((Status::Detected, diff.failed))
+}
+
+// Keep the original checks fixed even for a whole-file variant. A changed
+// declaration can make the batch generator stop discovering an index or rank.
+fn custom_batches(manifest: &Manifest, source: &str) -> Result<Vec<(String, bool)>> {
+    let mut expected = Vec::new();
+    if !manifest.batches.is_empty() {
+        let mut api = crate::codegen::parse_port(source);
+        crate::bridge::match_export_names(manifest, &mut api);
+        for batch in &manifest.batches {
+            let spec = crate::codegen_batch::spec_with(batch, &api, false)
+                .map_err(anyhow::Error::msg)
+                .context("cannot verify the mutation baseline's batch declarations")?;
+            if spec.custom {
+                expected.push((batch.function.clone(), spec.custom_rank));
+            }
+        }
+    }
+    Ok(expected)
 }
 
 struct Trial<'a> {
@@ -217,6 +282,8 @@ struct Trial<'a> {
     lib: &'a str,
     cases: usize,
     digest: &'a str,
+    batches: &'a [(String, bool)],
+    recording: Option<&'a str>,
 }
 
 impl Trial<'_> {
@@ -235,7 +302,8 @@ impl Trial<'_> {
             "trial recording changed"
         );
         let inputs = state::evidence_id(dir)?;
-        if !build(dir, &self.root.join("target"), self.lib)? {
+        let target = self.root.join("target");
+        if !build(dir, &target, self.lib)? {
             return Ok((Status::Invalid, 0));
         }
         ensure!(
@@ -249,7 +317,22 @@ impl Trial<'_> {
             ignore_key_order: false,
             float_tolerance: None,
         };
-        let diff = harness::settle_replay(&opts, harness::diff_exact(&opts)?, &[], None)?;
+        let mut diff = harness::settle_replay(&opts, harness::diff_exact(&opts)?, &[], None)?;
+        if let Some(recording) = self.recording {
+            diff.batches = crate::batch_check::run_mutation_replay(dir, recording, &target)
+                .context("could not run the custom batch replay")?;
+            ensure!(
+                diff.batches.len() == self.batches.len()
+                    && diff
+                        .batches
+                        .iter()
+                        .zip(self.batches)
+                        .all(|(b, (function, rank))| {
+                            b.function == *function && (b.rank_checks > 0) == *rank
+                        }),
+                "custom batch replay did not exercise the original indexes and ranks"
+            );
+        }
         ensure!(
             state::evidence_id(dir)? == inputs,
             "replay changed the trial inputs"
@@ -281,6 +364,10 @@ pub fn run(dir: &Path, limit: usize, variants: &[PathBuf]) -> Result<Report> {
     let template = stage::prepare(&dir, root)?;
     let cases = verify(&template, &manifest, &sha256)?;
     let source = fs::read_to_string(template.join("src/port.rs")).context("reading src/port.rs")?;
+    let batches = custom_batches(&manifest, &source)?;
+    let recording = (!manifest.batches.is_empty())
+        .then(|| fs::read_to_string(template.join(harness::CASES)))
+        .transpose()?;
     let changes = edits::plan(&source, limit, variants)?;
     let lib = manifest.lib_name();
     let loader = fs::read_to_string(template.join("index.cjs")).context("reading N-API loader")?;
@@ -307,8 +394,13 @@ pub fn run(dir: &Path, limit: usize, variants: &[PathBuf]) -> Result<Report> {
         lib: &lib,
         cases,
         digest: &sha256,
+        batches: &batches,
+        recording: recording.as_deref(),
     };
-    match trial.run(0, &source).context("mutation baseline failed")? {
+    ensure_active()?;
+    let baseline = trial.run(0, &source);
+    ensure_active()?;
+    match baseline.context("mutation baseline failed")? {
         (Status::Surviving, _) => {}
         (Status::Invalid, _) => {
             bail!("mutation baseline did not compile. Fix the port before testing mutations")
@@ -321,7 +413,7 @@ pub fn run(dir: &Path, limit: usize, variants: &[PathBuf]) -> Result<Report> {
     let mut mutants = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     for (i, edit) in changes.into_iter().enumerate() {
-        ensure!(!crate::mcp::cancelled(), "mutation testing was cancelled");
+        ensure_active()?;
         let changed = edit.apply(&source);
         let hash = Sha256::digest(&changed);
         // Removing either inversion from !!flag would produce the same trial.
@@ -329,6 +421,8 @@ pub fn run(dir: &Path, limit: usize, variants: &[PathBuf]) -> Result<Report> {
             continue;
         }
         let result = trial.run(i + 1, &changed);
+        // A stopped child can also look like an inconclusive final trial.
+        ensure_active()?;
         let (status, mismatches) = result
             .as_ref()
             .copied()
@@ -345,6 +439,8 @@ pub fn run(dir: &Path, limit: usize, variants: &[PathBuf]) -> Result<Report> {
                     "inconclusive, a command or case timed out".into()
                 } else if error.contains("the port threw") {
                     "inconclusive, the port threw an error or panicked".into()
+                } else if error.contains("custom batch") {
+                    "inconclusive, custom batch replay failed or was incomplete".into()
                 } else if error.contains("Cargo") {
                     "inconclusive, could not verify a fresh Cargo build".into()
                 } else {
@@ -375,6 +471,7 @@ pub fn run(dir: &Path, limit: usize, variants: &[PathBuf]) -> Result<Report> {
     verify(&template, &manifest, &sha256)?;
     let count = |status| mutants.iter().filter(|m| m.status == status).count();
     let detected = count(Status::Detected);
+    ensure_active()?;
     Ok(Report {
         schema: state::schema("mutate"),
         at: state::now(),
@@ -387,6 +484,7 @@ pub fn run(dir: &Path, limit: usize, variants: &[PathBuf]) -> Result<Report> {
         invalid: count(Status::Invalid),
         inconclusive: count(Status::Inconclusive),
         passed: detected > 0 && detected == mutants.len(),
+        saved: false,
         mutants,
     })
 }

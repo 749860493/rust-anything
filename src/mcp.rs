@@ -2626,6 +2626,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn evidence_tools_return_a_step_separately_from_a_verdict() {
+        let path = crate::app::temp_dir("mcp-next").unwrap();
+        let next = call("next", &json!({"crate":path})).unwrap();
+        assert_eq!(next["code"], "analyze");
+        assert_eq!(next["argv"][3], json!(path));
+        assert!(call("next", &json!({"crate":path, "intervals": ["f:0:4:4"]})).is_err());
+        assert!(call("coverage", &json!({"crate":path,"intervals":"f:0:1:2"})).is_err());
+        assert!(
+            call("mutate", &json!({"crate":path,"variant":"bad.rs"}))
+                .unwrap_err()
+                .to_string()
+                .contains("CLI-only")
+        );
+        assert!(call("mutate", &json!({"crate":path,"limit":0})).is_err());
+        assert_eq!(
+            tool_result("mutate", json!({"passed":false}))["isError"],
+            true
+        );
+        assert_eq!(
+            tool_result("mutate", json!({"passed":true}))["isError"],
+            false
+        );
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
     fn a_verdict_that_says_no_is_an_error_result() {
         let gate_fail = tool_result(
             "gate",

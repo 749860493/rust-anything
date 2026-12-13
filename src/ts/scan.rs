@@ -7,10 +7,11 @@ use oxc_ast::ast::{
     Argument, ArrowFunctionExpression, AssignmentExpression, AssignmentTarget, AwaitExpression,
     BinaryExpression, CallExpression, Class, Declaration, DoWhileStatement, ExportAllDeclaration,
     ExportFromDeclaration, Expression, ForInStatement, ForOfStatement, ForStatement, Function,
-    IdentifierReference, ImportDeclaration, ImportExpression, NewExpression, Program,
-    RegExpLiteral, SimpleAssignmentTarget, Statement, StaticMemberExpression, TSAnyKeyword,
-    TSFunctionType, TSMethodSignature, ThrowStatement, TryStatement, UnaryExpression,
-    UpdateExpression, VariableDeclarationKind, WhileStatement, YieldExpression,
+    IdentifierReference, ImportDeclaration, ImportDeclarationSpecifier, ImportExpression,
+    NewExpression, Program, RegExpLiteral, SimpleAssignmentTarget, Statement,
+    StaticMemberExpression, TSAnyKeyword, TSFunctionType, TSMethodSignature, ThrowStatement,
+    TryStatement, UnaryExpression, UpdateExpression, VariableDeclarationKind, WhileStatement,
+    YieldExpression,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
@@ -193,6 +194,12 @@ pub fn platform_of(specifier: &str) -> Option<Platform> {
 
 /// Parses one file and collects its facts. Never fails: syntax errors are counted.
 pub fn scan(path: &str, source: &str) -> FileFacts {
+    // Without a compiler configuration (e.g. the recording fingerprint walk),
+    // retain inline imports that may load a module for its side effects.
+    scan_with_imports(path, source, true)
+}
+
+pub(crate) fn scan_with_imports(path: &str, source: &str, preserve_imports: bool) -> FileFacts {
     let source_type = SourceType::from_path(path).unwrap_or_else(|_| SourceType::ts());
     let allocator = Allocator::default();
     let ret = Parser::new(&allocator, source, source_type).parse();
@@ -221,6 +228,7 @@ pub fn scan(path: &str, source: &str) -> FileFacts {
         }
     }
     let mut collector = Collector {
+        preserve_imports,
         module_state,
         line_starts: std::iter::once(0)
             .chain(
@@ -237,7 +245,7 @@ pub fn scan(path: &str, source: &str) -> FileFacts {
     };
     collector.visit_program(&ret.program);
     collector.facts.decoded = decoded_params(&ret.program, source, &collector.line_starts);
-    for import in &collector.facts.imports {
+    for import in collector.facts.imports.iter().filter(|i| !i.type_only) {
         if let Some(platform) = platform_of(&import.specifier) {
             collector.facts.platforms.insert(platform);
         }
@@ -246,6 +254,7 @@ pub fn scan(path: &str, source: &str) -> FileFacts {
 }
 
 struct Collector {
+    preserve_imports: bool,
     module_state: BTreeSet<String>,
     line_starts: Vec<u32>,
     facts: FileFacts,
@@ -554,9 +563,14 @@ fn is_number_literal(arg: Option<&Argument>) -> bool {
 
 impl<'a> Visit<'a> for Collector {
     fn visit_import_declaration(&mut self, it: &ImportDeclaration<'a>) {
+        let erased = !self.preserve_imports && it.specifiers.as_ref().is_some_and(|specs| {
+            !specs.is_empty() && specs.iter().all(|s| {
+                matches!(s, ImportDeclarationSpecifier::ImportSpecifier(i) if i.import_kind.is_type())
+            })
+        });
         self.import(
             it.source.value.display().to_string(),
-            it.import_kind.is_type(),
+            it.import_kind.is_type() || erased,
             false,
         );
         walk::walk_import_declaration(self, it);
@@ -565,7 +579,10 @@ impl<'a> Visit<'a> for Collector {
     fn visit_export_from_declaration(&mut self, it: &ExportFromDeclaration<'a>) {
         self.import(
             it.source.value.display().to_string(),
-            it.export_kind.is_type(),
+            it.export_kind.is_type()
+                || (!self.preserve_imports
+                    && !it.specifiers.is_empty()
+                    && it.specifiers.iter().all(|s| s.export_kind.is_type())),
             false,
         );
         walk::walk_export_from_declaration(self, it);

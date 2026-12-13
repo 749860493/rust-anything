@@ -35,6 +35,48 @@ fn compute(a: f64, b: f64) -> bool {
 }
 
 #[test]
+fn chained_calls_spend_the_budget_on_the_receiver_before_the_method_and_arguments() {
+    let src = "fn f(x:f64,y:f64)->f64 { x.min(y.floor()).ceil() }";
+    let expected = [
+        "x.max(y.floor()).ceil()",
+        "x.min(y.ceil()).ceil()",
+        "x.min(y.floor()).floor()",
+    ];
+    for limit in 1..=expected.len() {
+        let changes = edits::plan(src, limit, &[]).unwrap();
+        assert_eq!(changes.len(), limit);
+        for (change, wanted) in changes.iter().zip(expected) {
+            assert_eq!(
+                change.apply(src),
+                src.replace("x.min(y.floor()).ceil()", wanted)
+            );
+        }
+    }
+}
+
+#[test]
+fn the_budget_skips_test_only_conditions_and_type_level_expressions() {
+    let src = r#"
+#[cfg(all(test, unix))] mod tests { fn ignored() { let _ = 9 - 2; } }
+#[cfg(any(test, all(windows, test)))] fn helper() { let _ = 2 * 3; }
+struct S;
+#[cfg(not(not(test)))] impl S { fn ignored() { let _ = 3 / 2; } }
+#[cfg(any(test, unix))]
+fn production(x: usize) -> usize {
+    let _: [u8; 1 + 1] = [0, 0];
+    let _ = std::mem::size_of::<[u8; 2 + 2]>();
+    x + 1
+}
+#[cfg(not(test))] fn other(y: usize) -> usize { y + 2 }
+"#;
+    let first = edits::plan(src, 1, &[]).unwrap();
+    assert_eq!(first[0].apply(src), src.replace("x + 1", "x - 1"));
+    let all = edits::plan(src, 64, &[]).unwrap();
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[1].apply(src), src.replace("y + 2", "y - 2"));
+}
+
+#[test]
 fn wrappers_have_swapped_arguments_without_changing_the_real_dependency() {
     let src = "fn f(x:f64,y:f64)->f64 { dep::calc(x, y) }";
     let changes = edits::plan(src, 8, &[]).unwrap();
@@ -43,6 +85,98 @@ fn wrappers_have_swapped_arguments_without_changing_the_real_dependency() {
         changes[0].apply(src),
         src.replace("calc(x, y)", "calc(y, x)")
     );
+}
+
+#[test]
+fn string_contains_mutates_only_literal_character_or_string_patterns() {
+    for needle in ["'@'", r#""abc""#, r#"r"🌿""#] {
+        let src = format!(
+            "pub fn has_at(text: &str) -> Result<bool, String> {{ Ok(text.contains({needle})) }}"
+        );
+        let changes = edits::plan(&src, 8, &[]).unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(
+            changes[0].apply(&src),
+            src.replace("contains", "starts_with")
+        );
+        assert!(!changes[0].label.contains(needle));
+    }
+    for args in ["&key", "needle", "42", "b'@'", "'a', 'b'"] {
+        let src = format!("fn f() {{ set.contains({args}); }}");
+        assert!(edits::plan(&src, 8, &[]).is_err());
+    }
+}
+
+#[test]
+fn unchanged_class_errors_do_not_hide_a_different_return() {
+    let recorded = json!({"error": "bad input", "error_type": "RangeError"});
+    let expected = json!([{"ok":true}, recorded, {"ok":1}]);
+    let replay = |actual: Value| harness::DiffOutcome {
+        total: 1,
+        failed: 1,
+        mismatches: vec![json!({"expected":expected, "actual":actual})],
+        ..Default::default()
+    };
+    let changed = json!([{"ok":true}, recorded, {"ok":2}]);
+    assert_eq!(classify(replay(changed), 1).unwrap(), (Status::Detected, 1));
+    assert!(!returned(&expected, &expected));
+    for error in [
+        json!({"error": "different", "error_type": "RangeError"}),
+        json!({"error": "bad input", "error_type": "TypeError"}),
+        json!({"error": "Rust panic: broken"}),
+        json!({"missing":true}),
+    ] {
+        let actual = json!([{"ok":true}, error, {"ok":2}]);
+        assert!(classify(replay(actual), 1).is_err());
+    }
+    assert!(classify(replay(json!([{"ok":true}, recorded])), 1).is_err());
+    let panic = json!([{"ok":true}, {"error":"Rust panic: broken"}, {"ok":1}]);
+    let changed = json!([{"ok":true}, {"error":"Rust panic: broken"}, {"ok":2}]);
+    assert!(!returned(&panic, &changed));
+}
+
+#[test]
+fn incomplete_batches_cannot_pass_or_detect_mutations() {
+    let complete = crate::batch_check::BatchDiff {
+        groups: 1,
+        cases: 1,
+        passed: 1,
+        ..Default::default()
+    };
+    for bad in [
+        crate::batch_check::BatchDiff {
+            failed: 1,
+            ..complete.clone()
+        },
+        crate::batch_check::BatchDiff {
+            rank_failed: 1,
+            ..complete.clone()
+        },
+        crate::batch_check::BatchDiff {
+            left_out: 1,
+            ..complete.clone()
+        },
+        crate::batch_check::BatchDiff {
+            not_decoded: 1,
+            ..complete.clone()
+        },
+        crate::batch_check::BatchDiff {
+            error: Some("timeout".into()),
+            ..complete.clone()
+        },
+        crate::batch_check::BatchDiff::default(),
+    ] {
+        let diff = |failed| harness::DiffOutcome {
+            total: 1,
+            passed: 1 - failed,
+            failed,
+            mismatches: vec![json!({"actual":{"ok":1}}); failed],
+            batches: vec![bad.clone()],
+            ..Default::default()
+        };
+        assert!(classify(diff(0), 1).is_err());
+        assert!(classify(diff(1), 1).is_err());
+    }
 }
 
 #[test]
@@ -141,6 +275,101 @@ fn a_local_dependency_uses_a_private_copy_even_with_a_transitive_path() {
     );
 }
 
+#[test]
+fn staged_sources_are_relative_and_only_cargo_dependencies_are_rebased() {
+    let scratch = stage::scratch(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let root = scratch.path();
+    let src = root.join("unit");
+    let dest = root.join("staged");
+    fs::create_dir_all(src.join("src")).unwrap();
+    fs::create_dir(&dest).unwrap();
+    fs::create_dir(root.join("helper")).unwrap();
+    fs::write(root.join("helper/Cargo.toml"), "[package]\nname = 'helper'").unwrap();
+    let lib = src.join("src/entry.rs");
+    fs::write(&lib, "mod port;").unwrap();
+    let manifest = format!(
+        r#"[package]
+name = "unit"
+[lib]
+path = {lib:?}
+[package.metadata.tool]
+path = "does-not-exist"
+[package.metadata.tool.dependencies.thing]
+path = "also-missing"
+[target.'cfg(unix)'.dependencies]
+helper = {{ path = "../helper" }}
+[target.'cfg(windows)'.build-dependencies.helper]
+path = "../helper"
+[dev-dependencies]
+helper = {{ path = "../helper" }}
+"#
+    );
+    fs::write(src.join("Cargo.toml"), &manifest).unwrap();
+    let copied = stage::prepare(&src, &dest).unwrap();
+    let doc = fs::read_to_string(copied.join("Cargo.toml"))
+        .unwrap()
+        .parse::<toml_edit::DocumentMut>()
+        .unwrap();
+    let relative = Path::new(doc["lib"]["path"].as_str().unwrap());
+    assert_eq!(relative, Path::new("src/entry.rs"));
+    assert!(copied.join(relative).is_file());
+    let tool = &doc["package"]["metadata"]["tool"];
+    assert_eq!(tool["path"].as_str(), Some("does-not-exist"));
+    assert_eq!(
+        tool["dependencies"]["thing"]["path"].as_str(),
+        Some("also-missing")
+    );
+    let helper = Path::new(doc["dev-dependencies"]["helper"]["path"].as_str().unwrap());
+    assert!(helper.starts_with(dest) && helper.join("Cargo.toml").is_file());
+    for (target, group) in [
+        ("cfg(unix)", "dependencies"),
+        ("cfg(windows)", "build-dependencies"),
+    ] {
+        assert_eq!(
+            doc["target"][target][group]["helper"]["path"].as_str(),
+            helper.to_str()
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(src.join("Cargo.toml")).unwrap(),
+        manifest
+    );
+}
+
+#[test]
+fn inherited_package_fields_point_to_the_crate_that_needs_a_standalone_manifest() {
+    for field in [
+        "edition.workspace = true",
+        "license = { workspace = true }",
+        "workspace = '..'",
+        "[dependencies]\nserde.workspace = true",
+        "[lints]\nworkspace = true",
+    ] {
+        let scratch = stage::scratch(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let root = scratch.path();
+        for name in ["unit", "helper", "staged"] {
+            fs::create_dir(root.join(name)).unwrap();
+        }
+        fs::write(
+            root.join("unit/Cargo.toml"),
+            "[dependencies]\nhelper = {path = '../helper'}",
+        )
+        .unwrap();
+        fs::write(
+            root.join("helper/Cargo.toml"),
+            format!("[package]\nname = 'helper'\n{field}\n"),
+        )
+        .unwrap();
+        let error = stage::prepare(&root.join("unit"), &root.join("staged"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("helper") && error.contains("standalone manifest"),
+            "{error}"
+        );
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn refuses_linked_sources_before_building() {
@@ -159,11 +388,7 @@ fn refuses_linked_sources_before_building() {
     );
 }
 
-#[test]
-#[ignore = "builds and replays real native libraries with Cargo and Node"]
-fn real_napi_trials_are_independent() {
-    let scratch = stage::scratch(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
-    let root = scratch.path();
+fn recorded_sum(root: &Path) -> PathBuf {
     let dir = root.join("rust/unit");
     fs::create_dir_all(root.join("src")).unwrap();
     fs::write(
@@ -203,6 +428,15 @@ fn real_napi_trials_are_independent() {
     })
     .unwrap();
 
+    dir
+}
+
+#[test]
+#[ignore = "builds and replays real native libraries with Cargo and Node"]
+fn real_napi_trials_are_independent() {
+    let scratch = stage::scratch(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let root = scratch.path();
+    let dir = recorded_sum(root);
     let helper = root.join("rust/helper");
     fs::create_dir_all(helper.join("src")).unwrap();
     fs::write(
@@ -218,6 +452,10 @@ fn real_napi_trials_are_independent() {
     let cargo = dir.join("Cargo.toml");
     let text = fs::read_to_string(&cargo)
         .unwrap()
+        .replace(
+            "[lib]",
+            &format!("[lib]\npath = {:?}", dir.join("src/lib.rs")),
+        )
         .replace("lto = true", "lto = false\nopt-level = 0");
     fs::write(
         &cargo,
@@ -263,6 +501,10 @@ pub fn sum(a:f64,b:f64) -> Result<f64,String> {
         "{result:?}"
     );
     assert!(!result.passed);
+    assert!(!result.saved);
+    let mut legacy = serde_json::to_value(&result).unwrap();
+    legacy.as_object_mut().unwrap().remove("saved");
+    assert!(!serde_json::from_value::<Report>(legacy).unwrap().saved);
     assert!(!serde_json::to_string(&result).unwrap().contains("secret"));
     assert_eq!(original, state::evidence_id(&dir).unwrap());
     assert_eq!(fs::read(&artifact).unwrap(), b"stale native library");
@@ -273,4 +515,95 @@ pub fn sum(a:f64,b:f64) -> Result<f64,String> {
     fs::write(dir.join("src/port.rs"), src.replace("a+b", "a-b")).unwrap();
     let error = run(&dir, 8, &[]).unwrap_err();
     assert!(error.to_string().contains("baseline differs"), "{error:#}");
+}
+
+#[test]
+#[ignore = "builds and replays a custom batch with Cargo and Node"]
+fn real_custom_batch_failures_block_the_baseline_and_are_inconclusive_for_variants() {
+    let scratch = stage::scratch(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let root = scratch.path();
+    let dir = recorded_sum(root);
+    let source = r#"pub fn sum(a: f64, b: f64) -> Result<f64, String> {
+    Ok(a + b)
+}
+
+pub struct SumIndex(Vec<f64>);
+impl SumIndex {
+    pub fn new(items: Vec<f64>) -> Self { Self(items) }
+    pub fn run(&self, b: f64) -> Result<Vec<f64>, String> {
+        Ok(self.0.iter().map(|a| a + b).collect())
+    }
+}
+"#;
+    let bad = source.replace("|a| a + b", "|a| a - b");
+    let port = dir.join("src/port.rs");
+    fs::write(&port, source).unwrap();
+    bridge::add_batches(&dir, &["sum:a".into()]).unwrap();
+    let cargo = dir.join("Cargo.toml");
+    let text = fs::read_to_string(&cargo)
+        .unwrap()
+        .replace("lto = true", "lto = false\nopt-level = 0");
+    fs::write(&cargo, text).unwrap();
+    let variant = root.join("variant.rs");
+    fs::write(&variant, &bad).unwrap();
+    let report = run(&dir, 1, &[variant]).unwrap();
+    assert_eq!(report.inconclusive, 1, "{report:?}");
+    assert!(
+        report.mutants[0].detail.contains("custom batch"),
+        "{report:?}"
+    );
+    assert!(!report.passed);
+    assert!(!dir.join(crate::batch_check::TEST_FILE).exists());
+    assert!(!dir.join("target").exists());
+
+    fs::write(port, bad).unwrap();
+    let error = run(&dir, 1, &[]).unwrap_err();
+    assert!(format!("{error:#}").contains("custom batch"), "{error:#}");
+    assert!(error.to_string().contains("baseline"), "{error:#}");
+}
+
+#[test]
+#[ignore = "cancels an active native replay with Cargo and Node"]
+fn cancellation_in_the_final_trial_does_not_return_partial_evidence() {
+    let scratch = stage::scratch(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let root = scratch.path();
+    let dir = recorded_sum(root);
+    let cargo = dir.join("Cargo.toml");
+    let text = fs::read_to_string(&cargo)
+        .unwrap()
+        .replace("lto = true", "lto = false\nopt-level = 0");
+    fs::write(cargo, text).unwrap();
+    let src = "pub fn sum(a:f64, b:f64) -> Result<f64,String> { Ok(a+b) }";
+    fs::write(dir.join("src/port.rs"), src).unwrap();
+    let marker = root.join("last-trial-running");
+    let variant = root.join("variant.rs");
+    let body = format!(
+        r#"
+        std::fs::write({marker:?}, "").unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        Ok(a-b)
+    "#
+    );
+    fs::write(&variant, src.replace("Ok(a+b)", &body)).unwrap();
+
+    // The marker is emitted by the replacement function itself. Cancel only
+    // when Node has loaded and called the single mutant, never its baseline.
+    let call = crate::mcp::as_call();
+    let cancel = call.canceller();
+    let (done, closed) = std::sync::mpsc::channel::<()>();
+    let monitor = std::thread::spawn(move || {
+        while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+            closed.recv_timeout(std::time::Duration::from_millis(10))
+        {
+            if marker.exists() {
+                cancel();
+                break;
+            }
+        }
+    });
+    let result = run(&dir, 1, &[variant]);
+    drop(done);
+    monitor.join().unwrap();
+    let error = result.unwrap_err();
+    assert!(error.to_string().contains("cancelled"), "{error:#}");
 }

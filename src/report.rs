@@ -261,7 +261,7 @@ fn render(out: &mut String, r: &Report, title: &str) -> std::fmt::Result {
         writeln!(out, "## Order by package\n")?;
         writeln!(
             out,
-            "Packages come after the workspace packages they use. Inside a package, port by wave: a unit's imports are in earlier waves.\n"
+            "The full import wave includes type-only dependencies. Use the runtime plan under Start here for port order.\n"
         )?;
         for p in &r.packages {
             let deps = if p.workspace_deps.is_empty() {
@@ -280,7 +280,7 @@ fn render(out: &mut String, r: &Report, title: &str) -> std::fmt::Result {
             )?;
             writeln!(
                 out,
-                "| Wave | Unit | Status | Lines | Readiness | Bridge | Main risks |"
+                "| Full import wave | Unit | Status | Lines | Readiness | Bridge | Main risks |"
             )?;
             writeln!(out, "| ---: | --- | --- | ---: | ---: | --- | --- |")?;
             let mut units: Vec<&UnitReport> =
@@ -453,7 +453,9 @@ fn public_api(out: &mut String, r: &Report) -> std::fmt::Result {
             .collect();
         let kept: Vec<String> = items
             .iter()
-            .filter(|i| !i.bridgeable)
+            .filter(|i| {
+                !i.bridgeable && i.reason.as_deref() != Some(crate::bridge::MULTI_DEFAULT_REASON)
+            })
             .map(|i| {
                 format!(
                     "`{}` ({})",
@@ -461,6 +463,11 @@ fn public_api(out: &mut String, r: &Report) -> std::fmt::Result {
                     i.reason.as_deref().unwrap_or("its signature")
                 )
             })
+            .collect();
+        let separate: Vec<_> = items
+            .iter()
+            .filter(|i| i.reason.as_deref() == Some(crate::bridge::MULTI_DEFAULT_REASON))
+            .map(|i| format!("`{}`", i.name))
             .collect();
         let mut line = format!("- `{package}`: {}", count(items.len(), "public export"));
         if !crossing.is_empty() {
@@ -473,6 +480,13 @@ fn public_api(out: &mut String, r: &Report) -> std::fmt::Result {
         }
         if !kept.is_empty() {
             let _ = write!(line, "; {} cannot: {}", kept.len(), listed(&kept, 3));
+        }
+        if !separate.is_empty() {
+            let _ = write!(
+                line,
+                ". Bridge files with competing default exports separately ({})",
+                listed(&separate, 3)
+            );
         }
         writeln!(out, "{line}.")?;
     }
@@ -516,7 +530,7 @@ fn unit_detail(out: &mut String, u: &UnitReport) -> std::fmt::Result {
     writeln!(out, "### `{}`\n", u.id)?;
     writeln!(
         out,
-        "{} in {}, wave {}, priority {}, readiness {}, bridge **{}**.\n",
+        "{} in {}, full import wave {}, priority {}, readiness {}, bridge **{}**.\n",
         count(u.loc, "line"),
         count(u.files.len(), "file"),
         u.wave,

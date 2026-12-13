@@ -13,25 +13,7 @@ pub struct PathAliases {
 impl PathAliases {
     /// The tsconfig closest to `dir` (root-relative), walking up to the root.
     pub fn nearest(root: &Path, dir: &str) -> Self {
-        let mut current = dir.trim_end_matches('/').to_string();
-        loop {
-            let candidate = if current.is_empty() {
-                "tsconfig.json".to_string()
-            } else {
-                format!("{current}/tsconfig.json")
-            };
-            if root.join(&candidate).is_file() {
-                return load(root, &candidate, 0)
-                    .map(Config::into_aliases)
-                    .unwrap_or_default();
-            }
-            if current.is_empty() {
-                return Self::default();
-            }
-            current = current
-                .rsplit_once('/')
-                .map_or(String::new(), |(parent, _)| parent.to_string());
-        }
+        nearest_config(root, dir).into_aliases()
     }
 
     /// Root-relative base paths an import specifier may point at, in tsconfig order.
@@ -57,10 +39,36 @@ impl PathAliases {
     }
 }
 
+fn nearest_config(root: &Path, dir: &str) -> Config {
+    let mut current = dir.trim_end_matches('/');
+    loop {
+        let candidate = join(current, "tsconfig.json");
+        if root.join(&candidate).is_file() {
+            return load(root, &candidate, 0).unwrap_or_default();
+        }
+        if current.is_empty() {
+            return Config::default();
+        }
+        current = current.rsplit_once('/').map_or("", |(parent, _)| parent);
+    }
+}
+
+/// Inline type specifiers can leave an empty runtime import. Declaration-level
+/// `import type` and `export type` are always erased.
+pub(crate) fn preserves_imports(root: &Path, dir: &str) -> bool {
+    let config = nearest_config(root, dir);
+    config.verbatim == Some(true)
+        || config.preserve_values == Some(true)
+        || config.preserve_unused == Some(true)
+}
+
 #[derive(Default)]
 struct Config {
     base_url: Option<String>,
     paths: Option<Paths>,
+    verbatim: Option<bool>,
+    preserve_values: Option<bool>,
+    preserve_unused: Option<bool>,
 }
 
 struct Paths {
@@ -72,6 +80,9 @@ impl Config {
     fn overlay(&mut self, later: Self) {
         self.base_url = later.base_url.or(self.base_url.take());
         self.paths = later.paths.or(self.paths.take());
+        self.verbatim = later.verbatim.or(self.verbatim);
+        self.preserve_values = later.preserve_values.or(self.preserve_values);
+        self.preserve_unused = later.preserve_unused.or(self.preserve_unused);
     }
 
     fn into_aliases(self) -> PathAliases {
@@ -156,6 +167,11 @@ fn load_inner(
             }
         });
         config.overlay(Config {
+            verbatim: options["verbatimModuleSyntax"].as_bool(),
+            preserve_values: options["preserveValueImports"].as_bool(),
+            preserve_unused: options["importsNotUsedAsValues"]
+                .as_str()
+                .map(|v| matches!(v, "preserve" | "error")),
             base_url: options["baseUrl"]
                 .as_str()
                 .and_then(|base| join_checked(dir, base)),

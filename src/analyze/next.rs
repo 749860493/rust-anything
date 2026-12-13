@@ -83,7 +83,9 @@ fn advice(check: Check) -> &'static str {
         }
         Check::Concurrency => "Check concurrent access and verify ordering under repeated runs.",
         Check::Mutation => "Compare arguments after each call as well as the return value.",
-        Check::Stdout => "Capture and compare stdout as well as the return value.",
+        Check::Stdout => {
+            "Capture and compare stdout. Check constructor output separately from class replay."
+        }
         Check::Caution => "Review this dependency's risks before relying on it.",
     }
 }
@@ -292,6 +294,20 @@ pub(super) fn steps(r: &Report, steps: &[Step]) -> Vec<Next> {
     let mut refused: Vec<_> = r.seam.iter().filter(|item| !item.bridgeable).collect();
     refused.sort_by_key(|item| item.kind != "function");
     for item in refused.iter().take(MAX_REFUSED) {
+        if item.reason.as_deref() == Some(crate::bridge::MULTI_DEFAULT_REASON) {
+            let file = item
+                .at
+                .rsplit_once(':')
+                .map_or(item.at.as_str(), |(path, _)| path);
+            out.push(Next {
+                about: "seam".into(),
+                plan: None,
+                why: format!("`{}` in `{}` shares a unit with another default export.", item.name, item.package),
+                undecided: vec![format!("Bridge the file alone with `rust-anything bridge <root> {file}`. Its signature can stay as declared.")],
+                look_at: vec![item.at.clone()],
+            });
+            continue;
+        }
         out.push(Next {
             about: "seam".into(),
             plan: None,
@@ -315,8 +331,7 @@ pub(super) fn steps(r: &Report, steps: &[Step]) -> Vec<Next> {
             about: "seam".into(),
             plan: None,
             why: format!(
-                "{} more public functions or classes cannot cross the bridge as declared: `seam` \
-                 in `--json` lists each with its reason.",
+                "{} more public functions or classes need separate handling. See `seam` in `--json` for the reasons.",
                 refused.len() - MAX_REFUSED
             ),
             undecided: Vec::new(),

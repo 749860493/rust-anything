@@ -2381,6 +2381,14 @@ pub fn gate_with(
             .is_none_or(|r| !r.trim().is_empty()),
         "--accept-missing-baseline needs a reason: why the tests baseline is gone"
     );
+    if !node_args.is_empty()
+        && let Ok(manifest) = Manifest::load(crate_dir)
+    {
+        harness::check_node_flags(None, None, node_args, &manifest)?;
+    }
+    let _lock = crate::fuzz::RecordingLock::take_recovered(crate_dir)?;
+    let had_lockfile = crate_dir.join("Cargo.lock").try_exists()?;
+    let before = crate::state::gate_source_id(crate_dir, had_lockfile).ok();
     let stamp = crate::state::Stamp::new(crate_dir, "gate");
     let mut outcome = run(crate_dir, node_args, opts)?;
     let repo = crate::rules::repo_of(crate_dir);
@@ -2415,6 +2423,14 @@ pub fn gate_with(
                 crate::known_failures::HISTORY
             );
         }
+    }
+    if outcome.replay_id.is_some()
+        && (before.is_none()
+            || before != crate::state::gate_source_id(crate_dir, had_lockfile).ok()
+            || outcome.replay_id != crate::state::replay_id(crate_dir))
+    {
+        outcome.replay_id = None;
+        outcome.notes.push("The gate inputs or built artifact changed during verification. Rerun the gate for a current receipt.".into());
     }
     outcome.stamp = stamp;
     crate::audit::gate(crate_dir, &outcome);
@@ -2894,12 +2910,6 @@ fn lifted_checks(crate_dir: &Path, app: &str, opts: &GateOptions) -> Result<Gate
 }
 
 fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<GateOutcome> {
-    if !node_args.is_empty()
-        && let Ok(manifest) = Manifest::load(crate_dir)
-    {
-        harness::check_node_flags(None, None, node_args, &manifest)?;
-    }
-    let _lock = crate::fuzz::RecordingLock::take_recovered(crate_dir)?;
     if let Some(app) = lifted_into(crate_dir) {
         return lifted_checks(crate_dir, &app, opts);
     }
@@ -2953,7 +2963,7 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
             detail: "no recorded cases: run `rust-anything record` first".into(),
         });
     } else if built_ok {
-        replay_id = crate::state::replay_id(crate_dir);
+        replay_id = crate::state::replay_id_for_run(crate_dir, node_args);
         match gate_replay(&DiffOptions {
             crate_dir,
             module: None,
@@ -3583,9 +3593,16 @@ fn named_path_deps(dir: &Path) -> Vec<(String, String)> {
     else {
         return Vec::new();
     };
-    let mut tables: Vec<&toml_edit::Item> = doc.get("dependencies").into_iter().collect();
-    if let Some(targets) = doc.get("target").and_then(|t| t.as_table_like()) {
-        tables.extend(targets.iter().filter_map(|(_, t)| t.get("dependencies")));
+    dependency_paths(&doc, &["dependencies"])
+}
+
+fn dependency_paths(doc: &toml_edit::DocumentMut, sections: &[&str]) -> Vec<(String, String)> {
+    let mut tables = Vec::new();
+    for section in sections {
+        tables.extend(doc.get(section));
+        if let Some(targets) = doc.get("target").and_then(|t| t.as_table_like()) {
+            tables.extend(targets.iter().filter_map(|(_, t)| t.get(section)));
+        }
     }
     let mut out = Vec::new();
     for table in tables.into_iter().filter_map(|t| t.as_table_like()) {
@@ -3667,18 +3684,83 @@ fn dep_files(dep: &PathDep, crate_dir: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// Use the same local dependency graph for the cached replay as the static checks.
-/// A missing dependency or a truncated walk cannot establish a current receipt.
+/// Collect literal include paths even when nested inside another macro. A
+/// build script's computed paths cannot be inferred from the Rust source.
+fn literal_includes(source: &str) -> Vec<String> {
+    use proc_macro2::{TokenStream, TokenTree};
+    let mut paths = Vec::new();
+    if !source.contains("include") {
+        return paths;
+    }
+    let Ok(stream) = source.parse::<TokenStream>() else {
+        return paths;
+    };
+    let mut pending = vec![stream];
+    while let Some(stream) = pending.pop() {
+        let mut tokens = stream.into_iter().peekable();
+        while let Some(token) = tokens.next() {
+            match token {
+                TokenTree::Group(g) => pending.push(g.stream()),
+                TokenTree::Ident(id)
+                    if (id == "include" || id == "include_str" || id == "include_bytes")
+                        && matches!(tokens.peek(), Some(TokenTree::Punct(p)) if p.as_char() == '!') =>
+                {
+                    tokens.next();
+                    if let Some(TokenTree::Group(args)) = tokens.next() {
+                        let mut args = args.stream().into_iter();
+                        if let Some(TokenTree::Literal(l)) = args.next()
+                            && let Ok(s) = syn::parse_str::<syn::LitStr>(&l.to_string())
+                        {
+                            paths.push(s.value());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    paths
+}
+
+/// Build and test dependencies affect the observation even when their code
+/// does not ship in the library. Keep this walk separate from gate exemptions
+/// and the static check's smaller path-dependency limit.
 pub(crate) fn evidence_sources(dir: &Path) -> Result<Vec<PathBuf>> {
-    let (deps, over) = path_deps(dir);
-    anyhow::ensure!(!over, "local dependency limit exceeded");
-    let mut files = walk_rs(dir);
-    for dep in deps {
-        let manifest = dep.root.join("Cargo.toml");
-        anyhow::ensure!(manifest.is_file(), "missing local dependency manifest");
+    let mut seen = BTreeSet::new();
+    let mut pending = vec![dir.to_owned()];
+    let mut files = Vec::new();
+    while let Some(root) = pending.pop() {
+        let root = root.canonicalize()?;
+        if !seen.insert(root.clone()) {
+            continue;
+        }
+        anyhow::ensure!(seen.len() <= 64, "evidence exceeds 64 local crates");
+        let manifest = root.join("Cargo.toml");
+        let doc = std::fs::read_to_string(&manifest)?.parse::<toml_edit::DocumentMut>()?;
+        for (_, path) in dependency_paths(
+            &doc,
+            &["dependencies", "build-dependencies", "dev-dependencies"],
+        ) {
+            pending.push(root.join(path));
+        }
         files.push(manifest);
-        files.push(dep.root.join("Cargo.lock"));
-        files.extend(dep_files(&dep, dir));
+        files.push(root.join("Cargo.lock"));
+        let mut sources = walk_rs(&root);
+        if dir != root && dir.starts_with(&root) {
+            sources.retain(|f| !f.starts_with(dir));
+        }
+        for file in &sources {
+            anyhow::ensure!(file.is_file(), "expected a regular Rust source");
+            let source = std::fs::read_to_string(file)?;
+            for path in literal_includes(&source) {
+                let target = lexical(&file.parent().unwrap_or(&root).join(path));
+                // The static gate already flags includes escaping the crate.
+                if target.starts_with(&root) {
+                    files.push(target);
+                }
+            }
+        }
+        files.extend(sources);
     }
     Ok(files)
 }
@@ -4585,6 +4667,77 @@ mod tests {
         unsafe_pass_detail,
     };
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn embedded_data_and_build_dependencies_are_part_of_the_observation() {
+        let scratch = crate::harness::Scratch(crate::app::temp_dir("evidence-build").unwrap());
+        let dir = scratch.path().join("app");
+        let dep = scratch.path().join("codegen");
+        for krate in [&dir, &dep] {
+            std::fs::create_dir_all(krate.join("src")).unwrap();
+        }
+        std::fs::write(
+            dir.join(crate::bridge::MANIFEST),
+            serde_json::json!({
+                "schema": "rust-anything/bridge@1", "root":"..", "unit":"unit.ts",
+                "language":"ts", "kind":"napi", "crate_name":"demo", "exports":[], "js_only":[]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(dir.join("Cargo.toml"), "[package]\nname='demo'\nversion='0.1.0'\n[target.'cfg(unix)'.build-dependencies]\ncodegen={path='../codegen'}\n").unwrap();
+        std::fs::write(
+            dir.join("src/port.rs"),
+            r#"static S: &str = include_str!("../input.txt");"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dep.join("Cargo.toml"),
+            "[package]\nname='codegen'\nversion='0.1.0'\n",
+        )
+        .unwrap();
+        let lib = dep.join("src/lib.rs");
+        std::fs::write(
+            &lib,
+            r##"fn f(){print!("{}",include_bytes!(r#"../data.bin"#).len())}"##,
+        )
+        .unwrap();
+        std::fs::write(dep.join("data.bin"), "a").unwrap();
+        std::fs::write(dir.join("input.txt"), "a").unwrap();
+        let id = || crate::state::evidence_id(&dir).unwrap();
+        let base = id();
+        std::fs::write(dir.join("input.txt"), "b").unwrap();
+        assert_ne!(id(), base);
+        std::fs::write(dir.join("input.txt"), "a").unwrap();
+        assert_eq!(id(), base);
+        std::fs::write(dep.join("data.bin"), "b").unwrap();
+        assert_ne!(id(), base);
+        std::fs::write(dep.join("data.bin"), "a").unwrap();
+        assert_eq!(id(), base);
+        std::fs::write(lib, "pub fn f(){}").unwrap();
+        assert_ne!(id(), base);
+    }
+
+    #[test]
+    fn test_edits_invalidate_a_gate_even_without_an_assertion_count_change() {
+        let scratch = crate::harness::Scratch(crate::app::temp_dir("gate-edits").unwrap());
+        let dir = scratch.path();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname='sample'\nversion='0.1.0'\n",
+        )
+        .unwrap();
+        std::fs::create_dir(dir.join("tests")).unwrap();
+        let test = dir.join("tests/api.rs");
+        std::fs::write(&test, "#[test] fn api(){ assert_eq!(answer(), 42) }").unwrap();
+        let inputs = || crate::state::gate_source_id(dir, false).unwrap();
+        let before = inputs();
+        std::fs::write(dir.join("Cargo.lock"), "generated by first build").unwrap();
+        std::fs::write(dir.join("sample.node"), "generated").unwrap();
+        assert_eq!(inputs(), before);
+        std::fs::write(test, "#[test] fn api(){ assert_eq!(answer(), 43) }").unwrap();
+        assert_ne!(inputs(), before);
+    }
 
     /// A crate of the given test count: one `#[test]` and one assertion each.
     fn crate_with_tests(tag: &str, tests: usize) -> PathBuf {

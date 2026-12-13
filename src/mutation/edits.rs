@@ -111,14 +111,52 @@ impl Sites<'_> {
     }
 }
 
+// Could this predicate have the requested truth value with `test` disabled?
+// Other flags are unknown, so e.g. any(test, unix) stays eligible.
+fn possible_in_release(meta: &syn::Meta, wanted: bool) -> bool {
+    if let syn::Meta::Path(path) = meta {
+        return !wanted || !path.is_ident("test");
+    }
+    let syn::Meta::List(list) = meta else {
+        return true;
+    };
+    let Ok(args) = list.parse_args_with(
+        syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+    ) else {
+        return true;
+    };
+    let all = list.path.is_ident("all");
+    if list.path.is_ident("not") && args.len() == 1 {
+        possible_in_release(&args[0], !wanted)
+    } else if !all && !list.path.is_ident("any") {
+        true
+    } else if all == wanted {
+        args.iter().all(|arg| possible_in_release(arg, wanted))
+    } else {
+        args.iter().any(|arg| possible_in_release(arg, wanted))
+    }
+}
+
 fn tests(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|a| {
         a.path().is_ident("test")
-            || (a.path().is_ident("cfg") && a.parse_args::<syn::Ident>().is_ok_and(|i| i == "test"))
+            || (a.path().is_ident("cfg")
+                && a.parse_args::<syn::Meta>()
+                    .is_ok_and(|cfg| !possible_in_release(&cfg, true)))
     })
 }
 
+fn literal_pattern(expr: &syn::ExprMethodCall) -> bool {
+    expr.args.len() == 1
+        && matches!(expr.args.first(), Some(syn::Expr::Lit(arg))
+            if matches!(arg.lit, syn::Lit::Char(_) | syn::Lit::Str(_)))
+}
+
 impl<'ast> Visit<'ast> for Sites<'_> {
+    fn visit_type(&mut self, _ty: &'ast syn::Type) {}
+
+    fn visit_generic_argument(&mut self, _arg: &'ast syn::GenericArgument) {}
+
     fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
         if !tests(&item.attrs) {
             visit::visit_item_mod(self, item);
@@ -126,6 +164,18 @@ impl<'ast> Visit<'ast> for Sites<'_> {
     }
 
     fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        if !tests(&item.attrs) {
+            self.visit_block(&item.block);
+        }
+    }
+
+    fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
+        if !tests(&item.attrs) {
+            visit::visit_item_impl(self, item);
+        }
+    }
+
+    fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
         if !tests(&item.attrs) {
             self.visit_block(&item.block);
         }
@@ -178,6 +228,7 @@ impl<'ast> Visit<'ast> for Sites<'_> {
     }
 
     fn visit_expr_method_call(&mut self, expr: &'ast syn::ExprMethodCall) {
+        self.visit_expr(&expr.receiver);
         let method = expr.method.to_string();
         let replacement = match method.as_str() {
             "min" => "max",
@@ -186,6 +237,9 @@ impl<'ast> Visit<'ast> for Sites<'_> {
             "ceil" => "floor",
             "is_some" => "is_none",
             "is_none" => "is_some",
+            // Both string predicates accept a character or string pattern.
+            // Leave membership checks such as `contains(&item)` alone.
+            "contains" if literal_pattern(expr) => "starts_with",
             _ => "",
         };
         if !replacement.is_empty() {
@@ -195,10 +249,13 @@ impl<'ast> Visit<'ast> for Sites<'_> {
                 &format!("change {method} to {replacement}"),
             );
         }
-        visit::visit_expr_method_call(self, expr);
+        for arg in &expr.args {
+            self.visit_expr(arg);
+        }
     }
 
     fn visit_expr_call(&mut self, expr: &'ast syn::ExprCall) {
+        self.visit_expr(&expr.func);
         // Adapters that only call another library can still pass arguments out of order.
         if let (Some(syn::Expr::Path(a)), Some(syn::Expr::Path(b))) =
             (expr.args.first(), expr.args.get(1))
@@ -224,6 +281,8 @@ impl<'ast> Visit<'ast> for Sites<'_> {
         {
             self.add(arg.span(), "Default::default()", "return the default value");
         }
-        visit::visit_expr_call(self, expr);
+        for arg in &expr.args {
+            self.visit_expr(arg);
+        }
     }
 }

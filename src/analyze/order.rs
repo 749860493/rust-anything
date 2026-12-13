@@ -150,7 +150,7 @@ pub(super) fn steps(units: &[UnitBuild], reports: &[UnitReport]) -> Vec<Step> {
         if !u.left_out.is_empty() {
             step.local.insert(Check::OutsideScope, None);
         }
-        if !u.runtime_packages.is_empty() {
+        if u.unresolved_workspace {
             step.local.insert(Check::Workspace, None);
         }
     }

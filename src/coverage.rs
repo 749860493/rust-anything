@@ -16,12 +16,25 @@ use crate::bridge::{Kind, Manifest};
 use crate::harness::CASES;
 use crate::lang::Lang;
 use crate::recording;
-use crate::ts::exports::Param;
 
 const LIMITATIONS: &str = "Recorded inputs only. Distinct inputs include positional and keyword arguments in wire order. Numeric intervals use binary64 and strict interiors. Marginal and pair counts cannot establish joint coverage, branch execution or parity.";
 const MAX_LINE: usize = 16 * 1024 * 1024;
+const MAX_DEPTH: usize = 1024;
 const MAX_INTERVALS: usize = 16;
 const MAX_KEYS: usize = 1_000_000;
+
+/// The audit could not cover every row within its resource budget. This is
+/// distinct from malformed input, an invalid interval, or a missing recording.
+#[derive(Debug)]
+pub struct AuditLimit(String);
+
+impl std::fmt::Display for AuditLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for AuditLimit {}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Interval {
@@ -109,11 +122,16 @@ pub struct Function {
 
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct Parameter {
+    /// Position in the recorded argument list, after removing derived C lengths.
     pub index: usize,
     pub name: String,
     pub omitted: usize,
     pub distinct: usize,
     pub shapes: BTreeMap<&'static str, usize>,
+    #[serde(skip)]
+    rest: bool,
+    #[serde(skip)]
+    keyword_only: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -252,12 +270,12 @@ fn array_shape(a: &[Value]) -> &'static str {
     }
 }
 
-fn argument<'a>(row: &'a Value, i: usize, param: &Param) -> Option<&'a Value> {
+fn argument<'a>(row: &'a Value, param: &Parameter) -> Option<&'a Value> {
     let kw = row["kwargs"].get(&param.name);
     if param.keyword_only {
         kw
     } else {
-        row["args"].get(i).or(kw)
+        row["args"].get(param.index).or(kw)
     }
 }
 
@@ -329,7 +347,6 @@ impl Function {
         row: &Value,
         counts: &mut Counts,
     ) -> Result<()> {
-        let spec = &manifest.exports[id];
         let lang = manifest.language;
         self.cases += 1;
         self.not_rerun += usize::from(manifest.kind == Kind::CAbi && recording::c_not_rerun(row));
@@ -341,14 +358,14 @@ impl Function {
                 .filter(|v| v.as_object().is_some_and(|o| !o.is_empty())),
         ))?;
         counts.add(id, Metric::Inputs, input, &mut self.distinct_inputs);
-        for (p, param) in self.parameters.iter_mut().zip(&spec.params) {
-            let (key, kind) = if param.rest {
+        for p in &mut self.parameters {
+            let (key, kind) = if p.rest {
                 let tail = row["args"]
                     .as_array()
                     .and_then(|a| a.get(p.index..))
                     .unwrap_or_default();
                 (digest(tail)?, array_shape(tail))
-            } else if let Some(v) = argument(row, p.index, param) {
+            } else if let Some(v) = argument(row, p) {
                 (digest(v)?, shape(v, lang))
             } else {
                 p.omitted += 1;
@@ -363,8 +380,7 @@ impl Function {
         let mut values = [None; MAX_INTERVALS];
         let mut all = true;
         for (i, range) in self.intervals.iter_mut().enumerate() {
-            let k = range.argument;
-            values[i] = range.observe(argument(row, k, &spec.params[k]), lang);
+            values[i] = range.observe(argument(row, &self.parameters[range.argument]), lang);
             all &= values[i].is_some();
         }
         let finite = number(&row["ok"], lang).is_some_and(f64::is_finite);
@@ -452,7 +468,50 @@ pub fn audit(dir: &Path, intervals: &[Interval]) -> Result<Report> {
     scan(&m, BufReader::new(file), intervals)
 }
 
-fn scan(m: &Manifest, mut reader: impl BufRead, intervals: &[Interval]) -> Result<Report> {
+fn scan(m: &Manifest, reader: impl BufRead + Send, intervals: &[Interval]) -> Result<Report> {
+    // Parsing, hashing and dropping a Value all recurse. Keep them together
+    // on one bounded stack even when the caller is a small MCP or test thread.
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn_scoped(scope, move || scan_rows(m, reader, intervals))
+            .map_err(|_| AuditLimit("could not reserve a stack for the coverage audit".into()))?
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+fn parse_row(line: &str, n: usize) -> Result<Value> {
+    // parse_deep disables serde_json's limit. Bound its depth before entering
+    // the parser, ignoring brackets in strings, including escaped quotes.
+    if line.len() > MAX_DEPTH {
+        let mut bytes = line.bytes();
+        let mut quoted = false;
+        let mut depth = 0usize;
+        while let Some(b) = bytes.next() {
+            match b {
+                b'\\' if quoted => {
+                    bytes.next();
+                }
+                b'"' => quoted = !quoted,
+                b'[' | b'{' if !quoted => {
+                    depth += 1;
+                    if depth > MAX_DEPTH {
+                        return Err(AuditLimit(format!(
+                            "{CASES} line {n} exceeds the audit depth limit of {MAX_DEPTH}"
+                        ))
+                        .into());
+                    }
+                }
+                b']' | b'}' if !quoted => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+    }
+    crate::harness::parse_deep(line).map_err(|_| anyhow::anyhow!("{CASES} line {n}: invalid JSON"))
+}
+
+fn scan_rows(m: &Manifest, mut reader: impl BufRead, intervals: &[Interval]) -> Result<Report> {
     ensure!(
         !m.exports.is_empty() || !m.classes.is_empty(),
         "no bridged exports to audit"
@@ -465,19 +524,28 @@ fn scan(m: &Manifest, mut reader: impl BufRead, intervals: &[Interval]) -> Resul
             by_name.insert(f.name.as_str(), functions.len()).is_none(),
             "duplicate function in bridge manifest"
         );
-        metrics += 1 + f.params.len();
+        // The C driver derives size parameters from recorded buffers. Keep
+        // one mapping for distributions, keyword arguments and interval checks.
+        let parameters: Vec<_> = f
+            .params
+            .iter()
+            .filter(|p| {
+                m.kind != Kind::CAbi
+                    || !matches!(crate::codegen_c::kind(p), crate::codegen_c::CKind::Len(_))
+            })
+            .enumerate()
+            .map(|(index, p)| Parameter {
+                index,
+                name: p.name.clone(),
+                rest: p.rest,
+                keyword_only: p.keyword_only,
+                ..Default::default()
+            })
+            .collect();
+        metrics += 1 + parameters.len();
         functions.push(Function {
             name: f.name.clone(),
-            parameters: f
-                .params
-                .iter()
-                .enumerate()
-                .map(|(index, p)| Parameter {
-                    index,
-                    name: p.name.clone(),
-                    ..Default::default()
-                })
-                .collect(),
+            parameters,
             ..Default::default()
         });
     }
@@ -489,9 +557,9 @@ fn scan(m: &Manifest, mut reader: impl BufRead, intervals: &[Interval]) -> Resul
         let arg = f
             .parameters
             .get(i.index)
-            .context("--interval index outside the function's declared parameters")?;
+            .context("--interval index outside the function's recorded parameters")?;
         ensure!(
-            !m.exports[id].params[arg.index].rest,
+            !arg.rest,
             "--interval needs a scalar position, not a rest parameter"
         );
         ensure!(
@@ -537,10 +605,11 @@ fn scan(m: &Manifest, mut reader: impl BufRead, intervals: &[Interval]) -> Resul
             ..Default::default()
         });
     }
-    ensure!(
-        metrics <= MAX_KEYS,
-        "too many declared parameters for the coverage audit"
-    );
+    if metrics > MAX_KEYS {
+        return Err(
+            AuditLimit("too many declared parameters for the coverage audit".into()).into(),
+        );
+    }
     let limit = (MAX_KEYS / metrics.max(1)).min(65_536);
     let mut counts = Counts {
         seen: HashSet::new(),
@@ -549,28 +618,29 @@ fn scan(m: &Manifest, mut reader: impl BufRead, intervals: &[Interval]) -> Resul
     };
     let mut cases = 0;
     let mut unrecognized_cases = 0;
-    let mut line = String::new();
+    let mut buf = Vec::new();
     for n in 1.. {
-        line.clear();
+        buf.clear();
         let len = reader
             .by_ref()
             .take(MAX_LINE as u64 + 1)
-            .read_line(&mut line)
+            .read_until(b'\n', &mut buf)
             .with_context(|| format!("reading {CASES} line {n}"))?;
         if len == 0 {
             break;
         }
-        ensure!(
-            len <= MAX_LINE,
-            "{CASES} line {n} exceeds the audit's {MAX_LINE}-byte limit"
-        );
+        if len > MAX_LINE {
+            return Err(AuditLimit(format!(
+                "{CASES} line {n} exceeds the audit's {MAX_LINE}-byte limit"
+            ))
+            .into());
+        }
+        let line = std::str::from_utf8(&buf)
+            .with_context(|| format!("{CASES} line {n}: invalid UTF-8"))?;
         if line.trim().is_empty() {
             continue;
         }
-        // Keep serde_json's recursion limit here: both the parser and the hash writer
-        // recurse. Suppress data-dependent parse diagnostics and unknown field names.
-        let row: Value = serde_json::from_str(&line)
-            .map_err(|_| anyhow::anyhow!("{CASES} line {n}: invalid or overly nested JSON"))?;
+        let row = parse_row(line, n)?;
         ensure!(
             recording::unknown_case_field(&row).is_none(),
             "{CASES} line {n}: unknown case field"
