@@ -1,6 +1,6 @@
 use serde::Serialize;
 
-use super::{Reason, Report, Status, UnitReport};
+use super::{Action, Check, Plan, Reason, Report, Status, UnitReport, order::Step};
 use crate::report::count;
 use crate::risks::Severity;
 
@@ -12,10 +12,14 @@ pub struct Next {
     pub undecided: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub look_at: Vec<String>,
+    /// Populated for unit recommendations, including deferred candidates.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan: Option<Plan>,
 }
 
 const CLOSE: u32 = 2;
 const MAX_REFUSED: usize = 5;
+const MAX_DEFERRED: usize = 5;
 const MAX_LOOK_AT: usize = 5;
 
 fn names(ids: &[String]) -> String {
@@ -23,6 +27,15 @@ fn names(ids: &[String]) -> String {
         .map(|id| format!("`{id}`"))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+fn preview(ids: &[String]) -> String {
+    const LIMIT: usize = 4;
+    if ids.len() <= LIMIT {
+        names(ids)
+    } else {
+        format!("{} and {} more", names(&ids[..LIMIT]), ids.len() - LIMIT)
+    }
 }
 
 fn settled_by(a: &UnitReport, b: &UnitReport) -> &'static str {
@@ -37,35 +50,110 @@ fn settled_by(a: &UnitReport, b: &UnitReport) -> &'static str {
     }
 }
 
-fn pick(r: &Report, i: usize, u: &UnitReport, next: Option<&UnitReport>) -> Next {
-    let mut why = format!(
-        "Pick {} of {}: priority {}, readiness {}, {}, status {}",
-        i + 1,
-        r.start_here.len(),
-        u.priority,
-        u.readiness,
-        count(u.loc, "line"),
-        u.status.label()
-    );
-    if u.seam > 0 {
+fn advice(check: Check) -> &'static str {
+    match check {
+        Check::Parse => "Fix the parse errors and rerun analyze before relying on the export list.",
+        Check::NameCollision => {
+            "Rename one export. If they are in separate files, you can bridge a file alone."
+        }
+        Check::Blocked => {
+            "Resolve the blocker or isolate this dependency behind a data-only interface."
+        }
+        Check::Keep => {
+            "Keep the host code in place and isolate a call with plain inputs and outputs."
+        }
+        Check::Unresolved => "Resolve the missing imports and check the dependency order again.",
+        Check::OutsideScope => {
+            "Include the omitted runtime imports or document how they will stay in the host."
+        }
+        Check::Workspace => {
+            "Locate the imported workspace entry point and verify its contract first."
+        }
+        Check::UnknownPackage => {
+            "Verify the external package boundary before choosing a Rust replacement."
+        }
+        Check::Cycle => {
+            "Trace one entry through the cycle and test that boundary before splitting it."
+        }
+        Check::State => {
+            "Check for shared state on this path. Compare repeated calls and a fresh run."
+        }
+        Check::ClockOrRandom => {
+            "Check for time or randomness on this path. Pin those inputs before recording."
+        }
+        Check::Concurrency => "Check concurrent access and verify ordering under repeated runs.",
+        Check::Mutation => "Compare arguments after each call as well as the return value.",
+        Check::Stdout => "Capture and compare stdout as well as the return value.",
+        Check::Caution => "Review this dependency's risks before relying on it.",
+    }
+}
+
+fn pick(
+    r: &Report,
+    steps: &[Step],
+    index: usize,
+    position: Option<usize>,
+    next: Option<usize>,
+) -> Next {
+    let u = &r.units[index];
+    let plan = steps[index].plan(&r.units, steps);
+    let mut why = if let Some(i) = position {
+        format!(
+            "Pick {} of {}: priority {}, readiness {}, {}, status {}",
+            i + 1,
+            r.start_here.len(),
+            u.priority,
+            u.readiness,
+            count(u.loc, "line"),
+            u.status.label()
+        )
+    } else {
+        "Defer this unit until the checks below are resolved".into()
+    };
+    why.push_str(&format!(". Runtime wave {}.", plan.runtime_wave));
+    if !u.merged.is_empty() {
         why.push_str(&format!(
-            ", defines {} of `{}` that can cross the bridge",
+            " The import cycle includes {}.",
+            preview(&u.merged)
+        ));
+    }
+    if !plan.runtime_dependencies.is_empty() {
+        why.push_str(&format!(
+            " Check {} first.",
+            preview(&plan.runtime_dependencies)
+        ));
+    }
+    let mut look_at = Vec::new();
+    if u.seam > 0 && plan.action != Action::Defer {
+        why.push_str(&format!(
+            " Defines {} of `{}` that can cross the bridge.",
             count(u.seam, "public export"),
             u.package
         ));
+        if let Some(item) = r.seam.iter().find(|item| {
+            item.bridgeable
+                && item.kind == "function"
+                && item.unit.as_deref() == Some(u.id.as_str())
+        }) {
+            if item.name == "default" {
+                why.push_str(&format!(" Trace the default export at `{}`.", item.at));
+            } else {
+                why.push_str(&format!(" Trace a public call such as `{}`.", item.name));
+            }
+            look_at.push(item.at.clone());
+        }
     }
-    if !u.merged.is_empty() {
-        why.push_str(&format!(
-            ", and takes in {} that it imports in a cycle",
-            names(&u.merged)
-        ));
+    if plan.action == Action::Record {
+        why.push_str(" Record representative inputs and expected outputs before porting.");
+    } else if plan.action == Action::Review {
+        why.push_str(" Review the flagged boundaries before recording.");
     }
-    why.push('.');
     let mut undecided = Vec::new();
-    let mut look_at = Vec::new();
-    if let Some(next) = next
-        && (u.seam > 0) == (next.seam > 0)
+    if let Some(j) = next
+        && steps[index].stage() == steps[j].stage()
+        && (u.seam > 0) == (r.units[j].seam > 0)
     {
+        let next = &r.units[j];
         let gap = u.priority.abs_diff(next.priority);
         if gap == 0 {
             undecided.push(format!(
@@ -83,7 +171,27 @@ fn pick(r: &Report, i: usize, u: &UnitReport, next: Option<&UnitReport>) -> Next
             ));
         }
     }
-    if u.status == Status::Caution {
+    for evidence in &plan.checks {
+        let local = u.id == evidence.unit;
+        match evidence.kind {
+            // Local import diagnostics below already include concrete names.
+            Check::UnknownPackage | Check::Unresolved if local => continue,
+            Check::Caution if local || plan.checks.len() > 1 => continue,
+            _ => {}
+        }
+        look_at.extend(evidence.at.iter().cloned());
+        look_at.extend(evidence.also_at.iter().cloned());
+        let instruction = match &evidence.detail {
+            Some(detail) => format!("{detail} {}", advice(evidence.kind)),
+            None => advice(evidence.kind).to_owned(),
+        };
+        undecided.push(if local {
+            instruction
+        } else {
+            format!("Runtime dependency `{}`. {instruction}", evidence.unit)
+        });
+    }
+    if u.status == Status::Caution && plan.checks.len() == 1 && plan.action != Action::Defer {
         undecided.push("Status caution: read its risks before you pick it.".into());
     }
     if !u.unresolved_imports.is_empty() {
@@ -143,27 +251,50 @@ fn pick(r: &Report, i: usize, u: &UnitReport, next: Option<&UnitReport>) -> Next
     Next {
         about: u.id.clone(),
         why,
+        plan: Some(plan),
         undecided,
         look_at,
     }
 }
 
-pub(super) fn steps(r: &Report) -> Vec<Next> {
-    let picks: Vec<&UnitReport> = r
+pub(super) fn steps(r: &Report, steps: &[Step]) -> Vec<Next> {
+    let picks: Vec<_> = r
         .start_here
         .iter()
-        .filter_map(|id| r.units.iter().find(|u| &u.id == id))
+        .filter_map(|id| r.units.binary_search_by(|u| u.id.cmp(id)).ok())
         .collect();
     let mut out: Vec<Next> = picks
         .iter()
         .enumerate()
-        .map(|(i, u)| pick(r, i, u, picks.get(i + 1).copied()))
+        .map(|(i, &idx)| pick(r, steps, idx, Some(i), picks.get(i + 1).copied()))
         .collect();
+    let mut deferred = r.units.iter().enumerate().filter(|(i, u)| {
+        u.bridgeable > 0
+            && matches!(u.status, Status::Ready | Status::Caution)
+            && steps[*i].action() == Action::Defer
+    });
+    for (i, _) in deferred.by_ref().take(MAX_DEFERRED) {
+        out.push(pick(r, steps, i, None, None));
+    }
+    let remaining = deferred.count();
+    if remaining > 0 {
+        out.push(Next {
+            about: "deferred".into(),
+            why: format!(
+                "{} deferred due to parse errors, export name collisions or dependencies marked keep or blocked.",
+                count(remaining, "more unit")
+            ),
+            plan: None,
+            undecided: Vec::new(),
+            look_at: Vec::new(),
+        });
+    }
     let mut refused: Vec<_> = r.seam.iter().filter(|item| !item.bridgeable).collect();
     refused.sort_by_key(|item| item.kind != "function");
     for item in refused.iter().take(MAX_REFUSED) {
         out.push(Next {
             about: "seam".into(),
+            plan: None,
             why: format!(
                 "`{}` is public API of `{}` but cannot cross the bridge as declared: {}.",
                 item.name,
@@ -182,6 +313,7 @@ pub(super) fn steps(r: &Report) -> Vec<Next> {
     if refused.len() > MAX_REFUSED {
         out.push(Next {
             about: "seam".into(),
+            plan: None,
             why: format!(
                 "{} more public functions or classes cannot cross the bridge as declared: `seam` \
                  in `--json` lists each with its reason.",
@@ -196,6 +328,7 @@ pub(super) fn steps(r: &Report) -> Vec<Next> {
             if p.planned.starts_with("whole package") {
                 out.push(Next {
                     about: "scope".into(),
+                    plan: None,
                     why: format!("`{}` is planned as a {}.", p.name, p.planned),
                     undecided: vec![format!(
                         "Which files of `{}` are its public API: read its package.json and build \
@@ -213,6 +346,7 @@ pub(super) fn steps(r: &Report) -> Vec<Next> {
         {
             out.push(Next {
                 about: "scope".into(),
+                plan: None,
                 why: format!(
                     "{} of `{}` {} left out: its entries do not import {}.",
                     count(left.files, "file"),

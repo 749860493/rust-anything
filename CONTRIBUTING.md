@@ -181,6 +181,7 @@ container. While you work, and when a port you are making needs a fix in rust-an
     `bridge` first).
   - `tests/error_messages.rs`: recorded exception messages and the comparison verdict.
   - `tests/go_shadow.rs`: the Go shadow wrapper running a port once per call.
+  - `tests/confidence.rs` checks saved evidence and next-step diagnosis.
   - `tests/held_out.rs`: fresh gate inputs and ports that only match their recordings.
   - `tests/known_failures.rs`: `known-failures.txt` in `diff` and `gate`, the ratchet when a listed
     case starts passing, and `gate`'s progress.

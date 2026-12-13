@@ -29,7 +29,11 @@ pub fn schema(command: &str) -> String {
 }
 
 /// The commands whose JSON carries a `schema`, for `--version --json`.
-pub const SCHEMAS: [&str; 20] = [
+pub const SCHEMAS: [&str; 24] = [
+    "coverage",
+    "mutate",
+    "confidence",
+    "next",
     "contract",
     "map",
     "gate",
@@ -52,6 +56,7 @@ pub const SCHEMAS: [&str; 20] = [
     "minimize",
 ];
 
+pub const LAST_MUTATION: &str = ".rust-anything/last-mutation.json";
 pub const LAST_GATE: &str = ".rust-anything/last-gate.json";
 pub const LAST_DIFF: &str = ".rust-anything/last-diff.json";
 
@@ -122,6 +127,65 @@ pub fn port_version(crate_dir: &Path) -> String {
     }
     let digest = h.finalize();
     digest[..8].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Bind an observation to more than the historical port stamp. Include the recording
+/// receipt, comparison settings, local Rust dependencies and generated entry points.
+/// This describes a local snapshot. It does not attest to a machine or toolchain.
+pub(crate) fn evidence_id(dir: &Path) -> anyhow::Result<String> {
+    let dir = dir.canonicalize()?;
+    let mut sources = crate::gate::evidence_sources(&dir)?;
+    sources.extend(
+        [
+            "Cargo.lock",
+            "build.rs",
+            "index.cjs",
+            "index.js",
+            "index.mjs",
+            "pyproject.toml",
+        ]
+        .map(|file| dir.join(file)),
+    );
+    sources.sort();
+    sources.dedup();
+    let files = sources
+        .iter()
+        .map(|path| {
+            path.strip_prefix(&dir)
+                .unwrap_or(path)
+                .to_str()
+                .ok_or_else(|| anyhow::anyhow!("cannot fingerprint a non-UTF-8 source path"))
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let mut hash = Sha256::new();
+    hash.update(b"rust-anything/evidence@1\0");
+    hash.update(port_version(&dir));
+    hash.update(crate::contract::agent_inputs(&dir)?);
+    hash.update(crate::contract::fingerprint(&dir, &files)?);
+    Ok(hash
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+/// Cached results refer to a particular built library as well as the source.
+pub(crate) fn replay_id(dir: &Path) -> Option<String> {
+    let dir = dir.canonicalize().ok()?;
+    let manifest = crate::bridge::Manifest::load(&dir).ok()?;
+    let artifact = crate::harness::replay_artifact(&dir, &manifest)?;
+    if !artifact.is_file() {
+        return None;
+    }
+    let mut hash = Sha256::new();
+    hash.update(evidence_id(&dir).ok()?);
+    hash.update(crate::contract::fingerprint(&dir, &[artifact.to_str()?]).ok()?);
+    Some(
+        hash.finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect(),
+    )
 }
 
 /// Now, in UTC to the second: `2026-11-28T10:15:03Z`.

@@ -1109,7 +1109,7 @@ fn php_method_owner(f: &ExportedFn) -> Option<String> {
 /// PHP wrappers replace a whole class, and PHP has no partial classes: when one method of a class
 /// stays in PHP (a `void` return or `--keep`), its other methods stay too. A class with no method
 /// that could bridge keeps each method's own reason.
-fn keep_php_classes_together(planned: &mut [(ExportedFn, Option<String>)]) {
+pub(crate) fn keep_php_classes_together(planned: &mut [(ExportedFn, Option<String>)]) {
     let mut class_stays: Vec<(String, String, String)> = Vec::new();
     let mut class_has_export: Vec<String> = Vec::new();
     for (f, kept) in planned.iter() {
@@ -1491,7 +1491,7 @@ pub fn snake_case(name: &str) -> String {
 /// Two exports with different names that become the same Rust function (`fooBar` and `foo_bar`,
 /// `$id` and `_id`, `self` and `Self`): `port.rs` and the bindings would define it twice. The
 /// first pair in source order, or `None`. A repeated source name is refused before this.
-fn rust_name_clash(exports: &[ExportedFn]) -> Option<(&ExportedFn, &ExportedFn)> {
+pub(crate) fn rust_name_clash(exports: &[ExportedFn]) -> Option<(&ExportedFn, &ExportedFn)> {
     let mut named: Vec<(String, &ExportedFn)> =
         exports.iter().map(|f| (snake_case(&f.name), f)).collect();
     named.sort_by(|a, b| a.0.cmp(&b.0));

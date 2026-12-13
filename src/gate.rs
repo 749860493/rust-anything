@@ -2200,8 +2200,25 @@ pub fn tests_check(crate_dir: &Path) -> Check {
     }
 }
 
+/// Actual held-out comparisons. A disabled or skipped check contributes no evidence.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HeldOutCounts {
+    pub requested: usize,
+    pub seed: u64,
+    pub fresh: usize,
+    pub explored: usize,
+    pub perturbed: usize,
+    pub accepted: usize,
+    pub failed: usize,
+    pub ill_typed: usize,
+}
+
 #[derive(Debug, Default, Serialize)]
 pub struct GateOutcome {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held_out: Option<HeldOutCounts>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replay_id: Option<String>,
     #[serde(flatten)]
     pub stamp: crate::state::Stamp,
     pub passed: bool,
@@ -2923,6 +2940,8 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
 
     checks.push(coverage_check(crate_dir, &manifest));
 
+    let mut held_out = None;
+    let mut replay_id = None;
     let mut reviewed = None;
     let mut accepted_known = None;
     let mut progress = None;
@@ -2934,6 +2953,7 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
             detail: "no recorded cases: run `rust-anything record` first".into(),
         });
     } else if built_ok {
+        replay_id = crate::state::replay_id(crate_dir);
         match gate_replay(&DiffOptions {
             crate_dir,
             module: None,
@@ -3050,8 +3070,8 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
                     checks.push(held_out_check(
                         crate_dir,
                         &manifest,
-                        opts.held_out_cases,
-                        opts.held_out_seed,
+                        opts,
+                        &mut held_out,
                         node_args,
                         &mut used,
                         &entries,
@@ -3106,6 +3126,8 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
         checks,
         cases,
         progress,
+        replay_id,
+        held_out,
         comparison: crate::recording::Loosening::read(crate_dir),
         notes,
         ..GateOutcome::default()
@@ -3177,12 +3199,13 @@ fn held_out_known_failures_check(
 fn held_out_check(
     crate_dir: &Path,
     manifest: &Manifest,
-    cases: usize,
-    seed: Option<u64>,
+    opts: &GateOptions,
+    counts: &mut Option<HeldOutCounts>,
     node_args: &[String],
     used_known: &mut Vec<serde_json::Value>,
     entries: &[serde_json::Value],
 ) -> Check {
+    let (cases, seed) = (opts.held_out_cases, opts.held_out_seed);
     let name = "held-out";
     let skipped = |detail: String| Check {
         fix: None,
@@ -3227,6 +3250,16 @@ fn held_out_check(
         }
     };
     let (total, failed) = (outcome.total(), outcome.failed());
+    *counts = Some(HeldOutCounts {
+        requested: cases,
+        seed: outcome.seed,
+        fresh: outcome.fresh,
+        explored: outcome.explored,
+        perturbed: outcome.perturbed,
+        accepted: outcome.accepted,
+        failed,
+        ill_typed: outcome.ill_typed,
+    });
     // Calls outside the signature (a non-array for an array parameter) are not held-out inputs:
     // say how many were left out, so the verdict does not read as covering them.
     let left_out = if outcome.ill_typed == 0 {
@@ -3632,6 +3665,22 @@ fn dep_files(dep: &PathDep, crate_dir: &Path) -> Vec<PathBuf> {
         files.retain(|f| !f.starts_with(crate_dir));
     }
     files
+}
+
+/// Use the same local dependency graph for the cached replay as the static checks.
+/// A missing dependency or a truncated walk cannot establish a current receipt.
+pub(crate) fn evidence_sources(dir: &Path) -> Result<Vec<PathBuf>> {
+    let (deps, over) = path_deps(dir);
+    anyhow::ensure!(!over, "local dependency limit exceeded");
+    let mut files = walk_rs(dir);
+    for dep in deps {
+        let manifest = dep.root.join("Cargo.toml");
+        anyhow::ensure!(manifest.is_file(), "missing local dependency manifest");
+        files.push(manifest);
+        files.push(dep.root.join("Cargo.lock"));
+        files.extend(dep_files(&dep, dir));
+    }
+    Ok(files)
 }
 
 /// `files` and the Rust files of every path dependency, each once.
@@ -5693,6 +5742,8 @@ mod tests {
             passed: false,
             cases: None,
             stamp: crate::state::Stamp::default(),
+            held_out: None,
+            replay_id: None,
             failed: vec!["size"],
             behavior: None,
             progress: None,
@@ -5817,6 +5868,8 @@ mod tests {
             passed: true,
             cases: None,
             stamp: crate::state::Stamp::default(),
+            held_out: None,
+            replay_id: None,
             failed: Vec::new(),
             behavior: None,
             progress: None,
@@ -5878,6 +5931,8 @@ mod tests {
             passed: true,
             cases: None,
             stamp: crate::state::Stamp::default(),
+            held_out: None,
+            replay_id: None,
             failed: Vec::new(),
             behavior: None,
             progress: None,
@@ -5906,6 +5961,8 @@ mod tests {
             passed: false,
             cases: None,
             stamp: crate::state::Stamp::default(),
+            held_out: None,
+            replay_id: None,
             failed: Vec::new(),
             behavior: None,
             progress: None,

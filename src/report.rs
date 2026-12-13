@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use crate::analyze::{Report, Status, UnitReport};
+use crate::analyze::{Action, Report, Status, UnitReport};
 
 const DETAILED_CANDIDATES: usize = 5;
 
@@ -161,7 +161,15 @@ fn render(out: &mut String, r: &Report, title: &str) -> std::fmt::Result {
             .iter()
             .filter(|u| u.status == Status::Caution && u.exports > 0 && u.bridgeable == 0)
             .collect();
-        if s.blocked > 0 {
+        if r.units
+            .iter()
+            .any(|u| matches!(u.status, Status::Ready | Status::Caution) && u.bridgeable > 0)
+        {
+            writeln!(
+                out,
+                "All candidate units are deferred. Resolve parse errors, export name collisions or blocked runtime boundaries before choosing a first port.\n"
+            )?;
+        } else if s.blocked > 0 {
             writeln!(
                 out,
                 "No unit is a safe first port yet. See the blocked units and dependencies below.\n"
@@ -201,23 +209,36 @@ fn render(out: &mut String, r: &Report, title: &str) -> std::fmt::Result {
     } else {
         writeln!(
             out,
-            "Best first ports: safe to port (readiness) and worth porting (loops and string work, tests, size).\n"
+            "Check runtime dependencies and side effects before porting. Priority combines readiness, loops, tests and size. Test counts show direct runtime imports.\n"
         )?;
         writeln!(
             out,
-            "| # | Unit | Lines | Priority | Readiness | Tests | Bridge | Main risks |"
+            "| # | Unit | Status | Next step | Lines | Priority | Readiness | Tests | Bridge | Main risks |"
         )?;
         writeln!(
             out,
-            "| ---: | --- | ---: | ---: | ---: | ---: | --- | --- |"
+            "| ---: | --- | --- | --- | ---: | ---: | ---: | ---: | --- | --- |"
         )?;
         for (i, id) in r.start_here.iter().enumerate() {
             let Some(u) = unit(r, id) else { continue };
+            let next = r
+                .next
+                .iter()
+                .find(|n| n.about == *id)
+                .and_then(|n| n.plan.as_ref());
+            let action = match next.map(|p| p.action) {
+                Some(Action::Record) => "record",
+                Some(Action::Review) => "review",
+                Some(Action::Defer) => "defer",
+                None => "—",
+            };
             writeln!(
                 out,
-                "| {} | `{}` | {} | {} | {} | {} | {} | {} |",
+                "| {} | `{}` | {} | {} | {} | {} | {} | {} | {} | {} |",
                 i + 1,
                 u.id,
+                u.status.label(),
+                action,
                 u.loc,
                 u.priority,
                 u.readiness,
@@ -419,7 +440,7 @@ fn public_api(out: &mut String, r: &Report) -> std::fmt::Result {
     writeln!(out, "## Public API\n")?;
     writeln!(
         out,
-        "What each package exports from its entry files. Units that define one that can cross the bridge come first under Start here.\n"
+        "What each package exports from its entry files. Within comparable runtime stages, Start here favors units that expose a bridgeable public API.\n"
     )?;
     let mut packages: Vec<&str> = r.seam.iter().map(|i| i.package.as_str()).collect();
     packages.dedup();

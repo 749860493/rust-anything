@@ -6,7 +6,7 @@ Generated from the MCP server's tool list by `tests/tools.rs`; do not edit by ha
 
 Tool `analyze` · CLI `rust-anything analyze`
 
-Map a repository (TypeScript/JavaScript, Python, C, Go, Ruby, Java, Kotlin, PHP, C#, PowerShell or Swift): units, port order (waves), risks with file:line, bridge per unit, dependency-to-crate fit, and `start_here`: the best first ports.
+Map a repository (TypeScript/JavaScript, Python, C, Go, Ruby, Java, Kotlin, PHP, C#, PowerShell or Swift): units, port order (waves), risks with file:line, bridge per unit, dependency-to-crate fit, `start_here` in dependency order and `next[].plan` with evidence for recording, reviewing or deferring each candidate.
 
 Read-only.
 
@@ -307,6 +307,52 @@ Read-only.
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
 | `repo` | string | yes | Repository root, or a crate folder made by `bridge`. |
+
+## Find recorded input gaps
+
+Tool `coverage` · CLI `rust-anything coverage`
+
+Inspect recorded input variety and gaps without executing the port.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `crate` | string | yes | Folder of the generated crate (holds rust-anything.json). |
+| `intervals` | string[] |  | Numeric domains, each FUNCTION:INDEX:LOWER:UPPER with zero-based input index. |
+
+## Inspect migration evidence
+
+Tool `confidence` · CLI `rust-anything confidence`
+
+Summarize current evidence and limits for one bridge. A successful inspection never authorizes rollout.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `crate` | string | yes | Folder of the generated crate (holds rust-anything.json). |
+| `intervals` | string[] |  | Numeric domains, each FUNCTION:INDEX:LOWER:UPPER with zero-based input index. |
+
+## Diagnose the next migration step
+
+Tool `next` · CLI `rust-anything next`
+
+Diagnose one next step without executing it. Honor review_required and inspect argv before use.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `crate` | string | yes | Repository root or generated bridge. |
+| `intervals` | string[] |  | Numeric domains, each FUNCTION:INDEX:LOWER:UPPER with zero-based input index. |
+
+## Test mutations in private builds
+
+Tool `mutate` · CLI `rust-anything mutate`
+
+Rebuild and replay deliberate changes to a trusted JS/TS N-API bridge in private copies. Runs local code. Review the source first.
+
+Builds and runs trusted local JS/TS N-API code.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `crate` | string | yes | Folder of the generated crate (holds rust-anything.json). |
+| `limit` | integer |  |  |
 
 ## Summarize the recording
 

@@ -18,6 +18,8 @@ pub(super) struct Def {
     pub line: u32,
     pub reason: Option<String>,
     pub warnings: Vec<String>,
+    pub mutates: bool,
+    pub prints: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -102,7 +104,7 @@ pub(super) fn items(
     input: &Input,
     unit_of: &BTreeMap<String, String>,
     defs: &mut dyn FnMut(&str) -> Vec<Def>,
-) -> Vec<SeamItem> {
+) -> (Vec<SeamItem>, BTreeMap<String, usize>) {
     let mut walk = Walk {
         root,
         input,
@@ -110,22 +112,40 @@ pub(super) fn items(
         memo: BTreeMap::new(),
         visiting: BTreeSet::new(),
     };
+    // Count definitions, not barrel aliases. Different definitions can share a source line.
+    let mut definitions = BTreeMap::<String, BTreeSet<_>>::new();
     let mut out: BTreeMap<(String, String), SeamItem> = BTreeMap::new();
     for (package, entries) in &input.entries {
         for entry in entries {
             for (name, (file, def)) in walk.exported(entry) {
                 out.entry((package.clone(), name.clone()))
-                    .or_insert_with(|| SeamItem {
-                        package: package.clone(),
-                        name,
-                        kind: def.kind,
-                        at: format!("{file}:{}", def.line),
-                        unit: unit_of.get(&file).cloned(),
-                        bridgeable: def.reason.is_none(),
-                        reason: def.reason.clone(),
+                    .or_insert_with(|| {
+                        let unit = unit_of.get(&file).cloned();
+                        if let Some(id) = &unit
+                            && def.reason.is_none()
+                        {
+                            definitions.entry(id.clone()).or_default().insert((
+                                file.clone(),
+                                def.line,
+                                def.name,
+                            ));
+                        }
+                        SeamItem {
+                            package: package.clone(),
+                            name,
+                            kind: def.kind,
+                            at: format!("{file}:{}", def.line),
+                            unit,
+                            bridgeable: def.reason.is_none(),
+                            reason: def.reason,
+                        }
                     });
             }
         }
     }
-    out.into_values().collect()
+    let counts = definitions
+        .into_iter()
+        .map(|(id, defs)| (id, defs.len()))
+        .collect();
+    (out.into_values().collect(), counts)
 }

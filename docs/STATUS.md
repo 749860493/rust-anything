@@ -1,6 +1,6 @@
 # Status
 
-What works, and how each part was last checked. Updated 2026-12-12.
+What works, and how each part was last checked. Updated 2026-12-13.
 
 ## Summary
 
@@ -65,6 +65,8 @@ Details of every run: [real-world.md](real-world.md) (TS/JS) and
 
 | Command | Status | Notes |
 | --- | --- | --- |
+| `coverage`, `confidence` and `next` | Tested | [Evidence guide](verification-confidence.md). `tests/confidence.rs` exercises recording and build changes, stale results, diagnosis and seed replay. Checked against [Three-rs](examples/three-rs/README.md). |
+| `mutate` | Tested | JS/TS N-API only. `src/mutation/tests.rs` includes a real Node build with deliberate changes. Run `cargo test --locked --lib mutation::tests -- --include-ignored`. |
 | Recording and verdict checks | Tested | `tests/diff_before_build.rs` replaces a recording during replay. The harness tests reject missing failure details and inconsistent totals. The recording and evidence tests cover absent and contradictory results, a constructor that threw and C exports with only skipped cases. |
 | Reviewed differences | Tested | `tests/loop.rs` keeps Python number markers from excusing JavaScript differences. The gate tests cover changed inputs, results and rules, duplicate entries, count-only baselines, and edits while the gate runs. The batch tests keep listed results exact. |
 | Output comparison | Tested | The app tests check all 13,824 pairs of three-line samples against exhaustive pairing and cover NaN, infinities and numeric overflow. The exploration tests cover integer results and key order with float tolerance. |

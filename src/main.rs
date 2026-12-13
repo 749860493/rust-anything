@@ -20,8 +20,8 @@ macro_rules! say_raw {
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use rust_anything::{
-    analyze, app, app_capture, app_shadow, bridge, drift, front_door, gate, harness, lift, mcp,
-    report, shadow,
+    analyze, app, app_capture, app_shadow, bridge, confidence, coverage, drift, front_door, gate,
+    harness, lift, mcp, mutation, report, shadow,
 };
 
 #[derive(Parser)]
@@ -52,6 +52,18 @@ enum Profile {
     /// Run on Android: the JNI library for the ABIs in `jniLibs/`, and on a connected device when
     /// replaying.
     Android,
+}
+
+#[derive(clap::Args)]
+struct EvidenceArgs {
+    /// Generated bridge directory. For `next` a repository root also works.
+    #[arg(default_value = ".", value_parser = absolute)]
+    crate_dir: PathBuf,
+    /// Inspect this numeric input domain. Zero-based argument position, repeatable.
+    #[arg(long = "interval", value_name = "FUNCTION:INDEX:LOWER:UPPER")]
+    intervals: Vec<coverage::Interval>,
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Subcommand)]
@@ -135,6 +147,26 @@ enum Cmd {
         /// (the bindings are deleted at cut-over). Kept in `rust-anything.json`.
         #[arg(long, value_enum)]
         end_state: Option<bridge::EndState>,
+    },
+    /// Inspect recorded input variety, boundaries and gaps without executing the port.
+    Coverage(EvidenceArgs),
+    /// Summarize current replay, held-out checks, input coverage and mutation results.
+    Confidence(EvidenceArgs),
+    /// Diagnose the next migration step. Never executes the suggested command.
+    Next(EvidenceArgs),
+    /// Rebuild and replay deliberate changes to a trusted JS/TS N-API port in private copies.
+    Mutate {
+        /// Generated bridge directory.
+        #[arg(default_value = ".", value_parser = absolute)]
+        crate_dir: PathBuf,
+        /// Maximum number of mutations to test (1 to 64).
+        #[arg(long, default_value_t = 8)]
+        limit: usize,
+        /// Whole replacement src/port.rs to test instead of automatic edits. Repeatable.
+        #[arg(long = "variant", value_name = "FILE", value_parser = absolute)]
+        variants: Vec<PathBuf>,
+        #[arg(long)]
+        json: bool,
     },
     /// Validate a unit's recording and print its SHA-256. Use --check to test the built
     /// Rust bridge against that same contract independently, without accepted differences.
@@ -2224,6 +2256,46 @@ fn run() -> Result<ExitCode> {
                 }
             }
         }
+        Cmd::Coverage(args) => {
+            let report = coverage::audit(&args.crate_dir, &args.intervals)?;
+            if args.json {
+                say!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                say!("{}", coverage::render(&report));
+            }
+        }
+        Cmd::Confidence(args) => {
+            let report = confidence::inspect(&args.crate_dir, &args.intervals)?;
+            if args.json {
+                say!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                say!("{}", confidence::text(&report));
+            }
+        }
+        Cmd::Next(args) => {
+            let next = confidence::next(&args.crate_dir, &args.intervals)?;
+            if args.json {
+                say!("{}", serde_json::to_string_pretty(&next)?);
+            } else {
+                say!("{}", next.text());
+            }
+        }
+        Cmd::Mutate {
+            crate_dir,
+            limit,
+            variants,
+            json,
+        } => {
+            let report = confidence::mutate(&crate_dir, limit, &variants)?;
+            if json {
+                say!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                say!("{}", mutation::text(&report));
+            }
+            if !report.passed {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
         Cmd::Contract {
             crate_dir,
             check,
@@ -2580,6 +2652,12 @@ fn run() -> Result<ExitCode> {
                 }
             }
             if d.failed > 0 || d.batches.iter().any(|b| !b.ok()) || !verified.ok() {
+                if !json {
+                    say!(
+                        "Inspect saved evidence with rust-anything next {}",
+                        app::cli_path(&crate_dir)
+                    );
+                }
                 return Ok(ExitCode::FAILURE);
             }
         }
@@ -3194,6 +3272,12 @@ fn run() -> Result<ExitCode> {
                 say!("{}", serde_json::to_string_pretty(&outcome)?);
             } else {
                 say_raw!("{}", gate::text(&outcome));
+                if !outcome.passed {
+                    say!(
+                        "Inspect saved evidence with rust-anything next {}",
+                        app::cli_path(&crate_dir)
+                    );
+                }
             }
             if !outcome.passed {
                 return Ok(ExitCode::FAILURE);

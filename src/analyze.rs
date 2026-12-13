@@ -18,17 +18,19 @@ use crate::ts::discover::{self, FileKind, Package, Workspace};
 use crate::ts::scan::{self, FileFacts, Platform};
 
 mod next;
+mod order;
 mod scope;
 mod seam;
 
 pub use next::Next;
+pub use order::{Action, Check, Evidence, Plan};
 pub use scope::{LeftOut, PackageScope, Reason, Scope, ScopeReport};
 pub use seam::SeamItem;
 
 /// Version of the JSON output. Bump on any breaking change to its shape.
 pub const SCHEMA: &str = "rust-anything/analyze@1";
 const SAMPLES_PER_RISK: usize = 3;
-/// Units smaller than this are not suggested as a first port.
+/// Prefer units at least this large unless the repo is small or they are prerequisites.
 const MIN_CANDIDATE_LOC: usize = 20;
 /// A unit with more high-severity risk hits than this is `caution`, not `ready`.
 const MAX_READY_HIGH_HITS: usize = 25;
@@ -211,14 +213,14 @@ pub struct UnitReport {
     pub internal_deps: Vec<String>,
     pub workspace_deps: Vec<String>,
     pub external_deps: Vec<String>,
-    /// Test files that import this unit directly.
+    /// Test files with a direct runtime import of this unit.
     pub direct_tests: usize,
     /// Units that import this one.
     pub fan_in: usize,
     /// Loops and string-offset operations per 100 lines: a rough hint of compute-heavy code.
     pub density: f64,
     /// 0-100: readiness balanced with value (compute-heavy, tested, big enough to matter).
-    /// `start_here` is ordered by it.
+    /// Used to rank peers with comparable runtime dependencies and review needs.
     pub priority: u32,
     /// Exported functions and classes, and how many of them can cross a bridge unchanged.
     pub exports: usize,
@@ -285,6 +287,8 @@ struct UnitBuild {
     risks: BTreeMap<Risk, (usize, Vec<String>)>,
     platforms: BTreeSet<Platform>,
     deps: BTreeSet<usize>,
+    runtime_deps: BTreeSet<usize>,
+    runtime_packages: BTreeSet<String>,
     workspace_deps: BTreeSet<String>,
     external_deps: BTreeSet<String>,
     unresolved: usize,
@@ -524,7 +528,8 @@ fn analyze_inner(
             f
         }));
     }
-    let (mut report, seam_input) = build(root, &ws, &facts, lang, requested_lang, scope)?;
+    let (mut report, seam_input, mut steps) =
+        build(root, &ws, &facts, lang, requested_lang, scope)?;
     if !not_utf8.is_empty() {
         let (what, them) = if not_utf8.len() == 1 {
             ("1 source file is", "it")
@@ -583,13 +588,15 @@ fn analyze_inner(
             detected.name()
         );
     }
-    check_bridgeable(root, &ws, &mut report, lang, seam_input);
+    check_bridgeable(root, &ws, &mut report, lang, seam_input, &mut steps);
+    report.start_here = order::rank(&mut report, &mut steps);
+    note_caution_starts(&mut report.units, &report.start_here);
     report.warnings.extend(cpp_warning);
     if plan {
         if lang == Lang::Ts {
             report.warnings.extend(crate::ts::engines::check(root));
         }
-        report.next = next::steps(&report);
+        report.next = next::steps(&report, &steps);
     }
     Ok(report)
 }
@@ -709,6 +716,7 @@ fn check_bridgeable(
     report: &mut Report,
     lang: Lang,
     seam_input: Option<seam::Input>,
+    steps: &mut [order::Step],
 ) {
     crate::profile::use_project_types(root, lang);
     let mut ts_memo: BTreeMap<String, Vec<seam::Def>> = BTreeMap::new();
@@ -735,7 +743,7 @@ fn check_bridgeable(
     .into_iter();
     let csharp_project_aliases = (lang == Lang::Csharp)
         .then(|| crate::lang::csharp::project_global_aliases(root, workspace));
-    for unit in &mut report.units {
+    for (unit, step) in report.units.iter_mut().zip(steps) {
         let csharp_alias_collisions = if lang == Lang::Csharp {
             let global_aliases = crate::lang::csharp::unit_global_aliases(
                 csharp_project_aliases.as_ref().expect("C# aliases"),
@@ -746,6 +754,7 @@ fn check_bridgeable(
             crate::lang::csharp::UnitAliasCollisions::default()
         };
         let (mut exports, mut bridgeable) = (0, 0);
+        let mut names = order::Names::default();
         let mut foreign = Vec::new();
         let mut warnings = Vec::new();
         for file in &unit.files {
@@ -772,6 +781,9 @@ fn check_bridgeable(
                 };
                 exports += functions.len() + classes.len();
                 foreign.extend(functions);
+                for c in &classes {
+                    names.add(&c.name, &c.file, c.line, false);
+                }
                 bridgeable += classes
                     .iter()
                     .filter(|c| crate::bridge::class_reason(c, &[], false).is_none())
@@ -783,9 +795,6 @@ fn check_bridgeable(
             };
             exports += defs.len();
             bridgeable += defs.iter().filter(|d| d.reason.is_none()).count();
-            for d in defs.iter().filter(|d| d.reason.is_none()) {
-                warnings.extend(d.warnings.iter().map(|w| port_warning(&d.name, w)));
-            }
             ts_memo.insert(file.clone(), defs);
         }
         // `bridge` keeps every default export in TS when a unit has more than one.
@@ -804,43 +813,71 @@ fn check_bridgeable(
                 bridgeable -= replaced;
                 dup_defaults = replaced > 0;
             }
-        }
-        // The same call chain `bridge` follows: a helper in another unit carries the state it reads
-        // (issue #1042), so `bridgeable` has to count the same exports as `bridge`.
-        let outside = crate::bridge::outside_state_calls(lang, root, &mut outside_index, &foreign);
-        // The reason `bridge` gives each kept export, in order: the first one names the note.
-        let kept: Vec<Kept> = foreign
-            .iter()
-            .zip(crate::bridge::state_through_calls_with(&foreign, &outside))
-            .filter_map(|(f, state)| {
-                let (why, reads) = match state {
-                    Some(why) => (why, true),
-                    None => {
-                        let why = crate::bridge::js_only_reason(f, &[])?;
-                        let reads = crate::lang::reads_outside_input(&why);
-                        (why, reads)
+            for file in &unit.files {
+                for d in ts_memo.get_mut(file).into_iter().flatten() {
+                    if dup_defaults && d.name == "default" && d.reason.is_none() {
+                        d.reason = Some(crate::bridge::MULTI_DEFAULT_REASON.into());
                     }
-                };
-                Some(Kept {
-                    name: f.name.clone(),
-                    why,
-                    reads,
-                    abi: lang == Lang::C && !crate::lang::c::crosses_abi(f),
-                })
+                    names.add(
+                        &d.name,
+                        file,
+                        d.line,
+                        d.kind == "function" && d.reason.is_none(),
+                    );
+                    if d.reason.is_some() {
+                        continue;
+                    }
+                    warnings.extend(d.warnings.iter().map(|w| port_warning(&d.name, w)));
+                    step.observe(file, d.line, d.mutates, d.prints);
+                }
+            }
+        }
+        if lang == Lang::Php {
+            crate::lang::php::qualify_clashing_methods(&mut foreign);
+        }
+        // A helper in another unit carries the state it reads (#1042). Qualify PHP
+        // class methods and group their keep decisions just as the bridge does.
+        let outside = crate::bridge::outside_state_calls(lang, root, &mut outside_index, &foreign);
+        let states = crate::bridge::state_through_calls_with(&foreign, &outside);
+        let mut planned: Vec<_> = foreign
+            .into_iter()
+            .map(|f| {
+                let reason = crate::bridge::js_only_reason(&f, &[]);
+                (f, reason)
             })
             .collect();
-        bridgeable += foreign.len() - kept.len();
+        if lang == Lang::Php {
+            crate::bridge::keep_php_classes_together(&mut planned);
+        }
+        let mut overloads = HashSet::new();
+        let mut kept = Vec::new();
+        for ((f, reason), state) in planned.iter().zip(states) {
+            let stays = reason.is_some() || state.is_some();
+            let repeated_overload = stays
+                && f.blocker.as_deref() == Some(crate::lang::OVERLOADED)
+                && !overloads.insert((&f.name, &f.file));
+            if !repeated_overload {
+                names.add(&f.name, &f.file, f.line, !stays);
+            }
+            if let Some(why) = state.as_ref().or(reason.as_ref()) {
+                kept.push(Kept {
+                    name: f.name.clone(),
+                    why: why.clone(),
+                    reads: state.is_some() || crate::lang::reads_outside_input(why),
+                    abi: lang == Lang::C && !crate::lang::c::crosses_abi(f),
+                });
+            } else {
+                step.observe(&f.file, f.line, !f.mutates.is_empty(), f.prints);
+                warnings.extend(f.warnings.iter().map(|w| port_warning(&f.name, w)));
+            }
+        }
+        names.check(lang, step, unit);
+        bridgeable += planned.len() - kept.len();
         unit.exports = exports;
         unit.bridgeable = bridgeable;
         // A unit that stays in the original keeps its status, but its exports are still there.
         if matches!(unit.status, Status::Keep | Status::Blocked) {
             continue;
-        }
-        for f in foreign
-            .iter()
-            .filter(|f| !kept.iter().any(|k| k.name == f.name))
-        {
-            warnings.extend(f.warnings.iter().map(|w| port_warning(&f.name, w)));
         }
         unit.notes.extend(warnings);
         if exports > 0 && bridgeable == 0 {
@@ -922,15 +959,10 @@ fn check_bridgeable(
                 .or_else(|| ts_defs(root, file, &mut type_cache))
                 .unwrap_or_default()
         };
-        report.seam = seam::items(root, &input, &unit_of, &mut defs);
+        let (items, counts) = seam::items(root, &input, &unit_of, &mut defs);
+        report.seam = items;
         for unit in &mut report.units {
-            unit.seam = report
-                .seam
-                .iter()
-                .filter(|item| item.bridgeable && item.unit.as_deref() == Some(unit.id.as_str()))
-                .map(|item| item.at.as_str())
-                .collect::<BTreeSet<_>>()
-                .len();
+            unit.seam = counts.get(&unit.id).copied().unwrap_or(0);
         }
     }
     let summary = &mut report.summary;
@@ -948,8 +980,6 @@ fn check_bridgeable(
             Status::Keep => summary.keep += 1,
         }
     }
-    report.start_here = start_here(&report.units);
-    note_caution_starts(&mut report.units, &report.start_here);
 }
 
 fn ts_defs(
@@ -965,6 +995,8 @@ fn ts_defs(
     for f in crate::bridge::ts_functions(root, file, &code, &types) {
         out.push(seam::Def {
             reason: crate::bridge::js_only_reason(&f, &types),
+            mutates: !f.mutates.is_empty(),
+            prints: f.prints,
             warnings: f.warnings,
             name: f.name,
             kind: "function",
@@ -974,6 +1006,8 @@ fn ts_defs(
     for class in crate::ts::exports::exported_classes(file, &code) {
         out.push(seam::Def {
             reason: crate::bridge::class_reason(&class, &types, true),
+            mutates: false,
+            prints: false,
             warnings: Vec::new(),
             name: class.name.clone(),
             kind: "class",
@@ -987,18 +1021,14 @@ pub fn port_warning(name: &str, warning: &str) -> String {
     format!("`{name}` {warning}.")
 }
 
-/// A `caution` unit is listed in `start_here` only when too few are ready; the report's table has
-/// no status column, so the unit says it itself.
+/// Keep the warning alongside the per-unit notes for consumers that skip the table.
 fn note_caution_starts(units: &mut [UnitReport], start: &[String]) {
     for u in units
         .iter_mut()
         .filter(|u| u.status == Status::Caution && start.contains(&u.id))
     {
-        u.notes.push(
-            "Status caution: listed under start here only because fewer than three units are \
-             ready. Read its risks before you pick it."
-                .into(),
-        );
+        u.notes
+            .push("Status caution: read its risks before you pick it.".into());
     }
 }
 
@@ -1009,7 +1039,7 @@ fn build(
     lang: Lang,
     requested_lang: Option<Lang>,
     scope: &Scope,
-) -> Result<(Report, Option<seam::Input>)> {
+) -> Result<(Report, Option<seam::Input>, Vec<order::Step>)> {
     let file_index: HashMap<&str, usize> = ws
         .files
         .iter()
@@ -1130,7 +1160,7 @@ fn build(
             package_tests[file.package] += 1;
             let mut hit_units = BTreeSet::new();
             let mut hit_packages = BTreeSet::new();
-            for import in &f.imports {
+            for import in f.imports.iter().filter(|i| !i.type_only) {
                 match classify(&file.path, &import.specifier) {
                     Target::File(j) => hit_units.extend(unit_of[j]),
                     Target::Workspace(name) => {
@@ -1192,6 +1222,9 @@ fn build(
                 Target::File(j) => {
                     if let Some(v) = unit_of[j].filter(|&v| v != u) {
                         units[u].deps.insert(v);
+                        if !import.type_only {
+                            units[u].runtime_deps.insert(v);
+                        }
                     } else if unit_of[j].is_none()
                         && !import.type_only
                         && !in_plan[j]
@@ -1205,6 +1238,9 @@ fn build(
                 }
                 Target::Workspace(name) => {
                     if name != ws.packages[units[u].package].name {
+                        if !import.type_only {
+                            units[u].runtime_packages.insert(name.clone());
+                        }
                         units[u].workspace_deps.insert(name);
                     }
                 }
@@ -1235,9 +1271,13 @@ fn build(
         .map(|u| u.deps.iter().copied().collect())
         .collect();
     let (waves, cycles) = waves(&edges);
-    // A unit needs Node when it, or anything it imports, uses Node APIs.
+    // Type-only imports do not load another module's Node APIs.
+    let runtime_edges: Vec<Vec<usize>> = units
+        .iter()
+        .map(|u| u.runtime_deps.iter().copied().collect())
+        .collect();
     let node_reach = reaches(
-        &edges,
+        &runtime_edges,
         &units
             .iter()
             .map(|u| u.platforms.contains(&Platform::Node))
@@ -1275,8 +1315,7 @@ fn build(
     }
     summary.units = reports.len();
 
-    let start_here = start_here(&reports);
-    note_caution_starts(&mut reports, &start_here);
+    let steps = order::steps(&units, &reports);
     let packages = package_reports(ws, &reports, &package_tests, &node_packages);
     let dependencies = dependency_reports(&reports, lang);
     if planned.report.is_some() {
@@ -1395,7 +1434,7 @@ fn build(
         summary,
         packages,
         units: reports,
-        start_here,
+        start_here: Vec::new(),
         dependencies,
         whole_app: None,
         warnings,
@@ -1403,7 +1442,7 @@ fn build(
         seam: Vec::new(),
         next: Vec::new(),
     };
-    Ok((report, seam_input))
+    Ok((report, seam_input, steps))
 }
 
 fn merge_cycles(
@@ -1422,13 +1461,12 @@ fn merge_cycles(
             if let Target::File(j) = classify(&file.path, &import.specifier)
                 && let Some(v) = unit_of[j]
                 && v != u
-                && !edges[u].contains(&v)
             {
                 edges[u].push(v);
             }
         }
     }
-    let (_, components) = waves(&edges);
+    let components = components(&edges);
     let mut keeper: Vec<usize> = (0..units.len()).collect();
     for component in components.iter().filter(|c| c.len() > 1) {
         let Some(&k) = component
@@ -1616,41 +1654,44 @@ fn score(u: usize, ctx: &Ctx) -> UnitReport {
             .collect();
         others.sort_unstable();
         notes.push(format!(
-            "Import cycle with {} through type-only imports: they share types, so either can be \
-             ported first.",
+            "The cycle with {} includes type-only imports. Share the types and follow runtime dependencies for port order.",
             others.join(", ")
         ));
     }
-    if !keep && !unit.deps.is_empty() {
-        // A unit in wave 1 because it imports a sibling: say which, or the wave order is unexplained.
-        let names: Vec<String> = unit
+    if !keep {
+        let type_only: Vec<_> = unit
             .deps
-            .iter()
+            .difference(&unit.runtime_deps)
             .map(|&v| format!("`{}`", all[v].id))
+            .chain(
+                unit.workspace_deps
+                    .difference(&unit.runtime_packages)
+                    .map(|d| format!("`{d}`")),
+            )
             .collect();
-        notes.push(format!(
-            "Imports {}: port {} first, or port them together.",
-            names.join(", "),
-            if names.len() == 1 { "it" } else { "them" }
-        ));
-    } else if unit.deps.is_empty() && !keep {
-        if unit.workspace_deps.is_empty() {
-            notes.push("Leaf: imports no other unit.".into());
-        } else {
-            let names: Vec<String> = unit
-                .workspace_deps
+        if !type_only.is_empty() {
+            notes.push(format!(
+                "Share types from {} without loading those units at runtime.",
+                type_only.join(", ")
+            ));
+        }
+        if !unit.runtime_packages.is_empty() {
+            let names: Vec<_> = unit
+                .runtime_packages
                 .iter()
                 .map(|d| format!("`{d}`"))
                 .collect();
             notes.push(format!(
-                "Imports {} from another workspace package: port {} first.",
-                names.join(", "),
-                if names.len() == 1 {
-                    "that package"
-                } else {
-                    "those packages"
-                }
+                "Check the imported workspace API from {} first.",
+                names.join(", ")
             ));
+        }
+        if unit.deps.is_empty()
+            && unit.workspace_deps.is_empty()
+            && unit.left_out.is_empty()
+            && unit.unresolved == 0
+        {
+            notes.push("Leaf: imports no other unit.".into());
         }
     }
     if !unit.left_out.is_empty() {
@@ -1772,34 +1813,6 @@ fn score(u: usize, ctx: &Ctx) -> UnitReport {
         seam: 0,
         unresolved_imports: unit.unresolved_imports.clone(),
     }
-}
-
-fn start_here(units: &[UnitReport]) -> Vec<String> {
-    let pick = |statuses: &[Status], min_loc: usize| -> Vec<&UnitReport> {
-        let mut list: Vec<&UnitReport> = units
-            .iter()
-            .filter(|u| statuses.contains(&u.status) && u.loc >= min_loc && u.bridgeable > 0)
-            .collect();
-        list.sort_by(|a, b| {
-            (b.seam > 0)
-                .cmp(&(a.seam > 0))
-                .then(b.priority.cmp(&a.priority))
-                .then(b.readiness.cmp(&a.readiness))
-                .then(a.wave.cmp(&b.wave))
-                .then(b.density.total_cmp(&a.density))
-                .then(a.id.cmp(&b.id))
-        });
-        list
-    };
-    let mut list = pick(&[Status::Ready], MIN_CANDIDATE_LOC);
-    if list.len() < 3 {
-        list = pick(&[Status::Ready, Status::Caution], MIN_CANDIDATE_LOC);
-    }
-    if list.is_empty() {
-        // Small repos: every unit is under the size floor.
-        list = pick(&[Status::Ready, Status::Caution], 1);
-    }
-    list.into_iter().take(10).map(|u| u.id.clone()).collect()
 }
 
 fn package_reports(
@@ -1931,16 +1944,26 @@ fn priority(
     (readiness * 0.5 + value * 0.5).round().clamp(0.0, 100.0) as u32
 }
 
+fn importers(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    let mut inbound = vec![Vec::new(); edges.len()];
+    for (i, deps) in edges.iter().enumerate() {
+        for &d in deps {
+            inbound[d].push(i);
+        }
+    }
+    inbound
+}
+
 /// For each node, whether it or anything reachable from it is flagged.
 fn reaches(edges: &[Vec<usize>], flagged: &[bool]) -> Vec<bool> {
+    let inbound = importers(edges);
     let mut out = flagged.to_vec();
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for v in 0..edges.len() {
-            if !out[v] && edges[v].iter().any(|&w| out[w]) {
-                out[v] = true;
-                changed = true;
+    let mut stack: Vec<_> = (0..out.len()).filter(|&i| out[i]).collect();
+    while let Some(i) = stack.pop() {
+        for &caller in &inbound[i] {
+            if !out[caller] {
+                out[caller] = true;
+                stack.push(caller);
             }
         }
     }
@@ -2012,79 +2035,77 @@ fn normalize(path: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
+/// Iterative Kosaraju traversal. Walking importers first emits each component after its
+/// dependencies, without recursing along long chains or copying a cycle for every member.
+fn components(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    let inbound = importers(edges);
+    let mut seen = vec![false; edges.len()];
+    let mut finished = Vec::with_capacity(edges.len());
+    let mut stack = Vec::new();
+    for start in 0..edges.len() {
+        if seen[start] {
+            continue;
+        }
+        seen[start] = true;
+        stack.push((start, 0));
+        while let Some((node, next)) = stack.last_mut() {
+            if let Some(&caller) = inbound[*node].get(*next) {
+                *next += 1;
+                if !seen[caller] {
+                    seen[caller] = true;
+                    stack.push((caller, 0));
+                }
+            } else {
+                finished.push(*node);
+                stack.pop();
+            }
+        }
+    }
+    let mut out = Vec::new();
+    seen.fill(false);
+    for start in finished.into_iter().rev() {
+        if seen[start] {
+            continue;
+        }
+        let mut component = vec![start];
+        seen[start] = true;
+        let mut pos = 0;
+        while pos < component.len() {
+            for &dep in &edges[component[pos]] {
+                if !seen[dep] {
+                    seen[dep] = true;
+                    component.push(dep);
+                }
+            }
+            pos += 1;
+        }
+        out.push(component);
+    }
+    out
+}
+
 /// Port waves from strongly connected components: a unit comes after everything it imports.
 /// Returns each node's wave and the members of its component.
 pub(crate) fn waves(edges: &[Vec<usize>]) -> (Vec<usize>, Vec<Vec<usize>>) {
-    struct Tarjan<'e> {
-        edges: &'e [Vec<usize>],
-        index: Vec<Option<usize>>,
-        low: Vec<usize>,
-        on_stack: Vec<bool>,
-        stack: Vec<usize>,
-        next: usize,
-        components: Vec<Vec<usize>>,
-    }
-    fn visit(t: &mut Tarjan, v: usize) {
-        t.index[v] = Some(t.next);
-        t.low[v] = t.next;
-        t.next += 1;
-        t.stack.push(v);
-        t.on_stack[v] = true;
-        let edges = t.edges;
-        for &w in &edges[v] {
-            match t.index[w] {
-                None => {
-                    visit(t, w);
-                    t.low[v] = t.low[v].min(t.low[w]);
-                }
-                Some(iw) if t.on_stack[w] => t.low[v] = t.low[v].min(iw),
-                Some(_) => {}
-            }
-        }
-        if t.index[v] == Some(t.low[v]) {
-            let mut component = Vec::new();
-            while let Some(w) = t.stack.pop() {
-                t.on_stack[w] = false;
-                component.push(w);
-                if w == v {
-                    break;
-                }
-            }
-            t.components.push(component);
-        }
-    }
-    let n = edges.len();
-    let mut t = Tarjan {
-        edges,
-        index: vec![None; n],
-        low: vec![0; n],
-        on_stack: vec![false; n],
-        stack: Vec::new(),
-        next: 0,
-        components: Vec::new(),
-    };
-    for v in 0..n {
-        if t.index[v].is_none() {
-            visit(&mut t, v);
-        }
-    }
-    // Tarjan emits components after everything they reach, so dependencies come first.
-    let mut wave = vec![0usize; n];
-    let mut members = vec![Vec::new(); n];
-    for component in &t.components {
+    let mut wave = vec![None; edges.len()];
+    let mut members = vec![Vec::new(); edges.len()];
+    for component in components(edges) {
+        // Only edges inside this component are still unassigned.
         let w = component
             .iter()
             .flat_map(|&v| edges[v].iter())
-            .filter(|w| !component.contains(w))
-            .map(|&w| wave[w] + 1)
+            .filter_map(|&d| wave[d].map(|w| w + 1))
             .max()
             .unwrap_or(0);
-        for &v in component {
-            wave[v] = w;
-            members[v] = component.clone();
+        for &v in &component {
+            wave[v] = Some(w);
+            members[v].clone_from(&component);
         }
     }
-    (wave, members)
+    (
+        wave.into_iter().map(Option::unwrap_or_default).collect(),
+        members,
+    )
 }
 
 /// Kahn's algorithm; nodes in cycles are appended in index order.
@@ -2092,17 +2113,18 @@ fn topological(deps_of: &[Vec<usize>]) -> Vec<usize> {
     let n = deps_of.len();
     let mut remaining: Vec<usize> = deps_of.iter().map(Vec::len).collect();
     let mut order = Vec::with_capacity(n);
-    let mut done = vec![false; n];
-    while let Some(next) = (0..n).find(|&i| !done[i] && remaining[i] == 0) {
-        done[next] = true;
+    let inbound = importers(deps_of);
+    let mut ready: BTreeSet<_> = (0..n).filter(|&i| remaining[i] == 0).collect();
+    while let Some(next) = ready.pop_first() {
         order.push(next);
-        for (i, deps) in deps_of.iter().enumerate() {
-            if deps.contains(&next) {
-                remaining[i] -= 1;
+        for &i in &inbound[next] {
+            remaining[i] -= 1;
+            if remaining[i] == 0 {
+                ready.insert(i);
             }
         }
     }
-    order.extend((0..n).filter(|&i| !done[i]));
+    order.extend((0..n).filter(|&i| remaining[i] != 0));
     order
 }
 
@@ -2348,6 +2370,23 @@ mod tests {
         let (wave, members) = waves(&edges);
         assert_eq!(wave, [2, 1, 0, 1, 1]);
         assert_eq!(members[3].len(), 2);
+    }
+
+    #[test]
+    fn long_runtime_chains_and_large_cycles_need_no_recursive_visits() {
+        let n = 20_000;
+        let mut edges: Vec<Vec<_>> = (1..n).map(|i| vec![i]).collect();
+        edges.push(Vec::new());
+        let (depth, _) = waves(&edges);
+        assert_eq!(depth[0], n - 1);
+        assert_eq!(topological(&edges)[0], n - 1);
+        let mut flagged = vec![false; n];
+        flagged[n - 1] = true;
+        assert!(reaches(&edges, &flagged).into_iter().all(|b| b));
+        edges[n - 1].push(0);
+        let cycles = components(&edges);
+        assert_eq!(cycles.len(), 1);
+        assert_eq!(cycles[0].len(), n);
     }
 
     #[test]

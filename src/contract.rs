@@ -50,7 +50,7 @@ pub(crate) fn fingerprint(dir: &Path, files: &[&str]) -> Result<String> {
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-const FILES: &[&str] = &[
+pub(crate) const FILES: &[&str] = &[
     bridge::MANIFEST,
     harness::CASES,
     recording::RECORDED_FROM,

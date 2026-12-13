@@ -316,7 +316,7 @@ fn tool_result(name: &str, mut value: Value) -> Value {
 /// short of switching on; `None` for a tool with no verdict.
 fn verdict_failed(name: &str, value: &Value) -> Option<bool> {
     Some(match name {
-        "gate" => return value["passed"].as_bool().map(|passed| !passed),
+        "gate" | "mutate" => return value["passed"].as_bool().map(|passed| !passed),
         "diff" => {
             value["failed"].as_u64().is_some_and(|n| n > 0)
                 || value["batches"].as_array().is_some_and(|batches| {
@@ -930,6 +930,27 @@ const TOOL_META: &[ToolMeta] = &[
     ),
     meta("map", "Map the port", [true, false, true, false]),
     meta(
+        "coverage",
+        "Find recorded input gaps",
+        [false, false, true, false],
+    ),
+    meta(
+        "confidence",
+        "Inspect migration evidence",
+        [false, false, true, false],
+    ),
+    meta(
+        "next",
+        "Diagnose the next migration step",
+        [false, false, true, false],
+    ),
+    meta(
+        "mutate",
+        "Test mutations in private builds",
+        [false, false, false, true],
+    )
+    .note("Builds and runs trusted local JS/TS N-API code"),
+    meta(
         "cases",
         "Summarize the recording",
         [true, false, true, false],
@@ -1006,10 +1027,11 @@ fn tools() -> Value {
 
 fn tool_schemas() -> Value {
     let crate_dir = json!({ "type": "string", "description": "Folder of the generated crate (holds rust-anything.json)." });
+    let intervals = json!({"type":"array", "items":{"type":"string"}, "description":"Numeric domains, each FUNCTION:INDEX:LOWER:UPPER with zero-based input index."});
     json!([
         {
             "name": "analyze",
-            "description": "Map a repository (TypeScript/JavaScript, Python, C, Go, Ruby, Java, Kotlin, PHP, C#, PowerShell or Swift): units, port order (waves), risks with file:line, bridge per unit, dependency-to-crate fit, and `start_here`: the best first ports.",
+            "description": "Map a repository (TypeScript/JavaScript, Python, C, Go, Ruby, Java, Kotlin, PHP, C#, PowerShell or Swift): units, port order (waves), risks with file:line, bridge per unit, dependency-to-crate fit, `start_here` in dependency order and `next[].plan` with evidence for recording, reviewing or deferring each candidate.",
             "inputSchema": { "type": "object", "properties": {
                 "root": { "type": "string", "description": "Repository root." },
                 "lang": { "type": "string", "enum": ["ts", "python", "c", "go", "ruby", "java", "kotlin", "php", "csharp", "powershell", "swift"], "description": "Source language; detected from the repository when omitted." },
@@ -1223,6 +1245,26 @@ fn tool_schemas() -> Value {
             "inputSchema": { "type": "object", "properties": {
                 "repo": { "type": "string", "description": "Repository root, or a crate folder made by `bridge`." }
             }, "required": ["repo"] },
+        },
+        {
+            "name": "coverage",
+            "description": "Inspect recorded input variety and gaps without executing the port.",
+            "inputSchema": { "type":"object", "properties":{"crate":crate_dir,"intervals":intervals}, "required":["crate"] }
+        },
+        {
+            "name": "confidence",
+            "description": "Summarize current evidence and limits for one bridge. A successful inspection never authorizes rollout.",
+            "inputSchema": { "type":"object", "properties":{"crate":crate_dir,"intervals":intervals}, "required":["crate"] }
+        },
+        {
+            "name": "next",
+            "description": "Diagnose one next step without executing it. Honor review_required and inspect argv before use.",
+            "inputSchema": { "type":"object", "properties":{"crate":{"type":"string","description":"Repository root or generated bridge."},"intervals":intervals}, "required":["crate"] }
+        },
+        {
+            "name": "mutate",
+            "description": "Rebuild and replay deliberate changes to a trusted JS/TS N-API bridge in private copies. Runs local code. Review the source first.",
+            "inputSchema": { "type":"object", "properties":{"crate":crate_dir,"limit":{"type":"integer","minimum":1,"maximum":64,"default":8}}, "required":["crate"] }
         },
         {
             "name": "cases",
@@ -1652,6 +1694,15 @@ fn call(name: &str, args: &Value) -> Result<Value> {
     // string or a number among the items used to be dropped, so the tool ran without it.
     let strings =
         |key: &str| -> Result<Vec<String>> { Ok(opt_string_list(args, key)?.unwrap_or_default()) };
+    let intervals = || {
+        strings("intervals")?
+            .into_iter()
+            .map(|s| {
+                s.parse::<crate::coverage::Interval>()
+                    .map_err(anyhow::Error::msg)
+            })
+            .collect::<Result<Vec<_>>>()
+    };
     let opt_timeout = || -> Result<Option<u64>> {
         match args.get("timeout") {
             None | Some(Value::Null) => Ok(None),
@@ -2149,6 +2200,24 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             let crates: Vec<std::path::PathBuf> =
                 strings("crates")?.into_iter().map(Into::into).collect();
             serde_json::to_value(crate::port_map::map(&path("repo")?, &crates)?)?
+        }
+        "coverage" => {
+            serde_json::to_value(crate::coverage::audit(&path("crate")?, &intervals()?)?)?
+        }
+        "confidence" => {
+            serde_json::to_value(crate::confidence::inspect(&path("crate")?, &intervals()?)?)?
+        }
+        "next" => serde_json::to_value(crate::confidence::next(&path("crate")?, &intervals()?)?)?,
+        "mutate" => {
+            anyhow::ensure!(
+                args.get("variant").is_none() && args.get("variants").is_none(),
+                "manual variants are CLI-only"
+            );
+            serde_json::to_value(crate::confidence::mutate(
+                &path("crate")?,
+                positive_usize(args, "limit")?.unwrap_or(8),
+                &[],
+            )?)?
         }
         "cases" if opt_bool(args, "minimize")?.unwrap_or(false) => {
             serde_json::to_value(crate::cases::minimize(&path("crate")?, false)?)?
@@ -3395,6 +3464,10 @@ mod tests {
                 "shadow",
                 "map",
                 "log",
+                "coverage",
+                "confidence",
+                "next",
+                "mutate",
                 "cases",
                 "rules",
                 "package",
@@ -3543,6 +3616,7 @@ mod tests {
             ("bridge", "Runs rustfmt and gofmt on the generated code"),
             ("build", "Runs cargo"),
             ("diff", "Runs the built port against recorded cases"),
+            ("mutate", "Builds and runs trusted local JS/TS N-API code"),
             ("enable", "Runs cargo and the built module"),
             ("refresh", "Runs rustfmt and gofmt on the generated code"),
             ("shadow", "Runs gofmt for generated Go modules"),
@@ -3563,7 +3637,14 @@ mod tests {
             if tool["annotations"]["openWorldHint"] == true
                 && !matches!(
                     tool["name"].as_str().unwrap(),
-                    "bridge" | "build" | "diff" | "enable" | "refresh" | "shadow" | "spec_check"
+                    "bridge"
+                        | "build"
+                        | "diff"
+                        | "mutate"
+                        | "enable"
+                        | "refresh"
+                        | "shadow"
+                        | "spec_check"
                 )
             {
                 assert_eq!(

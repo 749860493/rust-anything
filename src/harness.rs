@@ -250,12 +250,15 @@ pub fn compared_of_available(compared: usize, left_out: &[LeftOut]) -> String {
 /// Stamps a diff of the crate's own port with `port`, the version taken before it ran, and saves
 /// it as `.rust-anything/last-diff.json`, with the first mismatches, as `diff` prints them, and a
 /// few of every distinct difference, each marked with its group.
-fn keep_last(crate_dir: &Path, outcome: &mut DiffOutcome, port: String) {
+fn keep_last(crate_dir: &Path, outcome: &mut DiffOutcome, port: String, replay_id: Option<String>) {
     let stamp = crate::state::Stamp::of(port, "diff");
     outcome.schema = Some(stamp.schema);
     outcome.at = Some(stamp.at);
     outcome.port = Some(stamp.port);
     if let Ok(mut saved) = serde_json::to_value(&*outcome) {
+        if let Some(id) = replay_id {
+            saved["replay_id"] = Value::String(id);
+        }
         saved["mismatches"] = Value::Array(crate::mismatch::sampled(
             &outcome.mismatches,
             SHOWN_MISMATCHES,
@@ -1548,15 +1551,25 @@ fn crate_sources(
 
 fn walkdir_rs(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return out;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            out.extend(walkdir_rs(&path));
-        } else {
-            out.push(path);
+    let mut stack = vec![dir.to_owned()];
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some(dir) = stack.pop() {
+        let Ok(path) = dir.canonicalize() else {
+            continue;
+        };
+        if !seen.insert(path) {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                out.push(path);
+            }
         }
     }
     out
@@ -2602,6 +2615,12 @@ pub fn diff_full(opts: &DiffOptions) -> Result<DiffOutcome> {
 
 pub(crate) fn diff_reviewed(opts: &DiffOptions, entries: &[Value]) -> Result<DiffOutcome> {
     let port = crate::state::port_version(opts.crate_dir);
+    let replay_id =
+        if opts.module.is_none() && !opts.ignore_key_order && opts.float_tolerance.is_none() {
+            crate::state::replay_id(opts.crate_dir)
+        } else {
+            None
+        };
     let (exact, recording) = replay(opts, None)?;
     let mut outcome = located(settle_replay(
         opts,
@@ -2634,7 +2653,7 @@ pub(crate) fn diff_reviewed(opts: &DiffOptions, entries: &[Value]) -> Result<Dif
                 }
             }
         }
-        keep_last(opts.crate_dir, &mut outcome, port);
+        keep_last(opts.crate_dir, &mut outcome, port, replay_id);
     }
     Ok(outcome)
 }
@@ -2739,7 +2758,7 @@ pub fn diff_android(
         "no recorded cases to compare; run `rust-anything record` first"
     );
     if opts.module.is_none() {
-        keep_last(opts.crate_dir, &mut outcome, port);
+        keep_last(opts.crate_dir, &mut outcome, port, None);
     }
     // After `keep_last`, which picks its examples from all of them.
     outcome.mismatches.truncate(SHOWN_MISMATCHES);
@@ -6401,7 +6420,7 @@ name = \"x\"
         let checked = crate::state::port_version(&dir);
         std::fs::write(dir.join("src/port.rs"), "pub fn f() { todo!() }\n").unwrap();
         let mut outcome = super::DiffOutcome::default();
-        super::keep_last(&dir, &mut outcome, checked.clone());
+        super::keep_last(&dir, &mut outcome, checked.clone(), None);
         let saved: serde_json::Value = crate::state::load(&dir, crate::state::LAST_DIFF).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(saved["port"], serde_json::json!(checked));
@@ -6433,7 +6452,7 @@ name = \"x\"
             ..Default::default()
         };
         crate::mismatch::annotate(&mut outcome);
-        super::keep_last(&dir, &mut outcome, "p".into());
+        super::keep_last(&dir, &mut outcome, "p".into(), None);
         let saved: serde_json::Value = crate::state::load(&dir, crate::state::LAST_DIFF).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         let kept = |f: &str| {

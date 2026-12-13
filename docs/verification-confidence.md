@@ -1,0 +1,63 @@
+# How much does a passing replay tell you?
+
+A match says what happened on the calls you recorded under the comparison rules you chose. To decide what to test next, look for inputs the recording missed and try a deliberate mistake. These commands work on a generated bridge. Install the development build with `cargo install --path . --locked` from a trusted checkout if your installed release lacks them.
+
+```sh
+rust-anything next . --json
+rust-anything coverage rust/check-rs
+rust-anything confidence rust/check-rs --json
+```
+
+Use the [two-call walkthrough](examples/first-port.md) to create `rust/check-rs`. Run `diff` and `gate` on the build under review. The inspection commands do not compile or run the port. They take the recording lock and can recover the original cases from an interrupted fuzz round.
+
+## Pick a boundary
+
+`next` at a repository root suggests `analyze`. In the [migration plan](how-it-works.md#reading-a-recommendation), read `next[].plan` for runtime prerequisites, evidence and a recommendation to record, review or defer a unit. On [Three.js](examples/three-rs/README.md), planning with `--lang ts --include 'src/**'` moved math before cameras and both before animation. It also identified two conflicting `reference` exports. All five remaining suggestions scaffolded with `bridge`. Scaffolding alone says nothing about compilation or behavior.
+
+## Find a gap in recorded inputs
+
+Use `coverage` to inspect input shapes, duplicates, class calls and error counts. Specify numeric domains you care about. The tool cannot infer a business rule from a number type. Each `--interval` names the function, zero-based argument position and finite lower and upper bounds. Supply up to 16 intervals.
+
+```sh
+rust-anything coverage "$VERIFY_DIR/bridge" \
+  --interval sampleCurve:0:0:1 --interval sampleCurve:1:0:1 --interval sampleCurve:3:0:1
+```
+
+In this [Three-rs example](examples/three-rs/README.md#reproduce), the three arguments are time and two x coordinates. The original recording had 449 curve calls. Only 33 used a time strictly inside (0, 1), and just five of those had both x coordinates in [0, 1]. Adding 504 probes raised those counts to 953, 537 and 509. There was still no interior sample in the top quarter of the first x coordinate. A useful next case has that coordinate set to 0.9 with an interior time. Keep the earlier recording for comparison.
+
+The report separates endpoints, strict interiors, outside values and non-finite inputs. An interior quarter without a representable observation or an interior share below 10% of finite calls can trigger `thin_interior`. `thin_joint` means fewer than half the interior calls also had the other selected arguments in range. Pair counts describe observed relationships. These are heuristics. Numeric comparisons use binary64. Distinct counters are bounded and the report flags truncation and unrecognized cases. No argument values are printed. Input counts cannot establish branch coverage.
+
+## Check whether the cases would catch a mistake
+
+For a trusted generated JS/TS N-API bridge, start with one experiment.
+
+```sh
+rust-anything mutate rust/check-rs --limit 1
+```
+
+The baseline must compile and match the entire verified recording. The tool makes deterministic source edits such as flipping a comparison, swapping call arguments or changing `min` to `max`. It tries at most eight by default, configurable from 1 to 64. A small wrapper may have no eligible edits. For a specific hypothesis, supply one or more complete replacements for `src/port.rs` with `--variant`. This CLI-only option replaces automatic generation.
+
+For the walkthrough, save the earlier `starts_with` implementation to `wrong.rs` outside the bridge, leaving the corrected `contains` implementation in place. Run `rust-anything mutate rust/check-rs --variant wrong.rs`. One mismatch is enough to detect that change. On the isolated Three-rs math build, a shortcut returning `t` for equal control points at interior times differed from the original on 63 calls.
+
+| Outcome | What to do |
+| --- | --- |
+| `detected` | Check the mismatches count. The cases distinguished this variant. |
+| `surviving` | Look for a distinguishing input. An equivalent edit can survive. |
+| `invalid` | The changed program failed to compile. Choose a meaningful change. |
+| `inconclusive` | Inspect the build, timeout, panic or replay failure before drawing a conclusion. |
+
+Each trial uses a private copy and a fresh release library. The tool checks the recording, ignores known-difference allowances and keeps the configured comparison policy. It refuses symbolic links, special files, incomplete fuzz recovery and oversized copies. Staging limits include 64 local crates, 20,000 files and 256 MiB. Variant files have a combined 64 MiB limit. Cargo and Node can execute arbitrary local code, including build scripts. A temporary copy provides no sandbox. Use only trusted code.
+
+## Read the report and decide
+
+`confidence` shows the original contract digest, match counts, exceptions, unchecked effects, input gaps, held-out comparisons by source, and mutation outcomes. The local assessment is `blocked`, `incomplete`, `review` or `checked`. Even `checked` requires a human decision about callers, [fallbacks](how-it-works.md#switch-a-port-on-and-off), live traffic and rollback.
+
+- `current` means a saved result has a matching local fingerprint. Read the outcome too. A current failure is still a failure.
+- `stale` includes older receipts without fingerprints. Rerun the relevant command after changing the port, recording, comparison settings, local Rust dependencies or built artifact. Rebuild first if sources changed.
+- `absent` or `invalid` means there is no usable result. Partial replays and command-line comparison overrides cannot certify the full default replay. A skipped or disabled held-out check supplies no fresh evidence.
+
+The hashes cover local inputs such as the manifest, recording, approvals, gate settings, generated loaders and Rust source files. Replay and gate observations also include the built artifact. Mutation trials rebuild privately. Local receipts in `.rust-anything/` can be edited. They cannot attest to the build environment, remote packages, arbitrary build-script inputs or runtime state. Rerun after any such change. For an independent check, pass the [contract digest](how-it-works.md#check-one-boundary-in-two-jobs) from the original job to a separate replay.
+
+`next` returns one reason, a stable `code`, an argument vector `argv` or null, and `review_required`. It can reproduce a held-out failure with its seed and input budget. Check the command and working directory, use an argument array without shell evaluation, and stop for human review when flagged. No suggestion automatically accepts a difference.
+
+All four commands support `--json`. Successful inspection exits 0 even when it reports a problem. `mutate` exits 0 only if all attempted variants were detected, 1 for a completed run with any other outcome, and 2 on setup errors. The [MCP tools](tools.md) accept `crate`, with `intervals` for inspection or `limit` for automatic mutation. The original `gate` remains the command that enforces the configured checks.
