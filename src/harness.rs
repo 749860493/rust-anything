@@ -1524,9 +1524,8 @@ pub(crate) fn replay_artifact(crate_dir: &Path, manifest: &Manifest) -> Option<P
     })
 }
 
-/// True when the crate's `Cargo.toml`, `Cargo.lock`, `build.rs` or any `.rs` file under `src/`,
-/// or the same of a crate it depends on by `path` (a split port, the crates a front door wires
-/// in), is newer than `built`.
+/// True when a Cargo file, build script, Rust source under `src/` or nested
+/// literal include in this crate or a local dependency is newer than `built`.
 ///
 /// A library dated on a whole second, as a file system that keeps only seconds dates it (drvfs
 /// under WSL), is compared by whole seconds: the `Cargo.lock` its own build wrote a moment before
@@ -1538,10 +1537,12 @@ pub(crate) fn sources_newer_than(crate_dir: &Path, built: &Path) -> bool {
     let since_epoch = |t: std::time::SystemTime| t.duration_since(std::time::UNIX_EPOCH).ok();
     let whole_seconds = since_epoch(built_at).is_some_and(|d| d.subsec_nanos() == 0);
     let mut sources = Vec::new();
+    let mut remaining = crate::gate::MAX_LITERAL_INCLUDES;
     crate_sources(
         crate_dir,
         &mut std::collections::BTreeSet::new(),
         &mut sources,
+        &mut remaining,
     );
     sources
         .iter()
@@ -1560,26 +1561,48 @@ fn crate_sources(
     dir: &Path,
     seen: &mut std::collections::BTreeSet<PathBuf>,
     out: &mut Vec<PathBuf>,
+    remaining: &mut usize,
 ) {
     let key = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
-    if !seen.insert(key) {
+    if !seen.insert(key.clone()) {
         return;
     }
-    out.extend(["Cargo.toml", "Cargo.lock", "build.rs"].map(|f| dir.join(f)));
-    out.extend(
-        walkdir_rs(&dir.join("src"))
-            .into_iter()
-            .filter(|p| p.extension().is_some_and(|e| e == "rs")),
-    );
-    let Ok(manifest) = std::fs::read_to_string(dir.join("Cargo.toml")) else {
+    let dir = key.as_path();
+    out.extend(["Cargo.toml", "Cargo.lock"].map(|f| dir.join(f)));
+    let mut sources = walkdir_rs(&dir.join("src"));
+    sources.retain(|p| p.extension().is_some_and(|e| e == "rs"));
+    let manifest = std::fs::read_to_string(dir.join("Cargo.toml"))
+        .ok()
+        .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok());
+    let build = manifest
+        .as_ref()
+        .and_then(|doc| doc.get("package")?.get("build")?.as_str());
+    let lib = manifest
+        .as_ref()
+        .and_then(|doc| doc.get("lib")?.get("path")?.as_str());
+    for path in [Some(build.unwrap_or("build.rs")), lib]
+        .into_iter()
+        .flatten()
+    {
+        let path = dir.join(path);
+        if path.is_file() {
+            sources.push(path);
+        }
+    }
+    // A diagnostic replay remains useful for crates whose entire source graph
+    // cannot be fingerprinted. Still check the ordinary sources in that case.
+    if crate::gate::collect_includes(dir, sources.clone(), out, remaining).is_err() {
+        out.extend(sources);
+    }
+    let Some(manifest) = manifest else {
         return;
     };
-    static PATH: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let path = PATH.get_or_init(|| regex::Regex::new(r#"\bpath\s*=\s*"([^"]+)""#).unwrap());
-    for found in path.captures_iter(&manifest) {
-        let dependency = dir.join(&found[1]);
+    for (_, path) in
+        crate::gate::dependency_paths(&manifest, &["dependencies", "build-dependencies"])
+    {
+        let dependency = dir.join(path);
         if dependency.join("Cargo.toml").is_file() {
-            crate_sources(&dependency, seen, out);
+            crate_sources(&dependency, seen, out, remaining);
         }
     }
 }

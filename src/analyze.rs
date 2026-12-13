@@ -213,7 +213,7 @@ pub struct UnitReport {
     pub internal_deps: Vec<String>,
     pub workspace_deps: Vec<String>,
     pub external_deps: Vec<String>,
-    /// Test files with a direct runtime import of this unit.
+    /// Test files importing values or explicitly loading this unit for side effects.
     pub direct_tests: usize,
     /// Units that import this one.
     pub fan_in: usize,
@@ -487,18 +487,6 @@ fn analyze_inner(
         Lang::Ts => discover::discover(root)?,
         _ => crate::lang::discover(lang, root)?,
     };
-    fn directory(file: &discover::SourceFile) -> &str {
-        file.path.rsplit_once('/').map_or("", |(dir, _)| dir)
-    }
-    let mut preserve_imports = HashMap::new();
-    if lang == Lang::Ts {
-        for file in &ws.files {
-            let dir = directory(file);
-            preserve_imports
-                .entry(dir)
-                .or_insert_with(|| crate::ts::tsconfig::preserves_imports(root, dir));
-        }
-    }
     let scan_file = |file: &discover::SourceFile| -> Option<(FileFacts, bool)> {
         let (text, lossy) = read_source(&root.join(&file.path))?;
         if lang == Lang::C {
@@ -518,10 +506,12 @@ fn analyze_inner(
             .iter()
             .any(|e| file.path.ends_with(e));
         let parse_as = if is_sfc { "sfc.ts" } else { file.path.as_str() };
-        Some((
-            scan::scan_with_imports(parse_as, &code, preserve_imports[directory(file)]),
-            lossy,
-        ))
+        let facts = if file.kind == FileKind::Test {
+            scan::test_imports(parse_as, &code)
+        } else {
+            scan::scan(parse_as, &code)
+        };
+        Some((facts, lossy))
     };
     let biggest = ws
         .files

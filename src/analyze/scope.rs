@@ -175,15 +175,15 @@ fn manifest(root: &Path, dir: &str) -> Manifest {
         for (key, value) in map {
             if let Some(suffix) = key.strip_prefix('.')
                 && !suffix.contains('*')
+                && let Some(targets) = runtime_targets(value)
             {
-                runtime_targets(value, m.runtime.entry(suffix.to_string()).or_default());
+                m.runtime.insert(suffix.to_string(), targets);
             }
         }
-    } else if !json["exports"].is_null() {
-        runtime_targets(
-            &json["exports"],
-            m.runtime.entry(String::new()).or_default(),
-        );
+    } else if let Some(exports) = json.get("exports") {
+        if let Some(targets) = runtime_targets(exports) {
+            m.runtime.insert(String::new(), targets);
+        }
     } else {
         let targets = m.runtime.entry(String::new()).or_default();
         for key in ["main", "module", "source", "svelte", "browser"] {
@@ -231,19 +231,38 @@ fn manifest(root: &Path, dir: &str) -> Manifest {
     m
 }
 
-fn runtime_targets(value: &serde_json::Value, out: &mut Vec<String>) {
-    match value {
-        serde_json::Value::Object(map) => {
-            for (key, target) in map {
-                if key != "types" && !key.starts_with("types@") {
-                    runtime_targets(target, out);
+/// An unavailable runtime condition (including null) must not disappear when
+/// checking whether all branches agree. Type resolution has no runtime load.
+fn runtime_targets(value: &serde_json::Value) -> Option<Vec<String>> {
+    use serde_json::Value;
+    fn collect(value: &Value, out: &mut Vec<String>) -> Option<()> {
+        match value {
+            // Without a standard Node ESM branch an import can fail even if
+            // every custom condition and require point to the same file.
+            Value::Object(map)
+                if ["import", "node", "default"]
+                    .iter()
+                    .any(|key| map.contains_key(*key)) =>
+            {
+                for (key, target) in map {
+                    if key != "types" && !key.starts_with("types@") {
+                        collect(target, out)?;
+                    }
                 }
             }
+            Value::Array(items) if !items.is_empty() => {
+                for target in items {
+                    collect(target, out)?;
+                }
+            }
+            Value::String(path) if path.starts_with("./") => out.push(path.clone()),
+            _ => return None,
         }
-        serde_json::Value::Array(items) => items.iter().for_each(|v| runtime_targets(v, out)),
-        serde_json::Value::String(path) => out.push(path.clone()),
-        _ => {}
+        Some(())
     }
+    let mut targets = Vec::new();
+    collect(value, &mut targets)?;
+    Some(targets)
 }
 
 fn collect_strings(value: &serde_json::Value, out: &mut Vec<String>) {

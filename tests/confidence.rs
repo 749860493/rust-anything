@@ -102,9 +102,12 @@ fn a_replay_is_bound_to_the_inputs_build_and_local_dependency() {
     let audit = run(&unit, "coverage", &["--interval", "add:0:0:5"], 0);
     assert_eq!(audit["schema"], "rust-anything/coverage@1");
     assert_eq!(audit["scope"], "recorded_inputs");
+    let data = unit.join("data.txt");
+    std::fs::write(&data, "0").unwrap();
+    std::fs::write(unit.join("table.inc"), r#"include_str!("data.txt")"#).unwrap();
     std::fs::write(
         unit.join("src/port.rs"),
-        "pub fn add(a:f64,b:f64)->Result<f64,String>{ Ok(a+b) }",
+        r#"pub fn add(a:f64,b:f64)->Result<f64,String>{ Ok(a+b+include!("../table.inc").parse::<f64>().unwrap()) }"#,
     )
     .unwrap();
     assert_eq!(next()["code"], "build");
@@ -197,6 +200,36 @@ fn a_replay_is_bound_to_the_inputs_build_and_local_dependency() {
     g["held_out"]["failed"] = 0.into();
     write(&gate, &g);
     assert_eq!(next()["code"], "mutate");
+    std::fs::write(&data, "1").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&data)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
+        .unwrap();
+    let changed = inspect();
+    assert_eq!(changed["next"]["code"], "build");
+    assert!(
+        run(&unit, "diff", &[], 2)
+            .to_string()
+            .contains("older than the crate's sources")
+    );
+    common::mark_built(&unit);
+    // With the artifact marked fresh, the content fingerprint alone must
+    // still invalidate both receipts.
+    std::fs::File::options()
+        .write(true)
+        .open(&data)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
+        .unwrap();
+    let changed = inspect();
+    assert_eq!(changed["build"], "present");
+    assert_eq!(changed["gate"]["status"], "stale");
+    assert_eq!(changed["replay"]["status"], "stale");
+    std::fs::write(&data, "0").unwrap();
+    common::mark_built(&unit);
+    assert_eq!(inspect()["gate"]["status"], "current");
     let gap = run(&unit, "next", &["--interval", "add:0:0:100"], 0);
     assert_eq!(gap["code"], "expand_coverage");
     assert!(

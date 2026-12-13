@@ -13,7 +13,25 @@ pub struct PathAliases {
 impl PathAliases {
     /// The tsconfig closest to `dir` (root-relative), walking up to the root.
     pub fn nearest(root: &Path, dir: &str) -> Self {
-        nearest_config(root, dir).unwrap_or_default().into_aliases()
+        let mut current = dir.trim_end_matches('/').to_string();
+        loop {
+            let candidate = if current.is_empty() {
+                "tsconfig.json".to_string()
+            } else {
+                format!("{current}/tsconfig.json")
+            };
+            if root.join(&candidate).is_file() {
+                return load(root, &candidate, 0)
+                    .map(Config::into_aliases)
+                    .unwrap_or_default();
+            }
+            if current.is_empty() {
+                return Self::default();
+            }
+            current = current
+                .rsplit_once('/')
+                .map_or(String::new(), |(parent, _)| parent.to_string());
+        }
     }
 
     /// Root-relative base paths an import specifier may point at, in tsconfig order.
@@ -39,42 +57,10 @@ impl PathAliases {
     }
 }
 
-fn nearest_config(root: &Path, dir: &str) -> Option<Config> {
-    let mut current = dir.trim_end_matches('/');
-    loop {
-        let candidate = join(current, "tsconfig.json");
-        if root.join(&candidate).is_file() {
-            return load(root, &candidate, 0);
-        }
-        if current.is_empty() {
-            return None;
-        }
-        current = current.rsplit_once('/').map_or("", |(parent, _)| parent);
-    }
-}
-
-/// Inline type specifiers can leave an empty runtime import. Declaration-level
-/// `import type` and `export type` are always erased.
-pub(crate) fn preserves_imports(root: &Path, dir: &str) -> bool {
-    // Native Node strips inline type specifiers but still loads the module.
-    // Only a complete project configuration can establish compiler elision.
-    let Some(config) = nearest_config(root, dir) else {
-        return true;
-    };
-    config.incomplete
-        || config.verbatim == Some(true)
-        || config.preserve_values == Some(true)
-        || config.preserve_unused == Some(true)
-}
-
 #[derive(Default)]
 struct Config {
-    incomplete: bool,
     base_url: Option<String>,
     paths: Option<Paths>,
-    verbatim: Option<bool>,
-    preserve_values: Option<bool>,
-    preserve_unused: Option<bool>,
 }
 
 struct Paths {
@@ -84,12 +70,8 @@ struct Paths {
 
 impl Config {
     fn overlay(&mut self, later: Self) {
-        self.incomplete |= later.incomplete;
         self.base_url = later.base_url.or(self.base_url.take());
         self.paths = later.paths.or(self.paths.take());
-        self.verbatim = later.verbatim.or(self.verbatim);
-        self.preserve_values = later.preserve_values.or(self.preserve_values);
-        self.preserve_unused = later.preserve_unused.or(self.preserve_unused);
     }
 
     fn into_aliases(self) -> PathAliases {
@@ -139,12 +121,8 @@ fn load_inner(
             _ => Vec::new(),
         };
         let mut config = Config::default();
-        for parent in extends {
-            // Keep any locally resolved aliases, but never infer import elision
-            // from an unavailable package preset or a truncated inheritance chain.
-            let Some(mut target) = join_checked(dir, parent).filter(|_| parent.starts_with('.'))
-            else {
-                config.incomplete = true;
+        for parent in extends.into_iter().filter(|parent| parent.starts_with('.')) {
+            let Some(mut target) = join_checked(dir, parent) else {
                 continue;
             };
             if !target.ends_with(".json") {
@@ -152,8 +130,6 @@ fn load_inner(
             }
             if let Some(parent) = load_inner(root, &target, depth + 1, visited, active) {
                 config.overlay(parent);
-            } else {
-                config.incomplete = true;
             }
         }
         let options = &json["compilerOptions"];
@@ -180,12 +156,6 @@ fn load_inner(
             }
         });
         config.overlay(Config {
-            incomplete: false,
-            verbatim: options["verbatimModuleSyntax"].as_bool(),
-            preserve_values: options["preserveValueImports"].as_bool(),
-            preserve_unused: options["importsNotUsedAsValues"]
-                .as_str()
-                .map(|v| matches!(v, "preserve" | "error")),
             base_url: options["baseUrl"]
                 .as_str()
                 .and_then(|base| join_checked(dir, base)),

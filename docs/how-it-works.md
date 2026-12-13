@@ -462,13 +462,14 @@ installed, and TS that needs transforming (enums, parameter properties) is retri
   counts only resolved runtime imports inside the plan. A leaf starts at zero and a caller
   comes one wave after its deepest dependency. For example, if `math` imports types from
   `animation` and `animation` imports functions from `math`, verify `math` first.
-  Inline type-only specifiers such as `import { type T }` follow the nearest tsconfig's
-  import preservation settings. Without a readable config and its parents, the planner
-  retains the module load because native Node can execute it. Mixed imports and
-  side-effect imports keep runtime edges.
+  The default recorder uses native Node. It skips `import type` and `export type`
+  declarations but loads the module for `import { type T }` and `export { type T }`,
+  regardless of tsconfig settings. The planner retains those loads. A test runner
+  may erase inline type bindings, so these alone earn no direct test credit.
   The planner follows exact workspace entry points and exported subpaths that resolve
-  to a single source file. Ambiguous targets and package exports that disagree with
-  the recorder's workspace lookup need manual review.
+  to a single source file. Review packages when a runtime target is unavailable,
+  no standard Node ESM condition matches, or the declared targets and recorder's
+  workspace lookup disagree.
 - **Public API** (`seam` in `--json`, TS/JS): the functions and classes each planned package
   exports from its entry files, following `export *`, `export { a } from` and imported names
   exported again, each with whether it can cross the bridge as declared and why not. A unit's

@@ -3596,7 +3596,10 @@ fn named_path_deps(dir: &Path) -> Vec<(String, String)> {
     dependency_paths(&doc, &["dependencies"])
 }
 
-fn dependency_paths(doc: &toml_edit::DocumentMut, sections: &[&str]) -> Vec<(String, String)> {
+pub(crate) fn dependency_paths(
+    doc: &toml_edit::DocumentMut,
+    sections: &[&str],
+) -> Vec<(String, String)> {
     let mut tables = Vec::new();
     for section in sections {
         tables.extend(doc.get(section));
@@ -3684,34 +3687,53 @@ fn dep_files(dep: &PathDep, crate_dir: &Path) -> Vec<PathBuf> {
     files
 }
 
+// Bound the entire graph, including repeated references and missing targets.
+pub(crate) const MAX_LITERAL_INCLUDES: usize = 4096;
+
+struct LiteralInclude {
+    path: String,
+    code: bool,
+}
+
 /// Collect literal include paths even when nested inside another macro. A
 /// build script's computed paths cannot be inferred from the Rust source.
-fn literal_includes(source: &str) -> Vec<String> {
+fn literal_includes(source: &str, remaining: &mut usize) -> Result<Vec<LiteralInclude>> {
     use proc_macro2::{TokenStream, TokenTree};
+    use syn::ext::IdentExt;
     let mut paths = Vec::new();
     if !source.contains("include") {
-        return paths;
+        return Ok(paths);
     }
-    let Ok(stream) = source.parse::<TokenStream>() else {
-        return paths;
-    };
+    let stream = source
+        .parse::<TokenStream>()
+        .map_err(|_| anyhow::anyhow!("cannot inspect Rust include paths"))?;
     let mut pending = vec![stream];
     while let Some(stream) = pending.pop() {
         let mut tokens = stream.into_iter().peekable();
         while let Some(token) = tokens.next() {
             match token {
                 TokenTree::Group(g) => pending.push(g.stream()),
-                TokenTree::Ident(id)
-                    if (id == "include" || id == "include_str" || id == "include_bytes")
-                        && matches!(tokens.peek(), Some(TokenTree::Punct(p)) if p.as_char() == '!') =>
+                TokenTree::Ident(id) if matches!(tokens.peek(), Some(TokenTree::Punct(p)) if p.as_char() == '!') =>
                 {
+                    let id = id.unraw();
+                    if id != "include" && id != "include_str" && id != "include_bytes" {
+                        continue;
+                    }
                     tokens.next();
                     if let Some(TokenTree::Group(args)) = tokens.next() {
-                        let mut args = args.stream().into_iter();
-                        if let Some(TokenTree::Literal(l)) = args.next()
+                        let mut tokens = args.stream().into_iter();
+                        if let Some(TokenTree::Literal(l)) = tokens.next()
                             && let Ok(s) = syn::parse_str::<syn::LitStr>(&l.to_string())
                         {
-                            paths.push(s.value());
+                            *remaining = remaining
+                                .checked_sub(1)
+                                .context("too many literal Rust includes")?;
+                            paths.push(LiteralInclude {
+                                path: s.value(),
+                                code: id == "include",
+                            });
+                        } else {
+                            pending.push(args.stream());
                         }
                     }
                 }
@@ -3719,7 +3741,45 @@ fn literal_includes(source: &str) -> Vec<String> {
             }
         }
     }
-    paths
+    Ok(paths)
+}
+
+/// Rust resolves paths relative to the file containing the macro, even
+/// when that file is an included expression with no .rs extension.
+pub(crate) fn collect_includes(
+    root: &Path,
+    mut pending: Vec<PathBuf>,
+    files: &mut Vec<PathBuf>,
+    remaining: &mut usize,
+) -> Result<()> {
+    let mut scanned = BTreeSet::new();
+    while let Some(file) = pending.pop() {
+        if !scanned.insert(file.clone()) {
+            continue;
+        }
+        anyhow::ensure!(file.is_file(), "expected a regular Rust source");
+        let source = std::fs::read_to_string(&file)?;
+        for include in literal_includes(&source, remaining)? {
+            let path = file.parent().unwrap_or(root).join(include.path);
+            let target = lexical(&path);
+            anyhow::ensure!(target.starts_with(root), "Rust include outside the crate");
+            // A missing file under cfg still contributes an absence marker.
+            // Avoid following links or interpreting a path through a link/..
+            // differently than the compiler does.
+            if path.try_exists()? {
+                anyhow::ensure!(path.canonicalize()? == target, "linked Rust include");
+                if include.code {
+                    pending.push(target);
+                    continue;
+                }
+            } else {
+                anyhow::ensure!(!target.try_exists()?, "ambiguous Rust include path");
+            }
+            files.push(target);
+        }
+        files.push(file);
+    }
+    Ok(())
 }
 
 /// Build and test dependencies affect the observation even when their code
@@ -3727,6 +3787,7 @@ fn literal_includes(source: &str) -> Vec<String> {
 /// and the static check's smaller path-dependency limit.
 pub(crate) fn evidence_sources(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut seen = BTreeSet::new();
+    let mut remaining = MAX_LITERAL_INCLUDES;
     let mut pending = vec![dir.to_owned()];
     let mut files = Vec::new();
     while let Some(root) = pending.pop() {
@@ -3749,18 +3810,7 @@ pub(crate) fn evidence_sources(dir: &Path) -> Result<Vec<PathBuf>> {
         if dir != root && dir.starts_with(&root) {
             sources.retain(|f| !f.starts_with(dir));
         }
-        for file in &sources {
-            anyhow::ensure!(file.is_file(), "expected a regular Rust source");
-            let source = std::fs::read_to_string(file)?;
-            for path in literal_includes(&source) {
-                let target = lexical(&file.parent().unwrap_or(&root).join(path));
-                // The static gate already flags includes escaping the crate.
-                if target.starts_with(&root) {
-                    files.push(target);
-                }
-            }
-        }
-        files.extend(sources);
+        collect_includes(&root, sources, &mut files, &mut remaining)?;
     }
     Ok(files)
 }
@@ -4716,6 +4766,53 @@ mod tests {
         assert_eq!(id(), base);
         std::fs::write(lib, "pub fn f(){}").unwrap();
         assert_ne!(id(), base);
+    }
+
+    #[test]
+    fn nested_rust_includes_follow_code_once_and_leave_data_opaque() {
+        use std::fs;
+        let scratch = crate::harness::Scratch(crate::app::temp_dir("nested-include").unwrap());
+        let root = scratch.path().canonicalize().unwrap();
+        let entry = root.join("lib.rs");
+        fs::create_dir(root.join("tables")).unwrap();
+        fs::write(&entry, r#"r#include!("tables/one.inc");"#).unwrap();
+        fs::write(
+            root.join("tables/one.inc"),
+            r#"
+            include!("../lib.rs");
+            const A: &str = r#include_str!("data.txt");
+            const B: &[u8] = include_bytes!("data.bin");
+            #[cfg(any())]
+            include!("missing.inc");
+        "#,
+        )
+        .unwrap();
+        fs::write(root.join("tables/data.txt"), r#"include!("inert")"#).unwrap();
+        fs::write(root.join("tables/data.bin"), [0xff]).unwrap();
+        let visit = |mut budget| {
+            let mut files = Vec::new();
+            super::collect_includes(&root, vec![entry.clone()], &mut files, &mut budget)?;
+            Ok::<_, anyhow::Error>(files)
+        };
+        let files = visit(5).unwrap();
+        assert_eq!(files.len(), 5);
+        for path in [
+            "lib.rs",
+            "tables/one.inc",
+            "tables/data.txt",
+            "tables/data.bin",
+            "tables/missing.inc",
+        ] {
+            assert!(files.contains(&root.join(path)));
+        }
+        assert!(
+            visit(4)
+                .unwrap_err()
+                .to_string()
+                .contains("too many literal")
+        );
+        fs::write(root.join("tables/one.inc"), r#"include!("../../outside");"#).unwrap();
+        assert!(visit(5).is_err());
     }
 
     #[test]

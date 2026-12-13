@@ -2984,8 +2984,8 @@ fn kept_default_exports_do_not_add_effects_or_public_entry_credit() {
 }
 
 #[test]
-fn inline_type_specifiers_follow_the_importing_files_compiler_options() {
-    use rust_anything::analyze::Scope;
+fn native_recording_keeps_inline_type_loads_across_compiler_modes() {
+    use rust_anything::analyze::{Action, Check, Scope};
     let root = std::env::temp_dir().join(format!("ra-inline-types-{}", std::process::id()));
     write_tree(
         &root,
@@ -3015,69 +3015,118 @@ fn inline_type_specifiers_follow_the_importing_files_compiler_options() {
                 "test/inline.test.ts",
                 "import { type T } from '../src/index'\n",
             ),
+            (
+                "tsconfig.app.json",
+                r#"{"compilerOptions":{"verbatimModuleSyntax":true}}"#,
+            ),
+            (
+                "src/blocked.ts",
+                "export type T = string\nexport function run(s: string): string { return eval(s) }\n",
+            ),
+            (
+                "src/inline.ts",
+                "import { type T } from './blocked.ts'\nexport function f(n: number): number { return n }\n",
+            ),
+            (
+                "src/forward.ts",
+                "export { type T } from './blocked.ts'\nexport function f(n: number): number { return n }\n",
+            ),
+            (
+                "src/decl.ts",
+                "import type { T } from './blocked.ts'\nexport type { T } from './blocked.ts'\nexport function f(n: number): number { return n }\n",
+            ),
         ],
     );
-    let inspect = || scoped(&root, Scope::everything()).unwrap();
-    // Native Node still loads inline imports when compiler settings are unknown.
-    assert_eq!(unit(&inspect(), "src/index.ts").merged, ["src/small.ts"]);
+    // The recorder runs native Node. Compiler options don't establish that it
+    // will ever run emitted JS, even for a fully resolved project.
     for config in [
-        r#"{"extends":"@org/config/base.json"}"#,
-        r#"{"extends":"./missing"}"#,
-        r#"{"extends":["./tsconfig.json"]}"#,
-        "{",
+        None,
+        Some(r#"{"extends":"@org/config/base.json"}"#),
+        Some("{"),
+        Some(r#"{"files":[],"references":[{"path":"./tsconfig.app.json"}]}"#),
+        Some(r#"{"extends":"./tsconfig.app.json"}"#),
+        Some(
+            r#"{"compilerOptions":{"verbatimModuleSyntax":false,"importsNotUsedAsValues":"remove"}}"#,
+        ),
     ] {
-        std::fs::write(root.join("tsconfig.json"), config).unwrap();
-        assert_eq!(
-            unit(&inspect(), "src/index.ts").merged,
-            ["src/small.ts"],
-            "{config}"
-        );
-    }
-    std::fs::write(
-        root.join("tsconfig.json"),
-        r#"{"compilerOptions":{"verbatimModuleSyntax":false}}"#,
-    )
-    .unwrap();
-    let report = inspect();
-    assert_eq!(unit(&report, "src/index.ts").direct_tests, 0);
-    assert_eq!(runtime_plan(&report, "src/small.ts").runtime_wave, 0);
-    assert_eq!(runtime_plan(&report, "src/index.ts").runtime_wave, 1);
-    assert_eq!(runtime_plan(&report, "src/reexport.ts").runtime_wave, 0);
-    for id in ["src/mixed.ts", "src/side.ts"] {
-        assert_eq!(
-            runtime_plan(&report, id).runtime_dependencies,
-            ["src/index.ts"]
-        );
-    }
-    for flags in [
-        r#""verbatimModuleSyntax":true"#,
-        r#""preserveValueImports":true"#,
-        r#""importsNotUsedAsValues":"preserve""#,
-    ] {
-        std::fs::write(
-            root.join("tsconfig.base.json"),
-            format!(r#"{{"compilerOptions":{{{flags}}}}}"#),
-        )
-        .unwrap();
-        std::fs::write(
-            root.join("tsconfig.json"),
-            r#"{"extends":"./tsconfig.base.json"}"#,
-        )
-        .unwrap();
-        let report = inspect();
+        if let Some(config) = config {
+            std::fs::write(root.join("tsconfig.json"), config).unwrap();
+        }
+        let report = scoped(&root, Scope::everything()).unwrap();
         assert_eq!(unit(&report, "src/index.ts").merged, ["src/small.ts"]);
-        assert_eq!(unit(&report, "src/index.ts").direct_tests, 1);
-        assert_eq!(
-            runtime_plan(&report, "src/reexport.ts").runtime_dependencies,
-            ["src/index.ts"]
-        );
+        assert_eq!(unit(&report, "src/index.ts").direct_tests, 0);
+        assert_eq!(runtime_plan(&report, "src/index.ts").runtime_wave, 0);
+        for id in ["src/mixed.ts", "src/side.ts", "src/reexport.ts"] {
+            assert_eq!(
+                runtime_plan(&report, id).runtime_dependencies,
+                ["src/index.ts"]
+            );
+        }
+        for id in ["src/inline.ts", "src/forward.ts"] {
+            let plan = runtime_plan(&report, id);
+            assert_eq!(plan.runtime_dependencies, ["src/blocked.ts"]);
+            assert_eq!(plan.action, Action::Defer, "{config:?} {id}");
+            assert!(plan.checks.iter().any(|c| c.kind == Check::Blocked));
+        }
+        let decl = runtime_plan(&report, "src/decl.ts");
+        assert!(decl.runtime_dependencies.is_empty());
+        assert_eq!(decl.action, Action::Record);
     }
-    std::fs::write(
-        root.join("test/tsconfig.json"),
-        r#"{"extends":"../tsconfig.json","compilerOptions":{"importsNotUsedAsValues":"remove"}}"#,
-    )
-    .unwrap();
-    assert_eq!(unit(&inspect(), "src/index.ts").direct_tests, 0);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn unavailable_workspace_condition_requires_review() {
+    use rust_anything::analyze::{Action, Check, Scope};
+    let root = std::env::temp_dir().join(format!("ra-workspace-null-{}", std::process::id()));
+    write_tree(
+        &root,
+        &[
+            (
+                "src/entry.ts",
+                "export function foo(n: number): number { return n }\n",
+            ),
+            (
+                "src/use.ts",
+                "import { foo } from 'pkg'\nexport function f(n: number): number { return foo(n) }\n",
+            ),
+        ],
+    );
+    let inspect = |exports: &str| {
+        std::fs::write(
+            root.join("package.json"),
+            format!(r#"{{"name":"pkg","exports":{{".":{exports}}}}}"#),
+        )
+        .unwrap();
+        scoped(&root, Scope::everything()).unwrap()
+    };
+    for targets in [
+        r#"{"types":null,"import":"./src/entry.ts","require":"./src/entry.ts"}"#,
+        r#"{"default":"./src/entry.ts"}"#,
+        r#"{"node":{"import":"./src/entry.ts"}}"#,
+    ] {
+        let report = inspect(targets);
+        let plan = runtime_plan(&report, "src/use.ts");
+        assert_eq!(plan.action, Action::Record, "{targets}");
+        assert_eq!(plan.runtime_dependencies, ["src/entry.ts"]);
+    }
+    for targets in [
+        r#"{"import":null,"require":"./src/entry.ts"}"#,
+        r#"{"import":"./src/entry.ts","require":null}"#,
+        r#"{"node":{"import":null,"require":"./src/entry.ts"},"default":"./src/entry.ts"}"#,
+        r#"{"import":[],"require":"./src/entry.ts"}"#,
+        r#"{"require":"./src/entry.ts"}"#,
+        r#"{"custom":"./src/entry.ts"}"#,
+        r#"{"import":{"custom":"./src/entry.ts"}}"#,
+        r#"{"import":"src/entry.ts"}"#,
+        "null",
+    ] {
+        let report = inspect(targets);
+        let plan = runtime_plan(&report, "src/use.ts");
+        assert_eq!(plan.action, Action::Review, "{targets}");
+        assert!(plan.runtime_dependencies.is_empty());
+        assert!(plan.checks.iter().any(|c| c.kind == Check::Workspace));
+    }
     std::fs::remove_dir_all(&root).unwrap();
 }
 
