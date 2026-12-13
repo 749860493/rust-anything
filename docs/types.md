@@ -334,7 +334,7 @@ Types are read from the YARD tags in the comment right above the `def`: `@param 
 | `String, nil` | `Option<String>` | |
 | `Array<String>` | `Vec<String>` | |
 | `Array` | `Vec<serde_json::Value>` | |
-| `Hash{String => Integer}`, `Hash{Symbol => Integer}` | `serde_json::Value` | |
+| `Hash{String => Integer}`, `Hash{Symbol => Integer}` | `serde_json::Value` | a `Symbol` in a type tag keeps the method in Ruby: the recording would use Strings |
 | `Hash<String, Integer>`, `Array(String)` | `serde_json::Value` | not read: write `Hash{K => V}` and `Array<T>` |
 | `Integer, Float`, `Object` | `serde_json::Value` | |
 
@@ -355,8 +355,8 @@ A declared type wins, except `array` and `mixed`, where a phpdoc type is used wh
 | `void` | refused | returns nothing: the recording only compares return values, so a port that does nothing would pass |
 | `null` | refused | returns nothing: the recording only compares return values, so a port that does nothing would pass |
 | `?int`, `int\|null` | `Option<i64>` | |
-| `int[]`, `list<int>`, `array<int>`, `array<int, int>` | `Vec<i64>` | |
-| `array<string, int>` | `serde_json::Value` | |
+| `int[]`, `list<int>`, `array<int>` | `Vec<i64>` | |
+| `array<int, int>`, `array<string, int>` | `serde_json::Value` | an array with keys is a map: `[1 => 10]` encodes as `{"1": 10}` |
 | `array`, `iterable`, `mixed` | `serde_json::Value` | |
 | `int\|string` | `serde_json::Value` | |
 | `array{a: int}` | `serde_json::Value` | a shape is not read |

@@ -72,3 +72,41 @@ fn a_recorded_unit_resolves_a_sibling_class_without_composers_autoloader() {
         "the recording holds the failure to load the project:\n{cases}"
     );
 }
+
+#[test]
+fn an_array_with_keys_is_a_map_and_func_get_args_stays_in_php() {
+    let root = std::env::temp_dir().join(format!("rust-anything-php-map-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let src = root.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(
+        src.join("Counts.php"),
+        "<?php\n/**\n * @param array<int, int> $xs\n * @return array<int, int>\n */\nfunction counts(array $xs): array { return $xs; }\n\nfunction add_all(int $a, int $b): int { return array_sum(func_get_args()); }\n",
+    )
+    .unwrap();
+    let crate_dir = root.join("rust/counts-rs");
+    bridge::bridge(&bridge::Options {
+        root: &root,
+        unit: "src/Counts.php",
+        kind: None,
+        out: Some(crate_dir.clone()),
+        name: Some("counts-rs".into()),
+        force: false,
+        keep: Vec::new(),
+        lang: None,
+        batch: Vec::new(),
+        as_json: Vec::new(),
+        allocator: Default::default(),
+    })
+    .unwrap();
+    let port = std::fs::read_to_string(crate_dir.join("src/port.rs")).unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(
+        port.contains("pub fn counts(xs: serde_json::Value) -> Result<serde_json::Value, String>"),
+        "an array with int keys still decodes into a list:\n{port}"
+    );
+    assert!(
+        !port.contains("pub fn add_all"),
+        "a function that reads func_get_args was bridged:\n{port}"
+    );
+}
