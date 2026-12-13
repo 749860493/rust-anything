@@ -114,6 +114,75 @@ fn a_nested_class_does_not_block_its_outer_class() {
 }
 
 #[test]
+fn a_factory_through_a_type_alias_stays_in_python() {
+    let functions = functions(
+        "from typing import TypeAlias\n\nclass User:\n    def __init__(self, name: str):\n        self._name = name\n\nU: TypeAlias = User\n\ndef make(name: str) -> U:\n    return User(name)\n",
+    );
+    let make = functions
+        .iter()
+        .find(|f| f.name == "make")
+        .expect("the factory is exported");
+    let blocker = make.blocker.as_deref().unwrap_or_default();
+    assert!(
+        blocker.contains("returns an instance of `User`"),
+        "blocker was {blocker:?}"
+    );
+}
+
+#[test]
+fn annotated_metadata_is_not_a_returned_instance() {
+    let functions = functions(
+        "from typing import Annotated\n\nclass User:\n    def __init__(self, name: str):\n        self._name = name\n\ndef label() -> Annotated[int, User]:\n    return 1\n\ndef make() -> Annotated[User, 'tag']:\n    return User('a')\n",
+    );
+    let label = functions
+        .iter()
+        .find(|f| f.name == "label")
+        .expect("label is exported");
+    assert_eq!(label.blocker, None);
+    let make = functions
+        .iter()
+        .find(|f| f.name == "make")
+        .expect("make is exported");
+    let blocker = make.blocker.as_deref().unwrap_or_default();
+    assert!(
+        blocker.contains("returns an instance of `User`"),
+        "blocker was {blocker:?}"
+    );
+}
+
+#[test]
+fn a_quoted_forward_reference_is_a_returned_instance() {
+    let functions = functions(
+        "from typing import Optional\n\nclass User:\n    def __init__(self, name: str):\n        self._name = name\n\ndef make() -> Optional[\"User\"]:\n    return User('a')\n",
+    );
+    let make = functions
+        .iter()
+        .find(|f| f.name == "make")
+        .expect("make is exported");
+    let blocker = make.blocker.as_deref().unwrap_or_default();
+    assert!(
+        blocker.contains("returns an instance of `User`"),
+        "blocker was {blocker:?}"
+    );
+}
+
+#[test]
+fn a_nested_class_body_can_write_outer_attributes() {
+    let classes = classes(
+        "class Outer:\n    def __init__(self):\n        self._value = 1\n        class Inner:\n            self.value = 1\n",
+    );
+    let outer = classes
+        .iter()
+        .find(|c| c.name == "Outer")
+        .expect("Outer is exported");
+    let blocker = outer.blocker.as_deref().unwrap_or_default();
+    assert!(
+        blocker.contains("public attribute `value` set by `__init__`"),
+        "blocker was {blocker:?}"
+    );
+}
+
+#[test]
 fn a_plain_return_type_is_not_blocked() {
     let functions = functions("def double(x: int) -> int:\n    return x * 2\n");
     assert_eq!(functions[0].blocker, None);

@@ -2156,10 +2156,11 @@ pub fn exports_in(
                             .into(),
                     );
                 }
+                // `f.returns` is the mapped hint: aliases are expanded, `Annotated` metadata
+                // is dropped, and a forward reference is unquoted while a `Literal` value
+                // keeps its quotes. Inspect that, not the raw annotation.
                 if f.blocker.is_none()
-                    && let Some(class) = definition
-                        .child_by_field_name("return_type")
-                        .and_then(|r| named_class(text(r, source), &class_names))
+                    && let Some(class) = named_class(&f.returns, &class_names)
                 {
                     f.blocker = Some(format!(
                         "returns an instance of `{class}`, which would cross as plain data, not as the class"
@@ -3155,8 +3156,17 @@ fn class(
 /// methods, not attributes, so such a class would lose the attribute for its callers.
 fn public_attribute_writes(body: Node, source: &str, method: &str, out: &mut Vec<String>) {
     fn visit(node: Node, source: &str, method: &str, out: &mut Vec<String>) {
-        // A nested class has its own `self`; its methods do not write this class's attributes.
+        // A nested class body runs in the enclosing method, so a bare `self.value = 1`
+        // there writes this class's attribute. Its methods have their own `self` and do
+        // not run here, so skip them.
         if node.kind() == "class_definition" {
+            if let Some(body) = node.child_by_field_name("body") {
+                for child in named_children(body) {
+                    if child.kind() != "function_definition" {
+                        visit(child, source, method, out);
+                    }
+                }
+            }
             return;
         }
         if matches!(node.kind(), "assignment" | "augmented_assignment")
@@ -3196,8 +3206,9 @@ fn public_attribute_writes(body: Node, source: &str, method: &str, out: &mut Vec
 
 /// The first class of this unit that a return hint names, if any.
 fn named_class(hint: &str, classes: &[String]) -> Option<String> {
-    // A hint can hold strings: `Literal["User"]`. They name values, not classes.
-    let hint = hint.trim().trim_matches(['"', '\'']);
+    // A mapped hint can hold strings: `Literal["User"]` maps to `'User'`. They name
+    // values, not classes, so drop quoted text instead of trimming the whole hint.
+    let hint = hint.trim();
     let mut bare = String::with_capacity(hint.len());
     let mut quote = None;
     let mut escaped = false;
