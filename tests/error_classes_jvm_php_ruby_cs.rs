@@ -823,3 +823,72 @@ fn python_ports_raise_the_units_own_exception_class() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+
+/// A Python exception's constructor arguments are part of the contract. `ValueError("negative", -2)`
+/// keeps `args == ("negative", -2)`: the recorder writes them next to the message, the wrapper
+/// calls the class with them, and a port that raises one string instead is not exact.
+#[test]
+fn python_ports_keep_exception_constructor_arguments() {
+    let Some(python) = common::python() else {
+        return;
+    };
+    let files = [
+        (
+            "pyproject.toml",
+            "[project]\nname = \"pick\"\nversion = \"0.1.0\"\n",
+        ),
+        (
+            "pick/__init__.py",
+            "def pick(n: int) -> str:\n    if n < 0:\n        raise ValueError(\"negative\", n)\n    return str(n)\n",
+        ),
+    ];
+    let good = project("py-error-args-good", &files);
+    let dir = bridged(&good, "pick/", None, "pick-error-args-rs", false);
+    port_with(
+        &dir,
+        "if n < 0 {\n        return Err(serde_json::json!({\"$error\": {\"type\": \"ValueError\", \"message\": \"negative\", \"args\": [\"negative\", n]}}).to_string());\n    }\n    Ok(n.to_string())",
+    );
+    let input = "{\"fn\": \"pick\", \"args\": [-2]}\n{\"fn\": \"pick\", \"args\": [2]}\n";
+    let report = record_and_diff(&dir, input);
+    assert_eq!(
+        (report["passed"].as_u64(), report["failed"].as_u64()),
+        (Some(2), Some(0)),
+        "{report:#}"
+    );
+    let cases = std::fs::read_to_string(dir.join("cases.jsonl")).unwrap();
+    let case = cases
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .find(|case| case["args"] == serde_json::json!([-2]))
+        .expect(&cases);
+    assert_eq!(
+        case["error"]["$error"]["args"],
+        serde_json::json!(["negative", -2]),
+        "{cases}"
+    );
+    // The raised exception carries the two arguments, not one string.
+    let script = format!(
+        "import sys\nsys.path[:0] = [{:?}, {:?}]\nimport pick_error_args_rs as m\n\
+         try:\n    m.pick(-2)\nexcept BaseException as error:\n    print(repr(error.args))\n",
+        dir.join("python"),
+        &good.0
+    );
+    let out = Command::new(python).arg("-c").arg(script).output().unwrap();
+    succeeded(&out);
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "('negative', -2)");
+
+    // A port that returns one string is not exact: the arguments differ.
+    let bad = project("py-error-args-bad", &files);
+    let dir = bridged(&bad, "pick/", None, "pick-error-drops-rs", false);
+    port_with(
+        &dir,
+        "if n < 0 {\n        return Err(\"ValueError: negative\".into());\n    }\n    Ok(n.to_string())",
+    );
+    let report = record_and_diff(&dir, input);
+    assert_eq!(
+        (report["passed"].as_u64(), report["failed"].as_u64()),
+        (Some(1), Some(1)),
+        "{report:#}"
+    );
+}
