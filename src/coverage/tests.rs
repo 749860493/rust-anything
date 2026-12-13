@@ -455,3 +455,30 @@ fn interprets_integral_float_markers_only_in_python_recordings() {
         (1, 2, 2)
     );
 }
+
+#[test]
+fn interprets_int_markers_only_in_python_recordings() {
+    let rows = [
+        json!({"fn":"score","args":[{"$int":"18014398509481984"}],"ok":{"$int":"18014398509481984"}}),
+    ];
+    let mut m = manifest();
+    let js = report(&m, &rows, &["score:0:0:36028797018963968"]);
+    assert_eq!(js.functions[0].intervals[0].non_numeric, 1);
+
+    m.language = Lang::Python;
+    let py = report(&m, &rows, &["score:0:0:36028797018963968"]);
+    let r = &py.functions[0].intervals[0];
+    assert_eq!(
+        (r.non_numeric, r.interior, r.finite_returns_inside),
+        (0, 1, 1)
+    );
+    assert!(!has(&py, "no_interior"));
+
+    let malformed = [
+        json!({"fn":"score","args":[{"$int":"1.5"}],"ok":1}),
+        json!({"fn":"score","args":[{"$int":"NaN"}],"ok":1}),
+        json!({"fn":"score","args":[{"$int":"abc"}],"ok":1}),
+    ];
+    let bad = report(&m, &malformed, &["score:0:0:36028797018963968"]);
+    assert_eq!(bad.functions[0].intervals[0].non_numeric, 3);
+}
