@@ -674,8 +674,9 @@ fn package_name_in(root: Node<'_>, source: &str) -> Option<String> {
     Some(components.join("."))
 }
 
-/// `public static` methods of the file's public top-level classes. `prototype` holds the
-/// declaring class's fully qualified name and the signature: `com.x.Strings.slugify(String text)`.
+/// `public static` methods of the file's public types: top-level classes, records, interfaces
+/// and enums, plus the public types nested in them. `prototype` holds the declaring type's
+/// fully qualified name and the signature: `com.x.Strings.slugify(String text)`.
 pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     if !path.ends_with(".java") {
         return Vec::new();
@@ -685,162 +686,8 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     };
     let package = package_name_in(tree.root_node(), source);
     let mut out = Vec::new();
-    for class in named_children(tree.root_node()) {
-        if class.kind() != "class_declaration" {
-            continue;
-        }
-        let modifiers = |n: Node| {
-            named_children(n)
-                .into_iter()
-                .find(|c| c.kind() == "modifiers")
-                .map_or(String::new(), |m| text(m, source).to_string())
-        };
-        if !modifiers(class).split_whitespace().any(|w| w == "public") {
-            continue;
-        }
-        let Some(class_name) = class
-            .child_by_field_name("name")
-            .map(|n| text(n, source).to_string())
-        else {
-            continue;
-        };
-        let qualified = match &package {
-            Some(p) => format!("{p}.{class_name}"),
-            None => class_name.clone(),
-        };
-        let Some(body) = class.child_by_field_name("body") else {
-            continue;
-        };
-        let fields = static_mutable_fields(body, source);
-        for method in named_children(body) {
-            if method.kind() != "method_declaration" {
-                continue;
-            }
-            let mods = modifiers(method);
-            let words: Vec<&str> = mods.split_whitespace().collect();
-            if !(words.contains(&"public") && words.contains(&"static")) {
-                continue;
-            }
-            let Some(name) = method
-                .child_by_field_name("name")
-                .map(|n| text(n, source).to_string())
-            else {
-                continue;
-            };
-            let mut blocker = None;
-            if method.child_by_field_name("type_parameters").is_some() {
-                blocker = Some("generic: erased types cannot be recovered".to_string());
-            }
-            let mut params = Vec::new();
-            let mut signature = Vec::new();
-            if let Some(list) = method.child_by_field_name("parameters") {
-                for p in named_children(list) {
-                    let (ty, pname) = match p.kind() {
-                        "formal_parameter" => {
-                            let base = p
-                                .child_by_field_name("type")
-                                .map_or("", |t| text(t, source))
-                                .to_string();
-                            // `int values[]` is the same type as `int[] values`: tree-sitter keeps
-                            // the brackets in a separate `dimensions` child of the parameter.
-                            let dims = named_children(p)
-                                .iter()
-                                .find(|c| c.kind() == "dimensions")
-                                .map_or(String::new(), |d| {
-                                    text(*d, source).split_whitespace().collect::<String>()
-                                });
-                            (
-                                format!("{base}{dims}"),
-                                p.child_by_field_name("name")
-                                    .map_or("", |n| text(n, source))
-                                    .to_string(),
-                            )
-                        }
-                        "spread_parameter" => {
-                            blocker.get_or_insert_with(|| "is variadic".into());
-                            continue;
-                        }
-                        _ => continue,
-                    };
-                    let ts_type = java_to_ts_param(&ty).unwrap_or_else(|reason| {
-                        keep_reason(&mut blocker, reason);
-                        "unknown".into()
-                    });
-                    signature.push(format!("{ty} {pname}"));
-                    params.push(Param {
-                        name: pname,
-                        ts_type,
-                        native_type: Some(ty),
-                        ..Default::default()
-                    });
-                }
-            }
-            let ret = method
-                .child_by_field_name("type")
-                .map_or("void", |t| text(t, source))
-                .to_string();
-            let returns = java_to_ts(&ret).unwrap_or_else(|reason| {
-                keep_reason(&mut blocker, reason);
-                "unknown".into()
-            });
-            if let Some(b) = &blocker
-                && let Some(name) = b
-                    .strip_prefix(JDK_VALUE_PREFIX)
-                    .and_then(|r| r.split('`').next())
-                && imports_own_class(source, name)
-            {
-                blocker = Some(super::uses_class(name));
-            }
-            if out.iter().any(|f: &ExportedFn| f.name == name) {
-                blocker = Some(super::OVERLOADED.into());
-            }
-            let calls = method
-                .child_by_field_name("body")
-                .map_or_else(Vec::new, |body| calls(body, source, &class_name));
-            // A port would read the machine it runs on, not the one the original ran on, so a
-            // method that reads the clock or the default locale stays here (issue #745, after its
-            // first part landed in 36c426e).
-            if blocker.as_deref().is_none_or(yields_to_state) {
-                let state = super::reads_clock(&calls)
-                    .or_else(|| super::reads_default_locale(&calls))
-                    .or_else(|| super::reads_singleton(&calls))
-                    .or_else(|| reads_static_field(method, source, &class_name, &fields));
-                if state.is_some() {
-                    blocker = state;
-                }
-            }
-            if blocker.is_none() {
-                let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
-                blocker = super::effects::function_reason(
-                    super::Lang::Java,
-                    &names,
-                    text(method, source),
-                );
-            }
-            let (mutates, prints) = crate::ts::exports::observed_effects(
-                super::Lang::Java,
-                &params,
-                text(method, source),
-            );
-            out.push(ExportedFn {
-                mutates,
-                prints,
-                name,
-                file: path.to_string(),
-                line: syntax::line(method),
-                params,
-                returns,
-                native_return: Some(ret),
-                prototype: Some(format!(
-                    "{qualified}.{}({})",
-                    text(method.child_by_field_name("name").unwrap_or(method), source),
-                    signature.join(", ")
-                )),
-                blocker,
-                calls,
-                ..Default::default()
-            });
-        }
+    for node in named_children(tree.root_node()) {
+        visit_type(path, source, package.as_deref(), node, None, false, &mut out);
     }
     // The reflection driver keys methods by name alone: an overload would pick an arbitrary
     // signature. Block every export sharing a name, not just the later declaration.
@@ -854,6 +701,215 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
         }
     }
     out
+}
+
+/// Whether a type declaration is public. A type inside an interface is public even when the
+/// keyword is missing, because the language makes it so.
+fn type_is_public(node: Node<'_>, source: &str, implicit_public: bool) -> bool {
+    if implicit_public {
+        return true;
+    }
+    named_children(node)
+        .into_iter()
+        .find(|c| c.kind() == "modifiers")
+        .is_some_and(|m| text(m, source).split_whitespace().any(|w| w == "public"))
+}
+
+/// Collect the static methods of one type declaration, then recurse into its public nested
+/// types. `parent` is the enclosing type's qualified name, so a nested class exports as
+/// `com.x.Outer.Inner.method`.
+fn visit_type(
+    path: &str,
+    source: &str,
+    package: Option<&str>,
+    node: Node<'_>,
+    parent: Option<&str>,
+    implicit_public: bool,
+    out: &mut Vec<ExportedFn>,
+) {
+    if !matches!(
+        node.kind(),
+        "class_declaration" | "record_declaration" | "interface_declaration" | "enum_declaration"
+    ) {
+        return;
+    }
+    if !type_is_public(node, source, implicit_public) {
+        return;
+    }
+    let Some(class_name) = node
+        .child_by_field_name("name")
+        .map(|n| text(n, source).to_string())
+    else {
+        return;
+    };
+    let qualified = match parent {
+        Some(parent) => format!("{parent}.{class_name}"),
+        None => match package {
+            Some(p) => format!("{p}.{class_name}"),
+            None => class_name.clone(),
+        },
+    };
+    let Some(body) = node.child_by_field_name("body") else {
+        return;
+    };
+    let is_interface = node.kind() == "interface_declaration";
+    let modifiers = |n: Node| {
+        named_children(n)
+            .into_iter()
+            .find(|c| c.kind() == "modifiers")
+            .map_or(String::new(), |m| text(m, source).to_string())
+    };
+    let fields = static_mutable_fields(body, source);
+    // An enum keeps its methods and nested types in one `enum_body_declarations` child, after
+    // the constants and the `;` that ends them.
+    let mut members = Vec::new();
+    for child in named_children(body) {
+        if child.kind() == "enum_body_declarations" {
+            members.extend(named_children(child));
+        } else {
+            members.push(child);
+        }
+    }
+    for method in members {
+        if matches!(
+            method.kind(),
+            "class_declaration" | "record_declaration" | "interface_declaration" | "enum_declaration"
+        ) {
+            // A type inside an interface is public implicitly; inside a class, record or enum
+            // it needs the keyword.
+            visit_type(path, source, package, method, Some(&qualified), is_interface, out);
+            continue;
+        }
+        if method.kind() != "method_declaration" {
+            continue;
+        }
+        let mods = modifiers(method);
+        let words: Vec<&str> = mods.split_whitespace().collect();
+        // Interface methods are public unless marked private; class methods must say public.
+        let visible = words.contains(&"public") || (is_interface && !words.contains(&"private"));
+        if !(visible && words.contains(&"static")) {
+            continue;
+        }
+        let Some(name) = method
+            .child_by_field_name("name")
+            .map(|n| text(n, source).to_string())
+        else {
+            continue;
+        };
+        let mut blocker = None;
+        if method.child_by_field_name("type_parameters").is_some() {
+            blocker = Some("generic: erased types cannot be recovered".to_string());
+        }
+        let mut params = Vec::new();
+        let mut signature = Vec::new();
+        if let Some(list) = method.child_by_field_name("parameters") {
+            for p in named_children(list) {
+                let (ty, pname) = match p.kind() {
+                    "formal_parameter" => {
+                        let base = p
+                            .child_by_field_name("type")
+                            .map_or("", |t| text(t, source))
+                            .to_string();
+                        // `int values[]` is the same type as `int[] values`: tree-sitter keeps
+                        // the brackets in a separate `dimensions` child of the parameter.
+                        let dims = named_children(p)
+                            .iter()
+                            .find(|c| c.kind() == "dimensions")
+                            .map_or(String::new(), |d| {
+                                text(*d, source).split_whitespace().collect::<String>()
+                            });
+                        (
+                            format!("{base}{dims}"),
+                            p.child_by_field_name("name")
+                                .map_or("", |n| text(n, source))
+                                .to_string(),
+                        )
+                    }
+                    "spread_parameter" => {
+                        blocker.get_or_insert_with(|| "is variadic".into());
+                        continue;
+                    }
+                    _ => continue,
+                };
+                let ts_type = java_to_ts_param(&ty).unwrap_or_else(|reason| {
+                    keep_reason(&mut blocker, reason);
+                    "unknown".into()
+                });
+                signature.push(format!("{ty} {pname}"));
+                params.push(Param {
+                    name: pname,
+                    ts_type,
+                    native_type: Some(ty),
+                    ..Default::default()
+                });
+            }
+        }
+        let ret = method
+            .child_by_field_name("type")
+            .map_or("void", |t| text(t, source))
+            .to_string();
+        let returns = java_to_ts(&ret).unwrap_or_else(|reason| {
+            keep_reason(&mut blocker, reason);
+            "unknown".into()
+        });
+        if let Some(b) = &blocker
+            && let Some(name) = b
+                .strip_prefix(JDK_VALUE_PREFIX)
+                .and_then(|r| r.split('`').next())
+            && imports_own_class(source, name)
+        {
+            blocker = Some(super::uses_class(name));
+        }
+        if out.iter().any(|f: &ExportedFn| f.name == name) {
+            blocker = Some(super::OVERLOADED.into());
+        }
+        let calls = method
+            .child_by_field_name("body")
+            .map_or_else(Vec::new, |body| calls(body, source, &class_name));
+        // A port would read the machine it runs on, not the one the original ran on, so a
+        // method that reads the clock or the default locale stays here (issue #745, after its
+        // first part landed in 36c426e).
+        if blocker.as_deref().is_none_or(yields_to_state) {
+            let state = super::reads_clock(&calls)
+                .or_else(|| super::reads_default_locale(&calls))
+                .or_else(|| super::reads_singleton(&calls))
+                .or_else(|| reads_static_field(method, source, &class_name, &fields));
+            if state.is_some() {
+                blocker = state;
+            }
+        }
+        if blocker.is_none() {
+            let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
+            blocker = super::effects::function_reason(
+                super::Lang::Java,
+                &names,
+                text(method, source),
+            );
+        }
+        let (mutates, prints) = crate::ts::exports::observed_effects(
+            super::Lang::Java,
+            &params,
+            text(method, source),
+        );
+        out.push(ExportedFn {
+            mutates,
+            prints,
+            name,
+            file: path.to_string(),
+            line: syntax::line(method),
+            params,
+            returns,
+            native_return: Some(ret),
+            prototype: Some(format!(
+                "{qualified}.{}({})",
+                text(method.child_by_field_name("name").unwrap_or(method), source),
+                signature.join(", ")
+            )),
+            blocker,
+            calls,
+            ..Default::default()
+        });
+    }
 }
 
 /// Whether a field declaration is `static` and not `final`.
