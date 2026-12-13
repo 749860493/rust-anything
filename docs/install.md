@@ -19,21 +19,21 @@ Run `rust-anything setup` to apply them, then run `rust-anything doctor` again.
 
 ## Release evidence
 
-[v5.3.1](https://github.com/erkamyaman/rust-anything/releases/tag/v5.3.1) was published on 2026-12-10. All 7 downloads below matched both the GitHub asset digests and [SHA256SUMS](https://github.com/erkamyaman/rust-anything/releases/download/v5.3.1/SHA256SUMS). This checks the files published for that tag. Runtime compatibility requires separate testing.
+[v6.0.0](https://github.com/erkamyaman/rust-anything/releases/tag/v6.0.0) was published on 2026-12-13. All 7 downloads below matched both the GitHub asset digests and [SHA256SUMS](https://github.com/erkamyaman/rust-anything/releases/download/v6.0.0/SHA256SUMS). This checks the files published for that tag. Runtime compatibility requires separate testing.
 
 | Platform | Download | SHA-256 prefix |
 | --- | --- | --- |
-| macOS (Apple silicon) | [tar.gz](https://github.com/erkamyaman/rust-anything/releases/download/v5.3.1/rust-anything-v5.3.1-aarch64-apple-darwin.tar.gz) | `15c3324a5a2b` |
-| macOS (Intel) | [tar.gz](https://github.com/erkamyaman/rust-anything/releases/download/v5.3.1/rust-anything-v5.3.1-x86_64-apple-darwin.tar.gz) | `8f0cc1eca272` |
-| Linux (glibc, arm64) | [tar.gz](https://github.com/erkamyaman/rust-anything/releases/download/v5.3.1/rust-anything-v5.3.1-aarch64-unknown-linux-gnu.tar.gz) | `1d0c74d03be6` |
-| Linux (glibc, x64) | [tar.gz](https://github.com/erkamyaman/rust-anything/releases/download/v5.3.1/rust-anything-v5.3.1-x86_64-unknown-linux-gnu.tar.gz) | `65ac50b4a4b5` |
-| Windows (x64) | [zip](https://github.com/erkamyaman/rust-anything/releases/download/v5.3.1/rust-anything-v5.3.1-x86_64-pc-windows-msvc.zip) | `545518645a13` |
-| Debian / Ubuntu (amd64) | [deb](https://github.com/erkamyaman/rust-anything/releases/download/v5.3.1/rust-anything_5.3.1-1_amd64.deb) | `d07a1bf367bf` |
-| Debian / Ubuntu (arm64) | [deb](https://github.com/erkamyaman/rust-anything/releases/download/v5.3.1/rust-anything_5.3.1-1_arm64.deb) | `b0a09dcc63e2` |
+| macOS (Apple silicon) | [tar.gz](https://github.com/erkamyaman/rust-anything/releases/download/v6.0.0/rust-anything-v6.0.0-aarch64-apple-darwin.tar.gz) | `2ad573f09ac1` |
+| macOS (Intel) | [tar.gz](https://github.com/erkamyaman/rust-anything/releases/download/v6.0.0/rust-anything-v6.0.0-x86_64-apple-darwin.tar.gz) | `265ade97ccaf` |
+| Linux (glibc, arm64) | [tar.gz](https://github.com/erkamyaman/rust-anything/releases/download/v6.0.0/rust-anything-v6.0.0-aarch64-unknown-linux-gnu.tar.gz) | `3f2c42460487` |
+| Linux (glibc, x64) | [tar.gz](https://github.com/erkamyaman/rust-anything/releases/download/v6.0.0/rust-anything-v6.0.0-x86_64-unknown-linux-gnu.tar.gz) | `d12e0e079344` |
+| Windows (x64) | [zip](https://github.com/erkamyaman/rust-anything/releases/download/v6.0.0/rust-anything-v6.0.0-x86_64-pc-windows-msvc.zip) | `ca22e5fa731a` |
+| Debian / Ubuntu (amd64) | [deb](https://github.com/erkamyaman/rust-anything/releases/download/v6.0.0/rust-anything_6.0.0-1_amd64.deb) | `378b13c79285` |
+| Debian / Ubuntu (arm64) | [deb](https://github.com/erkamyaman/rust-anything/releases/download/v6.0.0/rust-anything_6.0.0-1_arm64.deb) | `03a4d32ae12f` |
 
 Compare the **full** SHA-256 of your download with the linked checksum file. The prefixes above are for identification only.
 
-Checksum file SHA-256 · `8e6816fb729f8eaebccc99696ac4e0d2d2cf2b0f46935e2c5161d8827290c3e8`
+Checksum file SHA-256 · `ef1b8fd39d27b218f26a660cf600abe2fa487453b833f930eb29ab349159ac14`
 
 From a checkout, run `python3 scripts/release-proof.py` with Python 3.11+ and the authenticated GitHub CLI to check the latest stable release against this table. After reviewing a new release, add `--update` to refresh the table.
 
