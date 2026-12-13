@@ -1108,6 +1108,9 @@ fn build_batch_test_body(
     let mut parts = String::new();
     let mut part_count = 0usize;
     let _ = writeln!(out, "#[test]\nfn {test_fn}() {{");
+    if ctx.lang == Lang::Python && !single_cases.is_empty() {
+        let _ = writeln!(out, "    prepare_python_replay();");
+    }
     let _ = writeln!(out, "    let mut tally = BatchTally::default();");
 
     let mut total_cases = 0usize;
@@ -1359,7 +1362,7 @@ fn build_batch_test_body(
             // Replay once even if this case has several known alternatives.
             let _ = writeln!(
                 out,
-                "                        let raised = if is_rust_panic_err(&err) {{ None }} else {{ replay_python_error(&err) }};"
+                "                        let raised = if is_rust_panic_err(&err) {{ None }} else {{ Some(replay_python_error(&err)) }};"
             );
         }
         if err_checks.is_empty() {

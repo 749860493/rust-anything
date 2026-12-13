@@ -485,6 +485,40 @@ fn enabled_for(attrs: &[syn::Attribute], abi: Abi) -> bool {
     attrs.iter().all(|attr| enabled(&attr.meta, abi))
 }
 
+/// Local functions can have JNI-looking names but no exported symbol.
+/// Follow explicit symbol renames, including Rust 2024's unsafe attributes.
+fn jni_export(meta: &syn::Meta, name: &str, abi: Abi) -> Option<String> {
+    match meta {
+        syn::Meta::Path(path) if path.is_ident("no_mangle") => Some(name.to_owned()),
+        syn::Meta::NameValue(pair) if pair.path.is_ident("export_name") => {
+            if let syn::Expr::Lit(value) = &pair.value
+                && let syn::Lit::Str(literal) = &value.lit
+            {
+                return Some(literal.value());
+            }
+            None
+        }
+        syn::Meta::List(list) if list.path.is_ident("unsafe") => {
+            jni_export(&list.parse_args::<syn::Meta>().ok()?, name, abi)
+        }
+        syn::Meta::List(list) if list.path.is_ident("cfg_attr") => {
+            let parts = list
+                .parse_args_with(
+                    syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+                )
+                .ok()?;
+            if android_cfg(parts.first()?, abi) == Some(false) {
+                return None;
+            }
+            parts
+                .iter()
+                .skip(1)
+                .find_map(|attr| jni_export(attr, name, abi))
+        }
+        _ => None,
+    }
+}
+
 /// The JNI entry points `src/lib.rs` declares.
 fn expected_symbols(crate_dir: &Path, abi: Abi) -> Result<Vec<String>> {
     let lib = std::fs::read_to_string(crate_dir.join("src/lib.rs"))
@@ -494,12 +528,20 @@ fn expected_symbols(crate_dir: &Path, abi: Abi) -> Result<Vec<String>> {
     struct Entries {
         abi: Abi,
         names: Vec<String>,
+        local: bool,
     }
     impl<'ast> syn::visit::Visit<'ast> for Entries {
         fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
             if enabled_for(&module.attrs, self.abi) {
                 syn::visit::visit_item_mod(self, module);
             }
+        }
+
+        fn visit_block(&mut self, block: &'ast syn::Block) {
+            let previous = self.local;
+            self.local = true;
+            syn::visit::visit_block(self, block);
+            self.local = previous;
         }
 
         fn visit_item_fn(&mut self, function: &'ast syn::ItemFn) {
@@ -512,9 +554,16 @@ fn expected_symbols(crate_dir: &Path, abi: Abi) -> Result<Vec<String>> {
                 .as_ref()
                 .and_then(|abi| abi.name.as_ref())
                 .is_some_and(|abi| abi.value() == "system")
-                && sig.ident.to_string().starts_with("Java_")
             {
-                self.names.push(sig.ident.to_string());
+                let name = sig.ident.to_string();
+                let exported = function
+                    .attrs
+                    .iter()
+                    .find_map(|attr| jni_export(&attr.meta, &name, self.abi))
+                    .or_else(|| (!self.local).then_some(name));
+                if let Some(symbol) = exported.filter(|s| s.starts_with("Java_")) {
+                    self.names.push(symbol);
+                }
             }
             syn::visit::visit_item_fn(self, function);
         }
@@ -522,6 +571,7 @@ fn expected_symbols(crate_dir: &Path, abi: Abi) -> Result<Vec<String>> {
     let file = syn::parse_file(&lib).context("parsing src/lib.rs for JNI entry points")?;
     let mut entries = Entries {
         abi,
+        local: false,
         names: Vec::new(),
     };
     syn::visit::Visit::visit_file(&mut entries, &file);
@@ -765,7 +815,15 @@ mod tests {
             #[cfg(feature="unknown")]
             pub extern "system" fn Java_Unknown() {}
             #[cfg_attr(target_arch="x86", cfg(any()))]
-            fn helper() { pub extern "system" fn Java_Inner() {} }
+            fn helper() {
+                extern "system" fn Java_NotExported() {}
+                #[unsafe(no_mangle)]
+                pub extern "system" fn Java_Inner() {}
+                #[unsafe(export_name="Java_Renamed")]
+                extern "system" fn local() {}
+                #[cfg_attr(target_arch="x86", no_mangle)]
+                extern "system" fn Java_Disabled() {}
+            }
             #[cfg_attr(feature="unknown", cfg(any()))]
             pub extern "system" fn Java_Maybe() {}
         "#,
@@ -777,6 +835,7 @@ mod tests {
                 "Java_A",
                 "Java_Inner",
                 "Java_Maybe",
+                "Java_Renamed",
                 "Java_Unknown",
                 "Java_Wide"
             ]

@@ -688,35 +688,98 @@ fn implicit_argument(lambda: Node, source: &str) -> bool {
     let Some(callee) = named_children(call).into_iter().next() else {
         return false;
     };
-    matches!(
-        text(callee, source).rsplit('.').next().unwrap_or("").trim(),
-        "map"
-            | "mapNotNull"
-            | "flatMap"
-            | "filter"
-            | "filterNot"
-            | "forEach"
-            | "onEach"
-            | "let"
-            | "also"
-            | "takeIf"
-            | "takeUnless"
-            | "first"
-            | "firstOrNull"
-            | "last"
-            | "lastOrNull"
-            | "find"
-            | "count"
-            | "any"
-            | "all"
-            | "none"
-            | "groupBy"
-            | "associateBy"
-            | "associateWith"
-            | "sortedBy"
-            | "sumOf"
-            | "repeat"
-    )
+    // A bare map or a method on an unknown receiver may take () -> T.
+    // Infer the collection overload only for a known collection receiver.
+    if callee.kind() != "navigation_expression" {
+        return false;
+    }
+    let parts = named_children(callee);
+    let [receiver, name] = parts.as_slice() else {
+        return false;
+    };
+    let collection = match receiver.kind() {
+        "call_expression" => named_children(*receiver).first().is_some_and(|factory| {
+            let factory = text(*factory, source);
+            matches!(
+                factory
+                    .strip_prefix("kotlin.collections.")
+                    .unwrap_or(factory),
+                "listOf"
+                    | "mutableListOf"
+                    | "setOf"
+                    | "mutableSetOf"
+                    | "arrayListOf"
+                    | "emptyList"
+                    | "emptySet"
+                    | "arrayOf"
+                    | "intArrayOf"
+                    | "longArrayOf"
+                    | "sequenceOf"
+            )
+        }),
+        "identifier" => {
+            let receiver = text(*receiver, source);
+            std::iter::successors(lambda.parent(), |n| n.parent())
+                .find(|n| n.kind() == "function_declaration")
+                .and_then(|function| {
+                    named_children(function)
+                        .into_iter()
+                        .find(|n| n.kind() == "function_value_parameters")
+                })
+                .is_some_and(|params| {
+                    named_children(params).into_iter().any(|p| {
+                        p.kind() == "parameter"
+                            && declared_name(p, source).as_deref() == Some(receiver)
+                            && named_children(p).into_iter().any(|ty| {
+                                is_type_node(ty.kind())
+                                    && matches!(
+                                        text(ty, source).split('<').next().unwrap_or("").trim(),
+                                        "List"
+                                            | "MutableList"
+                                            | "Set"
+                                            | "MutableSet"
+                                            | "Collection"
+                                            | "Iterable"
+                                            | "Array"
+                                            | "Sequence"
+                                            | "IntArray"
+                                            | "LongArray"
+                                    )
+                            })
+                    })
+                })
+        }
+        _ => false,
+    };
+    collection
+        && matches!(
+            text(*name, source),
+            "map"
+                | "mapNotNull"
+                | "flatMap"
+                | "filter"
+                | "filterNot"
+                | "forEach"
+                | "onEach"
+                | "let"
+                | "also"
+                | "takeIf"
+                | "takeUnless"
+                | "first"
+                | "firstOrNull"
+                | "last"
+                | "lastOrNull"
+                | "find"
+                | "count"
+                | "any"
+                | "all"
+                | "none"
+                | "groupBy"
+                | "associateBy"
+                | "associateWith"
+                | "sortedBy"
+                | "sumOf"
+        )
 }
 
 /// Use lexical ranges, so a lambda parameter or block-local property hides a
@@ -3233,6 +3296,30 @@ fun three(): Long = run { it }
                 "{fns:?}"
             );
         }
+    }
+
+    #[test]
+    fn custom_map_with_no_lambda_argument_cannot_hide_global_it() {
+        let fns = exports(
+            "Outer.kt",
+            r#"var it: Long = 0
+private fun map(block: () -> Long): Long = block()
+fun read(): Long = map { it }
+fun local(values: List<Long>): Long = values.map { it }.first()
+"#,
+        );
+        let read = fns.iter().find(|f| f.name == "read").unwrap();
+        assert!(
+            read.blocker
+                .as_deref()
+                .is_some_and(super::super::holds_state),
+            "{fns:?}"
+        );
+        assert_eq!(
+            fns.iter().find(|f| f.name == "local").unwrap().blocker,
+            None,
+            "{fns:?}"
+        );
     }
 
     #[test]

@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::rc::Rc;
 
 use anyhow::Result;
 use tree_sitter::Node;
@@ -180,31 +181,48 @@ impl BuildTarget {
             )
     }
 }
-// A timeout or cancellation must not poison future calls on an MCP server.
-fn target() -> &'static BuildTarget {
-    static TARGET: std::sync::OnceLock<BuildTarget> = std::sync::OnceLock::new();
-    static FALLBACK: std::sync::LazyLock<BuildTarget> =
-        std::sync::LazyLock::new(BuildTarget::fallback);
-    if let Some(target) = TARGET.get() {
-        return target;
-    }
-    if let Some(probed) = BuildTarget::probe() {
-        return TARGET.get_or_init(|| probed);
-    }
-    &FALLBACK
+// Scope the build context to one request. Nested discovery and package
+// reads share even a failed probe, but the next MCP request can try again.
+thread_local! {
+    static WORKLOAD_TARGET: std::cell::RefCell<Option<Rc<BuildTarget>>> = const { std::cell::RefCell::new(None) };
+    static WORKLOAD_TAGS: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
-thread_local! {
-    static WORKLOAD_TAGS: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+struct TargetScope(Option<Rc<BuildTarget>>);
+
+impl Drop for TargetScope {
+    fn drop(&mut self) {
+        WORKLOAD_TARGET.replace(self.0.take());
+    }
+}
+
+fn target_scope_with(probe: impl FnOnce() -> Option<BuildTarget>) -> TargetScope {
+    let current = WORKLOAD_TARGET
+        .with_borrow(Clone::clone)
+        .unwrap_or_else(|| Rc::new(probe().unwrap_or_else(BuildTarget::fallback)));
+    TargetScope(WORKLOAD_TARGET.replace(Some(current)))
+}
+
+pub(crate) fn target_scope() -> impl Drop {
+    target_scope_with(BuildTarget::probe)
+}
+
+fn target() -> Rc<BuildTarget> {
+    WORKLOAD_TARGET
+        .with_borrow(Clone::clone)
+        .unwrap_or_else(|| Rc::new(BuildTarget::probe().unwrap_or_else(BuildTarget::fallback)))
 }
 
 // Explicit `go test -tags` wins over GOFLAGS. Scope it to this workload,
 // including the bridge and driver that `go` runs after profiling.
 pub(crate) fn workload_tags(command: &[String]) -> impl Drop + use<> {
-    struct Restore(Option<String>);
+    struct Restore {
+        tags: Option<String>,
+        _target: TargetScope,
+    }
     impl Drop for Restore {
         fn drop(&mut self) {
-            WORKLOAD_TAGS.replace(self.0.take());
+            WORKLOAD_TAGS.replace(self.tags.take());
         }
     }
     let mut args = command.iter().skip(2).map(String::as_str);
@@ -222,7 +240,10 @@ pub(crate) fn workload_tags(command: &[String]) -> impl Drop + use<> {
             tags = Some(v);
         }
     }
-    Restore(WORKLOAD_TAGS.replace(tags.map(str::to_owned)))
+    Restore {
+        _target: target_scope_with(BuildTarget::probe),
+        tags: WORKLOAD_TAGS.replace(tags.map(str::to_owned)),
+    }
 }
 
 pub(crate) fn workload_build_tags() -> Option<String> {
@@ -263,9 +284,10 @@ fn tag_on(tag: &str) -> bool {
 }
 
 /// A tiny evaluator for a `//go:build` expression: `!`, `&&`, `||`, parentheses and tags.
-fn build_expr_holds(expr: &str) -> Option<bool> {
+fn build_expr_holds(expr: &str, tag_on: fn(&str) -> bool) -> Option<bool> {
     struct Parser<'a> {
         s: &'a str,
+        tag_on: fn(&str) -> bool,
         i: usize,
         depth: usize,
     }
@@ -329,11 +351,12 @@ fn build_expr_holds(expr: &str) -> Option<bool> {
                 }
             }
             let tag = &self.s[start..self.i];
-            (!tag.is_empty()).then(|| tag_on(tag))
+            (!tag.is_empty()).then(|| (self.tag_on)(tag))
         }
     }
     let mut parser = Parser {
         s: expr,
+        tag_on,
         i: 0,
         depth: 0,
     };
@@ -343,7 +366,7 @@ fn build_expr_holds(expr: &str) -> Option<bool> {
 }
 
 /// The old `// +build` lines: each line is an OR of comma-separated ANDs, and the lines AND.
-fn legacy_build_holds(lines: &[&str]) -> bool {
+fn legacy_build_holds(lines: &[&str], tag_on: fn(&str) -> bool) -> bool {
     lines.iter().all(|line| {
         line.split_whitespace().any(|term| {
             term.split(',').all(|part| {
@@ -384,6 +407,7 @@ fn file_suffix_holds(name: &str) -> bool {
 /// `//go:build` (or old `// +build`) lines before the package clause. A file that the host
 /// cannot build is not a unit, and must not be offered as one.
 pub fn host_applies(name: &str, source: &str) -> bool {
+    let _target = target_scope();
     file_applies(name, source) == Some(true)
 }
 
@@ -391,12 +415,12 @@ fn file_applies(name: &str, source: &str) -> Option<bool> {
     if name.starts_with(['_', '.']) || !file_suffix_holds(name) {
         return Some(false);
     }
-    Some(header_applies(source)? && (target().cgo || !imports_c(source)))
+    Some(header_applies(source, tag_on)? && (target().cgo || !imports_c(source)))
 }
 
 // None denotes a malformed build constraint. Keep the file in discovery so
 // the scan can report the error and the normal bridge refusal applies.
-fn header_applies(source: &str) -> Option<bool> {
+fn header_applies(source: &str, tag_on: fn(&str) -> bool) -> Option<bool> {
     let mut block = false;
     let mut plus_build = Vec::new();
     let mut eligible = 0;
@@ -444,8 +468,8 @@ fn header_applies(source: &str) -> Option<bool> {
         }
     }
     modern.map_or_else(
-        || Some(legacy_build_holds(&plus_build[..eligible])),
-        build_expr_holds,
+        || Some(legacy_build_holds(&plus_build[..eligible], tag_on)),
+        |expr| build_expr_holds(expr, tag_on),
     )
 }
 
@@ -476,6 +500,7 @@ fn imports_c(source: &str) -> bool {
 }
 
 pub fn discover(root: &Path) -> Result<Workspace> {
+    let _target = target_scope();
     let mut modules = Vec::new();
     let mut files = Vec::new();
     let walker = crate::walk::filtered(root, |e| {
@@ -585,7 +610,10 @@ pub fn scan(source: &str) -> FileFacts {
         return facts;
     };
     let root = tree.root_node();
-    facts.parse_errors = usize::from(root.has_error() || header_applies(source).is_none());
+    // Discovery selected the files. Parallel scan workers only need syntax
+    // validity, so never run a host probe from the build expression parser.
+    facts.parse_errors =
+        usize::from(root.has_error() || header_applies(source, |_| false).is_none());
     let add = |facts: &mut FileFacts, risk: Risk, node: Node| {
         facts
             .risks
@@ -1055,7 +1083,7 @@ fn type_aliases(root: Node<'_>, source: &str) -> Vec<super::TypeAlias> {
         .filter_map(|node| {
             Some(super::TypeAlias {
                 name: text(node.child_by_field_name("name")?, source).to_string(),
-                target: text(node.child_by_field_name("type")?, source).to_string(),
+                target: syntax::text_without_comments(node.child_by_field_name("type")?, source),
                 generic: node.child_by_field_name("type_parameters").is_some(),
             })
         })
@@ -1183,7 +1211,7 @@ fn custom_codecs(root: Node, source: &str, aliases: &[super::TypeAlias]) -> Vec<
         let mut out = Vec::new();
         if let Some(node) = node {
             if node.kind() != "parameter_list" {
-                out.push(text(node, source).to_owned());
+                out.push(syntax::text_without_comments(node, source));
             } else {
                 for p in named_children(node)
                     .into_iter()
@@ -1197,7 +1225,10 @@ fn custom_codecs(root: Node, source: &str, aliases: &[super::TypeAlias]) -> Vec<
                     };
                     let mut cursor = p.walk();
                     let count = p.children_by_field_name("name", &mut cursor).count().max(1);
-                    out.extend(std::iter::repeat_n(text(t, source).to_owned(), count));
+                    out.extend(std::iter::repeat_n(
+                        syntax::text_without_comments(t, source),
+                        count,
+                    ));
                 }
             }
         }
@@ -1355,7 +1386,7 @@ fn nested_write(node: Node, source: &str, param: &str) -> bool {
     let Some(body) = node.child_by_field_name("body") else {
         return false;
     };
-    let mut names = HashSet::from([param.to_owned()]);
+    let mut names = HashMap::from([(param, body.end_byte())]);
     let origin = |mut expr: Node| {
         while matches!(
             expr.kind(),
@@ -1373,7 +1404,31 @@ fn nested_write(node: Node, source: &str, param: &str) -> bool {
         if changed {
             return;
         }
+        let tracked = |name: &str| names.get(name).is_some_and(|end| *end > n.start_byte());
         match n.kind() {
+            "range_clause" => {
+                // Only the second binding is a value. A declared variable
+                // ends with the loop, while an assigned one may escape it.
+                if n.child_by_field_name("right")
+                    .and_then(origin)
+                    .is_some_and(tracked)
+                    && let Some(left) = n.child_by_field_name("left")
+                    && let Some(value) = named_children(left)
+                        .into_iter()
+                        .filter(|v| v.kind() != "comment")
+                        .nth(1)
+                    && value.kind() == "identifier"
+                    && text(value, source) != "_"
+                {
+                    let end = if n.children(&mut n.walk()).any(|op| op.kind() == ":=") {
+                        n.parent()
+                            .map_or(body.end_byte(), |parent| parent.end_byte())
+                    } else {
+                        body.end_byte()
+                    };
+                    names.insert(text(value, source), end);
+                }
+            }
             "short_var_declaration" | "assignment_statement" => {
                 let (Some(left), Some(right)) = (
                     n.child_by_field_name("left"),
@@ -1383,25 +1438,23 @@ fn nested_write(node: Node, source: &str, param: &str) -> bool {
                 };
                 let rhs = named_children(right);
                 for (i, lhs) in named_children(left).into_iter().enumerate() {
-                    if lhs.kind() == "index_expression"
-                        && origin(lhs).is_some_and(|name| names.contains(name))
-                    {
+                    let tracked =
+                        |name: &str| names.get(name).is_some_and(|end| *end > n.start_byte());
+                    if lhs.kind() == "index_expression" && origin(lhs).is_some_and(tracked) {
                         changed = true;
                     } else if lhs.kind() == "identifier"
-                        && rhs
-                            .get(i)
-                            .and_then(|r| origin(*r))
-                            .is_some_and(|name| names.contains(name))
+                        && rhs.get(i).and_then(|r| origin(*r)).is_some_and(tracked)
                     {
-                        names.insert(text(lhs, source).to_owned());
+                        names.insert(text(lhs, source), body.end_byte());
                     }
                 }
             }
             "inc_statement" | "dec_statement" => {
                 changed = n
                     .named_child(0)
+                    .filter(|v| v.kind() != "identifier")
                     .and_then(origin)
-                    .is_some_and(|name| names.contains(name));
+                    .is_some_and(tracked);
             }
             "call_expression"
                 if n.child_by_field_name("function")
@@ -1411,7 +1464,7 @@ fn nested_write(node: Node, source: &str, param: &str) -> bool {
                     .child_by_field_name("arguments")
                     .and_then(|args| args.named_child(0))
                     .and_then(origin)
-                    .is_some_and(|name| names.contains(name));
+                    .is_some_and(tracked);
             }
             _ => {}
         }
@@ -1561,12 +1614,15 @@ fn exports_in(path: &str, source: &str, root: Node, context: &Declarations) -> V
             let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
             blocker = super::effects::function_reason(super::Lang::Go, &names, text(node, source));
         }
-        let (mutates, prints) =
+        let (mut mutates, prints) =
             crate::ts::exports::observed_effects(super::Lang::Go, &params, text(node, source));
         for p in &params {
             if p.ts_type.matches("[]").count() + p.ts_type.matches("Record<").count() > 1
                 && (mutates.contains(&p.name) || nested_write(node, source, &p.name))
             {
+                if !mutates.contains(&p.name) {
+                    mutates.push(p.name.clone());
+                }
                 blocker.get_or_insert_with(|| format!(
                     "mutates nested container `{}`, whose aliases cannot be preserved by copy-back", p.name));
             }
@@ -2099,6 +2155,83 @@ fn unquote_go_literal(raw: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn target_probes_are_shared_and_retried_after_the_scope_ends() {
+        let mut calls = 0;
+        for success in [false, true, false] {
+            let _scope = target_scope_with(|| {
+                calls += 1;
+                success.then(|| {
+                    let mut context = BuildTarget::fallback();
+                    context.tags.insert("test_probe_tag".into());
+                    context
+                })
+            });
+            let _workload = workload_tags(&[]);
+            let first = target();
+            for _ in 0..20 {
+                let _nested = target_scope_with(|| panic!("probe was repeated"));
+                assert_eq!(
+                    host_applies("example.go", "//go:build test_probe_tag\npackage demo"),
+                    success
+                );
+                assert!(Rc::ptr_eq(&first, &target()));
+            }
+        }
+        assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn comments_inside_codec_types_do_not_hide_the_method() {
+        for method in [
+            "func (ID) MarshalJSON() ([]/* note */byte, error) { return nil, nil }",
+            "func (*ID) UnmarshalText(b []/* note */uint8) error { return nil }",
+            "type Bytes = []/* note */byte\nfunc (ID) MarshalText() (Bytes, error) { return nil, nil }",
+        ] {
+            let source = format!(
+                "package demo\ntype ID string\n{method}\nfunc Echo(id ID) ID {{ return id }}"
+            );
+            let out = exports("x.go", &source);
+            assert!(
+                out[0]
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|why| why.contains("custom JSON")),
+                "{method}"
+            );
+        }
+    }
+
+    #[test]
+    fn range_values_keep_nested_mutations_in_go_but_allow_reads() {
+        let source = r#"package demo
+type Rows [][]int
+func Set(xs Rows) { for _, row := range xs { row[0] = 7 } }
+func SetMap(xs map[string][]int) { for _, row := range xs { row[0]++ } }
+func Assigned(xs Rows) { var row []int; for _, row = range xs { clear(row) } }
+func Alias(xs Rows) { ys := xs; for _, row := range ys { copy(row, []int{1}) } }
+func Read(xs Rows) int { n := 0; for _, row := range xs { n += row[0] }; return n }
+func Local(xs Rows) int { n := 0; for _, row := range xs { n += row[0] }; row := []int{0}; row[0] = n; return row[0] }
+"#;
+        let out = exports("x.go", source);
+        assert_eq!(out.len(), 6);
+        for f in &out[..4] {
+            assert!(
+                f.blocker
+                    .as_deref()
+                    .is_some_and(|why| why.contains("nested container")),
+                "{} {:?}",
+                f.name,
+                f.blocker
+            );
+            assert_eq!(f.mutates, ["xs"], "{}", f.name);
+        }
+        for f in &out[4..] {
+            assert_eq!(f.blocker, None, "{}", f.name);
+            assert!(f.mutates.is_empty(), "{}", f.name);
+        }
+    }
 
     #[test]
     fn a_defined_type_from_a_custom_json_method_stays_in_go() {

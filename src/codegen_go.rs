@@ -171,6 +171,7 @@ pub fn unit_sources(m: &Manifest) -> Vec<String> {
 /// Profiling passes the already-read hot file separately. Reuse the wrapper's
 /// target and declaration filters when looking up its sibling types.
 pub(crate) fn package_sources(root: &Path, unit: &Path, exclude: Option<&Path>) -> Vec<String> {
+    let _target = crate::lang::go::target_scope();
     let dir = if unit.is_file() {
         unit.parent().unwrap_or(unit)
     } else {

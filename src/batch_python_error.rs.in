@@ -35,11 +35,33 @@ fn python_error_matches(
         && same(&got["$error"]["args"], &want["$error"]["args"])
 }
 
-/// Keep one interpreter per test thread and close its input on drop so it
-/// exits even if a comparison fails. Pass the error as JSON data on stdin.
+/// Keep one interpreter per test thread. A stale binding must fail setup
+/// before the index runs, even if it unexpectedly returns successful values.
 #[allow(dead_code)]
-fn replay_python_error(err: &str) -> Option<serde_json::Value> {
-    use std::io::{BufRead, BufReader, Write};
+fn prepare_python_replay() {
+    with_python_replay(|_, _| ());
+}
+
+#[allow(dead_code)]
+fn replay_python_error(err: &str) -> serde_json::Value {
+    use std::io::{BufRead, Write};
+    let error: Option<serde_json::Value> = with_python_replay(|child, reader| {
+        let line = serde_json::to_string(err).ok()?;
+        writeln!(child.stdin.as_mut()?, "{line}").ok()?;
+        let mut answer = String::new();
+        reader.read_line(&mut answer).ok()?;
+        serde_json::from_str(&answer).ok()
+    });
+    error.expect("Python batch error replay failed during comparison")
+}
+
+fn with_python_replay<T>(
+    action: impl FnOnce(
+        &mut std::process::Child,
+        &mut std::io::BufReader<std::process::ChildStdout>,
+    ) -> T,
+) -> T {
+    use std::io::{BufRead, BufReader};
     use std::process::{Child, ChildStdout, Command, Stdio};
     struct Driver(Child, BufReader<ChildStdout>);
     impl Driver {
@@ -54,7 +76,10 @@ fn replay_python_error(err: &str) -> Option<serde_json::Value> {
                 .spawn()
                 .ok()?;
             let reader = BufReader::new(child.stdout.take()?);
-            Some(Driver(child, reader))
+            let mut driver = Driver(child, reader);
+            let mut line = String::new();
+            driver.1.read_line(&mut line).ok()?;
+            (line.trim_end() == "ready").then_some(driver)
         }
     }
     impl Drop for Driver {
@@ -67,11 +92,9 @@ fn replay_python_error(err: &str) -> Option<serde_json::Value> {
         static DRIVER: std::cell::RefCell<Option<Driver>> = std::cell::RefCell::new(Driver::open());
     }
     DRIVER.with_borrow_mut(|driver| {
-        let Driver(child, reader) = driver.as_mut()?;
-        let line = serde_json::to_string(err).ok()?;
-        writeln!(child.stdin.as_mut()?, "{line}").ok()?;
-        let mut answer = String::new();
-        reader.read_line(&mut answer).ok()?;
-        serde_json::from_str(&answer).ok()
+        let Driver(child, reader) = driver.as_mut().expect(
+            "Python batch error replay unavailable. Run rust-anything refresh and rebuild with rust-anything build."
+        );
+        action(child, reader)
     })
 }

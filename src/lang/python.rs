@@ -559,9 +559,9 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
     };
     // Resolve references under the same bindings as the export check. A
     // module-wide alias table confuses parameter declarations with reads.
-    let mut uses = HashMap::new();
+    let mut uses = HashMap::<_, BTreeSet<_>>::new();
     visit_imported_uses(root, source, HashMap::new(), |node, resolved| {
-        uses.insert(node.id(), resolved);
+        uses.entry(node.id()).or_default().insert(resolved);
     });
     syntax::walk(root, |node| match node.kind() {
         "import_statement" => {
@@ -601,10 +601,15 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
                 return;
             };
             // `from re import sub`, `import re as regex`: the scan judges the name the module has.
-            let callee = uses
-                .get(&node.id())
-                .map_or_else(|| text(function, source), String::as_str);
-            match callee {
+            // A closure may be called before and after an import changes
+            // its binding. Count each risk once at this call site.
+            let mut reported = BTreeSet::new();
+            let mut add = |facts: &mut FileFacts, risk, node| {
+                if reported.insert(risk) {
+                    add(facts, risk, node);
+                }
+            };
+            let mut record = |callee: &str| match callee {
                 "eval" | "exec" | "compile" | "__import__" | "importlib.import_module" => {
                     add(&mut facts, Risk::DynamicCode, node)
                 }
@@ -714,6 +719,13 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
                     add(&mut facts, Risk::StringOffsets, node);
                 }
                 _ => {}
+            };
+            if let Some(callees) = uses.get(&node.id()) {
+                for callee in callees {
+                    record(callee);
+                }
+            } else {
+                record(text(function, source));
             }
         }
         "subscript" if named_children(node).iter().any(|c| c.kind() == "slice") => {
@@ -2371,6 +2383,13 @@ fn imported_environment_read(
         |node, mut resolved| {
             if found.is_none() {
                 if node.kind() == "call" {
+                    // Unaliased calls are checked in the ordinary effect pass.
+                    if node
+                        .child_by_field_name("function")
+                        .is_some_and(|f| text(f, source) == resolved)
+                    {
+                        return;
+                    }
                     resolved.push('(');
                 }
                 found = super::effects::function_reason(super::Lang::Python, &names, &resolved);
@@ -2389,6 +2408,10 @@ fn visit_imported_uses(
     aliases: HashMap<String, String>,
     mut visit: impl FnMut(Node, String),
 ) {
+    // Each lookup depends only on the first name, and imports and
+    // assignments change names independently. Remember each binding (including
+    // absence) per scope, not the Cartesian product of enclosing call paths.
+    let mut seen = HashMap::<usize, HashMap<String, BTreeSet<Option<String>>>>::new();
     let mut scopes = vec![(definition, aliases)];
     while let Some((scope, mut aliases)) = scopes.pop() {
         if let Some(parameters) = scope.child_by_field_name("parameters") {
@@ -2399,6 +2422,22 @@ fn visit_imported_uses(
                     .unwrap_or(param);
                 aliases.remove(text(name, source));
             }
+        }
+        let mut changed = !seen.contains_key(&scope.id());
+        let bindings = seen.entry(scope.id()).or_default();
+        for (name, values) in bindings.iter_mut() {
+            if !aliases.contains_key(name) {
+                changed |= values.insert(None);
+            }
+        }
+        for (name, value) in &aliases {
+            changed |= bindings
+                .entry(name.clone())
+                .or_default()
+                .insert(Some(value.clone()));
+        }
+        if !changed {
+            continue;
         }
         let mut nested = Vec::new();
         let mut closures = HashMap::new();
@@ -2485,10 +2524,7 @@ fn visit_imported_uses(
                         called.insert(inner.id());
                         scopes.push((*inner, aliases.clone()));
                     }
-                    let resolved = resolve_alias(callee, &aliases);
-                    if resolved != callee {
-                        visit(node, resolved);
-                    }
+                    visit(node, resolve_alias(callee, &aliases));
                 }
                 _ => {}
             }
@@ -5158,6 +5194,54 @@ def clock() -> float: return t.time()
         for name in ["shadow", "local", "nested"] {
             assert_eq!(blocker(name), None, "{name}");
         }
+    }
+
+    #[test]
+    fn closure_risks_include_each_captured_binding() {
+        let source = r#"def f():
+    import datetime as t
+    def inner():
+        return t.time()
+    inner()
+    import time as t
+    return inner()
+"#;
+        assert_eq!(scan(source).risks[&Risk::ClockAndRandom], [4]);
+        assert!(
+            exports("scope.py", source).0[0]
+                .blocker
+                .as_deref()
+                .unwrap()
+                .contains("time.time")
+        );
+        let direct = source
+            .replace(" as t\n", " as time\n")
+            .replace("t.time()", "time.time()");
+        assert_eq!(scan(&direct).risks[&Risk::ClockAndRandom], [4]);
+    }
+
+    #[test]
+    fn nested_closure_analysis_reuses_equivalent_bindings() {
+        let mut body = String::from("return t.time()\n");
+        for i in 0..30 {
+            let indented = body
+                .lines()
+                .map(|line| format!("    {line}\n"))
+                .collect::<String>();
+            body = format!(
+                "def child{i}():\n{indented}if False:\n    child{i}()\n    import math as unused{i}\n    child{i}()\n"
+            );
+        }
+        let source = format!("import time as t\n{body}");
+        let tree = parse(&source).unwrap();
+        let mut visits = 0;
+        visit_imported_uses(tree.root_node(), &source, HashMap::new(), |_, name| {
+            if name == "time.time" {
+                visits += 1;
+            }
+        });
+        assert!((1..=31).contains(&visits), "{visits}");
+        assert_eq!(scan(&source).risks[&Risk::ClockAndRandom], [32]);
     }
 
     #[test]

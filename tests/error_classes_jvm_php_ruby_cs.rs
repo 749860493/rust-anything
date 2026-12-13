@@ -994,6 +994,25 @@ impl PickIndex {
     assert_eq!(batch.mismatches[0]["item"], "-4", "{batch:?}");
     assert_eq!(batch.used_known_diffs, [0]);
 
+    // Simulate an older wrapper without the replay helper. A missing binding
+    // is a setup error, even when a recorded exception is plain text.
+    let wrapper = dir.join("python/pick_error_args_rs/__init__.py");
+    let source = std::fs::read_to_string(&wrapper).unwrap();
+    std::fs::write(
+        wrapper,
+        format!("{source}\nfrom . import _native\ndel _native._replay_error\n"),
+    )
+    .unwrap();
+    let reports = rust_anything::batch_check::run_or_report(&dir, None, false);
+    let failed = &reports[0];
+    assert_eq!(failed.failed, 0, "{failed:?}");
+    assert!(failed.mismatches.is_empty(), "{failed:?}");
+    let detail = failed.error.as_deref().unwrap();
+    assert!(
+        detail.contains("refresh") && detail.contains("rebuild"),
+        "{detail}"
+    );
+
     // A port that returns one string is not exact: the arguments differ.
     let bad = project("py-error-args-bad", &files);
     let dir = bridged(&bad, "pick/", None, "pick-error-drops-rs", false);
@@ -1029,6 +1048,10 @@ import datetime, decimal, fractions, uuid
 
 class ParseError(ValueError):
     pass
+
+class FrozenError(OSError):
+    def __setattr__(self, name, value):
+        raise AttributeError("read-only")
 
 class RewrittenError(Exception):
     def __init__(self, n):
@@ -1083,7 +1106,13 @@ def parse(n: int) -> int:
 import sys, pickle
 sys.path[:0] = sys.argv[1:]
 import pkg_errors_rs as m
-from pkg.parser import ParseError, Bad
+from pkg.parser import ParseError, Bad, FrozenError
+import json
+from pkg_errors_rs import _native
+frozen = _native._replay_error(json.dumps({"$error": {"type": "pkg.parser.FrozenError",
+    "message": "missing", "args": [2, "missing"], "filename": "first", "filename2": "second"}}))
+assert type(frozen) is FrozenError
+assert (frozen.filename, frozen.filename2) == ("first", "second")
 try:
     m.parse(2)
 except ParseError as e:

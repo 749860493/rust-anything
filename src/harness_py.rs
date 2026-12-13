@@ -1118,8 +1118,13 @@ def batch_errors():
                 directory = import_root(source)[0]
                 if directory not in sys.path:
                     sys.path.insert(0, directory)
+        replay = getattr(mod, "_replay_error", None)
+        if not callable(replay):
+            raise SystemExit("Python batch error replay unavailable. Run rust-anything refresh and rebuild.")
+        stream.write(b"ready\n")
+        stream.flush()
         for line in sys.stdin.buffer:
-            error = mod._replay_error(json.loads(line))
+            error = replay(json.loads(line))
             stream.write(json.dumps(error_text(error)).encode("ascii") + b"\n")
             stream.flush()
 

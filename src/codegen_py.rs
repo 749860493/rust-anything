@@ -510,7 +510,10 @@ fn encoded_error(message: &str) -> Option<PyErr> {
             if value.is_instance_of::<pyo3::exceptions::PyOSError>() {
                 for key in ["filename", "filename2", "winerror"] {
                     if let Some(v) = error.get(key) {
-                        value.setattr(key, pyconv::to_py(py, v).ok()?).ok()?;
+                        // An inherited OSError constructor can set these fields even
+                        // if a subclass forbids ordinary attribute assignment.
+                        builtins.getattr("OSError").ok()?.getattr(key).ok()?
+                            .call_method1("__set__", (&value, pyconv::to_py(py, v).ok()?)).ok()?;
                     }
                 }
             }

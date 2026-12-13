@@ -786,18 +786,107 @@ fn refuse_packed(refused: &mut HashMap<String, String>, name: &str) {
     );
 }
 
-/// A stack entry records whether an earlier branch was certainly taken.
-/// Evaluate only constant conditions, without guessing values of build macros.
-#[derive(Default)]
-struct PreprocessorBranches {
-    inactive: bool,
-    stack: Vec<(bool, bool)>,
+/// A branch can leave several possible pack stacks. Share push history so nested
+/// conditionals cost linear space. A pop from an ambiguous stack must stay conservative.
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+enum PackStack {
+    #[default]
+    Empty,
+    Saved(usize),
+    Unknown,
 }
 
-impl PreprocessorBranches {
-    fn enabled(&mut self, line: &str) -> bool {
+#[derive(Clone, Copy, Default)]
+struct Packing {
+    packed: bool,
+    stack: PackStack,
+}
+
+impl Packing {
+    fn join(a: Option<Self>, b: Option<Self>) -> Option<Self> {
+        match (a, b) {
+            (Some(left), Some(right)) => Some(Self {
+                packed: left.packed || right.packed,
+                stack: if left.stack == right.stack {
+                    left.stack
+                } else {
+                    PackStack::Unknown
+                },
+            }),
+            _ => a.or(b),
+        }
+    }
+
+    fn apply(&mut self, inner: &str, saved: &mut Vec<Self>) {
+        let mut args = inner.split(',').map(str::trim);
+        let limit = |n: &str| !matches!(n, "" | "0" | "8");
+        match args.next().unwrap_or_default() {
+            "push" => {
+                saved.push(*self);
+                self.stack = PackStack::Saved(saved.len() - 1);
+                if let Some(n) = args.next_back() {
+                    self.packed = limit(n);
+                }
+            }
+            "pop" => {
+                match self.stack {
+                    PackStack::Saved(i) => *self = saved[i],
+                    PackStack::Empty => {}
+                    PackStack::Unknown => self.packed = true,
+                }
+                if let Some(n) = args.next_back() {
+                    if n.parse::<usize>().is_ok() {
+                        self.packed = limit(n);
+                    } else {
+                        self.stack = PackStack::Unknown;
+                        self.packed = true;
+                    }
+                }
+            }
+            n => self.packed = limit(n),
+        }
+    }
+}
+
+struct PackBranch {
+    // None means that no execution reaches this alternative.
+    remaining: Option<Packing>,
+    completed: Option<Packing>,
+}
+
+/// Byte ranges where any feasible build can give a record a packed layout.
+fn pragma_pack_ranges(source: &str) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    let mut active = Some(Packing::default());
+    let mut saved = Vec::new();
+    let mut branches: Vec<PackBranch> = Vec::new();
+    let mut start = None;
+    let mut offset = 0;
+    // C splices physical lines before recognizing comments and directives. Keep
+    // the original byte ends for tree-sitter even when a macro spans many lines.
+    let mut logical = String::with_capacity(source.len());
+    let mut ends = Vec::new();
+    let mut pos = 0;
+    for line in source.split_inclusive('\n') {
+        pos += line.len();
+        if let Some(part) = line
+            .strip_suffix("\\\r\n")
+            .or_else(|| line.strip_suffix("\\\n"))
+        {
+            logical.push_str(part);
+        } else {
+            logical.push_str(line);
+            ends.push(pos);
+        }
+    }
+    let code = super::effects::blank(super::Lang::C, &logical);
+    for (line, end) in code
+        .split_inclusive('\n')
+        .zip(ends.into_iter().chain([source.len()]))
+    {
         let Some(directive) = line.trim_start().strip_prefix('#') else {
-            return !self.inactive;
+            offset = end;
+            continue;
         };
         let directive = directive.trim_start();
         let (kind, expr) = directive.split_at(
@@ -805,75 +894,50 @@ impl PreprocessorBranches {
                 .find(|c: char| !c.is_ascii_alphabetic())
                 .unwrap_or(directive.len()),
         );
-        let condition = match expr.trim() {
-            "0" | "(0)" => Some(false),
-            "1" | "(1)" => Some(true),
+        let condition = match (kind, expr.trim()) {
+            ("if" | "elif", "0" | "(0)") => Some(false),
+            ("if" | "elif", "1" | "(1)") | ("else", _) => Some(true),
             _ => None,
         };
         match kind {
             "if" | "ifdef" | "ifndef" => {
-                self.stack.push((self.inactive, condition == Some(true)));
-                self.inactive |= condition == Some(false);
+                branches.push(PackBranch {
+                    remaining: active.filter(|_| condition != Some(true)),
+                    completed: None,
+                });
+                active = active.filter(|_| condition != Some(false));
             }
             "elif" | "else" => {
-                if let Some((parent, taken)) = self.stack.last_mut() {
-                    self.inactive =
-                        *parent || *taken || (kind == "elif" && condition == Some(false));
-                    *taken |= kind == "else" || condition == Some(true);
-                }
-            }
-            "endif" => self.inactive = self.stack.pop().is_some_and(|(parent, _)| parent),
-            _ => {}
-        }
-        !self.inactive
-    }
-}
-
-/// Byte ranges where `#pragma pack` gives records a layout of their own: from the directive
-/// that sets a non-default alignment to the one that restores it.
-fn pragma_pack_ranges(source: &str) -> Vec<(usize, usize)> {
-    let mut ranges = Vec::new();
-    let mut current = 8usize;
-    let mut stack: Vec<usize> = Vec::new();
-    let mut start: Option<usize> = None;
-    let mut offset = 0usize;
-    // Keep byte positions aligned with tree-sitter, including multi-line comments.
-    let code = super::effects::blank(super::Lang::C, source);
-    let mut branches = PreprocessorBranches::default();
-    for line in code.split_inclusive('\n') {
-        let end = offset + line.len();
-        if !branches.enabled(line) {
-            offset = end;
-            continue;
-        }
-        if let Some(inner) = line
-            .trim_start()
-            .strip_prefix('#')
-            .and_then(|s| s.trim_start().strip_prefix("pragma"))
-            .and_then(|s| s.trim_start().strip_prefix("pack"))
-            .and_then(|s| s.trim_start().strip_prefix('('))
-            .and_then(|s| s.split_once(')'))
-            .map(|(args, _)| args.trim())
-        {
-            let before = current;
-            let mut args = inner.split(',').map(str::trim);
-            match args.next().unwrap_or_default() {
-                "push" => {
-                    stack.push(current);
-                    if let Some(n) = args.next_back().and_then(|s| s.parse::<usize>().ok()) {
-                        current = n;
+                if let Some(frame) = branches.last_mut() {
+                    frame.completed = Packing::join(frame.completed, active);
+                    active = frame.remaining.filter(|_| condition != Some(false));
+                    if condition == Some(true) {
+                        frame.remaining = None;
                     }
                 }
-                "pop" => current = stack.pop().unwrap_or(8),
-                "" | "0" => current = 8,
-                n => current = n.parse().unwrap_or(1),
             }
-            if before == 8 && current != 8 {
-                start = Some(end);
-            } else if before != 8
-                && current == 8
-                && let Some(from) = start.take()
-            {
+            "endif" => {
+                if let Some(frame) = branches.pop() {
+                    active = Packing::join(active, Packing::join(frame.completed, frame.remaining));
+                }
+            }
+            "pragma" => {
+                if let Some(state) = active.as_mut()
+                    && let Some((inner, _)) = expr
+                        .trim_start()
+                        .strip_prefix("pack")
+                        .and_then(|s| s.trim_start().strip_prefix('('))
+                        .and_then(|s| s.split_once(')'))
+                {
+                    state.apply(inner.trim(), &mut saved);
+                }
+            }
+            _ => {}
+        }
+        if let Some(state) = active {
+            if state.packed {
+                start.get_or_insert(end);
+            } else if let Some(from) = start.take() {
                 ranges.push((from, offset));
             }
         }
@@ -2300,6 +2364,54 @@ int same(struct T p) { struct T { int x; }; return p.x; }
             assert!(!layouts.contains_key(name));
             assert!(refused[name].contains("different fields"));
         }
+    }
+
+    #[test]
+    fn pack_state_is_joined_across_feasible_branches() {
+        for directives in [
+            "#if FEATURE\n#pragma pack(push, 1)\n#else\n#pragma pack(pop)\n#endif",
+            "#ifdef A\n#if B\n#pragma pack(1)\n#endif\n#elif 0\n#pragma pack()\n#endif",
+            "#pragma pack(2)\n#if FEATURE\n#pragma pack()\n#endif",
+            "#if FEATURE\n#pragma pack(1)\n#pragma pack(push, 8)\n#else\n#pragma pack(push, 8)\n#endif\n#pragma pack(pop)",
+        ] {
+            let src = format!(
+                "{directives}\nstruct S {{ char c; int n; }};\n#pragma pack()\nstruct T {{ int n; }};"
+            );
+            let ranges = pragma_pack_ranges(&src);
+            let packed = |s| {
+                ranges
+                    .iter()
+                    .any(|&(lo, hi)| (lo..hi).contains(&src.find(s).unwrap()))
+            };
+            assert!(packed("struct S"), "{src}");
+            assert!(!packed("struct T"), "{src}");
+        }
+        for directives in [
+            "#if 0\n#pragma pack(1)\n#endif",
+            "#if FEATURE\n#pragma pack(push, 1)\n#pragma pack(pop)\n#else\n#pragma pack()\n#endif",
+            "#if 1\n#pragma pack()\n#elif FEATURE\n#pragma pack(1)\n#endif",
+        ] {
+            let src = format!("{directives}\nstruct S {{char c; int n;}};");
+            assert!(
+                !pragma_pack_ranges(&src)
+                    .iter()
+                    .any(|&(lo, hi)| (lo..hi).contains(&src.find("struct S").unwrap()))
+            );
+        }
+    }
+
+    #[test]
+    fn splice_before_classifying_c_directives_and_keep_original_offsets() {
+        for eol in ["\n", "\r\n"] {
+            let src = "#define X \\\n#if 0\n#pragma pa\\\nck(1)\nstruct S { char c; int n; };\n#pragma pack()\n".replace('\n',eol);
+            let ranges = pragma_pack_ranges(&src);
+            assert_eq!(
+                ranges,
+                [(src.find("struct S").unwrap(), src.rfind("#pragma").unwrap())]
+            );
+        }
+        assert!(pragma_pack_ranges("// comment \\\n#pragma pack(1)\nstruct T {};").is_empty());
+        assert!(pragma_pack_ranges("#if \\\n0\n#pragma pack(1)\n#endif\nstruct T {};").is_empty());
     }
 
     #[test]

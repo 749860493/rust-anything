@@ -664,7 +664,9 @@ pub fn lib_rs(m: &Manifest, port: &str) -> String {
                         len_of(i)
                     ),
                     CKind::Out => format!("crate::__rust_anything_c_abi::out({name})"),
-                    CKind::OutPtr(_) => format!("{}_offset.as_mut()", p.name),
+                    CKind::OutPtr(_) => {
+                        format!("{}.as_mut()", shadow_local(f, format!("{}_offset", p.name)))
+                    }
                     CKind::Len(_) => return None,
                     CKind::Struct | CKind::Scalar => name,
                 })
@@ -689,7 +691,7 @@ pub fn lib_rs(m: &Manifest, port: &str) -> String {
             }
             None => call,
         };
-        let outptrs: Vec<(String, String, String)> = f
+        let outptrs: Vec<_> = f
             .params
             .iter()
             .filter_map(|p| match kind(p) {
@@ -706,7 +708,9 @@ pub fn lib_rs(m: &Manifest, port: &str) -> String {
                     } else {
                         format!("{base}.cast::<u8>()")
                     };
-                    Some((ident(&p.name), base, len))
+                    let offset = shadow_local(f, format!("{}_offset", p.name));
+                    let length = shadow_local(f, format!("{}_offset_len", p.name));
+                    Some((ident(&p.name), base, len, offset, length))
                 }
                 _ => None,
             })
@@ -716,25 +720,24 @@ pub fn lib_rs(m: &Manifest, port: &str) -> String {
         } else {
             let before: String = outptrs
                 .iter()
-                .map(|(name, base, len)| {
+                .map(|(name, base, len, offset, length)| {
                     format!(
-                        "let {id}_offset_len = if {name}.is_null() {{ 0 }} else {{ {len} }};\n    \
-                         let mut {id}_offset = crate::__rust_anything_c_abi::offset_in({name}, {base}, {id}_offset_len);\n    ",
-                        id = name.trim_start_matches("r#")
+                        "let {length} = if {name}.is_null() {{ 0 }} else {{ {len} }};\n    \
+                         let mut {offset} = crate::__rust_anything_c_abi::offset_in({name}, {base}, {length});\n    "
                     )
                 })
                 .collect();
             let after: String = outptrs
                 .iter()
-                .map(|(name, base, _)| {
+                .map(|(name, base, _, offset, length)| {
                     format!(
-                        "\n    crate::__rust_anything_c_abi::set_offset({name}, {base}, {id}_offset_len, {id}_offset);",
-                        id = name.trim_start_matches("r#")
+                        "\n    crate::__rust_anything_c_abi::set_offset({name}, {base}, {length}, {offset});"
                     )
                 })
                 .collect();
             if ret_type(f).is_some() {
-                format!("{before}let result = {body};{after}\n    result")
+                let result = shadow_local(f, "result".into());
+                format!("{before}let {result} = {body};{after}\n    {result}")
             } else {
                 format!("{before}{body};{after}")
             }
@@ -797,7 +800,7 @@ fn c_len_of(f: &ExportedFn, i: usize) -> String {
         )
 }
 
-/// A name for a local of the shadow wrapper: `want`, and then `_`s, until no parameter of `f` is
+/// A name for a local of the ABI or shadow wrapper: `want`, and then `_`s, until no parameter of `f` is
 /// spelled like it. The wrapper's locals share their scope with the parameters it takes, so a
 /// function with a parameter named `expected` would otherwise redeclare the wrapper's `expected`.
 fn shadow_local(f: &ExportedFn, want: String) -> String {

@@ -62,6 +62,12 @@ int strstart(const char *str, const char *pfx, const char **ptr)
     return !*pfx;
 }
 
+int pick(const char *s, const char **out, int out_offset_len, int out_offset)
+{
+    if (out) *out = s;
+    return out_offset_len ^ out_offset;
+}
+
 long parse_num(const char *s, char **end)
 {
     long v = 0;
@@ -137,6 +143,11 @@ pub fn strstart(
 pub fn skip(s: Option<&[u8]>, n: c_int) -> Option<usize> {
     let s = s?;
     usize::try_from(n).ok().filter(|&n| n <= s.len() + 1)
+}
+
+pub fn pick(_: Option<&[u8]>, out: Option<&mut Option<usize>>, out_offset_len: c_int, out_offset: c_int) -> c_int {
+    if let Some(ptr) = out { *ptr = Some(0); }
+    out_offset_len ^ out_offset
 }
 
 pub fn parse_num(s: Option<&[u8]>, end: Option<&mut Option<usize>>) -> c_long {
@@ -235,6 +246,7 @@ fn structs_by_value_and_pointers_into_strings_cross_the_c_bridge() {
     assert_eq!(f("mul_q").returns, rational);
     assert_eq!(f("scale").returns, "struct:struct point:double x,double y");
     assert_eq!(kinds("strstart"), ["string", "string", "outptr:0"]);
+    assert_eq!(kinds("pick").len(), 4);
     assert_eq!(kinds("parse_num"), ["string", "outptr:0"]);
     assert!(
         manifest.exports.iter().all(|f| f.name != "held"),
@@ -269,6 +281,9 @@ fn structs_by_value_and_pointers_into_strings_cross_the_c_bridge() {
 fn writable_slot_beyond_nul() {
     use __rust_anything_c_abi::{offset_in, set_offset};
     let backing = [0u8; 16];
+    let mut out = std::ptr::null();
+    assert_eq!(pick(backing.as_ptr().cast(), &mut out, 23, 7), 16);
+    assert_eq!(out, backing.as_ptr().cast());
     let base = backing.as_ptr();
     let mut slot = base.wrapping_add(8);
     let mut state = offset_in(&mut slot, base, 3);
@@ -387,7 +402,11 @@ fn writable_slot_beyond_nul() {
         node_args: &[],
     })
     .unwrap();
-    assert_eq!(rows.len(), 5, "every function benchmarked");
+    assert_eq!(
+        rows.len(),
+        manifest.exports.len(),
+        "every function benchmarked"
+    );
 
     let gate = rust_anything::gate::gate(&dir, &[]).unwrap();
     assert!(gate.passed, "{:?}", gate.checks);

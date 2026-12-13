@@ -2,7 +2,7 @@
 //! static` methods of public classes with Java types mapped into the TS-like type dialect.
 //! A unit is a package (a folder).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use anyhow::Result;
@@ -909,8 +909,8 @@ fn type_is_public(node: Node<'_>, source: &str, implicit_public: bool) -> bool {
 /// A nested method can read a private static field of its enclosing class.
 struct FieldScope {
     owner: String,
-    declared: Vec<String>,
-    stateful: Vec<String>,
+    declared: HashSet<String>,
+    stateful: HashSet<String>,
 }
 
 fn visit_type(
@@ -964,8 +964,6 @@ fn visit_type(
             members.push(child);
         }
     }
-    let mut fields = static_mutable_fields(&members, source);
-    fields.extend(effectful_static_fields(&members, source, &class_name));
     let declared = members
         .iter()
         .filter(|m| matches!(m.kind(), "field_declaration" | "constant_declaration"))
@@ -977,8 +975,11 @@ fn visit_type(
     scopes.push(FieldScope {
         owner: qualified.clone(),
         declared,
-        stateful: fields,
+        stateful: static_mutable_fields(&members, source)
+            .into_iter()
+            .collect(),
     });
+    mark_effectful_static_fields(&members, source, &class_name, scopes);
     for method in members {
         if matches!(
             method.kind(),
@@ -1108,16 +1109,33 @@ fn visit_type(
     scopes.pop();
 }
 
-/// The names of a class body's static fields whose initializer reads the machine: the clock,
-/// the environment, a singleton or the default locale. `reads_static_field` blocks a method
-/// that reads one even when the field is `final`: a port would copy the value the recording
-/// machine happened to have, while the original reads its own at load.
-fn effectful_static_fields(members: &[Node], source: &str, class: &str) -> Vec<String> {
-    let effectful = |value: Node| {
-        super::effects::function_reason(super::Lang::Java, &[], text(value, source)).is_some()
+/// Build reverse edges for static field reads. A final field that copies an
+/// environment value, a singleton, or another affected field also holds state.
+/// Process each affected name once, independent of declaration order.
+fn mark_effectful_static_fields<'a>(
+    members: &[Node],
+    source: &'a str,
+    class: &str,
+    scopes: &mut [FieldScope],
+) {
+    let own = scopes.len() - 1;
+    let mut dependents: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut pending = Vec::new();
+    let mut record = |name: &'a str, value: Node, locals: &[(&str, std::ops::Range<usize>)]| {
+        if super::effects::function_reason(super::Lang::Java, &[], text(value, source)).is_some()
             || super::reads_singleton(&calls(value, source, class)).is_some()
+        {
+            pending.push(name);
+            return;
+        }
+        for (owner, read) in field_reads(value, source, scopes, locals) {
+            if scopes[owner].stateful.contains(read) {
+                pending.push(name);
+            } else if owner == own {
+                dependents.entry(read).or_default().push(name);
+            }
+        }
     };
-    let mut out = Vec::new();
     for &field in members {
         if !matches!(field.kind(), "field_declaration" | "constant_declaration") {
             continue;
@@ -1143,9 +1161,7 @@ fn effectful_static_fields(members: &[Node], source: &str, class: &str) -> Vec<S
             ) else {
                 continue;
             };
-            if effectful(value) {
-                out.push(text(name, source).to_string());
-            }
+            record(text(name, source), value, &java_locals(value, source));
         }
     }
     // `static { START = System.currentTimeMillis(); }` initializes a blank final field,
@@ -1154,24 +1170,7 @@ fn effectful_static_fields(members: &[Node], source: &str, class: &str) -> Vec<S
         if initializer.kind() != "static_initializer" {
             continue;
         }
-        // A declaration hides its field from that position to the end of its own block.
-        // A local inside a preceding nested block no longer shadows a later assignment.
-        let mut locals = Vec::new();
-        syntax::walk(initializer, |node| {
-            if node.kind() != "local_variable_declaration" {
-                return;
-            }
-            for declarator in named_children(node) {
-                if declarator.kind() == "variable_declarator"
-                    && let Some(name) = declarator.child_by_field_name("name")
-                {
-                    let end = node
-                        .parent()
-                        .map_or(node.end_byte(), |block| block.end_byte());
-                    locals.push((text(name, source), name.start_byte()..end));
-                }
-            }
-        });
+        let locals = java_locals(initializer, source);
         syntax::walk(initializer, |node| {
             if node.kind() != "assignment_expression" {
                 return;
@@ -1194,13 +1193,19 @@ fn effectful_static_fields(members: &[Node], source: &str, class: &str) -> Vec<S
                     .chars()
                     .next()
                     .is_some_and(|c| c.is_alphabetic() || c == '_')
-                && effectful(value)
+                && scopes[own].declared.contains(name)
             {
-                out.push(name.to_string());
+                record(name, value, &locals);
             }
         });
     }
-    out
+    while let Some(name) = pending.pop() {
+        if scopes[own].stateful.insert(name.to_owned())
+            && let Some(next) = dependents.remove(name)
+        {
+            pending.extend(next);
+        }
+    }
 }
 
 /// Whether a field declaration is `static` and not `final`.
@@ -1237,6 +1242,15 @@ fn reads_static_field(method: Node, source: &str, scopes: &[FieldScope]) -> Opti
     if scopes.iter().all(|scope| scope.stateful.is_empty()) {
         return None;
     }
+    let body = method.child_by_field_name("body")?;
+    let locals = java_locals(method, source);
+    field_reads(body, source, scopes, &locals)
+        .into_iter()
+        .find(|(owner, name)| scopes[*owner].stateful.contains(*name))
+        .map(|(_, name)| super::reads_app_state(&format!("the static field `{name}`")))
+}
+
+fn java_locals<'a>(method: Node, source: &'a str) -> Vec<(&'a str, std::ops::Range<usize>)> {
     let mut locals = Vec::new();
     syntax::walk(method, |node| match node.kind() {
         "lambda_expression" => {
@@ -1248,10 +1262,16 @@ fn reads_static_field(method: Node, source: &str, scopes: &[FieldScope]) -> Opti
                 });
             }
         }
-        "formal_parameter"
-        | "catch_formal_parameter"
-        | "variable_declarator"
-        | "enhanced_for_statement" => {
+        "enhanced_for_statement" => {
+            // The iterable is evaluated before the loop variable enters scope.
+            if let (Some(name), Some(body)) = (
+                node.child_by_field_name("name"),
+                node.child_by_field_name("body"),
+            ) {
+                locals.push((text(name, source), body.byte_range()));
+            }
+        }
+        "formal_parameter" | "catch_formal_parameter" | "variable_declarator" => {
             let Some(name) = node.child_by_field_name("name") else {
                 return;
             };
@@ -1272,16 +1292,21 @@ fn reads_static_field(method: Node, source: &str, scopes: &[FieldScope]) -> Opti
         }
         _ => {}
     });
-    let body = method.child_by_field_name("body")?;
-    let mut hit = None;
+    locals
+}
+
+fn field_reads<'a>(
+    body: Node,
+    source: &'a str,
+    scopes: &[FieldScope],
+    locals: &[(&str, std::ops::Range<usize>)],
+) -> Vec<(usize, &'a str)> {
+    let mut reads = Vec::new();
     syntax::walk(body, |node| {
-        if hit.is_some() || node.kind() != "identifier" {
+        if node.kind() != "identifier" {
             return;
         }
         let name = text(node, source);
-        if !scopes.iter().any(|s| s.stateful.iter().any(|f| f == name)) {
-            return;
-        }
         let Some(parent) = node.parent() else {
             return;
         };
@@ -1292,7 +1317,7 @@ fn reads_static_field(method: Node, source: &str, scopes: &[FieldScope]) -> Opti
                 .any(|(n, range)| *n == id && range.contains(&node.start_byte()))
         };
         let scope = match parent.kind() {
-            "method_invocation" if is("name") => return,
+            "method_invocation" | "enhanced_for_statement" if is("name") => return,
             "field_access" if is("field") => {
                 let Some(object) = parent.child_by_field_name("object") else {
                     return;
@@ -1302,9 +1327,9 @@ fn reads_static_field(method: Node, source: &str, scopes: &[FieldScope]) -> Opti
                     return;
                 }
                 if owner == "this" {
-                    scopes.last()
+                    scopes.len().checked_sub(1)
                 } else {
-                    scopes.iter().rev().find(|s| {
+                    scopes.iter().rposition(|s| {
                         s.owner == owner
                             || s.owner
                                 .strip_suffix(owner)
@@ -1313,18 +1338,15 @@ fn reads_static_field(method: Node, source: &str, scopes: &[FieldScope]) -> Opti
                 }
             }
             _ if local(name) => return,
-            _ => scopes
-                .iter()
-                .rev()
-                .find(|s| s.declared.iter().any(|f| f == name)),
+            _ => scopes.iter().rposition(|s| s.declared.contains(name)),
         };
-        if scope.is_some_and(|s| s.stateful.iter().any(|f| f == name)) {
-            hit = Some(super::reads_app_state(&format!(
-                "the static field `{name}`"
-            )));
+        if let Some(owner) = scope
+            && scopes[owner].declared.contains(name)
+        {
+            reads.push((owner, name));
         }
     });
-    hit
+    reads
 }
 
 /// The methods a body of `class` calls, as `Owner.name`: `class.name` for an unqualified call,
@@ -2280,6 +2302,45 @@ public class Outer {
                     .is_some_and(|b| b.contains("static field"))
             );
         }
+    }
+
+    #[test]
+    fn static_initializer_chains_propagate_state_but_not_literals() {
+        for source in [
+            "public interface T { int VALUE=Registry.getInstance().value(); int COPY=VALUE; int LAST=T.COPY+1; static int read(){return LAST;} static int clean(){return TWO;} int ONE=1; int TWO=ONE+1; }",
+            "public class T { static final int LAST=T.COPY; static final int COPY=T.VALUE; static final int VALUE=Registry.getInstance().value(); public static int read(){return LAST;} public static int clean(){return TWO;} static final int ONE=1, TWO=ONE+1; }",
+            "public class T { static final int VALUE=Registry.getInstance().value(); static final int COPY; static final int TWO; static { COPY=VALUE; int VALUE=1; TWO=VALUE+1; } public static int read(){return COPY;} public static int clean(){return TWO;} }",
+        ] {
+            let fns = exports("T.java", source);
+            assert!(
+                fns[0]
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|b| b.contains("static field")),
+                "{fns:?}"
+            );
+            assert_eq!(fns[1].blocker, None, "{fns:?}");
+        }
+    }
+
+    #[test]
+    fn enhanced_for_resolves_the_iterable_before_binding_the_variable() {
+        let source = r#"public class Outer {
+            private static int[] items;
+            public static class Inner {
+                public static int read(){int total=0; for (int items : items) total+=items; return total;}
+                public static int clean(int[] input){int total=0; for (int items : input) {total+=items;} return total;}
+            }
+        }"#;
+        let fns = exports("Outer.java", source);
+        assert!(
+            fns[0]
+                .blocker
+                .as_deref()
+                .is_some_and(|b| b.contains("static field")),
+            "{fns:?}"
+        );
+        assert_eq!(fns[1].blocker, None, "{fns:?}");
     }
 
     #[test]

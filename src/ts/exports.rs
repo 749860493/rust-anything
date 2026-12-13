@@ -583,7 +583,7 @@ fn functions(path: &str, source: &str, declarations: bool) -> Vec<ExportedFn> {
         } else {
             None
         };
-        let (mutates, prints) = observed_effects(crate::lang::Lang::Ts, &params, &code);
+        let (mutates, prints) = observed_ts_effects(&params, &f.params, &code);
         Some(ExportedFn {
             mutates,
             prints,
@@ -643,7 +643,7 @@ fn functions(path: &str, source: &str, declarations: bool) -> Vec<ExportedFn> {
                 is_generator,
                 block_body,
             );
-            let (mutates, prints) = observed_effects(crate::lang::Lang::Ts, &params, &code);
+            let (mutates, prints) = observed_ts_effects(&params, fn_params, &code);
             Some(ExportedFn {
                 mutates,
                 prints,
@@ -856,6 +856,45 @@ fn effect_names<'a>(params: &'a [Param], bindings: &FormalParameters) -> Vec<&'a
         names.push("process");
     }
     names
+}
+
+/// A write through any destructured binding changes its parent wire argument.
+/// Report each wire name once, in parameter order, even for nested patterns.
+fn observed_ts_effects(
+    params: &[Param],
+    bindings: &FormalParameters,
+    code: &str,
+) -> (Vec<String>, bool) {
+    let lang = crate::lang::Lang::Ts;
+    if bindings
+        .items
+        .iter()
+        .all(|b| matches!(b.pattern, BindingPattern::BindingIdentifier(_)))
+    {
+        return observed_effects(lang, params, code);
+    }
+    let mut names = Vec::new();
+    let mut owners = Vec::new();
+    for (param, binding) in params.iter().zip(&bindings.items) {
+        if matches!(
+            param.ts_type.as_str(),
+            "string" | "number" | "boolean" | "bigint"
+        ) {
+            continue;
+        }
+        for id in binding.pattern.get_binding_identifiers() {
+            names.push(id.name.as_str());
+            owners.push(&param.name);
+        }
+    }
+    let seen = crate::lang::effects::observed(lang, &names, code);
+    let mut mutates = Vec::new();
+    for (binding, owner) in names.into_iter().zip(owners) {
+        if mutates.last() != Some(owner) && seen.mutates.iter().any(|s| s == binding) {
+            mutates.push(owner.clone());
+        }
+    }
+    (mutates, seen.prints)
 }
 
 fn effect_blocker(params: &[Param], bindings: &FormalParameters, code: &str) -> Option<String> {
@@ -1616,6 +1655,27 @@ mod tests {
             let found = exported_functions("a.ts", source);
             assert!(found[0].warnings.is_empty(), "{source}");
         }
+    }
+
+    #[test]
+    fn destructured_writes_use_one_wire_name_per_argument() {
+        let found = exported_functions(
+            "a.ts",
+            r#"
+            export function update({process}: {process: {argv0: string}}): number {
+                process.argv0 = "new"; return 1;
+            }
+            export const edit = (x: number[], {payload: {item: process, other}}: any): number => {
+                other.push(2); process.argv0 = "new"; x.push(1); return 2;
+            };
+            export function read({process}: {process: {argv0: string}}): string {return process.argv0}
+        "#,
+        );
+        assert_eq!(found[0].blocker, None);
+        assert_eq!(found[0].mutates, ["arg0"]);
+        assert_eq!(found[1].mutates, ["x", "arg1"]);
+        assert_eq!(found[2].blocker, None);
+        assert!(found[2].mutates.is_empty());
     }
 
     #[test]

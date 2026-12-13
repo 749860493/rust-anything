@@ -1439,15 +1439,18 @@ fn find_all_in_prefix<'a>(
                 && rest.strip_prefix("stdout").is_some_and(|s| {
                     let suffix = s.trim_start();
                     suffix.starts_with("<<")
-                        || [".puts", ".print", ".printf", ".write", ".putc"]
-                            .iter()
-                            .any(|method| {
-                                suffix.strip_prefix(method).is_some_and(|args| {
-                                    args.is_empty()
-                                        || args.starts_with(char::is_whitespace)
-                                        || args.starts_with(['(', ';', ')'])
+                        || suffix.strip_prefix('.').is_some_and(|tail| {
+                            let call = tail.trim_start();
+                            ["puts", "print", "printf", "write", "putc"]
+                                .iter()
+                                .any(|method| {
+                                    call.strip_prefix(method).is_some_and(|args| {
+                                        args.is_empty()
+                                            || args.starts_with(char::is_whitespace)
+                                            || args.starts_with(['(', ';', ')'])
+                                    })
                                 })
-                            })
+                        })
                 });
             ((!continues || needle.starts_with('$'))
                 && !captured_write
@@ -6358,6 +6361,11 @@ end
             "$stdout.print x",
             "$stdout << x",
             "$stdout.write(x)",
+            "$stdout. puts(x)",
+            "$stdout . print x",
+            "$stdout.\tprintf(x)",
+            "$stdout. write(x)",
+            "$stdout. putc(x)",
         ] {
             assert_eq!(function_reason(Lang::Ruby, &["x"], code), None, "{code}");
             assert!(observed(Lang::Ruby, &["x"], code).prints, "{code}");
@@ -6366,6 +6374,8 @@ end
             "$stdout = x",
             "$stdout",
             "$stdout_orig.puts(x)",
+            "$stdout. puts_more(x)",
+            "$stdout. read(x)",
             "$stderr.puts(x)",
             "$stdout.puts(x); $counter",
         ] {
