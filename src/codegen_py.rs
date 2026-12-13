@@ -570,8 +570,52 @@ def make(rebuild):
             Some(PyErr::from_value(value))
         })
     }
+    /// The unit's own class for a bare name: a recorded `ParseError: text` names the class the
+    /// unit raises, and only falls back to a builtin when the unit has no class of that name.
+    /// Without this, a `class TypeError` in the unit was raised as `builtins.TypeError`, and a
+    /// caller's `except TypeError` caught the builtin instead of the class the original raises.
+    fn unit_error(kind: &str, text: &str) -> Option<PyErr> {
+        if kind.contains('.') {
+            return None;
+        }
+        Python::attach(|py| {
+            const ORIGINAL_PACKAGES: &[&str] = &ORIGINAL_PACKAGES_LIST;
+            let modules = py.import("sys").ok()?.getattr("modules").ok()?;
+            for package in ORIGINAL_PACKAGES {
+                // The original may not be imported yet: import it, as a dotted recorded name does.
+                let module = match modules.get_item(*package) {
+                    Ok(module) => module,
+                    Err(_) => match py.import(*package) {
+                        Ok(module) => module.into_any(),
+                        Err(_) => continue,
+                    },
+                };
+                let Ok(class) = module.getattr(kind) else {
+                    continue;
+                };
+                let Ok(class) = class.cast_into::<pyo3::types::PyType>() else {
+                    continue;
+                };
+                if !class.is_subclass_of::<pyo3::exceptions::PyException>().ok()? {
+                    continue;
+                }
+                let value = match class.call1((text,)) {
+                    Ok(value) if value.is_instance(&class).ok()? => value,
+                    _ => match without_init(py, &class, text) {
+                        Some(value) => value,
+                        None => continue,
+                    },
+                };
+                return Some(PyErr::from_value(value));
+            }
+            None
+        })
+    }
     let (kind, text) = message.split_once(": ").unwrap_or(("", message.as_str()));
     let text = text.to_string();
+    if let Some(error) = unit_error(kind, &text) {
+        return error;
+    }
     match kind {
         "TypeError" => e::PyTypeError::new_err(text),
         "KeyError" => key_error(text),

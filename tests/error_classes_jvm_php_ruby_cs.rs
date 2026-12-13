@@ -760,3 +760,66 @@ fn ruby_ports_raise_classes_whose_initialize_takes_other_arguments() {
         "{report:#}"
     );
 }
+
+/// A port of a Python unit that raises the unit's own class must raise that class, not a builtin
+/// with the same name: `ParseError` is not `builtins.ParseError`, and a unit's `TypeError` is not
+/// `builtins.TypeError`. Without resolving the bare recorded name against the unit's package,
+/// the port raised `ValueError` for one and `builtins.TypeError` for the other.
+#[test]
+fn python_ports_raise_the_units_own_exception_class() {
+    let Some(python) = common::python() else {
+        return;
+    };
+    let root = project(
+        "py-own-error",
+        &[
+            (
+                "pyproject.toml",
+                "[project]\nname = \"parse\"\nversion = \"0.1.0\"\n",
+            ),
+            (
+                "parse/__init__.py",
+                "class ParseError(ValueError):\n    pass\n\n\n\
+                 class TypeError(Exception):\n    pass\n\n\n\
+                 def parse(s: str) -> int:\n    \
+                 if s == \"}\":\n        raise ParseError(\"unexpected }\")\n    \
+                 if s == \"!\":\n        raise TypeError(\"own type\")\n    \
+                 return len(s)\n",
+            ),
+        ],
+    );
+    let dir = bridged(&root, "parse/", None, "parse-own-error-rs", false);
+    port_with(
+        &dir,
+        "if s == \"}\" {\n        return Err(\"ParseError: unexpected }\".into());\n    }\n    \
+         if s == \"!\" {\n        return Err(\"TypeError: own type\".into());\n    }\n    \
+         Ok(s.chars().count() as i64)",
+    );
+    let report = record_and_diff(
+        &dir,
+        "{\"fn\": \"parse\", \"args\": [\"}\"]}\n{\"fn\": \"parse\", \"args\": [\"!\"]}\n\
+         {\"fn\": \"parse\", \"args\": [\"ab\"]}\n",
+    );
+    assert_eq!(
+        (report["passed"].as_u64(), report["failed"].as_u64()),
+        (Some(3), Some(0)),
+        "{report:#}"
+    );
+    // `diff` compares classes by name, so a builtin-collision bug would still look exact: ask the
+    // module which class it raised.
+    let script = format!(
+        "import sys\nsys.path[:0] = [{:?}, {:?}]\nimport parse_own_error_rs as m\n\
+         for arg in (\"}}\", \"!\"):\n    try:\n        m.parse(arg)\n    \
+         except BaseException as error:\n        print(type(error).__module__, type(error).__name__)\n",
+        dir.join("python"),
+        &root.0,
+    );
+    let out = Command::new(python).arg("-c").arg(script).output().unwrap();
+    succeeded(&out);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "parse ParseError\nparse TypeError",
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
