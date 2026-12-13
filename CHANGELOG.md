@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `app capture` traces requests to one running loopback HTTP server. Use `--save-cases` with
+  synthetic data to save plaintext replay cases in a separate directory. The default trace
+  omits URLs, headers and bodies.
+- The [Pro example](https://rustanything.ai/pro#lookup) now includes a saved MCP lookup
+  and an independent, reproducible Axios and Reqwest status comparison.
+
 - `app replay --case` reports the selection alongside the result. Incomplete fallback logs
   now give `fallback: null` and a `partial_fallback` breakdown. Packaging and lift report
   missing evidence, and library fallback counts identify exports. Small nonzero rates

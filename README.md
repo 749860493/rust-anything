@@ -137,6 +137,12 @@ For a single unit, `bridge` creates the Rust crate and its bindings. Run `record
   </picture>
 </p>
 
+**Only have the original server?** [Capture local HTTP traffic](docs/whole-apps.md#capture-http-traffic-from-one-server) before writing Rust. This records timings, status codes and body sizes. Add `--save-cases` only for synthetic test data to save plaintext requests and responses for replay.
+
+```sh
+rust-anything app capture --upstream 127.0.0.1:3000 --listen 8080 --out trace-01
+```
+
 For a CLI or server, `app record` captures real interactions. Include the side effects you care about, such as [webhooks, mail or database changes](docs/whole-apps.md#side-effects-email-webhooks-and-databases). `app front-door` lets Rust handle some requests and forward the rest. Use `app replay` to track both matches and fallbacks as you migrate each route.
 
 Run `rust-anything obligations . --check` to find gaps and review any proposed waivers. Once replay passes with zero fallbacks and each unit passes its gate, `app lift` can produce a standalone Rust app. [Whole-app guide](docs/whole-apps.md) · [Rollout and rollback](docs/rollout.md) · [Limits of verification](docs/how-it-works.md#what-it-cant-catch)
@@ -190,6 +196,7 @@ Shopify did not use Rust Anything. It is the same approach, packaged for your ap
 | `rust-anything selftest` | Plant wrong ports in a scratch folder and check that `diff` and `gate` refuse each |
 | `rust-anything enable` / `disable <crate>` | Switch callers to Rust, or back |
 | `rust-anything report <crate>` | `REPORT.md` and a card for a pull request |
+| `rust-anything app capture` | Trace one local server and optionally save HTTP cases for replay |
 | `rust-anything app record` / `front-door` / `wire` / `replay` / `lift` / `drift` | Port a whole CLI or server |
 | `rust-anything obligations <repo>` | What the original offers, and with `--check` what still blocks `app lift` |
 | `rust-anything result <id>` | Read part of a result too large to give whole (`--detail summary` or `auto` keeps it), by JSON pointer, `--match` and pages |

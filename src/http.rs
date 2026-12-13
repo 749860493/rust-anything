@@ -294,7 +294,7 @@ impl Req {
         }
     }
 
-    fn body_bytes(&self) -> Result<Option<Vec<u8>>> {
+    pub(crate) fn body_bytes(&self) -> Result<Option<Vec<u8>>> {
         if let Some(b64) = &self.body_base64 {
             Ok(Some(decode_base64_strict(b64)?))
         } else if let Some(text) = &self.body {
@@ -734,6 +734,15 @@ impl<R: TimedRead> TimedRead for Tee<R> {
 /// Sends `req` as `send` does, keeping the client's `Host`, and returns the parsed response with
 /// the bytes it came in, so a proxy can relay them unchanged.
 pub(crate) fn exchange(addr: SocketAddr, req: &Req, timeout: Duration) -> Result<(Resp, Vec<u8>)> {
+    exchange_with(addr, req, timeout, std::convert::identity)
+}
+
+pub(crate) fn exchange_with<R: TimedRead>(
+    addr: SocketAddr,
+    req: &Req,
+    timeout: Duration,
+    reader: impl FnOnce(TcpStream) -> R,
+) -> Result<(Resp, Vec<u8>)> {
     let host = req
         .headers
         .iter()
@@ -742,7 +751,7 @@ pub(crate) fn exchange(addr: SocketAddr, req: &Req, timeout: Duration) -> Result
     let deadline = Instant::now().checked_add(timeout);
     let stream = connect(addr, req, &host, timeout)?;
     let mut tee = Tee {
-        inner: stream,
+        inner: reader(stream),
         seen: Vec::new(),
     };
     let resp = read_response(&mut tee, req.method == "HEAD", deadline)?;
@@ -781,6 +790,7 @@ pub(crate) fn read_request<S: TimedRead + Write>(stream: &mut S) -> Result<Req> 
         bail!("not an HTTP request: `{line}`");
     };
     let path = match target.split_once("://") {
+        _ if target.starts_with('/') => target,
         Some((_, rest)) => rest.find('/').map_or("/", |i| &rest[i..]),
         None => target,
     };
@@ -1312,7 +1322,7 @@ fn run_all(
     Ok(out)
 }
 
-fn percent_decode(text: &str) -> String {
+pub(crate) fn percent_decode(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -2003,6 +2013,28 @@ fn table(entries: &BTreeMap<String, String>) -> Table {
         t[k.as_str()] = value(v.as_str());
     }
     t
+}
+
+/// A live capture has one observation. Never invent a wildcard from its body.
+pub(crate) fn write_capture(
+    dir: &Path,
+    name: &str,
+    req: &Req,
+    resp: &Resp,
+    norm: &Normalizers,
+) -> Result<()> {
+    let (headers, _, optional) = settle_headers(norm, &resp.headers, &resp.headers);
+    let binary = std::str::from_utf8(&resp.body).map_or(true, app::has_wildcard_text);
+    write_case(
+        dir,
+        name,
+        req,
+        resp.status,
+        &headers,
+        &optional,
+        &resp.body,
+        binary,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]

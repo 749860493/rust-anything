@@ -358,6 +358,60 @@ first recording run. Route evidence and front-door suggestions use that concrete
 replay resolves the template afresh. Existing tools that predate this recording format do
 not understand these bindings: use a version that supports flows to replay these cases.
 
+#### Capture HTTP traffic from one server
+
+You can start before you have a Rust build. Point `app capture` at a running local HTTP
+server you control. The proxy listens on IPv4 loopback and sends each request once to the
+original. A POST really writes, so use a disposable environment.
+
+```sh
+rust-anything app capture --upstream 127.0.0.1:3000 --listen 8080 --out trace-01
+```
+
+Send requests to `http://127.0.0.1:8080`. Stop with Ctrl-C or pass `--requests N` to end
+after N well-formed requests. Inspect `trace-01/trace.jsonl` as you go. It stores a sequence
+number, method category, status, request and response body sizes, elapsed milliseconds
+and outcome. It omits URLs, header values and payloads. An upstream failure returns 502 to
+the client and records a null upstream status. Use `--json` for a final machine-readable
+summary. The proxy prints its address on standard error.
+
+**Save replay cases only with synthetic data.** For example, start with a local server on
+port 3000, then run the first command in one terminal and the two curl commands in another.
+
+```sh
+rust-anything app capture --upstream 127.0.0.1:3000 --listen 8080 --out sample-01 --requests 2 --save-cases
+```
+
+```sh
+curl http://127.0.0.1:8080/items
+curl http://127.0.0.1:8080/missing
+```
+
+Inspect `sample-01/rust/app-cases/http/`. Each saved exchange has a TOML request and expected
+response status and headers, plus a `.body` file. The capture directory must be new. It gets a
+local `.gitignore` and owner-only directory permissions on Unix. It does not change your
+existing recordings. Replay starts the supplied build in the capture directory, so give it
+an absolute command path and make sure it listens on `PORT`.
+
+```sh
+rust-anything app replay sample-01 --build "node /absolute/path/to/server.js"
+```
+
+- `--save-cases` writes plaintext. Common credential markers in paths, headers and bodies,
+  encoded or non-UTF-8 payloads, protocol upgrades, unsupported methods and ambiguous header
+  wildcards cause the whole case to be omitted. These filters can miss personal data and
+  custom secrets. Use synthetic fixtures and review every file before sharing. The default
+  metadata trace is independent of these filters.
+- At a bounded stop, skipped cases or upstream failures give a nonzero exit. The client still
+  gets the original HTTP response for a skipped case. A recorded 404 or 500 is a valid exchange.
+  The replay denominator covers saved cases only. Compare it with the capture summary.
+- Capture takes one observation per request. It cannot detect nondeterminism or infer
+  dependencies on earlier responses. Replaying writes can repeat side effects. Use a scratch
+  database and `app record --http` with explicit flows when state needs to be reset or bound.
+- Use plain HTTP/1.x and a numeric loopback upstream. Messages are buffered, capped at 16 MiB
+  per direction including framing, and processed serially. TLS, upgrades and streaming are
+  outside this workflow. The default timeout is 30 seconds per read phase.
+
 #### Shadow live traffic
 
 Recorded cases cover what the docs, `--inputs` and traps thought of. `app shadow` checks a build
@@ -477,9 +531,8 @@ rebuild, since `app front-door` never overwrites an existing `rust/app`.
 | `across_lines` | *(written by `app record`)* | Recomputed when a saved normalizer can match a line break: the cases and outputs where one did, which the lifted `cargo test` skips. Absent in an older recording, which skips every case with a `[..]` |
 | `recorded` | *(written by `app record`)* | Tracks generated case names so stale cases are cleaned up on the next `app record` |
 
-Six of the seven are MCP tools: `app_record`, `app_replay`, `app_front_door`, `app_wire`, `app_lift`
-and `app_drift`. `app shadow` is CLI only: it holds a proxy open in front of two servers, so a call has
-nothing to return until the session ends.
+The MCP tools are `app_record`, `app_replay`, `app_front_door`, `app_wire`, `app_lift` and `app_drift`.
+`app capture` and `app shadow` run as CLI proxies until the session ends.
 
 ### Keep up with the original
 

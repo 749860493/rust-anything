@@ -20,7 +20,8 @@ macro_rules! say_raw {
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use rust_anything::{
-    analyze, app, app_shadow, bridge, drift, front_door, gate, harness, lift, mcp, report, shadow,
+    analyze, app, app_capture, app_shadow, bridge, drift, front_door, gate, harness, lift, mcp,
+    report, shadow,
 };
 
 #[derive(Parser)]
@@ -1193,6 +1194,32 @@ enum AppCmd {
         #[arg(long)]
         redact: bool,
         /// Print the machine-readable report as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Capture local HTTP traffic from one running app without a second build.
+    /// By default only method, status, body sizes and timing go to trace.jsonl.
+    Capture {
+        /// Local server, e.g. 127.0.0.1:3000. Plain HTTP only.
+        #[arg(long, value_name = "IP:PORT")]
+        upstream: std::net::SocketAddr,
+        /// New private output directory. Existing paths are never overwritten.
+        #[arg(long)]
+        out: PathBuf,
+        /// Listen on 127.0.0.1 on this port. The default picks a free port.
+        #[arg(long, default_value_t = 0)]
+        listen: u16,
+        /// Stop after N parsed requests. Otherwise run until Ctrl-C.
+        #[arg(long, value_name = "N")]
+        requests: Option<usize>,
+        /// Seconds allowed for each client request and upstream exchange.
+        #[arg(long, default_value_t = 30)]
+        timeout: u64,
+        /// Write replay cases in plaintext, including paths, headers and bodies.
+        /// Use only synthetic test data. Common credential markers cause a skip.
+        #[arg(long)]
+        save_cases: bool,
+        /// Print the final counts as JSON. The listening address goes to stderr.
         #[arg(long)]
         json: bool,
     },
@@ -3639,6 +3666,72 @@ fn run_app(command: AppCmd) -> Result<ExitCode> {
                 say_replay(&outcome);
             }
             if !outcome.failures.is_empty() {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+        AppCmd::Capture {
+            upstream,
+            out,
+            listen,
+            requests,
+            timeout,
+            save_cases,
+            json,
+        } => {
+            let outcome = app_capture::capture(
+                &app_capture::CaptureOptions {
+                    upstream,
+                    out: &out,
+                    listen,
+                    requests,
+                    timeout_secs: timeout,
+                    save_cases,
+                },
+                |event| match event {
+                    app_capture::Event::Listening(addr) => {
+                        eprintln!("Capturing on http://{addr}");
+                        if save_cases {
+                            eprintln!(
+                                "Saving plaintext cases. Use synthetic data only. Review before sharing or replaying."
+                            );
+                        }
+                    }
+                    app_capture::Event::Recorded(row) if !json => {
+                        let status = row
+                            .status
+                            .map_or_else(|| "upstream error".into(), |s| s.to_string());
+                        say!(
+                            "#{} {} {} ({} ms, {})",
+                            row.index,
+                            row.method,
+                            status,
+                            row.elapsed_ms,
+                            row.result
+                        );
+                    }
+                    _ => {}
+                },
+            )?;
+            if json {
+                say!("{}", serde_json::to_string_pretty(&outcome)?);
+            } else {
+                say!(
+                    "{}/{} responses, {} saved, {} skipped, {} upstream errors",
+                    outcome.responses,
+                    outcome.requests,
+                    outcome.saved,
+                    outcome.skipped,
+                    outcome.upstream_errors
+                );
+                say!("Trace: {}", outcome.trace.display());
+                if outcome.saved > 0 {
+                    say!(
+                        "Replay with rust-anything app replay {} --build '<server command>'",
+                        app::cli_path(&out)
+                    );
+                }
+            }
+            if outcome.upstream_errors > 0 || outcome.skipped > 0 {
                 return Ok(ExitCode::FAILURE);
             }
         }
