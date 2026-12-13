@@ -752,6 +752,9 @@ fn is_packed(node: Node, source: &str, ranges: &[(usize, usize)]) -> bool {
     let mut current = Some(node);
     for _ in 0..3 {
         let Some(n) = current else { break };
+        if n.kind() == "translation_unit" || n.kind() == "compound_statement" {
+            break;
+        }
         let written = text(n, source);
         if written.contains("__attribute__") && written.contains("packed") {
             return true;
@@ -778,34 +781,35 @@ fn pragma_pack_ranges(source: &str) -> Vec<(usize, usize)> {
     let mut offset = 0usize;
     for line in source.split_inclusive('\n') {
         let end = offset + line.len();
-        if let Some(rest) = line.trim_start().strip_prefix("#pragma pack") {
+        if let Some(inner) = line
+            .trim_start()
+            .strip_prefix('#')
+            .and_then(|s| s.trim_start().strip_prefix("pragma"))
+            .and_then(|s| s.trim_start().strip_prefix("pack"))
+            .and_then(|s| s.trim_start().strip_prefix('('))
+            .and_then(|s| s.split_once(')'))
+            .map(|(args, _)| args.trim())
+        {
             let before = current;
-            let inner = rest
-                .trim()
-                .strip_prefix('(')
-                .and_then(|r| r.strip_suffix(')'))
-                .map(str::trim)
-                .unwrap_or_default();
-            if let Some(n) = inner.strip_prefix("push") {
-                stack.push(current);
-                if let Some(n) = n.trim().strip_prefix(',').map(str::trim) {
-                    if let Ok(n) = n.parse::<usize>() {
+            let mut args = inner.split(',').map(str::trim);
+            match args.next().unwrap_or_default() {
+                "push" => {
+                    stack.push(current);
+                    if let Some(n) = args.next_back().and_then(|s| s.parse::<usize>().ok()) {
                         current = n;
                     }
                 }
-            } else if inner == "pop" {
-                current = stack.pop().unwrap_or(8);
-            } else if inner.is_empty() {
-                current = 8;
-            } else if let Ok(n) = inner.parse::<usize>() {
-                current = n;
+                "pop" => current = stack.pop().unwrap_or(8),
+                "" | "0" => current = 8,
+                n => current = n.parse().unwrap_or(1),
             }
             if before == 8 && current != 8 {
                 start = Some(end);
-            } else if before != 8 && current == 8 {
-                if let Some(from) = start.take() {
-                    ranges.push((from, offset));
-                }
+            } else if before != 8
+                && current == 8
+                && let Some(from) = start.take()
+            {
+                ranges.push((from, offset));
             }
         }
         offset = end;
@@ -895,12 +899,6 @@ fn is_integer(c_type: &str) -> bool {
     !c_type.contains('*') && scalar(c_type).is_some_and(|(d, ..)| d == "int")
 }
 
-/// Each parameter's dialect type, or why it cannot cross a drop-in bridge. Beyond scalars and
-/// `const char *` strings: a byte pointer followed by an integer is a buffer of that length
-/// (`bytes` when `const`, `buffer` when the function writes it; the length is `len:<index>`),
-/// a mutable pointer to a scalar is `out` (read and written by the function), a `char **` is
-/// `outptr:<index>` (the pointer it holds is kept as an offset from that `char` string or buffer
-/// parameter), and a struct of scalars is passed by value (see `struct_type`).
 /// The name an expression starts from, through casts, parentheses, fields, subscripts and
 /// pointer arithmetic: `((char *)b) + 1` starts from `b`.
 fn root_name(node: Node, source: &str) -> Option<String> {
@@ -915,10 +913,10 @@ fn root_name(node: Node, source: &str) -> Option<String> {
         "binary_expression" => node
             .child_by_field_name("left")
             .and_then(|n| root_name(n, source)),
-        "field_expression" | "subscript_expression" | "pointer_expression"
-        | "unary_expression" => node
-            .child_by_field_name("argument")
-            .and_then(|n| root_name(n, source)),
+        "field_expression" | "subscript_expression" | "pointer_expression" | "unary_expression" => {
+            node.child_by_field_name("argument")
+                .and_then(|n| root_name(n, source))
+        }
         _ => None,
     }
 }
@@ -938,40 +936,47 @@ fn declarator_name(node: Node, source: &str) -> Option<String> {
 /// Locals that hold a cursor into `base`: `const char *p = s;` then `p++`. A write from one of
 /// them is still a write into `base`.
 fn locals_from_base(body: Node, base: &str, source: &str) -> Vec<String> {
-    let mut locals: Vec<String> = Vec::new();
-    for _ in 0..4 {
+    // Require every assignment to a cursor to come from the same base. A single
+    // initialization from the base cannot justify a later reassignment from another input.
+    let mut writes = std::collections::BTreeMap::<String, Vec<Option<String>>>::new();
+    syntax::walk(body, |n| {
+        let (name, value) = match n.kind() {
+            "init_declarator" => (
+                n.child_by_field_name("declarator")
+                    .and_then(|d| declarator_name(d, source)),
+                n.child_by_field_name("value"),
+            ),
+            "assignment_expression" => (
+                n.child_by_field_name("left")
+                    .filter(|l| l.kind() == "identifier")
+                    .map(|l| text(l, source).to_string()),
+                n.child_by_field_name("right"),
+            ),
+            _ => return,
+        };
+        if let (Some(name), Some(value)) = (name, value) {
+            writes
+                .entry(name)
+                .or_default()
+                .push(root_name(value, source));
+        }
+    });
+    let mut locals = Vec::new();
+    loop {
         let before = locals.len();
-        syntax::walk(body, |n| {
-            let (name, value) = match n.kind() {
-                "init_declarator" => {
-                    let name = n
-                        .child_by_field_name("declarator")
-                        .and_then(|d| declarator_name(d, source));
-                    (name, n.child_by_field_name("value"))
-                }
-                "assignment_expression" => {
-                    let left = n.child_by_field_name("left");
-                    let right = n.child_by_field_name("right");
-                    let name = left
-                        .filter(|l| l.kind() == "identifier")
-                        .map(|l| text(l, source).to_string());
-                    (name, right)
-                }
-                _ => return,
-            };
-            let (Some(name), Some(value)) = (name, value) else {
-                return;
-            };
-            if name == base || locals.iter().any(|l| *l == name) {
-                return;
-            }
-            if root_name(value, source)
-                .is_some_and(|root| root == base || locals.iter().any(|l| *l == root))
+        for (name, roots) in &writes {
+            if name != base
+                && !locals.contains(name)
+                && roots.iter().all(|root| {
+                    root.as_ref()
+                        .is_some_and(|r| r == base || r == name || locals.contains(r))
+                })
+                && roots.iter().any(|r| r.as_ref().is_some_and(|r| r != name))
             {
-                locals.push(name.to_string());
+                locals.push(name.clone());
             }
-        });
-        if locals.len() == before {
+        }
+        if before == locals.len() {
             break;
         }
     }
@@ -1000,18 +1005,39 @@ fn outptr_write_reason(
         ) else {
             return;
         };
-        if !text(left, source).starts_with('*')
-            || left
-                .child_by_field_name("argument")
-                .map(|a| text(a, source))
-                .as_deref()
-                != Some(out)
+        let mut left = left;
+        while left.kind() == "parenthesized_expression" {
+            let Some(inner) = left.named_child(0) else {
+                return;
+            };
+            left = inner;
+        }
+        if left.kind() == "identifier"
+            && text(left, source) == base
+            && root_name(right, source).as_deref() != Some(base)
+            && n.child_by_field_name("operator")
+                .is_some_and(|op| text(op, source) == "=")
+        {
+            why = Some(format!(
+                "reassigns the base `{base}` of the output pointer `{out}`"
+            ));
+            return;
+        }
+        if !matches!(left.kind(), "pointer_expression" | "subscript_expression")
+            || root_name(left, source).as_deref() != Some(out)
         {
             return;
         }
-        match right.kind() {
-            "null" | "null_pointer" | "number_literal" => return,
-            _ => {}
+        if left.kind() == "subscript_expression"
+            && left
+                .child_by_field_name("index")
+                .is_none_or(|i| text(i, source) != "0")
+        {
+            why = Some(format!("indexes beyond the single output pointer `{out}`"));
+            return;
+        }
+        if matches!(right.kind(), "null" | "null_pointer") || text(right, source) == "0" {
+            return;
         }
         match root_name(right, source).as_deref() {
             Some(name)
@@ -1034,6 +1060,12 @@ fn outptr_write_reason(
     why
 }
 
+/// Each parameter's dialect type, or why it cannot cross a drop-in bridge. Beyond scalars and
+/// `const char *` strings: a byte pointer followed by an integer is a buffer of that length
+/// (`bytes` when `const`, `buffer` when the function writes it; the length is `len:<index>`),
+/// a mutable pointer to a scalar is `out` (read and written by the function), a `char **` is
+/// `outptr:<index>` (the pointer it holds is kept as an offset from that `char` string or buffer
+/// parameter), and a struct of scalars is passed by value (see `struct_type`).
 fn classify_params(types: &[(String, Option<String>)]) -> Vec<Result<String, String>> {
     let mut out: Vec<Option<Result<String, String>>> = vec![None; types.len()];
     let lens = |out: &[Option<Result<String, String>>], i: usize| -> bool {
@@ -1552,9 +1584,7 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
                 })
                 .collect();
             for (out, target) in targets {
-                if let Some(why) =
-                    outptr_write_reason(body, &out, &names[target], &names, source)
-                {
+                if let Some(why) = outptr_write_reason(body, &out, &names[target], &names, source) {
                     blocker.get_or_insert(why);
                 }
             }
@@ -2079,6 +2109,34 @@ mod tests {
         assert_eq!(tok.params[2].ts_type, "outptr:0");
         let clear = found.iter().find(|f| f.name == "clear").unwrap();
         assert!(clear.blocker.is_none(), "{:?}", clear.blocker);
+    }
+
+    #[test]
+    fn out_pointer_refuses_reassigned_cursors_and_alternate_spelling() {
+        for write in [
+            "const char *p = a; p = b; *out = p;",
+            "(*out) = b;",
+            "out[0] = b;",
+            "a = b; *out = a;",
+        ] {
+            let src = format!(
+                "int pick(const char *a, const char *b, const char **out) {{ {write} return 0; }}"
+            );
+            let found = exports("t.c", &src);
+            assert!(found[0].blocker.is_some(), "{src}");
+        }
+    }
+
+    #[test]
+    fn pragma_whitespace_comments_and_nested_alignment_are_respected() {
+        let src = "# pragma  pack (push, 1) // fields\nA\n#pragma pack(push, 2)\nB\n#pragma pack(pop)\nC\n#pragma pack(pop)\nD";
+        let ranges = pragma_pack_ranges(src);
+        assert_eq!(ranges.len(), 1);
+        let (start, end) = ranges[0];
+        assert_eq!(
+            &src[start..end],
+            "A\n#pragma pack(push, 2)\nB\n#pragma pack(pop)\nC\n"
+        );
     }
 
     #[test]
