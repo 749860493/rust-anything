@@ -13,6 +13,8 @@
   Record again to preserve literal markers in older HTTP fixtures.
 - Go replays can use the generated wrapper without the original module. A bare computed
   error name needs a fresh recording showing the original returned it directly.
+  Single-file Go recordings now track package siblings and local source imports.
+  Re-record when the wider fingerprint marks the old recording stale.
 - `go` refuses automatic activation on an incomplete benchmark or a failing repeat check.
 - The install guide now includes the release downloads checked by `scripts/release-proof.py`.
 

@@ -226,10 +226,92 @@ pub(crate) fn unwalked(m: &Manifest, ran: &[std::path::PathBuf]) -> Vec<String> 
     ran_keys(m, &missing)
 }
 
+/// A named Go file selects exports, but the driver imports its entire package.
+/// Include non-test siblings and packages imported from this repository's Go
+/// module. Never follow an import into a module cache or outside this root.
+fn go_package_files(m: &Manifest, unit: &Path) -> Option<Vec<std::path::PathBuf>> {
+    use std::collections::BTreeSet;
+    let dir = unit.parent()?;
+    let project = m.root.canonical().ok()?;
+    let local_file = |file: &Path| {
+        (file.is_file() && file.canonical().ok()?.starts_with(&project)).then_some(())
+    };
+    local_file(unit)?;
+    let mut files = BTreeSet::from([unit.to_owned()]);
+    let module = dir
+        .ancestors()
+        .take_while(|d| d.starts_with(&m.root))
+        .find(|d| d.join("go.mod").is_file());
+    let mut prefix = None;
+    if let Some(root) = module {
+        let config = root.join("go.mod");
+        local_file(&config)?;
+        let text = std::fs::read_to_string(&config).ok()?;
+        prefix = crate::lang::go::module_path(&text);
+        files.insert(config);
+        let sum = root.join("go.sum");
+        if sum.try_exists().ok()? {
+            local_file(&sum)?;
+            files.insert(sum);
+        }
+    }
+    let mut pending = vec![dir.to_owned()];
+    let mut seen = BTreeSet::new();
+    while let Some(package) = pending.pop() {
+        if !seen.insert(package.canonical().ok()?) {
+            continue;
+        }
+        for entry in std::fs::read_dir(&package).ok()? {
+            let entry = entry.ok()?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if name.starts_with(['.', '_'])
+                || !name.ends_with(".go")
+                || name.ends_with("_test.go")
+                || entry.file_type().ok()?.is_dir()
+            {
+                continue;
+            }
+            let file = entry.path();
+            local_file(&file)?;
+            files.insert(file.clone());
+            let (Some(root), Some(module)) = (module, prefix.as_deref()) else {
+                continue;
+            };
+            let source = std::fs::read_to_string(&file).ok()?;
+            for import in crate::lang::go::scan(&source).imports {
+                let Ok(relative) = Path::new(&import.specifier).strip_prefix(module) else {
+                    continue;
+                };
+                if !relative
+                    .components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_)))
+                {
+                    continue;
+                }
+                let candidate = root.join(relative);
+                if candidate.is_dir()
+                    && candidate
+                        .canonical()
+                        .ok()?
+                        .starts_with(root.canonical().ok()?)
+                {
+                    pending.push(candidate);
+                }
+            }
+        }
+    }
+    Some(files.into_iter().collect())
+}
+
 /// The unit's own files: the file, or every file under the folder.
 fn unit_files(m: &Manifest) -> Option<Vec<std::path::PathBuf>> {
     let unit = m.root.join(&m.unit);
-    if unit.is_file() {
+    if unit.is_file() && m.language == crate::lang::Lang::Go {
+        go_package_files(m, &unit)
+    } else if unit.is_file() {
         Some(vec![unit])
     } else if unit.is_dir() {
         Some(

@@ -27,8 +27,15 @@ fn record(root: &Path) -> anyhow::Result<()> {
     )?;
     std::fs::write(
         root.join("textkit.go"),
-        "package textkit\n\nfunc Upper(s string) string { return s }\n",
+        "package textkit\n\nfunc Upper(s string) string { return echo(s) }\n",
     )?;
+    let helper = root.join("helper.go");
+    std::fs::create_dir_all(root.join("internal/norm"))?;
+    let nested = root.join("internal/norm/norm.go");
+    let nested_source = "package norm\n\nfunc Apply(s string) string { return s }\n";
+    std::fs::write(&nested, nested_source)?;
+    let source = "package textkit\nimport \"example.com/textkit/internal/norm\"\nfunc echo(s string) string { return norm.Apply(s) }\n";
+    std::fs::write(&helper, source)?;
     let out = root.join("port");
     bridge::bridge(&bridge::Options {
         root,
@@ -64,6 +71,31 @@ fn record(root: &Path) -> anyhow::Result<()> {
         "{driver_mod}"
     );
     assert_eq!(recording.errors, 0);
+    let receipt = rust_anything::contract::check(&out, None)?;
+    std::fs::write(root.join("helper_test.go"), "package textkit\n")?;
+    assert_eq!(
+        rust_anything::contract::check(&out, None)?.sha256,
+        receipt.sha256
+    );
+    std::fs::write(&nested, nested_source.replace("return s", "return s + s"))?;
+    assert!(
+        rust_anything::contract::check(&out, None).is_err(),
+        "the sibling's local import must be tracked too"
+    );
+    std::fs::write(&nested, nested_source)?;
+    std::fs::write(
+        &helper,
+        source.replace("norm.Apply(s)", "norm.Apply(s + s)"),
+    )?;
+    assert!(
+        rust_anything::contract::check(&out, None).is_err(),
+        "sibling edit must invalidate a recording of one file"
+    );
+    std::fs::write(&helper, source)?;
+    assert_eq!(
+        rust_anything::contract::check(&out, None)?.sha256,
+        receipt.sha256
+    );
     Ok(())
 }
 
@@ -86,7 +118,7 @@ fn contract_replays_go_sentinels_after_the_original_module_is_removed() -> anyho
 import "errors"
 import "fmt"
 var ErrLimit = errors.New(`ErrLimit: <BS>`)
-var ErrEmpty = errors.New("empty")
+var ErrEmpty = errors.New("empty\uFEFF")
 var ErrBusy = errors.New(busyMessage())
 func busyMessage() string { return "not available" }
 func Echo(s string) (string,error) {

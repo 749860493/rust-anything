@@ -331,6 +331,12 @@ fn go_build_tag_matches_host(source: &str) -> bool {
 /// Re-declares exported sentinel errors and emits `rustAnythingToErr` so `errors.Is` and `==`
 /// match the package's own error values.
 fn emit_sentinel_lookup(out: &mut String, sentinels: &[crate::lang::go::SentinelError]) {
+    // JSON allows U+FEFF in a string. Go only permits a literal BOM at file start.
+    let quote = |text: &str| {
+        serde_json::to_string(text)
+            .expect("a string always serializes")
+            .replace('\u{feff}', r"\uFEFF")
+    };
     if sentinels.is_empty() {
         out.push_str("\nfunc rustAnythingToErr(msg string) error {\n\treturn errors.New(msg)\n}\n");
         return;
@@ -341,7 +347,7 @@ fn emit_sentinel_lookup(out: &mut String, sentinels: &[crate::lang::go::Sentinel
             let _ = writeln!(out, "var {} = {target}", s.name);
         } else {
             let text = s.message.as_deref().unwrap_or(&s.name);
-            let quoted = serde_json::to_string(text).unwrap_or_else(|_| format!("{text:?}"));
+            let quoted = quote(text);
             let _ = writeln!(out, "var {} = errors.New({quoted})", s.name);
         }
     }
@@ -355,10 +361,7 @@ fn emit_sentinel_lookup(out: &mut String, sentinels: &[crate::lang::go::Sentinel
     for s in sentinels {
         let name_q = serde_json::to_string(&s.name).unwrap_or_else(|_| format!("{:?}", s.name));
         let (has_text, text_q) = match &s.message {
-            Some(t) => (
-                "true",
-                serde_json::to_string(t).unwrap_or_else(|_| format!("{t:?}")),
-            ),
+            Some(t) => ("true", quote(t)),
             None => ("false", "\"\"".into()),
         };
         let _ = writeln!(

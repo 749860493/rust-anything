@@ -99,7 +99,12 @@ recorded comparison settings. Known differences cannot turn this check green. Us
 for the full checks, including custom batch indexes. A digest binds the two jobs to one
 recording. It cannot establish that the chosen inputs represent all production calls.
 
-For Go, a computed package error such as `ErrBusy` can use its name as a placeholder
+For a single Go file the fingerprint covers the package's non-test Go files, the local
+`go.mod` and `go.sum` when present, and Go source imports resolved within that module.
+Re-record if an older fingerprint covered only the selected file. External dependencies,
+build tools and embedded data still need separate checks.
+
+A computed Go package error such as `ErrBusy` can use its name as a placeholder
 only when the original returned that error directly. A wrapped error must preserve its
 context. For example, return `ErrBusy: retry: not available` from Rust to reproduce
 `retry: not available` with that identity. Older recordings lack the evidence for the
