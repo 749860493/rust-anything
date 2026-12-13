@@ -588,8 +588,12 @@ pub fn php_to_ts(t: &str) -> String {
             let args = split_top(inner, ',');
             return match args.as_slice() {
                 [v] => format!("{}[]", php_to_ts(v)),
-                [k, v] if php_to_ts(k) == "string" => format!("Record<string, {}>", php_to_ts(v)),
-                [k, v] if php_to_ts(k) == "int" => format!("{}[]", php_to_ts(v)),
+                // PHP arrays are ordered maps, not lists: `[1 => 10, 2 => 20]` encodes as
+                // `{"1":10,"2":20}`. An array with a key type is a map at the wire, so only
+                // `array<T>`, `list<T>` and `T[]` become a list in the port.
+                [k, v] if matches!(php_to_ts(k).as_str(), "string" | "int") => {
+                    format!("Record<string, {}>", php_to_ts(v))
+                }
                 _ => "unknown".into(),
             };
         }
@@ -846,6 +850,38 @@ fn function_fn(
         if yields {
             blocker.get_or_insert_with(|| "is a generator (`yield`)".into());
         }
+        // `func_get_args` and its friends read the extra arguments a PHP function accepts but
+        // a fixed-arity wrapper never passes: `add_all(1, 2, 3)` returns 6 in PHP and 3 through
+        // the port. A call inside a closure or arrow function reads that closure's own
+        // arguments, so it does not count here.
+        syntax::walk(body, |n| {
+            if n.kind() != "function_call_expression" {
+                return;
+            }
+            let callee = n
+                .child_by_field_name("function")
+                .map_or("", |f| text(f, source))
+                .trim_start_matches('\\');
+            if !matches!(callee, "func_get_args" | "func_num_args" | "func_get_arg") {
+                return;
+            }
+            let mut ancestor = n.parent();
+            while let Some(a) = ancestor {
+                if a.id() == body.id() {
+                    blocker.get_or_insert_with(|| {
+                        format!("uses `{callee}`, which reads arguments the wrapper does not pass")
+                    });
+                    break;
+                }
+                if matches!(
+                    a.kind(),
+                    "anonymous_function" | "arrow_function" | "function_definition"
+                ) {
+                    break;
+                }
+                ancestor = a.parent();
+            }
+        });
     }
     let prefix = if receiver.is_empty() {
         String::new()
@@ -1506,6 +1542,21 @@ eval('1;');
     }
 
     #[test]
+    fn a_function_that_reads_its_arguments_with_func_get_args_stays_in_php() {
+        let src = "<?php\nfunction add_all(int $a, int $b): int {\n    return array_sum(func_get_args());\n}\n";
+        let fns = exports("src/all.php", src);
+        assert_eq!(fns.len(), 1, "{fns:?}");
+        let why = fns[0].blocker.clone().unwrap_or_default();
+        assert!(why.contains("func_get_args"), "{why}");
+
+        // A closure reads its own arguments, so it does not make the outer function refuse.
+        let src = "<?php\nfunction first(int $a): int {\n    $rest = fn () => func_num_args();\n    return $a + count($rest());\n}\n";
+        let fns = exports("src/first.php", src);
+        assert_eq!(fns.len(), 1, "{fns:?}");
+        assert!(fns[0].blocker.is_none(), "{:?}", fns[0].blocker);
+    }
+
+    #[test]
     fn comments_inside_the_parameter_list_are_not_parameters() {
         let src = "<?php\nfunction clamp(\n    int $v, // value to clamp\n    int $lo, int $hi /* inclusive bounds */\n): int { return min(max($v, $lo), $hi); }\n";
         let fns = exports("src/clamp.php", src);
@@ -1549,7 +1600,11 @@ eval('1;');
         assert_eq!(php_to_ts("?int"), "int | undefined");
         assert_eq!(php_to_ts("string|null"), "string | undefined");
         assert_eq!(php_to_ts("int[]"), "int[]");
+        assert_eq!(php_to_ts("array<int>"), "int[]");
+        assert_eq!(php_to_ts("list<int>"), "int[]");
         assert_eq!(php_to_ts("array<string, int>"), "Record<string, int>");
+        // `[1 => 10, 2 => 20]` is a map on the wire, so it must not decode into a Vec.
+        assert_eq!(php_to_ts("array<int, int>"), "Record<string, int>");
         assert_eq!(php_to_ts("list<float>"), "number[]");
         assert_eq!(php_to_ts("\\DateTime"), "unknown");
     }
