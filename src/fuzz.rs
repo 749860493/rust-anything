@@ -111,33 +111,18 @@ const RESTORE_LIST: &str = "present.txt";
 /// with this next to it, and [`put_back_locked`] discards such a copy instead of putting it back.
 const RESTORE_FINISHED: &str = "fuzz-restore-finished";
 
-/// Puts `cases.jsonl` and the timed-out list back as they were, also on an error.
-pub(crate) struct Restore(Vec<(PathBuf, Option<Vec<u8>>)>);
-
-impl Restore {
-    pub(crate) fn new(paths: &[PathBuf]) -> Self {
-        Self(
-            paths
-                .iter()
-                .map(|p| (p.clone(), std::fs::read(p).ok()))
-                .collect(),
-        )
-    }
-}
-
-impl Drop for Restore {
-    fn drop(&mut self) {
-        for (path, saved) in &self.0 {
-            let _ = match saved {
-                Some(bytes) => std::fs::write(path, bytes),
-                None => std::fs::remove_file(path),
-            };
-        }
+/// Ignore only an absent file. In particular a failed read is not evidence that a
+/// recording did not exist, and a failed unlink must prevent snapshot reuse.
+fn optional<T>(result: std::io::Result<T>) -> std::io::Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
     }
 }
 
 /// The files a round writes into and puts back: the recording and the two lists the drivers write.
-pub(crate) fn round_files(crate_dir: &Path) -> Vec<PathBuf> {
+fn round_files(crate_dir: &Path) -> Vec<PathBuf> {
     let work = crate_dir.join(WORK_DIR);
     vec![
         crate_dir.join(CASES),
@@ -154,34 +139,55 @@ fn restore_finished(crate_dir: &Path) -> PathBuf {
     crate_dir.join(WORK_DIR).join(RESTORE_FINISHED)
 }
 
-/// A copy of the files a round writes, kept in `.rust-anything/fuzz-restore/` while `fuzz` and
-/// `held-out` run. `Restore` puts them back when the run returns, but a run that is killed
-/// (SIGINT, SIGTERM, a CI timeout) runs no `Drop`: the copy stays, and the next command that
-/// reads the recording puts it back ([`put_back_locked`]). The list of present files is written
-/// last, so a copy without one was still being made and the recording was never touched.
-///
-/// A run that does return is not interrupted, and its copy is not the recording's to put back,
-/// even when the run cannot delete the copy: [`RESTORE_FINISHED`] goes down first and stays
-/// beside a copy that outlives the run.
+fn is_finished(path: &Path) -> Result<bool> {
+    let Some(meta) = optional(std::fs::symlink_metadata(path))? else {
+        return Ok(false);
+    };
+    anyhow::ensure!(meta.is_file(), "invalid restore marker {}", path.display());
+    Ok(true)
+}
+
+/// Restore the recording before accepting any new cases. A top-level run also
+/// keeps a disk copy so the next reader can recover after interruption or an I/O
+/// failure. A nested exploration only needs the in-memory copy.
 pub(crate) struct RestorePoint {
-    dir: PathBuf,
-    finished: PathBuf,
+    files: Vec<(PathBuf, Option<Vec<u8>>)>,
+    snapshot: Option<PathBuf>,
 }
 
 impl RestorePoint {
+    pub(crate) fn nested(crate_dir: &Path) -> Result<Self> {
+        let mut files = Vec::new();
+        for path in round_files(crate_dir) {
+            let saved = optional(std::fs::read(&path))
+                .with_context(|| format!("saving {}", path.display()))?;
+            files.push((path, saved));
+        }
+        Ok(Self {
+            files,
+            snapshot: None,
+        })
+    }
+
     pub(crate) fn save(crate_dir: &Path) -> Result<Self> {
         let dir = restore_dir(crate_dir);
         let finished = restore_finished(crate_dir);
-        // Neither the marker nor the list of a copy this crate no longer has says anything about
-        // this round's. The list goes first, so a round stopped in the copy below leaves a copy
-        // without one, which no reader reads as a round's to put back.
-        let _ = std::fs::remove_file(&finished);
-        let _ = std::fs::remove_file(dir.join(RESTORE_LIST));
-        let _ = std::fs::remove_dir_all(&dir);
+        // Never clear the marker of a surviving copy. A snapshot without a
+        // marker belongs to an interrupted run and must be recovered first.
+        if dir.try_exists()? {
+            anyhow::ensure!(
+                is_finished(&finished)?,
+                "recover {} before starting another round",
+                dir.display()
+            );
+            std::fs::remove_dir_all(&dir)
+                .with_context(|| format!("removing the previous snapshot {}", dir.display()))?;
+        }
+        optional(std::fs::remove_file(&finished))?;
         std::fs::create_dir_all(&dir)?;
         let mut present = Vec::new();
         for path in round_files(crate_dir) {
-            if path.is_file() {
+            if path.try_exists()? {
                 let name = file_name(&path);
                 std::fs::copy(&path, dir.join(&name))?;
                 present.push(name);
@@ -190,21 +196,49 @@ impl RestorePoint {
         let list_tmp = dir.join(format!("{RESTORE_LIST}.tmp"));
         std::fs::write(&list_tmp, present.join("\n"))?;
         std::fs::rename(list_tmp, dir.join(RESTORE_LIST))?;
-        Ok(Self { dir, finished })
+        let mut point = Self::nested(crate_dir)?;
+        point.snapshot = Some(crate_dir.to_owned());
+        Ok(point)
+    }
+
+    /// Consume the guard once. An error leaves the disk copy unmarked and
+    /// intact for the next reader, even if some files were already restored.
+    pub(crate) fn restore(mut self) -> Result<()> {
+        self.put_back()
+    }
+
+    fn put_back(&mut self) -> Result<()> {
+        let snapshot = self.snapshot.take();
+        for (path, saved) in std::mem::take(&mut self.files) {
+            match saved {
+                Some(bytes) => std::fs::write(&path, bytes),
+                None => optional(std::fs::remove_file(&path)).map(|_| ()),
+            }
+            .with_context(|| format!("restoring {}", path.display()))?;
+        }
+        if let Some(crate_dir) = snapshot {
+            retire_snapshot(&crate_dir)?;
+        }
+        Ok(())
     }
 }
 
 impl Drop for RestorePoint {
     fn drop(&mut self) {
-        // Both are best effort, and the marker is written first: the copy of a round that ends is
-        // not one to put back, so a copy that survives the removal below keeps the marker that
-        // says so, and `put_back_locked` walks over it instead of over the recording.
-        let marked = std::fs::write(&self.finished, "").is_ok();
-        let gone = std::fs::remove_dir_all(&self.dir).is_ok();
-        if marked && gone {
-            let _ = std::fs::remove_file(&self.finished);
-        }
+        // Early returns and unwinding cannot report a second error. The next
+        // reader retries a failed restore from the unmarked snapshot.
+        let _ = self.put_back();
     }
+}
+
+fn retire_snapshot(crate_dir: &Path) -> Result<()> {
+    let finished = restore_finished(crate_dir);
+    std::fs::File::create_new(&finished)
+        .with_context(|| format!("marking the restored snapshot {}", finished.display()))?;
+    if std::fs::remove_dir_all(restore_dir(crate_dir)).is_ok() {
+        let _ = std::fs::remove_file(&finished);
+    }
+    Ok(())
 }
 
 fn file_name(path: &Path) -> String {
@@ -219,12 +253,12 @@ fn file_name(path: &Path) -> String {
 fn put_back_locked(crate_dir: &Path) -> Result<Option<String>> {
     let dir = restore_dir(crate_dir);
     let finished = restore_finished(crate_dir);
-    if !dir.exists() {
+    if !dir.try_exists()? {
         // A marker of a copy this crate no longer has says nothing about the next copy.
         let _ = std::fs::remove_file(&finished);
         return Ok(None);
     }
-    if finished.is_file() {
+    if is_finished(&finished)? {
         // The round that made this copy ended: it put the recording back itself, and what it kept
         // is in there now. The copy only outlived the run because the run could not delete it, so
         // it is not one to put back, and the marker stays for as long as the copy does: a copy
@@ -239,13 +273,20 @@ fn put_back_locked(crate_dir: &Path) -> Result<Option<String>> {
             dir.display()
         )));
     }
-    let Ok(list) = std::fs::read_to_string(dir.join(RESTORE_LIST)) else {
+    let Some(list) = optional(std::fs::read_to_string(dir.join(RESTORE_LIST)))? else {
         // The copy was still being made, so the recording was not touched yet.
         std::fs::remove_dir_all(&dir)?;
         let _ = std::fs::remove_file(&finished);
         return Ok(None);
     };
-    for path in round_files(crate_dir) {
+    let paths = round_files(crate_dir);
+    anyhow::ensure!(
+        list.lines()
+            .all(|name| paths.iter().any(|path| file_name(path) == name)),
+        "invalid restore list in {}",
+        dir.display()
+    );
+    for path in paths {
         let name = file_name(&path);
         if list.lines().any(|l| l == name) {
             std::fs::copy(dir.join(&name), &path)?;
@@ -257,7 +298,7 @@ fn put_back_locked(crate_dir: &Path) -> Result<Option<String>> {
             }
         }
     }
-    std::fs::remove_dir_all(&dir)?;
+    retire_snapshot(crate_dir)?;
     Ok(Some(format!(
         "restored {CASES} and its lists from the copy an interrupted `fuzz`, `held-out` or state exploration left in {}",
         dir.display()
@@ -268,7 +309,7 @@ fn put_back_locked(crate_dir: &Path) -> Result<Option<String>> {
 /// a run holds the recording lock (a live run is not interrupted). Called by every command that
 /// reads the recording before it reads it.
 pub fn recover_interrupted(crate_dir: &Path) -> Result<Option<String>> {
-    if !restore_dir(crate_dir).exists() {
+    if !restore_dir(crate_dir).try_exists()? {
         return Ok(None);
     }
     let Some(_lock) = RecordingLock::try_take(crate_dir)? else {
@@ -739,7 +780,7 @@ fn from_journal(
     let text = std::fs::read_to_string(journal)
         .with_context(|| format!("reading the journal {}", journal.display()))?;
     let recording = crate_dir.join(CASES);
-    let original = std::fs::read_to_string(&recording).unwrap_or_default();
+    let original = optional(std::fs::read_to_string(&recording))?.unwrap_or_default();
     let mut seen: HashSet<String> = lines(&original)
         .map(|(_, c)| case_id_for_language(&c, manifest.language))
         .collect();
@@ -757,7 +798,7 @@ fn from_journal(
     outcome.seed = 0;
     let mut keep = String::new();
     if !cases.is_empty() {
-        let _restore = Restore::new(&round_files(crate_dir));
+        let point = RestorePoint::save(crate_dir)?;
         let _leftovers = Leftovers::of(crate_dir);
         harness::record_with(&record_opts, manifest, &cases)?;
         let first = std::fs::read_to_string(&recording).unwrap_or_default();
@@ -790,6 +831,7 @@ fn from_journal(
             outcome.missing = d.missing;
             outcome.mismatches = d.mismatches.into_iter().take(SHOWN).collect();
         }
+        point.restore()?;
     }
     outcome.journal = Some(counts);
     append_kept(&recording, original, &keep, harness::unicode_env())?;
@@ -833,10 +875,9 @@ pub fn fuzz(opts: &FuzzOptions) -> Result<FuzzOutcome> {
         crate::process::sandbox_tool()?;
     }
     let _lock = RecordingLock::take_recovered(&crate_dir)?;
-    let _point = RestorePoint::save(&crate_dir)?;
     let seed = opts.seed.unwrap_or_else(random_seed);
     let recording = crate_dir.join(CASES);
-    let original = std::fs::read_to_string(&recording).unwrap_or_default();
+    let original = optional(std::fs::read_to_string(&recording))?.unwrap_or_default();
     let recorded: Vec<Value> = lines(&original).map(|(_, c)| c).collect();
     let mut seen: HashSet<String> = recorded
         .iter()
@@ -870,8 +911,8 @@ pub fn fuzz(opts: &FuzzOptions) -> Result<FuzzOutcome> {
     let mut empty_rounds = 0;
     let mut unrecorded = 0;
     let started = Instant::now();
+    let point = RestorePoint::save(&crate_dir)?;
     let rounds = {
-        let _restore = Restore::new(&round_files(&crate_dir));
         (|| -> Result<()> {
             loop {
                 if crate::mcp::cancelled() {
@@ -960,6 +1001,7 @@ pub fn fuzz(opts: &FuzzOptions) -> Result<FuzzOutcome> {
             Ok(())
         })()
     };
+    point.restore()?;
     let _ = std::fs::remove_dir_all(crate_dir.join(WORK_DIR).join("coverage"));
     if let Err(e) = rounds {
         if outcome.kept == 0 {
@@ -1470,10 +1512,9 @@ pub(crate) fn held_out_reviewed(
     harness::ensure_built(&crate_dir, &manifest)?;
     anyhow::ensure!(opts.cases > 0, "held-out cases must be at least 1");
     let _lock = RecordingLock::take_recovered(&crate_dir)?;
-    let _point = RestorePoint::save(&crate_dir)?;
     let seed = opts.seed.unwrap_or_else(random_seed);
     let recording = crate_dir.join(CASES);
-    let original = std::fs::read_to_string(&recording).unwrap_or_default();
+    let original = optional(std::fs::read_to_string(&recording))?.unwrap_or_default();
     let mut seen: HashSet<String> = lines(&original)
         .map(|(_, c)| case_id_for_language(&c, manifest.language))
         .collect();
@@ -1515,6 +1556,7 @@ pub(crate) fn held_out_reviewed(
             new
         })
         .collect();
+    let point = RestorePoint::save(&crate_dir)?;
     let explored_ids = add_explored(
         &record_opts,
         &manifest,
@@ -1532,17 +1574,14 @@ pub(crate) fn held_out_reviewed(
         &mut seen,
     ));
     if cases.is_empty() {
+        point.restore()?;
         return Ok(outcome);
     }
-    let ran;
-    let d;
-    {
-        let _restore = Restore::new(&round_files(&crate_dir));
-        (ran, d) = record_and_diff(&record_opts, &diff_opts, &manifest, &cases, Some(entries))?;
-        if lines(&ran).next().is_none() {
-            return Err(nothing_recorded(&crate_dir, cases.len(), seed));
-        }
+    let (ran, d) = record_and_diff(&record_opts, &diff_opts, &manifest, &cases, Some(entries))?;
+    if lines(&ran).next().is_none() {
+        return Err(nothing_recorded(&crate_dir, cases.len(), seed));
     }
+    point.restore()?;
     let _ = std::fs::remove_dir_all(crate_dir.join(WORK_DIR).join("coverage"));
     let mut failures = harness::ReplayFailures::new(&d, "replay")?;
     for (_, c) in lines(&ran) {
@@ -1795,16 +1834,72 @@ mod tests {
         let dir =
             std::env::temp_dir().join(format!("rust-anything-restore-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let kept = dir.join("a");
-        let fresh = dir.join("b");
+        let kept = dir.join(CASES);
+        let fresh = dir.join(WORK_DIR).join(harness::TIMED_OUT);
         std::fs::write(&kept, "old").unwrap();
         {
-            let _r = Restore::new(&[kept.clone(), fresh.clone()]);
+            let _r = RestorePoint::save(&dir).unwrap();
             std::fs::write(&kept, "new").unwrap();
             std::fs::write(&fresh, "new").unwrap();
         }
         assert_eq!(std::fs::read_to_string(&kept).unwrap(), "old");
         assert!(!fresh.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn failed_restore_keeps_a_recoverable_snapshot() {
+        let dir = crate::app::temp_dir("failed-round-restore").unwrap();
+        let cases = dir.join(CASES);
+        std::fs::write(&cases, "before").unwrap();
+        let point = RestorePoint::save(&dir).unwrap();
+        std::fs::remove_file(&cases).unwrap();
+        // A directory in place of the recording fails even as root.
+        std::fs::create_dir(&cases).unwrap();
+        assert!(point.restore().is_err());
+        assert!(!restore_finished(&dir).exists());
+        assert!(restore_dir(&dir).join(RESTORE_LIST).is_file());
+        assert!(RestorePoint::save(&dir).is_err());
+        std::fs::remove_dir(&cases).unwrap();
+        assert!(put_back_locked(&dir).unwrap().is_some());
+        assert_eq!(std::fs::read_to_string(&cases).unwrap(), "before");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn stale_marker_or_snapshot_must_be_removed_before_a_new_save() {
+        let dir = crate::app::temp_dir("stale-round-marker").unwrap();
+        let marker = restore_finished(&dir);
+        let snapshot = restore_dir(&dir);
+        std::fs::create_dir_all(&marker).unwrap();
+        assert!(RestorePoint::save(&dir).is_err());
+        assert!(!snapshot.exists());
+        std::fs::remove_dir(&marker).unwrap();
+        std::fs::write(&marker, "").unwrap();
+        std::fs::write(&snapshot, "cannot be removed as a directory").unwrap();
+        assert!(RestorePoint::save(&dir).is_err());
+        assert!(marker.is_file());
+        std::fs::remove_file(&snapshot).unwrap();
+        let point = RestorePoint::save(&dir).unwrap();
+        assert!(!marker.exists());
+        point.restore().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn unreadable_snapshot_list_does_not_discard_the_only_copy() {
+        let dir = crate::app::temp_dir("unreadable-round-list").unwrap();
+        let snapshot = restore_dir(&dir);
+        std::fs::create_dir_all(&snapshot).unwrap();
+        std::fs::write(snapshot.join(RESTORE_LIST), [0xff]).unwrap();
+        std::fs::write(snapshot.join(CASES), "before").unwrap();
+        assert!(put_back_locked(&dir).is_err());
+        assert!(snapshot.join(CASES).exists());
+        std::fs::write(snapshot.join(RESTORE_LIST), "unknown-file").unwrap();
+        assert!(put_back_locked(&dir).is_err());
+        std::fs::create_dir(restore_finished(&dir)).unwrap();
+        assert!(put_back_locked(&dir).is_err());
+        assert!(snapshot.join(CASES).exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1861,11 +1956,16 @@ mod tests {
         let kept = "{\"fn\":\"shout\",\"args\":[\"kept\"],\"ok\":\"KEPT!\"}\n";
         std::fs::write(&recording, original).unwrap();
         let point = RestorePoint::save(&dir).unwrap();
-        append_kept(&recording, original.to_string(), kept, Vec::new()).unwrap();
+        std::fs::write(&recording, "temporary cases").unwrap();
         let copy = restore_dir(&dir);
         std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o555)).unwrap();
-        drop(point);
+        point.restore().unwrap();
+        append_kept(&recording, original.to_string(), kept, Vec::new()).unwrap();
         let survived = copy.exists();
+        if survived {
+            assert!(RestorePoint::save(&dir).is_err());
+            assert!(restore_finished(&dir).is_file());
+        }
         // The read that finds the copy cannot delete it either: it is still there for the read
         // after that one, which must not read it as an interrupted round's.
         let first = put_back_locked(&dir).unwrap();
