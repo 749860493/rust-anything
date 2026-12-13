@@ -2735,3 +2735,51 @@ print("changed" if sys.argv[1] == "silent" and os.path.exists(os.path.join(os.pa
     assert!(report().contains("Fallback rate unknown"));
     assert!(!report().contains("0.0%"));
 }
+
+#[test]
+fn legacy_recording_counts_a_missing_case_in_filtered_and_full_replays() {
+    let Some(python) = common::python() else {
+        return;
+    };
+    let repo = common::Scratch::new(
+        std::env::temp_dir().join(format!("legacy-selection-{}", std::process::id())),
+    );
+    let cases = app::cases_dir(&repo);
+    std::fs::create_dir_all(&cases).unwrap();
+    std::fs::write(cases.join("seen.toml"), "stdout = \"ok\\n\"\n").unwrap();
+    std::fs::write(repo.join("app.py"), "print('ok')\n").unwrap();
+    let mut config = app::Config::new("old");
+    config.recorded = vec!["seen".into(), "gone".into()];
+    config.run = vec![python.to_string(), "app.py".into()];
+    std::fs::write(
+        cases.join(app::CONFIG_FILE),
+        serde_json::to_vec(&config).unwrap(),
+    )
+    .unwrap();
+    let replay = |case| {
+        app::replay(&app::ReplayOptions {
+            repo: &repo,
+            case,
+            build: None,
+            port: None,
+            timeout_secs: None,
+        })
+        .unwrap()
+    };
+    let selected = replay(Some("seen"));
+    assert_eq!(selected.passed, 1);
+    assert!(matches!(
+        selected.selection,
+        Some(app::ReplaySelection::Cases {
+            selected: 1,
+            available: 2
+        })
+    ));
+    let full = replay(None);
+    assert_eq!((full.passed, full.total), (1, 2));
+    assert_eq!(full.failures[0].case, "gone");
+    assert_eq!(
+        full.failures[0].problems[0].at.as_ref().unwrap().kind,
+        "removed"
+    );
+}

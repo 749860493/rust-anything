@@ -124,8 +124,9 @@ rust-anything app replay . --build "target/release/mytool"
   produce is a difference too. A case whose files changed after recording, a case marked
   `status = "skipped"` and a recorded case whose files are gone each count as a case that did not
   pass (so `app lift` refuses): record again, or delete the case's entry from the file to accept an
-  edit on purpose. A recording without this file (an older one) replays as before, reading `[..]`
-  and `...` as wildcards, and says so on standard error.
+  edit on purpose. Replay also checks the `recorded` list in `rust-anything.json` for missing
+  cases. To retire a case intentionally, update both lists or record again. Legacy recordings
+  without the digest file still read `[..]` and `...` as wildcards and warn on standard error.
 - The repository's own path, wherever the original prints it (a Python traceback, a Node stack),
   is recorded as `[REPO]`, as the case's working folder is recorded as `[CWD]`, so a recording
   still replays after the repository moves. An older recording that holds the path itself still

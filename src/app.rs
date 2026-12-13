@@ -5436,15 +5436,16 @@ fn replay_cases(opts: &ReplayOptions) -> Result<ReplayOutcome> {
     }
     let specs = load_specs_or(&dir, &record)?;
     let meta = CaseMeta::load(&dir)?;
-    // Full replay also counts deleted recordings as failures. Count the same set here.
-    let available = opts.case.map(|_| {
-        specs
-            .iter()
-            .map(|s| &s.name)
-            .chain(meta.iter().flat_map(|m| m.cases.keys()))
-            .collect::<BTreeSet<_>>()
-            .len()
-    });
+    // Legacy recordings may only have the config list. Use the same missing names
+    // for both the filtered denominator and the full replay's failures.
+    let on_disk: BTreeSet<_> = specs.iter().map(|s| &s.name).collect();
+    let removed: BTreeSet<_> = config
+        .recorded
+        .iter()
+        .chain(meta.iter().flat_map(|m| m.cases.keys()))
+        .filter(|name| !on_disk.contains(*name))
+        .collect();
+    let available = opts.case.map(|_| on_disk.len() + removed.len());
     let specs = only_case(specs, opts.case, |s| &s.name)?;
     let effects = config.effects.as_ref();
     let base = if config.fresh.is_empty() {
@@ -5492,7 +5493,7 @@ fn replay_cases(opts: &ReplayOptions) -> Result<ReplayOutcome> {
         // Hand-written cases or a build-only replay: nothing was recorded to compare with.
     } else if meta.is_none() {
         note_once(
-            "note: legacy recording: it has no rust-anything.cases.json, so edited, skipped or removed cases cannot be told from the recording and `[..]` / `...` lines are read as wildcards. Record again to fix both.",
+            "note: legacy recording: it has no rust-anything.cases.json, so file edits cannot be detected and `[..]` / `...` lines are read as wildcards. Record again to fix both.",
         );
     } else if !legacy.is_empty() {
         let (verb, their) = if legacy.len() == 1 {
@@ -5591,13 +5592,8 @@ fn replay_cases(opts: &ReplayOptions) -> Result<ReplayOutcome> {
             });
         }
     }
-    if opts.case.is_none()
-        && let Some(meta) = &meta
-    {
-        for name in meta.cases.keys() {
-            if specs.iter().any(|s| &s.name == name) {
-                continue;
-            }
+    if opts.case.is_none() {
+        for name in removed {
             reports.record(name, None);
             outcome.total += 1;
             outcome.failures.push(Failure {
@@ -5606,7 +5602,7 @@ fn replay_cases(opts: &ReplayOptions) -> Result<ReplayOutcome> {
                 problems: vec![
                     Problem::new(
                         "recording",
-                        "the case was recorded and its files are gone: record again, or delete its entry from rust-anything.cases.json to drop it\n",
+                        "the case was recorded and its files are gone: record again, or remove the name from the recorded list in rust-anything.json and from rust-anything.cases.json if present\n",
                     )
                     .at(crate::mismatch::At::new("removed")),
                 ],
