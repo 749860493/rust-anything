@@ -17,6 +17,7 @@ class RefreshTests(unittest.TestCase):
     @patch.object(refresh, "run", side_effect=[
         json.dumps({"author": {"login": "contributor"}}),
         json.dumps({"comments": []}),
+        "",
     ])
     def test_refresh_publishes_card_and_posts_thanks(
         self, run, discuss, comments, build, load_with, publish
@@ -25,7 +26,7 @@ class RefreshTests(unittest.TestCase):
         publish.assert_called_once_with(["contributor"], "Cards for contributor after #42")
         build.assert_called_once()
         discuss.assert_called_once()
-        self.assertEqual(run.call_count, 2)
+        self.assertEqual(run.call_count, 3)
 
     @patch.object(refresh, "publish")
     @patch.object(refresh.make, "build")
