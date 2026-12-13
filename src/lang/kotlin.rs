@@ -478,6 +478,14 @@ fn kotlin_to_ts_inner(t: &str, in_param: bool) -> Result<String, String> {
         }
         "Char" => return Err("uses `Char`, a UTF-16 code unit".into()),
         "CharArray" => return Err("uses `CharArray`, UTF-16 code units".into()),
+        // Kotlin compiles a function that takes an unsigned type under a mangled JVM name the
+        // Java wire does not call, so it stays in Kotlin. The reason is the wire, not a class:
+        // marking it as a class would also keep every caller that only passes an `Int`.
+        "UInt" | "ULong" | "UShort" | "UByte" => {
+            return Err(format!(
+                "uses `{head}`, an unsigned type the Java wire cannot carry"
+            ));
+        }
         "Any" | "Any?" => return Err("takes or returns `Any`: values of any type".into()),
         "Set" | "MutableSet" | "HashSet" => {
             return Err(format!("uses `{head}`, an unordered collection"));
@@ -2289,6 +2297,16 @@ fun stamp(n: Long): Long = System.nanoTime() + n
         let reason = kotlin_to_ts("CharArray").unwrap_err();
         assert!(reason.contains("UTF-16"), "CharArray: {reason}");
         assert!(!reason.contains("uses the class"), "CharArray: {reason}");
+        // Unsigned types stay in Kotlin because the Java wire cannot carry them, not because
+        // they are a class: a caller that only passes an `Int` must still be bridged.
+        for kotlin in ["UInt", "ULong", "UShort", "UByte"] {
+            let reason = kotlin_to_ts(kotlin).unwrap_err();
+            assert!(
+                reason.contains("an unsigned type the Java wire cannot carry"),
+                "{kotlin}: {reason}"
+            );
+            assert!(!reason.contains("uses the class"), "{kotlin}: {reason}");
+        }
     }
 
     #[test]
