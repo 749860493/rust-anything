@@ -1282,7 +1282,7 @@ pub(crate) fn declared_types(source: &str) -> Vec<String> {
 /// block. Names are case insensitive. A group prefix always names a namespace,
 /// so a grouped import cannot refer to a global argument reader.
 fn import_functions(item: Node, source: &str, imports: &mut HashMap<String, String>) {
-    let mut functions = item
+    let mut declaration_functions = item
         .child_by_field_name("type")
         .is_some_and(|t| text(t, source).eq_ignore_ascii_case("function"));
     let group = item.child_by_field_name("body");
@@ -1297,10 +1297,17 @@ fn import_functions(item: Node, source: &str, imports: &mut HashMap<String, Stri
         .into_iter()
         .filter(|c| c.kind() == "namespace_use_clause")
     {
-        if let Some(kind) = clause.child_by_field_name("type") {
-            functions = text(kind, source).eq_ignore_ascii_case("function");
+        // In ungrouped lists the parser attaches the declaration kind to
+        // the first clause. In a mixed group each clause has its own kind.
+        let kind = clause
+            .child_by_field_name("type")
+            .map(|kind| text(kind, source).eq_ignore_ascii_case("function"));
+        if group.is_none()
+            && let Some(functions) = kind
+        {
+            declaration_functions = functions;
         }
-        if !functions {
+        if !kind.unwrap_or(declaration_functions) {
             continue;
         }
         let Some(name) = named_children(clause)
@@ -1319,6 +1326,47 @@ fn import_functions(item: Node, source: &str, imports: &mut HashMap<String, Stri
     }
 }
 
+/// Unconditional namespace functions are visible even before their declaration.
+/// Only the names that could otherwise resolve to global argument readers matter.
+fn local_readers(root: Node, source: &str) -> HashMap<String, HashMap<String, String>> {
+    let mut locals = HashMap::<String, HashMap<String, String>>::new();
+    let mut namespace = String::new();
+    for item in named_children(root) {
+        let items = if item.kind() == "namespace_definition" {
+            namespace = item
+                .child_by_field_name("name")
+                .map(|n| text(n, source).to_ascii_lowercase())
+                .unwrap_or_default();
+            item.child_by_field_name("body")
+                .map(named_children)
+                .unwrap_or_default()
+        } else {
+            vec![item]
+        };
+        if namespace.is_empty() {
+            continue;
+        }
+        for f in items
+            .into_iter()
+            .filter(|n| n.kind() == "function_definition")
+        {
+            if let Some(name) = f.child_by_field_name("name") {
+                let name = text(name, source).to_ascii_lowercase();
+                if matches!(
+                    name.as_str(),
+                    "func_get_args" | "func_num_args" | "func_get_arg"
+                ) {
+                    locals
+                        .entry(namespace.clone())
+                        .or_default()
+                        .insert(name.clone(), format!("{namespace}\\{name}"));
+                }
+            }
+        }
+    }
+    locals
+}
+
 /// Functions (`Ns\name(...)`) and public static methods of classes (`Ns\Class::name(...)`).
 pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     if !path.ends_with(".php") {
@@ -1332,23 +1380,30 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     let declared_consts = declared_constants(tree.root_node(), source);
     let mut out = Vec::new();
     let mut namespace = String::new();
+    let locals = local_readers(tree.root_node(), source);
+    let namespace_bindings = |ns: &str| {
+        locals
+            .get(&ns.to_ascii_lowercase())
+            .cloned()
+            .unwrap_or_default()
+    };
     let mut imports = HashMap::new();
     let mut visit = |items: Vec<Node>,
                      namespace: &mut String,
                      out: &mut Vec<ExportedFn>,
                      reset: bool| {
         if reset {
-            imports.clear();
+            imports = namespace_bindings(namespace);
         }
         for item in items {
             match item.kind() {
                 "namespace_use_declaration" => import_functions(item, source, &mut imports),
                 "namespace_definition" => {
-                    imports.clear();
                     *namespace = item
                         .child_by_field_name("name")
                         .map(|n| text(n, source).to_string())
                         .unwrap_or_default();
+                    imports = namespace_bindings(namespace);
                 }
                 "function_definition" => {
                     out.extend(
@@ -1644,6 +1699,38 @@ namespace B {
                 "{f:#?}"
             );
         }
+    }
+
+    #[test]
+    fn php_mixed_groups_and_local_functions_resolve_without_changing_global_calls() {
+        let src = r#"<?php
+namespace A {
+    use Vendor\{function helper, func_get_args};
+    function one(int $a): int { return count(func_get_args()); }
+    function two(int $a): int { return FUNC_NUM_ARGS(); }
+    function three(int $a): int { return \func_num_args(); }
+    function func_num_args(): int { return 42; }
+}
+namespace B {
+    use function Vendor\{helper, func_get_args};
+    function four(int $a): int { return count(func_get_args()); }
+    function five(int $a): int { return func_num_args(); }
+}"#;
+        let fns = exports("args.php", src);
+        let blocked: Vec<_> = fns
+            .iter()
+            .map(|f| {
+                f.blocker
+                    .as_deref()
+                    .is_some_and(|b| b.contains("reads arguments"))
+            })
+            .collect();
+        assert_eq!(blocked, [true, false, true, false, false, true], "{fns:#?}");
+        let fns = exports(
+            "args.php",
+            "<?php namespace A; function f(): int { return func_num_args(); } function func_num_args(): int { return 42; }",
+        );
+        assert!(fns[0].blocker.is_none(), "{fns:#?}");
     }
 
     #[test]

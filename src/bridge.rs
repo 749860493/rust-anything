@@ -2771,6 +2771,16 @@ pub fn bridge(opts: &Options) -> Result<Outcome> {
 /// `bridge`, naming `batch` as the caller spells it: `--batch` on the command line, `batch` for
 /// the MCP tool.
 pub fn bridge_as(opts: &Options, batch_flag: &str) -> Result<Outcome> {
+    bridge_selected(opts, batch_flag, None)
+}
+
+/// `go` profiles one function. For Go packages, retain all sibling declarations
+/// and effects for analysis, then apply the selection to the eligible exports.
+pub(crate) fn bridge_profiled(opts: &Options, function: &str) -> Result<Outcome> {
+    bridge_selected(opts, "--batch", Some(function))
+}
+
+fn bridge_selected(opts: &Options, batch_flag: &str, function: Option<&str>) -> Result<Outcome> {
     let explicit_name = opts.name.as_deref().map(validate_crate_name).transpose()?;
     let root = crate::walk::resolve_root(opts.root)?;
     let lang = opts
@@ -3055,6 +3065,18 @@ pub fn bridge_as(opts: &Options, batch_flag: &str) -> Result<Outcome> {
                 file: f.file,
                 line: f.line,
                 reason,
+            });
+        }
+    }
+    if lang == crate::lang::Lang::Go
+        && let Some(selected) = function
+    {
+        for f in exports.extract_if(.., |f| f.file != wanted || f.name != selected) {
+            js_only.push(JsOnly {
+                name: f.name,
+                file: f.file,
+                line: f.line,
+                reason: "not hot in the profiled run; `go` ports one function".into(),
             });
         }
     }

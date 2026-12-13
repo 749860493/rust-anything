@@ -398,14 +398,96 @@ fn installed_targets(crate_dir: &Path) -> Option<Vec<String>> {
     })
 }
 
+/// Evaluate the Android target predicates known at verification time. An
+/// unknown feature or build-script flag cannot excuse a missing entry point.
+fn android_cfg(meta: &syn::Meta, abi: Abi) -> Option<bool> {
+    match meta {
+        syn::Meta::NameValue(pair) => {
+            let syn::Expr::Lit(value) = &pair.value else {
+                return None;
+            };
+            let syn::Lit::Str(value) = &value.lit else {
+                return None;
+            };
+            let expected = match pair.path.get_ident()?.to_string().as_str() {
+                "target_arch" => match abi {
+                    Abi::Arm64 => "aarch64",
+                    Abi::Armv7 => "arm",
+                    Abi::X86_64 => "x86_64",
+                    Abi::X86 => "x86",
+                },
+                "target_os" => "android",
+                "target_family" => "unix",
+                "target_endian" => "little",
+                "target_pointer_width" => {
+                    if abi.is_64_bit() {
+                        "64"
+                    } else {
+                        "32"
+                    }
+                }
+                _ => return None,
+            };
+            Some(value.value() == expected)
+        }
+        syn::Meta::Path(path) if path.is_ident("unix") => Some(true),
+        syn::Meta::Path(path) if path.is_ident("windows") => Some(false),
+        syn::Meta::List(list) => {
+            let parts = list
+                .parse_args_with(
+                    syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+                )
+                .ok()?;
+            if list.path.is_ident("not") && parts.len() == 1 {
+                return android_cfg(parts.first()?, abi).map(|v| !v);
+            }
+            let all = list.path.is_ident("all");
+            if !all && !list.path.is_ident("any") {
+                return None;
+            }
+            let mut result = Some(all);
+            for part in parts {
+                match android_cfg(&part, abi) {
+                    Some(value) if value != all => return Some(value),
+                    None => result = None,
+                    _ => {}
+                }
+            }
+            result
+        }
+        _ => None,
+    }
+}
+
+fn enabled_for(attrs: &[syn::Attribute], abi: Abi) -> bool {
+    attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("cfg"))
+        .all(|attr| {
+            attr.parse_args::<syn::Meta>()
+                .ok()
+                .and_then(|meta| android_cfg(&meta, abi))
+                != Some(false)
+        })
+}
+
 /// The JNI entry points `src/lib.rs` declares.
-fn expected_symbols(crate_dir: &Path) -> Result<Vec<String>> {
+fn expected_symbols(crate_dir: &Path, abi: Abi) -> Result<Vec<String>> {
     let lib = std::fs::read_to_string(crate_dir.join("src/lib.rs"))
         .with_context(|| format!("reading {}/src/lib.rs", crate_dir.display()))?;
     // Parse declarations instead of searching source text. The ABI is itself a string
     // literal, and comments, examples and escaped quotes can all contain signatures.
-    struct Entries(Vec<String>);
+    struct Entries {
+        abi: Abi,
+        names: Vec<String>,
+    }
     impl<'ast> syn::visit::Visit<'ast> for Entries {
+        fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+            if enabled_for(&module.attrs, self.abi) {
+                syn::visit::visit_item_mod(self, module);
+            }
+        }
+
         fn visit_item_fn(&mut self, function: &'ast syn::ItemFn) {
             let sig = &function.sig;
             if sig
@@ -414,15 +496,21 @@ fn expected_symbols(crate_dir: &Path) -> Result<Vec<String>> {
                 .and_then(|abi| abi.name.as_ref())
                 .is_some_and(|abi| abi.value() == "system")
                 && sig.ident.to_string().starts_with("Java_")
+                && enabled_for(&function.attrs, self.abi)
             {
-                self.0.push(sig.ident.to_string());
+                self.names.push(sig.ident.to_string());
             }
         }
     }
     let file = syn::parse_file(&lib).context("parsing src/lib.rs for JNI entry points")?;
-    let mut entries = Entries(Vec::new());
+    let mut entries = Entries {
+        abi,
+        names: Vec::new(),
+    };
     syn::visit::Visit::visit_file(&mut entries, &file);
-    let symbols = entries.0;
+    let mut symbols = entries.names;
+    symbols.sort();
+    symbols.dedup();
     if symbols.is_empty() {
         bail!(
             "{} declares no JNI entry points; is this a Java or Kotlin crate?",
@@ -451,7 +539,7 @@ fn run(cmd: &mut Command, what: &str) -> Result<String> {
 /// Checks that the built library exports every declared JNI entry point, which catches a library
 /// that links but would fail `System.loadLibrary` with `UnsatisfiedLinkError`.
 fn check_symbols(crate_dir: &Path, abi: Abi, nm: &Path, library: &Path) -> Result<usize> {
-    let expected = expected_symbols(crate_dir)?;
+    let expected = expected_symbols(crate_dir, abi)?;
     let out = crate::process::output(
         Command::new(nm).args(["-D", "--defined-only"]).arg(library),
         crate::process::QUICK,
@@ -645,6 +733,35 @@ mod tests {
     }
 
     #[test]
+    fn jni_checks_follow_target_cfg_on_functions_and_modules() {
+        let dir = std::env::temp_dir().join(format!("ra-abi-cfg-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("src/lib.rs"),
+            r#"
+            #[cfg(all(target_os="android", target_arch="aarch64"))]
+            pub extern "system" fn Java_A() {}
+            #[cfg(any(target_arch="x86_64", target_arch="x86"))]
+            mod emulator { pub extern "system" fn Java_X() {} }
+            #[cfg(not(target_pointer_width="32"))]
+            pub extern "system" fn Java_Wide() {}
+            #[cfg(feature="unknown")]
+            pub extern "system" fn Java_Unknown() {}
+        "#,
+        )
+        .unwrap();
+        assert_eq!(
+            expected_symbols(&dir, Abi::Arm64).unwrap(),
+            ["Java_A", "Java_Unknown", "Java_Wide"]
+        );
+        assert_eq!(
+            expected_symbols(&dir, Abi::X86).unwrap(),
+            ["Java_Unknown", "Java_X"]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn an_entry_point_in_a_comment_or_a_string_is_not_declared() {
         let dir = std::env::temp_dir().join(format!("ra-declared-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -665,7 +782,7 @@ mod tests {
         .join("\n");
         std::fs::write(dir.join("src/lib.rs"), lib).unwrap();
         assert_eq!(
-            expected_symbols(&dir).unwrap(),
+            expected_symbols(&dir, Abi::Arm64).unwrap(),
             vec!["Java_com_example_Add_add", "Java_pkg_Nested_call"]
         );
         std::fs::remove_dir_all(&dir).unwrap();

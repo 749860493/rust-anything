@@ -1,7 +1,7 @@
 //! Go: modules, imports, risks, the module-to-crate table, and exported functions with Go types
 //! mapped into the TS-like type dialect. A unit is a package (a folder).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use anyhow::Result;
@@ -98,12 +98,13 @@ const GOARCH: &[&str] = &[
     "ppc64le", "riscv64", "s390x", "wasm",
 ];
 
-/// Cache the original toolchain's target, release and cgo default. No package is
-/// loaded or built to inspect the target. Continue to analyze when Go is absent.
+/// Query the standard library's build context once. ToolTags includes the
+/// cumulative architecture feature levels (e.g. amd64.v1 through GOAMD64).
+/// No project package or dependency is loaded.
 struct BuildTarget {
     os: String,
     arch: String,
-    minor: Option<u32>,
+    tags: HashSet<String>,
     cgo: bool,
 }
 
@@ -113,17 +114,29 @@ impl BuildTarget {
         go.env("GOWORK", "off")
             .env("GOFLAGS", "-mod=mod")
             .env("GOTOOLCHAIN", "local")
-            .args(["env", "-json", "GOOS", "GOARCH", "GOVERSION", "CGO_ENABLED"]);
-        let env: serde_json::Value = crate::process::output(&mut go, crate::process::QUICK)
-            .ok()
-            .filter(|output| output.success())
-            .and_then(|output| serde_json::from_str(&output.stdout_text()).ok())
-            .unwrap_or_default();
+            .env("GO111MODULE", "off")
+            .args(["list", "-f", r#"{{context.GOOS}} {{context.GOARCH}} {{context.CgoEnabled}} {{join context.ReleaseTags " "}} {{join context.ToolTags " "}}"#, "builtin"]);
+        if let Ok(output) = crate::process::output(&mut go, crate::process::QUICK)
+            && output.success()
+        {
+            let context = output.stdout_text();
+            let mut parts = context.split_whitespace();
+            if let (Some(os), Some(arch), Some(cgo @ ("true" | "false"))) =
+                (parts.next(), parts.next(), parts.next())
+            {
+                return Self {
+                    os: os.to_owned(),
+                    arch: arch.to_owned(),
+                    tags: parts.map(str::to_owned).collect(),
+                    cgo: cgo == "true",
+                };
+            }
+        }
+        // Keep source-only analysis available without a Go installation.
         let setting = |key: &str, fallback: &str| {
-            env[key]
-                .as_str()
-                .map(str::to_owned)
-                .or_else(|| std::env::var(key).ok().filter(|s| !s.is_empty()))
+            std::env::var(key)
+                .ok()
+                .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| fallback.to_owned())
         };
         let os = setting(
@@ -144,14 +157,10 @@ impl BuildTarget {
                 other => other,
             },
         );
-        let minor = env["GOVERSION"]
-            .as_str()
-            .and_then(|v| v.split_once("go1."))
-            .and_then(|(_, v)| v.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok());
         Self {
             os,
             arch,
-            minor,
+            tags: HashSet::new(),
             cgo: setting("CGO_ENABLED", "0") == "1",
         }
     }
@@ -189,15 +198,7 @@ fn tag_on(tag: &str) -> bool {
         "unix" => is_unix_goos(&TARGET.os),
         "gc" => true,
         "cgo" => TARGET.cgo,
-        _ => {
-            TARGET.matches_os(tag)
-                || tag == TARGET.arch
-                || tag
-                    .strip_prefix("go1.")
-                    .and_then(|n| n.parse::<u32>().ok())
-                    .zip(TARGET.minor)
-                    .is_some_and(|(wanted, installed)| wanted <= installed)
-        }
+        _ => TARGET.matches_os(tag) || tag == TARGET.arch || TARGET.tags.contains(tag),
     }
 }
 
@@ -206,6 +207,7 @@ fn build_expr_holds(expr: &str) -> bool {
     struct Parser<'a> {
         s: &'a [u8],
         i: usize,
+        depth: usize,
     }
     impl Parser<'_> {
         fn skip(&mut self) {
@@ -223,30 +225,35 @@ fn build_expr_holds(expr: &str) -> bool {
                 false
             }
         }
-        fn or(&mut self) -> bool {
-            let mut value = self.and();
+        fn or(&mut self) -> Option<bool> {
+            let mut value = self.and()?;
             while self.take("||") {
-                let right = self.and();
-                value = value || right;
+                value |= self.and()?;
             }
-            value
+            Some(value)
         }
-        fn and(&mut self) -> bool {
-            let mut value = self.unary();
+        fn and(&mut self) -> Option<bool> {
+            let mut value = self.unary()?;
             while self.take("&&") {
-                let right = self.unary();
-                value = value && right;
+                value &= self.unary()?;
             }
-            value
+            Some(value)
         }
-        fn unary(&mut self) -> bool {
-            if self.take("!") {
-                return !self.unary();
-            }
+        fn unary(&mut self) -> Option<bool> {
+            let negate = self.take("!");
+            let value = self.atom()?;
+            Some(value != negate)
+        }
+        fn atom(&mut self) -> Option<bool> {
             if self.take("(") {
-                let value = self.or();
-                self.take(")");
-                return value;
+                // Bound recursion on malformed input.
+                if self.depth >= 128 {
+                    return None;
+                }
+                self.depth += 1;
+                let value = self.or()?;
+                self.depth -= 1;
+                return self.take(")").then_some(value);
             }
             self.skip();
             let start = self.i;
@@ -258,16 +265,18 @@ fn build_expr_holds(expr: &str) -> bool {
                     break;
                 }
             }
-            tag_on(std::str::from_utf8(&self.s[start..self.i]).unwrap_or(""))
+            let tag = std::str::from_utf8(&self.s[start..self.i]).ok()?;
+            (!tag.is_empty()).then(|| tag_on(tag))
         }
     }
     let mut parser = Parser {
         s: expr.as_bytes(),
         i: 0,
+        depth: 0,
     };
     let value = parser.or();
     parser.skip();
-    value && parser.i == parser.s.len()
+    value == Some(true) && parser.i == parser.s.len()
 }
 
 /// The old `// +build` lines: each line is an OR of comma-separated ANDs, and the lines AND.
@@ -364,7 +373,33 @@ pub fn host_applies(name: &str, source: &str) -> bool {
     modern.map_or_else(
         || legacy_build_holds(&plus_build[..eligible]),
         build_expr_holds,
-    )
+    ) && (TARGET.cgo || !imports_c(source))
+}
+
+// `import "C"` implies the cgo constraint, even inside a group or with a
+// blank identifier. Inspect import declarations only, never strings/comments.
+fn imports_c(source: &str) -> bool {
+    if !source.contains("import") {
+        return false;
+    }
+    let Some(tree) = syntax::parse(&language(), source) else {
+        return false;
+    };
+    named_children(tree.root_node())
+        .into_iter()
+        .filter(|n| n.kind() == "import_declaration")
+        .any(|decl| {
+            let mut cgo = false;
+            syntax::walk(decl, |n| {
+                if n.kind() == "import_spec"
+                    && let Some(path) = n.child_by_field_name("path")
+                    && unquote_go_string(path, source).as_deref() == Some("C")
+                {
+                    cgo = true;
+                }
+            });
+            cgo
+        })
 }
 
 pub fn discover(root: &Path) -> Result<Workspace> {
@@ -689,8 +724,9 @@ fn hidden_field(field: &str, json_name: Option<&str>) -> Option<&'static str> {
 ///
 /// A key ends at its colon and starts after whitespace, so `myjson:",string"` does not
 /// supply the `json` key. The value is a Go quoted string; its closing quote ends the value.
-fn struct_tag_value<'a>(tag: &'a str, key: &str) -> Option<&'a str> {
-    let mut rest = tag.trim().trim_matches('`');
+fn struct_tag_value(tag: &str, key: &str) -> Option<String> {
+    let decoded = unquote_go_literal(tag.trim())?;
+    let mut rest = decoded.as_str();
     while !rest.is_empty() {
         rest = rest.trim_start();
         let colon = rest.find(':')?;
@@ -714,7 +750,7 @@ fn struct_tag_value<'a>(tag: &'a str, key: &str) -> Option<&'a str> {
         }
         let end = close?;
         if name == key {
-            return Some(&body[..end]);
+            return unquote_go_literal(&after[..end + 2]);
         }
         rest = &body[end + 1..];
     }
@@ -1059,6 +1095,36 @@ fn nested_go_to_ts(t: &str, structs: &Structs) -> Result<String, String> {
     })
 }
 
+// A value or pointer receiver may override encoding/json's default wire
+// representation. The declaration and method may live in different files.
+fn custom_codecs(root: Node, source: &str) -> Vec<String> {
+    named_children(root)
+        .into_iter()
+        .filter(|node| node.kind() == "method_declaration")
+        .filter_map(|node| {
+            let method = text(node.child_by_field_name("name")?, source);
+            if !matches!(
+                method,
+                "MarshalJSON" | "UnmarshalJSON" | "MarshalText" | "UnmarshalText"
+            ) {
+                return None;
+            }
+            let receiver = node.child_by_field_name("receiver")?;
+            let param = named_children(receiver)
+                .into_iter()
+                .find(|n| n.kind() == "parameter_declaration")?;
+            let ty = param.child_by_field_name("type")?;
+            let mut name = None;
+            syntax::walk(ty, |n| {
+                if n.kind() == "type_identifier" && name.is_none() {
+                    name = Some(text(n, source).to_owned());
+                }
+            });
+            name
+        })
+        .collect()
+}
+
 /// Exported top-level functions. Methods stay with their types: Go has no classes to bridge.
 pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     exports_with_sources(path, source, &[])
@@ -1079,6 +1145,7 @@ pub fn exports_with_sources(path: &str, source: &str, others: &[&str]) -> Vec<Ex
     let mut defined = Defined::new();
     collect_structs(&mut structs, &mut defined, root, source);
     let mut aliases = type_aliases(root, source);
+    let mut codecs = custom_codecs(root, source);
     let package = package_name(source);
     for other in others {
         if package.is_some() && package_name(other) != package {
@@ -1088,11 +1155,25 @@ pub fn exports_with_sources(path: &str, source: &str, others: &[&str]) -> Vec<Ex
             continue;
         };
         collect_structs(&mut structs, &mut defined, other_tree.root_node(), other);
+        codecs.extend(custom_codecs(other_tree.root_node(), other));
         for alias in type_aliases(other_tree.root_node(), other) {
             if !aliases.iter().any(|known| known.name == alias.name) {
                 aliases.push(alias);
             }
         }
+    }
+    for receiver in codecs {
+        let ty = super::resolve_type_aliases(&receiver, &aliases)
+            .map_or(receiver, |resolved| resolved.text);
+        // Exclude the type from alias expansion so a named container cannot
+        // quietly erase its element type's custom encoding.
+        defined.remove(&ty);
+        structs.insert(
+            ty.clone(),
+            Err(format!(
+                "uses the type `{ty}` with a custom JSON or text codec"
+            )),
+        );
     }
     resolve_defined(&mut structs, &defined, &aliases);
     let mut out = Vec::new();
@@ -1695,13 +1776,22 @@ fn error_initializer(
 }
 
 fn unquote_go_string(node: Node, source: &str) -> Option<String> {
-    let raw = text(node, source);
-    match node.kind() {
-        "raw_string_literal" => raw
+    if !matches!(
+        node.kind(),
+        "raw_string_literal" | "interpreted_string_literal"
+    ) {
+        return None;
+    }
+    unquote_go_literal(text(node, source))
+}
+
+fn unquote_go_literal(raw: &str) -> Option<String> {
+    match raw.as_bytes().first()? {
+        b'`' => raw
             .strip_prefix('`')
             .and_then(|s| s.strip_suffix('`'))
             .map(|s| s.replace('\r', "")),
-        "interpreted_string_literal" => {
+        b'"' => {
             let inner = raw.strip_prefix('"')?.strip_suffix('"')?;
             // Byte escapes can form one UTF-8 character together. Decode
             // them before checking text, while Unicode escapes are scalars.

@@ -121,6 +121,46 @@ fn entry(py: Python<'_>, key: &str, inner: &Value, hashable: bool) -> PyResult<P
         )
         .into_any()
         .unbind(),
+        // These are the standard_value markers in the Python recorder. A
+        // literal dictionary with one of these names arrives under $object.
+        "$datetime" | "$date" | "$time" if inner.is_string() => py
+            .import("datetime")?
+            .getattr(&key[1..])?
+            .call_method1("fromisoformat", (inner.as_str().expect("string"),))?
+            .unbind(),
+        "$timedelta" if items().len() == 3 => py
+            .import("datetime")?
+            .getattr("timedelta")?
+            .call1(PyTuple::new(py, items().iter().map(|x| Item(x, false)))?)?
+            .unbind(),
+        "$decimal" | "$uuid" if inner.is_string() => {
+            let (module, class) = if key == "$uuid" { ("uuid", "UUID") } else { ("decimal", "Decimal") };
+            py.import(module)?.getattr(class)?.call1((inner.as_str().expect("string"),))?.unbind()
+        }
+        "$fraction" | "$range" if items().len() == if key == "$range" { 3 } else { 2 } => {
+            // Numerators, denominators and range bounds may exceed i64.
+            let builtins = py.import("builtins")?;
+            let int = builtins.getattr("int")?;
+            let args = items().iter().map(|n| int.call1((Item(n, false),))).collect::<PyResult<Vec<_>>>()?;
+            let class = if key == "$range" {
+                builtins.getattr("range")?
+            } else {
+                py.import("fractions")?.getattr("Fraction")?
+            };
+            class.call1(PyTuple::new(py, args)?)?.unbind()
+        }
+        "$complex" if items().len() == 2 => py
+            .import("builtins")?
+            .getattr("complex")?
+            .call1(PyTuple::new(py, items().iter().map(|x| Item(x, false)))?)?
+            .unbind(),
+        "$numpy" if inner.get("dtype").is_some_and(Value::is_string)
+            && inner.get("shape").is_some_and(Value::is_array) && inner.get("values").is_some() => {
+            let array = py.import("numpy")?.call_method1(
+                "array", (Item(&inner["values"], false), Item(&inner["dtype"], false)),
+            )?;
+            array.call_method1("reshape", (Item(&inner["shape"], false),))?.unbind()
+        }
         "$dict" => {
             let dict = PyDict::new(py);
             for pair in items() {

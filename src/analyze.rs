@@ -488,7 +488,13 @@ fn analyze_inner(
         _ => crate::lang::discover(lang, root)?,
     };
     let scan_file = |file: &discover::SourceFile| -> Option<(FileFacts, bool)> {
-        let (text, lossy) = read_source(&root.join(&file.path))?;
+        // Go requires UTF-8. Parsing a transcoded or lossy source here can
+        // report a different file from the one the package pass will read.
+        let (text, lossy) = if lang == Lang::Go && file.kind == FileKind::Source {
+            (std::fs::read_to_string(root.join(&file.path)).ok()?, false)
+        } else {
+            read_source(&root.join(&file.path))?
+        };
         if lang == Lang::C {
             let mut facts = crate::lang::scan(lang, &file.path, &text);
             if let Some(header) = own_header(root, &file.path) {
@@ -547,7 +553,7 @@ fn analyze_inner(
         build(root, &ws, &facts, lang, requested_lang, scope)?;
     if !unreadable_go.is_empty() {
         report.warnings.push(format!(
-            "Partial Go results, unable to read {}.",
+            "Partial Go results, unable to read {} as UTF-8.",
             unreadable_go.join(", ")
         ));
     }
@@ -610,6 +616,19 @@ fn analyze_inner(
         );
     }
     check_bridgeable(root, &ws, &mut report, lang, seam_input, &mut steps);
+    if lang == Lang::Go {
+        // The package pass insists on UTF-8. Include its strict read failures
+        // alongside the initial scan, once per path even for scoped siblings.
+        report.summary.parse_errors = ws
+            .files
+            .iter()
+            .zip(&facts)
+            .filter(|(_, f)| f.as_ref().is_some_and(|f| f.parse_errors > 0))
+            .map(|(file, _)| &file.path)
+            .chain(report.units.iter().flat_map(|u| &u.parse_error_files))
+            .collect::<HashSet<_>>()
+            .len();
+    }
     report.start_here = order::rank(&mut report, &mut steps);
     note_caution_starts(&mut report.units, &report.start_here);
     report.warnings.extend(cpp_warning);

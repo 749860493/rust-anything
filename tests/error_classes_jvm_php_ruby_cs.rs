@@ -761,10 +761,8 @@ fn ruby_ports_raise_classes_whose_initialize_takes_other_arguments() {
     );
 }
 
-/// A port of a Python unit that raises the unit's own class must raise that class, not a builtin
-/// with the same name: `ParseError` is not `builtins.ParseError`, and a unit's `TypeError` is not
-/// `builtins.TypeError`. Without resolving the bare recorded name against the unit's package,
-/// the port raised `ValueError` for one and `builtins.TypeError` for the other.
+/// The recorder names unit exceptions by their dotted path. Canonical bare
+/// names must keep selecting builtins even if the module shadows that name.
 #[test]
 fn python_ports_raise_the_units_own_exception_class() {
     let Some(python) = common::python() else {
@@ -779,49 +777,71 @@ fn python_ports_raise_the_units_own_exception_class() {
             ),
             (
                 "parse/__init__.py",
-                "class ParseError(ValueError):\n    pass\n\n\n\
-                 class TypeError(Exception):\n    pass\n\n\n\
-                 def parse(s: str) -> int:\n    \
-                 if s == \"}\":\n        raise ParseError(\"unexpected }\")\n    \
-                 if s == \"!\":\n        raise TypeError(\"own type\")\n    \
-                 return len(s)\n",
+                r##"import builtins
+class ParseError(ValueError):
+    pass
+class TypeError(Exception):
+    pass
+
+def parse(s: str) -> int:
+    if s == "}":
+        raise ParseError("unexpected }")
+    if s == "!":
+        raise TypeError("own type")
+    if s == "?":
+        raise builtins.TypeError("builtin")
+    if s == "#":
+        raise builtins.TypeError("builtin", 3)
+    return len(s)
+"##,
             ),
         ],
     );
     let dir = bridged(&root, "parse/", None, "parse-own-error-rs", false);
     port_with(
         &dir,
-        "if s == \"}\" {\n        return Err(\"ParseError: unexpected }\".into());\n    }\n    \
-         if s == \"!\" {\n        return Err(\"TypeError: own type\".into());\n    }\n    \
-         Ok(s.chars().count() as i64)",
+        r##"match s.as_str() {
+            "}" => Err("parse.ParseError: unexpected }".into()),
+            "!" => Err("parse.TypeError: own type".into()),
+            "?" => Err("TypeError: builtin".into()),
+            "#" => Err(serde_json::json!({"$error": {"type": "TypeError", "message": "builtin", "args": ["builtin", 3]}}).to_string()),
+            _ => Ok(s.chars().count() as i64),
+        }"##,
     );
     let report = record_and_diff(
         &dir,
-        "{\"fn\": \"parse\", \"args\": [\"}\"]}\n{\"fn\": \"parse\", \"args\": [\"!\"]}\n\
-         {\"fn\": \"parse\", \"args\": [\"ab\"]}\n",
+        r##"{"fn":"parse","args":["}"]}
+{"fn":"parse","args":["!"]}
+{"fn":"parse","args":["?"]}
+{"fn":"parse","args":["#"]}
+{"fn":"parse","args":["ab"]}
+"##,
     );
     assert_eq!(
         (report["passed"].as_u64(), report["failed"].as_u64()),
-        (Some(3), Some(0)),
+        (Some(5), Some(0)),
         "{report:#}"
     );
-    // `diff` compares classes by name, so a builtin-collision bug would still look exact: ask the
-    // module which class it raised.
-    let script = format!(
-        "import sys\nsys.path[:0] = [{:?}, {:?}]\nimport parse_own_error_rs as m\n\
-         for arg in (\"}}\", \"!\"):\n    try:\n        m.parse(arg)\n    \
-         except BaseException as error:\n        print(type(error).__module__, type(error).__name__)\n",
-        dir.join("python"),
-        root.0,
-    );
-    let out = Command::new(python).arg("-c").arg(script).output().unwrap();
+    let script = r##"
+import sys
+sys.path[:0] = sys.argv[1:]
+import parse_own_error_rs as m, parse
+for arg, cls in [("}", parse.ParseError), ("!", parse.TypeError), ("?", TypeError), ("#", TypeError)]:
+    try:
+        m.parse(arg)
+    except BaseException as error:
+        assert type(error) is cls, error
+    else:
+        assert False, arg
+"##;
+    let out = Command::new(python)
+        .arg("-c")
+        .arg(script)
+        .arg(dir.join("python"))
+        .arg(&root.0)
+        .output()
+        .unwrap();
     succeeded(&out);
-    assert_eq!(
-        String::from_utf8_lossy(&out.stdout).trim(),
-        "parse ParseError\nparse TypeError",
-        "stderr: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
 }
 
 /// A Python exception's constructor arguments are part of the contract. `ValueError("negative", -2)`
@@ -843,13 +863,44 @@ fn python_ports_keep_exception_constructor_arguments() {
         ),
     ];
     let good = project("py-error-args-good", &files);
-    let dir = bridged(&good, "pick/", None, "pick-error-args-rs", false);
+    let dir = good.join("port");
+    bridge::bridge(&bridge::Options {
+        root: &good,
+        unit: "pick/",
+        kind: None,
+        out: Some(dir.clone()),
+        name: Some("pick-error-args-rs".into()),
+        force: false,
+        keep: Vec::new(),
+        lang: None,
+        batch: vec!["pick:n".into()],
+        as_json: Vec::new(),
+        allocator: Default::default(),
+    })
+    .unwrap();
+    let path = dir.join("src/port.rs");
+    let mut code = std::fs::read_to_string(&path).unwrap();
+    code.push_str(
+        r#"
+pub struct PickIndex(Vec<i64>);
+impl PickIndex {
+    pub fn new(items: Vec<i64>) -> Self { Self(items) }
+    pub fn run(&self) -> Result<Vec<String>, String> {
+        self.0.iter().copied().map(pick).collect()
+    }
+}
+"#,
+    );
+    std::fs::write(path, code).unwrap();
+    bridge::refresh(&dir).unwrap();
     port_with(
         &dir,
         "if n < 0 {\n        return Err(serde_json::json!({\"$error\": {\"type\": \"ValueError\", \"message\": \"negative\", \"args\": [\"negative\", n]}}).to_string());\n    }\n    Ok(n.to_string())",
     );
     let input = "{\"fn\": \"pick\", \"args\": [-2]}\n{\"fn\": \"pick\", \"args\": [2]}\n";
     let report = record_and_diff(&dir, input);
+    assert_eq!(report["batches"][0]["passed"], 2, "{report:#}");
+    assert_eq!(report["batches"][0]["failed"], 0, "{report:#}");
     assert_eq!(
         (report["passed"].as_u64(), report["failed"].as_u64()),
         (Some(2), Some(0)),
@@ -911,13 +962,25 @@ fn python_submodule_errors_round_trip_markers_and_imported_key_error() {
             (
                 "pkg/parser.py",
                 r#"from builtins import KeyError
+import datetime, decimal, fractions, uuid
 
 class ParseError(ValueError):
     pass
 
+class RewrittenError(Exception):
+    def __init__(self, n):
+        super().__init__("bad", n)
+
 def parse(n: int) -> int:
     if n == 1:
         raise KeyError("x")
+    if n == 3:
+        raise RewrittenError(n)
+    if n == 4:
+        raise ValueError("bad", datetime.date(2020, 1, 1), datetime.time(1, 2),
+                         datetime.datetime(2020, 1, 1, 3, 4), datetime.timedelta(1, 2, 3),
+                         decimal.Decimal("1.250"), fractions.Fraction(1, 3), 1+2j, range(1, 6, 2),
+                         uuid.UUID(int=0), {"$date": "2020-01-01"})
     raise ParseError("bad", {"x"}, {"$set": ["x"]}, "\ud800", "\ud800\udc00")
 "#,
             ),
@@ -927,14 +990,19 @@ def parse(n: int) -> int:
     port_with(
         &dir,
         r#"if n == 1 {return Err("KeyError: 'x'".into());}
-    Err(serde_json::json!({"$error":{"type":"ParseError","message":"bad","args":[
+    if n == 3 {return Err(serde_json::json!({"$error":{"type":"pkg.parser.RewrittenError","message":"bad","args":["bad", n]}}).to_string());}
+    if n == 4 {return Err(serde_json::json!({"$error":{"type":"ValueError","message":"bad","args":[
+       "bad",{"$date":"2020-01-01"},{"$time":"01:02:00"},{"$datetime":"2020-01-01T03:04:00"},
+       {"$timedelta":[1,2,3]},{"$decimal":"1.250"},{"$fraction":["1","3"]},{"$complex":[{"$float":"1.0"},{"$float":"2.0"}]},
+       {"$range":["1","6","2"]},{"$uuid":"00000000-0000-0000-0000-000000000000"},{"$object":{"$date":"2020-01-01"}}]}}).to_string());}
+    Err(serde_json::json!({"$error":{"type":"pkg.parser.ParseError","message":"bad","args":[
       "bad",{"$set":["x"]},{"$object":{"$set":["x"]}},{"$utf16":[55296]},{"$codepoints":[55296,56320]}]}}).to_string())"#,
     );
     let report = record_and_diff(
         &dir,
-        "{\"fn\":\"parse\",\"args\":[1]}\n{\"fn\":\"parse\",\"args\":[2]}\n",
+        "{\"fn\":\"parse\",\"args\":[1]}\n{\"fn\":\"parse\",\"args\":[2]}\n{\"fn\":\"parse\",\"args\":[3]}\n{\"fn\":\"parse\",\"args\":[4]}\n",
     );
-    assert_eq!(report["passed"], 2, "{report:#}");
+    assert_eq!(report["passed"], 4, "{report:#}");
     let script = format!(
         "import sys\nsys.path[:0]=[{:?},{:?}]\nimport pkg_errors_rs as m\nfrom pkg.parser import ParseError\ntry:\n    m.parse(2)\nexcept ParseError as e:\n    assert e.args == ('bad', {{'x'}}, {{'$set':['x']}}, '\\ud800','\\ud800\\udc00')\nelse:\n    assert False",
         dir.join("python"),

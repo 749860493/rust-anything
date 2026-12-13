@@ -164,19 +164,28 @@ pub fn used_types(m: &Manifest) -> Vec<String> {
 
 /// The Go sources of the unit (not tests).
 pub fn unit_sources(m: &Manifest) -> Vec<String> {
-    let dir = m.root.join(m.unit.trim_end_matches('/'));
-    let dir = if dir.is_file() {
-        dir.parent().map(Path::to_path_buf).unwrap_or(dir)
+    let unit = m.root.join(m.unit.trim_end_matches('/'));
+    package_sources(&unit, None)
+}
+
+/// Profiling passes the already-read hot file separately. Reuse the wrapper's
+/// target and declaration filters when looking up its sibling types.
+pub(crate) fn package_sources(unit: &Path, exclude: Option<&Path>) -> Vec<String> {
+    let dir = if unit.is_file() {
+        unit.parent().unwrap_or(unit)
     } else {
-        dir
+        unit
     };
-    let mut files: Vec<_> = std::fs::read_dir(&dir)
+    let mut files: Vec<_> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
         .map(|e| e.path())
         .filter(|p| {
-            p.extension().is_some_and(|e| e == "go") && !p.to_string_lossy().ends_with("_test.go")
+            Some(p.as_path()) != exclude
+                && p.extension().is_some_and(|e| e == "go")
+                && !p.to_string_lossy().ends_with("_test.go")
         })
         .collect();
     files.sort();
@@ -276,69 +285,81 @@ func rustAnythingToErr(msg string) error {
 
 /// JSON helpers shared by the wrapper and the driver.
 const HELPERS_GO: &str = r#"
+// Defined floats share the built-in float kind. Look through named slices
+// and string-keyed maps too, without changing []byte's base64 encoding.
+func rustAnythingFloatType(t reflect.Type) bool {
+	for t.Kind() == reflect.Slice || (t.Kind() == reflect.Map && t.Key().Kind() == reflect.String) {
+		t = t.Elem()
+	}
+	return t.Kind() == reflect.Float32 || t.Kind() == reflect.Float64
+}
+
 // rustAnythingDecode decodes JSON into target; floats may be {"$num": "NaN" | "Infinity" | ...}.
 func rustAnythingDecode(raw json.RawMessage, target any) error {
-	if f, ok := target.(*float64); ok && len(raw) > 0 && raw[0] == '{' {
-		var marker map[string]string
-		if err := json.Unmarshal(raw, &marker); err != nil {
-			return err
-		}
-		switch marker["$num"] {
-		case "NaN":
-			*f = math.NaN()
-		case "Infinity":
-			*f = math.Inf(1)
-		case "-Infinity":
-			*f = math.Inf(-1)
-		case "-0":
-			*f = math.Copysign(0, -1)
-		default:
-			return errors.New("not a number")
-		}
-		return nil
-	}
-	// A list of floats may hold the same markers, one per NaN or infinity.
-	if fs, ok := target.(*[]float64); ok && len(raw) > 0 && raw[0] == '[' {
-		var items []json.RawMessage
-		if err := json.Unmarshal(raw, &items); err != nil {
-			return err
-		}
-		out := make([]float64, len(items))
-		for i, item := range items {
-			if err := rustAnythingDecode(item, &out[i]); err != nil {
+	rv := reflect.ValueOf(target).Elem()
+	if len(raw) > 0 && rustAnythingFloatType(rv.Type()) {
+		switch rv.Kind() {
+		case reflect.Float32, reflect.Float64:
+			if raw[0] != '{' {
+				break
+			}
+			var marker map[string]string
+			if err := json.Unmarshal(raw, &marker); err != nil {
 				return err
 			}
-		}
-		*fs = out
-		return nil
-	}
-	// The same for float32, which Go keeps apart from float64.
-	if f32, ok := target.(*float32); ok && len(raw) > 0 && raw[0] == '{' {
-		var f float64
-		if err := rustAnythingDecode(raw, &f); err != nil {
-			return err
-		}
-		*f32 = float32(f)
-		return nil
-	}
-	if fs, ok := target.(*[]float32); ok && len(raw) > 0 && raw[0] == '[' {
-		var items []json.RawMessage
-		if err := json.Unmarshal(raw, &items); err != nil {
-			return err
-		}
-		out := make([]float32, len(items))
-		for i, item := range items {
-			if err := rustAnythingDecode(item, &out[i]); err != nil {
+			switch marker["$num"] {
+			case "NaN":
+				rv.SetFloat(math.NaN())
+			case "Infinity":
+				rv.SetFloat(math.Inf(1))
+			case "-Infinity":
+				rv.SetFloat(math.Inf(-1))
+			case "-0":
+				rv.SetFloat(math.Copysign(0, -1))
+			default:
+				return errors.New("not a number")
+			}
+			return nil
+		case reflect.Slice:
+			if raw[0] != '[' {
+				break
+			}
+			var items []json.RawMessage
+			if err := json.Unmarshal(raw, &items); err != nil {
 				return err
 			}
+			out := reflect.MakeSlice(rv.Type(), len(items), len(items))
+			for i, item := range items {
+				if err := rustAnythingDecode(item, out.Index(i).Addr().Interface()); err != nil {
+					return err
+				}
+			}
+			rv.Set(out)
+			return nil
+		case reflect.Map:
+			if raw[0] != '{' {
+				break
+			}
+			var items map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &items); err != nil {
+				return err
+			}
+			out := reflect.MakeMapWithSize(rv.Type(), len(items))
+			for k, item := range items {
+				v := reflect.New(rv.Type().Elem())
+				if err := rustAnythingDecode(item, v.Interface()); err != nil {
+					return err
+				}
+				out.SetMapIndex(reflect.ValueOf(k).Convert(rv.Type().Key()), v.Elem())
+			}
+			rv.Set(out)
+			return nil
 		}
-		*fs = out
-		return nil
 	}
 	// A fixed-size array: encoding/json pads a short list with zero values and drops the items of
 	// a long one past the end, so a wrong length would reach the call as a different argument.
 	// Only a list of exactly its length decodes, item by item for the markers above.
-	if rv := reflect.ValueOf(target); rv.Kind() == reflect.Pointer && rv.Elem().Kind() == reflect.Array {
+	if rv.Kind() == reflect.Array {
 		var items []json.RawMessage
 		if len(raw) == 0 || raw[0] != '[' {
 			return errors.New("a fixed-size array needs a list")
@@ -346,11 +367,11 @@ func rustAnythingDecode(raw json.RawMessage, target any) error {
 		if err := json.Unmarshal(raw, &items); err != nil {
 			return err
 		}
-		if len(items) != rv.Elem().Len() {
+		if len(items) != rv.Len() {
 			return errors.New("a list of the wrong length for a fixed-size array")
 		}
 		for i, item := range items {
-			if err := rustAnythingDecode(item, rv.Elem().Index(i).Addr().Interface()); err != nil {
+			if err := rustAnythingDecode(item, rv.Index(i).Addr().Interface()); err != nil {
 				return err
 			}
 		}
@@ -364,24 +385,31 @@ func rustAnythingDecode(raw json.RawMessage, target any) error {
 
 // rustAnythingEncode marks the floats JSON cannot carry.
 func rustAnythingEncode(v any) any {
-	// A fixed-size array, item by item: rustAnythingDecode reads markers in one, so a NaN that
-	// reached the original's call must reach the port's too instead of failing json.Marshal.
-	if rv := reflect.ValueOf(v); rv.Kind() == reflect.Array {
+	rv := reflect.ValueOf(v)
+	if !rv.IsValid() || (rv.Kind() != reflect.Array && !rustAnythingFloatType(rv.Type())) {
+		return v
+	}
+	switch rv.Kind() {
+	case reflect.Array, reflect.Slice:
+		if rv.Kind() == reflect.Slice && rv.IsNil() {
+			return v
+		}
 		items := make([]any, rv.Len())
 		for i := range items {
 			items[i] = rustAnythingEncode(rv.Index(i).Interface())
 		}
 		return items
+	case reflect.Map:
+		if rv.IsNil() {
+			return v
+		}
+		items := make(map[string]any, rv.Len())
+		for iter := rv.MapRange(); iter.Next(); {
+			items[iter.Key().String()] = rustAnythingEncode(iter.Value().Interface())
+		}
+		return items
 	}
-	var f float64
-	switch x := v.(type) {
-	case float64:
-		f = x
-	case float32:
-		f = float64(x)
-	default:
-		return v
-	}
+	f := rv.Float()
 	switch {
 	case math.IsNaN(f):
 		return map[string]string{"$num": "NaN"}
@@ -489,6 +517,7 @@ func rustAnythingMust(err error) {
     let wired = wire_fns(m, api);
     if any_effects {
         out.push_str(EFFECTS_HELPERS_GO);
+        out.push_str(COPY_BACK_GO);
     }
     if !typed_fns.is_empty() || !wired.is_empty() || !m.batches.is_empty() {
         out.push_str(TYPED_HELPERS_GO);
@@ -736,6 +765,9 @@ type rustAnythingEffects struct {
 	Stdout string            `json:"stdout"`
 }
 
+"#;
+
+const COPY_BACK_GO: &str = r#"
 // rustAnythingCopyBack writes `source` into the caller's own slice or map: the elements a slice
 // holds, as the original changes them (a slice cannot change its length for its caller), and a
 // map's entries.
@@ -2161,6 +2193,49 @@ func main() {
 }
 "#;
 
+const SHADOW_CONVERT_GO: &str = r#"
+// Copy between matching declarations in two packages. A JSON round trip
+// silently loses non-finite floats and changes nil/omitted fields.
+func convert[T any](v any) T {
+	var out T
+	copyValue(reflect.ValueOf(&out).Elem(), reflect.ValueOf(v))
+	return out
+}
+
+func copyValue(dst, src reflect.Value) {
+	switch dst.Kind() {
+	case reflect.Slice, reflect.Array:
+		if dst.Kind() == reflect.Slice {
+			if src.IsNil() {
+				return
+			}
+			dst.Set(reflect.MakeSlice(dst.Type(), src.Len(), src.Len()))
+		}
+		for i := 0; i < src.Len(); i++ {
+			copyValue(dst.Index(i), src.Index(i))
+		}
+	case reflect.Map:
+		if src.IsNil() {
+			return
+		}
+		dst.Set(reflect.MakeMapWithSize(dst.Type(), src.Len()))
+		for iter := src.MapRange(); iter.Next(); {
+			value := reflect.New(dst.Type().Elem()).Elem()
+			copyValue(value, iter.Value())
+			dst.SetMapIndex(iter.Key().Convert(dst.Type().Key()), value)
+		}
+	case reflect.Struct:
+		for i := 0; i < src.NumField(); i++ {
+			if dst.Field(i).CanSet() {
+				copyValue(dst.Field(i), src.Field(i))
+			}
+		}
+	default:
+		dst.Set(src.Convert(dst.Type()))
+	}
+}
+"#;
+
 /// A shadow package with the original's API: each call runs the original and the Rust port
 /// (through the wrapper), returns the original's results and logs mismatches.
 /// `RUST_ANYTHING_MODE=old` runs the original only, `new` the port only.
@@ -2177,12 +2252,11 @@ pub fn shadow(m: &Manifest, original: &str) -> String {
         "// Package {pkg} runs the Go original and the Rust port of `{unit}` side by side. Generated\n\
          // by rust-anything: import it in place of {original}. RUST_ANYTHING_MODE=old|shadow|new.\n\
          package {pkg}\n\n\
-         import (\n\t\"encoding/json\"\n{extra_imports}\t\"log\"\n\t\"os\"\n\t\"reflect\"\n\t\"sync/atomic\"\n\n\
+         import (\n{extra_imports}\t\"log\"\n\t\"os\"\n\t\"reflect\"\n\t\"sync/atomic\"\n\n\
          \torig \"{original}\"\n\tport \"{wrapper}\"\n)\n\n\
          var mode = func() string {{\n\tif m := os.Getenv(\"RUST_ANYTHING_MODE\"); m != \"\" {{\n\t\treturn m\n\t}}\n\treturn \"shadow\"\n}}()\n\n\
          // Calls and Mismatches count shadowed calls.\nvar Calls, Mismatches atomic.Int64\n\n\
-         // convert moves a value between the original's and the wrapper's identical types.\n\
-         func convert[T any](v any) T {{\n\tvar out T\n\tif text, err := json.Marshal(v); err == nil {{\n\t\t_ = json.Unmarshal(text, &out)\n\t}}\n\treturn out\n}}\n\n\
+         {SHADOW_CONVERT_GO}\n{COPY_BACK_GO}\n\
          func compare(name string, expected, actual []any) {{\n\tCalls.Add(1)\n\tif !reflect.DeepEqual(expected, actual) {{\n\
          \t\tif Mismatches.Add(1) <= 10 {{\n\t\t\tlog.Printf(\"[rust-anything] mismatch in %s: expected %v, got %v\", name, expected, actual)\n\t\t}}\n\t}}\n}}\n",
         pkg = package_name(m),
@@ -2309,17 +2383,35 @@ pub fn shadow(m: &Manifest, original: &str) -> String {
             f.name,
             params.join(", ")
         );
-        let ret_new = if all.is_empty() {
-            String::new()
-        } else {
-            format!("return {}", back.join(", "))
-        };
+        // The port accepts its own package's named types. Copy a changed
+        // named value back through the original type so the caller observes
+        // the write, even when direct slice conversion is impossible.
+        let mut new_args = port_args.clone();
+        let mut copy_back = String::new();
+        out.push_str("\tif mode == \"new\" {\n");
+        for (i, p) in f.params.iter().enumerate() {
+            let t = p.native_type.as_deref().unwrap_or("any");
+            if f.mutates.contains(&p.name) && !local_types(t).is_empty() {
+                let _ = writeln!(out, "\t\trc{i} := {}", port_args[i]);
+                new_args[i] = format!("rc{i}");
+                let _ = writeln!(
+                    copy_back,
+                    "\t\trustAnythingCopyBack({}, convert[{t}](rc{i}))",
+                    arg_names[i]
+                );
+            }
+        }
         let _ = writeln!(
             out,
-            "\tif mode == \"new\" {{\n\t\t{}port.{}({})\n\t\t{ret_new}\n\t}}",
+            "\t\t{}port.{}({})\n{copy_back}\t\treturn{}\n\t}}",
             lhs(&rust_names),
             f.name,
-            port_args.join(", ")
+            new_args.join(", "),
+            if all.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", back.join(", "))
+            }
         );
         // A function that changes arguments or prints: Rust runs on copies taken before the
         // original runs, with its output held back, and the arguments after the call are compared
@@ -2351,7 +2443,12 @@ pub fn shadow(m: &Manifest, original: &str) -> String {
         let mut got = errors_text(&back);
         for i in &changed {
             want.push(arg_names[*i].clone());
-            got.push(format!("rc{i}"));
+            let t = f.params[*i].native_type.as_deref().unwrap_or("any");
+            got.push(if local_types(t).is_empty() {
+                format!("rc{i}")
+            } else {
+                format!("convert[{t}](rc{i})")
+            });
         }
         let _ = writeln!(
             out,
@@ -2665,7 +2762,11 @@ func Lookup(id int) (string, error) {
 "#;
         std::fs::write(dir.join("store/store.go"), src).unwrap();
         // Platform-specific file for another OS must be excluded from sentinel discovery.
-        let other_os = if cfg!(windows) { "linux" } else { "windows" };
+        let other_os = if crate::lang::go::host_applies("errors_windows.go", "package store") {
+            "linux"
+        } else {
+            "windows"
+        };
         std::fs::write(
             dir.join(format!("store/errors_{other_os}.go")),
             "package store\nimport \"errors\"\nvar ErrOtherOS = errors.New(\"other\")\n",
@@ -3064,6 +3165,12 @@ func Total(xs []float64) float64 {
 	return t
 }
 
+type Ratio float64
+type Rates []Ratio
+type Score float32
+func Value(x Ratio) Ratio { return x }
+func Ratings(x Rates) Rates {return x}
+func Scores(x map[string]Score) map[string]Score {return x}
 func Ratios(n int) []float64 { return []float64{1, math.NaN(), math.Inf(1)} }
 func Pairing(n int) Pair     { return Pair{A: math.NaN(), B: "x"} }
 func Fine(n int) Pair        { return Pair{A: 2, B: "y"} }
@@ -3108,7 +3215,7 @@ func Sum32(xs []float32) float64 {
         let inputs = dir.join("inputs.json");
         std::fs::write(
             &inputs,
-            r#"[{"fn":"Ratios","args":[1]},{"fn":"Pairing","args":[1]},{"fn":"Fine","args":[1]},{"fn":"Cut","args":["h\u00e9llo",2]},{"fn":"Mix","args":[1]},{"fn":"Total","args":[[1,{"$num":"NaN"},2]]},{"fn":"Halve","args":[{"$num":"Infinity"}]},{"fn":"Sum32","args":[[1,{"$num":"-Infinity"}]]}]"#,
+            r#"[{"fn":"Ratios","args":[1]},{"fn":"Pairing","args":[1]},{"fn":"Fine","args":[1]},{"fn":"Cut","args":["h\u00e9llo",2]},{"fn":"Mix","args":[1]},{"fn":"Total","args":[[1,{"$num":"NaN"},2]]},{"fn":"Halve","args":[{"$num":"Infinity"}]},{"fn":"Sum32","args":[[1,{"$num":"-Infinity"}]]},{"fn":"Value","args":[{"$num":"NaN"}]},{"fn":"Ratings","args":[[1.5,{"$num":"-0"},{"$num":"Infinity"}]]},{"fn":"Scores","args":[{"a":{"$num":"-Infinity"}}]}]"#,
         )
         .unwrap();
         let out = dir.join("out.jsonl");
@@ -3126,7 +3233,7 @@ func Sum32(xs []float32) float64 {
             .map(|l| serde_json::from_str(l).unwrap())
             .collect();
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(lines.len(), 8, "every case is recorded: {lines:?}");
+        assert_eq!(lines.len(), 11, "every case is recorded: {lines:?}");
         let nan = serde_json::json!({"$num": "NaN"});
         let inf = serde_json::json!({"$num": "Infinity"});
         assert_eq!(
@@ -3176,6 +3283,12 @@ func Sum32(xs []float32) float64 {
             lines[7]["ok"],
             serde_json::json!({"$num": "-Infinity"}),
             "{lines:?}"
+        );
+        assert_eq!(lines[8]["ok"], nan);
+        assert_eq!(lines[9]["ok"], serde_json::json!([1.5, {"$num":"-0"}, inf]));
+        assert_eq!(
+            lines[10]["ok"],
+            serde_json::json!({"a":{"$num":"-Infinity"}})
         );
     }
 }

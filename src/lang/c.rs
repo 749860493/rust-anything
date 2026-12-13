@@ -530,27 +530,7 @@ fn project_types(
     for (r, b, a, opaque, reasons) in parsed.into_iter().flatten() {
         raw.extend(r);
         for (name, fields) in b {
-            if refused.contains_key(&name) {
-                continue;
-            }
-            match bodies.get(&name) {
-                // Two headers that define the same name with different fields: the unit may
-                // include either one, so neither layout is safe to generate.
-                Some(old) if *old != fields => {
-                    refused.insert(
-                        name.clone(),
-                        format!(
-                            "`{name}` is defined twice in this project with different fields: \
-                             the port cannot tell which C layout the unit uses"
-                        ),
-                    );
-                    bodies.remove(&name);
-                }
-                Some(_) => {}
-                None => {
-                    bodies.insert(name, fields);
-                }
-            }
+            merge_layout(&mut bodies, &mut refused, name, fields);
         }
         aliases.extend(a);
         for name in opaque {
@@ -677,6 +657,36 @@ fn struct_fields(spec: Node, source: &str) -> Option<Fields> {
     (!fields.is_empty()).then_some(fields)
 }
 
+/// Detect shadowed tags within one file before reducing the project by name.
+fn merge_layout(
+    bodies: &mut HashMap<String, Fields>,
+    refused: &mut HashMap<String, String>,
+    name: String,
+    fields: Fields,
+) {
+    if refused.contains_key(&name) {
+        return;
+    }
+    match bodies.get(&name) {
+        // Two declarations that define the same name with different fields: the unit may
+        // include either one, so neither layout is safe to generate.
+        Some(old) if *old != fields => {
+            refused.insert(
+                name.clone(),
+                format!(
+                    "`{name}` is defined twice in this project with different fields: \
+                             the port cannot tell which C layout the unit uses"
+                ),
+            );
+            bodies.remove(&name);
+        }
+        Some(_) => {}
+        None => {
+            bodies.insert(name, fields);
+        }
+    }
+}
+
 /// Struct definitions (`struct Tag { ... }`, `typedef struct { ... } Name;`) and typedefs of
 /// structs defined elsewhere (`typedef struct Tag Name;`, kept in `aliases`).
 fn collect_structs(
@@ -699,7 +709,7 @@ fn collect_structs(
                 }
                 match struct_fields(node, source) {
                     Some(fields) => {
-                        bodies.insert(name, fields);
+                        merge_layout(bodies, refused, name, fields);
                     }
                     None => opaque.push(name),
                 }
@@ -724,7 +734,7 @@ fn collect_structs(
                 }
                 match struct_fields(ty, source) {
                     Some(fields) => {
-                        bodies.insert(name, fields);
+                        merge_layout(bodies, refused, name, fields);
                     }
                     None => opaque.push(name),
                 }
@@ -779,7 +789,9 @@ fn pragma_pack_ranges(source: &str) -> Vec<(usize, usize)> {
     let mut stack: Vec<usize> = Vec::new();
     let mut start: Option<usize> = None;
     let mut offset = 0usize;
-    for line in source.split_inclusive('\n') {
+    // Keep byte positions aligned with tree-sitter, including multi-line comments.
+    let code = super::effects::blank(super::Lang::C, source);
+    for line in code.split_inclusive('\n') {
         let end = offset + line.len();
         if let Some(inner) = line
             .trim_start()
@@ -921,6 +933,21 @@ fn root_name(node: Node, source: &str) -> Option<String> {
     }
 }
 
+fn is_null_pointer(mut node: Node, source: &str) -> bool {
+    loop {
+        let inner = match node.kind() {
+            "cast_expression" => node.child_by_field_name("value"),
+            "parenthesized_expression" => named_children(node)
+                .into_iter()
+                .find(|n| n.kind() != "comment"),
+            "null" | "null_pointer" => return true,
+            _ => return matches!(text(node, source), "0" | "NULL" | "nullptr"),
+        };
+        let Some(n) = inner else { return false };
+        node = n;
+    }
+}
+
 /// The identifier a declarator declares, through a pointer or array wrapper (`*p`, `p[4]`).
 fn declarator_name(node: Node, source: &str) -> Option<String> {
     let mut current = Some(node);
@@ -1036,7 +1063,7 @@ fn outptr_write_reason(
             why = Some(format!("indexes beyond the single output pointer `{out}`"));
             return;
         }
-        if matches!(right.kind(), "null" | "null_pointer") || text(right, source) == "0" {
+        if is_null_pointer(right, source) {
             return;
         }
         match root_name(right, source).as_deref() {
@@ -2128,6 +2155,49 @@ mod tests {
     }
 
     #[test]
+    fn casted_null_can_clear_an_out_pointer_but_a_cast_cannot_hide_a_foreign_base() {
+        for (value, blocked) in [
+            ("(const char *)0", false),
+            ("((void *)(0))", false),
+            ("((const char *)b)", true),
+        ] {
+            let src = format!(
+                "int clear(const char *a, const char *b, const char **out) {{ *out = {value}; return 0; }}"
+            );
+            assert_eq!(exports("t.c", &src)[0].blocker.is_some(), blocked, "{src}");
+        }
+    }
+
+    #[test]
+    fn local_struct_tags_and_commented_pragmas_cannot_change_the_abi() {
+        let src = r#"
+#pragma pack(push, 1)
+/*
+#pragma pack(pop)
+*/
+struct Packed { char tag; int value; };
+#pragma pack(pop)
+struct S { int x; };
+struct T { int x; };
+int width(struct S p) { struct S { int x; int y; }; return p.x; }
+int same(struct T p) { struct T { int x; }; return p.x; }
+"#;
+        let tree = syntax::parse(&language(), src).unwrap();
+        let (mut bodies, mut aliases, mut refused) = Default::default();
+        collect_structs(
+            tree.root_node(),
+            src,
+            &mut bodies,
+            &mut aliases,
+            &mut refused,
+        );
+        assert!(refused["struct Packed"].contains("packed"));
+        assert!(refused["struct S"].contains("different fields"));
+        assert!(!bodies.contains_key("struct S"));
+        assert_eq!(bodies["struct T"].len(), 1);
+    }
+
+    #[test]
     fn pragma_whitespace_comments_and_nested_alignment_are_respected() {
         let src = "# pragma  pack (push, 1) // fields\nA\n#pragma pack(push, 2)\nB\n#pragma pack(pop)\nC\n#pragma pack(pop)\nD";
         let ranges = pragma_pack_ranges(src);
@@ -2161,6 +2231,7 @@ mod tests {
             std::fs::write(root.join(format!("f{i}.h")), text).unwrap();
         }
         let (mut raw, mut bodies, mut aliases) = (HashMap::new(), HashMap::new(), HashMap::new());
+        let mut refused = HashMap::new();
         for entry in crate::walk::builder(&root)
             .require_git(false)
             .build()
@@ -2170,7 +2241,6 @@ mod tests {
                 let source = std::fs::read_to_string(entry.path()).unwrap();
                 let tree = syntax::parse(&language(), &source).unwrap();
                 collect_typedefs_in(tree.root_node(), &source, &mut raw);
-                let mut refused = HashMap::new();
                 collect_structs(
                     tree.root_node(),
                     &source,

@@ -69,6 +69,16 @@ fn discover_skips_a_file_the_host_cannot_build() {
         "package demo\n\nfunc L() int { return 1 }\n",
     )
     .unwrap();
+    let os = std::process::Command::new("go")
+        .env("GOTOOLCHAIN", "local")
+        .env("GOWORK", "off")
+        .args(["env", "GOOS"])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        .or_else(|| std::env::var("GOOS").ok())
+        .unwrap_or_else(|| std::env::consts::OS.to_owned());
     let ws = rust_anything::lang::go::discover(&dir).unwrap();
     let paths: Vec<&str> = ws.files.iter().map(|f| f.path.as_str()).collect();
     assert!(paths.contains(&"api.go"));
@@ -78,18 +88,13 @@ fn discover_skips_a_file_the_host_cannot_build() {
     );
     assert_eq!(
         paths.contains(&"win_windows.go"),
-        std::env::var("GOOS").map_or(cfg!(windows), |os| os == "windows"),
+        os == "windows",
         "{paths:?}"
     );
     assert!(!paths.contains(&"gen.go"), "{paths:?}");
     assert_eq!(
         rust_anything::lang::go::host_applies("x.go", "//go:build linux\npackage x\n"),
-        matches!(
-            std::env::var("GOOS")
-                .as_deref()
-                .unwrap_or(std::env::consts::OS),
-            "linux" | "android"
-        )
+        matches!(os.as_str(), "linux" | "android")
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -147,4 +152,111 @@ func Read(s S) int {return s.N}
         rust_anything::lang::go::struct_fields(&[src.into()], "S").unwrap()[0].2,
         "N"
     );
+}
+
+#[test]
+fn invalid_constraints_cannot_be_negated_or_short_circuited_into_matches() {
+    use rust_anything::lang::go::host_applies;
+    let applies = |expr| host_applies("x.go", &format!("//go:build {expr}\n\npackage p"));
+    assert!(applies("(gc)"));
+    for expr in [
+        "(gc",
+        "!(ignore",
+        "gc || (ignore",
+        "gc ||",
+        "!",
+        "!!gc",
+        "!()",
+    ] {
+        assert!(!applies(expr), "{expr}");
+    }
+}
+
+#[test]
+fn go_build_context_selects_architecture_and_cgo_files() {
+    use rust_anything::lang::go::host_applies;
+    let cgo = host_applies("x.go", "//go:build cgo\n\npackage p");
+    assert_eq!(host_applies("x.go", "package p\nimport \"C\""), cgo);
+    assert_eq!(host_applies("x.go", "package p\nimport (\n_ `C`\n)"), cgo);
+    assert!(host_applies(
+        "x.go",
+        "package p\n// import \"C\"\nconst s = `import \"C\"`"
+    ));
+    // Compare against Go's compiled file list. Persistent GOENV settings
+    // and process environment overrides can produce different feature tags.
+    let dir = scratch("build-context");
+    std::fs::write(dir.join("go.mod"), "module example.org/demo\n\ngo 1.20\n").unwrap();
+    let sources = [
+        ("base.go", "package p"),
+        ("v1.go", "//go:build amd64.v1\n\npackage p"),
+        ("fallback.go", "//go:build !amd64.v1\n\npackage p"),
+        ("v3.go", "//go:build amd64.v3\n\npackage p"),
+        ("arm.go", "//go:build arm64.v8.0\n\npackage p"),
+        ("native.go", "package p\nimport \"C\""),
+    ];
+    for (name, source) in sources {
+        std::fs::write(dir.join(name), source).unwrap();
+    }
+    let output = std::process::Command::new("go")
+        .env("GOTOOLCHAIN", "local")
+        .env("GOWORK", "off")
+        .env("GOFLAGS", "-mod=mod")
+        .current_dir(&dir)
+        .args([
+            "list",
+            "-f",
+            r#"{{join .GoFiles " "}} {{join .CgoFiles " "}}"#,
+            ".",
+        ])
+        .output();
+    let _ = std::fs::remove_dir_all(&dir);
+    let Ok(output) = output else {
+        return;
+    };
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let files = String::from_utf8_lossy(&output.stdout);
+    for (name, source) in sources {
+        assert_eq!(
+            host_applies(name, source),
+            files.split_whitespace().any(|f| f == name),
+            "{name}, Go selected {files}"
+        );
+    }
+}
+
+#[test]
+fn custom_codecs_in_sibling_files_block_defined_types_and_their_containers() {
+    let api = "package p\ntype ID string\ntype Items []ID\ntype Plain string\nfunc Echo(x ID) ID {return x}\nfunc List(x Items) Items {return x}\nfunc Ok(x Plain) Plain {return x}";
+    for method in [
+        "func (x ID) MarshalJSON() ([]byte,error) {return []byte(\"123\"),nil}",
+        "func (x *ID) UnmarshalJSON(b []byte) error {return nil}",
+        "func (*ID) MarshalText() ([]byte,error) {return nil,nil}",
+        "type Alias = ID\nfunc (x Alias) MarshalJSON() ([]byte,error) {return nil,nil}",
+    ] {
+        let other = format!("package p\n{method}");
+        let out = rust_anything::lang::go::exports_with_sources("api.go", api, &[&other]);
+        assert!(
+            out[0].blocker.as_deref().unwrap_or("").contains("codec"),
+            "{method}: {out:?}"
+        );
+        assert!(out[1].blocker.is_some(), "{out:?}");
+        assert!(out[2].blocker.is_none(), "{out:?}");
+    }
+}
+
+#[test]
+fn escaped_json_tags_have_the_same_key_in_both_wire_encodings() {
+    let src = r#"package p
+type S struct { N int `json:"\x6e,omitempty"`; M int "json:\"\\u006d\"" }
+func Echo(s S) S { return s }
+"#;
+    let out = rust_anything::lang::go::exports("s.go", src);
+    assert_eq!(out[0].returns, "{ n: int; m: int }");
+    let fields = rust_anything::lang::go::struct_fields(&[src.into()], "S").unwrap();
+    assert_eq!(fields[0].2, "n");
+    assert_eq!(fields[1].2, "m");
 }

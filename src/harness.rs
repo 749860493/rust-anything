@@ -599,7 +599,7 @@ pub(crate) fn parse_inputs(
                 json!({ "source": "inputs", "line": i + 1 }),
             );
         }
-        if let Some(n) = oversized_integer(line) {
+        if let Some(n) = oversized_input_integer(line, &case)? {
             bail!(
                 "{}: {n} is an integer beyond 64 bits and would be read as a float: write \
                  {{\"$int\": \"{n}\"}} for a Python or Ruby integer, or {n}.0 for the float",
@@ -619,7 +619,7 @@ pub(crate) fn parse_inputs(
             );
         }
         if let Some(map) = case.as_object_mut() {
-            for field in ["expected", "actual", "at"] {
+            for field in JOURNAL_FIELDS {
                 map.remove(field);
             }
         }
@@ -1462,6 +1462,7 @@ pub(crate) fn install_android_recording(
         );
     }
     refuse_recorded_secrets(written, None, unicode_env())?;
+    anyhow::ensure!(!crate::mcp::cancelled(), "Android recording was cancelled");
     write_dropped(&crate_dir.join(WORK_DIR), generated, &counted)?;
     install(written, dest)?;
     Ok(counted)
@@ -7924,6 +7925,27 @@ mod unknown_name_tests {
     }
 
     #[test]
+    fn journal_results_are_discarded_before_checking_integer_precision() {
+        let m = unit(&["scale"], &[], &[]);
+        let opts = RecordOptions {
+            crate_dir: Path::new("."),
+            count: 0,
+            inputs: None,
+            module: None,
+            resolve_from: None,
+            node_args: &[],
+            sandbox: false,
+        };
+        let line = r#"{"fn":"scale","expected":{"ok":18446744073709552000},"actual":[18446744073709552000],"at":18446744073709552000,"args":[1]}"#;
+        let cases = parse_inputs(&opts, &m, line, |i| i.to_string()).unwrap();
+        assert_eq!(cases[0]["args"], json!([1]));
+        assert!(JOURNAL_FIELDS.iter().all(|k| cases[0].get(*k).is_none()));
+        let bad = line.replace("[1]", r#"[{"expected":18446744073709552001}]"#);
+        let err = parse_inputs(&opts, &m, &bad, |i| i.to_string()).unwrap_err();
+        assert!(err.to_string().contains("18446744073709552001"), "{err}");
+    }
+
+    #[test]
     fn an_input_line_with_a_field_nothing_reads_is_refused_with_its_line() {
         let m = unit(&["scale"], &["Counter"], &[]);
         let opts = RecordOptions {
@@ -8490,6 +8512,22 @@ mod verdict_tests {
         assert_eq!(speed_phrase(0.15), "6.7x slower");
         assert_eq!(speed_phrase(0.12), "8.3x slower");
     }
+}
+
+const JOURNAL_FIELDS: [&str; 3] = ["expected", "actual", "at"];
+
+/// Preserve the exact number tokens until validation. Only rescan by field
+/// when a journal outcome could have triggered the warning.
+fn oversized_input_integer<'a>(line: &'a str, case: &Value) -> Result<Option<&'a str>> {
+    let first = oversized_integer(line);
+    if first.is_none() || !JOURNAL_FIELDS.iter().any(|key| case.get(*key).is_some()) {
+        return Ok(first);
+    }
+    let fields: BTreeMap<String, &serde_json::value::RawValue> = serde_json::from_str(line)?;
+    Ok(fields
+        .into_iter()
+        .filter(|(k, _)| !JOURNAL_FIELDS.contains(&k.as_str()))
+        .find_map(|(_, v)| oversized_integer(v.get())))
 }
 
 /// The first integer on a JSON line that neither `i64` nor `u64` holds: serde_json reads one as

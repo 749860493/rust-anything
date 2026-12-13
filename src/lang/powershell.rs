@@ -28,15 +28,29 @@ pub(crate) const SKIP_DIRS: &[&str] = &["node_modules", "target", "bin", "obj", 
 fn required_modules(source: &str) -> Vec<String> {
     // The grammar expects ASCII delimiters and LF/CRLF. PowerShell also accepts
     // typographic quotation marks and old manifests with CR-only line endings.
-    let mut source = super::without_bom(source)
+    let mut original = super::without_bom(source)
         .replace("\r\n", "\n")
-        .replace('\r', "\n")
-        .replace(['‘', '’', '‚', '‛'], "'")
-        .replace(['“', '”', '„'], "\"");
-    if !source.contains("@{") {
-        // A fragment consisting only of manifest entries.
-        source = format!("@{{\n{source}\n}}");
+        .replace('\r', "\n");
+    if !original.contains("@{") {
+        original = format!("@{{\n{original}\n}}");
     }
+    // Parse ASCII delimiters, then read names from the original spans. A
+    // typographic apostrophe inside a double-quoted name is part of its value.
+    let mut replacements = Vec::new();
+    let mut source = String::with_capacity(original.len());
+    for ch in original.chars() {
+        let normalized = match ch {
+            '‘' | '’' | '‚' | '‛' => '\'',
+            '“' | '”' | '„' => '"',
+            _ => ch,
+        };
+        if ch != normalized {
+            replacements.push(source.len());
+        }
+        source.push(normalized);
+    }
+    // Each quote above takes three UTF-8 bytes in the original.
+    let original_offset = |byte: usize| byte + 2 * replacements.partition_point(|&at| at < byte);
     let Some(tree) = syntax::parse(&language(), &source) else {
         return Vec::new();
     };
@@ -72,7 +86,16 @@ fn required_modules(source: &str) -> Vec<String> {
             "key_expression" | "comment" => continue,
             "hash_entry" if n != required && !key_is(n, "ModuleName") => continue,
             "string_literal" => {
-                let name = text(n, &source).trim_matches(['\'', '"']);
+                let literal = text(n, &source);
+                let name = if literal.len() >= 2
+                    && literal.starts_with(['\'', '"'])
+                    && literal.ends_with(['\'', '"'])
+                {
+                    &original
+                        [original_offset(n.start_byte() + 1)..original_offset(n.end_byte() - 1)]
+                } else {
+                    literal
+                };
                 if !name.is_empty() {
                     names.push(name.to_owned());
                 }
@@ -1153,6 +1176,12 @@ mod tests {
                 facts.risks
             );
         }
+    }
+
+    #[test]
+    fn typographic_quotes_inside_names_are_data() {
+        let text = r#"@{ RequiredModules = @("A’B", ‘C“D’, “Café”, "'quoted'") }"#;
+        assert_eq!(required_modules(text), ["A’B", "C“D", "Café", "'quoted'"]);
     }
 
     #[test]

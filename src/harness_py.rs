@@ -197,6 +197,24 @@ pub fn package(crate_dir: &Path, manifest: &Manifest) -> (PathBuf, String) {
     (crate_dir.join("python"), manifest.lib_name())
 }
 
+/// A generated Rust batch test cannot link Python's extension ABI directly.
+/// Keep the source list alive while it asks the built module to replay errors.
+pub(crate) fn batch_error_driver(
+    cmd: &mut Command,
+    crate_dir: &Path,
+    manifest: &Manifest,
+) -> Result<impl Drop + use<>> {
+    let dir = crate_dir.canonicalize()?;
+    let sources = source_files(&dir, manifest, "batch-sources")?;
+    cmd.env("RUST_ANYTHING_BATCH_PYTHON", python()?)
+        .env("RUST_ANYTHING_BATCH_DRIVER", driver(&dir)?)
+        .env("RUST_ANYTHING_BATCH_SOURCES", &sources.0)
+        .env("RUST_ANYTHING_BATCH_MODULE", manifest.lib_name());
+    crate::pin::apply(cmd, &dir)?;
+    crate::enable::original_only(cmd, manifest);
+    Ok(sources)
+}
+
 pub fn record(crate_dir: &Path, cases: &[Value], sandbox: Option<&Path>) -> Result<PathBuf> {
     let driver = driver(crate_dir)?;
     let out = crate_dir.join(CASES);
@@ -1078,6 +1096,24 @@ def native(package_dir, name):
     return importlib.import_module(name)
 
 
+def batch_errors():
+    # One interpreter per batch test. Do not let imports or __str__ write to
+    # the response channel. As in diff, the unit may live under a src/ root.
+    stream = sys.stdout.buffer
+    with contextlib.redirect_stdout(sys.stderr):
+        name = os.environ["RUST_ANYTHING_BATCH_MODULE"]
+        mod = native(os.path.abspath("python"), name + "._native")
+        with open(os.environ["RUST_ANYTHING_BATCH_SOURCES"], encoding="utf-8") as f:
+            for source in json.load(f):
+                directory = import_root(source)[0]
+                if directory not in sys.path:
+                    sys.path.insert(0, directory)
+        for line in sys.stdin.buffer:
+            error = mod._replay_error(json.loads(line))
+            stream.write(json.dumps(error_text(error)).encode("ascii") + b"\n")
+            stream.flush()
+
+
 def error_type(error):
     if isinstance(error, dict) and set(error) == {"$error"}:
         return error["$error"].get("type", "")
@@ -1250,6 +1286,8 @@ if __name__ == "__main__":
         record(*rest)
     elif mode == "diff":
         diff(*rest)
+    elif mode == "batch-errors":
+        batch_errors()
     elif mode == "bench":
         bench(rest[0], rest[1], rest[2], rest[3], rest[4], int(rest[5]))
 "#;

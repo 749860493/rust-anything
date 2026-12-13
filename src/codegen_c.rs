@@ -563,8 +563,8 @@ pub fn lib_rs(m: &Manifest, port: &str) -> String {
             out.push_str(
                 r#"
     /// Where the pointer behind `slot` points, as an offset from `base`, when it points into
-    /// `base..base+len` (one past the last byte is allowed): `None` for a `NULL` slot or a
-    /// pointer outside the string, `Some(None)` when it holds `NULL`.
+    /// `base..base+len` (one past the last byte is allowed): only a `NULL` slot is absent.
+    /// A slot holding `NULL` or an unrelated pointer can still receive a new offset.
     pub(super) fn offset_in<T>(
         slot: *mut *const T,
         base: *const u8,
@@ -578,7 +578,7 @@ pub fn lib_rs(m: &Manifest, port: &str) -> String {
         }
         let from = base.addr();
         let at = target.addr();
-        (at >= from && at <= from.saturating_add(len)).then(|| Some(at - from))
+        Some(at.checked_sub(from).filter(|&offset| offset <= len))
     }
 
     /// Points the pointer behind `slot` at `offset` bytes into `base` (`NULL` for `None`); a

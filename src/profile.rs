@@ -384,7 +384,14 @@ pub fn exports_judged(
             })
             .collect()
     } else {
-        let functions = crate::lang::exports(lang, file, text).0;
+        let functions = if lang == Lang::Go {
+            let path = root.join(file);
+            let siblings = crate::codegen_go::package_sources(&path, Some(&path));
+            let sources: Vec<&str> = siblings.iter().map(String::as_str).collect();
+            crate::lang::go::exports_with_sources(file, text, &sources)
+        } else {
+            crate::lang::exports(lang, file, text).0
+        };
         let state = crate::bridge::state_through_calls(&functions);
         functions
             .into_iter()

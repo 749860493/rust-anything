@@ -377,32 +377,6 @@ fn fresh_local(taken: &mut Vec<String>, want: &str) -> String {
 /// Anything else, or a name that is not an `Exception` subclass, is a `ValueError` with the whole
 /// message. Panics become `PanicException`.
 const PY_ERROR: &str = r#"
-/// The unit's own class for a bare name: a recorded `ParseError: text` names the class the
-/// unit raises, and only falls back to a builtin when the unit has no class of that name.
-fn unit_class<'py>(py: Python<'py>, name: &str) -> Option<pyo3::Bound<'py, pyo3::types::PyType>> {
-    const ORIGINAL_MODULES: &[&str] = &ORIGINAL_MODULES_LIST;
-    let modules = py.import("sys").ok()?.getattr("modules").ok()?;
-    for package in ORIGINAL_MODULES {
-        let module = match modules.get_item(*package) {
-            Ok(module) => module,
-            Err(_) => match py.import(*package) {
-                Ok(module) => module.into_any(),
-                Err(_) => continue,
-            },
-        };
-        let Ok(class) = module.getattr(name) else {
-            continue;
-        };
-        let Ok(class) = class.cast_into::<pyo3::types::PyType>() else {
-            continue;
-        };
-        if class.is_subclass_of::<pyo3::exceptions::PyException>().unwrap_or(false) {
-            return Some(class);
-        }
-    }
-    None
-}
-
 /// A `$error` message: `{"$error": {"type": "...", "message": ..., "args": [...]}}`. The
 /// message is plain text or the lone-surrogate markers (`$utf16`, `$codepoints`), and `args`,
 /// when recorded, are the original exception's constructor arguments, so the port raises the
@@ -432,8 +406,9 @@ fn encoded_error(message: &str) -> Option<PyErr> {
                 };
                 target.getattr(name).ok()?.cast_into::<PyType>().ok()?
             }
-            None => unit_class(py, kind)
-                .or_else(|| builtins.getattr(kind).ok()?.cast_into::<PyType>().ok())?,
+            // The recorder qualifies every non-builtin class, even if the
+            // source module also defines a TypeError or KeyError.
+            None => builtins.getattr(kind).ok()?.cast_into::<PyType>().ok()?,
         };
         if !class
             .is_subclass_of::<pyo3::exceptions::PyException>()
@@ -447,7 +422,24 @@ fn encoded_error(message: &str) -> Option<PyErr> {
                 list.append(pyconv::to_py(py, argument).ok()?).ok()?;
             }
             let tuple = pyo3::types::PyTuple::new(py, list.iter()).ok()?;
-            class.call1(tuple).ok()?
+            // BaseException.args can contain *more* than __init__ accepts.
+            // Preserve normal construction (including any extra fields) when
+            // possible, else allocate the original class without its initializer.
+            let value = match class.call1(&tuple) {
+                Ok(value) if value.get_type().is(&class) => value,
+                _ => {
+                    let base = builtins.getattr("BaseException").ok()?;
+                    let value = base.call_method1("__new__", (&class,))
+                        .or_else(|_| class.call_method1("__new__", (&class,))).ok()?;
+                    if !value.get_type().is(&class) {
+                        return None;
+                    }
+                    value
+                }
+            };
+            builtins.getattr("BaseException").ok()?.getattr("args").ok()?
+                .call_method1("__set__", (&value, &tuple)).ok()?;
+            value
         } else if class.is(&builtins.getattr("KeyError").ok()?) {
             let key = py
                 .import("ast")
@@ -605,32 +597,8 @@ def make(rebuild):
             Some(PyErr::from_value(value))
         })
     }
-    /// The unit's own class for a bare name: a recorded `ParseError: text` names the class the
-    /// unit raises, and only falls back to a builtin when the unit has no class of that name.
-    /// Without this, a `class TypeError` in the unit was raised as `builtins.TypeError`, and a
-    /// caller's `except TypeError` caught the builtin instead of the class the original raises.
-    fn unit_error(kind: &str, text: &str) -> Option<PyErr> {
-        if kind.is_empty() || kind.contains('.') {
-            return None;
-        }
-        Python::attach(|py| {
-            let class = unit_class(py, kind)?;
-            if class.is(&py.import("builtins").ok()?.getattr("KeyError").ok()?) {
-                return Some(key_error(text.to_owned()));
-            }
-            let value = match class.call1((text,)) {
-                Ok(value) if value.is_instance(&class).ok()? => value,
-                _ => without_init(py, &class, text)?,
-            };
-            Some(PyErr::from_value(value))
-        })
-    }
-
     let (kind, text) = message.split_once(": ").unwrap_or(("", message.as_str()));
     let text = text.to_string();
-    if let Some(error) = unit_error(kind, &text) {
-        return error;
-    }
     match kind {
         "TypeError" => e::PyTypeError::new_err(text),
         "KeyError" => key_error(text),
@@ -690,6 +658,13 @@ class KeyText(str):
         Some(key) => pyo3::exceptions::PyKeyError::new_err((key,)),
         None => pyo3::exceptions::PyKeyError::new_err(text),
     }
+}
+
+/// Batch verification needs the exception the scalar binding actually raises.
+#[pyfunction]
+#[pyo3(name = "_replay_error")]
+fn replay_error(py: Python<'_>, payload: String) -> Py<PyAny> {
+    error(payload).into_value(py).into_any()
 }
 
 /// The native module, kept so `error()` can name `_unpickled_error` for pickle.
@@ -864,8 +839,8 @@ fn convert(n: &str, t: &str, mutable: bool) -> String {
     }
 }
 
-/// Source module names follow the same package walk as the recorder. Bare
-/// exceptions can live in a submodule without being re-exported by its parent.
+/// Match the recorder's package walk to allow imports of qualified exceptions
+/// from a unit's own modules, without importing arbitrary dependency names.
 fn original_modules(m: &Manifest) -> Vec<String> {
     let files = m
         .exports
@@ -933,17 +908,14 @@ pub fn lib_rs(m: &Manifest, api: &PortApi, modules: &Modules) -> Result<String, 
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect::<Vec<_>>();
-    out.push_str(
-        &PY_ERROR
-            .replace("ORIGINAL_PACKAGES_LIST", &format!("{packages:?}"))
-            .replace("ORIGINAL_MODULES_LIST", &format!("{modules:?}")),
-    );
+    out.push_str(&PY_ERROR.replace("ORIGINAL_PACKAGES_LIST", &format!("{packages:?}")));
     if let Some(module) = py_str_module(api) {
         out.push_str(&module);
     }
     let mut registrations = vec![
         "    let _ = crate::NATIVE.set(m.py(), m.clone().unbind());".to_string(),
         "    m.add_function(wrap_pyfunction!(crate::unpickled_error, m)?)?;".to_string(),
+        "    m.add_function(wrap_pyfunction!(crate::replay_error, m)?)?;".to_string(),
     ];
     for f in &api.functions {
         if f.has_effects() {

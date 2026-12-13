@@ -1412,7 +1412,25 @@ fn find_all_in_prefix<'a>(
                 || (before == Some(':') && !hay[..i].ends_with("::") && !rest.starts_with('('))
                 || matches!(before, Some('@' | '$'))
                 || after_def(&hay[..i]));
+            // Recording swaps Ruby's $stdout for a capture stream. Only writes
+            // to that stream are observed. Rebinding or returning it still reads state.
+            let captured_write = lang == Lang::Ruby
+                && needle == "$"
+                && rest.strip_prefix("stdout").is_some_and(|s| {
+                    let suffix = s.trim_start();
+                    suffix.starts_with("<<")
+                        || [".puts", ".print", ".printf", ".write", ".putc"]
+                            .iter()
+                            .any(|method| {
+                                suffix.strip_prefix(method).is_some_and(|args| {
+                                    args.is_empty()
+                                        || args.starts_with(char::is_whitespace)
+                                        || args.starts_with(['(', ';', ')'])
+                                })
+                            })
+                });
             ((!continues || needle.starts_with('$'))
+                && !captured_write
                 && call_ok
                 && !longer
                 && !fixed
@@ -2140,150 +2158,79 @@ pub fn function_reason(lang: Lang, params: &[&str], code: &str) -> Option<String
     reason_with(lang, params, code, observes(lang))
 }
 
-/// The shorter names a file's imports give to a qualified one, as (local, callable):
-/// Java `import static java.lang.System.getenv;` gives (`getenv`, `System.getenv`),
-/// Kotlin `import kotlin.random.Random as R` gives (`R`, `Random.nextInt` at the use),
-/// Python `import os as o` gives (`o`, `os`) and `from os import environ as E` gives
-/// (`E`, `os.environ`).
-///
-/// The effect lists read the text of one function, which holds only the local name; a
-/// resolver that sees the file puts the qualified spelling back before the match. That is
-/// what keeps `bridge` and `analyze` saying the same thing about an aliased call.
-/// Whether `path` is a class of the platform the effect lists name (`java.lang.System`,
-/// `java.time.Instant`, `kotlin.random.Random`). A class in the user's own package with the same
-/// short name is a different thing, so its import is left alone.
-fn is_platform_jvm_path(path: &str) -> bool {
+/// Restrict short JVM names to platform imports. A project's own System.getenv
+/// does not read the machine's environment.
+pub(super) fn is_platform_jvm_path(path: &str) -> bool {
     ["java.", "javax.", "jdk.", "sun.", "com.sun.", "kotlin."]
         .iter()
         .any(|prefix| path.starts_with(prefix))
 }
 
+/// Map a local spelling to the qualified name used by the effect checks.
 pub fn import_aliases(lang: Lang, source: &str) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    for raw in source.lines() {
-        // A Python import indented inside a function is local to that function. The Python
-        // front end resolves it per function; expanding it over the whole file would make one
-        // function's alias change another function's verdict.
-        let indented = raw.starts_with([' ', '\t']);
-        let line = raw.trim();
-        match lang {
-            Lang::Java => {
-                let Some(rest) = line.strip_prefix("import static ") else {
-                    continue;
-                };
-                let rest = rest.trim_end_matches(';').trim();
-                if rest.ends_with(".*") {
-                    continue;
-                }
-                if let Some((path, member)) = rest.rsplit_once('.') {
-                    // Only the platform's own classes: a user's `com.acme.System.getenv` is not
-                    // the environment, and its short name would look exactly like it.
-                    if !is_platform_jvm_path(path) {
-                        continue;
-                    }
-                    // The class alone is enough for the text matcher: `System.getenv(`, `now`
-                    // on `Instant` is `.now(`, and a full package path would hide the member
-                    // behind the namespace rule.
-                    let class = path.rsplit('.').next().unwrap_or(path);
-                    if !member.is_empty() && !class.is_empty() {
-                        out.push((member.to_string(), format!("{class}.{member}")));
-                    }
-                }
-            }
-            Lang::Kotlin => {
-                let Some(rest) = line.strip_prefix("import ") else {
-                    continue;
-                };
-                let rest = rest.trim_end_matches(';').trim();
-                if rest.ends_with(".*") || rest.starts_with("static ") {
-                    continue;
-                }
-                let (path, local) = match rest.split_once(" as ") {
-                    Some((path, alias)) => (path.trim(), alias.trim()),
-                    None => (rest, rest.rsplit('.').next().unwrap_or(rest)),
-                };
-                let class = path.rsplit('.').next().unwrap_or(path);
-                if !local.is_empty()
-                    && !class.is_empty()
-                    && path.contains('.')
-                    && is_platform_jvm_path(path)
-                {
-                    out.push((local.to_string(), class.to_string()));
-                }
-            }
-            Lang::Python if !indented => {
-                if let Some(rest) = line.strip_prefix("from ") {
-                    let Some((module, names)) = rest.split_once(" import ") else {
-                        continue;
-                    };
-                    let module = module.trim();
-                    for name in names.split(',') {
-                        let name = name.trim();
-                        if name.is_empty() || name == "*" {
-                            continue;
-                        }
-                        let (original, local) = match name.split_once(" as ") {
-                            Some((original, alias)) => (original.trim(), alias.trim()),
-                            None => (name, name),
-                        };
-                        if !original.is_empty() && !local.is_empty() && !module.is_empty() {
-                            out.push((local.to_string(), format!("{module}.{original}")));
-                        }
-                    }
-                } else if let Some(rest) = line.strip_prefix("import ") {
-                    for name in rest.split(',') {
-                        let name = name.trim();
-                        let (path, local) = match name.split_once(" as ") {
-                            Some((path, alias)) => (path.trim(), alias.trim()),
-                            // `import os.path` binds `os`, the first segment.
-                            None => (name, name.split('.').next().unwrap_or(name)),
-                        };
-                        if !path.is_empty() && !local.is_empty() && path != local {
-                            out.push((local.to_string(), path.to_string()));
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
+    if !source.contains("import") {
+        return Vec::new();
     }
-    out
+    match lang {
+        Lang::Python => {
+            let mut names: Vec<_> = super::python::module_import_aliases(source)
+                .into_iter()
+                .collect();
+            names.sort();
+            names
+        }
+        Lang::Java => super::java::static_import_aliases(source),
+        Lang::Kotlin => super::kotlin::platform_import_aliases(source),
+        _ => Vec::new(),
+    }
 }
 
-/// `code` with each imported local name written as its qualified callable: `getenv(` becomes
-/// `System.getenv(`, `R.nextInt(` becomes `Random.nextInt(`, `E.get(` becomes `os.environ.get(`.
-/// Only call and member positions change; a local name in a type or a string stays as it is.
-fn expand_imports(lang: Lang, source: &str, code: &str) -> String {
-    let aliases = import_aliases(lang, source);
+/// Replace each unqualified name just once, in the original source. For example,
+/// with `import time as t; import math as time`, the inserted `time` in `t.time()`
+/// must never be processed as another alias.
+pub(super) fn expand_aliases(
+    code: &str,
+    params: &[&str],
+    aliases: &HashMap<String, String>,
+) -> String {
     if aliases.is_empty() {
         return code.to_string();
     }
-    let mut out = code.to_string();
-    for (local, qualified) in aliases {
-        if local == qualified || local.is_empty() {
-            continue;
-        }
-        let mut rewritten = String::with_capacity(out.len());
-        let mut last = 0;
-        for (i, _) in out.match_indices(&local) {
-            let before_ok = out[..i]
+    let mut out = String::with_capacity(code.len());
+    let mut last = 0;
+    for (i, c) in code.char_indices() {
+        if !is_ident(c)
+            || code[..i]
                 .chars()
                 .next_back()
-                .is_none_or(|c| !is_ident(c) && c != '.');
-            let rest = &out[i + local.len()..];
-            let after_ok = rest.starts_with('(') || rest.starts_with('.');
-            if before_ok && after_ok {
-                rewritten.push_str(&out[last..i]);
-                rewritten.push_str(&qualified);
-                last = i + local.len();
-            }
+                .is_some_and(|c| is_ident(c) || c == '.')
+        {
+            continue;
         }
-        if last > 0 {
-            rewritten.push_str(&out[last..]);
-            out = rewritten;
+        let tail = &code[i..];
+        let end = tail.find(|c| !is_ident(c)).unwrap_or(tail.len());
+        let name = &tail[..end];
+        if let Some(qualified) = aliases.get(name)
+            && !params.contains(&name)
+            && tail[end..]
+                .trim_start_matches([' ', '\t'])
+                .starts_with(['(', '.', '['])
+        {
+            out.push_str(&code[last..i]);
+            out.push_str(qualified);
+            last = i + end;
         }
     }
+    out.push_str(&code[last..]);
     out
+}
+
+fn expand_imports(lang: Lang, source: &str, code: &str, params: &[&str]) -> String {
+    if lang == Lang::Java {
+        return super::java::resolve_static_calls(source, code);
+    }
+    let aliases = import_aliases(lang, source).into_iter().collect();
+    expand_aliases(code, params, &aliases)
 }
 
 /// [`reason`] for a function whose file is known: the imports of `source` give the name in
@@ -2295,7 +2242,7 @@ pub fn reason_with_imports(
     code: &str,
     source: &str,
 ) -> Option<String> {
-    let expanded = expand_imports(lang, source, code);
+    let expanded = expand_imports(lang, source, code, params);
     // `function_reason`, not `reason`: the bridge observes a printing function through the
     // recording, so it must stay bridged. Calling `reason` here refused every printer.
     function_reason(lang, params, &expanded)
@@ -2325,6 +2272,9 @@ fn reason_with(lang: Lang, params: &[&str], code: &str, observed: bool) -> Optio
     };
     let find = |hay: &str, needles: &[&str]| -> Option<String> {
         needles.iter().find_map(|n| {
+            if lang == Lang::Ts && params.contains(&"process") && n.starts_with("process.") {
+                return None;
+            }
             let n = if lang == Lang::Powershell {
                 n.to_ascii_lowercase()
             } else {
@@ -2452,11 +2402,11 @@ pub fn scan_risks(lang: Lang, source: &str, facts: &mut crate::ts::scan::FileFac
     // A call can arrive under an imported local name (`import static ... getenv`, `import ...
     // as R`); put the qualified spelling back so the scan counts the same call the function
     // text would show when it is written in full.
-    let code = expand_imports(lang, source, &code);
+    let code = expand_imports(lang, source, &code, &[]);
     // A Ruby `@name` is the instance state of a class, ordinary in a file: only an export of a
     // module (a `def self.`) reading one is shared state, which `reason` judges.
     let state: &[&str] = if lang == Lang::Ruby {
-        &[]
+        &["$"]
     } else {
         shared_state(lang)
     };
@@ -6302,5 +6252,71 @@ end
             reason_with_imports(Lang::Python, &[], "def env2(): return E.get(\"HOME\")", ""),
             None
         );
+    }
+
+    #[test]
+    fn ruby_globals_and_captured_output_are_distinct() {
+        use crate::risks::Risk;
+        let source = "def self.count; $counter; end\ndef own; @count; end\ndef self.say(x); $stdout.puts(x); x; end";
+        let mut facts = crate::ts::scan::FileFacts::default();
+        scan_risks(Lang::Ruby, source, &mut facts);
+        assert_eq!(facts.risks.get(&Risk::SharedState), Some(&vec![1]));
+        for code in [
+            "$stdout.puts(x)",
+            "$stdout.print x",
+            "$stdout << x",
+            "$stdout.write(x)",
+        ] {
+            assert_eq!(function_reason(Lang::Ruby, &["x"], code), None, "{code}");
+            assert!(observed(Lang::Ruby, &["x"], code).prints, "{code}");
+        }
+        for code in [
+            "$stdout = x",
+            "$stdout",
+            "$stdout_orig.puts(x)",
+            "$stderr.puts(x)",
+            "$stdout.puts(x); $counter",
+        ] {
+            assert!(
+                function_reason(Lang::Ruby, &["x"], code).is_some(),
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn python_imports_are_parsed_once_and_do_not_rewrite_each_other() {
+        let code = "def f(): return os.getenv('HOME')";
+        assert!(reason_with_imports(Lang::Python, &[], code, "import os.path").is_some());
+        let fake = "\"\"\"\nfrom os import environ as E\n\"\"\"";
+        let dictionary = "def f():\n    E = {'key': 1}\n    return E.get('key', 0)";
+        assert_eq!(
+            reason_with_imports(Lang::Python, &[], dictionary, fake),
+            None
+        );
+        let real = "from os import (environ as E,)";
+        assert!(reason_with_imports(Lang::Python, &[], "E.get ('x')", real).is_some());
+        assert_eq!(
+            reason_with_imports(Lang::Python, &["E"], "E.get('x')", real),
+            None
+        );
+        for imports in [
+            "import time as t\nimport math as time",
+            "import math as time\nimport time as t",
+        ] {
+            assert_eq!(
+                expand_imports(Lang::Python, imports, "t.time() + time.ceil(x)", &[]),
+                "time.time() + math.ceil(x)"
+            );
+            assert!(reason_with_imports(Lang::Python, &[], "t.time()", imports).is_some());
+        }
+    }
+
+    #[test]
+    fn a_parameter_named_process_is_caller_data() {
+        let code = "export const label = (process: {argv0: string}) => process.argv0";
+        assert_eq!(function_reason(Lang::Ts, &["process"], code), None);
+        assert!(function_reason(Lang::Ts, &["other"], "return process.argv0").is_some());
+        assert!(function_reason(Lang::Ts, &["process"], "return os.hostname()").is_some());
     }
 }

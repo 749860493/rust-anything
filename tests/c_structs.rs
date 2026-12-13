@@ -262,6 +262,26 @@ fn structs_by_value_and_pointers_into_strings_cross_the_c_bridge() {
         "{lib}"
     );
 
+    // Run against the generated ABI helper, including a writable slot whose
+    // initial value points into the allocation but beyond the string.
+    let slot_test = r#"
+#[test]
+fn writable_slot_beyond_nul() {
+    use __rust_anything_c_abi::{offset_in, set_offset};
+    let backing = [0u8; 16];
+    let base = backing.as_ptr();
+    let mut slot = base.wrapping_add(8);
+    let mut state = offset_in(&mut slot, base, 3);
+    assert_eq!(state, Some(None));
+    set_offset(&mut slot, base, 3, Some(Some(4)));
+    assert_eq!(slot, base.wrapping_add(8));
+    *state.as_mut().unwrap() = None;
+    set_offset(&mut slot, base, 3, state);
+    assert!(slot.is_null());
+    assert_eq!(offset_in::<u8>(std::ptr::null_mut(), base, 3), None);
+}
+"#;
+    std::fs::write(dir.join("src/lib.rs"), format!("{lib}\n{slot_test}")).unwrap();
     let head = port.split("\n/// Port of").next().unwrap();
     std::fs::write(dir.join("src/port.rs"), format!("{head}\n{PORT}")).unwrap();
     let fmt = Command::new("cargo")
@@ -270,6 +290,14 @@ fn structs_by_value_and_pointers_into_strings_cross_the_c_bridge() {
         .status()
         .unwrap();
     assert!(fmt.success());
+    assert!(
+        Command::new("cargo")
+            .args(["test", "--lib", "writable_slot_beyond_nul"])
+            .current_dir(&dir)
+            .status()
+            .unwrap()
+            .success()
+    );
 
     harness::record(&RecordOptions {
         crate_dir: &dir,

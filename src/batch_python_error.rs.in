@@ -1,6 +1,12 @@
 /// Match a structured Python error returned by a custom batch port. A scalar
 /// "ValueError: ..." cannot reproduce the recorded constructor arguments.
-fn python_error_matches(err: &str, wanted: &str, messages: bool, sort_keys: bool) -> bool {
+fn python_error_matches(
+    err: &str,
+    wanted: &str,
+    messages: bool,
+    sort_keys: bool,
+    replay: impl FnOnce(&str) -> Option<serde_json::Value>,
+) -> bool {
     let (Ok(got), Ok(want)) = (
         serde_json::from_str::<serde_json::Value>(err),
         serde_json::from_str::<serde_json::Value>(wanted),
@@ -40,5 +46,59 @@ fn python_error_matches(err: &str, wanted: &str, messages: bool, sort_keys: bool
             )
         }
     };
-    same("args") && (!messages || same("message"))
+    if !same("args") {
+        return false;
+    }
+    if !messages || got.get("args").is_none() {
+        return !messages || same("message");
+    }
+    // When args are present, the wrapper constructs the exception from
+    // them. Only Python can render its actual text (including custom __str__).
+    let Some(rendered) = replay(err) else {
+        return false;
+    };
+    let actual = &rendered["$error"];
+    actual["type"].as_str().map(canonical) == Some(canonical(wanted_kind))
+        && actual["message"] == want["message"]
+}
+
+/// Keep one interpreter per test thread and close its input on drop so it
+/// exits even if a comparison fails. Pass the error as JSON data on stdin.
+#[allow(dead_code)]
+fn replay_python_error(err: &str) -> Option<serde_json::Value> {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Child, ChildStdout, Command, Stdio};
+    struct Driver(Child, BufReader<ChildStdout>);
+    impl Driver {
+        fn open() -> Option<Self> {
+            let mut child = Command::new(std::env::var_os("RUST_ANYTHING_BATCH_PYTHON")?)
+                .arg(std::env::var_os("RUST_ANYTHING_BATCH_DRIVER")?)
+                .arg("batch-errors")
+                .env("PYTHONHASHSEED", "0")
+                .env("PYTHONDONTWRITEBYTECODE", "1")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .ok()?;
+            let reader = BufReader::new(child.stdout.take()?);
+            Some(Driver(child, reader))
+        }
+    }
+    impl Drop for Driver {
+        fn drop(&mut self) {
+            self.0.stdin.take();
+            let _ = self.0.wait();
+        }
+    }
+    thread_local! {
+        static DRIVER: std::cell::RefCell<Option<Driver>> = std::cell::RefCell::new(Driver::open());
+    }
+    DRIVER.with_borrow_mut(|driver| {
+        let Driver(child, reader) = driver.as_mut()?;
+        let line = serde_json::to_string(err).ok()?;
+        writeln!(child.stdin.as_mut()?, "{line}").ok()?;
+        let mut answer = String::new();
+        reader.read_line(&mut answer).ok()?;
+        serde_json::from_str(&answer).ok()
+    })
 }

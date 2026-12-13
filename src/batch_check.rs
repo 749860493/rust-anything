@@ -645,7 +645,9 @@ impl ExpectedError {
                 error,
                 messages,
                 sort_keys,
-            } => format!("python_error_matches(&err, {error:?}, {messages}, {sort_keys})"),
+            } => format!(
+                "python_error_matches(&err, {error:?}, {messages}, {sort_keys}, replay_python_error)"
+            ),
             Self::Typed(ty) => format!(
                 "error_matches_typed({:?}, &err, {:?})",
                 error_lang_tag(lang),
@@ -2218,6 +2220,9 @@ fn run_with(
         if let Some(py) = pyo3_python.as_deref() {
             cmd.env("PYO3_PYTHON", py);
         }
+        let _sources = (manifest.language == Lang::Python && manifest.messages)
+            .then(|| crate::harness_py::batch_error_driver(&mut cmd, crate_dir, &manifest))
+            .transpose()?;
         let output =
             crate::process::output(&mut cmd, crate::process::BUILD).with_context(|| {
                 format!(
@@ -3786,28 +3791,41 @@ mod tests {
 
     #[test]
     fn custom_python_batches_preserve_structured_exception_arguments() {
-        let wanted = r#"{"$error":{"type":"ValueError","message":"bad","args":["bad",true]}}"#;
-        assert!(python_error_matches(wanted, wanted, true, false));
+        let wanted = r#"{"$error":{"type":"ValueError","message":"('negative', -2)","args":["negative",-2]}}"#;
+        let payload = wanted.replace("('negative', -2)", "negative");
+        let replay = |err: &str| {
+            assert_eq!(err, payload);
+            serde_json::from_str(wanted).ok()
+        };
+        assert!(python_error_matches(&payload, wanted, true, false, replay));
+        assert!(!python_error_matches(
+            &payload, &payload, true, false, replay
+        ));
+        assert!(!python_error_matches(&payload, wanted, true, false, |_| {
+            None
+        }));
+        let matches = |got: &str, want: &str, sort: bool| {
+            python_error_matches(got, want, false, sort, |_| panic!("unneeded replay"))
+        };
         for other in [
             "TypeError: wrong".into(),
-            "ValueError: bad".into(),
+            "ValueError: negative".into(),
             wanted.replace("ValueError", "TypeError"),
             wanted.replace("ValueError", "domain.ValueError"),
             r#"{"$error":{"type":"ValueError","message":"bad"}}"#.into(),
-            wanted.replace("true", "1"),
+            wanted.replace("-2", "true"),
         ] {
-            assert!(
-                !python_error_matches(&other, wanted, false, false),
-                "{other}"
-            );
+            assert!(!matches(&other, wanted, false), "{other}");
         }
         let builtin = wanted.replace("ValueError", "builtins.TypeError");
         let custom = wanted.replace("ValueError", "domain.TypeError");
-        assert!(!python_error_matches(&builtin, &custom, false, false));
-        assert!(!python_error_matches(&custom, &builtin, false, false));
-        let other = wanted.replacen("bad", "different", 1);
-        assert!(python_error_matches(&other, wanted, false, false));
-        assert!(!python_error_matches(&other, wanted, true, false));
+        assert!(!matches(&builtin, &custom, false));
+        assert!(!matches(&custom, &builtin, false));
+        let ordered = wanted.replace("-2]", r#"{"a":1,"b":2}]"#);
+        let reversed = wanted.replace("-2]", r#"{"b":2,"a":1}]"#);
+        assert!(!matches(&ordered, &reversed, false));
+        assert!(matches(&ordered, &reversed, true));
+        assert!(matches(&payload, wanted, false));
     }
 
     #[test]
@@ -3977,6 +3995,7 @@ fn main() {{\n\
     assert!(!error_matches_typed(\"python\", \"TypeError: bad\", \"ValueError\"));\n\
     assert!(error_matches_typed(\"python\", \"Input: negative\", \"ValueError\"));\n\
     assert!(!error_matches_typed(\"python\", \"MyError: msg\", \"MyError\"));\n\
+    assert!(!error_matches_typed(\"python\", \"ParseError: bad\", \"parse.ParseError\"));\n\
     assert!(error_matches_typed(\"python\", \"pkg.errors.MyError: msg\", \"pkg.errors.MyError\"));\n\
     assert!(!error_matches_typed(\"python\", \"builtins.TypeError: msg\", \"domain.TypeError\"));\n\
     assert!(!error_matches_typed(\"python\", \"domain.TypeError: msg\", \"TypeError\"));\n\

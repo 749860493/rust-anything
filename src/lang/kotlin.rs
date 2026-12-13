@@ -664,7 +664,45 @@ fn is_type_node(kind: &str) -> bool {
     )
 }
 
-/// Collect the exports of one Kotlin declaration container (top level or an `object`).
+/// Use lexical ranges, so a lambda parameter or block-local property hides a
+/// file property only during that binding's lifetime.
+fn local_bindings(root: Node, source: &str) -> Vec<(String, std::ops::Range<usize>)> {
+    let mut bindings = Vec::new();
+    syntax::walk(root, |node| {
+        if node == root {
+            return;
+        }
+        let Some(parent) = node.parent() else {
+            return;
+        };
+        match node.kind() {
+            "property_declaration" => {
+                if let Some(name) = property_name(node, source) {
+                    bindings.push((name, node.end_byte()..parent.end_byte()));
+                }
+            }
+            "lambda_parameters" => {
+                syntax::walk(node, |item| {
+                    if item.kind() == "variable_declaration"
+                        && let Some(name) = declared_name(item, source)
+                    {
+                        bindings.push((name, node.start_byte()..parent.end_byte()));
+                    }
+                });
+            }
+            "parameter" if parent.kind() == "function_value_parameters" => {
+                if let Some(function) = parent.parent()
+                    && let Some(name) = declared_name(node, source)
+                {
+                    bindings.push((name, function.byte_range()));
+                }
+            }
+            _ => {}
+        }
+    });
+    bindings
+}
+
 /// The mutable global state a Kotlin file declares: a top-level `var`, and a `var` inside an
 /// `object` (a singleton) or a `companion object`. Both are one value the original owns and
 /// changes, which a port cannot share with it (issue #745's remaining part).
@@ -733,37 +771,11 @@ impl MutableState {
         if self.is_empty() {
             return None;
         }
-        let mut parameters: Vec<String> = Vec::new();
-        if let Some(list) = function.child_by_field_name("parameters") {
-            syntax::walk(list, |node| {
-                if node.kind() == "parameter"
-                    && let Some(name) = declared_name(node, source)
-                {
-                    parameters.push(name);
-                }
-            });
-        }
-        // Locals declared inside the body: they hide the file's value from their own offset on.
-        let mut locals: Vec<(String, usize)> = Vec::new();
-        syntax::walk(function, |node| match node.kind() {
-            // Only the declaration: walking its identifier would also collect the initializer's reads.
-            "property_declaration" => {
-                if let Some(name) = property_name(node, source) {
-                    locals.push((name, node.start_byte()));
-                }
-            }
-            "lambda_parameters" => {
-                syntax::walk(node, |p| {
-                    if p.kind() == "identifier" {
-                        locals.push((text(p, source).to_string(), p.start_byte()));
-                    }
-                });
-            }
-            _ => {}
-        });
+        let locals = local_bindings(function, source);
         let hides = |name: &str, at: usize| {
-            parameters.iter().any(|p| p == name)
-                || locals.iter().any(|(l, offset)| l == name && *offset < at)
+            locals
+                .iter()
+                .any(|(local, scope)| local == name && scope.contains(&at))
         };
 
         let mut hit = None;
@@ -1055,7 +1067,49 @@ impl JvmOverloadsResolver {
     }
 }
 
+/// Class aliases name the class (`Random as R`). Imported members keep the
+/// declaring class (`java.lang.System.getenv as env` becomes `System.getenv`).
+fn platform_imports(root: Node, source: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for import in named_children(root) {
+        if import.kind() != "import" || text(import, source).contains('*') {
+            continue;
+        }
+        let children = named_children(import);
+        let Some(path) = children.iter().find(|n| n.kind() == "qualified_identifier") else {
+            continue;
+        };
+        let path: String = text(*path, source).split_whitespace().collect();
+        if !super::effects::is_platform_jvm_path(&path) {
+            continue;
+        }
+        let Some((owner, member)) = path.rsplit_once('.') else {
+            continue;
+        };
+        let local = children
+            .iter()
+            .find(|n| n.kind() == "identifier")
+            .map_or(member, |alias| text(*alias, source));
+        let class = owner.rsplit('.').next().unwrap_or(owner);
+        let resolved = if class.starts_with(char::is_uppercase) {
+            format!("{class}.{member}")
+        } else {
+            member.to_owned()
+        };
+        if local != resolved {
+            out.push((local.to_owned(), resolved));
+        }
+    }
+    out
+}
+
+pub(super) fn platform_import_aliases(source: &str) -> Vec<(String, String)> {
+    syntax::parse(&language(), source)
+        .map_or_else(Vec::new, |tree| platform_imports(tree.root_node(), source))
+}
+
 struct CollectCtx<'a> {
+    imports: &'a HashMap<String, String>,
     state: &'a MutableState,
     jvm_overloads: &'a JvmOverloadsResolver,
     aliases: &'a [super::TypeAlias],
@@ -1223,33 +1277,28 @@ fn type_blocker(blocker: &mut Option<String>, reason: String) {
 struct Property<'tree> {
     name: String,
     owner: Option<String>,
+    companion_of: Option<String>,
     declaration: Node<'tree>,
 }
 
 /// Follow reads of properties through initializers and getters. Keep the syntax
 /// nodes, so a reached call enters the same dependency graph as a direct call.
-fn property_reads<'tree>(
+fn property_reads<'a, 'tree>(
     body: Node<'tree>,
     source: &str,
-    properties: &[Property<'tree>],
+    properties: &'a [Property<'tree>],
+    package: Option<&str>,
     params: &[&str],
     owner: Option<&str>,
-) -> Vec<Node<'tree>> {
+) -> Vec<&'a Property<'tree>> {
     if properties.is_empty() {
         return Vec::new();
     }
-    let mut reached = Vec::new();
+    let mut reached: Vec<&Property<'_>> = Vec::new();
     let mut pending = vec![(body, owner)];
     while let Some((node, scope)) = pending.pop() {
-        let mut locals = Vec::new();
+        let locals = local_bindings(node, source);
         syntax::walk(node, |n| {
-            if n != node
-                && n.kind() == "property_declaration"
-                && let Some(name) = property_name(n, source)
-                && let Some(block) = n.parent()
-            {
-                locals.push((name, n.end_byte()..block.end_byte()));
-            }
             if n.kind() != "identifier" || is_declaration_name(n) || is_call_name(n) {
                 return;
             }
@@ -1268,10 +1317,29 @@ fn property_reads<'tree>(
             {
                 return;
             }
-            let wanted = receiver.filter(|r| *r != "this").or(scope);
+            // A package-qualified top-level property has no owner. An unrelated
+            // receiver never falls back to that property. The class name also
+            // addresses members of its companion, including named companions.
+            let wanted = match receiver {
+                None | Some("this") => scope,
+                Some(r) if Some(r) == package => None,
+                Some(r) => Some(
+                    package
+                        .and_then(|pkg| r.strip_prefix(pkg))
+                        .and_then(|rest| rest.strip_prefix('.'))
+                        .unwrap_or(r),
+                ),
+            };
             let property = properties
                 .iter()
                 .find(|p| p.name == name && p.owner.as_deref() == wanted)
+                .or_else(|| {
+                    wanted.and_then(|class| {
+                        properties
+                            .iter()
+                            .find(|p| p.name == name && p.companion_of.as_deref() == Some(class))
+                    })
+                })
                 .or_else(|| {
                     if receiver.is_none() {
                         properties
@@ -1282,9 +1350,9 @@ fn property_reads<'tree>(
                     }
                 });
             if let Some(p) = property
-                && !reached.contains(&p.declaration)
+                && !reached.iter().any(|prev| prev.declaration == p.declaration)
             {
-                reached.push(p.declaration);
+                reached.push(p);
                 pending.push((p.declaration, p.owner.as_deref()));
             }
         });
@@ -1302,8 +1370,14 @@ fn collect_properties<'tree>(
         match child.kind() {
             "property_declaration" => {
                 if let Some(name) = property_name(child, source) {
+                    let companion_of = node
+                        .parent()
+                        .filter(|p| p.kind() == "companion_object")
+                        .and_then(|_| owner?.rsplit_once('.'))
+                        .map(|(class, _)| class.to_owned());
                     out.push(Property {
                         name,
+                        companion_of,
                         owner: owner.map(str::to_string),
                         declaration: child,
                     });
@@ -1542,13 +1616,29 @@ fn collect(
             .find(|n| n.kind() == "function_body")
             .unwrap_or(function);
         let scope = owner_of(container, source);
-        let properties = property_reads(body, source, ctx.properties, &names, scope.as_deref());
-        let mut dependencies = calls(function, source);
-        let mut code = text(function, source).to_owned();
-        for declaration in properties {
+        let properties = property_reads(
+            body,
+            source,
+            ctx.properties,
+            ctx.package,
+            &names,
+            scope.as_deref(),
+        );
+        let mut dependencies = calls(function, source, ctx.imports, &names);
+        let mut code = super::effects::expand_aliases(text(function, source), &names, ctx.imports);
+        // A getter has its own scope. A mutation of a getter local must never
+        // be reported as a write to a same-named argument of its caller.
+        let (mutates, prints) =
+            crate::ts::exports::observed_effects(super::Lang::Kotlin, &params, &code);
+        for p in &properties {
+            let declaration = p.declaration;
             code.push('\n');
-            code.push_str(text(declaration, source));
-            for call in calls(declaration, source) {
+            code.push_str(&super::effects::expand_aliases(
+                text(declaration, source),
+                &[],
+                ctx.imports,
+            ));
+            for call in calls(declaration, source, ctx.imports, &[]) {
                 if !dependencies.contains(&call) {
                     dependencies.push(call);
                 }
@@ -1561,9 +1651,12 @@ fn collect(
         let state_blocker = super::reads_clock(&calls)
             .or_else(|| super::reads_default_locale(&calls))
             .or_else(|| super::reads_singleton(&calls))
+            .or_else(|| ctx.state.touched_by(function, source, scope.as_deref()))
             .or_else(|| {
-                ctx.state
-                    .touched_by(function, source, owner_of(container, source).as_deref())
+                properties.iter().find_map(|p| {
+                    ctx.state
+                        .touched_by(p.declaration, source, p.owner.as_deref())
+                })
             });
         if let Some(reason) = state_blocker
             && blocker
@@ -1573,14 +1666,8 @@ fn collect(
             blocker = Some(reason);
         }
         if blocker.is_none() {
-            blocker =
-                super::effects::reason_with_imports(super::Lang::Kotlin, &names, &code, source);
+            blocker = super::effects::function_reason(super::Lang::Kotlin, &names, &code);
         }
-        let (mutates, prints) = crate::ts::exports::observed_effects(
-            super::Lang::Kotlin,
-            &params,
-            text(function, source),
-        );
         out.push(ExportedFn {
             mutates,
             prints,
@@ -1604,7 +1691,12 @@ fn collect(
 
 /// The functions a declaration's body calls: `name`, or `Owner.name` through an object or class
 /// (`Config.instance()`). A call on the result of another call names no export and is left out.
-fn calls(function: Node, source: &str) -> Vec<String> {
+fn calls(
+    function: Node,
+    source: &str,
+    imports: &HashMap<String, String>,
+    params: &[&str],
+) -> Vec<String> {
     let mut out = Vec::new();
     syntax::walk(function, |node| {
         if node.kind() != "call_expression" {
@@ -1613,7 +1705,13 @@ fn calls(function: Node, source: &str) -> Vec<String> {
         let Some(callee) = named_children(node).into_iter().next() else {
             return;
         };
-        let call: String = text(callee, source).split_whitespace().collect();
+        let mut call: String = text(callee, source).split_whitespace().collect();
+        let root = call.split('.').next().unwrap_or("");
+        if let Some(resolved) = imports.get(root)
+            && !params.contains(&root)
+        {
+            call.replace_range(..root.len(), resolved);
+        }
         if !call.is_empty()
             && call
                 .chars()
@@ -1745,7 +1843,9 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     let package = package_name_in(root, source);
     let state = MutableState::of(root, source, package.as_deref());
     let jvm_overloads = JvmOverloadsResolver::from_root(root, source);
+    let imports = platform_imports(root, source).into_iter().collect();
     let ctx = CollectCtx {
+        imports: &imports,
         state: &state,
         jvm_overloads: &jvm_overloads,
         aliases: &aliases,
@@ -2868,5 +2968,82 @@ fun anyLen(xs: List<*>): Int = xs.size
             receiver(&fns[0]),
             ("a.Counter$Inner".to_string(), "twice".to_string())
         );
+    }
+
+    #[test]
+    fn imported_environment_getters_propagate_to_callers() {
+        let source = "import java.lang.System.getenv as env\nval home: String get() = env (\"HOME\")\nfun read(): String = home\nfun wrap(): String = read()\n";
+        let methods = exports("Home.kt", source);
+        let states = crate::bridge::state_through_calls(&methods);
+        assert_eq!(states.len(), 2);
+        assert!(
+            states
+                .iter()
+                .all(|s| s.as_deref().is_some_and(|s| s.contains("environment"))),
+            "{methods:?} {states:?}"
+        );
+        let mut facts = FileFacts::default();
+        crate::lang::effects::scan_risks(crate::lang::Lang::Kotlin, source, &mut facts);
+        assert_eq!(facts.risks.get(&Risk::SharedState), Some(&vec![2]));
+    }
+
+    #[test]
+    fn qualified_getters_and_receiver_shadowing_follow_lexical_scope() {
+        let source = r#"package demo
+val started: Long get() = System.currentTimeMillis()
+class Clock {
+    companion object {
+        val start: Long get() = System.nanoTime()
+    }
+}
+fun qualified(): Long = demo.started
+fun companionRead(): Long = Clock.start
+fun nestedRead(): Long = demo.Clock.start
+class Sample(val started: Long)
+fun local(): Long { val demo = Sample(5L); return demo.started }
+fun lambdaOnly(): Long = listOf(1L).map { started -> started }.first()
+fun after(): Long = listOf(1L).map { started -> started }.first() + started
+"#;
+        assert_eq!(scan(source).parse_errors, 0);
+        let methods = exports("Clock.kt", source);
+        let method = |name: &str| methods.iter().find(|m| m.name == name).unwrap();
+        for name in ["qualified", "companionRead", "nestedRead", "after"] {
+            assert!(
+                method(name)
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|b| b.contains("clock")),
+                "{name}: {methods:?}"
+            );
+        }
+        for name in ["local", "lambdaOnly"] {
+            assert_eq!(method(name).blocker, None, "{name}: {methods:?}");
+        }
+    }
+
+    #[test]
+    fn mutable_reads_in_getters_use_the_getters_own_scope() {
+        let source = r#"var live = 1
+val current: Int get() = live
+val fromLocal: Int get() { val live = 2; return live }
+fun read(live: Int): Int = current
+fun pure(): Int = fromLocal
+fun lambdaOnly(): Int = listOf(1).map { live -> live }.first()
+fun after(): Int = listOf(1).map { live -> live }.first() + live
+"#;
+        let methods = exports("State.kt", source);
+        let method = |name: &str| methods.iter().find(|m| m.name == name).unwrap();
+        for name in ["read", "after"] {
+            assert!(
+                method(name)
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|b| b.contains("reads app state")),
+                "{name}: {methods:?}"
+            );
+        }
+        for name in ["pure", "lambdaOnly"] {
+            assert_eq!(method(name).blocker, None, "{name}: {methods:?}");
+        }
     }
 }

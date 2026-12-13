@@ -87,9 +87,13 @@ impl Device {
     /// What the file at `remote` holds, when the driver wrote one: a run that reached no case
     /// writes no progress, and `adb pull` then fails on a file that is not there. Only the count of
     /// what the run left out is lost, not the recording.
-    fn pull_if_written(&self, remote: &str, local: &Path) -> Option<String> {
-        self.pull(remote, local).ok()?;
-        std::fs::read_to_string(local).ok()
+    fn pull_if_written(&self, remote: &str, local: &Path) -> Result<Option<String>> {
+        let pulled = self.pull(remote, local);
+        anyhow::ensure!(!crate::mcp::cancelled(), "Android recording was cancelled");
+        if pulled.is_err() {
+            return Ok(None);
+        }
+        Ok(Some(std::fs::read_to_string(local)?))
     }
 
     fn abi(&self) -> Result<String> {
@@ -369,7 +373,7 @@ pub(crate) fn record_allowing(
     )?;
     let local = work.join("out.jsonl");
     device.pull(&remote_out, &local)?;
-    let progress = device.pull_if_written(&remote_progress, &work.join("progress"));
+    let progress = device.pull_if_written(&remote_progress, &work.join("progress"))?;
     let out = crate_dir.join(crate::harness::CASES);
     // The driver exits 0 having written fewer lines than it was given, so the file it wrote is
     // installed only once it accounts for every input: otherwise `cases.jsonl` would come back
@@ -482,6 +486,20 @@ pub(crate) fn diff_from(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cancelled_progress_pull_is_not_an_absent_file() {
+        let call = crate::mcp::as_call();
+        call.canceller()();
+        let device = Device {
+            serial: "test".into(),
+            dir: scratch_dir(),
+        };
+        let err = device
+            .pull_if_written("progress", Path::new("progress"))
+            .unwrap_err();
+        assert!(err.to_string().contains("cancelled"));
+    }
 
     #[test]
     fn two_runs_get_two_device_folders() {

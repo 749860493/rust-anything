@@ -469,6 +469,15 @@ fn import_aliases(
     out
 }
 
+/// Module imports visible to functions, excluding class and function-local imports.
+pub(super) fn module_import_aliases(source: &str) -> HashMap<String, String> {
+    let Some(tree) = parse(source) else {
+        return HashMap::new();
+    };
+    let root = tree.root_node();
+    import_aliases(root, source, &|n| at_module_level(n, root))
+}
+
 /// The function a node is written inside, if any.
 fn enclosing_function(node: Node) -> Option<Node> {
     std::iter::successors(node.parent(), |n| n.parent()).find(|n| n.kind() == "function_definition")
@@ -2112,7 +2121,7 @@ pub fn exports_in(
         })
     };
     let entry = entry_calls(root, source, path.ends_with("__main__.py"));
-    let aliases = import_aliases(root, source, &|n| enclosing_function(n).is_none());
+    let aliases = import_aliases(root, source, &|n| at_module_level(n, root));
     let loggers: Vec<String> = named_children(root)
         .into_iter()
         .filter(|n| n.kind() == "expression_statement")
@@ -2149,7 +2158,7 @@ pub fn exports_in(
                     continue;
                 };
                 if f.blocker.is_none() {
-                    f.blocker = imported_environment_read(definition, source, &aliases);
+                    f.blocker = imported_environment_read(definition, source, &aliases, &f.params);
                 }
                 f.warnings = function_warnings(definition, source, &loggers, &aliases);
                 let parser = definition
@@ -2341,38 +2350,89 @@ pub fn dataclass_types(source: &str) -> Vec<crate::ts::exports::LocalType> {
     out
 }
 
-/// The first call in `definition` of a name imported from a module that reads the environment
-/// (`from os import getcwdb`, `from os.path import *` then `realpath(p)`), which the text check of
-/// [`super::effects::function_reason`] cannot see: it reads the qualified spellings only.
+/// Resolve imported calls and process-value reads where they occur, in source order.
+/// An import inside a nested function must not change a sibling's bindings. Visit
+/// only bodies, so a parameter declaration is never mistaken for a read.
 fn imported_environment_read(
     definition: Node,
     source: &str,
     module_aliases: &HashMap<String, String>,
+    params: &[Param],
 ) -> Option<String> {
-    // The function's own imports, over the module's.
-    let local = import_aliases(definition, source, &|_| true);
-    let merged;
-    let aliases = if local.is_empty() {
-        module_aliases
-    } else {
-        merged = module_aliases.clone().into_iter().chain(local).collect();
-        &merged
-    };
-    let mut found = None;
-    syntax::walk(definition, |n| {
-        if found.is_none()
-            && n.kind() == "call"
-            && let Some(f) = n.child_by_field_name("function")
-            && matches!(f.kind(), "identifier" | "attribute")
-        {
-            let callee = text(f, source);
-            let resolved = resolve_alias(callee, aliases);
-            if resolved != callee {
-                found = super::effects::environment_call_reason(super::Lang::Python, &resolved);
+    let names: Vec<_> = params.iter().map(|p| p.name.as_str()).collect();
+    let mut scopes = vec![(definition, module_aliases.clone())];
+    while let Some((scope, mut aliases)) = scopes.pop() {
+        if let Some(parameters) = scope.child_by_field_name("parameters") {
+            for param in named_children(parameters) {
+                let name = param
+                    .child_by_field_name("name")
+                    .or_else(|| param.named_child(0))
+                    .unwrap_or(param);
+                aliases.remove(text(name, source));
             }
         }
-    });
-    found
+        let mut stack = vec![scope.child_by_field_name("body")?];
+        while let Some(node) = stack.pop() {
+            match node.kind() {
+                "function_definition" | "lambda" | "class_definition" => {
+                    scopes.push((node, aliases.clone()));
+                    continue;
+                }
+                "import_statement" | "import_from_statement" => {
+                    aliases.extend(import_aliases(node, source, &|_| true));
+                    continue;
+                }
+                "assignment"
+                    if node
+                        .child_by_field_name("left")
+                        .is_some_and(|n| n.kind() == "identifier") =>
+                {
+                    // The assignment target itself is not a read. Its previous
+                    // binding is still visible in the right hand expression.
+                    if let Some(left) = node.child_by_field_name("left") {
+                        stack.push(left);
+                    }
+                    if let Some(right) = node.child_by_field_name("right") {
+                        stack.push(right);
+                    }
+                    continue;
+                }
+                "identifier"
+                    if node.parent().is_some_and(|p| {
+                        p.kind() == "assignment" && p.child_by_field_name("left") == Some(node)
+                    }) =>
+                {
+                    if !inside_conditional(node, scope) {
+                        aliases.remove(text(node, source));
+                    }
+                    continue;
+                }
+                "attribute" | "identifier" if reads_process_value(node, source, &aliases) => {
+                    let resolved = resolve_alias(text(node, source), &aliases);
+                    return super::effects::function_reason(super::Lang::Python, &names, &resolved);
+                }
+                "call"
+                    if let Some(f) = node.child_by_field_name("function")
+                        && matches!(f.kind(), "identifier" | "attribute") =>
+                {
+                    let callee = text(f, source);
+                    let resolved = resolve_alias(callee, &aliases);
+                    if resolved != callee
+                        && let Some(reason) = super::effects::function_reason(
+                            super::Lang::Python,
+                            &names,
+                            &format!("{resolved}("),
+                        )
+                    {
+                        return Some(reason);
+                    }
+                }
+                _ => {}
+            }
+            stack.extend(named_children(node).into_iter().rev());
+        }
+    }
+    None
 }
 
 pub(crate) fn is_main_guard(statement: Node, source: &str) -> bool {
@@ -2728,12 +2788,8 @@ fn function(
         blocker = if method {
             super::effects::reason(super::Lang::Python, &names, text(node, source))
         } else {
-            super::effects::reason_with_imports(
-                super::Lang::Python,
-                &names,
-                text(node, source),
-                source,
-            )
+            // imported_environment_read resolves aliases using this file's existing tree.
+            super::effects::function_reason(super::Lang::Python, &names, text(node, source))
         };
     }
     let (mutates, prints) = if method {
@@ -3201,8 +3257,15 @@ fn public_attribute_writes(body: Node, source: &str, method: &str, out: &mut Vec
         if matches!(node.kind(), "assignment" | "augmented_assignment")
             && let Some(left) = node.child_by_field_name("left")
         {
+            let dict_write = left.kind() == "subscript"
+                && left.child_by_field_name("value").is_some_and(|v| {
+                    matches!(
+                        text(unwrap_parens(v), source),
+                        "self.__dict__" | "vars(self)"
+                    )
+                });
             let left = text(left, source);
-            if left.starts_with("self.__dict__") || left.starts_with("vars(self)") {
+            if dict_write || left == "self.__dict__" {
                 out.push(format!("`{method}` writes attributes through `__dict__`"));
             } else if let Some(attr) = left.strip_prefix("self.")
                 && !attr.starts_with('_')
@@ -4985,6 +5048,60 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
         let source = "import other\n__all__ = ['a']\nnames = other.__all__\n\n\
             def __dir__():\n    return __all__\n";
         assert_eq!(exported(source), ["a"]);
+    }
+
+    #[test]
+    fn process_value_reads_use_the_binding_at_the_reference() {
+        let source = r#"from sys import orig_argv as args
+import time as t
+import math as time
+
+def first() -> str: return args[0]
+def shadow(args: list[str]) -> str: return args[0]
+def local() -> str:
+    args = ["own"]
+    return args[0]
+def local_import() -> str:
+    from sys import executable as path
+    return path
+def nested(args: list[str]) -> str:
+    def inner():
+        from sys import orig_argv as args
+        return "x"
+    return args[0]
+def clock() -> float: return t.time()
+"#;
+        let (fns, _) = exports("scope.py", source);
+        let blocker = |name: &str| {
+            fns.iter()
+                .find(|f| f.name == name)
+                .unwrap()
+                .blocker
+                .as_deref()
+        };
+        assert!(blocker("first").unwrap().contains("sys.orig_argv"));
+        assert!(blocker("local_import").unwrap().contains("sys.executable"));
+        assert!(blocker("clock").unwrap().contains("time.time"));
+        for name in ["shadow", "local", "nested"] {
+            assert_eq!(blocker(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn dict_writes_do_not_confuse_private_attribute_prefixes() {
+        for (target, blocked) in [
+            ("self.__dict__cache", false),
+            ("self.__dict__ ['x']", true),
+            ("vars(self)['x']", true),
+        ] {
+            let source = format!("class C:\n    def set(self):\n        {target} = 1\n");
+            let (_, classes) = exports("attrs.py", &source);
+            assert_eq!(
+                classes[0].blocker.is_some(),
+                blocked,
+                "{target}: {classes:?}"
+            );
+        }
     }
 
     #[test]

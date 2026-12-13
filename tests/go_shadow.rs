@@ -12,6 +12,14 @@ import (
 \t\"strings\"
 )
 
+type Label string
+type Items []Label
+
+func Set(a Items) int {
+\ta[0] += \"!\"
+\treturn len(a)
+}
+
 var calls int
 
 func Tag(s string) string {
@@ -33,6 +41,11 @@ func Shout(s string) int {
 const PORT: &str = "#![forbid(unsafe_code)]
 
 use std::sync::atomic::{AtomicI64, Ordering};
+
+pub fn set(a: &mut Vec<String>) -> Result<i64, String> {
+    a[0].push('!');
+    Ok(a.len() as i64)
+}
 
 static CALLS: AtomicI64 = AtomicI64::new(0);
 
@@ -65,6 +78,11 @@ import (
 )
 
 func main() {
+\titems := shadow.Items{\"before\"}
+\tif shadow.Set(items) != 1 || items[0] != \"before!\" {
+\t\tpanic(\"named slice mutation lost or applied twice\")
+\t}
+\tif os.Getenv(\"RUST_ANYTHING_MODE\") == \"new\" { return }
 \treal := os.Stdout
 \ttags := []string{port.Tag(\"a\")[300:], port.Tag(\"b\")[300:], port.Tags(\"c\")[1], port.Tags(\"d\")[1]}
 \tmoved := 0
@@ -155,9 +173,23 @@ fn go_ports_run_once_per_call_and_the_shadow_leaves_stdout_alone() {
     let summary: serde_json::Value = serde_json::from_str(lines.pop().unwrap()).unwrap();
     assert_eq!(
         summary,
-        serde_json::json!({ "tags": ["#1", "#2", "3", "4"], "moved": 0, "calls": 4000, "mismatches": 0 })
+        serde_json::json!({ "tags": ["#1", "#2", "3", "4"], "moved": 0, "calls": 4001, "mismatches": 0 })
     );
     assert_eq!(lines.len(), 4000, "{stdout}");
     assert!(lines.iter().all(|l| *l == "x!"), "{stdout}");
+    let new_mode = Command::new("go")
+        .args(["run", "."])
+        .current_dir(&app)
+        .env("GOWORK", "off")
+        .env("GOFLAGS", "-mod=mod")
+        .env("CGO_ENABLED", "1")
+        .env("RUST_ANYTHING_MODE", "new")
+        .output()
+        .unwrap();
+    assert!(
+        new_mode.status.success(),
+        "{}",
+        String::from_utf8_lossy(&new_mode.stderr)
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
