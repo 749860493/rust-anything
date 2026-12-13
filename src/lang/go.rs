@@ -363,6 +363,20 @@ fn hidden_field(field: &str, json_name: Option<&str>) -> Option<&'static str> {
     }
 }
 
+/// The name and options of a `json:"name,opt,..."` struct tag.
+fn json_tag(tag: &str) -> (Option<String>, Vec<String>) {
+    let Some(inner) = tag
+        .split("json:\"")
+        .nth(1)
+        .and_then(|r| r.split('"').next())
+    else {
+        return (None, Vec::new());
+    };
+    let mut parts = inner.split(',');
+    let name = parts.next().unwrap_or("").to_string();
+    (Some(name), parts.map(str::to_string).collect())
+}
+
 /// Struct types of a file: name to dialect object type, from their JSON field names.
 fn structs(root: Node, source: &str) -> Structs {
     let mut out = HashMap::new();
@@ -387,16 +401,14 @@ fn structs(root: Node, source: &str) -> Structs {
             let mut fields = Vec::new();
             let mut ok = true;
             let mut hidden = None;
+            let mut tag_reason = None;
+            let mut keys: Vec<String> = Vec::new();
             for n in direct_struct_fields(ty) {
                 let field_type = n
                     .child_by_field_name("type")
                     .map_or("", |t| text(t, source));
                 let tag = n.child_by_field_name("tag").map_or("", |t| text(t, source));
-                let json_name = tag
-                    .split("json:\"")
-                    .nth(1)
-                    .and_then(|r| r.split('"').next())
-                    .map(|r| r.split(',').next().unwrap_or("").to_string());
+                let (json_name, options) = json_tag(tag);
                 let mut cursor = n.walk();
                 let names: Vec<String> = n
                     .children_by_field_name("name", &mut cursor)
@@ -415,16 +427,31 @@ fn structs(root: Node, source: &str) -> Structs {
                         });
                         continue;
                     }
+                    if options.iter().any(|option| option == "string") {
+                        tag_reason.get_or_insert_with(|| {
+                            format!(
+                                "uses the type `{type_name}`, whose field `{field}` is tagged `json:\",string\"`, so JSON carries it as a string"
+                            )
+                        });
+                    }
                     match nested_go_to_ts(field_type, &HashMap::new()) {
                         Ok(t) => {
                             let key = json_name.clone().filter(|j| !j.is_empty()).unwrap_or(field);
+                            if keys.iter().any(|seen| seen == &key) {
+                                tag_reason.get_or_insert_with(|| {
+                                    format!(
+                                        "uses the type `{type_name}`, where two fields share the JSON name `{key}`, and encoding/json drops both"
+                                    )
+                                });
+                            }
+                            keys.push(key.clone());
                             fields.push(format!("{key}: {t}"));
                         }
                         Err(_) => ok = false,
                     }
                 }
             }
-            if let Some(reason) = hidden {
+            if let Some(reason) = hidden.or(tag_reason) {
                 out.insert(type_name, Err(reason));
             } else if ok {
                 out.insert(type_name, Ok(format!("{{ {} }}", fields.join("; "))));
@@ -914,11 +941,7 @@ pub fn struct_fields(sources: &[String], name: &str) -> Option<Vec<(String, Stri
                         .map_or("", |t| text(t, source))
                         .to_string();
                     let tag = n.child_by_field_name("tag").map_or("", |t| text(t, source));
-                    let json = tag
-                        .split("json:\"")
-                        .nth(1)
-                        .and_then(|r| r.split('"').next())
-                        .map(|r| r.split(',').next().unwrap_or("").to_string());
+                    let (json, options) = json_tag(tag);
                     let mut cursor = n.walk();
                     let names: Vec<String> = n
                         .children_by_field_name("name", &mut cursor)
@@ -939,6 +962,11 @@ pub fn struct_fields(sources: &[String], name: &str) -> Option<Vec<(String, Stri
                             .clone()
                             .filter(|j| !j.is_empty())
                             .unwrap_or_else(|| field.clone());
+                        if options.iter().any(|option| option == "string")
+                            || out.iter().any(|(_, _, seen)| seen == &key)
+                        {
+                            ok = false;
+                        }
                         out.push((field, field_type.clone(), key));
                     }
                 }
