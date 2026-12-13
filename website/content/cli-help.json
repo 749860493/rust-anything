@@ -15,23 +15,23 @@
     },
     {
       "command": "coverage",
-      "help": "Inspect recorded input variety, boundaries and gaps without executing the port\n\nUsage: rust-anything coverage [OPTIONS] [CRATE_DIR]\n\nArguments:\n  [CRATE_DIR]  Generated bridge directory. For `next` a repository root also works [default: .]\n\nOptions:\n      --interval <FUNCTION:INDEX:LOWER:UPPER>\n          Inspect this numeric input domain. Zero-based argument position, repeatable\n      --json\n          \n  -h, --help\n          Print help\n"
+      "help": "Inspect recorded input variety, boundaries and gaps without executing the port\n\nUsage: rust-anything coverage [OPTIONS] [CRATE_DIR]\n\nArguments:\n  [CRATE_DIR]  Generated bridge directory. For `next` a repository root also works [default: .]\n\nOptions:\n      --interval <FUNCTION:INDEX:LOWER:UPPER>\n          Inspect this numeric input domain. Zero-based argument position, repeatable\n      --json\n          Print the report or recommended next step as JSON\n  -h, --help\n          Print help\n"
     },
     {
       "command": "confidence",
-      "help": "Summarize current replay, held-out checks, input coverage and mutation results\n\nUsage: rust-anything confidence [OPTIONS] [CRATE_DIR]\n\nArguments:\n  [CRATE_DIR]  Generated bridge directory. For `next` a repository root also works [default: .]\n\nOptions:\n      --interval <FUNCTION:INDEX:LOWER:UPPER>\n          Inspect this numeric input domain. Zero-based argument position, repeatable\n      --json\n          \n  -h, --help\n          Print help\n"
+      "help": "Summarize current replay, held-out checks, input coverage and mutation results\n\nUsage: rust-anything confidence [OPTIONS] [CRATE_DIR]\n\nArguments:\n  [CRATE_DIR]  Generated bridge directory. For `next` a repository root also works [default: .]\n\nOptions:\n      --interval <FUNCTION:INDEX:LOWER:UPPER>\n          Inspect this numeric input domain. Zero-based argument position, repeatable\n      --json\n          Print the report or recommended next step as JSON\n  -h, --help\n          Print help\n"
     },
     {
       "command": "next",
-      "help": "Diagnose the next migration step. Never executes the suggested command\n\nUsage: rust-anything next [OPTIONS] [CRATE_DIR]\n\nArguments:\n  [CRATE_DIR]  Generated bridge directory. For `next` a repository root also works [default: .]\n\nOptions:\n      --interval <FUNCTION:INDEX:LOWER:UPPER>\n          Inspect this numeric input domain. Zero-based argument position, repeatable\n      --json\n          \n  -h, --help\n          Print help\n"
+      "help": "Diagnose the next migration step. Never executes the suggested command\n\nUsage: rust-anything next [OPTIONS] [CRATE_DIR]\n\nArguments:\n  [CRATE_DIR]  Generated bridge directory. For `next` a repository root also works [default: .]\n\nOptions:\n      --interval <FUNCTION:INDEX:LOWER:UPPER>\n          Inspect this numeric input domain. Zero-based argument position, repeatable\n      --json\n          Print the report or recommended next step as JSON\n  -h, --help\n          Print help\n"
     },
     {
       "command": "mutate",
-      "help": "Rebuild and replay deliberate changes to a trusted JS/TS N-API port in private copies\n\nUsage: rust-anything mutate [OPTIONS] [CRATE_DIR]\n\nArguments:\n  [CRATE_DIR]  Generated bridge directory [default: .]\n\nOptions:\n      --limit <LIMIT>   Maximum number of mutations to test (1 to 64) [default: 8]\n      --variant <FILE>  Whole replacement src/port.rs to test instead of automatic edits. Repeatable\n      --json            \n  -h, --help            Print help\n"
+      "help": "Rebuild and replay deliberate changes to a trusted JS/TS N-API port in private copies\n\nUsage: rust-anything mutate [OPTIONS] [CRATE_DIR]\n\nArguments:\n  [CRATE_DIR]  Generated bridge directory [default: .]\n\nOptions:\n      --limit <LIMIT>   Maximum number of mutations to test (1 to 64) [default: 8]\n      --variant <FILE>  Whole replacement src/port.rs to test instead of automatic edits. Repeatable\n      --json            Print the mutation test results as JSON\n  -h, --help            Print help\n"
     },
     {
       "command": "contract",
-      "help": "Validate a unit's recording and print its SHA-256. Use --check to test the built Rust bridge against that same contract independently, without accepted differences\n\nUsage: rust-anything contract [OPTIONS] [CRATE_DIR]\n\nArguments:\n  [CRATE_DIR]  Crate folder made by bridge [default: .]\n\nOptions:\n      --check <SHA256>  Digest from the original-side check. Requires a built port\n      --json            \n  -h, --help            Print help\n"
+      "help": "Validate a unit's recording and print its SHA-256. Use --check to test the built Rust bridge against that same contract independently, without accepted differences\n\nUsage: rust-anything contract [OPTIONS] [CRATE_DIR]\n\nArguments:\n  [CRATE_DIR]  Crate folder made by bridge [default: .]\n\nOptions:\n      --check <SHA256>  Digest from the original-side check. Requires a built port\n      --json            Print the contract digest and validation results as JSON\n  -h, --help            Print help\n"
     },
     {
       "command": "refresh",
@@ -123,7 +123,7 @@
     },
     {
       "command": "app inspect",
-      "help": "Inspect a capture offline. Lists metadata only unless --show-case is given\n\nUsage: rust-anything app inspect [OPTIONS] <DIR>\n\nArguments:\n  <DIR>  Directory written by app capture\n\nOptions:\n      --method <METHOD>  Filter by method category, e.g. GET or OTHER\n      --status <STATUS>  Filter by exact HTTP status\n      --min-ms <MIN_MS>  Include exchanges taking at least this many milliseconds [default: 0]\n      --limit <LIMIT>    Show the first N rows (0 for totals only). Counts cover the whole selection [default: 20]\n      --show-case <N>    Print a saved plaintext fixture and response body for this exchange number\n      --json             \n  -h, --help             Print help\n"
+      "help": "Inspect a capture offline. Lists metadata only unless --show-case is given\n\nUsage: rust-anything app inspect [OPTIONS] <DIR>\n\nArguments:\n  <DIR>  Directory written by app capture\n\nOptions:\n      --method <METHOD>  Filter by method category, e.g. GET or OTHER\n      --status <STATUS>  Filter by exact HTTP status\n      --min-ms <MIN_MS>  Include exchanges taking at least this many milliseconds [default: 0]\n      --limit <LIMIT>    Show the first N rows (0 for totals only). Counts cover the whole selection [default: 20]\n      --show-case <N>    Print a saved plaintext fixture and response body for this exchange number\n      --json             Print the capture inspection report as JSON\n  -h, --help             Print help\n"
     },
     {
       "command": "app shadow",

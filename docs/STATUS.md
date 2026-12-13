@@ -66,6 +66,9 @@ Details of every run: [real-world.md](real-world.md) (TS/JS) and
 
 ## Commands
 
+`tests/cli_help.rs` checks that `coverage`, `confidence`, `next`, `mutate`, `contract`
+and `app inspect` describe `--json` in the built CLI, including wrapped help text.
+
 | Command | Status | Notes |
 | --- | --- | --- |
 | `coverage`, `confidence` and `next` | Tested | [Evidence guide](verification-confidence.md). `tests/confidence.rs` exercises recording and build changes, stale results, diagnosis and seed replay. Checked against [Three-rs](examples/three-rs/README.md). |

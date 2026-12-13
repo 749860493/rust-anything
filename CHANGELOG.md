@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `coverage`, `confidence`, `next`, `mutate`, `contract` and `app inspect` now describe
+  their `--json` output in CLI help and the website reference.
+
 - Fixed `bench --batch-sweep` rejecting matching boolean results from generated
   N-API batches. The sweep now reads bytes 0 and 1 as false and true.
 
