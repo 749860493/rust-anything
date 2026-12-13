@@ -1,15 +1,42 @@
 ---
 title: Coverage
-description: How much of the original the recorded cases ran (TypeScript/JavaScript and Python), and the gate check that fails when an export has no recorded case.
+description: How to inspect recorded input variety, source lines reached during recording, and the gate check for untested exports.
 ---
 
 # Coverage
 
-Passing `diff` means the port matches every recorded case. Coverage tells you how much of the original those cases ran, so you know what the recording does not cover.
+Passing `diff` means the port matches every recorded case. Coverage tells you what the recording exercised and where its evidence is thin, so you can choose better inputs before relying on the port.
 
-`record` measures the lines of the original the cases ran: for TypeScript/JavaScript from V8's coverage, and for Python with `sys.monitoring` on 3.12 and later (`sys.settrace` before). Other languages do not measure it yet. `gate` prints the line count in its `coverage` check as information only: the share of lines reached, and the files with the most lines missed. It never fails gate on its own.
+## Inspect recorded inputs
 
-The `coverage` check fails when an export of the unit has no recorded case and is not waived. Its `fix` gives the two ways out: record a case for each export it lists (`record --inputs`), or, for one that needs no case, `rust-anything obligations waive <id> --reason "<why>"` from the repository.
+The `coverage` command inspects the inputs already in a unit's recording. It reports input shapes, duplicates, class calls and error counts; it does not execute the port or measure source lines.
+
+After completing the [first-port recording walkthrough](/docs/examples/first-port), inspect its inputs with:
+
+```sh
+rust-anything coverage rust/check-rs
+```
+
+This helps you see what kinds of calls the recording contains. It does not decide which values matter to your application; choose numeric domains from the behavior you need to preserve.
+
+### Inspect numeric gaps
+
+For a numeric example, use the `sampleCurve` recording created by the [Three-rs verification setup](https://github.com/erkamyaman/rust-anything/blob/main/docs/examples/three-rs/README.md#reproduce). The verification guide runs:
+
+```sh
+rust-anything coverage "$VERIFY_DIR/bridge" \
+  --interval sampleCurve:0:0:1 --interval sampleCurve:1:0:1 --interval sampleCurve:3:0:1
+```
+
+Each `--interval` is `FUNCTION:INDEX:LOWER:UPPER`. The index is the zero-based position of the recorded argument: `0` is the first argument, `1` the second, and so on. The lower and upper numbers define the finite range to inspect; here, `0` and `1` are the bounds. The selected positions follow the [verification guide's explanation and example](https://github.com/erkamyaman/rust-anything/blob/main/docs/verification-confidence.md#find-a-gap-in-recorded-inputs).
+
+In that example, only 33 of the original 449 curve calls used a time strictly inside (0, 1), and only five of those also had both x coordinates in [0, 1]. Even after adding probes, the top quarter of the first x coordinate had no interior sample. A useful next input is a call with that coordinate set to `0.9` and an interior time such as `0.5`. Keep the earlier recording so you can compare what the new input adds.
+
+Input variety, source-line coverage and the gate's export check answer different questions:
+
+- **Input variety** describes the recorded calls: which argument shapes and numeric regions appeared, including duplicates, class calls and errors. A gap suggests a useful next input; it does not prove a code path was missed.
+- **Source-line coverage** measures which lines of the original ran during recording. `record` measures lines for TypeScript/JavaScript using V8 coverage, and for Python using `sys.monitoring` on 3.12 and later (`sys.settrace` before). Other languages do not measure it yet. `gate` prints the reached-line share and files with the most lines missed as information only. It never fails gate on line coverage alone.
+- **The gate's export check** fails when an export of the unit has no recorded case and is not waived. Its `fix` lists the exports: record a case for each with `record --inputs`, or, for an export that needs no case, run `rust-anything obligations waive <id> --reason "<why>"` from the repository.
 
 On Fuse.js, the cases ran 81% of the lines the unit imports ([status](/docs/project/status)).
 
