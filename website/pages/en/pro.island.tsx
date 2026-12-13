@@ -20,7 +20,7 @@ export default function Pro() {
       </header>
       <div className="px-5 pt-10 pb-16 sm:px-8 sm:pt-16">
         <main id="main-content" className="mx-auto max-w-6xl outline-none" tabIndex={-1}>
-          <div className="grid items-center gap-9 lg:grid-cols-[1.05fr_1fr] lg:gap-14">
+          <div className="grid items-start gap-9 lg:grid-cols-[1.05fr_1fr] lg:gap-14">
             <div>
               <p className="font-mono text-sm font-medium text-rust">Rust Anything Pro</p>
               <h1 className="mt-4 max-w-xl font-display text-4xl leading-[1.07] font-semibold tracking-[-0.035em] text-balance sm:text-5xl lg:text-[3.5rem]">

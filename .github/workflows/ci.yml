@@ -71,6 +71,11 @@ jobs:
       - run: cargo test
       - name: Reproduce the published HTTP mismatch and recovery
         run: python3 scripts/replay-proof.py
+      - name: Reproduce the public Axios and Reqwest comparison
+        working-directory: demo/pro-http
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          node check.mjs
 
   # crates/js-compat: its own tests, and its oracle against Node 24.
   js-compat:

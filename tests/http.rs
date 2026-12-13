@@ -1597,9 +1597,9 @@ fn http_fixed_port_rejects_existing_listener_and_early_exit() {
             .contains(&format!("port {port} is already in use")),
         "expected port-in-use error on record, got: {record_err:#}"
     );
-    drop(listener);
-
-    // Record cleanly while the fixed port is free.
+    // A parallel child may inherit a copy of a test listener until exec. Give the
+    // success path a separate port and only occupy it after both free-port checks.
+    let port = common::fixed_port();
     let recorded = app::record(&RecordOptions {
         repo: &repo,
         run: &words("node server.js"),
@@ -1623,6 +1623,21 @@ fn http_fixed_port_rejects_existing_listener_and_early_exit() {
     .unwrap();
     assert!(recorded.cases > 0);
 
+    // With the port free, a build that exits immediately must fail as exited before listening.
+    let early_exit_err = app::replay(&ReplayOptions {
+        case: None,
+        repo: &repo,
+        build: Some("false"),
+        timeout_secs: None,
+        port: None,
+    })
+    .unwrap_err();
+    let msg = early_exit_err.to_string();
+    assert!(
+        msg.contains("exited") && msg.contains("before listening"),
+        "expected exited-before-listening error, got: {early_exit_err:#}"
+    );
+
     // Reoccupying the fixed port must fail replay instead of passing against the unrelated listener.
     let occupied = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
     let replay_occupied_err = app::replay(&ReplayOptions {
@@ -1640,21 +1655,7 @@ fn http_fixed_port_rejects_existing_listener_and_early_exit() {
         "expected port-in-use error on replay, got: {replay_occupied_err:#}"
     );
     drop(occupied);
-
-    // With the port free, a build that exits immediately must fail as exited before listening.
-    let early_exit_err = app::replay(&ReplayOptions {
-        case: None,
-        repo: &repo,
-        build: Some("false"),
-        timeout_secs: None,
-        port: None,
-    })
-    .unwrap_err();
-    let msg = early_exit_err.to_string();
-    assert!(
-        msg.contains("exited") && msg.contains("before listening"),
-        "expected exited-before-listening error, got: {early_exit_err:#}"
-    );
+    drop(listener);
 
     std::fs::remove_dir_all(repo).unwrap();
 }
