@@ -363,18 +363,77 @@ fn hidden_field(field: &str, json_name: Option<&str>) -> Option<&'static str> {
     }
 }
 
+/// The value of one complete key in a Go struct tag (`json:"name,opt"`).
+///
+/// A key ends at its colon and starts after whitespace, so `myjson:",string"` does not
+/// supply the `json` key. The value is a Go quoted string; its closing quote ends the value.
+fn struct_tag_value<'a>(tag: &'a str, key: &str) -> Option<&'a str> {
+    let mut rest = tag.trim().trim_matches('`');
+    while !rest.is_empty() {
+        rest = rest.trim_start();
+        let colon = rest.find(':')?;
+        let name = &rest[..colon];
+        if name.is_empty() || name.contains(char::is_whitespace) || name.contains('"') {
+            return None;
+        }
+        let after = rest[colon + 1..].trim_start();
+        let body = after.strip_prefix('"')?;
+        let mut escaped = false;
+        let mut close = None;
+        for (i, ch) in body.char_indices() {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                close = Some(i);
+                break;
+            }
+        }
+        let end = close?;
+        if name == key {
+            return Some(&body[..end]);
+        }
+        rest = &body[end + 1..];
+    }
+    None
+}
+
 /// The name and options of a `json:"name,opt,..."` struct tag.
 fn json_tag(tag: &str) -> (Option<String>, Vec<String>) {
-    let Some(inner) = tag
-        .split("json:\"")
-        .nth(1)
-        .and_then(|r| r.split('"').next())
-    else {
+    let Some(inner) = struct_tag_value(tag, "json") else {
         return (None, Vec::new());
     };
     let mut parts = inner.split(',');
     let name = parts.next().unwrap_or("").to_string();
     (Some(name), parts.map(str::to_string).collect())
+}
+
+/// Whether `json:",string"` changes how encoding/json writes this field type.
+///
+/// The option applies to string, boolean and number fields. encoding/json ignores it on
+/// slices, arrays, maps, structs and interfaces, so those fields keep their normal JSON type.
+fn json_string_option_applies(field_type: &str) -> bool {
+    matches!(
+        field_type.trim(),
+        "string"
+            | "bool"
+            | "int"
+            | "int8"
+            | "int16"
+            | "int32"
+            | "int64"
+            | "uint"
+            | "uint8"
+            | "uint16"
+            | "uint32"
+            | "uint64"
+            | "uintptr"
+            | "byte"
+            | "rune"
+            | "float32"
+            | "float64"
+    )
 }
 
 /// Struct types of a file: name to dialect object type, from their JSON field names.
@@ -427,7 +486,9 @@ fn structs(root: Node, source: &str) -> Structs {
                         });
                         continue;
                     }
-                    if options.iter().any(|option| option == "string") {
+                    if options.iter().any(|option| option == "string")
+                        && json_string_option_applies(field_type)
+                    {
                         tag_reason.get_or_insert_with(|| {
                             format!(
                                 "uses the type `{type_name}`, whose field `{field}` is tagged `json:\",string\"`, so JSON carries it as a string"
@@ -962,7 +1023,8 @@ pub fn struct_fields(sources: &[String], name: &str) -> Option<Vec<(String, Stri
                             .clone()
                             .filter(|j| !j.is_empty())
                             .unwrap_or_else(|| field.clone());
-                        if options.iter().any(|option| option == "string")
+                        if (options.iter().any(|option| option == "string")
+                            && json_string_option_applies(&field_type))
                             || out.iter().any(|(_, _, seen)| seen == &key)
                         {
                             ok = false;
