@@ -694,6 +694,13 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
         ));
     }
     for j in manifest.js_only.iter().filter(|j| j.name != "default") {
+        // A quoted alias or keyword can be an export name without being a legal local
+        // binding. The `export *` below already forwards it from the original.
+        if !oxc_syntax::identifier::is_identifier_name(&j.name)
+            || oxc_syntax::keyword::is_reserved_keyword(&j.name)
+        {
+            continue;
+        }
         let i = files.iter().position(|file| *file == j.file).unwrap_or(0);
         code.push_str(&format!(
             "\n/** Stays in TS ({}). */\nexport const {name} = legacy{i}.{name}\n",

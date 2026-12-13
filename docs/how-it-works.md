@@ -742,6 +742,15 @@ error is compared as its `Type: message` text.
 
 ### A larger port by decision
 
+When a port depends on a local Rust workspace, `size` reports the port's line
+count separately from the lines in local dependencies. The total still determines
+the result. The scan can include code outside the API being called, such as a
+graphics library's Node-based comparison tool. Inspect the reported files first.
+To test a smaller boundary, gate the unchanged modules in isolation and replay
+the original contract against a second build linked to the full library. Report
+the scope of each check. A passing replay establishes agreement on those cases
+and leaves static findings on the full library open.
+
 `gate`'s `size` check fails a port longer than 3x the original's lines plus 50: past that, a port
 usually re-implements what a crate provides. Its line says what it counted on each side: the lines
 and files of Rust (the port's `src/` without the bindings, and its path dependencies but gated

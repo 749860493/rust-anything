@@ -32,7 +32,7 @@ pub fn leading(source: &str, offset: usize) -> Option<JsDoc> {
     let before = source[..offset].trim_end();
     let body_end = before.strip_suffix("*/")?.len();
     let start = before[..body_end].rfind("/**")?;
-    let body = &before[start + 3..body_end];
+    let body = before.get(start + 3..body_end)?;
     if body.contains("*/") {
         return None;
     }

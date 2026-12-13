@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `gate` shows how many Rust lines came from the port and how many came from local
+  dependencies. When a library pushes the total over the size limit, the report
+  explains how to verify a module separately and replay the full build.
+
+- `analyze` and `bridge` now find local classes in TypeScript and JavaScript export lists,
+  including `export { Vector3 }` and `export { Local as Public }`. Both read class method
+  and constructor JSDoc and recognize public fields assigned in JavaScript constructors.
+  When no export can cross the bridge, the plan explains what blocks a class.
+
 - `app inspect` filters offline HTTP captures and can show one explicitly saved fixture.
 - `app shadow --path-prefix /catalog --sample-every 20` compares every twentieth eligible
   read. Reports separate requests, eligible reads, selected requests and actual comparisons.

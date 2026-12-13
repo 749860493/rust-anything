@@ -486,23 +486,33 @@ fn size_check(crate_dir: &Path, manifest: &Manifest, notes: &mut Vec<String>) ->
     }
     let mut seen = HashSet::new();
     files.retain(|f| seen.insert(f.clone()));
-    let rust: usize = files
-        .iter()
-        .filter_map(|p| std::fs::read_to_string(p).ok())
-        .map(|t| crate::lang::syntax::code_lines(&t, &["//"]))
-        .sum();
+    // The port comes first. Deduplication preserves that order when a local
+    // dependency contains the port or another dependency in its workspace.
+    let lines = |paths: &[PathBuf]| -> usize {
+        paths
+            .iter()
+            .filter_map(|p| std::fs::read_to_string(p).ok())
+            .map(|t| crate::lang::syntax::code_lines(&t, &["//"]))
+            .sum()
+    };
+    let (port, deps) = files.split_at(own);
+    let own_lines = lines(port);
+    let dep_lines = lines(deps);
+    let rust = own_lines + dep_lines;
     let growth = rust as f64 / source as f64;
     let fits = |max: f64| rust as f64 <= max * source as f64 + ALLOWANCE;
     let in_deps = if files.len() > own {
         format!(
-            ", {} of them in path {} {}",
+            ", {} of them in path {} {} ({} in the port, {} in local dependencies)",
             files.len() - own,
             if counted.len() == 1 {
                 "dependency"
             } else {
                 "dependencies"
             },
-            counted.join(", ")
+            counted.join(", "),
+            crate::report::count(own_lines, "line"),
+            crate::report::count(dep_lines, "line"),
         )
     } else {
         String::new()
@@ -538,6 +548,14 @@ fn size_check(crate_dir: &Path, manifest: &Manifest, notes: &mut Vec<String>) ->
     };
     if fits(MAX_GROWTH) {
         return check(true, head);
+    }
+    if dep_lines > 0 {
+        notes.push(
+            "Local dependencies are scanned by file. This can include workspace code outside the \
+             API you call. For a large library, gate the isolated module and replay the same \
+             recording against the full build with `contract --check`. Report both results."
+                .into(),
+        );
     }
     match crate::obligations::standing::size_allowance(&manifest.root, &manifest.unit) {
         Err(e) => check(
@@ -6876,9 +6894,14 @@ mod guard_tests {
             format!("{body}pub fn frame() {{}}\n"),
         )
         .unwrap();
-        let counted = size_check(&krate, &m, &mut Vec::new()).unwrap();
+        let mut notes = Vec::new();
+        let counted = size_check(&krate, &m, &mut notes).unwrap();
+        assert!(notes.iter().any(|note| note.contains("contract --check")));
         assert!(
             !counted.passed
+                && counted
+                    .detail
+                    .contains("1 line in the port, 1201 lines in local dependencies")
                 && counted
                     .detail
                     .contains(", 1 of them in path dependency `core-lib`"),

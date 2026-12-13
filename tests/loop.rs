@@ -1747,6 +1747,48 @@ fn benchmark_marks_functions_whose_cases_do_not_match() {
 }
 
 #[test]
+fn a_listed_class_records_and_replays_under_its_public_name() {
+    if !common::have("node") {
+        return;
+    }
+    let (_root, dir) = bridged_file(
+        "listed-class",
+        "counter.mjs",
+        "class Internal { #n = 0;\n\
+             /** @return {number} */\n\
+             next() { return ++this.#n }\n\
+         }\n\
+         export { Internal as Counter, Internal as 'counter-v1' };\n",
+    );
+    let m = Manifest::load(&dir).unwrap();
+    assert_eq!(m.classes.len(), 1);
+    assert_eq!(m.classes[0].name, "Counter");
+    assert_eq!(m.js_only[0].name, "counter-v1");
+    let shadow = std::fs::read_to_string(shadow::shadow(&dir, None).unwrap().path).unwrap();
+    assert!(shadow.contains("export class Counter"));
+    assert!(!shadow.contains("export const counter-v1"));
+    let run = |args: &[&str]| {
+        let out = common::cli().args(args).arg(&dir).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run(&["record", "--count", "3", "--explore-states", "2"]);
+    let cases = std::fs::read_to_string(dir.join(harness::CASES)).unwrap();
+    assert!(cases.contains(r#""class":"Counter""#));
+    assert!(cases.contains(r#""method":"next""#));
+    std::fs::write(
+        dir.join("index.cjs"),
+        "exports.Counter = class { #n = 0; next() { return ++this.#n } }",
+    )
+    .unwrap();
+    common::mark_built(&dir);
+    run(&["diff"]);
+}
+
+#[test]
 fn classes_are_bridged_recorded_and_replayed() {
     if !common::have("node") {
         return;
