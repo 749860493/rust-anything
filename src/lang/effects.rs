@@ -1384,7 +1384,7 @@ fn find_all_in_prefix<'a>(
             }) && !spread
                 && !kernel
                 || after_member_operator(lang, &hay[..i]))
-                && !after_system_namespace(&hay[..i], whole);
+                && !after_library_namespace(&hay[..i], whole);
             let rest = &hay[i + search.len()..];
             let call_ok = !call_open || rest.trim_start_matches([' ', '\t']).starts_with('(');
             let ruby_suffix = rest.starts_with(is_ident)
@@ -1468,19 +1468,32 @@ fn after_member_operator(lang: Lang, before: &str) -> bool {
     let owner = &head[start..];
     !owner.is_empty() && !matches!(owner, "global" | "Kernel" | "Random")
 }
-const SYSTEM_NAMESPACES: &[&str] = &[
+const LIBRARY_NAMESPACES: &[&str] = &[
     "System.IO.",
     "System.Diagnostics.",
     "System.Globalization.",
     "System.Net.",
     "System.",
+    // A fully qualified JVM call is the library call, not a member of a local object:
+    // `java.lang.System.getenv` and `kotlin.random.Random.nextInt` read the machine exactly as
+    // the short forms do. Only these exact package prefixes count, so a user class in another
+    // package (`com.acme.System.getenv`) keeps the member-access reason.
+    "java.lang.",
+    "java.util.",
+    "java.io.",
+    "java.nio.",
+    "java.net.",
+    "java.time.",
+    "kotlin.",
+    "kotlin.random.",
+    "kotlin.system.",
 ];
 
-/// Whether `before` ends with a .NET `System` namespace written in full (`System.`,
-/// `System.IO.`, `System.Diagnostics.`, `global::System.`): `System.DateTime.Now` is
-/// `DateTime.Now`, while `x.Now` and `obj.Random` after any other name are members of something
-/// else.
-fn after_system_namespace(before: &str, whole_member: bool) -> bool {
+/// Whether `before` ends with a library namespace written in full (`.NET` `System.`,
+/// `System.IO.`, `global::System.`, or a standard JVM package such as `java.lang.`):
+/// `System.DateTime.Now` is `DateTime.Now` and `java.lang.System.getenv` is `System.getenv`,
+/// while `x.Now` and `obj.Random` after any other name are members of something else.
+fn after_library_namespace(before: &str, whole_member: bool) -> bool {
     // `System.` is a .NET namespace, and no .NET type owns a `standardOutput` member: every
     // whole-member needle is Swift's `FileHandle`, Node's `process` or PowerShell's `$pid`
     // (which has no dot), so a user-defined `System.FileHandle` there must not slip past the
@@ -1488,7 +1501,7 @@ fn after_system_namespace(before: &str, whole_member: bool) -> bool {
     if whole_member {
         return false;
     }
-    SYSTEM_NAMESPACES.iter().any(|ns| {
+    LIBRARY_NAMESPACES.iter().any(|ns| {
         before.strip_suffix(ns).is_some_and(|head| {
             head.strip_suffix("global::").is_some()
                 || !head
@@ -5520,6 +5533,43 @@ end
             )
             .is_some()
         );
+    }
+
+    #[test]
+    fn jvm_calls_written_with_their_package_are_found() {
+        for (lang, code) in [
+            (
+                Lang::Java,
+                "public static String f() { return java.lang.System.getenv(\"HOME\"); }",
+            ),
+            (Lang::Kotlin, "fun f() = java.lang.System.getenv(\"HOME\")"),
+            (
+                Lang::Java,
+                "public static long f() { return java.lang.System.currentTimeMillis(); }",
+            ),
+            (Lang::Kotlin, "fun f() = kotlin.random.Random.nextInt(6)"),
+        ] {
+            let why = reason(lang, &[], code);
+            assert!(why.is_some(), "{lang:?} {code}");
+        }
+        // An in-place mutation is one only when the first argument is a parameter.
+        for code in [
+            "public static void f(Integer[] xs) { java.util.Arrays.sort(xs); }",
+            "public static void f(Integer[] xs) { Arrays.sort(xs); }",
+        ] {
+            let why = reason(Lang::Java, &["xs"], code);
+            assert!(
+                why.as_deref().is_some_and(|w| w.contains("mutates")),
+                "{code}: {why:?}"
+            );
+        }
+        // A class named `System` in another package is still a member of that class.
+        for code in [
+            "public static String f() { return com.acme.System.getenv(\"HOME\"); }",
+            "public static long f() { return com.acme.System.currentTimeMillis(); }",
+        ] {
+            assert_eq!(reason(Lang::Java, &[], code), None, "{code}");
+        }
     }
 
     #[test]
