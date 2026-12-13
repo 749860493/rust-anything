@@ -147,6 +147,9 @@ container. While you work, and when a port you are making needs a fix in rust-an
   - `tests/js_error_classes.rs`: a JS port's errors arrive as the original's — a thrown class
     constructor, an `AggregateError` prefix, and a returned built-in class.
   - `tests/plugin.rs`: the plugin ships the same skill and MCP server, at the crate version.
+    Edit `skills/rust-anything/`, then run `node scripts/skillunit/sync-copies.mjs` to regenerate
+    the plugin and directory copies. Run `node --test scripts/skillunit/cli-proof.test.mjs`
+    to check the marked sections against CLI help and the source offline. No npm install is needed.
   - `tests/skill.rs`: every command the skill names exists in the CLI, and this guide names every
     file in `tests/`.
   - `tests/rules.rs`: `rules --add` appends to `rust/RULES.md` once per rule, a crate folder stands
