@@ -165,6 +165,10 @@ test('plans, setup and replay evidence are usable without client JavaScript', as
   const page = await browser.newPage({ baseURL, javaScriptEnabled: false })
   try {
     await page.goto('/pro')
+    await page.getByText('Inspect the lookup').click()
+    await expect(page.locator('#lookup pre').first()).toContainText('crate_lookup')
+    await page.getByText('See each result and rerun').click()
+    await expect(page.getByRole('table', { name: 'HTTP status decisions' })).toBeVisible()
     await page.getByText('Yearly', { exact: true }).click()
     await expect(page.getByText(LAUNCH.code, { exact: true })).toBeHidden()
     await expect(page.getByText('$190', { exact: true })).toBeVisible()
@@ -231,9 +235,27 @@ for (const width of [320, 390, 768, 1440]) {
   })
 }
 
-test('the illustrative Pro lookup links to a separate free verification example', async ({ page }) => {
+for (const width of [320, 390, 768, 1440]) {
+  test(`Pro separates the saved lookup from the HTTP test at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 })
+    await page.goto('/pro#lookup')
+    const demo = page.locator('#lookup')
+    await expect(demo.locator('li')).toHaveText([/send\(\).*2\/7 match/, /error_for_status\(\).*5\/7 match/, /is_success\(\).*7\/7 match/])
+    await demo.getByText('Inspect the lookup').click()
+    await expect(demo.locator('pre').first()).toContainText('"reviewed": false')
+    await demo.getByText('See each result and rerun').click()
+    const table = demo.getByRole('table')
+    await expect(table.locator('tbody tr')).toHaveCount(7)
+    await expect(table.getByRole('row', { name: /302/ }).locator('td')).toHaveText(['Err', 'OK', 'OK', 'Err'])
+    await expect(table.getByRole('row', { name: /404/ }).locator('td')).toHaveText(['Err', 'OK', 'Err', 'Err'])
+    await expect(demo.locator('pre').last()).toContainText('node check.mjs')
+    expect(await demo.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  })
+}
+
+test('Pro links to a separate free verification example', async ({ page }) => {
   await page.goto('/pro')
-  await page.getByText('How to verify the change').click()
   await page.getByRole('link', { name: /See the free verifier catch/ }).click()
   await expect(page.locator('#replay')).toBeInViewport()
 })
