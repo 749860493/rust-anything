@@ -77,6 +77,85 @@ fn production(x: usize) -> usize {
 }
 
 #[test]
+fn test_only_initializers_and_traits_leave_the_budget_for_production_code() {
+    let src = r#"
+#[cfg(test)] const TEST: bool = true;
+#[cfg(all(unix, test))] static DEBUG: bool = false;
+#[cfg(test)] trait TestOnly {
+    const FLAG: bool = true;
+    fn value() -> i32 { 8 + 4 }
+}
+trait Mixed {
+    #[cfg(test)] const OTHER: bool = false;
+    #[cfg(test)] fn helper() -> i32 { 2 + 3 }
+}
+struct S;
+impl S { #[cfg(test)] const DEBUG: bool = true; }
+#[cfg(test)] enum Debug { Code = 1 + 1 }
+enum Mode { #[cfg(test)] Debug = 4 + 2, Release }
+fn production(x: i32) -> i32 { x + 1 }
+"#;
+    for limit in [1, 64] {
+        let changes = edits::plan(src, limit, &[]).unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].apply(src), src.replace("x + 1", "x - 1"));
+    }
+    assert!(edits::plan("#![cfg(test)]\nconst TEST: bool = true;", 1, &[]).is_err());
+}
+
+#[test]
+fn production_initializers_and_trait_defaults_remain_eligible() {
+    let src = r#"
+#[cfg(not(test))] const FLAG: bool = true;
+static ENABLED: bool = false;
+trait T {
+    const BASE: i32 = 1 + 2;
+    fn value() -> i32 { 8 - 4 }
+}
+struct S;
+impl S { const SCORE: i32 = 4 * 2; }
+"#;
+    let changes = edits::plan(src, 64, &[]).unwrap();
+    let expected = [
+        ("true", "false"),
+        ("false", "true"),
+        ("1 + 2", "1 - 2"),
+        ("8 - 4", "8 + 4"),
+        ("4 * 2", "4 / 2"),
+    ];
+    assert_eq!(changes.len(), expected.len());
+    for (change, (before, after)) in changes.iter().zip(expected) {
+        assert_eq!(change.apply(src), src.replace(before, after));
+    }
+}
+
+#[test]
+fn conditional_statements_arguments_fields_and_match_arms_skip_test_only_edits() {
+    let src = r#"
+struct Row { #[cfg(test)] debug: bool, value: usize }
+fn consume(#[cfg(test)] _x: usize, _y: usize) {}
+fn production(x: usize, y: usize) -> usize {
+    #[cfg(test)] let debug = 3 - 2;
+    #[cfg(test)] { let _ = 1 + 2; }
+    #[cfg(test)] consume(x, y);
+    consume(#[cfg(test)] x, y);
+    let row = Row { #[cfg(test)] debug: true, value: y };
+    match row {
+        Row { #[cfg(test)] debug: true, value: 1 } => 1,
+        _ => 0,
+    };
+    match row.value {
+        #[cfg(test)] 0 => 2 * 4,
+        _ => x + 1,
+    }
+}
+"#;
+    let changes = edits::plan(src, 64, &[]).unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].apply(src), src.replace("x + 1", "x - 1"));
+}
+
+#[test]
 fn wrappers_have_swapped_arguments_without_changing_the_real_dependency() {
     let src = "fn f(x:f64,y:f64)->f64 { dep::calc(x, y) }";
     let changes = edits::plan(src, 8, &[]).unwrap();
@@ -207,6 +286,30 @@ fn incomplete_replays_and_panics_never_count_as_detections() {
     skipped.not_rerun = 1;
     assert!(classify(skipped, 2).is_err());
     assert!(classify(harness::DiffOutcome::default(), 0).is_err());
+}
+
+#[test]
+fn concurrent_trials_get_distinct_private_directories() {
+    let barrier = std::sync::Barrier::new(8);
+    let dirs = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..8)
+            .map(|_| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    stage::scratch(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap()
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    let paths = dirs
+        .iter()
+        .map(|dir| dir.path())
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(paths.len(), dirs.len());
 }
 
 #[test]

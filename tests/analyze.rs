@@ -2933,14 +2933,14 @@ fn kept_default_exports_do_not_add_effects_or_public_entry_credit() {
             ),
             (
                 "src/index.ts",
-                "export { default as a, plain } from './unit/a'\nexport { default as b } from './unit/b'\n",
+                "export { default as a, plain } from './unit/a'\nexport { default as b } from \"./unit/b file's.ts\"\n",
             ),
             (
                 "src/unit/a.ts",
                 "export default function first(n: number): number { console.log(n); return n }\nexport function plain(n: number): number { return n }\n",
             ),
             (
-                "src/unit/b.ts",
+                "src/unit/b file's.ts",
                 "export default function second(xs: number[]): number { xs.push(0); return xs.length }\n",
             ),
         ],
@@ -2957,7 +2957,28 @@ fn kept_default_exports_do_not_add_effects_or_public_entry_credit() {
         "{md}"
     );
     assert!(md.contains("rust-anything bridge <root> src/unit/a.ts"));
-    assert!(md.contains("rust-anything bridge <root> src/unit/b.ts"));
+    let command = report
+        .next
+        .iter()
+        .flat_map(|n| &n.undecided)
+        .find(|n| n.contains("src/unit/b file"))
+        .expect("quoted command");
+    #[cfg(unix)]
+    {
+        let arg = command
+            .split_once("<root> ")
+            .unwrap()
+            .1
+            .split_once('`')
+            .unwrap()
+            .0;
+        assert_eq!(
+            rust_anything::app::shell_split(arg).unwrap(),
+            ["src/unit/b file's.ts"]
+        );
+    }
+    #[cfg(not(unix))]
+    assert!(command.contains("src/unit/b file"));
     assert!(!md.contains("data-only function"));
     assert_eq!(runtime_plan(&report, "src/unit/").action, Action::Record);
 }
@@ -2997,6 +3018,26 @@ fn inline_type_specifiers_follow_the_importing_files_compiler_options() {
         ],
     );
     let inspect = || scoped(&root, Scope::everything()).unwrap();
+    // Native Node still loads inline imports when compiler settings are unknown.
+    assert_eq!(unit(&inspect(), "src/index.ts").merged, ["src/small.ts"]);
+    for config in [
+        r#"{"extends":"@org/config/base.json"}"#,
+        r#"{"extends":"./missing"}"#,
+        r#"{"extends":["./tsconfig.json"]}"#,
+        "{",
+    ] {
+        std::fs::write(root.join("tsconfig.json"), config).unwrap();
+        assert_eq!(
+            unit(&inspect(), "src/index.ts").merged,
+            ["src/small.ts"],
+            "{config}"
+        );
+    }
+    std::fs::write(
+        root.join("tsconfig.json"),
+        r#"{"compilerOptions":{"verbatimModuleSyntax":false}}"#,
+    )
+    .unwrap();
     let report = inspect();
     assert_eq!(unit(&report, "src/index.ts").direct_tests, 0);
     assert_eq!(runtime_plan(&report, "src/small.ts").runtime_wave, 0);
@@ -3102,6 +3143,20 @@ fn workspace_entry_edges_propagate_stops_and_leave_ambiguous_packages_for_review
         ],
     );
     let report = scoped(&root, Scope::default()).unwrap();
+    // The recording hook tries both of these source paths before package exports.
+    std::fs::write(
+        root.join("packages/b/package.json"),
+        r#"{"name":"@x/b","exports":{".":"./src/entry.ts","./helper":"./src/entry.ts"}}"#,
+    )
+    .unwrap();
+    std::fs::write(root.join("packages/b/src/entry.ts"),
+        "export function run(s: string): string { return s }\nexport function plus(n: number): number { return n+1 }\n").unwrap();
+    let conflict = scoped(&root, Scope::default()).unwrap();
+    for id in ["packages/a/src/index.ts", "packages/c/src/index.ts"] {
+        let step = runtime_plan(&conflict, id);
+        assert_eq!(step.action, Action::Review);
+        assert!(step.checks.iter().any(|c| c.kind == Check::Workspace));
+    }
     std::fs::remove_dir_all(&root).unwrap();
     let blocked = runtime_plan(&report, "packages/a/src/index.ts");
     assert_eq!(blocked.action, Action::Defer);
@@ -3133,6 +3188,14 @@ fn constructor_stdout_requires_review_and_retains_the_constructor_location() {
                 "export class Noisy {\n constructor() { console.log('started') }\n value(): number { return 1 }\n}\n",
             ),
             (
+                "src/field.ts",
+                "export class Field {\n #seed = console.log('started');\n value(): number { return 1 }\n}\n",
+            ),
+            (
+                "src/param.ts",
+                "export class Param {\n constructor(n: number = (console.log('started'), 1)) {}\n value(): number { return 1 }\n}\n",
+            ),
+            (
                 "src/quiet.ts",
                 "export class Quiet {\n constructor() { const text = \"console.log('ignored')\" }\n value(): number { return 2 }\n}\n",
             ),
@@ -3140,14 +3203,18 @@ fn constructor_stdout_requires_review_and_retains_the_constructor_location() {
     );
     let report = scoped(&root, Scope::default()).unwrap();
     std::fs::remove_dir_all(&root).unwrap();
-    let noisy = runtime_plan(&report, "src/noisy.ts");
-    assert_eq!(unit(&report, "src/noisy.ts").bridgeable, 1);
-    assert_eq!(noisy.action, Action::Review);
-    assert!(
-        noisy
-            .checks
-            .iter()
-            .any(|c| c.kind == Check::Stdout && c.at.as_deref() == Some("src/noisy.ts:2"))
-    );
+    for id in ["src/noisy.ts", "src/field.ts", "src/param.ts"] {
+        let noisy = runtime_plan(&report, id);
+        assert_eq!(unit(&report, id).bridgeable, 1);
+        assert_eq!(noisy.action, Action::Review);
+        let expected = format!("{id}:2");
+        assert!(
+            noisy
+                .checks
+                .iter()
+                .any(|c| c.kind == Check::Stdout && c.at.as_ref() == Some(&expected)),
+            "{noisy:?}"
+        );
+    }
     assert_eq!(runtime_plan(&report, "src/quiet.ts").action, Action::Record);
 }

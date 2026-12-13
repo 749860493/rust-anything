@@ -299,11 +299,21 @@ pub(super) fn steps(r: &Report, steps: &[Step]) -> Vec<Next> {
                 .at
                 .rsplit_once(':')
                 .map_or(item.at.as_str(), |(path, _)| path);
+            let separator = if file.starts_with('-') { "-- " } else { "" };
+            let command = crate::app::code_span(&format!(
+                "rust-anything bridge <root> {separator}{}",
+                crate::app::cli_arg(file)
+            ));
             out.push(Next {
                 about: "seam".into(),
                 plan: None,
-                why: format!("`{}` in `{}` shares a unit with another default export.", item.name, item.package),
-                undecided: vec![format!("Bridge the file alone with `rust-anything bridge <root> {file}`. Its signature can stay as declared.")],
+                why: format!(
+                    "`{}` in `{}` shares a unit with another default export.",
+                    item.name, item.package
+                ),
+                undecided: vec![format!(
+                    "Bridge the file alone with {command}. Its signature can stay as declared."
+                )],
                 look_at: vec![item.at.clone()],
             });
             continue;

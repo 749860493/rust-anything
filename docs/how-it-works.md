@@ -463,9 +463,12 @@ installed, and TS that needs transforming (enums, parameter properties) is retri
   comes one wave after its deepest dependency. For example, if `math` imports types from
   `animation` and `animation` imports functions from `math`, verify `math` first.
   Inline type-only specifiers such as `import { type T }` follow the nearest tsconfig's
-  import preservation settings. Mixed imports and side-effect imports keep runtime edges.
+  import preservation settings. Without a readable config and its parents, the planner
+  retains the module load because native Node can execute it. Mixed imports and
+  side-effect imports keep runtime edges.
   The planner follows exact workspace entry points and exported subpaths that resolve
-  to a single source file. Ambiguous targets need manual review.
+  to a single source file. Ambiguous targets and package exports that disagree with
+  the recorder's workspace lookup need manual review.
 - **Public API** (`seam` in `--json`, TS/JS): the functions and classes each planned package
   exports from its entry files, following `export *`, `export { a } from` and imported names
   exported again, each with whether it can cross the bridge as declared and why not. A unit's
@@ -530,7 +533,8 @@ imports. Trace the selected call to establish whether it actually reaches that c
 A `name-collision` check shows both definitions in `at` and `also_at`. Its `detail`
 identifies a repeated export or two function names that map to the same Rust identifier.
 Rename one export. If the definitions are in separate files, you can bridge a file alone.
-For a class constructor that prints, compare its output independently. Class replay
+For a class that prints during construction, including from a parameter default or
+instance field initializer, compare that output independently. Class replay
 checks the results of the constructor and subsequent method calls.
 
 The report highlights ties or gaps of at most two priority points between comparable

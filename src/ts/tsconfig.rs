@@ -13,7 +13,7 @@ pub struct PathAliases {
 impl PathAliases {
     /// The tsconfig closest to `dir` (root-relative), walking up to the root.
     pub fn nearest(root: &Path, dir: &str) -> Self {
-        nearest_config(root, dir).into_aliases()
+        nearest_config(root, dir).unwrap_or_default().into_aliases()
     }
 
     /// Root-relative base paths an import specifier may point at, in tsconfig order.
@@ -39,15 +39,15 @@ impl PathAliases {
     }
 }
 
-fn nearest_config(root: &Path, dir: &str) -> Config {
+fn nearest_config(root: &Path, dir: &str) -> Option<Config> {
     let mut current = dir.trim_end_matches('/');
     loop {
         let candidate = join(current, "tsconfig.json");
         if root.join(&candidate).is_file() {
-            return load(root, &candidate, 0).unwrap_or_default();
+            return load(root, &candidate, 0);
         }
         if current.is_empty() {
-            return Config::default();
+            return None;
         }
         current = current.rsplit_once('/').map_or("", |(parent, _)| parent);
     }
@@ -56,14 +56,20 @@ fn nearest_config(root: &Path, dir: &str) -> Config {
 /// Inline type specifiers can leave an empty runtime import. Declaration-level
 /// `import type` and `export type` are always erased.
 pub(crate) fn preserves_imports(root: &Path, dir: &str) -> bool {
-    let config = nearest_config(root, dir);
-    config.verbatim == Some(true)
+    // Native Node strips inline type specifiers but still loads the module.
+    // Only a complete project configuration can establish compiler elision.
+    let Some(config) = nearest_config(root, dir) else {
+        return true;
+    };
+    config.incomplete
+        || config.verbatim == Some(true)
         || config.preserve_values == Some(true)
         || config.preserve_unused == Some(true)
 }
 
 #[derive(Default)]
 struct Config {
+    incomplete: bool,
     base_url: Option<String>,
     paths: Option<Paths>,
     verbatim: Option<bool>,
@@ -78,6 +84,7 @@ struct Paths {
 
 impl Config {
     fn overlay(&mut self, later: Self) {
+        self.incomplete |= later.incomplete;
         self.base_url = later.base_url.or(self.base_url.take());
         self.paths = later.paths.or(self.paths.take());
         self.verbatim = later.verbatim.or(self.verbatim);
@@ -132,8 +139,12 @@ fn load_inner(
             _ => Vec::new(),
         };
         let mut config = Config::default();
-        for parent in extends.into_iter().filter(|parent| parent.starts_with('.')) {
-            let Some(mut target) = join_checked(dir, parent) else {
+        for parent in extends {
+            // Keep any locally resolved aliases, but never infer import elision
+            // from an unavailable package preset or a truncated inheritance chain.
+            let Some(mut target) = join_checked(dir, parent).filter(|_| parent.starts_with('.'))
+            else {
+                config.incomplete = true;
                 continue;
             };
             if !target.ends_with(".json") {
@@ -141,6 +152,8 @@ fn load_inner(
             }
             if let Some(parent) = load_inner(root, &target, depth + 1, visited, active) {
                 config.overlay(parent);
+            } else {
+                config.incomplete = true;
             }
         }
         let options = &json["compilerOptions"];
@@ -167,6 +180,7 @@ fn load_inner(
             }
         });
         config.overlay(Config {
+            incomplete: false,
             verbatim: options["verbatimModuleSyntax"].as_bool(),
             preserve_values: options["preserveValueImports"].as_bool(),
             preserve_unused: options["importsNotUsedAsValues"]

@@ -263,10 +263,7 @@ fn preserves_selected_bounds_in_suggested_commands() {
     assert_eq!(interval, interval.to_string().parse().unwrap());
 }
 
-#[test]
-fn audits_the_original_after_an_interrupted_round() {
-    use crate::fuzz::{RecordingLock, RestorePoint};
-    use std::fs;
+fn scratch() -> crate::harness::Scratch {
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -275,8 +272,15 @@ fn audits_the_original_after_an_interrupted_round() {
         "rust-anything-coverage-{}-{nonce}",
         std::process::id()
     ));
-    fs::create_dir(&dir).unwrap();
-    let scratch = crate::harness::Scratch(dir);
+    std::fs::create_dir(&dir).unwrap();
+    crate::harness::Scratch(dir)
+}
+
+#[test]
+fn audits_the_original_after_an_interrupted_round() {
+    use crate::fuzz::{RecordingLock, RestorePoint};
+    use std::fs;
+    let scratch = scratch();
     let dir = scratch.path();
     manifest().save(dir).unwrap();
     let original = r#"{"fn":"score","args":[0.5,1],"ok":1}"#;
@@ -306,18 +310,87 @@ fn c_derived_lengths_do_not_take_recorded_argument_positions() {
     {
         param.ts_type = ty.into();
     }
+    f.native_return = Some("int".into());
     m.exports = vec![f];
-    let rows = [json!({"fn":"encode", "args":[[0,0],[5],7], "ok":0})];
+    let rows = [json!({"fn":"encode", "args":["0000","05",7], "ok":{"return":0,"out":"0005"}})];
     let audit = report(&m, &rows, &["encode:2:0:10"]);
     let f = &audit.functions[0];
     assert_eq!(f.parameters.len(), 3);
     assert_eq!(f.parameters[1].name, "input");
-    assert_eq!(f.parameters[1].shapes["singleton_array"], 1);
+    assert_eq!(f.parameters[1].shapes["string"], 1);
     assert_eq!(f.parameters[2].index, 2);
     assert_eq!(f.parameters[2].name, "mode");
     assert_eq!(f.intervals[0].interior, 1);
+    assert_eq!(f.intervals[0].finite_returns_inside, 1);
+    assert_eq!(f.intervals[0].finite_returns_with_others_in_range, 1);
     assert!(!f.parameters.iter().any(|p| p.omitted != 0));
     assert!(scan(&m, &b""[..], &["encode:3:0:10".parse().unwrap()]).is_err());
+}
+
+#[test]
+fn c_output_slots_do_not_count_as_finite_returns() {
+    let mut m = manifest();
+    m.language = Lang::C;
+    m.kind = Kind::CAbi;
+    m.exports[0].params[1].ts_type = "out".into();
+    m.exports[0].native_return = Some("void".into());
+    let rows = [json!({"fn":"score","args":[0.5,0],"ok":{"scale":3}})];
+    let r = report(&m, &rows, &["score:0:0:1"]);
+    assert_eq!(r.functions[0].intervals[0].finite_returns_inside, 0);
+    m.exports[0].params[1].ts_type = "int".into();
+    m.exports[0].native_return = Some("int".into());
+    let rows = [json!({"fn":"score","args":[0.5,0],"ok":0})];
+    let r = report(&m, &rows, &["score:0:0:1"]);
+    assert_eq!(r.functions[0].intervals[0].finite_returns_inside, 1);
+}
+
+#[test]
+fn cancelled_audit_stops_before_reading_the_next_row() {
+    struct CancelOnRead<F>(Option<F>);
+    impl<F: FnOnce()> Read for CancelOnRead<F> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.0.take().expect("read after cancellation")();
+            b"{\"fn\":\"score\",\"args\":[0,1],\"ok\":0}\n"
+                .as_slice()
+                .read(buf)
+        }
+    }
+    let call = crate::mcp::as_call();
+    let input = BufReader::new(CancelOnRead(Some(call.canceller())));
+    let err = scan(&manifest(), input, &[]).unwrap_err();
+    assert!(err.to_string().contains("cancelled"));
+    assert!(!err.is::<AuditLimit>());
+}
+
+#[test]
+fn confidence_checks_both_readers_before_parsing_deep_cases() {
+    let scratch = scratch();
+    let dir = scratch.path();
+    let mut m = manifest();
+    m.root = dir.into();
+    m.unit = "input.ts".into();
+    std::fs::write(dir.join(&m.unit), "export const score = () => 0;").unwrap();
+    m.save(dir).unwrap();
+    for depth in [MAX_DEPTH, MAX_VERIFY_DEPTH, 30_000] {
+        let nested = format!("{}0{}", r#"{"v":"#.repeat(depth - 2), "}".repeat(depth - 2));
+        let row = format!(r#"{{"fn":"score","args":[0.5,{nested}],"error":"failed"}}"#);
+        std::fs::write(dir.join(CASES), row).unwrap();
+        recording::save_fingerprint(dir, &m, None).unwrap();
+        let r = crate::confidence::inspect(dir, &[]).unwrap();
+        if depth <= MAX_VERIFY_DEPTH {
+            assert_eq!(r.recording, "verified");
+            assert_eq!(r.cases, 1);
+            assert_eq!(r.comparison.unchecked_messages, 1);
+            assert_eq!(r.coverage.is_some(), depth <= MAX_DEPTH);
+            assert_eq!(r.coverage_unavailable.is_some(), depth > MAX_DEPTH);
+        } else {
+            assert_eq!(r.recording, "unverified");
+            assert_eq!(
+                crate::confidence::next(dir, &[]).unwrap().code,
+                "verify_recording"
+            );
+        }
+    }
 }
 
 #[test]

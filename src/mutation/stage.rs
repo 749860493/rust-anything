@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result, ensure};
 use toml_edit::{DocumentMut, Item};
@@ -11,6 +12,8 @@ use crate::harness::Scratch;
 
 /// Create a new private directory without removing or reusing a colliding path.
 pub(super) fn scratch(original: &Path) -> Result<Scratch> {
+    // Parallel calls can observe the same clock tick in one process.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let temp = std::env::temp_dir().canonicalize()?;
     ensure!(
         !temp.starts_with(original),
@@ -20,8 +23,9 @@ pub(super) fn scratch(original: &Path) -> Result<Scratch> {
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
     let path = temp.join(format!(
-        "rust-anything-mutate-{}-{stamp}",
-        std::process::id()
+        "rust-anything-mutate-{}-{stamp}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]

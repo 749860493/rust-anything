@@ -293,7 +293,7 @@ const SOURCE_SUFFIXES: [&str; 8] = [
 const SOURCE_REPLACEMENTS: [(&str, &str); 3] = [("mjs", "mts"), ("cjs", "cts"), ("jsx", "tsx")];
 
 /// The files `record`'s resolve hook tries for a path, in its order (`sourceCandidates`).
-fn source_candidates(path: &Path) -> Vec<PathBuf> {
+pub(crate) fn source_candidates(path: &Path) -> Vec<PathBuf> {
     let text = path.to_string_lossy();
     for (from, to) in SOURCE_REPLACEMENTS {
         if let Some(stem) = text.strip_suffix(&format!(".{from}")) {
@@ -326,7 +326,7 @@ fn workspace_sources(root: &Path) -> Vec<(String, PathBuf)> {
 
 /// Where a bare specifier points when it names a workspace package: `pkg` is its source's
 /// `index`, `pkg/sub` the file or folder `sub` in its source.
-fn workspace_targets(packages: &[(String, PathBuf)], spec: &str) -> Vec<PathBuf> {
+pub(crate) fn workspace_targets(packages: &[(String, PathBuf)], spec: &str) -> Vec<PathBuf> {
     for (name, src) in packages {
         if spec == name {
             return vec![src.join("index")];

@@ -20,6 +20,8 @@ use crate::recording;
 const LIMITATIONS: &str = "Recorded inputs only. Distinct inputs include positional and keyword arguments in wire order. Numeric intervals use binary64 and strict interiors. Marginal and pair counts cannot establish joint coverage, branch execution or parity.";
 const MAX_LINE: usize = 16 * 1024 * 1024;
 const MAX_DEPTH: usize = 1024;
+// Verification can retain evidence for recordings too deep to hash for coverage.
+const MAX_VERIFY_DEPTH: usize = 2 * MAX_DEPTH;
 const MAX_INTERVALS: usize = 16;
 const MAX_KEYS: usize = 1_000_000;
 
@@ -383,7 +385,15 @@ impl Function {
             values[i] = range.observe(argument(row, &self.parameters[range.argument]), lang);
             all &= values[i].is_some();
         }
-        let finite = number(&row["ok"], lang).is_some_and(f64::is_finite);
+        // For a C call that writes through pointers, the driver wraps a
+        // non-void return alongside the final contents of the output slots.
+        let export = &manifest.exports[id];
+        let result = if manifest.kind == Kind::CAbi && crate::codegen_c::writes(export) {
+            &row["ok"]["return"]
+        } else {
+            &row["ok"]
+        };
+        let finite = number(result, lang).is_some_and(f64::is_finite);
         for (i, r) in self.intervals.iter_mut().enumerate() {
             if let Some(n) = values[i]
                 && r.lower < n
@@ -469,44 +479,83 @@ pub fn audit(dir: &Path, intervals: &[Interval]) -> Result<Report> {
 }
 
 fn scan(m: &Manifest, reader: impl BufRead + Send, intervals: &[Interval]) -> Result<Report> {
-    // Parsing, hashing and dropping a Value all recurse. Keep them together
-    // on one bounded stack even when the caller is a small MCP or test thread.
+    on_stack(MAX_DEPTH, move || scan_rows(m, reader, intervals))
+}
+
+// Parsing, hashing and dropping a Value all recurse. Keep them together on
+// one bounded stack even when the caller is a small MCP or test thread.
+fn on_stack<T: Send>(depth: usize, work: impl FnOnce() -> Result<T> + Send) -> Result<T> {
+    let call = crate::mcp::this_call();
     std::thread::scope(|scope| {
         std::thread::Builder::new()
-            .stack_size(16 * 1024 * 1024)
-            .spawn_scoped(scope, move || scan_rows(m, reader, intervals))
-            .map_err(|_| AuditLimit("could not reserve a stack for the coverage audit".into()))?
+            .stack_size(depth * 16 * 1024)
+            .spawn_scoped(scope, move || call.enter(work))
+            .map_err(|_| {
+                AuditLimit("could not reserve a stack for inspecting recorded cases".into())
+            })?
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     })
 }
 
-fn parse_row(line: &str, n: usize) -> Result<Value> {
-    // parse_deep disables serde_json's limit. Bound its depth before entering
-    // the parser, ignoring brackets in strings, including escaped quotes.
-    if line.len() > MAX_DEPTH {
-        let mut bytes = line.bytes();
-        let mut quoted = false;
-        let mut depth = 0usize;
-        while let Some(b) = bytes.next() {
-            match b {
-                b'\\' if quoted => {
-                    bytes.next();
-                }
-                b'"' => quoted = !quoted,
-                b'[' | b'{' if !quoted => {
-                    depth += 1;
-                    if depth > MAX_DEPTH {
-                        return Err(AuditLimit(format!(
-                            "{CASES} line {n} exceeds the audit depth limit of {MAX_DEPTH}"
-                        ))
-                        .into());
-                    }
-                }
-                b']' | b'}' if !quoted => depth = depth.saturating_sub(1),
-                _ => {}
+// parse_deep disables serde_json's limit. Check nesting before entering the
+// parser, ignoring brackets in strings, including escaped quotes.
+fn nesting(line: &str, limit: usize) -> usize {
+    let mut bytes = line.bytes();
+    let mut quoted = false;
+    let mut depth = 0usize;
+    let mut peak = 0;
+    while let Some(b) = bytes.next() {
+        match b {
+            b'\\' if quoted => {
+                bytes.next();
             }
+            b'"' => quoted = !quoted,
+            b'[' | b'{' if !quoted => {
+                depth += 1;
+                peak = peak.max(depth);
+                if peak > limit {
+                    break;
+                }
+            }
+            b']' | b'}' if !quoted => depth = depth.saturating_sub(1),
+            _ => {}
         }
+    }
+    peak
+}
+
+/// Check the exact snapshot that verify or Loosening is about to parse.
+/// Avoid reserving a worker for ordinary shallow JSONL recordings.
+pub(crate) fn inspect_rows<T: Send>(text: &str, work: impl FnOnce() -> T + Send) -> Result<T> {
+    let mut peak = 0;
+    for (i, line) in text.lines().enumerate() {
+        ensure!(
+            !crate::mcp::cancelled(),
+            "recording inspection was cancelled"
+        );
+        if line.len() > 128 {
+            peak = peak.max(nesting(line, MAX_VERIFY_DEPTH));
+            ensure!(
+                peak <= MAX_VERIFY_DEPTH,
+                "{CASES} line {} exceeds the verification depth limit of {MAX_VERIFY_DEPTH}",
+                i + 1
+            );
+        }
+    }
+    if peak > 128 {
+        on_stack(peak.max(MAX_DEPTH), || Ok(work()))
+    } else {
+        Ok(work())
+    }
+}
+
+fn parse_row(line: &str, n: usize) -> Result<Value> {
+    if line.len() > MAX_DEPTH && nesting(line, MAX_DEPTH) > MAX_DEPTH {
+        return Err(AuditLimit(format!(
+            "{CASES} line {n} exceeds the audit depth limit of {MAX_DEPTH}"
+        ))
+        .into());
     }
     crate::harness::parse_deep(line).map_err(|_| anyhow::anyhow!("{CASES} line {n}: invalid JSON"))
 }
@@ -620,6 +669,7 @@ fn scan_rows(m: &Manifest, mut reader: impl BufRead, intervals: &[Interval]) -> 
     let mut unrecognized_cases = 0;
     let mut buf = Vec::new();
     for n in 1.. {
+        ensure!(!crate::mcp::cancelled(), "coverage audit was cancelled");
         buf.clear();
         let len = reader
             .by_ref()

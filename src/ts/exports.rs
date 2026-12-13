@@ -231,6 +231,8 @@ pub(crate) fn classes_with_stdout(path: &str, source: &str) -> Vec<(ExportedClas
     for (binding, _) in &listed {
         *counts.entry(binding.as_str()).or_insert(0usize) += 1;
     }
+    let prints =
+        |span| crate::lang::effects::observed(crate::lang::Lang::Ts, &[], &text(span)).prints;
     let mut out = Vec::new();
     for (binding, name) in &listed {
         let Some(class) = local.get(binding.as_str()) else {
@@ -272,13 +274,14 @@ pub(crate) fn classes_with_stdout(path: &str, source: &str) -> Vec<(ExportedClas
                     match m.kind {
                         MethodDefinitionKind::Constructor => {
                             constructor = params_of(source, &m.value.params, &doc);
-                            if let Some(body) = &m.value.body
-                                && crate::lang::effects::observed(
-                                    crate::lang::Lang::Ts,
-                                    &[],
-                                    &text(body.span),
-                                )
-                                .prints
+                            if stdout.is_none()
+                                && (m.value.params.items.iter().any(|p| {
+                                    p.initializer.as_ref().is_some_and(|e| prints(e.span()))
+                                }) || m
+                                    .value
+                                    .body
+                                    .as_ref()
+                                    .is_some_and(|body| prints(body.span)))
                             {
                                 stdout = Some(line(m.span.start));
                             }
@@ -344,6 +347,12 @@ pub(crate) fn classes_with_stdout(path: &str, source: &str) -> Vec<(ExportedClas
                     }
                 }
                 ClassElement::PropertyDefinition(p) => {
+                    if !p.r#static
+                        && stdout.is_none()
+                        && p.value.as_ref().is_some_and(|e| prints(e.span()))
+                    {
+                        stdout = Some(line(p.span.start));
+                    }
                     let hidden = p.key.is_private_identifier()
                         || matches!(
                             p.accessibility,

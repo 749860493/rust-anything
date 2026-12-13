@@ -152,32 +152,68 @@ fn literal_pattern(expr: &syn::ExprMethodCall) -> bool {
             if matches!(arg.lit, syn::Lit::Char(_) | syn::Lit::Str(_)))
 }
 
+// Check the owner before visiting any initializer, body or nested item.
+macro_rules! skip_test_only {
+    ($($method:ident: $kind:ident),* $(,)?) => {
+        $(
+            fn $method(&mut self, node: &'ast syn::$kind) {
+                if !tests(&node.attrs) {
+                    visit::$method(self, node);
+                }
+            }
+        )*
+    };
+}
+
 impl<'ast> Visit<'ast> for Sites<'_> {
+    fn visit_attribute(&mut self, _attr: &'ast syn::Attribute) {}
+
     fn visit_type(&mut self, _ty: &'ast syn::Type) {}
 
     fn visit_generic_argument(&mut self, _arg: &'ast syn::GenericArgument) {}
 
-    fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
-        if !tests(&item.attrs) {
-            visit::visit_item_mod(self, item);
-        }
+    fn visit_generics(&mut self, _generics: &'ast syn::Generics) {}
+
+    fn visit_signature(&mut self, _sig: &'ast syn::Signature) {}
+
+    skip_test_only! {
+        visit_file: File,
+        visit_item_mod: ItemMod,
+        visit_item_fn: ItemFn,
+        visit_item_const: ItemConst,
+        visit_item_static: ItemStatic,
+        visit_item_trait: ItemTrait,
+        visit_trait_item_const: TraitItemConst,
+        visit_trait_item_fn: TraitItemFn,
+        visit_item_impl: ItemImpl,
+        visit_impl_item_const: ImplItemConst,
+        visit_impl_item_fn: ImplItemFn,
+        visit_item_enum: ItemEnum,
+        visit_variant: Variant,
+        visit_local: Local,
+        visit_arm: Arm,
+        visit_field_value: FieldValue,
+        visit_field_pat: FieldPat,
     }
 
-    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
-        if !tests(&item.attrs) {
-            self.visit_block(&item.block);
+    fn visit_expr(&mut self, expr: &'ast syn::Expr) {
+        // A cfg can also guard an expression statement, block or argument.
+        // syn exposes these attributes on each concrete expression kind.
+        macro_rules! test_expr {
+            ($($kind:ident),* $(,)?) => {
+                match expr {
+                    $(syn::Expr::$kind(node) => tests(&node.attrs),)*
+                    _ => false,
+                }
+            };
         }
-    }
-
-    fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
-        if !tests(&item.attrs) {
-            visit::visit_item_impl(self, item);
-        }
-    }
-
-    fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
-        if !tests(&item.attrs) {
-            self.visit_block(&item.block);
+        if !test_expr!(
+            Array, Assign, Async, Await, Binary, Block, Break, Call, Cast, Closure, Const,
+            Continue, Field, ForLoop, Group, If, Index, Infer, Let, Lit, Loop, Macro, Match,
+            MethodCall, Paren, Path, Range, RawAddr, Reference, Repeat, Return, Struct, Try,
+            TryBlock, Tuple, Unary, Unsafe, While, Yield,
+        ) {
+            visit::visit_expr(self, expr);
         }
     }
 
@@ -259,6 +295,8 @@ impl<'ast> Visit<'ast> for Sites<'_> {
         // Adapters that only call another library can still pass arguments out of order.
         if let (Some(syn::Expr::Path(a)), Some(syn::Expr::Path(b))) =
             (expr.args.first(), expr.args.get(1))
+            && !tests(&a.attrs)
+            && !tests(&b.attrs)
             && let (Some(a), Some(b)) = (a.path.get_ident(), b.path.get_ident())
             && a != b
             && let Some(both) = a.span().join(b.span())
@@ -277,6 +315,7 @@ impl<'ast> Visit<'ast> for Sites<'_> {
             && call.path.is_ident("Ok")
             && expr.args.len() == 1
             && let Some(syn::Expr::Path(arg)) = expr.args.first()
+            && !tests(&arg.attrs)
             && arg.path.get_ident().is_some()
         {
             self.add(arg.span(), "Default::default()", "return the default value");

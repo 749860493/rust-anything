@@ -344,6 +344,10 @@ pub fn inspect(dir: &Path, intervals: &[coverage::Interval]) -> Result<Report> {
     let m = bridge::Manifest::load(dir)?;
     let port = state::port_version(dir);
     let comparison = recording::Loosening::read(dir);
+    ensure!(
+        !crate::mcp::cancelled(),
+        "recording inspection was cancelled"
+    );
     let v = recording::verify(
         dir,
         &m,
@@ -351,6 +355,10 @@ pub fn inspect(dir: &Path, intervals: &[coverage::Interval]) -> Result<Report> {
             per_export: true,
             ..Default::default()
         },
+    );
+    ensure!(
+        !crate::mcp::cancelled(),
+        "recording inspection was cancelled"
     );
     let recording = if !dir.join(harness::CASES).try_exists()?
         && !dir.join(recording::RECORDED_FROM).try_exists()?
@@ -485,7 +493,25 @@ pub fn inspect(dir: &Path, intervals: &[coverage::Interval]) -> Result<Report> {
     }
     r.assessment = assessment;
     r.next = next;
+    if verified {
+        check_original(dir, &m, &v)?;
+    }
     Ok(r)
+}
+
+// Include imports and the extra runtime files the recorder observed. Comparing
+// only bridge files misses edits made in the original during the coverage scan.
+fn check_original(
+    dir: &Path,
+    manifest: &bridge::Manifest,
+    verified: &recording::Verification,
+) -> Result<()> {
+    ensure!(
+        verified.original_digests.is_some()
+            && verified.original_digests == recording::original_digests(dir, manifest),
+        "original sources changed during inspection. Run confidence again"
+    );
+    Ok(())
 }
 
 fn diagnose(
@@ -751,10 +777,35 @@ fn diagnose(
 
 /// Save only completed experiments. Setup failures cannot establish detection.
 pub fn mutate(dir: &Path, limit: usize, variants: &[PathBuf]) -> Result<mutation::Report> {
-    let mut report = mutation::run(dir, limit, variants)?;
+    let dir = dir.canonicalize()?;
+    let previous = receipt_id(&dir);
+    let report = mutation::run(&dir, limit, variants)?;
+    publish_mutation(&dir, previous.as_deref(), report)
+}
+
+fn receipt_id(dir: &Path) -> Option<String> {
+    crate::contract::fingerprint(dir, &[state::LAST_MUTATION]).ok()
+}
+
+// Builders and inspectors share this lock. Keep expensive private trials outside
+// it and replace a receipt only if nobody published while those trials ran.
+fn publish_mutation(
+    dir: &Path,
+    previous: Option<&str>,
+    mut report: mutation::Report,
+) -> Result<mutation::Report> {
     ensure!(!crate::mcp::cancelled(), "mutation testing was cancelled");
-    // Serialize the successful state into the file. On a failed atomic write
-    // still return the complete experiment, with its storage outcome separate.
+    report.saved = false;
+    let lock = crate::fuzz::RecordingLock::take(dir);
+    ensure!(!crate::mcp::cancelled(), "mutation testing was cancelled");
+    let Ok(_lock) = lock else { return Ok(report) };
+    if previous.is_none()
+        || previous != receipt_id(dir).as_deref()
+        || state::evidence_id(dir).as_deref().ok() != Some(report.inputs.as_str())
+    {
+        return Ok(report);
+    }
+    ensure!(!crate::mcp::cancelled(), "mutation testing was cancelled");
     report.saved = true;
     report.saved = state::save_result(dir, state::LAST_MUTATION, &report);
     Ok(report)
@@ -839,4 +890,101 @@ pub fn text(r: &Report) -> String {
     }
     let _ = write!(s, "{}\n\n{}", r.scope, r.next.text());
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn bridge_dir() -> harness::Scratch {
+        let scratch = harness::Scratch(crate::app::temp_dir("confidence-race").unwrap());
+        let dir = scratch.path();
+        fs::write(
+            dir.join(bridge::MANIFEST),
+            serde_json::json!({
+                "schema": "rust-anything/bridge@1", "root":".", "unit":"unit.ts",
+                "language":"ts", "kind":"napi", "crate_name":"demo", "exports":[], "js_only":[]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname='demo'\nversion='0.1.0'\n",
+        )
+        .unwrap();
+        fs::write(dir.join("unit.ts"), "export const result = 42").unwrap();
+        fs::create_dir(dir.join("src")).unwrap();
+        scratch
+    }
+
+    #[test]
+    fn edits_to_executed_original_files_invalidate_the_inspection() {
+        let scratch = bridge_dir();
+        let dir = scratch.path();
+        let manifest = bridge::Manifest::load(dir).unwrap();
+        let extra = dir.join("dynamic.ts");
+        fs::write(&extra, "export const value = 1").unwrap();
+        fs::write(
+            dir.join(recording::RECORDED_FROM),
+            r#"{"ran":["dynamic.ts"]}"#,
+        )
+        .unwrap();
+        let verified = recording::Verification {
+            original_digests: recording::original_digests(dir, &manifest),
+            ..Default::default()
+        };
+        check_original(dir, &manifest, &verified).unwrap();
+        fs::write(&extra, "export const value = 2").unwrap();
+        assert!(check_original(dir, &manifest, &verified).is_err());
+        fs::write(&extra, "export const value = 1").unwrap();
+        fs::write(dir.join("unit.ts"), "export const result = 43").unwrap();
+        assert!(check_original(dir, &manifest, &verified).is_err());
+    }
+
+    #[test]
+    fn superseded_experiment_cannot_overwrite_newer_results() {
+        let scratch = bridge_dir();
+        let dir = scratch.path();
+        let previous = receipt_id(dir).unwrap();
+        let make = || mutation::Report {
+            schema: state::schema("mutate"),
+            at: state::now(),
+            port: state::port_version(dir),
+            inputs: state::evidence_id(dir).unwrap(),
+            sha256: crate::contract::fingerprint(dir, crate::contract::FILES).unwrap(),
+            cases: 1,
+            detected: 1,
+            surviving: 0,
+            invalid: 0,
+            inconclusive: 0,
+            passed: true,
+            saved: false,
+            mutants: vec![mutation::Mutant {
+                label: "trial".into(),
+                sha256: "a".repeat(64),
+                status: mutation::Status::Detected,
+                detail: String::new(),
+                mismatches: 1,
+            }],
+        };
+        let first = make();
+        let old = make();
+        fs::write(dir.join("src/port.rs"), "pub fn updated() {}").unwrap();
+        let stale = publish_mutation(dir, Some(&previous), first).unwrap();
+        assert!(stale.passed && !stale.saved);
+        assert!(!dir.join(state::LAST_MUTATION).exists());
+        let current = publish_mutation(dir, Some(&previous), make()).unwrap();
+        assert!(current.saved);
+        assert!(!publish_mutation(dir, Some(&previous), old).unwrap().saved);
+        assert!(
+            !publish_mutation(dir, Some(&previous), make())
+                .unwrap()
+                .saved
+        );
+        let saved: mutation::Report = state::load(dir, state::LAST_MUTATION).unwrap();
+        assert_eq!(saved.inputs, current.inputs);
+        assert!(saved.saved);
+    }
 }

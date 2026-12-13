@@ -2291,6 +2291,11 @@ fn run() -> Result<ExitCode> {
                 say!("{}", serde_json::to_string_pretty(&report)?);
             } else {
                 say!("{}", mutation::text(&report));
+                if !report.saved {
+                    say!(
+                        "This result was not saved. Check for changed inputs, a newer experiment or a storage problem."
+                    );
+                }
             }
             if !report.passed {
                 return Ok(ExitCode::FAILURE);

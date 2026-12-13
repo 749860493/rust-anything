@@ -358,7 +358,20 @@ pub(super) fn plan(
             if let Some(i) = targets.first().and_then(resolve)
                 && targets.iter().skip(1).all(|t| resolve(t) == Some(i))
             {
-                runtime_entries.insert(format!("{}{suffix}", p.name), i);
+                let spec = format!("{}{suffix}", p.name);
+                // The recorder probes workspace sources before Node resolves exports.
+                // A disagreement needs review even for a single declared destination.
+                if !p.dir.is_empty() {
+                    let package = [(p.name.clone(), root.join(&p.src_root))];
+                    let hook = crate::gate::workspace_targets(&package, &spec)
+                        .into_iter()
+                        .flat_map(|path| crate::gate::source_candidates(&path))
+                        .find(|path| path.is_file());
+                    if hook.is_some_and(|path| path != root.join(&ws.files[i].path)) {
+                        continue;
+                    }
+                }
+                runtime_entries.insert(spec, i);
             }
         }
     }
