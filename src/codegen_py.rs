@@ -377,112 +377,12 @@ fn fresh_local(taken: &mut Vec<String>, want: &str) -> String {
 /// Anything else, or a name that is not an `Exception` subclass, is a `ValueError` with the whole
 /// message. Panics become `PanicException`.
 const PY_ERROR: &str = r#"
-/// One recorded exception argument, as the recorder wrote it: JSON, with the same marker
-/// objects `enc` writes (`$float`, `$int`, `$num`, `$tuple`, `$bytes`, `$dict`, `$object`,
-/// `$undefined`). A value no marker covers becomes a dict, which still compares as a value.
-fn py_value<'py>(
-    py: Python<'py>,
-    value: &serde_json::Value,
-) -> Option<pyo3::Bound<'py, pyo3::PyAny>> {
-    use pyo3::types::{PyDict, PyList};
-    use pyo3::IntoPyObjectExt;
-    match value {
-        serde_json::Value::Null => Some(py.None().into_bound(py)),
-        serde_json::Value::Bool(b) => b.into_bound_py_any(py).ok(),
-        serde_json::Value::Number(n) => match n.as_i64() {
-            Some(i) => i.into_bound_py_any(py).ok(),
-            None => n.as_f64()?.into_bound_py_any(py).ok(),
-        },
-        serde_json::Value::String(s) => s.into_bound_py_any(py).ok(),
-        serde_json::Value::Array(items) => {
-            let list = PyList::empty(py);
-            for item in items {
-                list.append(py_value(py, item)?).ok()?;
-            }
-            Some(list.into_any())
-        }
-        serde_json::Value::Object(map) => {
-            if map.len() == 1 {
-                let (marker, inner) = map.iter().next()?;
-                match marker.as_str() {
-                    "$undefined" => return Some(py.None().into_bound(py)),
-                    "$float" => {
-                        return inner
-                            .as_str()?
-                            .parse::<f64>()
-                            .ok()?
-                            .into_bound_py_any(py)
-                            .ok();
-                    }
-                    "$int" => {
-                        let int = py.import("builtins").ok()?.getattr("int").ok()?;
-                        return int.call1((inner.as_str()?,)).ok();
-                    }
-                    "$num" => {
-                        let number = match inner.as_str()? {
-                            "NaN" => f64::NAN,
-                            "Infinity" => f64::INFINITY,
-                            "-Infinity" => f64::NEG_INFINITY,
-                            "-0" => -0.0,
-                            _ => return None,
-                        };
-                        return number.into_bound_py_any(py).ok();
-                    }
-                    "$tuple" => {
-                        let list = PyList::empty(py);
-                        for item in inner.as_array()? {
-                            list.append(py_value(py, item)?).ok()?;
-                        }
-                        return pyo3::types::PyTuple::new(py, list.iter())
-                            .ok()
-                            .map(|tuple| tuple.into_any());
-                    }
-                    "$bytes" => {
-                        let bytes: Vec<u8> = inner
-                            .as_array()?
-                            .iter()
-                            .map(|b| b.as_u64().filter(|b| *b <= u8::MAX as u64).map(|b| b as u8))
-                            .collect::<Option<_>>()?;
-                        return pyo3::types::PyBytes::new(py, &bytes)
-                            .into_bound_py_any(py)
-                            .ok();
-                    }
-                    "$dict" => {
-                        let dict = PyDict::new(py);
-                        for pair in inner.as_array()? {
-                            let pair = pair.as_array().filter(|pair| pair.len() == 2)?;
-                            dict.set_item(py_value(py, &pair[0])?, py_value(py, &pair[1])?)
-                                .ok()?;
-                        }
-                        return Some(dict.into_any());
-                    }
-                    "$object" => {
-                        if let Some(inner) = inner.as_object() {
-                            let dict = PyDict::new(py);
-                            for (key, value) in inner {
-                                dict.set_item(key, py_value(py, value)?).ok()?;
-                            }
-                            return Some(dict.into_any());
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            let dict = PyDict::new(py);
-            for (key, value) in map {
-                dict.set_item(key, py_value(py, value)?).ok()?;
-            }
-            Some(dict.into_any())
-        }
-    }
-}
-
 /// The unit's own class for a bare name: a recorded `ParseError: text` names the class the
 /// unit raises, and only falls back to a builtin when the unit has no class of that name.
 fn unit_class<'py>(py: Python<'py>, name: &str) -> Option<pyo3::Bound<'py, pyo3::types::PyType>> {
-    const ORIGINAL_PACKAGES: &[&str] = &ORIGINAL_PACKAGES_LIST;
+    const ORIGINAL_MODULES: &[&str] = &ORIGINAL_MODULES_LIST;
     let modules = py.import("sys").ok()?.getattr("modules").ok()?;
-    for package in ORIGINAL_PACKAGES {
+    for package in ORIGINAL_MODULES {
         let module = match modules.get_item(*package) {
             Ok(module) => module,
             Err(_) => match py.import(*package) {
@@ -496,7 +396,9 @@ fn unit_class<'py>(py: Python<'py>, name: &str) -> Option<pyo3::Bound<'py, pyo3:
         let Ok(class) = class.cast_into::<pyo3::types::PyType>() else {
             continue;
         };
-        return Some(class);
+        if class.is_subclass_of::<pyo3::exceptions::PyException>().unwrap_or(false) {
+            return Some(class);
+        }
     }
     None
 }
@@ -516,41 +418,7 @@ fn encoded_error(message: &str) -> Option<PyErr> {
 
         const ORIGINAL_PACKAGES: &[&str] = &ORIGINAL_PACKAGES_LIST;
         let builtins = py.import("builtins").ok()?;
-        let text = match encoded {
-            serde_json::Value::String(text) => PyString::new(py, text),
-            encoded => {
-                let (marker, inner) = encoded.as_object()?.iter().next()?;
-                let points = match marker.as_str() {
-                    "$utf16" => inner
-                        .as_array()?
-                        .iter()
-                        .map(|unit| {
-                            let unit = unit.as_u64()?;
-                            (unit <= u16::MAX as u64).then_some(unit as u32)
-                        })
-                        .collect::<Option<Vec<_>>>()?,
-                    "$codepoints" => inner
-                        .as_array()?
-                        .iter()
-                        .map(|point| {
-                            let point = point.as_u64()?;
-                            (point <= 0x10FFFF).then_some(point as u32)
-                        })
-                        .collect::<Option<Vec<_>>>()?,
-                    _ => return None,
-                };
-                let chr = builtins.getattr("chr").ok()?;
-                let chars = PyList::empty(py);
-                for point in points {
-                    chars.append(chr.call1((point,)).ok()?).ok()?;
-                }
-                PyString::new(py, "")
-                    .call_method1("join", (chars,))
-                    .ok()?
-                    .cast_into::<PyString>()
-                    .ok()?
-            }
-        };
+        let text = pyconv::to_py(py, encoded).ok()?.into_bound(py).cast_into::<PyString>().ok()?;
         let class = match kind.rsplit_once('.') {
             Some((module, name)) => {
                 let loaded = py.import("sys").ok()?.getattr("modules").ok()?;
@@ -565,7 +433,7 @@ fn encoded_error(message: &str) -> Option<PyErr> {
                 target.getattr(name).ok()?.cast_into::<PyType>().ok()?
             }
             None => unit_class(py, kind)
-                .unwrap_or(builtins.getattr(kind).ok()?.cast_into::<PyType>().ok()?),
+                .or_else(|| builtins.getattr(kind).ok()?.cast_into::<PyType>().ok())?,
         };
         if !class
             .is_subclass_of::<pyo3::exceptions::PyException>()
@@ -576,11 +444,11 @@ fn encoded_error(message: &str) -> Option<PyErr> {
         let value = if let Some(args) = recorded_args {
             let list = PyList::empty(py);
             for argument in args.as_array()? {
-                list.append(py_value(py, argument)?).ok()?;
+                list.append(pyconv::to_py(py, argument).ok()?).ok()?;
             }
             let tuple = pyo3::types::PyTuple::new(py, list.iter()).ok()?;
             class.call1(tuple).ok()?
-        } else if kind == "KeyError" {
+        } else if class.is(&builtins.getattr("KeyError").ok()?) {
             let key = py
                 .import("ast")
                 .ok()?
@@ -742,16 +610,13 @@ def make(rebuild):
     /// Without this, a `class TypeError` in the unit was raised as `builtins.TypeError`, and a
     /// caller's `except TypeError` caught the builtin instead of the class the original raises.
     fn unit_error(kind: &str, text: &str) -> Option<PyErr> {
-        if kind.contains('.') {
+        if kind.is_empty() || kind.contains('.') {
             return None;
         }
         Python::attach(|py| {
             let class = unit_class(py, kind)?;
-            if !class
-                .is_subclass_of::<pyo3::exceptions::PyException>()
-                .ok()?
-            {
-                return None;
+            if class.is(&py.import("builtins").ok()?.getattr("KeyError").ok()?) {
+                return Some(key_error(text.to_owned()));
             }
             let value = match class.call1((text,)) {
                 Ok(value) if value.is_instance(&class).ok()? => value,
@@ -999,24 +864,38 @@ fn convert(n: &str, t: &str, mutable: bool) -> String {
     }
 }
 
-fn original_packages(m: &Manifest) -> Vec<String> {
+/// Source module names follow the same package walk as the recorder. Bare
+/// exceptions can live in a submodule without being re-exported by its parent.
+fn original_modules(m: &Manifest) -> Vec<String> {
     let files = m
         .exports
         .iter()
-        .map(|f| f.file.as_str())
-        .chain(m.classes.iter().map(|c| c.file.as_str()));
-    let mut packages = std::collections::BTreeSet::new();
+        .map(|f| &f.file)
+        .chain(m.classes.iter().map(|c| &c.file));
+    let mut modules = std::collections::BTreeSet::new();
     for file in files {
         let path = m.root.join(file);
-        let mut top = path.file_stem().map(|s| s.to_string_lossy().into_owned());
+        let mut parts = Vec::new();
+        if let Some(stem) = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| *s != "__init__")
+        {
+            parts.push(stem);
+        }
         let mut dir = path.parent();
         while let Some(d) = dir.filter(|d| d.join("__init__.py").is_file()) {
-            top = d.file_name().map(|s| s.to_string_lossy().into_owned());
+            if let Some(name) = d.file_name().and_then(|s| s.to_str()) {
+                parts.push(name);
+            }
             dir = d.parent();
         }
-        packages.extend(top.filter(|t| t != "__init__"));
+        if !parts.is_empty() {
+            parts.reverse();
+            modules.insert(parts.join("."));
+        }
     }
-    packages.into_iter().collect()
+    modules.into_iter().collect()
 }
 
 pub fn lib_rs(m: &Manifest, api: &PortApi, modules: &Modules) -> Result<String, String> {
@@ -1041,10 +920,24 @@ pub fn lib_rs(m: &Manifest, api: &PortApi, modules: &Modules) -> Result<String, 
     if modules.utf16 {
         out.push_str("pub mod utf16;\n");
     }
-    out.push_str(&PY_ERROR.replace(
-        "ORIGINAL_PACKAGES_LIST",
-        &format!("{:?}", original_packages(m)),
-    ));
+    // Scalar-only bindings still need the marker decoder for exception arguments.
+    if !api.needs_json() {
+        out.push_str("mod pyconv {\nuse pyo3::prelude::*;\nuse pyo3::types::{PyBool,PyBytes,PyDict,PyFloat,PyFrozenSet,PyList,PySet,PyString,PyTuple};\nuse serde_json::Value;\n");
+        out.push_str(include_str!("codegen_py_value.rs.in"));
+        out.push_str("}\n");
+    }
+    let modules = original_modules(m);
+    let packages = modules
+        .iter()
+        .filter_map(|name| name.split('.').next())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    out.push_str(
+        &PY_ERROR
+            .replace("ORIGINAL_PACKAGES_LIST", &format!("{packages:?}"))
+            .replace("ORIGINAL_MODULES_LIST", &format!("{modules:?}")),
+    );
     if let Some(module) = py_str_module(api) {
         out.push_str(&module);
     }
@@ -1586,7 +1479,8 @@ def _method(name, positions, names, json_result):
 /// `$bytes`, `$path` (a `pathlib` path), `$int` (beyond i64), `$dict` (non-string keys), `$num`
 /// (NaN, infinities, -0), `$utf16` (strings with lone surrogates), `$codepoints` (those whose
 /// UTF-16 units would read back as another string).
-pub const PYCONV_RS: &str = r#"//! Python objects to `serde_json::Value` and back, in Rust. Generated by rust-anything.
+pub const PYCONV_RS: &str = concat!(
+    r#"//! Python objects to `serde_json::Value` and back, in Rust. Generated by rust-anything.
 
 #![forbid(unsafe_code)]
 
@@ -1886,48 +1780,6 @@ fn path_bytes(obj: &Bound<'_, PyAny>) -> Option<Vec<u8>> {
     Some(encoded.cast::<PyBytes>().ok()?.as_bytes().to_vec())
 }
 
-fn new_path(py: Python<'_>, text: &str) -> PyResult<Py<PyAny>> {
-    Ok(py.import("pathlib")?.getattr("Path")?.call1((text,))?.unbind())
-}
-
-/// The path a `$path` marker stands for: its text, or `{"$bytes": [...]}` for a name that is
-/// not UTF-8.
-fn marked_path(py: Python<'_>, inner: &Value) -> PyResult<Py<PyAny>> {
-    match inner.get("$bytes").and_then(Value::as_array) {
-        Some(bytes) => {
-            let bytes: Vec<u8> = bytes.iter().filter_map(|b| b.as_u64()).map(|b| b as u8).collect();
-            path_to_py(py, &path_from_bytes(bytes))
-        }
-        None => new_path(py, inner.as_str().unwrap_or_default()),
-    }
-}
-
-#[cfg(unix)]
-fn path_from_bytes(bytes: Vec<u8>) -> std::path::PathBuf {
-    use std::os::unix::ffi::OsStringExt;
-    std::ffi::OsString::from_vec(bytes).into()
-}
-
-#[cfg(not(unix))]
-fn path_from_bytes(bytes: Vec<u8>) -> std::path::PathBuf {
-    String::from_utf8_lossy(&bytes).into_owned().into()
-}
-
-/// A `pathlib.Path` for a Rust path. On Unix the bytes go through `os.fsdecode`, so a name
-/// that is not UTF-8 comes back as the same file name, not with U+FFFD in it.
-#[cfg(unix)]
-fn path_to_py(py: Python<'_>, path: &std::path::Path) -> PyResult<Py<PyAny>> {
-    use std::os::unix::ffi::OsStrExt;
-    let bytes = PyBytes::new(py, path.as_os_str().as_bytes());
-    let text = py.import("os")?.getattr("fsdecode")?.call1((bytes,))?;
-    Ok(py.import("pathlib")?.getattr("Path")?.call1((text,))?.unbind())
-}
-
-#[cfg(not(unix))]
-fn path_to_py(py: Python<'_>, path: &std::path::Path) -> PyResult<Py<PyAny>> {
-    new_path(py, &path.to_string_lossy())
-}
-
 /// A structured argument, converted to the port's parameter type.
 pub fn arg<T: serde::de::DeserializeOwned>(obj: &Bound<'_, PyAny>) -> Result<T, String> {
     let value = unescaped(from_py(obj)?);
@@ -2173,19 +2025,6 @@ macro_rules! tuples {
 }
 tuples!((A 0, B 1), (A 0, B 1, C 2), (A 0, B 1, C 2, D 3));
 
-/// A tuple element, converted as `PyTuple::new` fills the tuple.
-struct Item<'a>(&'a Value, bool);
-
-impl<'py> IntoPyObject<'py> for Item<'_> {
-    type Target = PyAny;
-    type Output = Bound<'py, PyAny>;
-    type Error = PyErr;
-
-    fn into_pyobject(self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        to_py_with(py, self.0, self.1).map(|o| o.into_bound(py))
-    }
-}
-
 /// An owned tuple element, freed once converted.
 struct Owned(Value);
 
@@ -2199,130 +2038,9 @@ impl<'py> IntoPyObject<'py> for Owned {
     }
 }
 
-/// A JSON value as a Python object; markers become the Python types they stand for.
-pub fn to_py(py: Python<'_>, v: &Value) -> PyResult<Py<PyAny>> {
-    to_py_with(py, v, false)
-}
-
-fn to_py_with(py: Python<'_>, v: &Value, hashable: bool) -> PyResult<Py<PyAny>> {
-    let list = |items: &[Value]| -> PyResult<Vec<Py<PyAny>>> { items.iter().map(|x| to_py_with(py, x, false)).collect() };
-    Ok(match v {
-        Value::Null => py.None(),
-        Value::Bool(b) => PyBool::new(py, *b).to_owned().into_any().unbind(),
-        Value::Number(n) => match n.as_i64() {
-            Some(i) if !n.is_f64() => i.into_pyobject(py)?.into_any().unbind(),
-            _ => match n.as_u64() {
-                Some(u) if !n.is_f64() => u.into_pyobject(py)?.into_any().unbind(),
-                _ => PyFloat::new(py, n.as_f64().unwrap_or(f64::NAN)).into_any().unbind(),
-            },
-        },
-        Value::String(s) => PyString::new(py, s).into_any().unbind(),
-        Value::Array(items) => PyList::new(py, list(items)?)?.into_any().unbind(),
-        Value::Object(o) if o.len() == 1 => {
-            let (key, inner) = o.iter().next().expect("one entry");
-            entry(py, key, inner, hashable)?
-        }
-        Value::Object(o) => {
-            let dict = PyDict::new(py);
-            for (k, x) in o {
-                dict.set_item(k, to_py(py, x)?)?;
-            }
-            dict.into_any().unbind()
-        }
-    })
-}
-
-/// A one-entry object: a marker's Python value, or a dict with that entry.
-fn entry(py: Python<'_>, key: &str, inner: &Value, hashable: bool) -> PyResult<Py<PyAny>> {
-    let items = || inner.as_array().map(Vec::as_slice).unwrap_or_default();
-    Ok(match key {
-        "$tuple" => PyTuple::new(py, items().iter().map(|x| Item(x, hashable)))?.into_any().unbind(),
-        "$set" => {
-            let values: PyResult<Vec<Py<PyAny>>> = items().iter().map(|x| to_py_with(py, x, true)).collect();
-            if hashable {
-                PyFrozenSet::new(py, values?)?.into_any().unbind()
-            } else {
-                PySet::new(py, values?)?.into_any().unbind()
-            }
-        }
-        "$bytes" => {
-            let bytes: Vec<u8> = items().iter().filter_map(|b| b.as_u64()).map(|b| b as u8).collect();
-            PyBytes::new(py, &bytes).into_any().unbind()
-        }
-        "$path" => marked_path(py, inner)?,
-        "$int" => py
-            .import("builtins")?
-            .getattr("int")?
-            .call1((inner.as_str().unwrap_or("0"),))?
-            .unbind(),
-        "$float" => PyFloat::new(py, inner.as_str().and_then(|s| s.parse().ok()).unwrap_or(f64::NAN)).into_any().unbind(),
-        "$num" => PyFloat::new(
-            py,
-            match inner.as_str() {
-                Some("Infinity") => f64::INFINITY,
-                Some("-Infinity") => f64::NEG_INFINITY,
-                Some("-0") => -0.0,
-                _ => f64::NAN,
-            },
-        )
-        .into_any()
-        .unbind(),
-        "$dict" => {
-            let dict = PyDict::new(py);
-            for pair in items() {
-                if let Some([k, v]) = pair.as_array().map(Vec::as_slice) {
-                    dict.set_item(to_py_with(py, k, true)?, to_py(py, v)?)?;
-                }
-            }
-            dict.into_any().unbind()
-        }
-        "$object" if inner.is_object() => {
-            let dict = PyDict::new(py);
-            for (k, x) in inner.as_object().into_iter().flatten() {
-                dict.set_item(k, to_py(py, x)?)?;
-            }
-            dict.into_any().unbind()
-        }
-        "$utf16" => match inner.as_array() {
-            Some(units) if units.iter().all(|u| u.as_u64().is_some_and(|u| u <= 0xFFFF)) => {
-                let mut raw = Vec::with_capacity(units.len() * 2);
-                for unit in units {
-                    raw.extend_from_slice(&(unit.as_u64().expect("checked") as u16).to_le_bytes());
-                }
-                PyBytes::new(py, &raw)
-                    .call_method1("decode", ("utf-16-le", "surrogatepass"))?
-                    .unbind()
-            }
-            _ => {
-                let dict = PyDict::new(py);
-                dict.set_item(key, to_py(py, inner)?)?;
-                dict.into_any().unbind()
-            }
-        },
-        "$codepoints" => match inner.as_array() {
-            Some(points) if points.iter().all(|c| c.as_u64().is_some_and(|c| c <= 0x10FFFF)) => {
-                let mut raw = Vec::with_capacity(points.len() * 4);
-                for point in points {
-                    raw.extend_from_slice(&(point.as_u64().expect("checked") as u32).to_le_bytes());
-                }
-                PyBytes::new(py, &raw)
-                    .call_method1("decode", ("utf-32-le", "surrogatepass"))?
-                    .unbind()
-            }
-            _ => {
-                let dict = PyDict::new(py);
-                dict.set_item(key, to_py(py, inner)?)?;
-                dict.into_any().unbind()
-            }
-        },
-        _ => {
-            let dict = PyDict::new(py);
-            dict.set_item(key, to_py(py, inner)?)?;
-            dict.into_any().unbind()
-        }
-    })
-}
-
+"#,
+    include_str!("codegen_py_value.rs.in"),
+    r#"
 /// `to_py` for a value the caller is done with: each part is freed as soon as it is converted,
 /// while it is still in the cache, instead of in a separate pass over the whole tree.
 pub fn into_py(py: Python<'_>, v: Value) -> PyResult<Py<PyAny>> {
@@ -2360,7 +2078,8 @@ pub fn into_py(py: Python<'_>, v: Value) -> PyResult<Py<PyAny>> {
         v => to_py(py, &v)?,
     })
 }
-"#;
+"#
+);
 
 /// `src/pynum.rs`: Python's int-or-float, for ports of code that takes either.
 pub const PYNUM_RS: &str = r#"//! Python numbers: an int stays an int through `+`, `-`, `*`, `//` and `%`; `/` gives a float.
