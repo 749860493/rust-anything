@@ -84,15 +84,20 @@ fn contract_replays_go_sentinels_after_the_original_module_is_removed() -> anyho
         r#"package shop
 
 import "errors"
+import "fmt"
+var ErrLimit = errors.New(`ErrLimit: <BS>`)
 var ErrEmpty = errors.New("empty")
 var ErrBusy = errors.New(busyMessage())
 func busyMessage() string { return "not available" }
 func Echo(s string) (string,error) {
     if s == "" { return "", ErrEmpty }
     if s == "busy" { return "", ErrBusy }
+    if s == "retry" { return "", fmt.Errorf("retry: %w", ErrBusy) }
+    if s == "limit" { return "", fmt.Errorf("context: %w", ErrLimit) }
     return s, nil
 }
-"#,
+"#
+        .replace("<BS>", "\u{8}"),
     )?;
     bridge::bridge(&bridge::Options {
         root: &root,
@@ -112,6 +117,8 @@ func Echo(s string) (string,error) {
         &calls,
         r#"{"fn":"Echo","args":[""]}
 {"fn":"Echo","args":["busy"]}
+{"fn":"Echo","args":["retry"]}
+{"fn":"Echo","args":["limit"]}
 {"fn":"Echo","args":["order"]}
 "#,
     )?;
@@ -128,20 +135,36 @@ func Echo(s string) (string,error) {
     let recording = std::fs::read_to_string(out.join("cases.jsonl"))?;
     assert!(recording.contains("ErrEmpty"));
     assert!(recording.contains("ErrBusy"));
+    assert!(recording.contains("context: ErrLimit"));
     let original = rust_anything::contract::check(&out, None)?;
-    std::fs::write(
-        out.join("src/port.rs"),
-        r#"pub fn echo(s: String) -> Result<String, String> {
+    let port = r#"pub fn echo(s: String) -> Result<String, String> {
     match s.as_str() {
         "" => Err("ErrEmpty".into()),
         "busy" => Err("ErrBusy".into()),
+        "retry" => Err("ErrBusy".into()),
+        "limit" => Err("ErrLimit".into()),
         _ => Ok(s),
     }
 }
-"#,
-    )?;
+"#;
+    let implementation = out.join("src/port.rs");
+    std::fs::write(&implementation, port)?;
     harness::build(&out)?;
     std::fs::rename(&root, dir.join("removed"))?;
+    // An escaped literal in the generated wrapper is still a static error.
+    // The sentinel name alone must not excuse dropping its wrapping context.
+    let wrong = rust_anything::contract::check(&out, Some(&original.sha256))?;
+    assert!(!wrong.passed, "bare sentinels lost the original context");
+    assert_eq!(wrong.matched, Some(recorded.cases - 2));
+    std::fs::write(
+        &implementation,
+        port.replace("ErrLimit", r"context: ErrLimit: \u{8}")
+            .replace(
+                r#""retry" => Err("ErrBusy""#,
+                r#""retry" => Err("ErrBusy: retry: not available""#,
+            ),
+    )?;
+    harness::build(&out)?;
     let checked = rust_anything::contract::check(&out, Some(&original.sha256))?;
     assert_eq!(checked.matched, Some(recorded.cases));
     assert!(checked.passed);

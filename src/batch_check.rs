@@ -596,6 +596,7 @@ enum ExpectedError {
     Go {
         text: String,
         sentinel: Option<String>,
+        placeholder: bool,
     },
     /// The error a `known-diffs.jsonl` entry lists as the port's accepted result.
     Listed {
@@ -618,10 +619,12 @@ impl ExpectedError {
             Self::Go {
                 text,
                 sentinel: Some(s),
+                ..
             } => format!("Err({s} / {text:?})"),
             Self::Go {
                 text,
                 sentinel: None,
+                ..
             }
             | Self::Listed { text, .. } => format!("Err({text:?})"),
             Self::GoSentinel(s) => format!("Err({s} / any text)"),
@@ -644,9 +647,15 @@ impl ExpectedError {
                 lang = error_lang_tag(lang),
             ),
             Self::GoSentinel(s) => format!("go_error_is(&err, {s:?}, GO_SENTINELS)"),
-            Self::Go { text, sentinel } => match sentinel {
-                Some(s) => format!("go_error_matches(&err, {text:?}, Some({s:?}), GO_SENTINELS)"),
-                None => format!("go_error_matches(&err, {text:?}, None, GO_SENTINELS)"),
+            Self::Go {
+                text,
+                sentinel,
+                placeholder,
+            } => match sentinel {
+                Some(s) => format!(
+                    "go_error_matches(&err, {text:?}, Some({s:?}), {placeholder}, GO_SENTINELS)"
+                ),
+                None => format!("go_error_matches(&err, {text:?}, None, false, GO_SENTINELS)"),
             },
             Self::Listed { text, error_type } => format!(
                 "listed_error_matches({:?}, &err, {text:?}, {error_type:?})",
@@ -702,6 +711,7 @@ fn recorded_error(obj: &Value, lang: Lang) -> ExpectedError {
             .and_then(Value::as_str)
             .map_or(ExpectedError::Any, |s| ExpectedError::Go {
                 text: s.to_string(),
+                placeholder: obj["sentinel_placeholder"] == true,
                 sentinel: obj
                     .get("sentinel")
                     .and_then(Value::as_str)
@@ -2621,6 +2631,7 @@ fn go_error_matches(
     err: &str,
     want_text: &str,
     want_sentinel: Option<&str>,
+    placeholder: bool,
     sentinels: &[(&str, Option<&str>, Option<&str>)],
 ) -> bool {
     if is_rust_panic_err(err) {
@@ -2653,7 +2664,7 @@ fn go_error_matches(
             matched_sentinel_name = true;
             let text_ok = match text {
                 Some(t) => t == want_text,
-                None => want_sentinel == Some(canonical(i)),
+                None => (placeholder || err == want_text) && want_sentinel == Some(canonical(i)),
             };
             let sent_ok = want_sentinel.is_none_or(|w| w == canonical(i));
             if text_ok && sent_ok {
@@ -3748,6 +3759,7 @@ mod tests {
             recorded_error(&json!({"error": "invalid syntax"}), Lang::Go),
             ExpectedError::Go {
                 text: "invalid syntax".into(),
+                placeholder: false,
                 sentinel: None,
             }
         );
@@ -3758,6 +3770,7 @@ mod tests {
             ),
             ExpectedError::Go {
                 text: "bad input".into(),
+                placeholder: false,
                 sentinel: Some("ErrBad".into()),
             }
         );
@@ -3908,16 +3921,17 @@ fn main() {{\n\
         (\"ErrAlias\", Some(\"bad input\"), Some(\"ErrBad\")),\n\
         (\"ErrDyn\", None, None),\n\
     ];\n\
-    assert!(go_error_matches(\"ErrBad\", \"bad input\", Some(\"ErrBad\"), sentinels));\n\
-    assert!(go_error_matches(\"bad input\", \"bad input\", Some(\"ErrBad\"), sentinels));\n\
-    assert!(go_error_matches(\"ErrAlias\", \"bad input\", Some(\"ErrBad\"), sentinels));\n\
-    assert!(go_error_matches(\"ErrBad: detail\", \"bad input: detail\", Some(\"ErrBad\"), sentinels));\n\
-    assert!(!go_error_matches(\"ErrBad: detail\", \"bad input\", Some(\"ErrBad\"), sentinels));\n\
-    assert!(go_error_matches(\"ErrDyn\", \"runtime text\", Some(\"ErrDyn\"), sentinels));\n\
-    assert!(go_error_matches(\"ErrDyn: runtime text\", \"runtime text\", Some(\"ErrDyn\"), sentinels));\n\
-    assert!(!go_error_matches(\"runtime text\", \"runtime text\", Some(\"ErrDyn\"), sentinels));\n\
-    assert!(go_error_matches(\"plain err\", \"plain err\", None, sentinels));\n\
-    assert!(!go_error_matches(\"Rust panic: x\", \"Rust panic: x\", None, sentinels));\n\
+    assert!(go_error_matches(\"ErrBad\", \"bad input\", Some(\"ErrBad\"), false, sentinels));\n\
+    assert!(go_error_matches(\"bad input\", \"bad input\", Some(\"ErrBad\"), false, sentinels));\n\
+    assert!(go_error_matches(\"ErrAlias\", \"bad input\", Some(\"ErrBad\"), false, sentinels));\n\
+    assert!(go_error_matches(\"ErrBad: detail\", \"bad input: detail\", Some(\"ErrBad\"), false, sentinels));\n\
+    assert!(!go_error_matches(\"ErrBad: detail\", \"bad input\", Some(\"ErrBad\"), false, sentinels));\n\
+    assert!(!go_error_matches(\"ErrDyn\", \"context: runtime text\", Some(\"ErrDyn\"), false, sentinels));\n\
+    assert!(go_error_matches(\"ErrDyn\", \"runtime text\", Some(\"ErrDyn\"), true, sentinels));\n\
+    assert!(go_error_matches(\"ErrDyn: runtime text\", \"runtime text\", Some(\"ErrDyn\"), false, sentinels));\n\
+    assert!(!go_error_matches(\"runtime text\", \"runtime text\", Some(\"ErrDyn\"), false, sentinels));\n\
+    assert!(go_error_matches(\"plain err\", \"plain err\", None, false, sentinels));\n\
+    assert!(!go_error_matches(\"Rust panic: x\", \"Rust panic: x\", None, false, sentinels));\n\
     assert!(go_error_is(\"ErrBad\", \"ErrBad\", sentinels));\n\
     assert!(go_error_is(\"ErrAlias: other words\", \"ErrBad\", sentinels));\n\
     assert!(go_error_is(\"bad input\", \"ErrBad\", sentinels));\n\
@@ -3929,10 +3943,10 @@ fn main() {{\n\
         (\"ErrLabel\", Some(\"ErrBad\"), None),\n\
         (\"ErrBad\", Some(\"bad input\"), None),\n\
     ];\n\
-    assert!(go_error_matches(\"ErrBad\", \"bad input\", Some(\"ErrBad\"), overlapping));\n\
-    assert!(go_error_matches(\"ErrBad\", \"ErrBad\", Some(\"ErrLabel\"), overlapping));\n\
-    assert!(!go_error_matches(\"ErrBad\", \"other text\", None, overlapping));\n\
-    assert!(!go_error_matches(\"ErrBad\", \"ErrBad\", None, &[(\"ErrBad\", Some(\"bad input\"), None)]));\n\
+    assert!(go_error_matches(\"ErrBad\", \"bad input\", Some(\"ErrBad\"), false, overlapping));\n\
+    assert!(go_error_matches(\"ErrBad\", \"ErrBad\", Some(\"ErrLabel\"), false, overlapping));\n\
+    assert!(!go_error_matches(\"ErrBad\", \"other text\", None, false, overlapping));\n\
+    assert!(!go_error_matches(\"ErrBad\", \"ErrBad\", None, false, &[(\"ErrBad\", Some(\"bad input\"), None)]));\n\
 }}\n"
         );
         std::fs::write(&src, harness).unwrap();

@@ -86,7 +86,7 @@ pub fn snapshot(m: &Manifest) -> Option<Snapshot> {
 
 /// [`snapshot`] that also covers `ran`, files the recording ran that the import walk may not
 /// reach.
-fn snapshot_with(m: &Manifest, ran: &[std::path::PathBuf]) -> Option<Snapshot> {
+pub(crate) fn snapshot_with(m: &Manifest, ran: &[std::path::PathBuf]) -> Option<Snapshot> {
     // What the unit imports from the rest of the repository is part of what the recording shows.
     let mut files = crate::harness::imported_closure(m, unit_files(m)?);
     if !ran.is_empty() {
@@ -1485,7 +1485,7 @@ pub struct VerifyOptions {
 /// `missing`) and what the call did besides (`post`, `args_after`, `kwargs_after`, `stdout`,
 /// `stdout_empty`, and `output` from PHP, C# and PowerShell), and [`FROM`], where the case came
 /// from.
-pub const CASE_FIELDS: [&str; 22] = [
+pub const CASE_FIELDS: [&str; 23] = [
     "fn",
     "args",
     "kwargs",
@@ -1506,6 +1506,7 @@ pub const CASE_FIELDS: [&str; 22] = [
     "output",
     "panic",
     "sentinel",
+    "sentinel_placeholder",
     "missing",
     FROM,
 ];
@@ -1574,6 +1575,14 @@ fn class_schedule(case: &Value) -> bool {
 }
 
 pub(crate) fn outcome_problem(case: &Value) -> Option<&'static str> {
+    if let Some(flag) = case.get("sentinel_placeholder")
+        && (flag != true
+            || !case["error"].is_string()
+            || !case["fn"].is_string()
+            || case["sentinel"].as_str().is_none_or(str::is_empty))
+    {
+        return Some("a sentinel placeholder needs a named function error and a true flag");
+    }
     match (case.get("fn"), case.get("class")) {
         (Some(Value::String(name)), None) if !name.is_empty() => {
             if !case["args"].is_array() || case.get("kwargs").is_some_and(|kw| !kw.is_object()) {
