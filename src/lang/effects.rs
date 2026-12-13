@@ -2286,7 +2286,12 @@ fn expand_imports(lang: Lang, source: &str, code: &str) -> String {
 /// [`reason`] for a function whose file is known: the imports of `source` give the name in
 /// `code` its qualified spelling first, so a call through `import static` or an alias keeps the
 /// export in its language for the same reason the qualified call does.
-pub fn reason_with_imports(lang: Lang, params: &[&str], code: &str, source: &str) -> Option<String> {
+pub fn reason_with_imports(
+    lang: Lang,
+    params: &[&str],
+    code: &str,
+    source: &str,
+) -> Option<String> {
     let expanded = expand_imports(lang, source, code);
     // `function_reason`, not `reason`: the bridge observes a printing function through the
     // recording, so it must stay bridged. Calling `reason` here refused every printer.
@@ -6256,8 +6261,7 @@ end
             "{:?}",
             reason_with_imports(Lang::Java, &[], e, java_env)
         );
-        let java_clock =
-            "import static java.time.Instant.now;\nclass S { static long c() { return now().toEpochMilli(); } }";
+        let java_clock = "import static java.time.Instant.now;\nclass S { static long c() { return now().toEpochMilli(); } }";
         let c = "static long c() { return now().toEpochMilli(); }";
         assert!(
             reason_with_imports(Lang::Java, &[], c, java_clock)
@@ -6291,12 +6295,7 @@ end
         }
         // Without the import the same text names nothing this table knows, as before.
         assert_eq!(
-            reason_with_imports(
-                Lang::Python,
-                &[],
-                "def env2(): return E.get(\"HOME\")",
-                ""
-            ),
+            reason_with_imports(Lang::Python, &[], "def env2(): return E.get(\"HOME\")", ""),
             None
         );
     }

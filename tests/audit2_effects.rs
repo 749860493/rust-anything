@@ -116,3 +116,31 @@ fn java_static_final_initialized_from_the_clock_is_not_pure() {
     let shadowed = "public class T {\n  static final long START = 5L;\n  static { long START; START = System.currentTimeMillis(); }\n  public static long age() { return START; }\n}\n";
     assert_eq!(java_blocker("T.java", shadowed, "age"), None);
 }
+
+#[test]
+fn java_static_shadow_expires_at_the_end_of_its_block() {
+    let source = "public class T { static final long START; static { { long START; } START = System.currentTimeMillis(); } public static long age() {return START;} }";
+    assert!(
+        java_blocker("T.java", source, "age")
+            .unwrap()
+            .contains("static field")
+    );
+}
+
+#[test]
+fn getter_calls_participate_in_state_propagation_only_when_reached() {
+    let src = "fun stamp(): Long = System.currentTimeMillis()\nval started: Long get() = stamp()\nfun age(): Long = started\nfun identity(measureTimeMillisResult: Long): Long = measureTimeMillisResult\nfun local(): Long { val started = 1L; return started }\n";
+    let fns = kotlin::exports("clock.kt", src);
+    let states = rust_anything::bridge::state_through_calls(&fns);
+    let index = |name: &str| fns.iter().position(|f| f.name == name).unwrap();
+    assert!(fns[index("age")].calls.iter().any(|call| call == "stamp"));
+    assert!(
+        states[index("age")]
+            .as_deref()
+            .is_some_and(|s| s.contains("clock"))
+    );
+    for name in ["identity", "local"] {
+        assert_eq!(states[index(name)], None);
+        assert_eq!(fns[index(name)].blocker, None);
+    }
+}

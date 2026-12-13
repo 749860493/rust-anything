@@ -2162,11 +2162,16 @@ pub fn exports_in(
                             .into(),
                     );
                 }
-                // `f.returns` is the mapped hint: aliases are expanded, `Annotated` metadata
-                // is dropped, and a forward reference is unquoted while a `Literal` value
-                // keeps its quotes. Inspect that, not the raw annotation.
+                // The wire mapping can erase tuple members or introduce the dialect
+                // name `string`. Inspect only type positions in the original annotation.
                 if f.blocker.is_none()
-                    && let Some(class) = named_class(&f.returns, &class_names)
+                    && !class_names.is_empty()
+                    && let Some(hint) = definition.child_by_field_name("return_type")
+                    && let Some(class) = named_class(
+                        text(hint, source),
+                        &class_names,
+                        &without_type_parameter_aliases(definition, source, &type_aliases),
+                    )
                 {
                     f.blocker = Some(format!(
                         "returns an instance of `{class}`, which would cross as plain data, not as the class"
@@ -3167,6 +3172,19 @@ fn class(
 /// methods, not attributes, so such a class would lose the attribute for its callers.
 fn public_attribute_writes(body: Node, source: &str, method: &str, out: &mut Vec<String>) {
     fn visit(node: Node, source: &str, method: &str, out: &mut Vec<String>) {
+        // A nested function can capture the outer receiver, or bind its own.
+        if node.kind() == "function_definition"
+            && let Some(params) = node.child_by_field_name("parameters")
+            && named_children(params).iter().any(|p| {
+                let name = p
+                    .child_by_field_name("name")
+                    .or_else(|| p.named_child(0))
+                    .unwrap_or(*p);
+                text(name, source) == "self"
+            })
+        {
+            return;
+        }
         // A nested class body runs in the enclosing method, so a bare `self.value = 1`
         // there writes this class's attribute. Its methods have their own `self` and do
         // not run here, so skip them.
@@ -3216,29 +3234,21 @@ fn public_attribute_writes(body: Node, source: &str, method: &str, out: &mut Vec
 }
 
 /// The first class of this unit that a return hint names, if any.
-fn named_class(hint: &str, classes: &[String]) -> Option<String> {
-    // A mapped hint can hold strings: `Literal["User"]` maps to `'User'`. They name
-    // values, not classes, so drop quoted text instead of trimming the whole hint.
-    let hint = hint.trim();
-    let mut bare = String::with_capacity(hint.len());
-    let mut quote = None;
-    let mut escaped = false;
-    for ch in hint.chars() {
-        match quote {
-            Some(current) => {
-                if escaped {
-                    escaped = false;
-                } else if ch == '\\' {
-                    escaped = true;
-                } else if ch == current {
-                    quote = None;
-                }
-            }
-            None if ch == '"' || ch == '\'' => quote = Some(ch),
-            None => bare.push(ch),
-        }
-    }
-    bare.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+fn named_class(hint: &str, classes: &[String], aliases: &[super::TypeAlias]) -> Option<String> {
+    // Hide Literal values and Annotated metadata, but retain quoted forward references.
+    let protect = |hint: &str| protect_hint(hint, &mut Vec::new(), &mut false);
+    let hint = protect(hint);
+    let aliases = aliases
+        .iter()
+        .map(|alias| super::TypeAlias {
+            target: protect(&alias.target),
+            ..alias.clone()
+        })
+        .collect::<Vec<_>>();
+    let expanded = super::resolve_type_aliases(&hint, &aliases).ok()?;
+    expanded
+        .text
+        .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
         .find(|word| classes.iter().any(|class| class == word))
         .map(str::to_string)
 }

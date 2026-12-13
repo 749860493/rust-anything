@@ -1061,7 +1061,7 @@ struct CollectCtx<'a> {
     /// Every property of the file: its name, its owning object or class (if any), and its
     /// declaration, getter included. A function that names one runs the getter or the
     /// initializer, so its effects are the function's.
-    properties: &'a [(String, Option<String>, String)],
+    properties: &'a [Property<'a>],
 }
 
 fn enclosing_classifiers(function: Node<'_>) -> Vec<usize> {
@@ -1217,105 +1217,97 @@ fn type_blocker(blocker: &mut Option<String>, reason: String) {
     }
 }
 
-/// The function's text plus the declarations of the file's properties it names. A property's
-/// getter (`val started get() = System.currentTimeMillis()`) or initializer runs when the body
-/// reads the property (`fun age() = started`), so the effect happens inside the call.
-fn effect_text(
-    body: &str,
-    properties: &[(String, Option<String>, String)],
+struct Property<'tree> {
+    name: String,
+    owner: Option<String>,
+    declaration: Node<'tree>,
+}
+
+/// Follow reads of properties through initializers and getters. Keep the syntax
+/// nodes, so a reached call enters the same dependency graph as a direct call.
+fn property_reads<'tree>(
+    body: Node<'tree>,
+    source: &str,
+    properties: &[Property<'tree>],
     params: &[&str],
-    scope: Option<&str>,
-) -> String {
-    // A bare name resolves to the nearest declaration: the function's object, then the file.
-    // Drop declarations that a same-named nearer one hides, so `Clock.started` cannot leak into
-    // a top-level function that reads the top-level `started`.
-    let mut visible: Vec<&(String, Option<String>, String)> = Vec::new();
-    for property in properties {
-        let rank = match scope {
-            Some(scope) if property.1.as_deref() == Some(scope) => Some(0),
-            _ if property.1.is_none() => Some(1),
-            _ => None,
-        };
-        if rank.is_none() {
-            continue;
-        }
-        if let Some(existing) = visible.iter().position(|p| p.0 == property.0) {
-            let existing_rank = match scope {
-                Some(scope) if visible[existing].1.as_deref() == Some(scope) => 0,
-                _ => 1,
-            };
-            if rank < Some(existing_rank) {
-                visible[existing] = property;
+    owner: Option<&str>,
+) -> Vec<Node<'tree>> {
+    if properties.is_empty() {
+        return Vec::new();
+    }
+    let mut reached = Vec::new();
+    let mut pending = vec![(body, owner)];
+    while let Some((node, scope)) = pending.pop() {
+        let mut locals = Vec::new();
+        syntax::walk(node, |n| {
+            if n != node
+                && n.kind() == "property_declaration"
+                && let Some(name) = property_name(n, source)
+                && let Some(block) = n.parent()
+            {
+                locals.push((name, n.end_byte()..block.end_byte()));
             }
-        } else {
-            visible.push(property);
-        }
-    }
-    let mut out = body.to_string();
-    let mut added: Vec<String> = Vec::new();
-    // A parameter shadows a property the body names directly. It does not shadow the same name
-    // inside a getter reached through another property: that getter has its own scope.
-    for (name, _, declaration) in &visible {
-        if params.contains(&name.as_str()) {
-            continue;
-        }
-        if mentions(&out, name) && !added.contains(declaration) {
-            out.push('\n');
-            out.push_str(declaration);
-            added.push(declaration.clone());
-        }
-    }
-    // A getter can read another effectful property. Scan the declarations that were added, not
-    // the function body again, so a parameter keeps shadowing its direct reads.
-    let mut next = 0;
-    while next < added.len() {
-        let declaration = added[next].clone();
-        for (name, _, property) in &visible {
-            if !added.contains(property) && mentions(&declaration, name) {
-                out.push('\n');
-                out.push_str(property);
-                added.push(property.clone());
+            if n.kind() != "identifier" || is_declaration_name(n) || is_call_name(n) {
+                return;
             }
-        }
-        next += 1;
+            let name = text(n, source);
+            let receiver = n
+                .parent()
+                .filter(|p| p.kind() == "navigation_expression")
+                .and_then(|p| text(p, source).rsplit_once('.'))
+                .filter(|(_, member)| member.trim() == name)
+                .map(|(owner, _)| owner.trim());
+            let bare = receiver.unwrap_or(name).split('.').next().unwrap_or(name);
+            if (node == body && params.contains(&bare))
+                || locals
+                    .iter()
+                    .any(|(local, range)| local == bare && range.contains(&n.start_byte()))
+            {
+                return;
+            }
+            let wanted = receiver.filter(|r| *r != "this").or(scope);
+            let property = properties
+                .iter()
+                .find(|p| p.name == name && p.owner.as_deref() == wanted)
+                .or_else(|| {
+                    if receiver.is_none() {
+                        properties
+                            .iter()
+                            .find(|p| p.name == name && p.owner.is_none())
+                    } else {
+                        None
+                    }
+                });
+            if let Some(p) = property
+                && !reached.contains(&p.declaration)
+            {
+                reached.push(p.declaration);
+                pending.push((p.declaration, p.owner.as_deref()));
+            }
+        });
     }
-    out
+    reached
 }
 
-/// Whether `name` appears in `text` as a whole identifier, not inside a longer one. String
-/// literals and comments are blanked first: `fun label() = "started"` does not read `started`.
-fn mentions(text: &str, name: &str) -> bool {
-    let clean = super::effects::blank(super::Lang::Kotlin, text);
-    let ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
-    clean.match_indices(name).any(|(i, _)| {
-        let before = clean[..i].chars().next_back();
-        let after = clean[i + name.len()..].chars().next();
-        !before.is_some_and(ident) && !after.is_some_and(ident)
-    })
-}
-
-fn collect_properties(
-    node: Node<'_>,
+fn collect_properties<'tree>(
+    node: Node<'tree>,
     owner: Option<&str>,
     source: &str,
-    out: &mut Vec<(String, Option<String>, String)>,
+    out: &mut Vec<Property<'tree>>,
 ) {
     for child in named_children(node) {
         match child.kind() {
             "property_declaration" => {
-                if let Some(name) = declared_name(child, source) {
-                    out.push((
+                if let Some(name) = property_name(child, source) {
+                    out.push(Property {
                         name,
-                        owner.map(str::to_string),
-                        text(child, source).to_string(),
-                    ));
+                        owner: owner.map(str::to_string),
+                        declaration: child,
+                    });
                 }
             }
             "object_declaration" | "class_declaration" | "companion_object" => {
-                let name = child
-                    .child_by_field_name("name")
-                    .map(|n| text(n, source).to_string())
-                    .or_else(|| owner.map(str::to_string));
+                let name = object_path(child, source);
                 for body in named_children(child) {
                     if body.kind() == "class_body" {
                         collect_properties(body, name.as_deref(), source, out);
@@ -1540,7 +1532,25 @@ fn collect(
         if out.iter().any(|f: &ExportedFn| f.name == name) {
             blocker = Some(super::OVERLOADED.into());
         }
-        let calls = calls(function, source);
+        let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
+        let body = named_children(function)
+            .into_iter()
+            .find(|n| n.kind() == "function_body")
+            .unwrap_or(function);
+        let scope = owner_of(container, source);
+        let properties = property_reads(body, source, ctx.properties, &names, scope.as_deref());
+        let mut dependencies = calls(function, source);
+        let mut code = text(function, source).to_owned();
+        for declaration in properties {
+            code.push('\n');
+            code.push_str(text(declaration, source));
+            for call in calls(declaration, source) {
+                if !dependencies.contains(&call) {
+                    dependencies.push(call);
+                }
+            }
+        }
+        let calls = dependencies;
         // A port would read the machine it runs on, as in Java (issue #1409).
         // Prefer state-holding reasons over annotation/signature blockers (except OVERLOADED) so
         // callers inherit app-state blockers via `state_through_calls`.
@@ -1559,20 +1569,8 @@ fn collect(
             blocker = Some(reason);
         }
         if blocker.is_none() {
-            let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
-            let body = named_children(function)
-                .iter()
-                .find(|n| n.kind() == "function_body")
-                .map_or_else(|| text(function, source), |n| text(*n, source));
-            let scope = (container.kind() != "function_declaration")
-                .then(|| container.child_by_field_name("name"))
-                .flatten()
-                .map(|n| text(n, source).to_string());
-            let code = effect_text(body, ctx.properties, &names, scope.as_deref());
-            // A clock call reached through a property getter must use the state-holding
-            // wording, whatever the function's arity, so callers inherit it.
-            blocker = super::reads_clock_text(super::Lang::Kotlin, &code)
-                .or_else(|| super::effects::reason_with_imports(super::Lang::Kotlin, &names, &code, source));
+            blocker =
+                super::effects::reason_with_imports(super::Lang::Kotlin, &names, &code, source);
         }
         let (mutates, prints) = crate::ts::exports::observed_effects(
             super::Lang::Kotlin,

@@ -195,3 +195,29 @@ fn a_top_level_keyword_only_function_still_crosses() {
     assert_eq!(functions[0].blocker, None);
     assert!(functions[0].params.iter().any(|p| p.keyword_only));
 }
+
+#[test]
+fn a_nested_function_only_writes_through_a_captured_receiver() {
+    for (param, captured) in [("self", false), ("self: object", false), ("", true)] {
+        let source = format!(
+            "class Outer:\n    def __init__(self):\n        self._x = 1\n    def clone(self) -> int:\n        def helper({param}):\n            self.value = 1\n        return 1\n"
+        );
+        let item = &classes(&source)[0];
+        assert_eq!(item.blocker.is_some(), captured, "{item:?}");
+    }
+}
+
+#[test]
+fn generic_factories_preserve_type_arguments_before_dialect_mapping() {
+    let source = "from typing import TypeAlias\nclass User: pass\nclass string: pass\nU: TypeAlias = User\ndef make() -> tuple[U, int]: return (User(),1)\ndef label() -> str: return 'ok'\n";
+    let exported = functions(source);
+    assert!(
+        exported[0]
+            .blocker
+            .as_deref()
+            .is_some_and(|s| s.contains("User")),
+        "{:?}",
+        exported[0]
+    );
+    assert_eq!(exported[1].blocker, None);
+}
