@@ -228,7 +228,7 @@ fn number(v: &Value, lang: Lang) -> Option<f64> {
             return text.parse::<f64>().ok().filter(|n| n.is_finite());
         }
         if let Some(text) = v["$int"].as_str() {
-            return exact_integer(text.parse::<i128>().ok()?);
+            return exact_integer(text);
         }
     }
     match v["$num"].as_str()? {
@@ -242,15 +242,26 @@ fn number(v: &Value, lang: Lang) -> Option<f64> {
 
 // Use a fixed vocabulary. Even an unusual object key or a custom sentinel can
 // contain private data and must never become a histogram label.
-/// The `f64` for an integer, when binary64 holds it exactly: 2^54 does, 2^54 + 1
-/// does not. An interval arithmetic answer on a rounded value would be wrong, and
-/// a count of it would say the input was covered when the port cannot see it.
-fn exact_integer(i: i128) -> Option<f64> {
-    let bits = 128 - i.unsigned_abs().leading_zeros();
-    if bits > 53 && i.trailing_zeros() < bits - 53 {
+/// The `f64` for an integer written as digits, when binary64 holds it exactly:
+/// 2^54 does, 2^54 + 1 does not, and 2^128 does although it is past `i128`. A
+/// rounded value would make the interval arithmetic wrong, and a count of it
+/// would say the input was covered when the port cannot see that number.
+fn exact_integer(text: &str) -> Option<f64> {
+    if text.contains(['.', 'e', 'E']) {
         return None;
     }
-    Some(i as f64)
+    let n = text.parse::<f64>().ok().filter(|n| n.is_finite())?;
+    let digits = |s: &str| {
+        let negative = s.starts_with('-');
+        let rest = s.trim_start_matches(['-', '+']).trim_start_matches('0');
+        match (negative, rest.is_empty()) {
+            (_, true) => "0".to_string(),
+            (true, false) => format!("-{rest}"),
+            (false, false) => rest.to_string(),
+        }
+    };
+    // Fixed precision prints the integer binary64 holds, with no exponent.
+    (digits(&format!("{n:.0}")) == digits(text)).then_some(n)
 }
 
 fn shape(v: &Value, lang: Lang) -> &'static str {
