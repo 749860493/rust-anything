@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+## 6.0.0 (2026-12-13)
+
+### Check what a passing replay covers
+
+Use `coverage` to find gaps, `mutate` to test a trusted JS/TS N-API port against
+deliberate mistakes, `confidence` to review the evidence and `next` to choose a
+follow-up. The [Three-rs walkthrough](https://github.com/erkamyaman/rust-anything/blob/main/docs/examples/three-rs/README.md)
+shows how 504 extra inputs caught 63 mismatches in a deliberately changed port.
+
+### Upgrading from 5.x
+
+- Re-run a full replay and gate to refresh old local evidence. Review any count-only
+  exception baseline once before accepting individual differences.
+- For Rust library integrations, update struct literals for the new fields on
+  `Next`, `GateOutcome`, `ShadowOutcome`, `ReplayOutcome` and `Fallback`.
+  The detailed entries below describe the added evidence and counters.
+- Refresh generated bridges and re-record when source fingerprints change.
+  Go packages now consider sibling files, build constraints and defined types.
+
+### Contributor fixes
+
+- Android recording checks the current device output before installing it. Both
+  the CLI and MCP honor an explicit allowance for dropped inputs. JNI checks
+  parse Rust declarations, ignoring signatures in examples and comments.
+- Python ports preserve more exception classes and arguments. Java exports
+  include static methods in records, interfaces, enums and nested types.
+- C bridges refuse packed or conflicting layouts and unsupported output pointer
+  assignments. PHP keyed arrays keep their integer keys during generation.
+- Shadow journal entries work as replay inputs. Fuzzing keeps newly recorded
+  cases when cleanup fails. The bundled agent guides now have offline checks.
+- See the [bridge audit](https://github.com/erkamyaman/rust-anything/blob/main/docs/batch-2026-12/README.md)
+  for the original reports and reproduction commands.
+
+### Detailed changes
+
 - Kotlin: a function that reads a property through another property's getter (`val a get() = b`,
   `val b get() = System.currentTimeMillis()`) stays in Kotlin, as one that reads the effectful
   property directly already did. A parameter or the function's own name no longer counts as a read.
@@ -14,7 +49,7 @@
   broken candidates and names both sources of colliding exports.
 - `coverage` inspects input gaps and `mutate` tests whether a trusted JS/TS N-API
   recording catches changes to the port. `confidence` summarizes current evidence
-  and `next` gives one reviewable step. [Guide](docs/verification-confidence.md).
+  and `next` gives one reviewable step. [Guide](https://github.com/erkamyaman/rust-anything/blob/main/docs/verification-confidence.md).
 - Existing local receipts need a fresh full replay and gate for the new summaries.
   Rust callers constructing `analyze::Next` or `gate::GateOutcome` with literals
   should include `plan` or `held_out` and `replay_id` respectively.
