@@ -145,15 +145,21 @@ jobs:
       - name: Publish to npm (trusted publishing)
         run: |
           version="${GITHUB_REF_NAME#v}"
-          dirs=$(node scripts/npm-packages.mjs "$version" npm-bin npm-out) || exit 1
-          for dir in $dirs; do
-            name=$(node -p "require('$dir/package.json').name")
-            if npm view "$name@$version" version > /dev/null 2>&1; then
-              echo "$name@$version is already on npm"
-            else
-              npm publish "$dir" --access public
-            fi
+          # Only the main package has a working trusted publisher. Check the
+          # exact tarball, including its installed launcher, before publishing.
+          dir=$(node scripts/npm-packages.mjs "$version" npm-bin npm-out --bundle)
+          if npm view "rust-anything@$version" version > /dev/null 2>&1; then
+            echo "rust-anything@$version is already on npm"
+            exit 0
+          fi
+          tarball=$(npm pack "$dir" --silent)
+          tar -tzf "$tarball" > "$RUNNER_TEMP/npm-files"
+          for bin in "$dir"/binaries/*/rust-anything*; do
+            grep -Fx "package/${bin#"$dir"/}" "$RUNNER_TEMP/npm-files"
           done
+          npm install --prefix "$RUNNER_TEMP/check-cli" --no-audit --ignore-scripts --omit=optional "./$tarball"
+          "$RUNNER_TEMP/check-cli/node_modules/.bin/rust-anything" --version | grep -Fx "rust-anything $version"
+          npm publish "./$tarball" --access public
 
   crates:
     needs: build

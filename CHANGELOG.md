@@ -26,6 +26,10 @@ shows how 504 extra inputs caught 63 mismatches in a deliberately changed port.
   replay helper. Re-record `OSError` cases to include filenames. Old text-only
   records lack those details.
 
+- The npm CLI includes the five supported binaries in one download again.
+  This increases the download size and also works with `--omit=optional`.
+  For a smaller download, choose your platform from the GitHub release.
+
 ### Contributor fixes
 
 - Android recording checks the current device output before installing it. Both
