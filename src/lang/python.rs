@@ -481,13 +481,47 @@ fn import_aliases(
     out
 }
 
-/// Module imports visible to functions, excluding class and function-local imports.
+/// Module imports and copies visible to functions, in the order the file runs them,
+/// excluding class and function-local bindings.
+fn module_bindings(root: Node, source: &str) -> HashMap<String, String> {
+    let mut aliases = HashMap::new();
+    syntax::walk(root, |node| match node.kind() {
+        "import_statement" | "import_from_statement" => {
+            if at_module_level(node, root) {
+                aliases.extend(import_aliases(node, source, &|_| true));
+            }
+        }
+        "assignment" => {
+            if !at_module_level(node, root) {
+                return;
+            }
+            let (Some(left), Some(right)) = (
+                node.child_by_field_name("left"),
+                node.child_by_field_name("right"),
+            ) else {
+                return;
+            };
+            if left.kind() == "identifier" {
+                bind_assignment(
+                    text(left, source),
+                    left,
+                    right,
+                    source,
+                    &mut aliases,
+                    inside_conditional(node, root),
+                );
+            }
+        }
+        _ => {}
+    });
+    aliases
+}
+
 pub(super) fn module_import_aliases(source: &str) -> HashMap<String, String> {
     let Some(tree) = parse(source) else {
         return HashMap::new();
     };
-    let root = tree.root_node();
-    import_aliases(root, source, &|n| at_module_level(n, root))
+    module_bindings(tree.root_node(), source)
 }
 
 /// The function a node is written inside, if any.
@@ -516,20 +550,40 @@ fn dotted_name(node: Node, source: &str) -> Option<String> {
 
 /// `callee` with its first segment replaced by what that name was imported as.
 fn resolve_alias(callee: &str, aliases: &HashMap<String, String>) -> String {
-    let normalized = callee
-        .split('.')
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(".");
-    let (first, rest) = normalized
-        .split_once('.')
-        .map_or((normalized.as_str(), ""), |(f, r)| (f, r));
+    let (first, rest) = callee.split_once('.').map_or((callee, ""), |(f, r)| (f, r));
     match aliases.get(first) {
         Some(full) if rest.is_empty() => full.clone(),
         Some(full) => format!("{full}.{rest}"),
-        None => normalized,
+        None => callee.to_string(),
     }
+}
+
+/// Apply `name = value` to `aliases`. A copy of a bound name keeps the dotted name
+/// that name stands for; another value clears the binding. A copy inside a
+/// conditional binds a free name and leaves a bound name alone, because either
+/// value may reach the next read. A name written as itself keeps its binding.
+fn bind_assignment(
+    name: &str,
+    left: Node,
+    right: Node,
+    source: &str,
+    aliases: &mut HashMap<String, String>,
+    conditional: bool,
+) -> bool {
+    let value = unwrap_parens(right);
+    let copied = dotted_name(value, source)
+        .filter(|written| aliases.contains_key(written.split('.').next().unwrap_or(written)));
+    let Some(written) = copied else {
+        if conditional || text(left, source) == text(value, source) {
+            return false;
+        }
+        return aliases.remove(name).is_some();
+    };
+    let target = resolve_alias(&written, aliases);
+    if conditional {
+        return aliases.insert(name.to_string(), target).is_none();
+    }
+    aliases.insert(name.to_string(), target.clone()) != Some(target)
 }
 
 /// A use of `os.environ`, `sys.argv` or another of [`READ_AS_VALUE`]: written out, or by the name
@@ -2181,7 +2235,7 @@ pub fn exports_in(
         })
     };
     let entry = entry_calls(root, source, path.ends_with("__main__.py"));
-    let aliases = import_aliases(root, source, &|n| at_module_level(n, root));
+    let aliases = module_bindings(root, source);
     let loggers: Vec<String> = named_children(root)
         .into_iter()
         .filter(|n| n.kind() == "expression_statement")
@@ -2537,28 +2591,9 @@ fn visit_imported_uses(
                         continue;
                     };
                     let name = text(left, source).to_string();
-                    let value = unwrap_parens(right);
-                    if !inside_conditional(node, scope) {
-                        // `p = o` copies the binding `o` holds. Another value clears it;
-                        // a name written as itself, or as itself in parentheses, keeps it.
-                        let copied = dotted_name(value, source).filter(|written| {
-                            aliases.contains_key(written.split('.').next().unwrap_or(written))
-                        });
-                        match copied {
-                            Some(written) => {
-                                let target = resolve_alias(&written, &aliases);
-                                if aliases.insert(name, target.clone()) != Some(target) {
-                                    revision += 1;
-                                }
-                            }
-                            None => {
-                                if text(left, source) != text(value, source)
-                                    && aliases.remove(&name).is_some()
-                                {
-                                    revision += 1;
-                                }
-                            }
-                        }
+                    let conditional = inside_conditional(node, scope);
+                    if bind_assignment(&name, left, right, source, &mut aliases, conditional) {
+                        revision += 1;
                     }
                     stack.push(right);
                     continue;
@@ -5370,6 +5405,41 @@ def control(x: int) -> int:
         for name in ["cleared", "method", "control"] {
             assert_eq!(blocker(name), None, "{name}");
         }
+    }
+
+    #[test]
+    fn a_module_level_copy_keeps_the_imported_reader() {
+        let source = r#"import os as o
+p = o
+
+def read() -> str:
+    return p.getenv("HOME", "")
+
+def control(x: int) -> int:
+    return x
+"#;
+        let (fns, _) = exports("scope.py", source);
+        let blocker = |name: &str| fns.iter().find(|f| f.name == name).unwrap().blocker.clone();
+        assert!(blocker("read").unwrap().contains("os.getenv"));
+        assert_eq!(blocker("control"), None);
+    }
+
+    #[test]
+    fn a_copy_inside_a_conditional_still_binds_the_name() {
+        let source = r#"def read(flag: bool) -> str:
+    import os as o
+    if flag:
+        p = o
+    return p.getenv("HOME", "")
+"#;
+        let (fns, _) = exports("scope.py", source);
+        assert!(
+            fns[0]
+                .blocker
+                .as_deref()
+                .is_some_and(|s| s.contains("os.getenv")),
+            "{fns:?}"
+        );
     }
 
     #[test]
