@@ -3899,8 +3899,15 @@ pub(crate) fn cargo_input_paths(
 fn gated_crate(dir: &Path) -> Option<String> {
     Manifest::load(dir).ok()?;
     let last: serde_json::Value = crate::state::load(dir, crate::state::LAST_GATE)?;
+    // `gate` saves `GateOutcome`, whose stamp is flattened: `port` and `at` beside `passed`. A
+    // `stamp` object holding them is read too.
+    let stamp = if last["stamp"].is_object() {
+        &last["stamp"]
+    } else {
+        &last
+    };
     if last["passed"] != serde_json::Value::Bool(true)
-        || last["stamp"]["port"].as_str()? != crate::state::port_version(dir)
+        || stamp["port"].as_str()? != crate::state::port_version(dir)
     {
         return None;
     }
@@ -3913,7 +3920,7 @@ fn gated_crate(dir: &Path) -> Option<String> {
     };
     Some(format!(
         "its own gate passed on this code at {}{cases}",
-        last["stamp"]["at"].as_str().unwrap_or("an unknown time")
+        stamp["at"].as_str().unwrap_or("an unknown time")
     ))
 }
 
@@ -7756,6 +7763,60 @@ mod guard_tests {
             !changed.passed && changed.detail.contains("in path dependency `core-lib`"),
             "{changed:?}"
         );
+        std::fs::remove_dir_all(repo).unwrap();
+    }
+
+    #[test]
+    fn a_crate_whose_last_gate_file_was_written_by_gate_is_left_out_of_size() {
+        // `gate` saves its `GateOutcome`, whose stamp is flattened: `port` and `at` sit at the top
+        // of `last-gate.json`, beside `passed`, with no `stamp` object.
+        let (repo, krate, lib, m) = bridge_over_library("guard-dep-gated-outcome");
+        let body: String = (0..400)
+            .map(|i| format!("pub fn f{i}() -> i32 {{\n    {i}\n}}\n"))
+            .collect();
+        std::fs::write(
+            lib.join("src/lib.rs"),
+            format!("{body}pub fn frame() {{}}\n"),
+        )
+        .unwrap();
+        let mut own = serde_json::to_value(&m).unwrap();
+        own["crate_name"] = serde_json::json!("core-lib");
+        std::fs::write(
+            lib.join(crate::bridge::MANIFEST),
+            serde_json::to_string(&own).unwrap(),
+        )
+        .unwrap();
+        let outcome = GateOutcome {
+            stamp: crate::state::Stamp::new(&lib, "gate"),
+            passed: true,
+            behavior: Some(crate::audit::Count {
+                matched: 200,
+                total: 200,
+            }),
+            ..Default::default()
+        };
+        crate::state::save(&lib, crate::state::LAST_GATE, &outcome);
+        let saved: serde_json::Value = crate::state::load(&lib, crate::state::LAST_GATE).unwrap();
+        assert!(
+            saved.get("stamp").is_none() && saved["port"] == outcome.stamp.port.as_str(),
+            "{saved}"
+        );
+
+        let size = size_check(&krate, &m, &mut Vec::new()).unwrap();
+        assert!(
+            size.passed
+                && size
+                    .detail
+                    .contains("; gated rust-anything crate `core-lib` not counted"),
+            "{size:?}"
+        );
+        let runtime = runtime_check(&krate, &m);
+        let named = format!(
+            "path dependency `core-lib` (../core/lib) is a gated rust-anything crate (its own gate \
+             passed on this code at {}, 200 of 200 recorded cases)",
+            outcome.stamp.at
+        );
+        assert!(runtime.detail.contains(&named), "{named}\n{runtime:?}");
         std::fs::remove_dir_all(repo).unwrap();
     }
 

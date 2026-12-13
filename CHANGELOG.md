@@ -4,6 +4,11 @@
 
 - Fixed `bench --batch-sweep` rejecting matching boolean results from generated
   N-API batches. The sweep now reads bytes 0 and 1 as false and true.
+- Fixed `gate` counting a gated rust-anything path dependency in `size`. It
+  looked for the dependency's port version and time under `stamp` in its
+  `last-gate.json`, but `gate` writes them at the top level, so such a
+  dependency was never recognized and was counted whole, generated bindings
+  included.
 
 ## 6.0.0 (2026-12-13)
 
