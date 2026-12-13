@@ -269,7 +269,7 @@ static field, the clock or the default locale keeps that reason, and a project c
 | `LinkedHashSet<String>` | `Vec<String>` | in the set's order; repeated elements are a mismatch |
 | `List<out CharSequence>` | `Vec<String>` | in a parameter; refused in a result |
 | `List<in String>` | refused | uses a projection |
-| `UInt`, `ULong` | refused | uses the class |
+| `UInt`, `ULong`, `UShort`, `UByte` | refused | an unsigned type the Java wire cannot carry |
 | `ByteArray`, `ShortArray`, `FloatArray` | refused | which the Java wire cannot carry yet |
 | `Char`, `CharArray` | refused | UTF-16 code unit |
 | `Any` | refused | values of any type |
@@ -321,7 +321,8 @@ static property, are left out and their types are not checked.
 
 `ref`, `out`, `in` and `params` parameters and generic methods are refused. So is a parameter whose
 default is not a literal (`int width = Width`): the wrapper is another class and cannot see the
-name. Numbers, strings, `true`, `false`, `null` and `default` are copied as written.
+name. Numbers, strings, `true`, `false`, `null`, `default` and the constants of a built-in type
+(`int.MaxValue`, `long.MinValue`) are copied as written.
 
 ## Ruby
 

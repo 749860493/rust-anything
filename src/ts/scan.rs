@@ -770,6 +770,8 @@ impl<'a> Visit<'a> for Collector {
                     | "pid"
                     | "ppid"
                     | "argv"
+                    | "argv0"
+                    | "execArgv"
                     | "execPath"
                     | "getuid"
                     | "geteuid"
@@ -1102,6 +1104,8 @@ mod tests {
             ("export const a = () => process.pid", Risk::SharedState),
             ("export const a = () => process.ppid", Risk::SharedState),
             ("export const a = () => process.argv[1]", Risk::SharedState),
+            ("export const a = () => process.argv0", Risk::SharedState),
+            ("export const a = () => process.execArgv", Risk::SharedState),
             ("export const a = () => process.execPath", Risk::SharedState),
             ("export const a = () => process.getuid()", Risk::SharedState),
             (

@@ -496,7 +496,7 @@ fn java_to_ts_inner(t: &str, in_param: bool) -> Result<String, String> {
         return Err(format!("uses a wildcard `{t}`"));
     }
     if let Some(inner) = t.strip_suffix("[]") {
-        return java_to_ts_inner(inner, in_param).map(|i| format!("{i}[]"));
+        return java_to_ts_inner(inner, in_param).map(|i| list_of(&i));
     }
     let (head, args) = match t.find('<') {
         Some(i) if t.ends_with('>') => (&t[..i], split_top(&t[i + 1..t.len() - 1])),
@@ -516,21 +516,9 @@ fn java_to_ts_inner(t: &str, in_param: bool) -> Result<String, String> {
         "double" | "float" | "Double" | "Float" => "number".into(),
         "boolean" | "Boolean" => "boolean".into(),
         "void" | "Void" => "void".into(),
-        "List" | "ArrayList" | "Collection" | "Iterable" | "LinkedList" => {
-            let inner = arg(0)?;
-            if inner.contains(' ') {
-                format!("({inner})[]")
-            } else {
-                format!("{inner}[]")
-            }
-        }
+        "List" | "ArrayList" | "Collection" | "Iterable" | "LinkedList" => list_of(&arg(0)?),
         "SortedSet" | "NavigableSet" | "TreeSet" | "LinkedHashSet" if jdk_set(qualified) => {
-            let inner = arg(0)?;
-            if inner.contains(' ') {
-                format!("({inner})[]")
-            } else {
-                format!("{inner}[]")
-            }
+            list_of(&arg(0)?)
         }
         "Map" | "LinkedHashMap" | "TreeMap" | "HashMap" => {
             if arg(0)? != "string" {
@@ -567,6 +555,14 @@ fn java_to_ts_inner(t: &str, in_param: bool) -> Result<String, String> {
         }
         other => return Err(super::uses_class(other)),
     })
+}
+
+fn list_of(inner: &str) -> String {
+    if inner.contains(' ') {
+        format!("({inner})[]")
+    } else {
+        format!("{inner}[]")
+    }
 }
 
 /// Why a method that takes or returns `java.math.BigDecimal` or `BigInteger` stays in Java. The
@@ -1509,6 +1505,10 @@ public class Ops {
             "Record<string, int[]>"
         );
         assert_eq!(java_to_ts("double[]").unwrap(), "number[]");
+        assert_eq!(
+            java_to_ts("Optional<String>[]").unwrap(),
+            "(string | undefined)[]"
+        );
         assert!(java_to_ts("Point").is_err());
         for ty in [
             "UnaryOperator<String>",

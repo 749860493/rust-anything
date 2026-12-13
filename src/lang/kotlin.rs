@@ -469,6 +469,13 @@ fn kotlin_to_ts_inner(t: &str, in_param: bool) -> Result<String, String> {
                 "uses `{head}`, which the Java wire cannot carry yet"
             ));
         }
+        // Kotlin compiles a function that takes or returns an unsigned type under a mangled JVM
+        // name, which the Java wire does not call.
+        "UInt" | "ULong" | "UShort" | "UByte" => {
+            return Err(format!(
+                "uses `{head}`, an unsigned type the Java wire cannot carry"
+            ));
+        }
         "Char" => return Err("uses `Char`, a UTF-16 code unit".into()),
         "CharArray" => return Err("uses `CharArray`, UTF-16 code units".into()),
         "Any" | "Any?" => return Err("takes or returns `Any`: values of any type".into()),
@@ -1196,6 +1203,16 @@ fn alias_target_shadowing_classifier(
     })
 }
 
+// A class in a later parameter or the return type also keeps callers in Kotlin.
+// A wire-only reason (for instance UInt) must not hide that state dependency.
+fn type_blocker(blocker: &mut Option<String>, reason: String) {
+    if blocker.is_none()
+        || (super::holds_state(&reason) && !blocker.as_deref().is_some_and(super::holds_state))
+    {
+        *blocker = Some(reason);
+    }
+}
+
 fn collect(
     container: Node<'_>,
     source: &str,
@@ -1302,13 +1319,13 @@ fn collect(
                     .find(|n| is_type_node(n.kind()))
                     .map_or_else(|| "Any".to_string(), |n| type_text(*n, source));
                 if let Some(class) = shadowing_classifier(function, &ptype, ctx) {
-                    blocker.get_or_insert_with(|| super::uses_class(&class));
+                    type_blocker(&mut blocker, super::uses_class(&class));
                 }
                 let resolved = super::resolve_type_aliases_at_use(&ptype, &aliases, ctx.aliases);
                 if let Ok(resolved) = &resolved
                     && let Some(class) = alias_target_shadowing_classifier(resolved, ctx)
                 {
-                    blocker.get_or_insert_with(|| super::uses_class(&class));
+                    type_blocker(&mut blocker, super::uses_class(&class));
                 }
                 let resolved_type = match &resolved {
                     Ok(resolved) => resolved.text.as_str(),
@@ -1318,12 +1335,12 @@ fn collect(
                     }
                 };
                 let ts_type = kotlin_to_ts_param(resolved_type).unwrap_or_else(|reason| {
-                    let reason = resolved.as_ref().map_or(reason.clone(), |r| {
-                        super::alias_mapping_reason(r, reason, |target| {
+                    if let Ok(r) = &resolved {
+                        let reason = super::alias_mapping_reason(r, reason, |target| {
                             kotlin_to_ts_param(target).err()
-                        })
-                    });
-                    blocker.get_or_insert(reason);
+                        });
+                        type_blocker(&mut blocker, reason);
+                    }
                     "unknown".into()
                 });
                 let java_type = kotlin_to_java_param(resolved_type).unwrap_or_else(|| {
@@ -1365,7 +1382,7 @@ fn collect(
         });
         let resolved = if explicit_ret.is_some() {
             if let Some(class) = shadowing_classifier(function, &ret, ctx) {
-                blocker.get_or_insert_with(|| super::uses_class(&class));
+                type_blocker(&mut blocker, super::uses_class(&class));
             }
             super::resolve_type_aliases_at_use(&ret, &aliases, ctx.aliases)
         } else {
@@ -1377,7 +1394,7 @@ fn collect(
         if let Ok(resolved) = &resolved
             && let Some(class) = alias_target_shadowing_classifier(resolved, ctx)
         {
-            blocker.get_or_insert_with(|| super::uses_class(&class));
+            type_blocker(&mut blocker, super::uses_class(&class));
         }
         let resolved_type = match &resolved {
             Ok(resolved) => resolved.text.as_str(),
@@ -1387,10 +1404,10 @@ fn collect(
             }
         };
         let returns = kotlin_to_ts(resolved_type).unwrap_or_else(|reason| {
-            let reason = resolved.as_ref().map_or(reason.clone(), |r| {
-                super::alias_mapping_reason(r, reason, |target| kotlin_to_ts(target).err())
-            });
-            blocker.get_or_insert(reason);
+            if let Ok(r) = &resolved {
+                let reason = super::alias_mapping_reason(r, reason, |target| kotlin_to_ts(target).err());
+                type_blocker(&mut blocker, reason);
+            }
             "unknown".into()
         });
         let native_return = kotlin_to_java(resolved_type).unwrap_or_else(|| {
@@ -2258,6 +2275,17 @@ fun stamp(n: Long): Long = System.nanoTime() + n
         for kotlin in ["ByteArray", "ShortArray", "FloatArray"] {
             let reason = kotlin_to_ts(kotlin).unwrap_err();
             assert!(reason.contains("Java wire"), "{kotlin}: {reason}");
+            assert!(!reason.contains("uses the class"), "{kotlin}: {reason}");
+        }
+        // Unsigned types are refused for the wire too, not as a class: a caller that passes an
+        // `Int` is still bridged.
+        for kotlin in ["UInt", "ULong", "UShort", "UByte"] {
+            let reason = kotlin_to_ts(kotlin).unwrap_err();
+            assert!(
+                reason.contains("an unsigned type the Java wire cannot carry"),
+                "{kotlin}: {reason}"
+            );
+            assert!(!crate::lang::is_uses_class(&reason), "{kotlin}: {reason}");
             assert!(!reason.contains("uses the class"), "{kotlin}: {reason}");
         }
         // `CharArray` is UTF-16 code units, like `Char`, and keeps that reason.

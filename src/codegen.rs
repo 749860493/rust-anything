@@ -2620,6 +2620,19 @@ mod tests {
     }
 
     #[test]
+    fn multiline_defaults_stay_inside_port_comments() {
+        let mut m = fn_manifest(Kind::Ffi, &["cap"]);
+        m.exports[0].params[0].default = Some("int.\r\nMaxValue".into());
+        let port = port_rs(&m);
+        assert!(
+            port.lines()
+                .any(|line| line.trim_start().starts_with("///") && line.contains("MaxValue")),
+            "{port}"
+        );
+        assert!(!port.contains('\r'));
+    }
+
+    #[test]
     fn unsigned_aliases_keep_u64_port_signatures() {
         let mut go = manifest(
             Kind::Ffi,

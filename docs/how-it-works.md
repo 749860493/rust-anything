@@ -365,8 +365,8 @@ rusty_alloc` opts into a pure-Rust allocator instead. Demo: [`demo/x18n-search`]
 
 ## Switch a port on and off
 
-For PHP, C# and Swift, `enable` points to the generated wrapper and explains how to switch
-manually.
+For C, PHP, C# and Swift, `enable` explains how to switch manually: C at link time, the others
+through the generated wrapper.
 
 Every way to switch, in one place:
 
@@ -375,6 +375,7 @@ Every way to switch, in one place:
 | A TS/JS, Python or PowerShell unit, in place | `rust-anything enable <crate>`: one marked block in each original file rebinds the ported functions to the Rust module, so every caller gets Rust and no import changes. It refuses while a recorded case differs (`--force` skips that check); `go` runs it only after diff and gate pass | `rust-anything disable <crate>`: removes exactly the lines `enable` added, so the files are byte for byte what they were |
 | That unit, for one run | (on by default once enabled) | `RUST_ANYTHING_UNIT_<NAME>=original` (`<NAME>` is the crate name without `-rs`, upper case, with `-` and any other character that is not a letter or digit written as `_`: `dedupe-rs` gives `RUST_ANYTHING_UNIT_DEDUPE`, `fast-slug-rs` gives `RUST_ANYTHING_UNIT_FAST_SLUG`), or `RUST_ANYTHING_MODE=old` for every unit |
 | A unit with a shadow module (TS, Python, Go, Ruby, Java, Kotlin) | Import it where the app imported the original (Java and Kotlin: call the generated `<Class>Shadow` classes in place of the originals); `RUST_ANYTHING_MODE=new` runs only Rust (Java and Kotlin: `-Drust-anything.mode=new`) | `RUST_ANYTHING_MODE=old` (Java and Kotlin: `-Drust-anything.mode=old`); the default, `shadow`, returns the original's result and compares Rust |
+| A C unit, in Rust alone | Build the crate without `--features shadow` (`cargo build --release`), since a shadow build exports only the `rust_anything_` names, then link `target/release/lib<lib>.a` (or the `.so`) in place of the C objects (`<lib>` is the crate name with `-` written as `_`: `dedupe-rs` gives `libdedupe_rs.a`) | Link the C objects again |
 | A C shadow | Compile the original with the `-D` flags in `shadow/flags.txt`, build the crate with `--features shadow`, and link the shadow and the library: it has no switch and always runs both, returning the original's result | Rebuild the original without the `-D` flags and drop the generated `shadow/<stem>_shadow.c` from the build |
 | A unit wired into a front door (`app wire`) | Wired units answer in Rust | `RUST_ANYTHING_UNIT_<NAME>=original` sends that unit's commands to the original |
 | An installed package (`package`) | The platform's binary | `RUST_ANYTHING_MODE=old` runs the original it depends on |
@@ -490,11 +491,11 @@ installed, and TS that needs transforming (enums, parameter properties) is retri
   | Dependencies | 12 per crate with no Rust fit, 4 per crate not in the table |
   | Tests | **+10** when a test file imports it directly at runtime, **+4** when only its package has tests, counting a test in *another* package that imports this one by name at runtime |
 
-- **Status** is `ready` when readiness is 50 or more, the unit has no parse error and at most 25
-  places use high-severity risks (the logarithm above makes a hundred string slices cost little
-  more than ten, so the count is checked on its own). Other units get `caution`. A unit
-  with exports that all have to stay in the original also gets `caution`. The `keep` and
-  `blocked` decisions take precedence over either score.
+- **Status** is `keep` for platform-specific C, UI or editor extension code and `blocked`
+  when a dependency has no Rust equivalent or the unit uses dynamic code. Remaining units
+  are `ready` when readiness is at least 50, the unit has no parse errors and at most 25
+  places use high-severity risks. Other units get `caution`. A unit whose exports all have
+  to stay in the original also gets `caution`.
 - **Density**: loops and string-offset operations per 100 lines, rounded to one decimal. It is reported, but the priority below uses loops only: a string-offset operation is a penalised risk and must not buy rank.
 - **Priority** is half readiness, half value, rounded to a whole number and clamped to 0–100, where value adds up to 100. It uses the readiness fraction before that is rounded for the report, so two units that both print 100 can still score differently:
 

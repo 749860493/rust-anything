@@ -746,8 +746,14 @@ pub fn explore(class: &str, domain: Domain, bounds: Bounds, run: &mut Runner) ->
         }
         let lines = run(&cases)?;
         if lines.len() != cases.len() {
+            let case_word = if cases.len() == 1 { "case" } else { "cases" };
+            let res_word = if lines.len() == 1 {
+                "result"
+            } else {
+                "results"
+            };
             bail!(
-                "state exploration of {class}: {} cases run, {} results read back",
+                "state exploration of {class}: {} {case_word} run, {} {res_word} read back",
                 cases.len(),
                 lines.len()
             );
@@ -3089,5 +3095,44 @@ mod tests {
             "new Toggle(false).name(undefined).mix(null, [true,false,{\"k\":null}], NaN)"
         );
         assert_eq!(graph.path_text(&graph.states[0]), "Lru(2)");
+    }
+
+    #[test]
+    fn explore_singularizes_case_and_result_counts_on_mismatch() {
+        let one_case = Domain {
+            ctors: vec![vec![json!(1)]],
+            calls: vec![Call {
+                method: "get".into(),
+                args: vec![json!("a")],
+            }],
+            ignore: Vec::new(),
+        };
+        let mut zero_run = |_cases: &[Value]| -> Result<Vec<Option<Value>>> { Ok(vec![]) };
+        let err = explore(
+            "Lru",
+            one_case,
+            Bounds {
+                states: 10,
+                depth: 2,
+            },
+            &mut zero_run,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("1 case run, 0 results read back"), "{err}");
+
+        let mut one_run = |_cases: &[Value]| -> Result<Vec<Option<Value>>> { Ok(vec![None]) };
+        let err = explore(
+            "Lru",
+            lru_domain(&[2], &["a"]),
+            Bounds {
+                states: 10,
+                depth: 2,
+            },
+            &mut one_run,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("2 cases run, 1 result read back"), "{err}");
     }
 }

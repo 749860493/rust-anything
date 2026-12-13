@@ -570,12 +570,7 @@ pub fn php_to_ts(t: &str) -> String {
         return mapped.join(" | ");
     }
     if let Some(inner) = t.strip_suffix("[]") {
-        let inner = php_to_ts(inner);
-        return if inner.contains(' ') {
-            format!("({inner})[]")
-        } else {
-            format!("{inner}[]")
-        };
+        return list_of(&php_to_ts(inner));
     }
     for generic in [
         "list<",
@@ -587,7 +582,7 @@ pub fn php_to_ts(t: &str) -> String {
         if let Some(inner) = t.strip_prefix(generic).and_then(|r| r.strip_suffix('>')) {
             let args = split_top(inner, ',');
             return match args.as_slice() {
-                [v] => format!("{}[]", php_to_ts(v)),
+                [v] => list_of(&php_to_ts(v)),
                 // PHP arrays are ordered maps, not lists: `[1 => 10, 2 => 20]` encodes as
                 // `{"1":10,"2":20}`. An array with a key type is a map at the wire, so only
                 // `array<T>`, `list<T>` and `T[]` become a list in the port.
@@ -606,6 +601,14 @@ pub fn php_to_ts(t: &str) -> String {
         "null" | "void" => "undefined".into(),
         "array" | "iterable" => "unknown[] | Record<string, unknown>".into(),
         _ => "unknown".into(),
+    }
+}
+
+fn list_of(inner: &str) -> String {
+    if inner.contains(' ') {
+        format!("({inner})[]")
+    } else {
+        format!("{inner}[]")
     }
 }
 
@@ -1693,6 +1696,8 @@ namespace B {
         // `[1 => 10, 2 => 20]` is a map on the wire, so it must not decode into a Vec.
         assert_eq!(php_to_ts("array<int, int>"), "Record<int, int>");
         assert_eq!(php_to_ts("list<float>"), "number[]");
+        assert_eq!(php_to_ts("list<int|string>"), "(int | string)[]");
+        assert_eq!(php_to_ts("array<int, int|string>"), "(int | string)[]");
         assert_eq!(php_to_ts("\\DateTime"), "unknown");
     }
 

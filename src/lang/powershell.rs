@@ -23,56 +23,61 @@ pub(crate) const SKIP_DIRS: &[&str] = &["node_modules", "target", "bin", "obj", 
 
 // ---- discovery -------------------------------------------------------------------------------
 
-/// The module names a `.psd1` manifest lists under `RequiredModules`, as plain names or
-/// `@{ ModuleName = 'x'; ... }` entries.
-fn required_modules(text: &str) -> Vec<String> {
-    let text = super::without_bom(text);
-    static ENTRY: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let entry = ENTRY.get_or_init(|| {
-        regex::Regex::new(r#"(?i)ModuleName\s*=\s*['"]([^'"]+)['"]|['"]([^'"]+)['"]"#)
-            .expect("valid regex")
-    });
-    let lower = text.to_ascii_lowercase();
-    let Some(start) = lower.find("requiredmodules") else {
-        return Vec::new();
-    };
-    let rest = &text[start..];
-    let Some(open) = rest.find(['(', '\'', '"', '@']) else {
-        return Vec::new();
-    };
-    let mut depth = 0i32;
-    let mut end = rest.len();
-    for (i, c) in rest[open..].char_indices() {
-        match c {
-            '(' | '{' => depth += 1,
-            ')' | '}' => depth -= 1,
-            '\n' if depth <= 0 => {
-                end = open + i;
-                break;
-            }
-            _ => {}
-        }
-        if depth < 0 {
-            end = open + i;
-            break;
-        }
+/// Read only the manifest's RequiredModules entry. Using the parser keeps comments,
+/// here-strings, and even a sample assignment in Description out of the result.
+fn required_modules(source: &str) -> Vec<String> {
+    // The grammar expects ASCII delimiters and LF/CRLF. PowerShell also accepts
+    // typographic quotation marks and old manifests with CR-only line endings.
+    let mut source = super::without_bom(source)
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace(['‘', '’', '‚', '‛'], "'")
+        .replace(['“', '”', '„'], "\"");
+    if !source.contains("@{") {
+        // A fragment consisting only of manifest entries.
+        source = format!("@{{\n{source}\n}}");
     }
-    let body: String = rest[open..end]
-        .lines()
-        .map(|l| l.split('#').next().unwrap_or(""))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let Some(tree) = syntax::parse(&language(), &source) else {
+        return Vec::new();
+    };
+    let mut body = None;
+    syntax::walk(tree.root_node(), |n| {
+        if body.is_none() && n.kind() == "hash_literal_body" {
+            body = Some(n);
+        }
+    });
+    let key_is = |entry: Node, key: &str| {
+        entry.kind() == "hash_entry"
+            && named_children(entry).into_iter().any(|n| {
+                n.kind() == "key_expression"
+                    && text(n, &source)
+                        .trim()
+                        .trim_matches(['\'', '"'])
+                        .eq_ignore_ascii_case(key)
+            })
+    };
+    let Some(required) = body.and_then(|b| {
+        named_children(b)
+            .into_iter()
+            .find(|&e| key_is(e, "RequiredModules"))
+    }) else {
+        return Vec::new();
+    };
+    // An entry can be a quoted name or a module specification. In the latter
+    // case only ModuleName is a dependency, never a version or a GUID.
     let mut names = Vec::new();
-    for c in entry.captures_iter(&body) {
-        if let Some(name) = c.get(1) {
-            names.push(name.as_str().to_string());
-        } else if let Some(name) = c.get(2)
-            && !body[..c.get(0).map_or(0, |m| m.start())]
-                .trim_end()
-                .to_ascii_lowercase()
-                .ends_with('=')
-        {
-            names.push(name.as_str().to_string());
+    let mut stack = vec![required];
+    while let Some(n) = stack.pop() {
+        match n.kind() {
+            "key_expression" | "comment" => continue,
+            "hash_entry" if n != required && !key_is(n, "ModuleName") => continue,
+            "string_literal" => {
+                let name = text(n, &source).trim_matches(['\'', '"']);
+                if !name.is_empty() {
+                    names.push(name.to_owned());
+                }
+            }
+            _ => stack.extend(named_children(n).into_iter().rev()),
         }
     }
     names.dedup();
@@ -1154,6 +1159,71 @@ mod tests {
     fn a_manifest_names_its_required_modules() {
         let text = "@{\n    ModuleVersion = '1.0'\n    RequiredModules = @('PSReadLine', @{ ModuleName = 'Pester'; ModuleVersion = '5.0' })\n}\n";
         assert_eq!(required_modules(text), ["PSReadLine", "Pester"]);
+    }
+
+    #[test]
+    fn a_commented_manifest_line_does_not_replace_the_real_list() {
+        let text = "@{\n    ModuleVersion = '1.0'\n    # RequiredModules = @('OldModule')\n    <# RequiredModules = @('BlockModule') #>\n    RequiredModules = @('Pester')\n}\n";
+        assert_eq!(required_modules(text), ["Pester"]);
+    }
+
+    #[test]
+    fn a_commented_required_modules_example_is_not_the_manifest_property() {
+        let text =
+            "@{\n    # RequiredModules = @('OldModule')\n    RequiredModules = @('Pester')\n}\n";
+        assert_eq!(required_modules(text), ["Pester"]);
+        let text = "@{ ModuleVersion = '1.0'; RequiredModules = @('Pester') }\n";
+        assert_eq!(required_modules(text), ["Pester"]);
+        assert!(required_modules("@{\n    # RequiredModules = @('OldModule')\n}\n").is_empty());
+        let text = "# header\r@{\rModuleVersion = '1.0'\rRequiredModules = @('Pester')\r}";
+        assert_eq!(required_modules(text), ["Pester"]);
+    }
+
+    #[test]
+    fn a_hash_inside_a_module_name_is_not_a_comment() {
+        let text = "@{\n    ModuleVersion = '1.0'\n    RequiredModules = @('A#B')\n}\n";
+        assert_eq!(required_modules(text), ["A#B"]);
+    }
+
+    #[test]
+    fn a_cr_only_manifest_can_comment_inside_required_modules() {
+        let text =
+            "# RequiredModules = @('Pester')\rRequiredModules = @(\r# explanation\r'Pester'\r)";
+        assert_eq!(required_modules(text), ["Pester"]);
+    }
+
+    #[test]
+    fn many_required_modules_mentions_on_a_comment_line_are_scanned_quickly() {
+        let mut text = "# ".to_string();
+        text.push_str(&"RequiredModules ".repeat(5_000));
+        text.push_str("\nRequiredModules = @('Pester')\n");
+        let start = std::time::Instant::now();
+        assert_eq!(required_modules(&text), ["Pester"]);
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(1),
+            "comment scan took {:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn required_modules_ignores_quoted_examples_and_comments_after_here_strings() {
+        let text = r##"@{
+    Description = “Bob's module. RequiredModules = @('OldModule')”
+    Notes = @'
+It's useful.
+'@
+    Author = @"
+A "quote" and # inside.
+"@
+    PrivateData = @{ RequiredModules = @('Nested') }
+    'RequiredModules' = @(
+        'Pester',
+        # 'OldModule'
+        @{ ModuleName = 'P#S'; ModuleVersion = '5.0' }
+    )
+}"##;
+        assert_eq!(required_modules(text), ["Pester", "P#S"]);
     }
 
     fn local(spec: &str) -> Option<String> {

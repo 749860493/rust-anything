@@ -53,6 +53,28 @@
   restored json-server replay. Run `python3 scripts/replay-proof.py` from the repository
   root to check the published results against the current CLI and saved responses.
 
+- TypeScript and JavaScript: `bridge` and `analyze` also recognize `process.argv0` and
+  `process.execArgv` as reads of process state (#2178).
+- Python: `bridge` and `analyze` also recognize `sys.orig_argv` and wildcard imports of
+  the command line and interpreter path as reads of process state (#2177).
+- C#: a method whose default is a constant of a built-in type, such as `int max = int.MaxValue`
+  or `long min = long.MinValue`, is bridged. The wrapper copies the default as written and can see
+  those constants from any class. Before, the method stayed in C# with "has a default that names
+  `int.MaxValue`, which the wrapper cannot see". `System.Int32.MaxValue` and constants of the
+  original class (`Width`, `Pad.Width`) still keep the method in C# (#2241).
+- Kotlin: a function that takes or returns `UInt`, `ULong`, `UShort` or `UByte` stays in Kotlin
+  because "it uses `UInt`, an unsigned type the Java wire cannot carry", not because it "uses the
+  class `UInt`". A function that calls it with an `Int`, such as `low(x.toUInt())`, is now bridged,
+  as a caller of a `Char` function already was. Before, the class reason kept every caller in
+  Kotlin too (#2242).
+- How it works' "Switch a port on and off" names C with PHP, C# and Swift as the languages `enable`
+  explains a manual switch for, and its table has a row for running a C unit in Rust alone: link
+  the crate's static library in place of the C objects (#2238).
+- Java and Kotlin: a standard JVM call written with its full package, such as
+  `java.lang.System.getenv()`, Java's `java.util.Arrays.sort()` or Kotlin's
+  `kotlin.random.Random.nextInt()`, keeps its effect visible. Before, the package hid the call and
+  the function was ported as pure; a class under another package (`com.acme.System`) still is not
+  read as the standard one (#2293).
 - `rules` and every agent prompt read a hand-written `rust/RULES.md` saved with a byte-order mark
   or as UTF-16 (Notepad, PowerShell 5's `>`), as the other hand-edited files are read. Before, the
   mark hid the first rule and a UTF-16 file read as no rules (#2258).
@@ -126,7 +148,7 @@
 - TS/JS: a function that reads `process.argv` or `process.execPath` stays in TS/JS, and `analyze`
   lists it as reading shared state, like Python's `sys.argv` and `sys.executable` already did.
   Before, `bridge` scaffolded it and the recording held the record driver's command line or this
-  machine's `node` path. `process.argv0` is not matched (#2227).
+  machine's `node` path.
 - C: a function that calls `mkstemp()` or `mkdtemp()` stays in C, and `analyze` lists it under
   clock and random numbers, like Go's `os.CreateTemp()` already did. Each call fills the template's
   `XXXXXX` with random characters, so no port could match its one recorded case (#2229).

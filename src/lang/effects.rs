@@ -221,6 +221,8 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             // The command line the process was started with, and the path of the `node` binary
             // that runs it: a recording holds the record driver's (#2227).
             "process.argv",
+            "process.argv0",
+            "process.execArgv",
             "process.execPath",
             // The five identity calls of `process`, the whole set Node documents beside `pid`
             // (`getuid`, `geteuid`, `getgid`, `getegid`, `getgroups`). Each reads which process is
@@ -246,6 +248,7 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "getenv(",
             // The command line the process was started with and the interpreter running it.
             "sys.argv",
+            "sys.orig_argv",
             "sys.executable",
             "os.getcwd(",
             // `os.getcwd()` as bytes.
@@ -1193,6 +1196,7 @@ const WHOLE_MEMBERS: &[&str] = &[
     "os.Args",
     // `sys.argv` is not `sys.argv_bytes` and `sys.executable` is not `sys.executable_path`.
     "sys.argv",
+    "sys.orig_argv",
     "sys.executable",
     "FileHandle.standardOutput",
     "FileHandle.standardError",
@@ -1227,8 +1231,10 @@ const WHOLE_MEMBERS: &[&str] = &[
     // `process.pid` is not `process.pidfd` (#1565).
     "process.pid",
     "process.ppid",
-    // `process.argv` is not `process.argv0`, a string Node keeps apart (#2227).
+    // Match the distinct Node fields without catching longer names such as `argvParser`.
     "process.argv",
+    "process.argv0",
+    "process.execArgv",
     "process.execPath",
     // `Randomizer` is not `RandomizerFactory`.
     "Randomizer",
@@ -1378,7 +1384,8 @@ fn find_all_in_prefix<'a>(
             }) && !spread
                 && !kernel
                 || after_member_operator(lang, &hay[..i]))
-                && !after_system_namespace(&hay[..i], whole);
+                && !after_system_namespace(&hay[..i], whole)
+                && !after_jvm_package(lang, &hay[..i], needle);
             let rest = &hay[i + search.len()..];
             let call_ok = !call_open || rest.trim_start_matches([' ', '\t']).starts_with('(');
             let ruby_suffix = rest.starts_with(is_ident)
@@ -1491,6 +1498,41 @@ fn after_system_namespace(before: &str, whole_member: bool) -> bool {
                     .is_some_and(|c| is_ident(c) || c == '.' || c == ':')
         })
     })
+}
+
+const JVM_PACKAGES: &[(&str, &str)] = &[
+    ("System.", "java.lang."),
+    ("Runtime.", "java.lang."),
+    ("ProcessHandle.", "java.lang."),
+    ("Math.", "java.lang."),
+    ("InetAddress.", "java.net."),
+    ("Charset.", "java.nio.charset."),
+    ("ZoneId.", "java.time."),
+    ("Clock.", "java.time."),
+    ("Locale.", "java.util."),
+    ("TimeZone.", "java.util."),
+    ("UUID.", "java.util."),
+    ("Collections.", "java.util."),
+    ("Arrays.", "java.util."),
+    ("Random.", "kotlin.random."),
+    ("Random.", "java.util."),
+    ("print(", "kotlin.io."),
+    ("println(", "kotlin.io."),
+];
+
+/// Whether a JVM effect's class is written with its standard package in full. A package nested
+/// under another name (`com.acme.java.lang.System`) is a user class, not `java.lang.System`.
+fn after_jvm_package(lang: Lang, before: &str, needle: &str) -> bool {
+    matches!(lang, Lang::Java | Lang::Kotlin)
+        && JVM_PACKAGES.iter().any(|(class, package)| {
+            needle.starts_with(class)
+                && before.strip_suffix(package).is_some_and(|head| {
+                    !head
+                        .chars()
+                        .next_back()
+                        .is_some_and(|c| is_ident(c) || c == '.')
+                })
+        })
 }
 
 fn assigns(after: &str, lang: Lang) -> bool {
@@ -2753,6 +2795,19 @@ mod tests {
     }
 
     #[test]
+    fn fully_qualified_java_arrays_mutate_parameters() {
+        let code = "int f(int[] xs) { java.util.Arrays.sort(xs); return 1; }";
+        let why = reason(Lang::Java, &["xs"], code);
+        assert!(
+            why.as_deref().is_some_and(|w| w.contains("mutates")),
+            "{code}: {why:?}"
+        );
+
+        let code = "int f(int[] xs) { com.acme.Arrays.sort(xs); return 1; }";
+        assert_eq!(reason(Lang::Java, &["xs"], code), None, "{code}");
+    }
+
+    #[test]
     fn pure_code_has_no_effect() {
         let cases: &[(Lang, &str, &str)] = &[
             (
@@ -3180,6 +3235,8 @@ mod tests {
         // A longer name is another attribute, not the command line or the interpreter.
         for code in [
             "def f(x):\n    return sys.argv_bytes + x",
+            "def f(x):\n    return sys.orig_argvs + x",
+            "def f(x):\n    return parser.sys.argv[0] + x",
             "def f(x):\n    return sys.executable_path + x",
         ] {
             assert_eq!(reason(Lang::Python, &[], code), None, "{code}");
@@ -3215,6 +3272,7 @@ mod tests {
                 "def f(x):\n    return os.uname().nodename + x",
             ),
             (Lang::Python, "def f(x):\n    return sys.argv[0] + x"),
+            (Lang::Python, "def f(x):\n    return len(sys.orig_argv) + x"),
             (Lang::Python, "def f(x):\n    return sys.executable + x"),
             (
                 Lang::Python,
@@ -3225,6 +3283,11 @@ mod tests {
             (Lang::Ts, "function f(x){ return os.tmpdir() + x }"),
             (Lang::Ts, "function f(x){ return process.pid + x }"),
             (Lang::Ts, "function f(x){ return process.argv[1] + x }"),
+            (Lang::Ts, "function f(x){ return process.argv0 + x }"),
+            (
+                Lang::Ts,
+                "function f(x){ return process.execArgv.length + x }",
+            ),
             (Lang::Ts, "function f(x){ return process.execPath + x }"),
             (Lang::Ts, "function f(x){ return os.cpus().length * x }"),
             (
@@ -4240,7 +4303,8 @@ function f(): string {
         // are not the running process.
         for code in [
             "function f(x){ return process.pidfd + x }",
-            "function f(x){ return process.argv0 + x }",
+            "function f(x){ return process.argvParser + x }",
+            "function f(x){ return options.process.argv[0] + x }",
             "function f(x){ return process.getuidAll() + x }",
             "function f(x){ return handler.process.getuid() + x }",
             "function f(x){ return registry.process.gid + x }",
@@ -5504,6 +5568,147 @@ end
                 "<?php\nfunction f() { return $_ENV['HOME']; }"
             )
             .is_some()
+        );
+    }
+
+    #[test]
+    fn jvm_namespaces_do_not_reclassify_other_languages() {
+        let code = "def f(kotlin, x): return kotlin.print(x)";
+        assert_eq!(reason(Lang::Python, &["kotlin", "x"], code), None);
+        assert!(!observed(Lang::Python, &["kotlin", "x"], code).prints);
+        assert!(observed(Lang::Kotlin, &[], "kotlin.io.println(1)").prints);
+        assert_eq!(reason(Lang::Java, &[], "java.util.System.getenv(1)"), None);
+    }
+
+    #[test]
+    fn fully_qualified_jvm_effect_classes_are_found() {
+        use crate::risks::Risk;
+
+        let cases: &[(&str, Risk, &str)] = &[
+            (
+                "java.lang.System.getenv(\"HOME\")",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.lang.System.getProperty(\"user.home\")",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.lang.System.lineSeparator()",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.lang.System.getProperties()",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.lang.Runtime.getRuntime()",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.lang.ProcessHandle.current()",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.net.InetAddress.getLocalHost()",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.nio.charset.Charset.defaultCharset()",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.time.ZoneId.systemDefault()",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.util.Locale.getDefault()",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.util.TimeZone.getDefault()",
+                Risk::SharedState,
+                "reads the environment",
+            ),
+            (
+                "java.lang.System.currentTimeMillis()",
+                Risk::ClockAndRandom,
+                "clock or randomness",
+            ),
+            (
+                "java.lang.System.nanoTime()",
+                Risk::ClockAndRandom,
+                "clock or randomness",
+            ),
+            (
+                "java.lang.Math.random()",
+                Risk::ClockAndRandom,
+                "clock or randomness",
+            ),
+            (
+                "java.time.Clock.systemUTC()",
+                Risk::ClockAndRandom,
+                "clock or randomness",
+            ),
+            (
+                "java.util.UUID.randomUUID()",
+                Risk::ClockAndRandom,
+                "clock or randomness",
+            ),
+            (
+                "java.util.Collections.shuffle(xs)",
+                Risk::ClockAndRandom,
+                "clock or randomness",
+            ),
+        ];
+        for lang in [Lang::Java, Lang::Kotlin] {
+            for &(code, risk, reason_text) in cases {
+                let why = reason(lang, &[], code);
+                assert!(
+                    why.as_deref().is_some_and(|w| w.contains(reason_text)),
+                    "{lang:?} {code}: {why:?}"
+                );
+                let mut facts = crate::ts::scan::FileFacts::default();
+                scan_risks(lang, code, &mut facts);
+                assert_eq!(facts.risks.get(&risk), Some(&vec![1]), "{lang:?} {code}");
+            }
+
+            assert!(reason(lang, &[], "java.lang.System.err.println(1)").is_some());
+            assert!(observed(lang, &[], "java.lang.System.out.println(1)").prints);
+            for code in [
+                "com.acme.System.getenv(\"HOME\")",
+                "my.java.lang.System.getenv(\"HOME\")",
+            ] {
+                assert_eq!(reason(lang, &[], code), None, "{lang:?} {code}");
+                let mut facts = crate::ts::scan::FileFacts::default();
+                scan_risks(lang, code, &mut facts);
+                assert!(facts.risks.is_empty(), "{lang:?} {code}");
+            }
+        }
+
+        let code = "kotlin.random.Random.nextInt(6)";
+        let why = reason(Lang::Kotlin, &[], code);
+        assert!(
+            why.as_deref()
+                .is_some_and(|w| w.contains("clock or randomness")),
+            "Kotlin {code}: {why:?}"
+        );
+        let mut facts = crate::ts::scan::FileFacts::default();
+        scan_risks(Lang::Kotlin, code, &mut facts);
+        assert_eq!(
+            facts.risks.get(&Risk::ClockAndRandom),
+            Some(&vec![1]),
+            "Kotlin {code}"
         );
     }
 

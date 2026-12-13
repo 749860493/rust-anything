@@ -394,7 +394,14 @@ const READ_BY_NAME: &[(&str, &str)] = &[
     ("multiprocessing", "cpu_count"),
     ("platform", "node"),
     ("platform", "uname"),
+    ("sys", "argv"),
+    ("sys", "orig_argv"),
+    ("sys", "executable"),
 ];
+
+/// Attributes that read the running process however they are used, not only when called: the
+/// environment, and the command line and interpreter it was started with.
+const READ_AS_VALUE: &[&str] = &["os.environ", "sys.argv", "sys.orig_argv", "sys.executable"];
 
 /// Local names of imported modules and functions, to the dotted name they have in their module:
 /// `import re as regex` gives `regex` -> `re`; `from re import sub as s` gives `s` -> `re.sub`.
@@ -477,12 +484,11 @@ fn resolve_alias(callee: &str, aliases: &HashMap<String, String>) -> String {
     }
 }
 
-/// A use of the environment: `os.environ`, `sys.argv` or `sys.executable`, written out or by the
-/// name it was imported as. The import itself, an attribute that is only called `environ`
+/// A use of `os.environ`, `sys.argv` or another of [`READ_AS_VALUE`]: written out, or by the name
+/// it was imported as. The import itself, an attribute that is only called `environ`
 /// (`request.environ`) and a keyword's label, in a call or a `case` pattern, are not uses.
-fn is_environ(node: Node, source: &str, aliases: &HashMap<String, String>) -> bool {
-    let name = resolve_alias(text(node, source), aliases);
-    if !matches!(name.as_str(), "os.environ" | "sys.argv" | "sys.executable") {
+fn reads_process_value(node: Node, source: &str, aliases: &HashMap<String, String>) -> bool {
+    if !READ_AS_VALUE.contains(&resolve_alias(text(node, source), aliases).as_str()) {
         return false;
     }
     node.parent().is_none_or(|p| match p.kind() {
@@ -659,7 +665,7 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
                         None => add(&mut facts, Risk::DynamicRegex, node),
                     }
                 }
-                // `os.environ` itself is read below, however it is used.
+                // `os.environ` and `sys.argv` themselves are read below, however they are used.
                 "os.getenv"
                 | "os.getcwd"
                 | "os.getcwdb"
@@ -730,7 +736,7 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
             add(&mut facts, Risk::ArrayParameters, node)
         }
         "global_statement" => add(&mut facts, Risk::SharedState, node),
-        "attribute" | "identifier" if is_environ(node, source, &aliases) => {
+        "attribute" | "identifier" if reads_process_value(node, source, &aliases) => {
             add(&mut facts, Risk::SharedState, node)
         }
         "raise_statement" | "try_statement" => add(&mut facts, Risk::Exceptions, node),
@@ -3223,8 +3229,21 @@ fn map_type(hint: &str, assume_typing_names: bool) -> String {
         }
         _ => (hint, Vec::new()),
     };
-    let qualified = head.trim().strip_prefix("typing.");
-    let head = qualified.unwrap_or(head.trim());
+    let raw_head = head.trim();
+    let typing_qualified = raw_head.strip_prefix("typing.");
+    let abc_qualified = raw_head.strip_prefix("collections.abc.").filter(|name| {
+        matches!(
+            *name,
+            "Sequence"
+                | "MutableSequence"
+                | "Iterable"
+                | "Collection"
+                | "Mapping"
+                | "MutableMapping"
+                | "Callable"
+        )
+    });
+    let head = typing_qualified.or(abc_qualified).unwrap_or(raw_head);
     let arg = |i: usize| {
         args.get(i).map_or_else(
             || "unknown".to_string(),
@@ -3233,7 +3252,11 @@ fn map_type(hint: &str, assume_typing_names: bool) -> String {
     };
     match head {
         "str" => "string".into(),
-        "Text" if qualified.is_some() || assume_typing_names => "string".into(),
+        "Text"
+            if typing_qualified.is_some() || (abc_qualified.is_none() && assume_typing_names) =>
+        {
+            "string".into()
+        }
         "int" => "int".into(),
         "float" => "number".into(),
         "bool" => "boolean".into(),
@@ -3287,7 +3310,7 @@ fn map_type(hint: &str, assume_typing_names: bool) -> String {
 }
 
 fn wrap(ts: &str) -> String {
-    if ts.contains('|') {
+    if ts.contains('|') || ts.contains("=>") {
         format!("({ts})")
     } else {
         ts.to_string()
@@ -4186,6 +4209,37 @@ def mixed(x: Early) -> Later: return x
     }
 
     #[test]
+    fn maps_collections_abc_hints() {
+        assert_eq!(
+            to_ts_type("collections.abc.Sequence[collections.abc.Callable[[int], int]]"),
+            "((...args: unknown[]) => unknown)[]"
+        );
+        assert_eq!(to_ts_type("collections.abc.Sequence[int]"), "int[]");
+        assert_eq!(to_ts_type("collections.abc.Iterable[str]"), "string[]");
+        assert_eq!(to_ts_type("collections.abc.MutableSequence[int]"), "int[]");
+        assert_eq!(to_ts_type("collections.abc.Collection[str]"), "string[]");
+        assert_eq!(
+            to_ts_type("collections.abc.Mapping[str, float]"),
+            "Record<string, number>"
+        );
+        assert_eq!(
+            to_ts_type("collections.abc.MutableMapping[str, int]"),
+            "Record<string, int>"
+        );
+        assert!(to_ts_type("collections.abc.Callable[[int], str]").contains("=>"));
+        assert_eq!(to_ts_type("collections.abc.Text"), "collections.abc.Text");
+
+        let src = r#"import collections.abc
+
+def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int]) -> int:
+    return sum(xs)
+"#;
+        let (fns, _) = exports("abc_mod.py", src);
+        assert_eq!(fns[0].params[0].ts_type, "int[]");
+        assert_eq!(fns[0].params[1].ts_type, "Record<string, int>");
+    }
+
+    #[test]
     fn literal_and_annotated_hints_map_to_the_type_of_their_values() {
         assert_eq!(to_ts_type("Literal[1, 2, 3]"), "int");
         assert_eq!(to_ts_type("Literal[-1, 0]"), "int");
@@ -4987,14 +5041,6 @@ def mixed(x: Early) -> Later: return x
                 Risk::SharedState,
             ),
             (
-                "import sys\ndef f():\n    return sys.argv[0]\n",
-                Risk::SharedState,
-            ),
-            (
-                "import sys\ndef f():\n    return sys.executable\n",
-                Risk::SharedState,
-            ),
-            (
                 "import os as o\ndef f():\n    return o.environ['HOME']\n",
                 Risk::SharedState,
             ),
@@ -5008,6 +5054,26 @@ def mixed(x: Early) -> Later: return x
             ),
             (
                 "from os import *\ndef f():\n    return environ['HOME']\n",
+                Risk::SharedState,
+            ),
+            (
+                "import sys\ndef f():\n    return sys.argv[0]\n",
+                Risk::SharedState,
+            ),
+            (
+                "import sys\ndef f(sep):\n    return sep.join(sys.argv[1:])\n",
+                Risk::SharedState,
+            ),
+            (
+                "from sys import argv\ndef f():\n    return len(argv)\n",
+                Risk::SharedState,
+            ),
+            (
+                "from sys import *\ndef f():\n    return orig_argv[0]\n",
+                Risk::SharedState,
+            ),
+            (
+                "import sys\ndef f():\n    return sys.executable\n",
                 Risk::SharedState,
             ),
             (
