@@ -853,7 +853,29 @@ fn literal_default(d: &str) -> bool {
         && d.ends_with('"')
         && !d.starts_with("\"\"\"")
         && !d.contains("\\(");
-    numeric || string || matches!(d, "true" | "false" | "nil" | "[]" | "[:]")
+    numeric
+        || string
+        || raw_string(d)
+        || matches!(d, "true" | "false" | "nil" | "[]" | "[:]")
+}
+
+/// Whether `d` is a single-line raw string: one or more `#`, a `"`, the text, then the
+/// same `"` and the same number of `#`. A raw string with interpolation (`\` followed by
+/// the delimiter's `#` and `(`) is not a literal the wrapper can copy, and a multi-line
+/// one is left alone.
+fn raw_string(d: &str) -> bool {
+    let hashes = d.chars().take_while(|c| *c == '#').count();
+    if hashes == 0 || d.len() < 2 + hashes * 2 {
+        return false;
+    }
+    let rest = &d[hashes..];
+    let closing = "#".repeat(hashes);
+    if !rest.starts_with('"') || !rest.ends_with(&closing) || rest.starts_with("\"\"\"") {
+        return false;
+    }
+    let body = &rest[1..rest.len() - 1 - hashes];
+    let interpolation = format!("\\{}(", "#".repeat(hashes));
+    !body.contains(&interpolation) && !body.contains('\n')
 }
 
 fn is_name_path(d: &str) -> bool {
@@ -1400,7 +1422,7 @@ func generic(_ value: Pair<Int>) -> Int { 0 }
 
     #[test]
     fn exports_are_top_level_and_visible() {
-        let src = r#"import Foundation
+        let src = r####"import Foundation
 
 enum ParseError: Error { case empty }
 
@@ -1422,10 +1444,11 @@ let defaultWidth = 8
 public enum Fill { public static let dash = "-" }
 public func pad(_ s: String, width: Int = defaultWidth, fill: String = Fill.dash) -> String { s }
 func fill(_ s: String, fill: String = Fill.dash) -> String { s }
-func join(_ xs: [String], sep: String = ", ", width: Int = 8, neg: Int = -1, big: Int = 0x1_F, on: Bool = true, tag: String? = nil, more: [Int] = [], seen: [String: Int] = [:], k: Double = 1.5e3) -> String { sep }
+func join(_ xs: [String], sep: String = ", ", width: Int = 8, neg: Int = -1, big: Int = 0x1_F, on: Bool = true, tag: String? = nil, more: [Int] = [], seen: [String: Int] = [:], k: Double = 1.5e3, raw: String = #"\"#, rawHashes: String = ##"a"#b"##) -> String { sep }
 func scaled(by k: Double = Double.pi * 2) -> Double { k }
 func greet(_ name: String, note: String = "hi \(defaultWidth)") -> String { note }
-"#;
+func greetRaw(_ name: String, note: String = #"hi \#(defaultWidth)"#) -> String { note }
+"####;
         let out = exports("Sources/Lib/Text.swift", src);
         let got: Vec<(&str, Option<&str>)> = out
             .iter()
@@ -1465,6 +1488,12 @@ func greet(_ name: String, note: String = "hi \(defaultWidth)") -> String { note
                     "greet",
                     Some(
                         "has a default (`\"hi \\(defaultWidth)\"`) that is not a literal, which the wrapper cannot copy"
+                    )
+                ),
+                (
+                    "greetRaw",
+                    Some(
+                        "has a default (`#\"hi \\#(defaultWidth)\"#`) that is not a literal, which the wrapper cannot copy"
                     )
                 ),
             ]
