@@ -807,13 +807,16 @@ pub(crate) fn unit_alias_collisions(
         let Ok(source) = std::fs::read_to_string(root.join(file)) else {
             continue;
         };
+        // One parse serves the aliases, the directives and the exports of this file.
+        let Some(tree) = syntax::parse(&language(), &source) else {
+            continue;
+        };
+        let root = tree.root_node();
         // Only compilation-unit aliases govern every exported signature in this file. A
         // namespace-scoped alias elsewhere in the file must not exempt an unrelated signature
         // from cross-file capture detection.
-        let declared = syntax::parse(&language(), &source)
-            .map(|tree| compilation_unit_non_global_alias_names(tree.root_node(), &source))
-            .unwrap_or_default();
-        for directive in using_directives(&source) {
+        let declared = compilation_unit_non_global_alias_names(root, &source);
+        for directive in using_directives_in(root, &source) {
             let Some(parsed) = parse_using_directive(&directive) else {
                 if let Some((_, name)) = potential_using_alias_name(&directive) {
                     collisions.insert_unit_wide(name);
@@ -836,10 +839,14 @@ pub(crate) fn unit_alias_collisions(
                 }
             }
         }
-        let bridgeable = exports(file, &source)
-            .into_iter()
-            .filter(|function| crate::bridge::js_only_reason(function, &[]).is_none())
-            .collect::<Vec<_>>();
+        let bridgeable = if file.ends_with(".cs") {
+            exports_in(file, root, &source, &HashSet::new())
+        } else {
+            Vec::new()
+        }
+        .into_iter()
+        .filter(|function| crate::bridge::js_only_reason(function, &[]).is_none())
+        .collect::<Vec<_>>();
         sources.push((file, declared, bridgeable));
     }
     // Only an alias needed by a bridgeable export in its declaring file would be copied to the
