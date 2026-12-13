@@ -123,6 +123,53 @@ fn default_forwards_once_and_keeps_no_paths_headers_or_bodies() {
 }
 
 #[test]
+fn capture_preserves_targets_and_ordered_lists_and_strips_connection_fields() {
+    const OK: &str = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+    let root = scratch("request-targets");
+    let out = root.join("cases");
+    let (original, server) = upstream(vec![OK, OK]);
+    let (child, addr) = start(&out, original, 2, true);
+    let raw = concat!(
+        "GET http://127.0.0.1:3000?x=1&url=https://example.test/a HTTP/1.1\r\n",
+        "X-Before: discard\r\nConnection: keep-alive, x-before\r\n",
+        "Accept: text/plain\r\nAccept: application/json\r\n",
+        "cOnNeCtIoN: X-After\r\nACCEPT: text/html\r\nx-after: discard\r\n\r\n",
+    );
+    assert_eq!(request(addr, raw), OK);
+    assert!(request(addr, "GET * HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 400"));
+    assert_eq!(request(addr, "OPTIONS * HTTP/1.1\r\n\r\n"), OK);
+    let result = child.wait_with_output().unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let calls = server.join().unwrap();
+    assert!(calls[0].starts_with("GET /?x=1&url=https://example.test/a HTTP/1.1\r\n"));
+    assert!(calls[0].contains("Accept: text/plain, application/json, text/html\r\n"));
+    assert!(!calls[0].contains("discard"));
+    assert!(calls[1].starts_with("OPTIONS * HTTP/1.1\r\n"));
+
+    let fixture = |n: usize| {
+        let file = out.join(format!("rust/app-cases/http/capture-{n:010}.toml"));
+        std::fs::read_to_string(file)
+            .unwrap()
+            .parse::<toml_edit::DocumentMut>()
+            .unwrap()
+    };
+    let get = fixture(1);
+    assert_eq!(
+        get["request"]["path"].as_str(),
+        Some("/?x=1&url=https://example.test/a")
+    );
+    let headers = get["request"]["headers"].as_table().unwrap();
+    assert_eq!(headers.len(), 1);
+    assert_eq!(
+        headers["Accept"].as_str(),
+        Some("text/plain, application/json, text/html")
+    );
+    let options = fixture(2);
+    assert_eq!(options["request"]["method"].as_str(), Some("OPTIONS"));
+    assert_eq!(options["request"]["path"].as_str(), Some("*"));
+}
+
+#[test]
 fn sensitive_exchanges_and_failed_upstreams_never_become_golden_cases() {
     const OK: &str = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
     let root = scratch("skips");
@@ -131,15 +178,19 @@ fn sensitive_exchanges_and_failed_upstreams_never_become_golden_cases() {
         OK,
         OK,
         OK,
+        OK,
+        OK,
         "HTTP/1.1 200 OK\r\nSet-Cookie: secret\r\nContent-Length: 0\r\n\r\n",
         "HTTP/1.1 200 OK\r\nContent-Length: 14\r\n\r\n{\"token\":\"hi\"}",
         "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 0\r\n\r\n",
         "",
     ]);
-    let (child, addr) = start(&out, original, 7, true);
+    let (child, addr) = start(&out, original, 9, true);
     for msg in [
         "GET /?%74oken=value HTTP/1.1\r\n\r\n",
         "GET / HTTP/1.1\r\nX-API-Key: value\r\n\r\n",
+        "GET / HTTP/1.1\r\nConnection: X-Api-Key\r\nX-API-Key: value\r\n\r\n",
+        "GET / HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n",
         "POST / HTTP/1.1\r\nContent-Length: 14\r\n\r\npassword=value",
         "GET /plain HTTP/1.1\r\n\r\n",
         "GET / HTTP/1.1\r\n\r\n",
@@ -148,12 +199,15 @@ fn sensitive_exchanges_and_failed_upstreams_never_become_golden_cases() {
         assert!(request(addr, msg).starts_with("HTTP/1.1 200"));
     }
     assert!(request(addr, "GET / HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 502"));
-    assert_eq!(server.join().unwrap().len(), 7);
+    let calls = server.join().unwrap();
+    assert_eq!(calls.len(), 9);
+    assert!(!calls[2].contains("value"));
+    assert!(!calls[3].contains("websocket"));
     let result = child.wait_with_output().unwrap();
     assert!(!result.status.success());
     let counts: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(counts["saved"], 0);
-    assert_eq!(counts["skipped"], 6);
+    assert_eq!(counts["skipped"], 8);
     assert_eq!(counts["upstream_errors"], 1);
     assert_eq!(
         std::fs::read_dir(out.join("rust/app-cases/http"))
@@ -163,7 +217,7 @@ fn sensitive_exchanges_and_failed_upstreams_never_become_golden_cases() {
     );
     let trace = std::fs::read_to_string(out.join("trace.jsonl")).unwrap();
     assert!(!trace.contains("value") && !trace.contains("token"));
-    assert_eq!(trace.lines().count(), 7);
+    assert_eq!(trace.lines().count(), 9);
 }
 
 #[test]

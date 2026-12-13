@@ -758,18 +758,30 @@ pub(crate) fn exchange_with<R: TimedRead>(
     Ok((resp, tee.seen))
 }
 
-/// Headers of a client's request that belong to its connection, not to the request.
-const HOP_HEADERS: [&str; 5] = [
-    "connection",
-    "keep-alive",
-    "transfer-encoding",
-    "content-length",
-    "expect",
-];
+/// Split a URI after the scheme. An empty path can still have a query.
+fn split_authority(rest: &str) -> (&str, String) {
+    let (host, target) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
+    let path = if target.starts_with('/') {
+        target.to_string()
+    } else {
+        format!("/{target}")
+    };
+    (host, path)
+}
+
+fn valid_request_target(method: &str, path: &str) -> bool {
+    path.starts_with('/') || (method == "OPTIONS" && path == "*")
+}
+
+pub(crate) struct IncomingRequest {
+    pub(crate) req: Req,
+    /// Check even discarded fields for credentials and upgrades before saving a capture.
+    pub(crate) removed_headers: BTreeMap<String, String>,
+}
 
 /// Reads one request from a client: the head, then a body framed by `Content-Length` or chunked.
 /// A client waiting on `Expect: 100-continue` is told to go on.
-pub(crate) fn read_request<S: TimedRead + Write>(stream: &mut S) -> Result<Req> {
+pub(crate) fn read_request<S: TimedRead + Write>(stream: &mut S) -> Result<IncomingRequest> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
     let header_end = loop {
@@ -790,22 +802,56 @@ pub(crate) fn read_request<S: TimedRead + Write>(stream: &mut S) -> Result<Req> 
         bail!("not an HTTP request: `{line}`");
     };
     let path = match target.split_once("://") {
-        _ if target.starts_with('/') => target,
-        Some((_, rest)) => rest.find('/').map_or("/", |i| &rest[i..]),
-        None => target,
+        Some((_, rest)) if !target.starts_with('/') => split_authority(rest).1,
+        _ => target.to_string(),
     };
-    ensure!(path.starts_with('/'), "not an HTTP request: `{line}`");
-    let mut headers = BTreeMap::new();
+    ensure!(
+        valid_request_target(method, &path),
+        "not an HTTP request: `{line}`"
+    );
+    let mut fields = BTreeMap::<String, (&str, String)>::new();
     let mut framing = BTreeMap::new();
+    let mut nominated = BTreeSet::new();
     for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            let (k, v) = (k.trim(), v.trim().to_string());
-            let lower = k.to_ascii_lowercase();
-            if HOP_HEADERS.contains(&lower.as_str()) {
-                framing.insert(lower, v);
-            } else {
-                headers.insert(k.to_string(), v);
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        let (k, v) = (k.trim(), v.trim());
+        let lower = k.to_ascii_lowercase();
+        match lower.as_str() {
+            "connection" => {
+                nominated.extend(v.split(',').map(|name| name.trim().to_ascii_lowercase()))
             }
+            "keep-alive" => continue,
+            "transfer-encoding" | "content-length" | "expect" => {
+                framing.insert(lower, v);
+            }
+            _ => {
+                // Fixtures have one value per name. Retain the first spelling and
+                // join field lines in wire order, including mixed casing.
+                let separator = if lower == "cookie" { "; " } else { ", " };
+                ensure!(
+                    lower != "host" || !fields.contains_key(&lower),
+                    "multiple Host headers"
+                );
+                fields
+                    .entry(lower)
+                    .and_modify(|(_, value)| {
+                        value.push_str(separator);
+                        value.push_str(v);
+                    })
+                    .or_insert_with(|| (k, v.to_string()));
+            }
+        }
+    }
+    // A Connection line can follow a field it names, or appear on multiple lines.
+    let mut headers = BTreeMap::new();
+    let mut removed_headers = BTreeMap::new();
+    for (lower, (name, value)) in fields {
+        if nominated.contains(&lower) {
+            removed_headers.insert(lower, value);
+        } else {
+            headers.insert(name.to_string(), value);
         }
     }
     if framing
@@ -832,13 +878,16 @@ pub(crate) fn read_request<S: TimedRead + Write>(stream: &mut S) -> Result<Req> 
         Some(bytes) => Req::from_body_bytes(bytes),
         None => (None, None),
     };
-    Ok(Req {
-        method: method.to_string(),
-        path: path.to_string(),
-        headers,
-        body,
-        body_base64,
-        body_file: None,
+    Ok(IncomingRequest {
+        req: Req {
+            method: method.to_string(),
+            path,
+            headers,
+            body,
+            body_base64,
+            body_file: None,
+        },
+        removed_headers,
     })
 }
 
@@ -1726,12 +1775,7 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
         return None;
     }
     let rest = rest.split('#').next()?;
-    let (host, target) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
-    let path = if target.starts_with('/') {
-        target.to_string()
-    } else {
-        format!("/{target}")
-    };
+    let (host, path) = split_authority(rest);
     let host = if host.starts_with('[') {
         host.split_inclusive(']').next().unwrap_or(host)
     } else {
@@ -1808,8 +1852,8 @@ fn read_inputs(path: &Path, repo: &Path) -> Result<Vec<InputRequest>> {
             )
         })?;
         ensure!(
-            input.req.path.starts_with('/'),
-            "{}:{}: `path` must start with /",
+            valid_request_target(&input.req.method, &input.req.path),
+            "{}:{}: `path` must start with / or be * for OPTIONS",
             path.display(),
             n + 1
         );
@@ -3652,7 +3696,7 @@ binary = true
         let mut c = client(
             b"POST /upper?x=1 HTTP/1.1\r\nHost: example.test\r\nContent-Type: text/plain\r\nContent-Length: 5\r\nConnection: keep-alive\r\n\r\nhelloEXTRA",
         );
-        let req = read_request(&mut c).unwrap();
+        let req = read_request(&mut c).unwrap().req;
         assert_eq!(
             (req.method.as_str(), req.path.as_str()),
             ("POST", "/upper?x=1")
@@ -3665,13 +3709,15 @@ binary = true
         let mut c = client(
             b"PUT http://example.test/a HTTP/1.1\r\nTransfer-Encoding: chunked\r\nExpect: 100-continue\r\n\r\n3\r\nab\xff\r\n0\r\n\r\n",
         );
-        let req = read_request(&mut c).unwrap();
+        let req = read_request(&mut c).unwrap().req;
         assert_eq!(req.path, "/a");
         assert_eq!(req.body, None);
         assert_eq!(req.body_bytes().unwrap().unwrap(), b"ab\xff");
         assert!(req.headers.is_empty(), "{req:?}");
         assert_eq!(c.heard, b"HTTP/1.1 100 Continue\r\n\r\n");
-        let req = read_request(&mut client(b"GET / HTTP/1.1\r\n\r\n")).unwrap();
+        let req = read_request(&mut client(b"GET / HTTP/1.1\r\n\r\n"))
+            .unwrap()
+            .req;
         assert_eq!((req.body, req.body_base64), (None, None));
         assert!(read_request(&mut client(b"hello\r\n\r\n")).is_err());
         assert!(
@@ -3683,12 +3729,24 @@ binary = true
     }
 
     #[test]
+    fn absolute_targets_keep_queries_and_repeated_cookies_use_a_cookie_separator() {
+        let mut c =
+            client(b"GET http://example.test?x=1 HTTP/1.1\r\nCookie: a=1\r\ncookie: b=2\r\n\r\n");
+        let req = read_request(&mut c).unwrap().req;
+        assert_eq!(req.path, "/?x=1");
+        assert_eq!(req.headers["Cookie"], "a=1; b=2");
+        assert!(
+            read_request(&mut client(b"GET / HTTP/1.1\r\nHost: a\r\nhost: b\r\n\r\n")).is_err()
+        );
+    }
+
+    #[test]
     fn an_exchange_keeps_the_raw_response_and_the_client_host() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let req = read_request(&mut stream).unwrap();
+            let req = read_request(&mut stream).unwrap().req;
             stream
                 .write_all(b"HTTP/1.1 201 Created\r\nX-Id: 7\r\nContent-Length: 2\r\n\r\nok")
                 .unwrap();

@@ -134,13 +134,18 @@ fn sensitive(text: &str) -> bool {
     .any(|part| text.contains(part))
 }
 
-fn skip_reason(req: &Req, body: &[u8], resp: &Resp) -> Option<&'static str> {
+fn skip_reason(incoming: &http::IncomingRequest, body: &[u8], resp: &Resp) -> Option<&'static str> {
+    let http::IncomingRequest {
+        req,
+        removed_headers,
+    } = incoming;
     if method_name(&req.method) == "OTHER" {
         return Some("unsupported_method");
     }
     if req
         .headers
         .keys()
+        .chain(removed_headers.keys())
         .chain(resp.headers.keys())
         .any(|k| k.eq_ignore_ascii_case("content-encoding") || k.eq_ignore_ascii_case("upgrade"))
         || std::str::from_utf8(body).is_err()
@@ -151,6 +156,7 @@ fn skip_reason(req: &Req, body: &[u8], resp: &Resp) -> Option<&'static str> {
     if req
         .headers
         .iter()
+        .chain(removed_headers.iter())
         .chain(resp.headers.iter())
         .any(|(k, v)| sensitive(k) || sensitive(v))
         || sensitive(&req.path)
@@ -213,12 +219,13 @@ fn forward(
         .checked_add(timeout)
         .context("timeout is too large")?;
     client.set_write_timeout(Some(timeout))?;
-    let Ok(mut req) = http::read_request(&mut Limited::new(&mut *client, deadline)) else {
+    let Ok(mut incoming) = http::read_request(&mut Limited::new(&mut *client, deadline)) else {
         let _ = client.write_all(
             b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
         );
         return Ok(None);
     };
+    let req = &incoming.req;
     let body = req.body_bytes()?.unwrap_or_default();
     let started = Instant::now();
     let mut row = Exchange {
@@ -234,7 +241,7 @@ fn forward(
     let deadline = started
         .checked_add(timeout)
         .context("timeout is too large")?;
-    let response = http::exchange_with(opts.upstream, &req, timeout, |s| Limited::new(s, deadline));
+    let response = http::exchange_with(opts.upstream, req, timeout, |s| Limited::new(s, deadline));
     row.elapsed_ms = started.elapsed().as_millis();
     match response {
         Err(_) => {
@@ -247,11 +254,14 @@ fn forward(
             row.status = Some(resp.status);
             row.response_bytes = Some(resp.body.len());
             row.result = if let Some(cases) = cases {
-                req.headers.retain(|k, _| !k.eq_ignore_ascii_case("host"));
-                if let Some(reason) = skip_reason(&req, &body, &resp) {
+                incoming
+                    .req
+                    .headers
+                    .retain(|k, _| !k.eq_ignore_ascii_case("host"));
+                if let Some(reason) = skip_reason(&incoming, &body, &resp) {
                     reason
                 } else {
-                    row.case = Some(cases.save(index, &req, &resp)?);
+                    row.case = Some(cases.save(index, &incoming.req, &resp)?);
                     "saved"
                 }
             } else {

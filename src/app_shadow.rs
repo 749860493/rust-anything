@@ -250,7 +250,7 @@ pub fn shadow(opts: &ShadowOptions) -> Result<ShadowOutcome> {
         };
         client.set_read_timeout(Some(timeout))?;
         client.set_write_timeout(Some(timeout))?;
-        let Ok(req) = http::read_request(&mut client) else {
+        let Ok(http::IncomingRequest { req, .. }) = http::read_request(&mut client) else {
             let _ = client.write_all(
                 b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
             );
