@@ -23,10 +23,89 @@ pub(crate) const SKIP_DIRS: &[&str] = &["node_modules", "target", "bin", "obj", 
 
 // ---- discovery -------------------------------------------------------------------------------
 
+/// PowerShell source with comments removed: `#` to the end of the line outside a
+/// quoted string, and `<# ... #>` blocks. Newlines are kept so line positions survive.
+fn without_comments(text: &str) -> String {
+    #[derive(Clone, Copy, PartialEq)]
+    enum State {
+        Code,
+        Single,
+        Double,
+        Block,
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut state = State::Code;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match state {
+            State::Code => match c {
+                '#' => {
+                    for n in chars.by_ref() {
+                        if n == '\n' {
+                            out.push('\n');
+                            break;
+                        }
+                    }
+                }
+                '<' if chars.peek() == Some(&'#') => {
+                    chars.next();
+                    state = State::Block;
+                }
+                '\'' => {
+                    out.push(c);
+                    state = State::Single;
+                }
+                '"' => {
+                    out.push(c);
+                    state = State::Double;
+                }
+                _ => out.push(c),
+            },
+            State::Single => {
+                out.push(c);
+                if c == '\'' {
+                    if chars.peek() == Some(&'\'') {
+                        out.push(chars.next().expect("peeked"));
+                    } else {
+                        state = State::Code;
+                    }
+                }
+            }
+            State::Double => {
+                out.push(c);
+                match c {
+                    '`' => {
+                        if let Some(n) = chars.next() {
+                            out.push(n);
+                        }
+                    }
+                    '"' => {
+                        if chars.peek() == Some(&'"') {
+                            out.push(chars.next().expect("peeked"));
+                        } else {
+                            state = State::Code;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            State::Block => {
+                if c == '#' && chars.peek() == Some(&'>') {
+                    chars.next();
+                    state = State::Code;
+                } else if c == '\n' {
+                    out.push('\n');
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The module names a `.psd1` manifest lists under `RequiredModules`, as plain names or
 /// `@{ ModuleName = 'x'; ... }` entries.
 fn required_modules(text: &str) -> Vec<String> {
-    let text = super::without_bom(text);
+    let text = without_comments(&super::without_bom(text));
     static ENTRY: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let entry = ENTRY.get_or_init(|| {
         regex::Regex::new(r#"(?i)ModuleName\s*=\s*['"]([^'"]+)['"]|['"]([^'"]+)['"]"#)
@@ -57,13 +136,9 @@ fn required_modules(text: &str) -> Vec<String> {
             break;
         }
     }
-    let body: String = rest[open..end]
-        .lines()
-        .map(|l| l.split('#').next().unwrap_or(""))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let body = &rest[open..end];
     let mut names = Vec::new();
-    for c in entry.captures_iter(&body) {
+    for c in entry.captures_iter(body) {
         if let Some(name) = c.get(1) {
             names.push(name.as_str().to_string());
         } else if let Some(name) = c.get(2)
@@ -1154,6 +1229,18 @@ mod tests {
     fn a_manifest_names_its_required_modules() {
         let text = "@{\n    ModuleVersion = '1.0'\n    RequiredModules = @('PSReadLine', @{ ModuleName = 'Pester'; ModuleVersion = '5.0' })\n}\n";
         assert_eq!(required_modules(text), ["PSReadLine", "Pester"]);
+    }
+
+    #[test]
+    fn a_commented_manifest_line_does_not_replace_the_real_list() {
+        let text = "@{\n    ModuleVersion = '1.0'\n    # RequiredModules = @('OldModule')\n    <# RequiredModules = @('BlockModule') #>\n    RequiredModules = @('Pester')\n}\n";
+        assert_eq!(required_modules(text), ["Pester"]);
+    }
+
+    #[test]
+    fn a_hash_inside_a_module_name_is_not_a_comment() {
+        let text = "@{\n    ModuleVersion = '1.0'\n    RequiredModules = @('A#B')\n}\n";
+        assert_eq!(required_modules(text), ["A#B"]);
     }
 
     fn local(spec: &str) -> Option<String> {
