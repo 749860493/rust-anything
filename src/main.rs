@@ -2830,7 +2830,12 @@ fn run() -> Result<ExitCode> {
                 node_args: &node_args,
             };
             if let Some(function) = batch_sweep {
-                let report = harness::sweep::run(&bench, &function, batch_sizes.as_deref())?;
+                let report = harness::sweep::run(
+                    &bench,
+                    &function,
+                    batch_sizes.as_deref(),
+                    harness::sweep::Input::Cli,
+                )?;
                 if json {
                     say!("{}", serde_json::to_string_pretty(&report)?);
                 } else {

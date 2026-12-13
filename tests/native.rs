@@ -2915,6 +2915,86 @@ fn batch_sweep_reads_boolean_bytes_including_the_partial_batch() {
 }
 
 #[test]
+fn batch_sweep_validates_the_function_name_before_setup() {
+    let dir = project(
+        "batch-sweep-name",
+        &[(
+            "rust-anything.json",
+            r#"{"schema":"rust-anything/bridge@1","root":".","unit":"check.ts","kind":"napi","crate_name":"check-rs","exports":[]}"#,
+        )],
+    );
+    let bench = |function: &str| {
+        common::cli()
+            .arg("bench")
+            .arg(&*dir)
+            .args(["--batch-sweep", function])
+            .output()
+            .unwrap()
+    };
+
+    let copied = bench("hasAt:text");
+    assert!(!copied.status.success());
+    let error = String::from_utf8_lossy(&copied.stderr);
+    assert!(
+        error.contains("batch sweep takes the function name alone; use --batch-sweep hasAt"),
+        "{error}"
+    );
+    assert!(!error.contains("--batch hasAt:text"), "{error}");
+
+    let dollar = bench("has$At:text");
+    assert!(!dollar.status.success());
+    let error = String::from_utf8_lossy(&dollar.stderr);
+    assert!(
+        error.contains("batch sweep takes the function name alone; use --batch-sweep 'has$At'"),
+        "{error}"
+    );
+
+    let quoted = bench("has'At:text");
+    assert!(!quoted.status.success());
+    let error = String::from_utf8_lossy(&quoted.stderr);
+    assert!(
+        error.contains(r"batch sweep takes the function name alone; use --batch-sweep 'has'\''At'"),
+        "{error}"
+    );
+
+    for blank in [":text", "", " \t "] {
+        let output = bench(blank);
+        assert!(!output.status.success());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            error.contains("--batch-sweep needs a non-empty function name"),
+            "{blank:?}: {error}"
+        );
+        assert!(!error.contains("--batch :"), "{blank:?}: {error}");
+    }
+
+    let missing = bench("hasAt");
+    assert!(!missing.status.success());
+    let error = String::from_utf8_lossy(&missing.stderr);
+    assert!(
+        error.contains("no generated batch for `hasAt`. Add one with `rust-anything refresh"),
+        "{error}"
+    );
+    assert!(
+        error.contains("--batch hasAt:<parameter>` and rebuild"),
+        "{error}"
+    );
+
+    let padded = bench(" hasAt ");
+    assert!(!padded.status.success());
+    let error = String::from_utf8_lossy(&padded.stderr);
+    assert!(
+        error.contains("no generated batch for `hasAt`. Add one with `rust-anything refresh"),
+        "{error}"
+    );
+    assert!(
+        error.contains("--batch hasAt:<parameter>` and rebuild"),
+        "{error}"
+    );
+    assert!(!error.contains("` hasAt `"), "{error}");
+}
+
+#[test]
 fn batch_sweep_checks_real_calls_and_keeps_scalar_evidence_separate() {
     if !common::have("node") {
         return;

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fixed `bench --batch-sweep` accepting batch specifications and printing invalid
+  refresh guidance. Function names are now trimmed and safely quoted in CLI and
+  MCP hints.
 - Fixed `bench --batch-sweep` rejecting matching boolean results from generated
   N-API batches. The sweep now reads bytes 0 and 1 as false and true.
 
