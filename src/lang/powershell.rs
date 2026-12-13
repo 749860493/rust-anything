@@ -33,7 +33,13 @@ fn required_modules(text: &str) -> Vec<String> {
             .expect("valid regex")
     });
     let lower = text.to_ascii_lowercase();
-    let Some(start) = lower.find("requiredmodules") else {
+    let Some(start) = lower
+        .match_indices("requiredmodules")
+        .find_map(|(start, _)| {
+            let line_start = lower[..start].rfind('\n').map_or(0, |at| at + 1);
+            (!lower[line_start..start].trim_start().starts_with('#')).then_some(start)
+        })
+    else {
         return Vec::new();
     };
     let rest = &text[start..];
@@ -1154,6 +1160,16 @@ mod tests {
     fn a_manifest_names_its_required_modules() {
         let text = "@{\n    ModuleVersion = '1.0'\n    RequiredModules = @('PSReadLine', @{ ModuleName = 'Pester'; ModuleVersion = '5.0' })\n}\n";
         assert_eq!(required_modules(text), ["PSReadLine", "Pester"]);
+    }
+
+    #[test]
+    fn a_commented_required_modules_example_is_not_the_manifest_property() {
+        let text =
+            "@{\n    # RequiredModules = @('OldModule')\n    RequiredModules = @('Pester')\n}\n";
+        assert_eq!(required_modules(text), ["Pester"]);
+        let text = "@{ ModuleVersion = '1.0'; RequiredModules = @('Pester') }\n";
+        assert_eq!(required_modules(text), ["Pester"]);
+        assert!(required_modules("@{\n    # RequiredModules = @('OldModule')\n}\n").is_empty());
     }
 
     fn local(spec: &str) -> Option<String> {
