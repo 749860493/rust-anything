@@ -1,0 +1,30 @@
+/// Match a structured Python error returned by a custom batch port. A scalar
+/// "ValueError: ..." cannot reproduce the recorded constructor arguments.
+fn python_error_matches(err: &str, wanted: &str, messages: bool, sort_keys: bool) -> bool {
+    let (Ok(got), Ok(want)) = (
+        serde_json::from_str::<serde_json::Value>(err),
+        serde_json::from_str::<serde_json::Value>(wanted),
+    ) else {
+        return false;
+    };
+    let got = &got["$error"];
+    let want = &want["$error"];
+    let Some(kind) = got["type"].as_str() else {
+        return false;
+    };
+    if kind.rsplit('.').next() != want["type"].as_str().and_then(|s| s.rsplit('.').next())
+        || !got
+            .get("message")
+            .is_some_and(|message| message.is_string() || message.is_object())
+    {
+        return false;
+    }
+    let same = |field: &str| {
+        if sort_keys {
+            got[field] == want[field]
+        } else {
+            got[field].to_string() == want[field].to_string()
+        }
+    };
+    same("args") && (!messages || same("message"))
+}

@@ -592,6 +592,12 @@ enum ExpectedError {
     Typed(String),
     /// Error class and message, under `record --messages`.
     TypedMessage { error_type: String, message: String },
+    /// Structured Python exceptions carry wire-encoded constructor arguments.
+    Python {
+        error: String,
+        messages: bool,
+        sort_keys: bool,
+    },
     /// Go error text plus optional exported sentinel error variable (`errors.Is`).
     Go {
         text: String,
@@ -611,6 +617,7 @@ impl ExpectedError {
     fn display(&self) -> String {
         match self {
             Self::Any => "Err(...)".into(),
+            Self::Python { error, .. } => format!("Err({error})"),
             Self::Typed(ty) => format!("Err({ty}: ...)"),
             Self::TypedMessage {
                 error_type,
@@ -634,6 +641,11 @@ impl ExpectedError {
     fn check_expr(&self, lang: Lang) -> String {
         match self {
             Self::Any => "!is_rust_panic_err(&err)".into(),
+            Self::Python {
+                error,
+                messages,
+                sort_keys,
+            } => format!("python_error_matches(&err, {error:?}, {messages}, {sort_keys})"),
             Self::Typed(ty) => format!(
                 "error_matches_typed({:?}, &err, {:?})",
                 error_lang_tag(lang),
@@ -1032,7 +1044,15 @@ fn build_batch_test_body(
             }
         } else if case.get("error").is_some() {
             *uses_error_check = true;
-            let primary_err = recorded_error_with(case, ctx.lang, ctx.messages, ctx.no_messages);
+            let primary_err = if ctx.lang == Lang::Python && case["error"]["$error"].is_object() {
+                ExpectedError::Python {
+                    error: case["error"].to_string(),
+                    messages: ctx.messages,
+                    sort_keys: ctx.sort_keys,
+                }
+            } else {
+                recorded_error_with(case, ctx.lang, ctx.messages, ctx.no_messages)
+            };
             let mut expected_errors = vec![(primary_err, None)];
             for (err, known_idx) in alts.errors {
                 if !expected_errors.iter().any(|(e, _)| e == &err) {
@@ -1993,6 +2013,11 @@ fn sync_generated_tests(
     source.push_str(COMMON_HELPERS);
     if uses_error_check {
         source.push_str(ERROR_HELPERS);
+        if manifest.language == Lang::Python
+            && cases.iter().any(|case| case["error"]["$error"].is_object())
+        {
+            source.push_str(include_str!("batch_python_error.rs.in"));
+        }
         if manifest.language == Lang::Go {
             let sentinels = crate::codegen_go::sentinel_errors_for(&manifest);
             source.push_str(&format_go_sentinels(&sentinels));
@@ -3756,6 +3781,28 @@ mod tests {
             uses_error_check2 && body2.contains("!is_rust_panic_err(&err)"),
             "legacy untyped recording must keep any non-panic error check:\n{body2}"
         );
+    }
+
+    include!("batch_python_error.rs.in");
+
+    #[test]
+    fn custom_python_batches_preserve_structured_exception_arguments() {
+        let wanted = r#"{"$error":{"type":"ValueError","message":"bad","args":["bad",true]}}"#;
+        assert!(python_error_matches(wanted, wanted, true, false));
+        for other in [
+            "TypeError: wrong".into(),
+            "ValueError: bad".into(),
+            wanted.replace("ValueError", "TypeError"),
+            wanted.replace("true", "1"),
+        ] {
+            assert!(
+                !python_error_matches(&other, wanted, false, false),
+                "{other}"
+            );
+        }
+        let other = wanted.replacen("bad", "different", 1);
+        assert!(python_error_matches(&other, wanted, false, false));
+        assert!(!python_error_matches(&other, wanted, true, false));
     }
 
     #[test]
