@@ -14,7 +14,7 @@ assert.ok(version, 'Cargo.toml must declare a package version')
 
 const platforms = ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64', 'win32-x64']
 
-function fixture(t, missing) {
+function fixture(t, missing = null) {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'npm-packages-'))
   t.after(() => fs.rmSync(temp, { recursive: true, force: true }))
   const binDir = path.join(temp, 'in')
@@ -23,7 +23,7 @@ function fixture(t, missing) {
   fs.mkdirSync(outDir)
   fs.writeFileSync(path.join(outDir, 'previous-package'), 'previous build\n')
   for (const key of platforms) {
-    if (key === missing) continue
+    if (missing === null || key === missing) continue
     const exe = key.startsWith('win32-') ? 'rust-anything.exe' : 'rust-anything'
     const dir = path.join(binDir, `npm-${key}`)
     fs.mkdirSync(dir)
