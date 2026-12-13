@@ -782,8 +782,12 @@ class ParseError(ValueError):
     pass
 class TypeError(Exception):
     pass
+class RuntimeError:
+    pass
 
 def parse(s: str) -> int:
+    if s == "n":
+        raise builtins.RuntimeError(2)
     if s == "}":
         raise ParseError("unexpected }")
     if s == "!":
@@ -801,6 +805,7 @@ def parse(s: str) -> int:
     port_with(
         &dir,
         r##"match s.as_str() {
+            "n" => Err(serde_json::json!({"$error": {"type": "RuntimeError", "message": "2", "args": [2]}}).to_string()),
             "}" => Err("parse.ParseError: unexpected }".into()),
             "!" => Err("parse.TypeError: own type".into()),
             "?" => Err("TypeError: builtin".into()),
@@ -814,23 +819,26 @@ def parse(s: str) -> int:
 {"fn":"parse","args":["!"]}
 {"fn":"parse","args":["?"]}
 {"fn":"parse","args":["#"]}
+{"fn":"parse","args":["n"]}
 {"fn":"parse","args":["ab"]}
 "##,
     );
     assert_eq!(
         (report["passed"].as_u64(), report["failed"].as_u64()),
-        (Some(5), Some(0)),
+        (Some(6), Some(0)),
         "{report:#}"
     );
     let script = r##"
 import sys
 sys.path[:0] = sys.argv[1:]
 import parse_own_error_rs as m, parse
-for arg, cls in [("}", parse.ParseError), ("!", parse.TypeError), ("?", TypeError), ("#", TypeError)]:
+for arg, cls in [("}", parse.ParseError), ("!", parse.TypeError), ("?", TypeError), ("#", TypeError), ("n", RuntimeError)]:
     try:
         m.parse(arg)
     except BaseException as error:
         assert type(error) is cls, error
+        if arg == "n":
+            assert error.args == (2,) and type(error.args[0]) is int
     else:
         assert False, arg
 "##;

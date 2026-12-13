@@ -744,10 +744,13 @@ def error_text(e):
     args = getattr(e, "args", ())
 
     def implied(value):
-        # One argument the message already spells (`ValueError("x")`, `KeyError(key)`,
-        # `KeyError(b"x")`): the plain text form raises the same class with the same value.
+        # A plain message reconstructs one string. Keep ValueError(2)
+        # distinct from ValueError("2") even when the text is identical.
+        # Only the builtin KeyError wrapper parses its key from repr.
+        if cls is not KeyError:
+            return isinstance(value, str) and value == message
         try:
-            return str(value) == message or repr(value) == message
+            return repr(value) == message
         except Exception:  # noqa: BLE001
             return False
 
@@ -1416,6 +1419,16 @@ for args in [("bad",), ("bad", 1)]:
     assert not m.same(a, b, False, True)
 out["bool_args_differ_from_int"] = not m.same(failure(True), failure(1), False)
 out["dropped_args_rejected"] = not m.same(failure(True), {"error": "ValueError: bad"}, False)
+out["kept_args_accepted"] = m.same(failure(2), failure(2), False)
+for kind in [ValueError, TypeError, RuntimeError]:
+    number = m.error_text(kind(2))
+    string = m.error_text(kind("2"))
+    assert number == {"$error": {"type": kind.__name__, "message": "2", "args": [2]}}
+    assert string == f"{kind.__name__}: 2"
+    for compare_messages in (True, False):
+        assert not m.same({"error": number}, {"error": string}, False, compare_messages)
+        assert not m.same({"error": string}, {"error": number}, False, compare_messages)
+out["key_error_keeps_literal_key"] = m.error_text(KeyError(b"x")) == "KeyError: b'x'"
 a, b = failure({"x": 1, "y": 2}), failure({"y": 2, "x": 1})
 out["args_order_policy"] = not m.same(a, b, False) and m.same(a, b, True)
 out["argument_refusal_accepted"] = m.same({"error": "ValueError: x"}, {"error": "TypeError: argument 's': bad"}, False)
