@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -7,72 +8,107 @@ if (!version || !binDirArg || !outDirArg || (mode !== undefined && mode !== '--b
   console.error('usage: node scripts/npm-packages.mjs <version> <binaries dir> <out dir> [--bundle]')
   process.exit(2)
 }
+
 const binDir = path.resolve(binDirArg)
 const outDir = path.resolve(outDirArg)
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
 const cargo = fs.readFileSync(path.join(root, 'Cargo.toml'), 'utf8')
-const cargoVersion = cargo.match(/^version = "(.*)"/m)[1]
+const cargoVersion = cargo.match(/^version = "(.*)"/m)?.[1]
 if (cargoVersion !== version) {
-  console.error(`version ${version} does not match Cargo.toml ${cargoVersion}`)
+  console.error(`version ${version} does not match Cargo.toml ${cargoVersion ?? 'missing'}`)
   process.exit(1)
 }
 
 const platforms = ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64', 'win32-x64']
-
-fs.rmSync(outDir, { recursive: true, force: true })
-const mainDir = path.join(outDir, 'rust-anything')
-fs.cpSync(path.join(root, 'npm/rust-anything'), mainDir, { recursive: true })
-const main = JSON.parse(fs.readFileSync(path.join(mainDir, 'package.json'), 'utf8'))
-main.version = version
-const bundle = mode === '--bundle'
-if (bundle) {
-  delete main.optionalDependencies
-  main.files.push('binaries')
-} else {
-  main.optionalDependencies = {}
-}
-
-const dirs = []
-for (const key of platforms) {
-  const [os, cpu] = key.split('-')
+const inputs = platforms.map((key) => {
+  const os = key.split('-')[0]
   const exe = os === 'win32' ? 'rust-anything.exe' : 'rust-anything'
-  const from = path.join(binDir, `npm-${key}`, exe)
-  if (!fs.existsSync(from)) {
+  return { key, exe, from: path.join(binDir, `npm-${key}`, exe) }
+})
+
+for (const { key, from } of inputs) {
+  if (!fs.existsSync(from) || !fs.statSync(from).isFile()) {
     console.error(`missing binary for ${key}: ${from}`)
     process.exit(1)
   }
-  const name = `rust-anything-${key}`
-  const dir = bundle ? path.join(mainDir, 'binaries', key) : path.join(outDir, name)
-  fs.mkdirSync(dir, { recursive: true })
-  fs.copyFileSync(from, path.join(dir, exe))
-  fs.chmodSync(path.join(dir, exe), 0o755)
-  if (bundle) continue
-  for (const f of ['LICENSE-MIT']) fs.copyFileSync(path.join(root, f), path.join(dir, f))
-  const pkg = {
-    name,
-    version,
-    description: `The ${key} binary of rust-anything. Install rust-anything instead: it picks this package for you.`,
-    license: main.license,
-    repository: main.repository,
-    homepage: main.homepage,
-    author: main.author,
-    os: [os],
-    cpu: [cpu],
-    files: [exe, 'LICENSE-MIT'],
-  }
-  if (os === 'linux') pkg.libc = ['glibc']
-  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify(pkg, null, 2) + '\n')
-  fs.writeFileSync(
-    path.join(dir, 'README.md'),
-    `# ${name}\n\nThe ${key} binary of [rust-anything](https://github.com/erkamyaman/rust-anything). ` +
-      'Install `rust-anything` instead; npm installs the package for your platform.\n',
-  )
-  main.optionalDependencies[name] = version
-  dirs.push(dir)
 }
 
-fs.writeFileSync(path.join(mainDir, 'package.json'), JSON.stringify(main, null, 2) + '\n')
-fs.copyFileSync(path.join(root, 'README.md'), path.join(mainDir, 'README.md'))
-for (const f of ['LICENSE-MIT']) fs.copyFileSync(path.join(root, f), path.join(mainDir, f))
+const bundle = mode === '--bundle'
+const parentDir = path.dirname(outDir)
+fs.mkdirSync(parentDir, { recursive: true })
+const stageRoot = fs.mkdtempSync(path.join(parentDir, `. ${path.basename(outDir)}-`.replace('. ', '.')))
+const stageDir = path.join(stageRoot, path.basename(outDir))
+const mainDir = path.join(stageDir, 'rust-anything')
+let backupDir
 
-for (const dir of [...dirs, mainDir]) console.log(dir)
+try {
+  fs.mkdirSync(mainDir, { recursive: true })
+  fs.cpSync(path.join(root, 'npm/rust-anything'), mainDir, { recursive: true })
+  const main = JSON.parse(fs.readFileSync(path.join(mainDir, 'package.json'), 'utf8'))
+  main.version = version
+  if (bundle) {
+    delete main.optionalDependencies
+    main.files.push('binaries')
+  } else {
+    main.optionalDependencies = {}
+  }
+
+  for (const { key, exe, from } of inputs) {
+    const [platform, cpu] = key.split('-')
+    const name = `rust-anything-${key}`
+    const dir = bundle ? path.join(mainDir, 'binaries', key) : path.join(stageDir, name)
+    fs.mkdirSync(dir, { recursive: true })
+    fs.copyFileSync(from, path.join(dir, exe))
+    fs.chmodSync(path.join(dir, exe), 0o755)
+    if (bundle) continue
+
+    fs.copyFileSync(path.join(root, 'LICENSE-MIT'), path.join(dir, 'LICENSE-MIT'))
+    const pkg = {
+      name,
+      version,
+      description: `The ${key} binary of rust-anything. Install rust-anything instead: it picks this package for you.`,
+      license: main.license,
+      repository: main.repository,
+      homepage: main.homepage,
+      author: main.author,
+      os: [platform],
+      cpu: [cpu],
+      files: [exe, 'LICENSE-MIT'],
+    }
+    if (platform === 'linux') pkg.libc = ['glibc']
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify(pkg, null, 2) + '\n')
+    fs.writeFileSync(
+      path.join(dir, 'README.md'),
+      `# ${name}\n\nThe ${key} binary of [rust-anything](https://github.com/erkamyaman/rust-anything). ` +
+        'Install `rust-anything` instead; npm installs the package for your platform.\n',
+    )
+    main.optionalDependencies[name] = version
+  }
+
+  fs.writeFileSync(path.join(mainDir, 'package.json'), JSON.stringify(main, null, 2) + '\n')
+  fs.copyFileSync(path.join(root, 'README.md'), path.join(mainDir, 'README.md'))
+  fs.copyFileSync(path.join(root, 'LICENSE-MIT'), path.join(mainDir, 'LICENSE-MIT'))
+
+  if (fs.existsSync(outDir)) {
+    backupDir = path.join(parentDir, `.${path.basename(outDir)}-backup-${process.pid}-${Date.now()}`)
+    fs.renameSync(outDir, backupDir)
+  }
+  try {
+    fs.renameSync(stageDir, outDir)
+  } catch (error) {
+    if (backupDir) fs.renameSync(backupDir, outDir)
+    throw error
+  }
+  if (backupDir) {
+    try {
+      fs.rmSync(backupDir, { recursive: true, force: true })
+    } catch (error) {
+      console.error(`could not remove previous output at ${backupDir}: ${error.message}`)
+    }
+  }
+
+  // The release workflow captures stdout as the single directory passed to npm pack.
+  console.log(path.join(outDir, 'rust-anything'))
+} finally {
+  fs.rmSync(stageRoot, { recursive: true, force: true })
+}
