@@ -3362,7 +3362,8 @@ pub(crate) enum WorkspaceMembership {
 }
 
 /// Reuse the bridge's member glob matching when inspecting Cargo inputs.
-/// An exact member declaration wins over excludes, unlike a glob match.
+/// A literal member prefix overrides exclusions. Descendants still need a
+/// matching member entry to be listed, or a dependency to join implicitly.
 pub(crate) fn workspace_membership(
     workspace: &dyn toml_edit::TableLike,
     relative: &Path,
@@ -3384,13 +3385,11 @@ pub(crate) fn workspace_membership(
             .filter(|p| !p.is_empty() && *p != ".")
             .collect()
     }
-    if listed("members").any(|m| parts(m) == relative) {
-        return WorkspaceMembership::Listed;
-    }
-    if listed("exclude").any(|e| {
-        let prefix = parts(e);
+    let is_prefix = |entry: &str| {
+        let prefix = parts(entry);
         prefix.len() <= relative.len() && relative[..prefix.len()] == prefix
-    }) {
+    };
+    if listed("exclude").any(is_prefix) && !listed("members").any(is_prefix) {
         return WorkspaceMembership::Excluded;
     }
     if listed("members").any(|m| path_glob(&parts(m), &relative)) {
@@ -4005,6 +4004,20 @@ mod tests {
             "{out}"
         );
         assert_eq!(with_rayon(&manifest, out.clone()).unwrap(), out);
+    }
+
+    #[test]
+    fn a_literal_member_prefix_prevents_exclusion_without_listing_the_child() {
+        use WorkspaceMembership::*;
+        let doc = "[workspace]\nmembers = ['crates/parent']\n\
+                   exclude = ['crates/parent/nested', 'crates/parent2/nested']"
+            .parse::<toml_edit::DocumentMut>()
+            .unwrap();
+        let workspace = doc["workspace"].as_table_like().unwrap();
+        let membership = |path: &str| workspace_membership(workspace, Path::new(path));
+        assert!(membership("crates/parent") == Listed);
+        assert!(membership("crates/parent/nested") == Unlisted);
+        assert!(membership("crates/parent2/nested") == Excluded);
     }
 
     #[test]

@@ -1360,11 +1360,12 @@ pub(crate) fn install_dated(
     crate_dir: &Path,
     started: std::time::SystemTime,
 ) -> Result<()> {
+    let finished = std::time::SystemTime::now();
     let locked =
         std::fs::metadata(crate::gate::cargo_lockfile(crate_dir)?).and_then(|m| m.modified());
     let dated = match locked {
-        Ok(at) if at > started => at,
-        _ => started,
+        Ok(at) if at > started && at <= finished => at,
+        _ => started.min(finished),
     };
     copy_dated(built, dest, dated)
 }
@@ -1589,23 +1590,8 @@ fn crate_sources(
     let dir = key.as_path();
     out.extend(["Cargo.toml", "Cargo.lock"].map(|f| dir.join(f)));
     let mut sources = walkdir_rs(&dir.join("src"))?;
-    sources.retain(|p| p.extension().is_some_and(|e| e == "rs"));
     let manifest = crate::gate::cargo_manifest(dir)?;
-    let build = manifest
-        .as_ref()
-        .and_then(|doc| doc.get("package")?.get("build")?.as_str());
-    let lib = manifest
-        .as_ref()
-        .and_then(|doc| doc.get("lib")?.get("path")?.as_str());
-    for path in [Some(build.unwrap_or("build.rs")), lib]
-        .into_iter()
-        .flatten()
-    {
-        let path = dir.join(path);
-        if path.is_file() {
-            sources.push(path);
-        }
-    }
+    crate::gate::cargo_sources(dir, manifest.as_ref(), &mut sources)?;
     crate::gate::collect_includes(dir, sources, out, remaining)?;
     let Some(manifest) = manifest else {
         return Ok(());
@@ -1636,10 +1622,20 @@ fn walkdir_rs(dir: &Path) -> Result<Vec<PathBuf>> {
             continue;
         }
         for entry in std::fs::read_dir(dir)? {
-            let path = entry?.path();
-            if path.metadata()?.is_dir() {
+            let entry = entry?;
+            let path = entry.path();
+            let mut kind = entry.file_type()?;
+            let rust = path.extension().is_some_and(|e| e == "rs");
+            if kind.is_symlink() {
+                match path.metadata() {
+                    Ok(meta) => kind = meta.file_type(),
+                    Err(e) if !rust && e.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            if kind.is_dir() {
                 stack.push(path);
-            } else {
+            } else if rust {
                 out.push(path);
             }
         }
@@ -1840,9 +1836,7 @@ fn build_unit(crate_dir: &Path) -> Result<PathBuf> {
             )
             .map_err(explain_wasm_target)?;
             // wasm-bindgen's CLI must match the crate's wasm-bindgen version exactly.
-            let lock = std::fs::read_to_string(crate::gate::cargo_lockfile(crate_dir)?)?;
-            let wanted = locked_version(&lock, "wasm-bindgen")
-                .context("wasm-bindgen missing from Cargo.lock")?;
+            let wanted = wasm_bindgen_for_build(crate_dir)?;
             if let Some(mismatch) =
                 wasm_bindgen_mismatch(&wanted, wasm_bindgen_version().as_deref())
             {
@@ -3294,20 +3288,87 @@ fn ruby_closure(root: &Path, files: Vec<PathBuf>) -> Vec<PathBuf> {
     })
 }
 
-/// The version of `package` in a Cargo.lock.
-pub(crate) fn locked_version(lock: &str, package: &str) -> Option<String> {
-    let mut lines = lock.lines();
-    while let Some(line) = lines.next() {
-        if line.trim() == format!("name = \"{package}\"") {
-            let version = lines
-                .next()?
-                .trim()
-                .strip_prefix("version = \"")?
-                .strip_suffix('"')?;
-            return Some(version.to_string());
-        }
+/// Static fast path shared with doctor and preflight. A workspace pin alone
+/// says nothing about whether this member actually uses wasm-bindgen.
+pub(crate) fn locked_wasm_bindgen(crate_dir: &Path) -> Option<String> {
+    let doc = crate::gate::cargo_manifest(crate_dir).ok()??;
+    let dep = doc.get("dependencies")?.get("wasm-bindgen")?;
+    if dep.get("package").is_some()
+        || dep.get("workspace").is_some()
+        || dep.get("optional").and_then(|v| v.as_bool()) == Some(true)
+    {
+        return None;
     }
-    None
+    let lock = std::fs::read_to_string(crate::gate::cargo_lockfile(crate_dir).ok()?).ok()?;
+    let lock = lock.parse::<toml_edit::DocumentMut>().ok()?;
+    let packages = lock.get("package")?.as_array_of_tables()?;
+    let name = doc.get("package")?.get("name")?.as_str()?;
+    let member = packages.iter().find(|p| {
+        !p.contains_key("source") && p.get("name").and_then(|v| v.as_str()) == Some(name)
+    })?;
+    let deps = member.get("dependencies")?.as_array()?;
+    if !deps.iter().any(|d| d.as_str() == Some("wasm-bindgen")) {
+        return None;
+    }
+    let mut pins = packages
+        .iter()
+        .filter(|p| p.get("name").and_then(|n| n.as_str()) == Some("wasm-bindgen"));
+    let version = pins.next()?.get("version")?.as_str()?;
+    pins.next().is_none().then(|| version.to_owned())
+}
+
+/// Cargo.lock combines all members, targets and dependency kinds. Only the
+/// build needs to disambiguate these, using the same target without updating
+/// the lock or accessing the network.
+fn wasm_bindgen_for_build(crate_dir: &Path) -> Result<String> {
+    if let Some(pin) = locked_wasm_bindgen(crate_dir) {
+        return Ok(pin);
+    }
+    let doc = crate::gate::cargo_manifest(crate_dir)?.context("missing Cargo.toml")?;
+    let member = doc
+        .get("package")
+        .and_then(|p| p.get("name"))
+        .and_then(|n| n.as_str())
+        .context("missing package.name for wasm-bindgen version check")?;
+    let out = crate::process::output(
+        Command::new("cargo")
+            .args([
+                "tree", "--frozen", "--color", "never", "--prefix", "none", "--format", "{p}",
+            ])
+            .args([
+                "--target",
+                "wasm32-unknown-unknown",
+                "--edges",
+                "normal,no-proc-macro",
+            ])
+            .args(["--package", member, "--manifest-path"])
+            .arg(crate_dir.join("Cargo.toml")),
+        crate::process::QUICK,
+    )?;
+    anyhow::ensure!(
+        out.success(),
+        "cannot resolve the locked wasm-bindgen version for {member}: {}",
+        out.stderr_text().trim()
+    );
+    let tree = out.stdout_text();
+    // The process runner bounds captured output. Never trust a truncated tree.
+    anyhow::ensure!(
+        tree.starts_with(&format!("{member} v")),
+        "incomplete Cargo dependency tree for {member}"
+    );
+    let mut versions = tree.lines().filter_map(|line| {
+        line.strip_prefix("wasm-bindgen v")?
+            .split_whitespace()
+            .next()
+    });
+    let version = versions
+        .next()
+        .with_context(|| format!("no wasm-bindgen in the locked Wasm dependencies of {member}"))?;
+    anyhow::ensure!(
+        versions.all(|v| v == version),
+        "multiple wasm-bindgen versions in the locked Wasm dependencies of {member}"
+    );
+    Ok(version.to_owned())
 }
 
 /// Deterministic inputs for one function: edge cases first, then seeded random mixes.
@@ -6276,6 +6337,27 @@ done"#;
     }
 
     #[test]
+    #[cfg(unix)]
+    fn missing_link_targets_matter_for_sources_and_includes_only() {
+        use std::{fs, os::unix::fs::symlink};
+        let scratch = super::Scratch(crate::app::temp_dir("source-links").unwrap());
+        let root = scratch.path();
+        fs::create_dir(root.join("src")).unwrap();
+        let lib = root.join("src/lib.rs");
+        fs::write(&lib, "").unwrap();
+        symlink("absent", root.join("src/assets")).unwrap();
+        let built = root.join("probe.node");
+        fs::write(&built, "").unwrap();
+        let check = || super::check_freshness(root, &built);
+        assert!(!check().unwrap());
+        fs::write(&lib, r#"const TABLE: &[u8] = include_bytes!("assets");"#).unwrap();
+        assert!(check().is_err());
+        fs::write(&lib, "").unwrap();
+        symlink("absent", root.join("src/module.rs")).unwrap();
+        assert!(check().is_err());
+    }
+
+    #[test]
     fn editing_only_a_local_cargo_override_invalidates_the_build_and_receipts() {
         use std::fs;
         use std::time::{Duration, SystemTime};
@@ -7739,6 +7821,82 @@ mod unknown_name_tests {
 #[cfg(test)]
 mod libnode_tests {
     use super::*;
+
+    #[test]
+    fn wasm_bindgen_uses_the_selected_members_locked_wasm_graph() {
+        use std::fs;
+        let scratch = Scratch(crate::app::temp_dir("wasm-pins").unwrap());
+        let root = scratch.path();
+        let package = |dir: &str, name: &str, version: &str, deps: &str| {
+            let path = root.join(dir);
+            fs::create_dir_all(path.join("src")).unwrap();
+            fs::write(path.join("src/lib.rs"), "").unwrap();
+            fs::write(
+                path.join("Cargo.toml"),
+                format!("[package]\nname='{name}'\nversion='{version}'\nedition='2021'\n{deps}"),
+            )
+            .unwrap();
+            path
+        };
+        package("old", "wasm-bindgen", "0.2.1", "");
+        package("new", "wasm-bindgen", "0.2.2", "");
+        let older = "[dependencies]\nwasm-bindgen={path='../old'}";
+        let newer = "[dependencies]\nwasm-bindgen={path='../new'}";
+        let sibling = package("sibling", "sibling", "0.1.0", older);
+        let unit = package("unit", "unit", "0.1.0", newer);
+        let caller = package(
+            "caller",
+            "caller",
+            "0.1.0",
+            "[dependencies]\nunit={path='../unit'}\n[dev-dependencies]\nsibling={path='../sibling'}",
+        );
+        let both = package(
+            "both",
+            "both",
+            "0.1.0",
+            "[dependencies]\nunit={path='../unit'}\nsibling={path='../sibling'}",
+        );
+        let unused = package("unused", "unused", "0.1.0", "");
+        fs::write(root.join("Cargo.toml"), "[workspace]\nmembers=['unit','sibling','caller','both','unused']\nexclude=['old','new']\nresolver='2'\n").unwrap();
+        assert!(
+            Command::new("cargo")
+                .args(["generate-lockfile", "--offline", "--quiet"])
+                .current_dir(root)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(locked_wasm_bindgen(&unit).is_none());
+        assert_eq!(wasm_bindgen_for_build(&unit).unwrap(), "0.2.2");
+        assert_eq!(wasm_bindgen_for_build(&sibling).unwrap(), "0.2.1");
+        assert_eq!(wasm_bindgen_for_build(&caller).unwrap(), "0.2.2");
+        assert!(
+            wasm_bindgen_for_build(&both)
+                .unwrap_err()
+                .to_string()
+                .contains("multiple wasm-bindgen")
+        );
+        assert!(
+            wasm_bindgen_for_build(&unused)
+                .unwrap_err()
+                .to_string()
+                .contains("no wasm-bindgen")
+        );
+
+        // A unique direct pin is also suitable for doctor and preflight.
+        let standalone = package(
+            "standalone",
+            "standalone",
+            "0.1.0",
+            &format!("[workspace]\n{newer}"),
+        );
+        let lock = standalone.join("Cargo.lock");
+        let pin = "[[package]]\nname='wasm-bindgen'\nversion='0.2.2'\n";
+        fs::write(&lock, pin).unwrap();
+        assert!(locked_wasm_bindgen(&standalone).is_none());
+        fs::write(&lock, format!("{pin}[[package]]\nname='standalone'\nversion='0.1.0'\ndependencies=['wasm-bindgen']\n")).unwrap();
+        assert_eq!(locked_wasm_bindgen(&standalone).as_deref(), Some("0.2.2"));
+    }
 
     #[test]
     fn a_napi_build_without_libnode_gets_the_way_out() {

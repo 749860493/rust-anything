@@ -3647,6 +3647,32 @@ pub(crate) fn cargo_manifest(dir: &Path) -> Result<Option<toml_edit::DocumentMut
     }
 }
 
+/// Use the same entry files for freshness and fingerprints. A leftover
+/// build.rs is not compiled when the package disables or replaces it.
+pub(crate) fn cargo_sources(
+    dir: &Path,
+    manifest: Option<&toml_edit::DocumentMut>,
+    sources: &mut Vec<PathBuf>,
+) -> Result<()> {
+    let setting = manifest.and_then(|doc| doc.get("package")?.get("build"));
+    let default = dir.join("build.rs");
+    let script = match setting {
+        Some(value) if value.as_bool() == Some(false) => None,
+        Some(value) if value.is_str() => value.as_str().map(|s| dir.join(s)),
+        _ => Some(default.clone()),
+    };
+    if script.as_ref() != Some(&default) {
+        sources.retain(|path| path != &default);
+    }
+    let lib = manifest.and_then(|doc| doc.get("lib")?.get("path")?.as_str());
+    for path in script.into_iter().chain(lib.map(|s| dir.join(s))) {
+        if path.try_exists()? || path.is_symlink() {
+            sources.push(path);
+        }
+    }
+    Ok(())
+}
+
 fn inherited(entry: &toml_edit::Item) -> bool {
     entry.get("workspace").and_then(|v| v.as_bool()) == Some(true)
 }
@@ -4038,7 +4064,10 @@ pub(crate) fn collect_includes(
                 }
                 data.insert(target.clone());
             } else {
-                anyhow::ensure!(!target.try_exists()?, "ambiguous Rust include path");
+                anyhow::ensure!(
+                    !target.try_exists()? && !target.is_symlink() && !path.is_symlink(),
+                    "ambiguous or dangling Rust include path"
+                );
             }
             files.push(target);
         }
@@ -4079,6 +4108,7 @@ pub(crate) fn evidence_sources(dir: &Path) -> Result<Vec<PathBuf>> {
         files.push(manifest);
         files.push(root.join("Cargo.lock"));
         let mut sources = walk_rs(&root);
+        cargo_sources(&root, Some(&doc), &mut sources)?;
         if dir != root && dir.starts_with(&root) {
             sources.retain(|f| !f.starts_with(dir));
         }
@@ -5168,6 +5198,52 @@ mod tests {
     }
 
     #[test]
+    fn build_inputs_follow_the_active_script_only() {
+        use std::fs;
+        let scratch =
+            crate::harness::Scratch(crate::app::temp_dir("build-script-setting").unwrap());
+        let root = scratch.path();
+        let manifest = |setting: &str| {
+            fs::write(
+                root.join("Cargo.toml"),
+                format!("[package]\nname='script'\nversion='0.1.0'\n{setting}\n"),
+            )
+            .unwrap()
+        };
+        let default = root.join("build.rs");
+        fs::write(
+            &default,
+            r#"macro_rules! load { () => { include_str!("table") }; }"#,
+        )
+        .unwrap();
+        let built = root.join("probe.node");
+        fs::write(&built, "").unwrap();
+        let inspect = || crate::harness::check_freshness(root, &built);
+        let id = || crate::state::gate_source_id(root, false);
+        for setting in ["", "build=true"] {
+            manifest(setting);
+            assert!(inspect().is_err());
+            assert!(id().is_err());
+        }
+        manifest("build=false");
+        let original = id().unwrap();
+        fs::write(&default, "include!(").unwrap();
+        assert_eq!(id().unwrap(), original);
+        assert!(inspect().is_ok());
+        fs::write(
+            root.join("compile.in"),
+            r#"fn main(){print!("{}",include_str!("table"));}"#,
+        )
+        .unwrap();
+        fs::write(root.join("table"), "one").unwrap();
+        manifest("build='compile.in'");
+        let original = id().unwrap();
+        fs::write(root.join("table"), "two").unwrap();
+        assert_ne!(original, id().unwrap());
+        assert!(inspect().is_ok());
+    }
+
+    #[test]
     fn first_gate_excludes_only_the_new_workspace_lockfile() {
         use std::fs;
         let scratch = crate::harness::Scratch(crate::app::temp_dir("gate-lockfile").unwrap());
@@ -5192,6 +5268,18 @@ mod tests {
         fs::write(root.join("linked"), b"compiled").unwrap();
         crate::harness::install_dated(&root.join("linked"), &built, &member, started).unwrap();
         assert!(!crate::harness::sources_newer_than(&member, &built));
+        // Clock skew on a restored lockfile must not move the artifact into
+        // the future and hide edits made after this build.
+        let future = std::time::SystemTime::now() + std::time::Duration::from_secs(300);
+        fs::File::options()
+            .write(true)
+            .open(&lock)
+            .unwrap()
+            .set_modified(future)
+            .unwrap();
+        crate::harness::install_dated(&root.join("linked"), &built, &member, started).unwrap();
+        assert!(built.metadata().unwrap().modified().unwrap() <= std::time::SystemTime::now());
+        assert!(crate::harness::sources_newer_than(&member, &built));
         let later = inputs(true);
         fs::write(&lock, "version = 4\n").unwrap();
         assert_ne!(later, inputs(true));

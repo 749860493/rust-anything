@@ -232,11 +232,12 @@ fn a_replay_is_bound_to_the_inputs_build_and_local_dependency() {
     assert_eq!(inspect()["gate"]["status"], "current");
     // The compiler chooses an include path at a macro's call site. A failed
     // scan must never silently fall back to the .rs files alone.
-    let generated = unit.join("src/generated.rs");
+    let port = unit.join("src/port.rs");
+    let saved_port = std::fs::read_to_string(&port).unwrap();
     std::fs::write(
-        &generated,
+        &port,
         r#"macro_rules! text { () => { include_str!("../data.txt") }; }
-           pub const TEXT: &str = text!();"#,
+           pub fn add(a:f64,b:f64)->Result<f64,String>{ Ok(a+b+text!().parse::<f64>().unwrap()) }"#,
     )
     .unwrap();
     common::mark_built(&unit);
@@ -253,7 +254,7 @@ fn a_replay_is_bound_to_the_inputs_build_and_local_dependency() {
     );
     run(&unit, "diff", &["--module", loader.to_str().unwrap()], 0);
     assert_ne!(inspect()["replay"]["status"], "current");
-    std::fs::remove_file(generated).unwrap();
+    std::fs::write(&port, saved_port).unwrap();
     std::fs::write(&data, "0").unwrap();
     common::mark_built(&unit);
     let gap = run(&unit, "next", &["--interval", "add:0:0:100"], 0);

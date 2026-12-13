@@ -193,7 +193,6 @@ fn inputs_id(dir: &Path, manifest: &crate::bridge::Manifest) -> anyhow::Result<S
     sources.extend(
         [
             "Cargo.lock",
-            "build.rs",
             "index.cjs",
             "index.js",
             "index.mjs",
