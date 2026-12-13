@@ -2902,6 +2902,11 @@ fn bridge_selected(opts: &Options, batch_flag: &str, function: Option<&str>) -> 
             }
         }
     }
+    let mut go_exports = crate::lang::go::package_exports(
+        go_package_texts
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.as_str(), true)),
+    );
     // The files of a unit share barrels and workspace packages: parse each once.
     let mut type_cache = TypeCache::default();
     for file in &unit.files {
@@ -2930,44 +2935,14 @@ fn bridge_selected(opts: &Options, batch_flag: &str, function: Option<&str>) -> 
                     Vec::new(),
                 )
             } else if lang == crate::lang::Lang::Go {
-                // A struct in `types.go` is visible to a function in `api.go`.
-                let dir = file.rsplit_once('/').map_or("", |(d, _)| d);
-                let others: Vec<&str> = go_package_texts
-                    .iter()
-                    .filter(|(path, _)| {
-                        **path != file && path.rsplit_once('/').map_or("", |(d, _)| d) == dir
-                    })
-                    .map(|(_, text)| text.as_str())
-                    .collect();
-                (
-                    crate::lang::go::exports_with_sources(file, &text, &others),
-                    Vec::new(),
-                )
+                (go_exports.remove(file).unwrap_or_default(), Vec::new())
             } else {
                 crate::lang::exports(lang, file, &text)
             };
             if lang == crate::lang::Lang::Php {
                 php_functions.extend(functions);
             } else {
-                foreign.extend(functions.iter().cloned());
-                for f in functions {
-                    // The overloads of one name (Java, Kotlin, C#) stay in the original together:
-                    // one name in one file, not two exports that would replace each other, whether
-                    // they stay for being overloaded or because `--keep` names them.
-                    let overload = f.blocker.as_deref() == Some(crate::lang::OVERLOADED);
-                    match keep_reason(&opts.keep, &f.name).or_else(|| js_only_reason(&f, &[])) {
-                        Some(_)
-                            if overload
-                                && !kept_overloads.insert((f.name.clone(), f.file.clone())) => {}
-                        Some(reason) => js_only.push(JsOnly {
-                            name: f.name,
-                            file: f.file,
-                            line: f.line,
-                            reason,
-                        }),
-                        None => exports.push(f),
-                    }
-                }
+                foreign.extend(functions);
             }
             for class in foreign_classes {
                 match keep_reason(&opts.keep, &class.name)
@@ -3024,7 +2999,29 @@ fn bridge_selected(opts: &Options, batch_flag: &str, function: Option<&str>) -> 
             }
         }
     }
+    // Java's nested methods can share a wire name with a top-level export in
+    // another file. Resolve all receivers before deciding which methods stay.
+    if lang == crate::lang::Lang::Java {
+        crate::lang::java::qualify_clashing_methods(&mut foreign);
+    }
+    for f in foreign.iter().cloned() {
+        // The overloads of one name (Java, Kotlin, C#) stay in the original together:
+        // one name in one file, not two exports that would replace each other, whether
+        // they stay for being overloaded or because `--keep` names them.
+        let overload = f.blocker.as_deref() == Some(crate::lang::OVERLOADED);
+        match keep_reason(&opts.keep, &f.name).or_else(|| js_only_reason(&f, &[])) {
+            Some(_) if overload && !kept_overloads.insert((f.name.clone(), f.file.clone())) => {}
+            Some(reason) => js_only.push(JsOnly {
+                name: f.name,
+                file: f.file,
+                line: f.line,
+                reason,
+            }),
+            None => exports.push(f),
+        }
+    }
     if lang == crate::lang::Lang::Php {
+        crate::lang::php::resolve_unit_readers(&root, &mut php_functions);
         crate::lang::php::qualify_clashing_methods(&mut php_functions);
         foreign.extend(php_functions.iter().cloned());
         // A PHP class lives in one file: its methods get their reasons together, so one method

@@ -1005,6 +1005,24 @@ pub fn blank(lang: Lang, code: &str) -> String {
             i += 1;
         }
     }
+    // Only a Ruby global-variable token denotes shared state. A dollar in a
+    // regexp such as /x$/ is an anchor, including inside a percent regexp.
+    if lang == Lang::Ruby
+        && out.contains(&b'$')
+        && let Some(tree) = super::syntax::parse(&tree_sitter_ruby::LANGUAGE.into(), code)
+    {
+        let mut globals = std::collections::HashSet::new();
+        super::syntax::walk(tree.root_node(), |n| {
+            if n.kind() == "global_variable" {
+                globals.extend(n.byte_range());
+            }
+        });
+        for (at, ch) in out.iter_mut().enumerate() {
+            if *ch == b'$' && !globals.contains(&at) {
+                *ch = b' ';
+            }
+        }
+    }
     String::from_utf8_lossy(&out).into_owned()
 }
 
@@ -1325,7 +1343,7 @@ fn call_args(rest: &str) -> Option<&str> {
 /// between the name and `(` (e.g. `getenv ('HOME')`, `time (NULL)`). A call of
 /// `NOW_WITHOUT_ARGUMENTS` that passes an argument is not one.
 fn find_all<'a>(lang: Lang, hay: &'a str, needle: &'a str) -> impl Iterator<Item = usize> + 'a {
-    find_all_in_prefix(lang, hay, needle, hay.len())
+    find_all_in_prefix(lang, hay, needle, hay.len(), true)
 }
 
 /// Match names in the prefix, allowing their arguments to continue beyond it.
@@ -1334,6 +1352,7 @@ fn find_all_in_prefix<'a>(
     hay: &'a str,
     needle: &'a str,
     prefix_len: usize,
+    exempt_library_namespace: bool,
 ) -> impl Iterator<Item = usize> + 'a {
     let ends_ident = needle.chars().next_back().is_some_and(is_ident);
     let method = needle.starts_with('.') && ends_ident;
@@ -1386,8 +1405,9 @@ fn find_all_in_prefix<'a>(
             }) && !spread
                 && !kernel
                 || after_member_operator(lang, &hay[..i]))
-                && !after_system_namespace(&hay[..i], whole)
-                && !after_jvm_package(lang, &hay[..i], needle);
+                && !(exempt_library_namespace
+                    && (after_system_namespace(&hay[..i], whole)
+                        || after_jvm_package(lang, &hay[..i], needle)));
             let rest = &hay[i + search.len()..];
             let call_ok = !call_open || rest.trim_start_matches([' ', '\t']).starts_with('(');
             let ruby_suffix = rest.starts_with(is_ident)
@@ -1617,7 +1637,9 @@ fn mutated_param(lang: Lang, params: &[&str], code: &str) -> Option<String> {
             (false, _) => name.to_string(),
         };
         let found = |what: String| Some(format!("mutates its argument `{p}` in place ({what})"));
-        for at in find_all(lang, &hay, &needle) {
+        // Qualified library calls can share a class name with a parameter.
+        // Only match the parameter when it stands on its own.
+        for at in find_all_in_prefix(lang, &hay, &needle, hay.len(), false) {
             let after = &hay[at + needle.len()..];
             if after.chars().next().is_some_and(is_ident) {
                 continue;
@@ -2193,6 +2215,14 @@ pub(super) fn expand_aliases(
     params: &[&str],
     aliases: &HashMap<String, String>,
 ) -> String {
+    expand_visible_aliases(code, aliases, |name, _| !params.contains(&name))
+}
+
+pub(super) fn expand_visible_aliases(
+    code: &str,
+    aliases: &HashMap<String, String>,
+    visible: impl Fn(&str, usize) -> bool,
+) -> String {
     if aliases.is_empty() {
         return code.to_string();
     }
@@ -2211,7 +2241,7 @@ pub(super) fn expand_aliases(
         let end = tail.find(|c| !is_ident(c)).unwrap_or(tail.len());
         let name = &tail[..end];
         if let Some(qualified) = aliases.get(name)
-            && !params.contains(&name)
+            && visible(name, i)
             && tail[end..]
                 .trim_start_matches([' ', '\t'])
                 .starts_with(['(', '.', '['])
@@ -2228,6 +2258,9 @@ pub(super) fn expand_aliases(
 fn expand_imports(lang: Lang, source: &str, code: &str, params: &[&str]) -> String {
     if lang == Lang::Java {
         return super::java::resolve_static_calls(source, code);
+    }
+    if lang == Lang::Kotlin && source.len() == code.len() && source.contains("import") {
+        return super::kotlin::expand_platform_imports(source, code);
     }
     let aliases = import_aliases(lang, source).into_iter().collect();
     expand_aliases(code, params, &aliases)
@@ -2457,7 +2490,7 @@ pub fn scan_risks(lang: Lang, source: &str, facts: &mut crate::ts::scan::FileFac
                 } else {
                     (*needle).to_string()
                 };
-                find_all_in_prefix(lang, hay, &needle, prefix_len)
+                find_all_in_prefix(lang, hay, &needle, prefix_len, true)
                     .next()
                     .is_some()
             }) || (*risk == Risk::ClockAndRandom && time_only);
@@ -5845,6 +5878,24 @@ end
     }
 
     #[test]
+    fn library_class_names_do_not_count_as_mutated_parameters() {
+        for (lang, class, call) in [
+            (Lang::Java, "Arrays", "java.util.Arrays.sort"),
+            (Lang::Csharp, "Array", "System.Array.Sort"),
+        ] {
+            let other = format!("{call}(new int[]{{2,1}}); return {class}.length;");
+            assert_eq!(reason(lang, &[class], &other), None, "{lang:?}");
+            let direct = format!("{call}({class});");
+            let why = reason(lang, &[class], &direct);
+            assert!(
+                why.as_deref()
+                    .is_some_and(|r| r.contains("mutates its argument")),
+                "{lang:?}: {why:?}"
+            );
+        }
+    }
+
+    #[test]
     fn java_and_kotlin_clock_system_reads_flag_analyze_and_bridge() {
         for (lang, code) in [
             (Lang::Java, "Clock.systemUTC()"),
@@ -6261,6 +6312,13 @@ end
         let mut facts = crate::ts::scan::FileFacts::default();
         scan_risks(Lang::Ruby, source, &mut facts);
         assert_eq!(facts.risks.get(&Risk::SharedState), Some(&vec![1]));
+        for literal in ["/x$/", "%r{x$}"] {
+            let body = format!("def self.label(x); x =~ {literal} ? 1 : 0; end");
+            assert_eq!(function_reason(Lang::Ruby, &["x"], &body), None);
+            let mut facts = crate::ts::scan::FileFacts::default();
+            scan_risks(Lang::Ruby, &body, &mut facts);
+            assert!(!facts.risks.contains_key(&Risk::SharedState));
+        }
         for code in [
             "$stdout.puts(x)",
             "$stdout.print x",

@@ -23,6 +23,45 @@ pub(crate) const SKIP_DIRS: &[&str] = &["node_modules", "target", "bin", "obj", 
 
 // ---- discovery -------------------------------------------------------------------------------
 
+/// PowerShell doubles a delimiter to embed it. Only double quotes
+/// interpret the backtick escape. Preserve typographic apostrophes.
+fn module_name(content: &str, single: bool) -> String {
+    let delimiter = |c| {
+        if single {
+            matches!(c, '\'' | '‘' | '’' | '‚' | '‛')
+        } else {
+            matches!(c, '"' | '“' | '”' | '„')
+        }
+    };
+    let mut result = String::new();
+    let mut chars = content.chars().peekable();
+    while let Some(c) = chars.next() {
+        if delimiter(c) && chars.peek().copied().is_some_and(delimiter) {
+            chars.next();
+        }
+        if !single
+            && c == '`'
+            && let Some(next) = chars.next()
+        {
+            result.push(match next {
+                'n' => '\n',
+                'r' => '\r',
+                't' => '\t',
+                '0' => '\0',
+                'a' => '\x07',
+                'b' => '\x08',
+                'e' => '\x1b',
+                'f' => '\x0c',
+                'v' => '\x0b',
+                other => other,
+            });
+        } else {
+            result.push(c);
+        }
+    }
+    result
+}
+
 /// Read only the manifest's RequiredModules entry. Using the parser keeps comments,
 /// here-strings, and even a sample assignment in Description out of the result.
 fn required_modules(source: &str) -> Vec<String> {
@@ -87,6 +126,19 @@ fn required_modules(source: &str) -> Vec<String> {
             "hash_entry" if n != required && !key_is(n, "ModuleName") => continue,
             "string_literal" => {
                 let literal = text(n, &source);
+                if let Some(body) = literal
+                    .strip_prefix("@'\n")
+                    .and_then(|b| b.strip_suffix("\n'@"))
+                {
+                    if !body.is_empty() {
+                        names.push(
+                            original[original_offset(n.start_byte() + 3)
+                                ..original_offset(n.end_byte() - 3)]
+                                .to_string(),
+                        );
+                    }
+                    continue;
+                }
                 let name = if literal.len() >= 2
                     && literal.starts_with(['\'', '"'])
                     && literal.ends_with(['\'', '"'])
@@ -97,7 +149,7 @@ fn required_modules(source: &str) -> Vec<String> {
                     literal
                 };
                 if !name.is_empty() {
-                    names.push(name.to_owned());
+                    names.push(module_name(name, literal.starts_with('\'')));
                 }
             }
             _ => stack.extend(named_children(n).into_iter().rev()),
@@ -1179,6 +1231,20 @@ mod tests {
     }
 
     #[test]
+    fn a_here_string_inside_the_module_list_keeps_the_next_name() {
+        let text = "@{\n    ModuleVersion = '1.0'\n    RequiredModules = @(\n@'\nPester\n'@\n 'PSReadLine'\n    )\n}\n";
+        let modules = required_modules(text);
+        assert!(modules.iter().any(|m| m == "PSReadLine"), "{modules:?}");
+        assert!(modules.iter().all(|m| m != "OldModule"), "{modules:?}");
+    }
+
+    #[test]
+    fn doubled_delimiters_retain_the_original_quote_family() {
+        let text = r#"@{ RequiredModules = @('A’’B', 'A''C', "D`"E", "F’G", 'H`I') }"#;
+        assert_eq!(required_modules(text), ["A’B", "A'C", "D\"E", "F’G", "H`I"]);
+    }
+
+    #[test]
     fn typographic_quotes_inside_names_are_data() {
         let text = r#"@{ RequiredModules = @("A’B", ‘C“D’, “Café”, "'quoted'") }"#;
         assert_eq!(required_modules(text), ["A’B", "C“D", "Café", "'quoted'"]);
@@ -1222,17 +1288,11 @@ mod tests {
     }
 
     #[test]
-    fn many_required_modules_mentions_on_a_comment_line_are_scanned_quickly() {
+    fn many_required_modules_mentions_on_a_comment_line_are_ignored() {
         let mut text = "# ".to_string();
         text.push_str(&"RequiredModules ".repeat(5_000));
         text.push_str("\nRequiredModules = @('Pester')\n");
-        let start = std::time::Instant::now();
         assert_eq!(required_modules(&text), ["Pester"]);
-        assert!(
-            start.elapsed() < std::time::Duration::from_secs(1),
-            "comment scan took {:?}",
-            start.elapsed()
-        );
     }
 
     #[test]

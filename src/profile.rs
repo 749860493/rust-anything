@@ -386,7 +386,7 @@ pub fn exports_judged(
     } else {
         let functions = if lang == Lang::Go {
             let path = root.join(file);
-            let siblings = crate::codegen_go::package_sources(&path, Some(&path));
+            let siblings = crate::codegen_go::package_sources(root, &path, Some(&path));
             let sources: Vec<&str> = siblings.iter().map(String::as_str).collect();
             crate::lang::go::exports_with_sources(file, text, &sources)
         } else {
@@ -442,6 +442,7 @@ pub fn profile_for(
     }
     let root = crate::walk::resolve_workload_root(root, caller)?;
     let lang = lang.unwrap_or_else(|| Lang::for_workload(&root, command));
+    let _go_tags = (lang == Lang::Go).then(|| crate::lang::go::workload_tags(command));
     let work = work_dir()?;
     let no_waits = |(functions, total_ms)| (functions, 0.0, total_ms);
     let mut source_maps = Vec::new();

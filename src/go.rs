@@ -404,6 +404,7 @@ pub fn go_with_repeat_stop(opts: &Options, stop_on_repeat: bool) -> Result<Outco
     let lang = opts
         .lang
         .unwrap_or_else(|| Lang::for_workload(&root, opts.command));
+    let _go_tags = (lang == Lang::Go).then(|| crate::lang::go::workload_tags(opts.command));
     let mut steps = Vec::new();
 
     // The root as given, so the hints `profile_for` prints name it as the person typed it.

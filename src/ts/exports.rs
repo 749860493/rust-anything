@@ -323,7 +323,7 @@ pub(crate) fn classes_with_stdout(path: &str, source: &str) -> Vec<(ExportedClas
                             // method that returns nothing is seen through the calls after it).
                             let blocker = crate::lang::effects::reason(
                                 crate::lang::Lang::Ts,
-                                &params.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+                                &effect_names(&params, &f.params),
                                 &text(m.span),
                             );
                             methods.push(ExportedFn {
@@ -579,7 +579,7 @@ fn functions(path: &str, source: &str, declarations: bool) -> Vec<ExportedFn> {
         let blocker = if f.params.rest.is_some() {
             Some("takes a rest parameter".to_string())
         } else if f.body.is_some() {
-            effect_blocker(&params, &code)
+            effect_blocker(&params, &f.params, &code)
         } else {
             None
         };
@@ -659,7 +659,7 @@ fn functions(path: &str, source: &str, declarations: bool) -> Vec<ExportedFn> {
                 blocker: if fn_params.rest.is_some() {
                     Some("takes a rest parameter".to_string())
                 } else {
-                    effect_blocker(&params, &code)
+                    effect_blocker(&params, fn_params, &code)
                 },
                 params,
                 returns,
@@ -848,10 +848,18 @@ fn inferred_returns(returns: String, code: &str, generator: bool, block_body: bo
     }
 }
 
-/// Why a function cannot be checked by its return value even though it returns one: it prints,
-/// or changes an argument in place.
-fn effect_blocker(params: &[Param], code: &str) -> Option<String> {
-    let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
+/// The wire names a destructured parameter arg0. Its bound process still
+/// shadows the Node global, just as it does in the file scan.
+fn effect_names<'a>(params: &'a [Param], bindings: &FormalParameters) -> Vec<&'a str> {
+    let mut names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
+    if !names.contains(&"process") && super::scan::binds_process(bindings) {
+        names.push("process");
+    }
+    names
+}
+
+fn effect_blocker(params: &[Param], bindings: &FormalParameters, code: &str) -> Option<String> {
+    let names = effect_names(params, bindings);
     // An untyped parameter that the body calls is a function.
     let untyped: Vec<&str> = params
         .iter()
@@ -1608,5 +1616,23 @@ mod tests {
             let found = exported_functions("a.ts", source);
             assert!(found[0].warnings.is_empty(), "{source}");
         }
+    }
+
+    #[test]
+    fn destructuring_shadows_process_by_binding_not_wire_name() {
+        let found = exported_functions("a.ts", "
+            export function label({process}: {process: {argv0: string}}): string { return process.argv0 }
+            export const local = ({item: process}: {item: {argv0: string}}): string => process.argv0
+            export const globalRead = ({process: item}: {process: string}): string => process.argv0
+        ");
+        assert_eq!(found[0].params[0].name, "arg0");
+        assert_eq!(found[0].blocker, None);
+        assert_eq!(found[1].blocker, None);
+        assert!(
+            found[2]
+                .blocker
+                .as_deref()
+                .is_some_and(|s| s.contains("environment"))
+        );
     }
 }

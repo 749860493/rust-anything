@@ -705,3 +705,35 @@ fn a_kotlin_object_member_in_another_file_is_matched_by_its_declaring_object() {
     );
     assert_eq!(states[1], "twice: None", "{states:?}");
 }
+
+#[test]
+fn a_nested_method_keeps_the_sibling_top_level_export_usable() {
+    let root = project(
+        "nested-clash",
+        &[
+            (
+                "mini/Outer.java",
+                "package mini; public class Outer { public static class Inner { public static int size() { return 2; } } }",
+            ),
+            (
+                "mini/Existing.java",
+                "package mini; public class Existing { public static int size() { return 1; } }",
+            ),
+        ],
+    );
+    let report = analyze::analyze_lang(&root, Lang::Java).unwrap();
+    let (exports, kept) = bridge_unit(Lang::Java, &root, "mini").unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    let unit = report
+        .units
+        .iter()
+        .find(|u| u.id.trim_end_matches('/') == "mini")
+        .unwrap();
+    assert_eq!(unit.bridgeable, 1);
+    assert_eq!(exports, ["size"]);
+    assert_eq!(kept.len(), 1);
+    assert!(
+        kept[0].contains("mini.Outer.Inner.size: nested method shares the dispatch name"),
+        "{kept:?}"
+    );
+}

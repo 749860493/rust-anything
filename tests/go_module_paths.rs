@@ -138,17 +138,35 @@ fn go_file_scope_uses_siblings_and_force_names_skipped_sources() {
     let report = analyze_scoped(&dir, Some(Lang::Go), &scope).unwrap();
     assert_eq!(report.units[0].files, ["api.go"]);
     assert_eq!(report.units[0].bridgeable, 2);
+    std::fs::write(
+        dir.join("ignore.go"),
+        b"//go:build ignore\n\npackage p\n// \xff",
+    )
+    .unwrap();
+    assert_eq!(
+        analyze_scoped(&dir, Some(Lang::Go), &scope)
+            .unwrap()
+            .summary
+            .parse_errors,
+        0
+    );
     let utf16 = "\u{feff}package p\ntype ID string\n"
         .encode_utf16()
         .flat_map(u16::to_le_bytes)
         .collect::<Vec<_>>();
-    for bytes in [utf16, vec![0xff, 0xfe, 0xff]] {
+    for bytes in [
+        b"package p\nfunc Broken(".to_vec(),
+        b"//go:build gc ||\n\npackage p\ntype ID string".to_vec(),
+        utf16,
+        vec![0xff, 0xfe, 0xff],
+    ] {
         std::fs::write(dir.join("types.go"), bytes).unwrap();
         for filter in [&scope, &Scope::default()] {
             let report = analyze_scoped(&dir, Some(Lang::Go), filter).unwrap();
             assert_eq!(report.units[0].parse_error_files, ["types.go"]);
             assert_eq!(report.units[0].parse_errors, 1);
             assert_eq!(report.summary.parse_errors, 1);
+            assert!(report.start_here.is_empty(), "{:?}", report.start_here);
         }
     }
     let mut opts = bridge::Options {

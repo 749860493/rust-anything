@@ -2,7 +2,7 @@ mod common;
 
 use std::process::Command;
 
-use rust_anything::{bridge, harness};
+use rust_anything::{bridge, harness, process};
 
 const SOURCE: &str = "package ctr
 
@@ -154,15 +154,17 @@ fn go_ports_run_once_per_call_and_the_shadow_leaves_stdout_alone() {
     )
     .unwrap();
     std::fs::write(app.join("main.go"), APP).unwrap();
-    let run = Command::new("go")
-        .args(["run", "."])
-        .current_dir(&app)
-        .env("GOWORK", "off")
-        .env("GOFLAGS", "-mod=mod")
-        .env("CGO_ENABLED", "1")
-        .env_remove("RUST_ANYTHING_MODE")
-        .output()
-        .unwrap();
+    let run = process::output(
+        Command::new("go")
+            .args(["run", "."])
+            .current_dir(&app)
+            .env("GOWORK", "off")
+            .env("GOFLAGS", "-mod=mod")
+            .env("CGO_ENABLED", "1")
+            .env_remove("RUST_ANYTHING_MODE"),
+        process::TESTS,
+    )
+    .unwrap();
     let stdout = String::from_utf8_lossy(&run.stdout).into_owned();
     assert!(
         run.status.success(),
@@ -177,15 +179,17 @@ fn go_ports_run_once_per_call_and_the_shadow_leaves_stdout_alone() {
     );
     assert_eq!(lines.len(), 4000, "{stdout}");
     assert!(lines.iter().all(|l| *l == "x!"), "{stdout}");
-    let new_mode = Command::new("go")
-        .args(["run", "."])
-        .current_dir(&app)
-        .env("GOWORK", "off")
-        .env("GOFLAGS", "-mod=mod")
-        .env("CGO_ENABLED", "1")
-        .env("RUST_ANYTHING_MODE", "new")
-        .output()
-        .unwrap();
+    let new_mode = process::output(
+        Command::new("go")
+            .args(["run", "."])
+            .current_dir(&app)
+            .env("GOWORK", "off")
+            .env("GOFLAGS", "-mod=mod")
+            .env("CGO_ENABLED", "1")
+            .env("RUST_ANYTHING_MODE", "new"),
+        process::TESTS,
+    )
+    .unwrap();
     assert!(
         new_mode.status.success(),
         "{}",

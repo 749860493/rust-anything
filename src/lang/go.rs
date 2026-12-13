@@ -105,33 +105,39 @@ struct BuildTarget {
     os: String,
     arch: String,
     tags: HashSet<String>,
+    build_tags: HashSet<String>,
     cgo: bool,
 }
 
 impl BuildTarget {
-    fn local() -> Self {
+    fn probe() -> Option<Self> {
         let mut go = std::process::Command::new("go");
         go.env("GOWORK", "off")
-            .env("GOFLAGS", "-mod=mod")
             .env("GOTOOLCHAIN", "local")
             .env("GO111MODULE", "off")
-            .args(["list", "-f", r#"{{context.GOOS}} {{context.GOARCH}} {{context.CgoEnabled}} {{join context.ReleaseTags " "}} {{join context.ToolTags " "}}"#, "builtin"]);
+            .args(["list", "-f", r#"{{context.GOOS}} {{context.GOARCH}} {{context.CgoEnabled}} {{join context.ReleaseTags " "}} {{join context.ToolTags " "}}|{{join context.BuildTags " "}}"#, "builtin"]);
         if let Ok(output) = crate::process::output(&mut go, crate::process::QUICK)
             && output.success()
         {
             let context = output.stdout_text();
+            let (context, build_tags) = context.split_once('|')?;
             let mut parts = context.split_whitespace();
             if let (Some(os), Some(arch), Some(cgo @ ("true" | "false"))) =
                 (parts.next(), parts.next(), parts.next())
             {
-                return Self {
+                return Some(Self {
                     os: os.to_owned(),
                     arch: arch.to_owned(),
                     tags: parts.map(str::to_owned).collect(),
+                    build_tags: build_tags.split_whitespace().map(str::to_owned).collect(),
                     cgo: cgo == "true",
-                };
+                });
             }
         }
+        None
+    }
+
+    fn fallback() -> Self {
         // Keep source-only analysis available without a Go installation.
         let setting = |key: &str, fallback: &str| {
             std::env::var(key)
@@ -161,6 +167,7 @@ impl BuildTarget {
             os,
             arch,
             tags: HashSet::new(),
+            build_tags: HashSet::new(),
             cgo: setting("CGO_ENABLED", "0") == "1",
         }
     }
@@ -173,7 +180,54 @@ impl BuildTarget {
             )
     }
 }
-static TARGET: std::sync::LazyLock<BuildTarget> = std::sync::LazyLock::new(BuildTarget::local);
+// A timeout or cancellation must not poison future calls on an MCP server.
+fn target() -> &'static BuildTarget {
+    static TARGET: std::sync::OnceLock<BuildTarget> = std::sync::OnceLock::new();
+    static FALLBACK: std::sync::LazyLock<BuildTarget> =
+        std::sync::LazyLock::new(BuildTarget::fallback);
+    if let Some(target) = TARGET.get() {
+        return target;
+    }
+    if let Some(probed) = BuildTarget::probe() {
+        return TARGET.get_or_init(|| probed);
+    }
+    &FALLBACK
+}
+
+thread_local! {
+    static WORKLOAD_TAGS: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+// Explicit `go test -tags` wins over GOFLAGS. Scope it to this workload,
+// including the bridge and driver that `go` runs after profiling.
+pub(crate) fn workload_tags(command: &[String]) -> impl Drop + use<> {
+    struct Restore(Option<String>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            WORKLOAD_TAGS.replace(self.0.take());
+        }
+    }
+    let mut args = command.iter().skip(2).map(String::as_str);
+    let mut tags = None;
+    while let Some(arg) = args.next() {
+        if matches!(arg, "--" | "-args" | "--args") {
+            break;
+        }
+        if matches!(arg, "-tags" | "--tags") {
+            tags = args.next();
+        } else if let Some(v) = arg
+            .strip_prefix("-tags=")
+            .or_else(|| arg.strip_prefix("--tags="))
+        {
+            tags = Some(v);
+        }
+    }
+    Restore(WORKLOAD_TAGS.replace(tags.map(str::to_owned)))
+}
+
+pub(crate) fn workload_build_tags() -> Option<String> {
+    WORKLOAD_TAGS.with_borrow(Clone::clone)
+}
 
 fn is_unix_goos(os: &str) -> bool {
     matches!(
@@ -194,30 +248,40 @@ fn is_unix_goos(os: &str) -> bool {
 }
 
 fn tag_on(tag: &str) -> bool {
+    if WORKLOAD_TAGS.with_borrow(|tags| match tags {
+        Some(tags) => tags.split([',', ' ', '\t']).any(|t| t == tag),
+        None => target().build_tags.contains(tag),
+    }) {
+        return true;
+    }
     match tag {
-        "unix" => is_unix_goos(&TARGET.os),
+        "unix" => is_unix_goos(&target().os),
         "gc" => true,
-        "cgo" => TARGET.cgo,
-        _ => TARGET.matches_os(tag) || tag == TARGET.arch || TARGET.tags.contains(tag),
+        "cgo" => target().cgo,
+        _ => target().matches_os(tag) || tag == target().arch || target().tags.contains(tag),
     }
 }
 
 /// A tiny evaluator for a `//go:build` expression: `!`, `&&`, `||`, parentheses and tags.
-fn build_expr_holds(expr: &str) -> bool {
+fn build_expr_holds(expr: &str) -> Option<bool> {
     struct Parser<'a> {
-        s: &'a [u8],
+        s: &'a str,
         i: usize,
         depth: usize,
     }
     impl Parser<'_> {
         fn skip(&mut self) {
-            while self.i < self.s.len() && (self.s[self.i] as char).is_whitespace() {
+            while self
+                .s
+                .as_bytes()
+                .get(self.i)
+                .is_some_and(u8::is_ascii_whitespace)
+            {
                 self.i += 1;
             }
         }
         fn take(&mut self, token: &str) -> bool {
             self.skip();
-            let token = token.as_bytes();
             if self.s[self.i..].starts_with(token) {
                 self.i += token.len();
                 true
@@ -257,26 +321,25 @@ fn build_expr_holds(expr: &str) -> bool {
             }
             self.skip();
             let start = self.i;
-            while self.i < self.s.len() {
-                let c = self.s[self.i] as char;
-                if c.is_ascii_alphanumeric() || c == '_' || c == '.' {
-                    self.i += 1;
+            for c in self.s[start..].chars() {
+                if c.is_alphanumeric() || c == '_' || c == '.' {
+                    self.i += c.len_utf8();
                 } else {
                     break;
                 }
             }
-            let tag = std::str::from_utf8(&self.s[start..self.i]).ok()?;
+            let tag = &self.s[start..self.i];
             (!tag.is_empty()).then(|| tag_on(tag))
         }
     }
     let mut parser = Parser {
-        s: expr.as_bytes(),
+        s: expr,
         i: 0,
         depth: 0,
     };
     let value = parser.or();
     parser.skip();
-    value == Some(true) && parser.i == parser.s.len()
+    value.filter(|_| parser.i == parser.s.len())
 }
 
 /// The old `// +build` lines: each line is an OR of comma-separated ANDs, and the lines AND.
@@ -302,16 +365,16 @@ fn file_suffix_holds(name: &str) -> bool {
     if parts.len() >= 3 {
         let n = parts.len();
         if GOOS.contains(&parts[n - 2]) && GOARCH.contains(&parts[n - 1]) {
-            return TARGET.matches_os(parts[n - 2]) && parts[n - 1] == TARGET.arch;
+            return target().matches_os(parts[n - 2]) && parts[n - 1] == target().arch;
         }
     }
     if parts.len() >= 2 {
         let last = parts[parts.len() - 1];
         if GOOS.contains(&last) {
-            return TARGET.matches_os(last);
+            return target().matches_os(last);
         }
         if GOARCH.contains(&last) {
-            return last == TARGET.arch;
+            return last == target().arch;
         }
     }
     true
@@ -321,9 +384,19 @@ fn file_suffix_holds(name: &str) -> bool {
 /// `//go:build` (or old `// +build`) lines before the package clause. A file that the host
 /// cannot build is not a unit, and must not be offered as one.
 pub fn host_applies(name: &str, source: &str) -> bool {
+    file_applies(name, source) == Some(true)
+}
+
+fn file_applies(name: &str, source: &str) -> Option<bool> {
     if name.starts_with(['_', '.']) || !file_suffix_holds(name) {
-        return false;
+        return Some(false);
     }
+    Some(header_applies(source)? && (target().cgo || !imports_c(source)))
+}
+
+// None denotes a malformed build constraint. Keep the file in discovery so
+// the scan can report the error and the normal bridge refusal applies.
+fn header_applies(source: &str) -> Option<bool> {
     let mut block = false;
     let mut plus_build = Vec::new();
     let mut eligible = 0;
@@ -357,10 +430,10 @@ pub fn host_applies(name: &str, source: &str) -> bool {
         };
         if let Some(expr) = comment
             .strip_prefix("go:build")
-            .filter(|s| s.starts_with(char::is_whitespace))
+            .filter(|s| s.is_empty() || s.starts_with(char::is_whitespace))
         {
             if modern.replace(expr.trim()).is_some() {
-                return false;
+                return None;
             }
         } else if let Some(expr) = comment
             .trim_start()
@@ -371,9 +444,9 @@ pub fn host_applies(name: &str, source: &str) -> bool {
         }
     }
     modern.map_or_else(
-        || legacy_build_holds(&plus_build[..eligible]),
+        || Some(legacy_build_holds(&plus_build[..eligible])),
         build_expr_holds,
-    ) && (TARGET.cgo || !imports_c(source))
+    )
 }
 
 // `import "C"` implies the cgo constraint, even inside a group or with a
@@ -438,8 +511,11 @@ pub fn discover(root: &Path) -> Result<Workspace> {
             });
         } else if name.ends_with(".go") {
             // A file the host cannot build is not part of the package the go tool sees.
-            let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
-            if !host_applies(name, &text) {
+            // A valid build header still excludes an inactive source even if
+            // there is an invalid byte later in its body. Active files must
+            // pass the strict UTF-8 read in analysis.
+            let bytes = std::fs::read(entry.path()).unwrap_or_default();
+            if file_applies(name, &String::from_utf8_lossy(&bytes)) == Some(false) {
                 continue;
             }
             let kind = if name.ends_with("_test.go") {
@@ -509,7 +585,7 @@ pub fn scan(source: &str) -> FileFacts {
         return facts;
     };
     let root = tree.root_node();
-    facts.parse_errors = usize::from(root.has_error());
+    facts.parse_errors = usize::from(root.has_error() || header_applies(source).is_none());
     let add = |facts: &mut FileFacts, risk: Risk, node: Node| {
         facts
             .risks
@@ -903,7 +979,11 @@ fn collect_structs(out: &mut Structs, defined: &mut Defined, root: Node, source:
 
 /// Turns the defined types into wire types: a chain of names is followed to the type that
 /// crosses, a cycle and a type the wire cannot carry get a reason that names the underlying type.
-fn resolve_defined(out: &mut Structs, defined: &Defined, aliases: &[super::TypeAlias]) {
+fn resolve_defined(
+    out: &mut Structs,
+    defined: &Defined,
+    aliases: &[super::TypeAlias],
+) -> Vec<super::TypeAlias> {
     // The alias expander already follows names within maps and slices and guards
     // cycles and exponential expansion. Use it only for the wire representation.
     let mut wire = aliases.to_vec();
@@ -948,6 +1028,7 @@ fn resolve_defined(out: &mut Structs, defined: &Defined, aliases: &[super::TypeA
             });
         insert_struct(out, name.clone(), value);
     }
+    wire
 }
 
 fn insert_struct(out: &mut Structs, name: String, value: Result<String, String>) {
@@ -1095,18 +1176,57 @@ fn nested_go_to_ts(t: &str, structs: &Structs) -> Result<String, String> {
     })
 }
 
-// A value or pointer receiver may override encoding/json's default wire
-// representation. The declaration and method may live in different files.
-fn custom_codecs(root: Node, source: &str) -> Vec<String> {
+// Check the signature too. A method named MarshalText(prefix string)
+// does not implement encoding.TextMarshaler.
+fn custom_codecs(root: Node, source: &str, aliases: &[super::TypeAlias]) -> Vec<String> {
+    let types = |node: Option<Node>| {
+        let mut out = Vec::new();
+        if let Some(node) = node {
+            if node.kind() != "parameter_list" {
+                out.push(text(node, source).to_owned());
+            } else {
+                for p in named_children(node)
+                    .into_iter()
+                    .filter(|p| p.kind() != "comment")
+                {
+                    if p.kind() != "parameter_declaration" {
+                        return vec!["?".to_owned()];
+                    }
+                    let Some(t) = p.child_by_field_name("type") else {
+                        return vec!["?".to_owned()];
+                    };
+                    let mut cursor = p.walk();
+                    let count = p.children_by_field_name("name", &mut cursor).count().max(1);
+                    out.extend(std::iter::repeat_n(text(t, source).to_owned(), count));
+                }
+            }
+        }
+        out.into_iter()
+            .map(|ty| {
+                let s = super::resolve_type_aliases(&ty, aliases).map_or(ty, |r| r.text);
+                s.split_whitespace().collect::<String>()
+            })
+            .collect::<Vec<_>>()
+    };
     named_children(root)
         .into_iter()
         .filter(|node| node.kind() == "method_declaration")
         .filter_map(|node| {
             let method = text(node.child_by_field_name("name")?, source);
-            if !matches!(
-                method,
-                "MarshalJSON" | "UnmarshalJSON" | "MarshalText" | "UnmarshalText"
-            ) {
+            let marshal = match method {
+                "MarshalJSON" | "MarshalText" => true,
+                "UnmarshalJSON" | "UnmarshalText" => false,
+                _ => return None,
+            };
+            let args = types(node.child_by_field_name("parameters"));
+            let returns = types(node.child_by_field_name("result"));
+            let bytes = |ty: &str| matches!(ty, "[]uint8" | "[]byte");
+            let codec = if marshal {
+                args.is_empty() && returns.len() == 2 && bytes(&returns[0]) && returns[1] == "error"
+            } else {
+                args.len() == 1 && bytes(&args[0]) && returns == ["error"]
+            };
+            if !codec {
                 return None;
             }
             let receiver = node.child_by_field_name("receiver")?;
@@ -1137,45 +1257,170 @@ pub fn exports_with_sources(path: &str, source: &str, others: &[&str]) -> Vec<Ex
     if !path.ends_with(".go") || path.ends_with("_test.go") {
         return Vec::new();
     }
-    let Some(tree) = syntax::parse(&language(), source) else {
-        return Vec::new();
-    };
-    let root = tree.root_node();
-    let mut structs = HashMap::new();
-    let mut defined = Defined::new();
-    collect_structs(&mut structs, &mut defined, root, source);
-    let mut aliases = type_aliases(root, source);
-    let mut codecs = custom_codecs(root, source);
-    let package = package_name(source);
-    for other in others {
-        if package.is_some() && package_name(other) != package {
-            continue;
-        }
-        let Some(other_tree) = syntax::parse(&language(), other) else {
+    let sources = std::iter::once((path, source, true))
+        .chain(others.iter().map(|other| (path, *other, false)));
+    package_exports(sources).remove(path).unwrap_or_default()
+}
+
+#[derive(Default)]
+struct Declarations {
+    structs: Structs,
+    defined: Defined,
+    aliases: Vec<super::TypeAlias>,
+    wire: Vec<super::TypeAlias>,
+    codecs: Vec<String>,
+}
+
+/// Each active package member is parsed once. The flag controls whether the
+/// caller wants exports for this file or only needs its declarations.
+pub(crate) fn package_exports<'a>(
+    files: impl IntoIterator<Item = (&'a str, &'a str, bool)>,
+) -> HashMap<String, Vec<ExportedFn>> {
+    let mut packages = HashMap::<_, Declarations>::new();
+    let mut trees = Vec::new();
+    for (path, source, selected) in files {
+        let Some(tree) = syntax::parse(&language(), source) else {
             continue;
         };
-        collect_structs(&mut structs, &mut defined, other_tree.root_node(), other);
-        codecs.extend(custom_codecs(other_tree.root_node(), other));
-        for alias in type_aliases(other_tree.root_node(), other) {
-            if !aliases.iter().any(|known| known.name == alias.name) {
-                aliases.push(alias);
-            }
-        }
-    }
-    for receiver in codecs {
-        let ty = super::resolve_type_aliases(&receiver, &aliases)
-            .map_or(receiver, |resolved| resolved.text);
-        // Exclude the type from alias expansion so a named container cannot
-        // quietly erase its element type's custom encoding.
-        defined.remove(&ty);
-        structs.insert(
-            ty.clone(),
-            Err(format!(
-                "uses the type `{ty}` with a custom JSON or text codec"
-            )),
+        let root = tree.root_node();
+        let key = (
+            path.rsplit_once('/').map_or("", |(d, _)| d),
+            package_clause(root, source),
         );
+        let context = packages.entry(key.clone()).or_default();
+        collect_structs(&mut context.structs, &mut context.defined, root, source);
+        context.aliases.extend(type_aliases(root, source));
+        trees.push((path, source, selected, tree, key));
     }
-    resolve_defined(&mut structs, &defined, &aliases);
+    for (_, source, _, tree, key) in &trees {
+        let context = packages.get_mut(key).expect("package collected above");
+        context
+            .codecs
+            .extend(custom_codecs(tree.root_node(), source, &context.aliases));
+    }
+    for context in packages.values_mut() {
+        for receiver in context.codecs.drain(..) {
+            let ty = super::resolve_type_aliases(&receiver, &context.aliases)
+                .map_or(receiver, |r| r.text);
+            context.defined.remove(&ty);
+            context.structs.insert(
+                ty.clone(),
+                Err(format!(
+                    "uses the type `{ty}` with a custom JSON or text codec"
+                )),
+            );
+        }
+        context.wire = resolve_defined(&mut context.structs, &context.defined, &context.aliases);
+    }
+    trees
+        .into_iter()
+        .filter(|(_, _, selected, _, _)| *selected)
+        .map(|(path, source, _, tree, key)| {
+            (
+                path.to_owned(),
+                exports_in(path, source, tree.root_node(), &packages[&key]),
+            )
+        })
+        .collect()
+}
+
+impl Declarations {
+    fn signature_type(&self, ty: &str) -> Result<String, String> {
+        let mapped = go_to_ts(ty, &self.structs)?;
+        // Check the complete type after expansion. A defined byte element
+        // still makes []Octet base64, whereas [N]Octet remains a list.
+        let expanded = super::resolve_type_aliases(ty, &self.wire)?.text;
+        let leaf = expanded.rsplit(']').next().unwrap_or(&expanded).trim();
+        let container = expanded.strip_suffix(leaf).unwrap_or("").trim();
+        if matches!(leaf, "byte" | "uint8") && container.ends_with("[]") && expanded != ty {
+            return Err(format!("`{ty}`: a byte slice crosses as base64"));
+        }
+        // The JSON dispatcher has marker decoders for f64 and Vec<f64>.
+        // Defined containers cannot take the native binary-wire shortcut.
+        if expanded != ty
+            && matches!(leaf, "float32" | "float64")
+            && !matches!(mapped.as_str(), "number" | "number[]")
+        {
+            return Err(format!(
+                "`{ty}`: the JSON bridge cannot preserve nested float markers"
+            ));
+        }
+        Ok(mapped)
+    }
+}
+
+// Copy-back can replace outer elements, but it cannot tell whether a
+// nested slice/map was replaced or mutated through a caller-held alias.
+fn nested_write(node: Node, source: &str, param: &str) -> bool {
+    let Some(body) = node.child_by_field_name("body") else {
+        return false;
+    };
+    let mut names = HashSet::from([param.to_owned()]);
+    let origin = |mut expr: Node| {
+        while matches!(
+            expr.kind(),
+            "index_expression"
+                | "slice_expression"
+                | "selector_expression"
+                | "parenthesized_expression"
+        ) {
+            expr = expr.named_child(0)?;
+        }
+        (expr.kind() == "identifier").then(|| text(expr, source))
+    };
+    let mut changed = false;
+    syntax::walk(body, |n| {
+        if changed {
+            return;
+        }
+        match n.kind() {
+            "short_var_declaration" | "assignment_statement" => {
+                let (Some(left), Some(right)) = (
+                    n.child_by_field_name("left"),
+                    n.child_by_field_name("right"),
+                ) else {
+                    return;
+                };
+                let rhs = named_children(right);
+                for (i, lhs) in named_children(left).into_iter().enumerate() {
+                    if lhs.kind() == "index_expression"
+                        && origin(lhs).is_some_and(|name| names.contains(name))
+                    {
+                        changed = true;
+                    } else if lhs.kind() == "identifier"
+                        && rhs
+                            .get(i)
+                            .and_then(|r| origin(*r))
+                            .is_some_and(|name| names.contains(name))
+                    {
+                        names.insert(text(lhs, source).to_owned());
+                    }
+                }
+            }
+            "inc_statement" | "dec_statement" => {
+                changed = n
+                    .named_child(0)
+                    .and_then(origin)
+                    .is_some_and(|name| names.contains(name));
+            }
+            "call_expression"
+                if n.child_by_field_name("function")
+                    .is_some_and(|f| matches!(text(f, source), "copy" | "delete" | "clear")) =>
+            {
+                changed = n
+                    .child_by_field_name("arguments")
+                    .and_then(|args| args.named_child(0))
+                    .and_then(origin)
+                    .is_some_and(|name| names.contains(name));
+            }
+            _ => {}
+        }
+    });
+    changed
+}
+
+fn exports_in(path: &str, source: &str, root: Node, context: &Declarations) -> Vec<ExportedFn> {
+    let aliases = &context.aliases;
     let mut out = Vec::new();
     for node in named_children(root) {
         if node.kind() != "function_declaration" {
@@ -1205,19 +1450,23 @@ pub fn exports_with_sources(path: &str, source: &str, others: &[&str]) -> Vec<Ex
                     .child_by_field_name("type")
                     .map_or("", |t| text(t, source))
                     .to_string();
-                let resolved = super::resolve_type_aliases(&go_type, &aliases);
+                let resolved = super::resolve_type_aliases(&go_type, aliases);
                 let native_type = resolved
                     .as_ref()
                     .map_or_else(|_| go_type.clone(), |resolved| resolved.text.clone());
                 let ts_type = match resolved {
-                    Ok(resolved) => go_to_ts(&resolved.text, &structs).unwrap_or_else(|reason| {
-                        blocker.get_or_insert_with(|| {
-                            super::alias_mapping_reason(&resolved, reason, |target| {
-                                go_to_ts(target, &structs).err()
+                    Ok(resolved) => {
+                        context
+                            .signature_type(&resolved.text)
+                            .unwrap_or_else(|reason| {
+                                blocker.get_or_insert_with(|| {
+                                    super::alias_mapping_reason(&resolved, reason, |target| {
+                                        context.signature_type(target).err()
+                                    })
+                                });
+                                "unknown".into()
                             })
-                        });
-                        "unknown".into()
-                    }),
+                    }
                     Err(reason) => {
                         blocker.get_or_insert(reason);
                         "unknown".into()
@@ -1267,7 +1516,7 @@ pub fn exports_with_sources(path: &str, source: &str, others: &[&str]) -> Vec<Ex
             }
         }
         let fallible = results.last().is_some_and(|r| {
-            super::resolve_type_aliases(r, &aliases)
+            super::resolve_type_aliases(r, aliases)
                 .is_ok_and(|resolved| resolved.text.trim() == "error")
         });
         if fallible {
@@ -1276,7 +1525,7 @@ pub fn exports_with_sources(path: &str, source: &str, others: &[&str]) -> Vec<Ex
         let mut dialect = Vec::new();
         let mut native_results = Vec::new();
         for r in &results {
-            let resolved = super::resolve_type_aliases(r, &aliases);
+            let resolved = super::resolve_type_aliases(r, aliases);
             native_results.push(
                 resolved
                     .as_ref()
@@ -1286,9 +1535,9 @@ pub fn exports_with_sources(path: &str, source: &str, others: &[&str]) -> Vec<Ex
                 .as_ref()
                 .map_err(Clone::clone)
                 .and_then(|resolved| {
-                    go_to_ts(&resolved.text, &structs).map_err(|reason| {
+                    context.signature_type(&resolved.text).map_err(|reason| {
                         super::alias_mapping_reason(resolved, reason, |target| {
-                            go_to_ts(target, &structs).err()
+                            context.signature_type(target).err()
                         })
                     })
                 }) {
@@ -1314,6 +1563,14 @@ pub fn exports_with_sources(path: &str, source: &str, others: &[&str]) -> Vec<Ex
         }
         let (mutates, prints) =
             crate::ts::exports::observed_effects(super::Lang::Go, &params, text(node, source));
+        for p in &params {
+            if p.ts_type.matches("[]").count() + p.ts_type.matches("Record<").count() > 1
+                && (mutates.contains(&p.name) || nested_write(node, source, &p.name))
+            {
+                blocker.get_or_insert_with(|| format!(
+                    "mutates nested container `{}`, whose aliases cannot be preserved by copy-back", p.name));
+            }
+        }
         out.push(ExportedFn {
             mutates,
             prints,
@@ -1347,7 +1604,11 @@ pub fn exports_with_sources(path: &str, source: &str, others: &[&str]) -> Vec<Ex
 pub fn package_name(source: &str) -> Option<String> {
     let source = super::without_bom(source);
     let tree = syntax::parse(&language(), source)?;
-    named_children(tree.root_node())
+    package_clause(tree.root_node(), source)
+}
+
+fn package_clause(root: Node, source: &str) -> Option<String> {
+    named_children(root)
         .into_iter()
         .find(|n| n.kind() == "package_clause")
         .and_then(|n| {
@@ -1362,17 +1623,19 @@ pub fn package_name(source: &str) -> Option<String> {
 /// Exported aliases and defined types used directly by the named functions' signatures, before
 /// alias expansion and before a defined type is turned into its underlying type.
 pub fn used_exported_aliases(sources: &[String], functions: &[String]) -> Vec<String> {
-    let mut used = Vec::new();
+    let mut used = HashSet::new();
+    let mut aliases = HashSet::new();
     for source in sources {
         let Some(tree) = syntax::parse(&language(), source) else {
             continue;
         };
         let root = tree.root_node();
-        let mut aliases: Vec<String> = type_aliases(root, source)
-            .into_iter()
-            .map(|alias| alias.name)
-            .filter(|name| name.starts_with(char::is_uppercase))
-            .collect();
+        aliases.extend(
+            type_aliases(root, source)
+                .into_iter()
+                .map(|alias| alias.name)
+                .filter(|name| name.starts_with(char::is_uppercase)),
+        );
         // A defined type must travel with the wrapper too: `func Lookup(id ID)` names `ID`, and
         // the generated package needs `type ID string` to compile.
         for decl in named_children(root)
@@ -1390,8 +1653,8 @@ pub fn used_exported_aliases(sources: &[String], functions: &[String]) -> Vec<St
                     continue;
                 };
                 let name = text(name, source).to_string();
-                if name.starts_with(char::is_uppercase) && !aliases.contains(&name) {
-                    aliases.push(name);
+                if name.starts_with(char::is_uppercase) {
+                    aliases.insert(name);
                 }
             }
         }
@@ -1414,15 +1677,12 @@ pub fn used_exported_aliases(sources: &[String], functions: &[String]) -> Vec<St
                         return;
                     }
                     let name = text(node, source);
-                    if aliases.iter().any(|alias| alias == name)
-                        && !used.iter().any(|alias| alias == name)
-                    {
-                        used.push(name.to_string());
-                    }
+                    used.insert(name.to_owned());
                 });
             }
         }
     }
+    let mut used: Vec<_> = used.intersection(&aliases).cloned().collect();
     used.sort();
     used
 }
@@ -2409,42 +2669,63 @@ import (
     }
 
     #[test]
+    fn explicit_build_tags_are_scoped_to_the_workload() {
+        let source = "//go:build rare_custom_mode && café\n\npackage demo";
+        assert!(!host_applies("api.go", source));
+        {
+            let _scope = workload_tags(&[
+                "go".into(),
+                "test".into(),
+                "-tags=rare_custom_mode,café".into(),
+                "-args".into(),
+                "-tags=unrelated".into(),
+            ]);
+            assert!(host_applies("api.go", source));
+            assert_eq!(
+                workload_build_tags().as_deref(),
+                Some("rare_custom_mode,café")
+            );
+        }
+        assert!(!host_applies("api.go", source));
+    }
+
+    #[test]
     fn build_constraints_follow_the_host() {
         let base = "package demo\n";
         assert!(host_applies("a.go", base));
         // A file-name suffix the host does not match is out, and a plain word is not a suffix.
-        assert_eq!(host_applies("a_windows.go", base), TARGET.os == "windows");
+        assert_eq!(host_applies("a_windows.go", base), target().os == "windows");
         assert_eq!(
             host_applies("a_linux_amd64.go", base),
-            TARGET.matches_os("linux") && TARGET.arch == "amd64"
+            target().matches_os("linux") && target().arch == "amd64"
         );
         assert!(host_applies("linux.go", base));
         // A build line before the package clause decides.
         assert_eq!(
             host_applies("a.go", "//go:build windows\npackage demo\n"),
-            TARGET.os == "windows"
+            target().os == "windows"
         );
         assert_eq!(
             host_applies("a.go", "//go:build linux && amd64\npackage demo\n"),
-            TARGET.matches_os("linux") && TARGET.arch == "amd64"
+            target().matches_os("linux") && target().arch == "amd64"
         );
         assert!(host_applies(
             "a.go",
-            &format!("//go:build {}\npackage demo\n", TARGET.os)
+            &format!("//go:build {}\npackage demo\n", target().os)
         ));
         assert!(!host_applies(
             "a.go",
-            &format!("//go:build !{}\npackage demo\n", TARGET.os)
+            &format!("//go:build !{}\npackage demo\n", target().os)
         ));
         assert!(!host_applies("a.go", "//go:build ignore\npackage demo\n"));
         // Old `// +build` lines: OR inside a line, AND across lines.
         assert!(host_applies(
             "a.go",
-            &format!("// +build {}\n\npackage demo\n", TARGET.os)
+            &format!("// +build {}\n\npackage demo\n", target().os)
         ));
         assert!(!host_applies(
             "a.go",
-            &format!("// +build !{}\n\npackage demo\n", TARGET.os)
+            &format!("// +build !{}\n\npackage demo\n", target().os)
         ));
     }
 

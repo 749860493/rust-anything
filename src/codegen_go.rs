@@ -165,29 +165,39 @@ pub fn used_types(m: &Manifest) -> Vec<String> {
 /// The Go sources of the unit (not tests).
 pub fn unit_sources(m: &Manifest) -> Vec<String> {
     let unit = m.root.join(m.unit.trim_end_matches('/'));
-    package_sources(&unit, None)
+    package_sources(&m.root, &unit, None)
 }
 
 /// Profiling passes the already-read hot file separately. Reuse the wrapper's
 /// target and declaration filters when looking up its sibling types.
-pub(crate) fn package_sources(unit: &Path, exclude: Option<&Path>) -> Vec<String> {
+pub(crate) fn package_sources(root: &Path, unit: &Path, exclude: Option<&Path>) -> Vec<String> {
     let dir = if unit.is_file() {
         unit.parent().unwrap_or(unit)
     } else {
         unit
     };
-    let mut files: Vec<_> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-        .map(|e| e.path())
-        .filter(|p| {
-            Some(p.as_path()) != exclude
-                && p.extension().is_some_and(|e| e == "go")
-                && !p.to_string_lossy().ends_with("_test.go")
-        })
-        .collect();
+    // Walk from the project root so its ignore rules also apply when a
+    // nested package is profiled without a surrounding Git checkout.
+    let package = dir.to_path_buf();
+    let mut files: Vec<_> = crate::walk::filtered(root, move |e| {
+        if e.file_type().is_some_and(|t| t.is_dir()) {
+            package.starts_with(e.path())
+        } else {
+            e.path().parent() == Some(package.as_path())
+        }
+    })
+    .hidden(true)
+    .require_git(false)
+    .build()
+    .flatten()
+    .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
+    .map(|e| e.into_path())
+    .filter(|p| {
+        Some(p.as_path()) != exclude
+            && p.extension().is_some_and(|e| e == "go")
+            && !p.to_string_lossy().ends_with("_test.go")
+    })
+    .collect();
     files.sort();
     files
         .iter()

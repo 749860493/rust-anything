@@ -1,6 +1,7 @@
 //! A Go unit is a package: a struct in `types.go` is visible to `api.go`, and a file the host
 //! cannot build is not part of the package the go tool sees.
 
+use rust_anything::process;
 use std::path::PathBuf;
 
 fn scratch(name: &str) -> PathBuf {
@@ -69,16 +70,18 @@ fn discover_skips_a_file_the_host_cannot_build() {
         "package demo\n\nfunc L() int { return 1 }\n",
     )
     .unwrap();
-    let os = std::process::Command::new("go")
-        .env("GOTOOLCHAIN", "local")
-        .env("GOWORK", "off")
-        .args(["env", "GOOS"])
-        .output()
-        .ok()
-        .filter(|out| out.status.success())
-        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
-        .or_else(|| std::env::var("GOOS").ok())
-        .unwrap_or_else(|| std::env::consts::OS.to_owned());
+    let os = process::output(
+        std::process::Command::new("go")
+            .env("GOTOOLCHAIN", "local")
+            .env("GOWORK", "off")
+            .args(["env", "GOOS"]),
+        process::QUICK,
+    )
+    .ok()
+    .filter(|out| out.status.success())
+    .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    .or_else(|| std::env::var("GOOS").ok())
+    .unwrap_or_else(|| std::env::consts::OS.to_owned());
     let ws = rust_anything::lang::go::discover(&dir).unwrap();
     let paths: Vec<&str> = ws.files.iter().map(|f| f.path.as_str()).collect();
     assert!(paths.contains(&"api.go"));
@@ -193,22 +196,26 @@ fn go_build_context_selects_architecture_and_cgo_files() {
         ("v3.go", "//go:build amd64.v3\n\npackage p"),
         ("arm.go", "//go:build arm64.v8.0\n\npackage p"),
         ("native.go", "package p\nimport \"C\""),
+        ("custom.go", "//go:build integration\n\npackage p"),
+        ("unicode.go", "//go:build !café\n\npackage p"),
     ];
     for (name, source) in sources {
         std::fs::write(dir.join(name), source).unwrap();
     }
-    let output = std::process::Command::new("go")
-        .env("GOTOOLCHAIN", "local")
-        .env("GOWORK", "off")
-        .env("GOFLAGS", "-mod=mod")
-        .current_dir(&dir)
-        .args([
-            "list",
-            "-f",
-            r#"{{join .GoFiles " "}} {{join .CgoFiles " "}}"#,
-            ".",
-        ])
-        .output();
+    let output = process::output(
+        std::process::Command::new("go")
+            .env("GOTOOLCHAIN", "local")
+            .env("GOWORK", "off")
+            .current_dir(&dir)
+            .args([
+                "list",
+                "-mod=mod",
+                "-f",
+                r#"{{join .GoFiles " "}} {{join .CgoFiles " "}}"#,
+                ".",
+            ]),
+        process::QUICK,
+    );
     let _ = std::fs::remove_dir_all(&dir);
     let Ok(output) = output else {
         return;
@@ -259,4 +266,82 @@ func Echo(s S) S { return s }
     let fields = rust_anything::lang::go::struct_fields(&[src.into()], "S").unwrap();
     assert_eq!(fields[0].2, "n");
     assert_eq!(fields[1].2, "m");
+}
+
+#[test]
+fn signature_checks_expand_elements_and_keep_supported_flat_shapes() {
+    let src = r#"package p
+type Octet uint8
+type Element = Octet
+type Grid [][]float64
+type Ratio float64
+type Rates []Ratio
+type Items []string
+type Rows [][]int
+func Bytes(x []Octet) []Octet { return x }
+func Return() []Element { return nil }
+func Echo(x Grid) Grid { return x }
+func Nested(x [][]Ratio) [][]Ratio { return x }
+func Set(a Rows) { row := a[0]; row[0] = 7; a[0] = row }
+func Fixed(x [4]Octet) [4]Octet { return x }
+func Flat(xs Rates) Rates { return xs }
+func Update(a Items) { a[0] = "ok" }
+func Read(a Rows) int { return a[0][0] }
+func Direct(a Rows) { a[0][0] = 7 }
+func ViaAlias(a Rows) { row := a[0]; row[0] = 7 }
+"#;
+    let out = rust_anything::lang::go::exports("api.go", src);
+    for (f, why) in out.iter().zip([
+        "base64",
+        "base64",
+        "float markers",
+        "float markers",
+        "aliases",
+    ]) {
+        assert!(f.blocker.as_deref().unwrap_or("").contains(why), "{f:?}");
+    }
+    for f in &out[5..9] {
+        assert_eq!(f.blocker, None, "{f:?}");
+    }
+    assert_eq!(out[7].mutates, ["a"]);
+    for f in &out[9..] {
+        assert!(
+            f.blocker.as_deref().unwrap_or("").contains("aliases"),
+            "{f:?}"
+        );
+    }
+}
+
+#[test]
+fn method_names_alone_do_not_implement_codecs_and_aliases_cross_files() {
+    use rust_anything::lang::go::{exports_with_sources, used_exported_aliases};
+    let types = r#"package p
+type ID = string
+type Point struct { X int }
+func (Point) MarshalText(prefix string) string {return prefix}
+func (*Point) UnmarshalJSON(s string) error {return nil}"#;
+    let api = "package p\nfunc Echo(x ID) ID {return x}\nfunc F(x Point) Point {return x}";
+    let exports = exports_with_sources("api.go", api, &[types]);
+    assert_eq!(exports[1].blocker, None);
+    assert_eq!(
+        used_exported_aliases(&[api.into(), types.into()], &["Echo".into()]),
+        ["ID"]
+    );
+    assert_eq!(
+        used_exported_aliases(&[types.into(), api.into()], &["Echo".into()]),
+        ["ID"]
+    );
+}
+
+#[test]
+fn profile_respects_the_packages_ignore_rules() {
+    use rust_anything::{lang::Lang, profile::exports_judged};
+    let dir = scratch("ignored");
+    let api = "package p\nfunc Echo(x ID) ID {return x}";
+    std::fs::write(dir.join("api.go"), api).unwrap();
+    std::fs::write(dir.join("types.go"), "package p\ntype ID string").unwrap();
+    assert!(exports_judged(&dir, Lang::Go, "api.go", api)[0].1.is_none());
+    std::fs::write(dir.join(".gitignore"), "types.go\n").unwrap();
+    assert!(exports_judged(&dir, Lang::Go, "api.go", api)[0].1.is_some());
+    let _ = std::fs::remove_dir_all(dir);
 }

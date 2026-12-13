@@ -1367,8 +1367,72 @@ fn local_readers(root: Node, source: &str) -> HashMap<String, HashMap<String, St
     locals
 }
 
+type ReaderBindings = HashMap<String, HashMap<String, String>>;
+
+/// The original PHP driver requires every file represented by an export or a
+/// kept function before it calls any of them. Do not assume that other files
+/// on disk, conditional declarations or a PSR-4 class map define functions.
+pub(crate) fn resolve_unit_readers(root: &Path, functions: &mut [ExportedFn]) {
+    let mut readers = ReaderBindings::new();
+    for f in functions.iter() {
+        let Some((ns, name)) = f
+            .prototype
+            .as_deref()
+            .and_then(|p| p.split_once('('))
+            .and_then(|(qualified, _)| qualified.rsplit_once('\\'))
+        else {
+            continue;
+        };
+        let name = name.to_ascii_lowercase();
+        if matches!(
+            name.as_str(),
+            "func_get_args" | "func_num_args" | "func_get_arg"
+        ) {
+            let ns = ns.to_ascii_lowercase();
+            readers
+                .entry(ns.clone())
+                .or_default()
+                .insert(name.clone(), format!("{ns}\\{name}"));
+        }
+    }
+    if readers.is_empty() {
+        return;
+    }
+    let mut resolved = HashMap::new();
+    for f in functions {
+        if !f
+            .blocker
+            .as_deref()
+            .is_some_and(|s| s.contains("reads arguments the wrapper does not pass"))
+        {
+            continue;
+        }
+        let candidates = resolved.entry(f.file.clone()).or_insert_with(|| {
+            std::fs::read_to_string(root.join(&f.file))
+                .map(|s| {
+                    exports_with_readers(
+                        &f.file,
+                        &crate::recording::strip_enable_blocks(s),
+                        &readers,
+                    )
+                })
+                .unwrap_or_default()
+        });
+        if let Some(updated) = candidates
+            .iter()
+            .find(|candidate| candidate.line == f.line && candidate.prototype == f.prototype)
+        {
+            f.blocker.clone_from(&updated.blocker);
+        }
+    }
+}
+
 /// Functions (`Ns\name(...)`) and public static methods of classes (`Ns\Class::name(...)`).
 pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
+    exports_with_readers(path, source, &ReaderBindings::new())
+}
+
+fn exports_with_readers(path: &str, source: &str, loaded: &ReaderBindings) -> Vec<ExportedFn> {
     if !path.ends_with(".php") {
         return Vec::new();
     }
@@ -1380,7 +1444,13 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     let declared_consts = declared_constants(tree.root_node(), source);
     let mut out = Vec::new();
     let mut namespace = String::new();
-    let locals = local_readers(tree.root_node(), source);
+    let mut locals = local_readers(tree.root_node(), source);
+    for (namespace, names) in loaded {
+        locals
+            .entry(namespace.clone())
+            .or_default()
+            .extend(names.clone());
+    }
     let namespace_bindings = |ns: &str| {
         locals
             .get(&ns.to_ascii_lowercase())
@@ -1699,6 +1769,46 @@ namespace B {
                 "{f:#?}"
             );
         }
+    }
+
+    #[test]
+    fn explicit_and_qualified_php_calls_are_not_captured_by_short_aliases() {
+        let src = r#"<?php
+namespace A;
+function before(): int { return count(func_get_args()); }
+namespace B;
+use function Vendor\{strlen as func_get_args};
+use function Vendor\func_num_args as num;
+function local(string $s): int { return func_get_args($s) + NUM($s); }
+function global_reader(): int { return count(\func_get_args()); }
+"#;
+        let fns = exports("mixed.php", src);
+        assert!(fns[0].blocker.is_some());
+        assert!(fns[1].blocker.is_none(), "{fns:?}");
+        assert!(fns[2].blocker.is_some());
+    }
+
+    #[test]
+    fn only_loaded_php_functions_can_shadow_global_argument_readers() {
+        let dir = std::env::temp_dir().join(format!("ra-php-unit-readers-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let caller = r#"<?php namespace Example;
+function local(): int { return func_num_args(); }
+function global_reader(): int { return \func_num_args(); }
+function both(): int { return func_num_args() + count(func_get_args()); }
+"#;
+        let helper = r#"<?php namespace Example; function FUNC_NUM_ARGS(): int { return 42; }"#;
+        std::fs::write(dir.join("caller.php"), caller).unwrap();
+        std::fs::write(dir.join("helper.php"), helper).unwrap();
+        let mut fns = exports("caller.php", caller);
+        resolve_unit_readers(&dir, &mut fns);
+        assert!(fns[0].blocker.is_some());
+        fns.extend(exports("helper.php", helper));
+        resolve_unit_readers(&dir, &mut fns);
+        assert!(fns[0].blocker.is_none(), "{fns:?}");
+        assert!(fns[1].blocker.is_some());
+        assert!(fns[2].blocker.as_deref().unwrap().contains("func_get_args"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -86,7 +86,7 @@ pub fn wrapper_go_mod(m: &Manifest) -> String {
 
 fn go() -> Command {
     let mut cmd = Command::new("go");
-    cmd.env("GOWORK", "off").env("GOFLAGS", "-mod=mod");
+    cmd.env("GOWORK", "off");
     cmd
 }
 
@@ -149,11 +149,11 @@ fn build_driver(crate_dir: &Path, m: &Manifest, rust: bool) -> Result<PathBuf> {
     let bin = dir.join("driver");
     remove_stale(crate_dir, m, &bin, rust)?;
     let mut command = go();
-    command
-        .args(["build", "-o"])
-        .arg(&bin)
-        .arg(".")
-        .current_dir(&dir);
+    command.args(["build", "-mod=mod"]);
+    if let Some(tags) = crate::lang::go::workload_build_tags() {
+        command.arg(format!("-tags={tags}"));
+    }
+    command.arg("-o").arg(&bin).arg(".").current_dir(&dir);
     if rust {
         command.env("CGO_ENABLED", "1");
     }

@@ -525,7 +525,7 @@ fn is_intl_member(expr: &Expression<'_>) -> bool {
     matches!(expr, Expression::StaticMemberExpression(m) if identifier(&m.object) == Some("Intl"))
 }
 
-fn binds_process(params: &oxc_ast::ast::FormalParameters<'_>) -> bool {
+pub(super) fn binds_process(params: &oxc_ast::ast::FormalParameters<'_>) -> bool {
     params.items.iter().any(|param| {
         param
             .pattern

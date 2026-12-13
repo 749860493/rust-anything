@@ -615,7 +615,7 @@ fn analyze_inner(
             detected.name()
         );
     }
-    check_bridgeable(root, &ws, &mut report, lang, seam_input, &mut steps);
+    check_bridgeable(root, &ws, &facts, &mut report, lang, seam_input, &mut steps);
     if lang == Lang::Go {
         // The package pass insists on UTF-8. Include its strict read failures
         // alongside the initial scan, once per path even for scoped siblings.
@@ -753,6 +753,7 @@ struct Kept {
 fn check_bridgeable(
     root: &Path,
     workspace: &discover::Workspace,
+    facts: &[Option<FileFacts>],
     report: &mut Report,
     lang: Lang,
     seam_input: Option<seam::Input>,
@@ -785,14 +786,17 @@ fn check_bridgeable(
         .then(|| crate::lang::csharp::project_global_aliases(root, workspace));
     // Scope limits reported exports. A selected Go file still sees the active
     // declarations of its entire package, including sources outside --include.
-    let mut go_packages: HashMap<&str, Vec<&String>> = HashMap::new();
+    let mut go_packages: HashMap<&str, Vec<(&String, bool)>> = HashMap::new();
     if lang == Lang::Go {
-        for file in &workspace.files {
+        for (file, facts) in workspace.files.iter().zip(facts) {
             if file.kind == FileKind::Source {
                 go_packages
                     .entry(file.path.rsplit_once('/').map_or("", |(d, _)| d))
                     .or_default()
-                    .push(&file.path);
+                    .push((
+                        &file.path,
+                        facts.as_ref().is_some_and(|f| f.parse_errors > 0),
+                    ));
             }
         }
     }
@@ -814,22 +818,34 @@ fn check_bridgeable(
                 .map(|file| file.rsplit_once('/').map_or("", |(d, _)| d))
                 .collect::<BTreeSet<_>>();
             for dir in dirs {
-                for &file in go_packages.get(dir).into_iter().flatten() {
-                    if let Ok(text) = std::fs::read_to_string(root.join(file)) {
-                        go_sources.push((file, text));
-                    } else if !unit.parse_error_files.contains(file) {
+                for &(file, has_errors) in go_packages.get(dir).into_iter().flatten() {
+                    let text = std::fs::read_to_string(root.join(file));
+                    if (text.is_err() || has_errors) && !unit.parse_error_files.contains(file) {
                         unit.parse_errors += 1;
                         unit.parse_error_files.push(file.clone());
                         if unit.status == Status::Ready {
                             unit.status = Status::Caution;
                         }
                         unit.notes.push(format!(
-                            "Partial results, could not read Go package source `{file}` as UTF-8."
+                            "Partial results, Go package source `{file}` could not be read or parsed."
                         ));
+                    }
+                    if let Ok(text) = text {
+                        go_sources.push((file, text));
                     }
                 }
             }
         }
+        let selected: HashSet<_> = if lang == Lang::Go {
+            unit.files.iter().collect()
+        } else {
+            HashSet::new()
+        };
+        let mut go_exports = crate::lang::go::package_exports(
+            go_sources
+                .iter()
+                .map(|(path, text)| (path.as_str(), text.as_str(), selected.contains(path))),
+        );
         let (mut exports, mut bridgeable) = (0, 0);
         let mut names = order::Names::default();
         let mut foreign = Vec::new();
@@ -848,23 +864,9 @@ fn check_bridgeable(
                         )
                     })
                 } else if lang == Lang::Go {
-                    let dir = file.rsplit_once('/').map_or("", |(d, _)| d);
-                    let others: Vec<&str> = go_sources
-                        .iter()
-                        .filter(|(path, _)| {
-                            *path != file && path.rsplit_once('/').map_or("", |(d, _)| d) == dir
-                        })
-                        .map(|(_, text)| text.as_str())
-                        .collect();
-                    go_sources
-                        .iter()
-                        .find(|(path, _)| *path == file)
-                        .map(|(_, text)| {
-                            (
-                                crate::lang::go::exports_with_sources(file, text, &others),
-                                Vec::new(),
-                            )
-                        })
+                    go_exports
+                        .remove(file)
+                        .map(|functions| (functions, Vec::new()))
                 } else {
                     python_exports.next().unwrap_or_else(|| {
                         let (text, _) = read_source(&root.join(file))?;
@@ -932,7 +934,11 @@ fn check_bridgeable(
                 }
             }
         }
+        if lang == Lang::Java {
+            crate::lang::java::qualify_clashing_methods(&mut foreign);
+        }
         if lang == Lang::Php {
+            crate::lang::php::resolve_unit_readers(root, &mut foreign);
             crate::lang::php::qualify_clashing_methods(&mut foreign);
         }
         // A helper in another unit carries the state it reads (#1042). Qualify PHP
