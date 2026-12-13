@@ -1158,14 +1158,44 @@ fn calls(body: Node, source: &str, class: &str) -> Vec<String> {
     out
 }
 
-/// The declaring class and the method name of an export: `("com.x.Strings", "slugify")`.
-pub fn receiver(f: &ExportedFn) -> (String, String) {
+/// The public top-level type, nested types and method in source spelling.
+/// Java requires a public top-level type to match the source file name. This
+/// identifies the package boundary without guessing from capitalization.
+pub(crate) fn source_receiver(f: &ExportedFn) -> (&str, &str, &str) {
     let proto = f.prototype.as_deref().unwrap_or(&f.name);
     let head = proto.split('(').next().unwrap_or(proto);
-    match head.rsplit_once('.') {
-        Some((class, name)) => (class.to_string(), name.to_string()),
-        None => (String::new(), f.name.clone()),
+    let Some((class, name)) = head.rsplit_once('.') else {
+        return ("", "", &f.name);
+    };
+    if let Some(top) = f
+        .file
+        .rsplit('/')
+        .next()
+        .and_then(|s| s.strip_suffix(".java"))
+    {
+        let mut prefix = class;
+        while let Some((outer, _)) = prefix.rsplit_once('.') {
+            if prefix.rsplit('.').next() == Some(top) {
+                break;
+            }
+            prefix = outer;
+        }
+        if prefix.len() < class.len() && prefix.rsplit('.').next() == Some(top) {
+            return (prefix, &class[prefix.len() + 1..], name);
+        }
     }
+    (class, "", name)
+}
+
+/// The JVM binary name (Class.forName uses Outer$Inner) and method name.
+pub fn receiver(f: &ExportedFn) -> (String, String) {
+    let (top, nested, method) = source_receiver(f);
+    let class = if nested.is_empty() {
+        top.to_owned()
+    } else {
+        format!("{top}${}", nested.replace('.', "$"))
+    };
+    (class, method.to_owned())
 }
 
 /// `Set.of(...)`, `Map.of(...)` and the like, and `Collectors.toSet()`, `toMap(...)` and

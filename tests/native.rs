@@ -2352,7 +2352,7 @@ fn java_records_with_the_bridge_crate_inside_the_project() {
             ),
             (
                 "src/main/java/com/example/smoke/TextKit.java",
-                "package com.example.smoke;\n\npublic final class TextKit {\n    public static int wordCount(String s) {\n        return s.isBlank() ? 0 : s.trim().split(\"\\\\s+\").length;\n    }\n}\n",
+                "package com.example.smoke;\n\npublic final class TextKit {\n    public static int wordCount(String s) {\n        return s.isBlank() ? 0 : s.trim().split(\"\\\\s+\").length;\n    }\n    public static class Inner { public static int twice(int n) { return n * 2; } }\n}\n",
             ),
         ],
     );
@@ -2381,6 +2381,15 @@ fn java_records_with_the_bridge_crate_inside_the_project() {
         sandbox: false,
     })
     .unwrap();
+    let cases = std::fs::read_to_string(outcome.crate_dir.join("cases.jsonl")).unwrap();
+    assert!(cases.contains(r#""fn":"twice""#), "{cases}");
+    let wrapper = std::fs::read_to_string(
+        outcome
+            .crate_dir
+            .join("java/com/example/smoke/TextKit.java"),
+    )
+    .unwrap();
+    assert!(wrapper.contains("class Inner"), "{wrapper}");
     std::fs::remove_dir_all(&root).unwrap();
     assert!(recorded.cases > 0, "{recorded:?}");
 }

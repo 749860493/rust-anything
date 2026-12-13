@@ -59,6 +59,10 @@ fn a_public_nested_class_exports_under_its_outer_name() {
         out[1].prototype.as_deref(),
         Some("acme.Outer.Inner.twice(int n)")
     );
+    assert_eq!(
+        rust_anything::lang::java::receiver(&out[1]),
+        ("acme.Outer$Inner".into(), "twice".into())
+    );
 }
 
 #[test]
