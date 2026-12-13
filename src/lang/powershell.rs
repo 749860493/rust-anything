@@ -63,6 +63,10 @@ fn without_comments(text: &str) -> String {
                         next += 1;
                     }
                     if chars.get(next) == Some(&'\n') {
+                        // Keep `@'` or `@"`: dropping it leaves the closing `'@` to pair with
+                        // the next quoted value, which changes the module list.
+                        out.push('@');
+                        out.push(quote);
                         out.push('\n');
                         i = next + 1;
                         state = if quote == '\'' {
@@ -135,10 +139,12 @@ fn without_comments(text: &str) -> String {
             }
             State::SingleHere | State::DoubleHere => {
                 out.push(c);
-                let close = if state == State::SingleHere { '\'' } else { '"' };
-                if c == close
-                    && chars.get(i + 1) == Some(&'@')
-                    && (i == 0 || chars[i - 1] == '\n')
+                let close = if state == State::SingleHere {
+                    '\''
+                } else {
+                    '"'
+                };
+                if c == close && chars.get(i + 1) == Some(&'@') && (i == 0 || chars[i - 1] == '\n')
                 {
                     out.push('@');
                     i += 1;
@@ -1304,6 +1310,14 @@ mod tests {
     fn a_here_string_hides_a_comment_after_an_apostrophe() {
         let text = "@{\n    ModuleVersion = '1.0'\n    Description = @'\nIt's useful.\n'@\n    RequiredModules = @(\n        'Pester',\n        # 'OldModule'\n        'PSReadLine'\n    )\n}\n";
         assert_eq!(required_modules(text), ["Pester", "PSReadLine"]);
+    }
+
+    #[test]
+    fn a_here_string_inside_the_module_list_keeps_the_next_name() {
+        let text = "@{\n    ModuleVersion = '1.0'\n    RequiredModules = @(\n@'\nPester\n'@\n 'PSReadLine'\n    )\n}\n";
+        let modules = required_modules(text);
+        assert!(modules.iter().any(|m| m == "PSReadLine"), "{modules:?}");
+        assert!(modules.iter().all(|m| m != "OldModule"), "{modules:?}");
     }
 
     #[test]
