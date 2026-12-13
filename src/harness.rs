@@ -3330,21 +3330,23 @@ fn wasm_bindgen_for_build(crate_dir: &Path) -> Result<String> {
         .and_then(|p| p.get("name"))
         .and_then(|n| n.as_str())
         .context("missing package.name for wasm-bindgen version check")?;
-    let out = crate::process::output(
-        Command::new("cargo")
-            .args([
-                "tree", "--frozen", "--color", "never", "--prefix", "none", "--format", "{p}",
-            ])
-            .args([
-                "--target",
-                "wasm32-unknown-unknown",
-                "--edges",
-                "normal,no-proc-macro",
-            ])
-            .args(["--package", member, "--manifest-path"])
-            .arg(crate_dir.join("Cargo.toml")),
-        crate::process::QUICK,
-    )?;
+    let mut query = Command::new("cargo");
+    query
+        .args([
+            "tree", "--frozen", "--color", "never", "--prefix", "none", "--format", "{p}",
+        ])
+        .args([
+            "--target",
+            "wasm32-unknown-unknown",
+            "--edges",
+            "normal,no-proc-macro",
+        ])
+        .args(["--package", member, "--manifest-path"])
+        .arg(std::path::absolute(crate_dir)?.join("Cargo.toml"));
+    // Match the build's Cargo config discovery even if the caller has a
+    // .cargo/config.toml with patches that change dependency resolution.
+    let _scratch = scratch_cwd(&mut query)?;
+    let out = crate::process::output(&mut query, crate::process::QUICK)?;
     anyhow::ensure!(
         out.success(),
         "cannot resolve the locked wasm-bindgen version for {member}: {}",

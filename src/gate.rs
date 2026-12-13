@@ -3661,7 +3661,17 @@ pub(crate) fn cargo_sources(
         Some(value) if value.is_str() => value.as_str().map(|s| dir.join(s)),
         _ => Some(default.clone()),
     };
-    if script.as_ref() != Some(&default) {
+    // Disabling the automatic script leaves explicit Cargo targets intact.
+    // The library is handled separately below, including a custom lib.path.
+    let explicit_target = || {
+        ["test", "bench", "example", "bin"]
+            .into_iter()
+            .filter_map(|kind| manifest?.get(kind))
+            .flat_map(|targets| (0..).map_while(|i| targets.get(i)))
+            .filter_map(|target| target.get("path")?.as_str())
+            .any(|path| lexical(&dir.join(path)) == default)
+    };
+    if script.as_ref() != Some(&default) && !explicit_target() {
         sources.retain(|path| path != &default);
     }
     let lib = manifest.and_then(|doc| doc.get("lib")?.get("path")?.as_str());
@@ -5241,6 +5251,15 @@ mod tests {
         fs::write(root.join("table"), "two").unwrap();
         assert_ne!(original, id().unwrap());
         assert!(inspect().is_ok());
+        for kind in ["test", "bench", "example", "bin"] {
+            manifest(&format!(
+                "build=false\n[[{kind}]]\nname='api'\npath='./build.rs'"
+            ));
+            fs::write(&default, "#[test] fn check(){assert!(true)}").unwrap();
+            let original = id().unwrap();
+            fs::write(&default, "#[test] fn check(){assert!(false)}").unwrap();
+            assert_ne!(original, id().unwrap(), "{kind}");
+        }
     }
 
     #[test]
