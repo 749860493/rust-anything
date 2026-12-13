@@ -2937,6 +2937,43 @@ mod tests {
     }
 
     #[test]
+    fn project_global_aliases_come_only_from_files_that_say_global() {
+        let root = crate::app::temp_dir("csharp-global-alias-scan").unwrap();
+        std::fs::write(
+            root.join("Aliases.csproj"),
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>\n",
+        )
+        .unwrap();
+        // Spaced and broken over lines, an escaped name, a `using static`, and a target that
+        // does not parse: each is a global directive whose alias name still counts.
+        std::fs::write(
+            root.join("Globals.cs"),
+            "global   using Spaced = System.Int32;\n\
+             global\nusing Split = System.String;\n\
+             global using @Escaped = System.Int64;\n\
+             global using static System.Math;\n\
+             global using Broken = ;\n",
+        )
+        .unwrap();
+        // Ordinary aliases and the word inside an identifier or a comment are not global aliases.
+        std::fs::write(
+            root.join("Local.cs"),
+            "using Plain = System.Int32;\n\
+             // a global view\n\
+             namespace Demo { using Inner = System.String; public static class L { public static int globalCount(int x) => x; } }\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("Plain.cs"), "using Other = System.Int32;\n").unwrap();
+
+        let workspace = discover(&root).unwrap();
+        let aliases = project_global_aliases(&root, &workspace);
+        let files: Vec<String> = workspace.files.iter().map(|f| f.path.clone()).collect();
+        let mut names: Vec<String> = unit_global_aliases(&aliases, &files).into_iter().collect();
+        names.sort();
+        assert_eq!(names, ["Broken", "Escaped", "Spaced", "Split"]);
+    }
+
+    #[test]
     fn csharp_bridge_refuses_alias_conflicting_with_project_global_alias() {
         let root = crate::app::temp_dir("csharp-global-alias-collision").unwrap();
         std::fs::write(
