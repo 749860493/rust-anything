@@ -110,6 +110,7 @@ recorded responses. The standalone build was verified separately.
 | [ffmpeg libavutil](docs/real-world.md#ffmpeg) | 225,980 / 226,447 | The remaining 467 calls had undefined C behavior. The driver skipped them and included them in its pass count. |
 | [Fuse.js](docs/real-world.md#fusejs) | 3,414 / 3,414 | Fuzzy search over 50,000 strings was **32×** faster on all cores and 5.3× on one. |
 | [vercel/ms](docs/real-world.md#vercelms) | 975 / 975 | Parsing a batch of 100,000 strings was **18×** faster on all cores, 3.4× including the initial transfer. |
+| [Three-rs math](docs/examples/three-rs/README.md) | 4,812 / 4,812 | JS won all 15 per-call comparisons. A separate packed Rust prototype reached **1.34×** JS throughput on 600 curves on one Apple M4. Eight exports stayed outside the adapter. |
 | [Maskito](docs/real-world.md#maskito) | 16,256 / 16,256 | Another 964 held-out inputs matched. A number mask was **7.6×** faster per call. A phone pattern (0.52×) and `parseDate` (0.72×) were slower than JavaScript. |
 
 Use `bench` to measure the cost of crossing the language boundary. For small functions, batching calls can matter more than the speed of one call. [Full runs, commands and limitations](docs/real-world.md)
@@ -194,6 +195,7 @@ Shopify did not use Rust Anything. It is the same approach, packaged for your ap
 | `rust-anything record <crate>` | Record what the original returns, throws and prints (`--inputs`, `--from-tests`, `--pin-clock`) |
 | `rust-anything explore <crate>` | Every state a class reaches, each by its shortest call sequence (`--dot` draws the graph) |
 | `rust-anything diff <crate>` | Compare the port with the recording and show differences |
+| `rust-anything bench <crate> --batch-sweep <function>` | For a generated JS/TS N-API batch, find the smallest tested size with a sustained win over JS. [Method and limits](https://rustanything.ai/docs/concepts/bench#find-a-batch-size) |
 | `rust-anything bench <crate>` | Time the original and Rust on the recorded cases, bridge included; names the load average and Node version and warns when either is off |
 | `rust-anything fuzz <crate>` | Fresh inputs through both sides: what the recording did not cover |
 | `rust-anything gate <crate>` | Check the recording, behavior, build, tests and review decisions |

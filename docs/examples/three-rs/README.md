@@ -17,6 +17,29 @@ The harness selected all 600 recorded `sampleCurve` calls with `t` in [0, 1], in
 
 Each method warmed up for 1,500 operations, then ran 4,000 operations per trial in rotating order. Each operation used the same 600 JS rows. Timing includes allocation, packing five numbers per row for the batch path, serial evaluation and reading every result. The batch used a fresh `Float64Array` in each direction. This tests one batch size. It gives no crossover point for smaller workloads.
 
+## At what size did batching pay off?
+
+On the same M4, **50 curves per call** was the first tested size to qualify in
+all three independent sweeps. Rust won 2 of 15 pairs at 20 and 14 of 15 at 50.
+We did not test the sizes between them. A different workload or machine can move
+that threshold.
+
+| Curves per call | Run 1 | Run 2 | Run 3 | Faster pairs |\n| ---: | ---: | ---: | ---: | ---: |\n| 1 | 0.20× | 0.24× | 0.20× | 0 / 15 |\n| 2 | 0.33× | 0.34× | 0.32× | 0 / 15 |\n| 5 | 0.60× | 0.58× | 0.59× | 0 / 15 |\n| 10 | 0.75× | 0.79× | 0.75× | 0 / 15 |\n| 20 | 0.96× | 0.92× | 0.97× | 2 / 15 |\n| 50 | 1.27× | 1.14× | 1.11× | 14 / 15 |\n| 100 | 1.18× | 1.16× | 1.17× | 15 / 15 |\n| 200 | 1.20× | 1.21× | 1.21× | 15 / 15 |\n| 300 | 1.22× | 1.23× | 1.22× | 15 / 15 |\n| 600 | 1.24× | 1.23× | 1.22× | 15 / 15 |
+
+Each column gives the median of five paired JS time / Rust time ratios. Every
+trial uses the same 600 calls in order. Each size starts with warmup, then
+alternates which side runs first. Each side runs for at least 300 ms total per
+size. The timing includes packing and result validation with `Object.is` on
+every pass. The earlier 1.34× measurement used a checksum during timing and
+validated before and after. Those timings belong to separate experiments.
+
+The [shared sweep driver](../../../src/batch_sweep.mjs) requires at least 4 of 5
+wins and a median ratio of at least 1.05 at the selected size and each larger
+tested size. The [raw runs](../../../website/content/three-rs-sweeps.json)
+include all 150 timing pairs, runtime versions and input hashes. This example
+varies all five parameters using a custom packed export. The CLI's
+`bench --batch-sweep` uses a generated batch with one varying parameter.
+
 ## What does a scalar call cost?
 
 `rust-anything bench` used all 4,812 calls across 15 functions through a bridge linked to the full library. The 953 curve calls here include times outside [0, 1]. This workload differs from the controlled batch comparison. JavaScript was faster through all five trials for every function when the caller crossed into Rust once per value.
@@ -79,6 +102,11 @@ do
   rust-anything bench "$VERIFY_DIR/bridge" --json --min-ms 300 > "math-$trial.json"
 done
 node --expose-gc "$BENCH_DIR/batch.mjs" "$VERIFY_DIR" > timing.json
+# Keep BENCH_DIR inside a full Rust Anything checkout for the shared driver.
+for run in 1 2 3
+do
+  node --expose-gc "$BENCH_DIR/sweep.mjs" "$VERIFY_DIR" > "sweep-$run.json"
+done
 ```
 
 The batch script builds an experimental addon in a temporary directory and checks all outputs before reporting timings. Use trusted inputs. A different CPU, OS, compiler, lockfile, machine load or Node version may change the ranking.

@@ -23,6 +23,18 @@ test('the contributor link uses the same count as the heading', async ({ page })
   await expect(link).toHaveAttribute('href', 'https://github.com/erkamyaman/rust-anything/graphs/contributors')
 })
 
+for (const width of [320, 1360]) {
+  test(`inspect the Three-rs curve sweep at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 850 })
+    await page.goto('/verify#three-rs')
+    const table = page.getByRole('table', { name: 'Rust batch throughput relative to Three.js' })
+    await expect(table.getByRole('rowheader')).toHaveCount(10)
+    await expect(table.locator('tr').filter({ has: page.getByRole('rowheader', { name: '50', exact: true }) })).toContainText('14 / 15')
+    await expect(page.getByRole('link', { name: 'All 150 timing pairs' })).toHaveAttribute('href', /three-rs-sweeps\.json$/)
+    expect(await page.locator('body').evaluate(body => body.scrollWidth)).toBeLessThanOrEqual(width)
+  })
+}
+
 for (const width of [320, 768, 1360]) {
   test(`compare free, monthly and yearly plans at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 850 })
