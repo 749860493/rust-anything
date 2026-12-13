@@ -5705,6 +5705,14 @@ end
 
     #[test]
     fn jvm_namespaces_do_not_reclassify_other_languages() {
+        assert_eq!(
+            reason(
+                Lang::Python,
+                &["kotlin", "x"],
+                "def f(kotlin, x): return kotlin.random(x)"
+            ),
+            None
+        );
         let code = "def f(kotlin, x): return kotlin.print(x)";
         assert_eq!(reason(Lang::Python, &["kotlin", "x"], code), None);
         assert!(!observed(Lang::Python, &["kotlin", "x"], code).prints);

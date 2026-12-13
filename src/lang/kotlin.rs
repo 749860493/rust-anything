@@ -2555,6 +2555,23 @@ fun stamp(n: Long): Long = System.nanoTime() + n
     }
 
     #[test]
+    fn a_mixed_signature_keeps_the_class_state_reason() {
+        let src = r#"package acme
+
+class Widget
+
+fun target(n: UInt, x: Widget): Int = 0
+"#;
+        let fns = exports("src/main/kotlin/acme/Target.kt", src);
+        let target = fns.iter().find(|f| f.name == "target").unwrap();
+        assert_eq!(
+            target.blocker.as_deref(),
+            Some("uses the class `Widget`"),
+            "a class-state reason must reach the callers, not the unsigned wire reason"
+        );
+    }
+
+    #[test]
     fn scans_risks_and_imports() {
         let src =
             "import kotlinx.coroutines.runBlocking\n\nfun f(x: String?): Int = x!!.toInt() / 2\n";

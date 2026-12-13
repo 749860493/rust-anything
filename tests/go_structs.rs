@@ -128,13 +128,17 @@ func Echo(m M) M { return m }
 func Read(b Bytes) int { return len(b) }
 func Size(c Count) Count { return c }
 func CycleSize(c Cycle) int { return len(c) }
+func Put(m M) { m["x"] = nil }
 "#;
     let out = rust_anything::lang::go::exports("api.go", code);
     assert_eq!(out[0].params[0].ts_type, "string[]");
     assert_eq!(out[0].mutates, ["a"]);
     assert_eq!(out[1].returns, "Record<string, string[]>");
     assert_eq!(out[1].params[0].native_type.as_deref(), Some("M"));
-    for (f, reason) in out[2..]
+    let put = out.iter().find(|f| f.name == "Put").unwrap();
+    assert!(put.blocker.is_none(), "{put:?}");
+    assert_eq!(put.mutates, ["m"]);
+    for (f, reason) in out[2..5]
         .iter()
         .zip(["base64", "unsigned", "refers to itself"])
     {

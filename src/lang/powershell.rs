@@ -1209,6 +1209,24 @@ mod tests {
     }
 
     #[test]
+    fn smart_quotes_hide_a_comment_after_an_apostrophe() {
+        let text = "@{\n    ModuleVersion = '1.0'\n    Description = \u{201c}Bob's module\u{201d}\n    RequiredModules = @(\n        # 'OldModule'\n        'Pester'\n    )\n}\n";
+        assert_eq!(required_modules(text), ["Pester"]);
+    }
+
+    #[test]
+    fn a_here_string_hides_a_comment_after_an_apostrophe() {
+        let text = "@{\n    ModuleVersion = '1.0'\n    Description = @'\nIt's useful.\n'@\n    RequiredModules = @(\n        'Pester',\n        # 'OldModule'\n        'PSReadLine'\n    )\n}\n";
+        assert_eq!(required_modules(text), ["Pester", "PSReadLine"]);
+    }
+
+    #[test]
+    fn a_double_here_string_keeps_quotes_literal() {
+        let text = "@{\n    ModuleVersion = '1.0'\n    Description = @\"\nA \u{201c}quoted\u{201d} \"value\".\n\"@\n    RequiredModules = @(\n        # 'OldModule'\n        'Pester'\n    )\n}\n";
+        assert_eq!(required_modules(text), ["Pester"]);
+    }
+
+    #[test]
     fn a_hash_inside_a_module_name_is_not_a_comment() {
         let text = "@{\n    ModuleVersion = '1.0'\n    RequiredModules = @('A#B')\n}\n";
         assert_eq!(required_modules(text), ["A#B"]);
