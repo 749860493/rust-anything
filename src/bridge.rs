@@ -1109,7 +1109,7 @@ fn php_method_owner(f: &ExportedFn) -> Option<String> {
 /// PHP wrappers replace a whole class, and PHP has no partial classes: when one method of a class
 /// stays in PHP (a `void` return or `--keep`), its other methods stay too. A class with no method
 /// that could bridge keeps each method's own reason.
-fn keep_php_classes_together(planned: &mut [(ExportedFn, Option<String>)]) {
+pub(crate) fn keep_php_classes_together(planned: &mut [(ExportedFn, Option<String>)]) {
     let mut class_stays: Vec<(String, String, String)> = Vec::new();
     let mut class_has_export: Vec<String> = Vec::new();
     for (f, kept) in planned.iter() {
@@ -1491,7 +1491,7 @@ pub fn snake_case(name: &str) -> String {
 /// Two exports with different names that become the same Rust function (`fooBar` and `foo_bar`,
 /// `$id` and `_id`, `self` and `Self`): `port.rs` and the bindings would define it twice. The
 /// first pair in source order, or `None`. A repeated source name is refused before this.
-fn rust_name_clash(exports: &[ExportedFn]) -> Option<(&ExportedFn, &ExportedFn)> {
+pub(crate) fn rust_name_clash(exports: &[ExportedFn]) -> Option<(&ExportedFn, &ExportedFn)> {
     let mut named: Vec<(String, &ExportedFn)> =
         exports.iter().map(|f| (snake_case(&f.name), f)).collect();
     named.sort_by(|a, b| a.0.cmp(&b.0));
@@ -3349,37 +3349,53 @@ fn member_of_workspace(crate_dir: &Path) -> bool {
         let Ok(relative) = dir.strip_prefix(above) else {
             return false;
         };
-        let relative: Vec<String> = relative
-            .components()
-            .map(|c| c.as_os_str().to_string_lossy().into_owned())
-            .collect();
-        let listed = |key: &str| -> Vec<String> {
-            workspace
-                .get(key)
-                .and_then(|v| v.as_array())
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|v| v.as_str().map(str::to_string))
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        let matches = |pattern: &String| {
-            let parts: Vec<&str> = pattern
-                .trim_start_matches("./")
-                .trim_end_matches('/')
-                .split(['/', '\\'])
-                .filter(|p| !p.is_empty() && *p != ".")
-                .collect();
-            path_glob(&parts, &relative)
-        };
-        let excluded = listed("exclude").iter().any(|e| {
-            let parts: Vec<&str> = e.trim_start_matches("./").split('/').collect();
-            relative.starts_with(&parts.iter().map(|p| p.to_string()).collect::<Vec<_>>())
-        });
-        return !excluded && listed("members").iter().any(matches);
+        return workspace_membership(workspace, relative) == WorkspaceMembership::Listed;
     }
     false
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WorkspaceMembership {
+    Listed,
+    Excluded,
+    Unlisted,
+}
+
+/// Reuse the bridge's member glob matching when inspecting Cargo inputs.
+/// A literal member prefix overrides exclusions. Descendants still need a
+/// matching member entry to be listed, or a dependency to join implicitly.
+pub(crate) fn workspace_membership(
+    workspace: &dyn toml_edit::TableLike,
+    relative: &Path,
+) -> WorkspaceMembership {
+    let relative: Vec<String> = relative
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    let listed = |key: &str| {
+        workspace
+            .get(key)
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flat_map(|a| a.iter())
+            .filter_map(|v| v.as_str())
+    };
+    fn parts(s: &str) -> Vec<&str> {
+        s.split(['/', '\\'])
+            .filter(|p| !p.is_empty() && *p != ".")
+            .collect()
+    }
+    let is_prefix = |entry: &str| {
+        let prefix = parts(entry);
+        prefix.len() <= relative.len() && relative[..prefix.len()] == prefix
+    };
+    if listed("exclude").any(is_prefix) && !listed("members").any(is_prefix) {
+        return WorkspaceMembership::Excluded;
+    }
+    if listed("members").any(|m| path_glob(&parts(m), &relative)) {
+        return WorkspaceMembership::Listed;
+    }
+    WorkspaceMembership::Unlisted
 }
 
 /// A workspace member pattern against a path, folder by folder: `*` and `?` within a name, `**`
@@ -3988,6 +4004,20 @@ mod tests {
             "{out}"
         );
         assert_eq!(with_rayon(&manifest, out.clone()).unwrap(), out);
+    }
+
+    #[test]
+    fn a_literal_member_prefix_prevents_exclusion_without_listing_the_child() {
+        use WorkspaceMembership::*;
+        let doc = "[workspace]\nmembers = ['crates/parent']\n\
+                   exclude = ['crates/parent/nested', 'crates/parent2/nested']"
+            .parse::<toml_edit::DocumentMut>()
+            .unwrap();
+        let workspace = doc["workspace"].as_table_like().unwrap();
+        let membership = |path: &str| workspace_membership(workspace, Path::new(path));
+        assert!(membership("crates/parent") == Listed);
+        assert!(membership("crates/parent/nested") == Unlisted);
+        assert!(membership("crates/parent2/nested") == Excluded);
     }
 
     #[test]

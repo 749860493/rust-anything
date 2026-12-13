@@ -91,7 +91,11 @@ rust-anything analyze <repo> -o plan.md        # people
 rust-anything analyze <repo> --json            # you: schema rust-anything/analyze@1
 ```
 
-- Present the `start_here` units (best first ports) and the order by package and wave.
+- Present `start_here` in runtime order. Read `next[].plan` for dependencies, state, and reasons to defer.
+- On a generated bridge, `next` suggests one step. Review its `argv` and stop when `review_required` is true.
+  Use `coverage` to check meaningful input ranges and `confidence` to distinguish current results from stale ones.
+  For trusted JS/TS N-API code, `mutate` builds and runs deliberate changes in private copies. Review survivors
+  and inconclusive trials with a person. A local assessment never approves rollout.
 - Call out `keep` units (UI, editor code: they stay in the source language), `blocked` units and
   their reason, and dependencies with fit `none` or `unknown`. Do not hand-roll a missing crate
   silently: flag it.

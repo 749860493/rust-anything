@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `analyze` explains runtime order, dependencies, state and boundary risks. It defers
+  broken candidates and names both sources of colliding exports.
+- `coverage` inspects input gaps and `mutate` tests whether a trusted JS/TS N-API
+  recording catches changes to the port. `confidence` summarizes current evidence
+  and `next` gives one reviewable step. [Guide](docs/verification-confidence.md).
+- Existing local receipts need a fresh full replay and gate for the new summaries.
+  Rust callers constructing `analyze::Next` or `gate::GateOutcome` with literals
+  should include `plan` or `held_out` and `replay_id` respectively.
+
 - `gate` shows how many Rust lines came from the port and how many came from local
   dependencies. When a library pushes the total over the size limit, the report
   explains how to verify a module separately and replay the full build.

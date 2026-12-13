@@ -2135,7 +2135,17 @@ pub fn run(
     float_tolerance: Option<f64>,
     ignore_key_order: bool,
 ) -> Result<Vec<BatchDiff>> {
-    run_with(crate_dir, float_tolerance, ignore_key_order, None)
+    run_with(crate_dir, float_tolerance, ignore_key_order, None, None)
+}
+
+/// Use only the trial's private release build and locked dependencies. A
+/// mutation must never claim a package name in the user's shared target.
+pub(crate) fn run_mutation_replay(
+    crate_dir: &Path,
+    recording: &str,
+    target: &Path,
+) -> Result<Vec<BatchDiff>> {
+    run_with(crate_dir, None, false, Some((recording, &[])), Some(target))
 }
 
 fn run_with(
@@ -2143,6 +2153,7 @@ fn run_with(
     float_tolerance: Option<f64>,
     ignore_key_order: bool,
     inputs: Option<(&str, &[Value])>,
+    private_target: Option<&Path>,
 ) -> Result<Vec<BatchDiff>> {
     with_crate_lock(crate_dir, || {
         remove_generated_test(crate_dir);
@@ -2155,14 +2166,27 @@ fn run_with(
         };
         let manifest = Manifest::load(crate_dir)?;
         let pyo3_python = crate::harness_py::pyo3_python(manifest.kind)?;
-        let result_dir = ResultDirGuard::new()?;
-        let target = crate::cache::target_for(crate_dir)?;
+        let result_dir = if private_target.is_some() {
+            let dir = crate_dir.join(WORK_DIR).join("batch-results");
+            std::fs::create_dir(&dir)?;
+            ResultDirGuard { dir }
+        } else {
+            ResultDirGuard::new()?
+        };
         let mut cmd = Command::new("cargo");
         cmd.args(["test", "--manifest-path"])
             .arg(crate_dir.join("Cargo.toml"))
             .args(["--test", TEST_NAME])
-            .env("CARGO_TARGET_DIR", &target.dir)
             .env(RESULT_DIR_ENV, &result_dir.dir);
+        if let Some(target) = private_target {
+            cmd.current_dir(crate_dir)
+                .args(["--release", "--locked", "--target-dir"])
+                .arg(target)
+                .env("CARGO_TARGET_DIR", target)
+                .env_remove("CARGO_BUILD_BUILD_DIR");
+        } else {
+            cmd.env("CARGO_TARGET_DIR", crate::cache::target_for(crate_dir)?.dir);
+        }
         if let Some(py) = pyo3_python.as_deref() {
             cmd.env("PYO3_PYTHON", py);
         }
@@ -2201,6 +2225,7 @@ pub(crate) fn run_replay(
             float_tolerance,
             ignore_key_order,
             Some((recording, permissions)),
+            None,
         ),
     )
 }

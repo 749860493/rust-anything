@@ -1,0 +1,84 @@
+# Three-rs on Apple M4
+
+**A single call per curve lost time at the Node boundary.** On the same 600 curves, sending one packed array to Rust delivered 1.34× the throughput of JavaScript. This was a prototype using the isolated math modules. The renderer measurements below cover Rust alone.
+
+Measured 13 December 2026 on Apple M4, 16 GiB, macOS 27.3 arm64, Rust 1.100.0 and Node 24.22.3. [Three-rs at `6b2b965`](https://github.com/erkamyaman/three-rs/tree/6b2b96501e5bd5c6db78f831cb86102bdad4530c) and [Three.js at `5f610f5`](https://github.com/mrdoob/three.js/tree/5f610f516730eb11e0166d9fc21dfc34538dcdeb) supplied the implementations. Rust Anything was built from the 5.3.1 development tree. The tables give the median of five trial means on a shared machine. Ranges show the smallest and largest trial means. Lower is faster. See [all five runs](trials.csv).
+
+## Does batching help?
+
+The harness selected all 600 recorded `sampleCurve` calls with `t` in [0, 1], including the endpoints and duplicate inputs. Each implementation returned the recorded output on every input under `Object.is` before and after the timed loops. There were 537 strict interior calls. The generated bridge’s alternate path was disabled.
+
+| Method | Median ns per curve | Range |
+| --- | ---: | ---: |
+| Three.js | 107.64 | 106.49–108.49 |
+| Generated Node bridge, one call per curve | 148.26 | 147.99–148.49 |
+| Direct numeric N-API export, one call per curve | 163.39 | 162.99–163.89 |
+| Custom N-API export, one call per 600 curves | 80.28 | 79.69–81.57 |
+
+Each method warmed up for 1,500 operations, then ran 4,000 operations per trial in rotating order. Each operation used the same 600 JS rows. Timing includes allocation, packing five numbers per row for the batch path, serial evaluation and reading every result. The batch used a fresh `Float64Array` in each direction. This tests one batch size. It gives no crossover point for smaller workloads.
+
+## What does a scalar call cost?
+
+`rust-anything bench` used all 4,812 calls across 15 functions through a bridge linked to the full library. The 953 curve calls here include times outside [0, 1]. This workload differs from the controlled batch comparison. JavaScript was faster through all five trials for every function when the caller crossed into Rust once per value.
+
+| Function | Inputs | JS ns/call | Node → Rust ns/call | Rust body estimate ns/call |
+| --- | ---: | ---: | ---: | ---: |
+| `clamp` | 430 | 12.72 | 51.65 | 0.67 |
+| `euclideanModulo` | 338 | 13.96 | 59.51 | 5.14 |
+| `mapLinear` | 445 | 16.09 | 59.64 | 0.02 |
+| `inverseLerp` | 427 | 11.10 | 53.23 | 0.16 |
+| `lerp` | 426 | 12.10 | 50.70 | 0.14 |
+| `damp` | 435 | 15.40 | 63.45 | 1.88 |
+| `pingpong` | 374 | 15.14 | 68.27 | 4.86 |
+| `smoothstep` | 427 | 10.14 | 59.22 | 0.57 |
+| `smootherstep` | 427 | 10.39 | 57.22 | 0.57 |
+| `degToRad` | 25 | 8.02 | 41.77 | 0.13 |
+| `radToDeg` | 25 | 7.93 | 40.77 | 0.13 |
+| `isPowerOfTwo` | 30 | 12.01 | 39.29 | 0.17 |
+| `ceilPowerOfTwo` | 25 | 14.38 | 48.18 | 2.95 |
+| `floorPowerOfTwo` | 25 | 14.76 | 48.47 | 2.90 |
+| `sampleCurve` | 953 | 101.07 | 126.44 | 49.86 |
+
+The Rust body column subtracts a copy-only loop and floors the difference at zero. Fractions of a nanosecond are near the measurement floor. Use the actual caller timings for migration decisions. The benchmark calls the Rust bridge directly, with no routing through the original on failure.
+
+## Renderer and instancing
+
+The release viewer ran headless at 800 × 500, waiting for the GPU each frame. Each trial discarded 10 warm-up frames and averaged the next 60. The separate 131,072-instance benchmark used 1600 × 1000, warmed up three frames, then measured 50 frames still and 50 moving one instance. These are CPU-through-GPU-completion times on this machine. No browser renderer was timed.
+
+| Scene or workload | Median ms/frame | Range |
+| --- | ---: | ---: |
+| `depth_texture` | 2.48 | 2.45–3.23 |
+| `instance_mesh` | 1.81 | 1.79–3.64 |
+| `lights_phong` | 0.92 | 0.61–0.94 |
+| `shadowmap` | 1.97 | 1.83–3.02 |
+| `layers` | 0.89 | 0.88–0.90 |
+| 131,072 instances, still | 1.83 | 1.77–1.93 |
+| 131,072 instances, one instance moving | 2.50 | 2.34–2.58 |
+
+## Verification scope
+
+The full library reproduced 4,812 of 4,812 recorded outputs through the adapter. Eight exports remained outside that boundary. Only the four isolated math modules passed the static gate and 975 further comparisons (383 fresh and 592 perturbed, seed 187). The same recording caught a deliberately wrong curve shortcut on 63 calls. These checks say nothing about renderer parity, production fallback frequency or the cost of an entire app.
+
+## Reproduce
+
+Use the two pinned checkouts above and a Rust Anything build with `contract` support. Run the [verification script](https://github.com/erkamyaman/three-rs/blob/6b2b96501e5bd5c6db78f831cb86102bdad4530c/tools/verify/run.sh) in the trusted Three-rs checkout. Use the printed evidence directory for `VERIFY_DIR`. Set `BENCH_DIR` to the folder containing [batch.mjs](batch.mjs) and [batch.Cargo.lock](batch.Cargo.lock).
+
+```sh
+export THREE_JS_DIR=/path/to/three.js
+export BENCH_DIR=/path/to/benchmark-folder
+sh tools/verify/run.sh
+export VERIFY_DIR="$PWD/target/verify-XXXXXXXX"
+cargo build --release --locked -p three-rs --bin viewer --bench instanced_mesh
+for trial in 1 2 3 4 5
+do
+  for scene in depth_texture instance_mesh lights_phong shadowmap layers
+  do
+    target/release/viewer "$scene" --headless --frames 70
+  done
+  cargo bench --locked --bench instanced_mesh
+  rust-anything bench "$VERIFY_DIR/bridge" --json --min-ms 300 > "math-$trial.json"
+done
+node --expose-gc "$BENCH_DIR/batch.mjs" "$VERIFY_DIR" > timing.json
+```
+
+The batch script builds an experimental addon in a temporary directory and checks all outputs before reporting timings. Use trusted inputs. A different CPU, OS, compiler, lockfile, machine load or Node version may change the ranking.

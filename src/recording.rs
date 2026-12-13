@@ -1506,6 +1506,9 @@ pub struct Verification {
     pub legacy: bool,
     #[serde(skip)]
     pub(crate) minimized: Option<Minimization>,
+    /// Recheck the exact original files seen by verification after a long audit.
+    #[serde(skip)]
+    pub(crate) original_digests: Option<std::collections::BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1746,6 +1749,10 @@ fn inspect_cases(text: &str, v: &mut Verification, per_export: Option<&Manifest>
         .enumerate()
         .filter(|(_, line)| !line.trim().is_empty())
     {
+        if crate::mcp::cancelled() {
+            v.problems.push("recording inspection was cancelled".into());
+            return;
+        }
         v.cases += 1;
         let problem = match crate::harness::parse_deep(line) {
             Err(_) => "invalid JSON".to_string(),
@@ -1857,7 +1864,12 @@ pub fn verify(crate_dir: &Path, m: &Manifest, opts: VerifyOptions) -> Verificati
         Err(_) => return v,
     };
     let dir = crate::app::cli_path(crate_dir);
-    inspect_cases(&text, &mut v, opts.per_export.then_some(m), &dir);
+    if let Err(error) = crate::coverage::inspect_rows(&text, || {
+        inspect_cases(&text, &mut v, opts.per_export.then_some(m), &dir);
+    }) {
+        v.problems.push(error.to_string());
+        return v;
+    }
     let legacy = legacy_marked(crate_dir);
     let saved: Option<Value> = std::fs::read_to_string(crate_dir.join(RECORDED_FROM))
         .ok()
@@ -1923,6 +1935,7 @@ pub fn verify(crate_dir: &Path, m: &Manifest, opts: VerifyOptions) -> Verificati
                         if let Some(reason) = stale_against(saved, &now, m, crate_dir) {
                             v.problems.push(reason);
                         }
+                        v.original_digests = Some(now.digests);
                     }
                 }
                 let n = usize::try_from(saved["cases"].as_u64().unwrap_or(0)).unwrap_or(0);
@@ -2221,16 +2234,20 @@ fn recorded_errors(crate_dir: &Path) -> usize {
     let Ok(text) = std::fs::read_to_string(crate_dir.join(crate::harness::CASES)) else {
         return 0;
     };
-    text.lines()
-        .filter(|l| !l.trim().is_empty())
-        .filter_map(|l| crate::harness::parse_deep(l).ok())
-        .filter(|c| {
-            (c.get("error").is_some() && c["error_type"].as_str() != Some("trap"))
-                || c["results"]
-                    .as_array()
-                    .is_some_and(|r| r.iter().any(|step| step.get("error").is_some()))
-        })
-        .count()
+    crate::coverage::inspect_rows(&text, || {
+        text.lines()
+            .take_while(|_| !crate::mcp::cancelled())
+            .filter(|l| !l.trim().is_empty())
+            .filter_map(|l| crate::harness::parse_deep(l).ok())
+            .filter(|c| {
+                (c.get("error").is_some() && c["error_type"].as_str() != Some("trap"))
+                    || c["results"]
+                        .as_array()
+                        .is_some_and(|r| r.iter().any(|step| step.get("error").is_some()))
+            })
+            .count()
+    })
+    .unwrap_or_default()
 }
 
 const HISTORY: &str = ".rust-anything/diff-history.jsonl";

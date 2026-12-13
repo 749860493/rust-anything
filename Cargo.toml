@@ -40,6 +40,7 @@ oxc_parser = "0.158"
 oxc_span = "0.158"
 oxc_syntax = "0.158"
 percent-encoding = "2"
+proc-macro2 = { version = "1", features = ["span-locations"] }
 regex = "1"
 aho-corasick = "1"
 regex-syntax = "0.8"
@@ -47,6 +48,7 @@ serde = { version = "1", features = ["derive"] }
 # float_roundtrip: recorded floats must survive parsing bit for bit.
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "unbounded_depth"] }
 sha2 = "0.11"
+syn = { version = "2", features = ["full", "visit"] }
 toml_edit = "0.25"
 tree-sitter = "0.27.2"
 tree-sitter-c = "0.24.2"

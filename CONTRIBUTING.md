@@ -94,6 +94,7 @@ container. While you work, and when a port you are making needs a fix in rust-an
     flag.
   - `tests/state_through_calls.rs`: a function that reaches app state through another stays in the
     original, while the pure rest is bridged.
+  - `tests/app_capture.rs` covers HTTP forwarding, capture choices and redaction.
   - `tests/app.rs` and `tests/http.rs`: whole-app record, replay, front door and lift, for CLIs and
     servers.
   - `tests/app_fresh.rs`: `app record --fresh`, where each case starts from a snapshot of a project
@@ -181,9 +182,11 @@ container. While you work, and when a port you are making needs a fix in rust-an
     `bridge` first).
   - `tests/error_messages.rs`: recorded exception messages and the comparison verdict.
   - `tests/go_shadow.rs`: the Go shadow wrapper running a port once per call.
+  - `tests/confidence.rs` checks saved evidence and next-step diagnosis.
   - `tests/held_out.rs`: fresh gate inputs and ports that only match their recordings.
   - `tests/known_failures.rs`: `known-failures.txt` in `diff` and `gate`, the ratchet when a listed
     case starts passing, and `gate`'s progress.
+  - `tests/go_contract.rs` checks agent isolation, retry limits and independent contract replay.
   - `tests/json_output.rs`: the CLI's JSON schemas, metadata and errors.
   - `tests/obligations.rs`: the obligation ledger built from the original's source, and
     `--write` in a folder with nothing to list, and in one whose only source is ignored.

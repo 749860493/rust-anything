@@ -1137,7 +1137,7 @@ fn wasm_preflight(crate_dir: &Path) -> Option<anyhow::Error> {
             ),
         )));
     }
-    let lock = crate_dir.join("Cargo.lock");
+    let lock = crate::gate::cargo_lockfile(crate_dir).ok()?;
     if !lock.is_file() {
         let _ = crate::process::output(
             Command::new("cargo")
@@ -1146,8 +1146,7 @@ fn wasm_preflight(crate_dir: &Path) -> Option<anyhow::Error> {
             crate::process::TESTS,
         );
     }
-    let wanted =
-        crate::harness::locked_version(&std::fs::read_to_string(lock).ok()?, "wasm-bindgen")?;
+    let wanted = crate::harness::locked_wasm_bindgen(crate_dir)?;
     crate::harness::wasm_bindgen_mismatch(
         &wanted,
         crate::harness::wasm_bindgen_version().as_deref(),

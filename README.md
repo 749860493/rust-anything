@@ -31,7 +31,7 @@ rust-anything doctor
 rust-anything analyze .
 ```
 
-`doctor` checks your tools. If it reports only missing agent setup, you can still run `analyze` and try the example below. `analyze` ranks what to port and flags risks without using a model or changing your code.
+`doctor` checks your tools. If it reports only missing agent setup, you can still run `analyze` and try the example below. `analyze` [orders candidates by runtime dependency](docs/how-it-works.md#reading-a-recommendation) and flags risks without using a model or changing your code.
 
 [npm, Homebrew, Scoop, Debian and Nix](docs/install.md) · [Connect your coding agent](docs/install.md#agents) · [Documentation](https://rustanything.ai/) · [Agent reference](https://rustanything.ai/llms.txt)
 
@@ -61,6 +61,8 @@ Gate passed.
 ```
 
 [Run the example from scratch](docs/examples/first-port.md) without an agent. The excerpts above show the two recorded calls and the 100 additional comparisons from one gate run.
+
+**Would these tests catch a different bug?** Run `rust-anything next rust/check-rs` for the next step and `rust-anything confidence rust/check-rs` for current evidence. [Find input gaps and test deliberate changes](docs/verification-confidence.md) or see [the Three-rs experiment](docs/examples/three-rs/README.md), where the recording caught a wrong curve shortcut on 63 calls.
 
 For your own project, `rust-anything setup` connects your agent. If you benchmark with `node bench.mjs`, for example, `rust-anything go -- node bench.mjs` profiles that workload and prepares a porting task. Add `--agent codex` before `--` to [run the full workflow](docs/how-it-works.md#the-loop), which can switch callers to Rust on supported projects.
 
