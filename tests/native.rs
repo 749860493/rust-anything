@@ -2862,6 +2862,118 @@ fn built_library(dir: &Path, extension: &str) -> PathBuf {
 /// printed nothing, not even an error: mimalloc v3 keeps a thread's heap in Apple thread slots
 /// that every copy in the process shares, so Apple targets build mimalloc v2.
 #[test]
+fn batch_sweep_checks_real_calls_and_keeps_scalar_evidence_separate() {
+    if !common::have("node") {
+        return;
+    }
+    let root = project(
+        "batch-sweep",
+        &[
+            (
+                "package.json",
+                r#"{"name":"sweep","version":"1.0.0","type":"module"}"#,
+            ),
+            (
+                "src/add.ts",
+                "export function add(a: number, b: number): number { return a + b; }\n",
+            ),
+        ],
+    );
+    let dir = batch_unit(
+        &root,
+        "src/add.ts",
+        ("sweep-add", Some(Kind::Napi)),
+        "add:b",
+        "Ok(a + b)",
+    );
+    let inputs = root.join("calls.jsonl");
+    let record = |last| {
+        let values = [[2, 1], [2, 2], [2, 3], [2, 4], [last, 5]];
+        let lines = values
+            .iter()
+            .map(|args| serde_json::json!({"fn":"add","args":args}).to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&inputs, lines).unwrap();
+        harness::record(&RecordOptions {
+            crate_dir: &dir,
+            count: 0,
+            inputs: Some(&inputs),
+            module: None,
+            resolve_from: None,
+            node_args: &[],
+            sandbox: false,
+        })
+        .unwrap();
+    };
+    record(2);
+    let bench = || {
+        common::cli()
+            .arg("bench")
+            .arg(&dir)
+            .args([
+                "--batch-sweep",
+                "add",
+                "--batch-sizes",
+                "2,5",
+                "--min-ms",
+                "1",
+                "--json",
+            ])
+            .output()
+            .unwrap()
+    };
+    let scalar = dir.join(".rust-anything/last-bench.json");
+    std::fs::write(&scalar, b"existing scalar result").unwrap();
+    let output = bench();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["schema"], "rust-anything/batch-sweep@1");
+    assert_eq!(report["cases"], 5);
+    assert_eq!(report["parameter"], "b");
+    assert_eq!(report["rows"][0]["tail"], 1);
+    assert_eq!(report["rows"][1]["samples"].as_array().unwrap().len(), 5);
+    assert_eq!(std::fs::read(&scalar).unwrap(), b"existing scalar result");
+
+    let wrapper = dir.join("index.cjs");
+    let source = std::fs::read_to_string(&wrapper).unwrap();
+    std::fs::write(&wrapper, format!("{source}\nmodule.exports.AddBatch = class {{ constructor(xs) {{ this.xs = xs }} run() {{ return this.xs }} }}\n")).unwrap();
+    let output = bench();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("mismatch at case 1"),
+        "{output:?}"
+    );
+    std::fs::write(&wrapper, source).unwrap();
+
+    record(3);
+    let output = bench();
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains("Only the batch parameter may vary"),
+        "{error}"
+    );
+    assert!(
+        output.stdout.is_empty()
+            || !String::from_utf8_lossy(&output.stdout).contains("recommended_size")
+    );
+    assert!(!dir.join(".rust-anything/batch-sweep.json").exists());
+
+    record(2);
+    std::fs::write(
+        root.join("src/add.ts"),
+        "export function add(a: number,b: number): number { return a-b; }",
+    )
+    .unwrap();
+    assert!(!bench().status.success());
+}
+
+#[test]
 fn napi_batch_crates_load_side_by_side() {
     if !common::have("node") {
         return;

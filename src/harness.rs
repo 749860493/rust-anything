@@ -5,6 +5,8 @@
 //! what a JS caller sees. Values are encoded so `undefined`, `NaN`, `-0`, `Map`, `Set`,
 //! `BigInt` and key order survive JSON.
 
+pub mod sweep;
+
 use crate::walk::Canonical;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -2310,7 +2312,7 @@ pub fn baseline(opts: &BenchOptions, counts: bool) -> Result<Vec<BaselineRow>> {
         resolve_from: resolve_from.as_deref(),
         ..*opts
     };
-    let out = run_bench_js(opts, &manifest, None, counts)?;
+    let out = run_bench_js(opts, &manifest, None, counts, None)?;
     Ok(serde_json::from_str(&out)?)
 }
 
@@ -2363,6 +2365,7 @@ fn time_functions(opts: &BenchOptions, manifest: &Manifest, counts: bool) -> Res
         manifest,
         Some(&native),
         counts,
+        None,
     )?)?)
 }
 
@@ -2371,6 +2374,7 @@ fn run_bench_js(
     manifest: &Manifest,
     native: Option<&Path>,
     counts: bool,
+    sweep: Option<&Value>,
 ) -> Result<String> {
     let cases = opts.crate_dir.join(CASES);
     if !cases.exists() {
@@ -2409,18 +2413,33 @@ fn run_bench_js(
         .filter(|f| f.is_async)
         .map(|f| f.name.as_str())
         .collect();
-    let modules_path = work.join("bench-modules.json");
+    let stem = if sweep.is_some() {
+        "batch-sweep"
+    } else {
+        "bench"
+    };
+    let modules_path = work.join(format!("{stem}-modules.json"));
     std::fs::write(
         &modules_path,
         serde_json::to_string(&json!({
             "functions": modules,
             "classes": class_modules,
             "asyncFunctions": async_functions,
+            "sweep": sweep,
         }))?,
     )?;
-    let script = work.join("bench.mjs");
-    std::fs::write(&script, format!("{CODEC_JS}\n{BENCH_JS}"))?;
-    let out = work.join("bench.json");
+    let script = work.join(format!("{stem}.mjs"));
+    let driver = if sweep.is_some() {
+        concat!(
+            include_str!("batch_sweep.mjs"),
+            "\n",
+            include_str!("harness/sweep_driver.mjs")
+        )
+    } else {
+        BENCH_JS
+    };
+    std::fs::write(&script, format!("{CODEC_JS}\n{driver}"))?;
+    let out = work.join(format!("{stem}.json"));
     // A run that ends early must not leave the previous timings to be read as its own.
     clear_bench_timings(&out)?;
     let register = work.canonical()?.join("register.mjs");
