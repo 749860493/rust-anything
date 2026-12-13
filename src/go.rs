@@ -627,10 +627,7 @@ pub fn go_with_repeat_stop(opts: &Options, stop_on_repeat: bool) -> Result<Outco
     };
     // The lock must be released for an agent to run diff. Check the original
     // evidence again when the lock returns, even if the agent ran record itself.
-    let original_files = || {
-        let ran = crate::recording::ran_files(&crate_dir, &manifest).unwrap_or_default();
-        crate::recording::snapshot_with(&manifest, &ran).map(|s| s.digests)
-    };
+    let original_files = || crate::recording::original_digests(&crate_dir, &manifest);
     let baseline = if opts.agent.is_some() {
         Some((
             crate::contract::agent_inputs(&crate_dir)?,

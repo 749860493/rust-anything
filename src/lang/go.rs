@@ -201,9 +201,10 @@ pub fn scan(source: &str) -> FileFacts {
     });
     syntax::walk(root, |node| match node.kind() {
         "import_spec" => {
-            if let Some(path) = node.child_by_field_name("path") {
-                let spec = text(path, source).trim_matches(|c| c == '"' || c == '`');
-                match spec {
+            if let Some(path) = node.child_by_field_name("path")
+                && let Some(spec) = unquote_go_string(path, source)
+            {
+                match spec.as_str() {
                     "unsafe" => add(&mut facts, Risk::Pointers, node),
                     "reflect" => add(&mut facts, Risk::Reflection, node),
                     "sync" | "sync/atomic" => add(&mut facts, Risk::Concurrency, node),
@@ -212,7 +213,7 @@ pub fn scan(source: &str) -> FileFacts {
                     _ => {}
                 }
                 facts.imports.push(Import {
-                    specifier: spec.to_string(),
+                    specifier: spec,
                     type_only: false,
                     dynamic: false,
                 });
@@ -1036,13 +1037,15 @@ fn record_import_spec(spec: Node, source: &str, out: &mut HashMap<String, String
     let Some(path_node) = spec.child_by_field_name("path") else {
         return;
     };
-    let path = text(path_node, source).trim_matches(|c| c == '"' || c == '`');
+    let Some(path) = unquote_go_string(path_node, source) else {
+        return;
+    };
     let local = spec
         .child_by_field_name("name")
         .map(|n| text(n, source).trim().to_string())
-        .unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path).to_string());
+        .unwrap_or_else(|| path.rsplit('/').next().unwrap_or(&path).to_string());
     if local != "_" && local != "." && !local.is_empty() {
-        out.insert(local, path.to_string());
+        out.insert(local, path);
     }
 }
 
@@ -1633,6 +1636,26 @@ func Echo(p Point) Point { return p }"#,
                     alias_of: None,
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn scan_uses_go_import_values() {
+        let facts = scan(
+            r#"package p
+import (
+    "example.org/a"
+    b `example.org/b`
+    _ "example.org/\x63"
+)"#,
+        );
+        assert_eq!(
+            facts
+                .imports
+                .iter()
+                .map(|i| i.specifier.as_str())
+                .collect::<Vec<_>>(),
+            ["example.org/a", "example.org/b", "example.org/c"]
         );
     }
 

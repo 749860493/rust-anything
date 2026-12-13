@@ -41,11 +41,11 @@ fn unit_dir(m: &Manifest) -> PathBuf {
 }
 
 /// The module that holds the unit: its folder, `go.mod` text and module path.
-fn module_of(m: &Manifest) -> Result<(PathBuf, String, String)> {
+pub(crate) fn module_of(m: &Manifest) -> Result<(PathBuf, String, String)> {
     let mut dir = unit_dir(m);
     loop {
         let go_mod = dir.join("go.mod");
-        if go_mod.exists() {
+        if go_mod.try_exists()? {
             let text = std::fs::read_to_string(&go_mod)?;
             let path = crate::lang::go::module_path(&text)
                 .with_context(|| format!("no `module` line in {}", go_mod.display()))?;

@@ -14,28 +14,56 @@ fn record_reads_tabbed_go_mod_directives_with_comments() {
         "rust-anything-go-mod-directives {}",
         std::process::id()
     ));
-    let result = record(&temp);
+    let result = record(&temp, &temp, false);
     std::fs::remove_dir_all(temp).unwrap();
     result.unwrap();
 }
 
-fn record(root: &Path) -> anyhow::Result<()> {
+#[test]
+fn go_package_root_uses_the_enclosing_module_for_verification() -> anyhow::Result<()> {
+    if !common::have("go") {
+        return Ok(());
+    }
+    let dir = common::Scratch::new(
+        std::env::temp_dir().join(format!("ra-go-subpackage-{}", std::process::id())),
+    );
+    record(&dir.join("sub"), &dir, false)
+}
+
+#[test]
+fn go_fingerprint_follows_escaped_imports() -> anyhow::Result<()> {
+    if !common::have("go") {
+        return Ok(());
+    }
+    let dir = common::Scratch::new(
+        std::env::temp_dir().join(format!("ra-go-escaped-{}", std::process::id())),
+    );
+    record(&dir, &dir, true)
+}
+
+fn record(root: &Path, module: &Path, escaped: bool) -> anyhow::Result<()> {
     std::fs::create_dir_all(root)?;
     std::fs::write(
-        root.join("go.mod"),
+        module.join("go.mod"),
         "module\t\"example.com/textkit\" // module comment\n\ngo\t1.22 // version comment\n",
     )?;
     std::fs::write(
         root.join("textkit.go"),
         "package textkit\n\nfunc Upper(s string) string { return echo(s) }\n",
     )?;
+    std::fs::write(module.join("go.sum"), "")?;
     let helper = root.join("helper.go");
-    std::fs::create_dir_all(root.join("internal/norm"))?;
-    let nested = root.join("internal/norm/norm.go");
+    std::fs::create_dir_all(module.join("internal/norm"))?;
+    let nested = module.join("internal/norm/norm.go");
     let nested_source = "package norm\n\nfunc Apply(s string) string { return s }\n";
     std::fs::write(&nested, nested_source)?;
     let source = "package textkit\nimport \"example.com/textkit/internal/norm\"\nfunc echo(s string) string { return norm.Apply(s) }\n";
-    std::fs::write(&helper, source)?;
+    let source = if escaped {
+        source.replace("internal/norm", r"internal/\x6eorm")
+    } else {
+        source.to_string()
+    };
+    std::fs::write(&helper, &source)?;
     let out = root.join("port");
     bridge::bridge(&bridge::Options {
         root,
@@ -53,7 +81,11 @@ fn record(root: &Path) -> anyhow::Result<()> {
     let manifest = bridge::Manifest::load(&out)?;
     assert_eq!(
         rust_anything::harness_go::import_path(&manifest)?,
-        "example.com/textkit"
+        if root == module {
+            "example.com/textkit"
+        } else {
+            "example.com/textkit/sub"
+        }
     );
     let recording = harness::record(&harness::RecordOptions {
         crate_dir: &out,
@@ -72,6 +104,16 @@ fn record(root: &Path) -> anyhow::Result<()> {
     );
     assert_eq!(recording.errors, 0);
     let receipt = rust_anything::contract::check(&out, None)?;
+    for name in ["go.mod", "go.sum"] {
+        let path = module.join(name);
+        let metadata = std::fs::read_to_string(&path)?;
+        std::fs::write(&path, format!("{metadata}\n"))?;
+        assert!(
+            rust_anything::contract::check(&out, None).is_err(),
+            "missed {name}"
+        );
+        std::fs::write(path, metadata)?;
+    }
     std::fs::write(root.join("helper_test.go"), "package textkit\n")?;
     assert_eq!(
         rust_anything::contract::check(&out, None)?.sha256,

@@ -99,10 +99,11 @@ recorded comparison settings. Known differences cannot turn this check green. Us
 for the full checks, including custom batch indexes. A digest binds the two jobs to one
 recording. It cannot establish that the chosen inputs represent all production calls.
 
-For a single Go file the fingerprint covers the package's non-test Go files, the local
-`go.mod` and `go.sum` when present, and Go source imports resolved within that module.
-Re-record if an older fingerprint covered only the selected file. External dependencies,
-build tools and embedded data still need separate checks.
+Go uses the same enclosing `go.mod` as the driver, even if the selected project root is
+a subdirectory. File names in the fingerprint are relative to that module. It includes
+`go.mod`, `go.sum` when present, non-test Go files in the package and source imports
+resolved within the module. Re-record if an older fingerprint covered fewer files.
+External dependencies, build tools and embedded data still need separate checks.
 
 A computed Go package error such as `ErrBusy` can use its name as a placeholder
 only when the original returned that error directly. A wrapped error must preserve its
