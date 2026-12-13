@@ -2040,7 +2040,30 @@
 .replay-proof details[open] summary span::before {
   content: '−';
 }
-.replay-proof details > :not(summary) {
+.replay-proof table {
+  width: 100%;
+  border-collapse: collapse;
+  font: 14px/2 var(--font-mono);
+  text-align: start;
+}
+.replay-proof th {
+  width: 5rem;
+  text-align: start;
+}
+.replay-proof tr > :last-child {
+  width: auto;
+  text-align: end;
+}
+.replay-proof td {
+  position: relative;
+}
+.replay-proof td span {
+  position: absolute;
+  inset: 40% auto 40% 0;
+  min-width: 1px;
+  background: var(--fg);
+}
+.replay-proof details > :is(p, code) {
   display: block;
   margin-top: 8px;
   overflow-wrap: anywhere;

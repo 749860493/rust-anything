@@ -101,6 +101,8 @@ def run(work, cli, server):
     db.write_bytes(saved)
     check(recording(cases) == original, "The negative control changed the recording")
     check(changed["passed"] == 0 and changed["total"] == 1, "Expected one failed case")
+    check(changed["selection"] == {"kind": "cases", "selected": 1, "available": len(specs)},
+          "Expected a single selected case against the complete recording")
     failure, = changed["failures"]
     issue, = failure["problems"]
     check(failure["case"] == CASE and failure["args"] == ["GET", "/posts"]
@@ -112,6 +114,7 @@ def run(work, cli, server):
 
     restored = replay(work, cli, server, changed=False)
     check(recording(cases) == original, "Replay changed the recording")
+    check("selection" not in restored, "Expected an unfiltered replay")
     check(restored["total"] == restored["passed"] == len(specs) and not restored["failures"],
           "Expected every restored case to match")
     return {

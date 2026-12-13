@@ -11,11 +11,13 @@ const RW = `${REPO_URL}/blob/main/docs/real-world.md`
 
 const DEMO = `${REPO_URL}/blob/main/demo/real-world/json-server-rs`
 const replay = proof.restored
-const expectedErrors = Object.entries(proof.expected_statuses)
+const statuses = Object.entries(proof.expected_statuses)
+const expectedErrors = statuses
   .filter(([status]) => /^[45]/.test(status))
   .reduce((sum, [, count]) => sum + count, 0)
 
 function ReplayProof() {
+  const { selected, available } = proof.changed.selection
   const failure = proof.changed.failures[0]
   const { at, detail } = failure.problems[0]
   const diff = detail
@@ -31,6 +33,7 @@ function ReplayProof() {
           {failure.args.join(' ')} · {failure.case}
         </div>
         <div className="replay-body">
+          <p>Selected {selected} of {available} HTTP cases</p>
           <p className="bad">
             Body mismatch at line {at.line}, column {at.column}
           </p>
@@ -51,6 +54,31 @@ function ReplayProof() {
         <a href={`${DEMO}/app-cases/http/${failure.case}.body`}>Recorded body</a>
         {' · '}<a href={`${REPO_URL}/blob/main/website/content/replay-proof.json`}>Replay JSON</a>
       </p>
+      <details>
+        <summary>
+          What did the {replay.total} cases cover? <span aria-hidden="true" />
+        </summary>
+        <table aria-label="Recorded HTTP responses">
+          <thead>
+            <tr><th scope="col">Status</th><th scope="col">Cases</th></tr>
+          </thead>
+          <tbody>
+            {statuses.map(([status, count]) => (
+              <tr key={status}>
+                <th scope="row">{status}</th>
+                <td>
+                  <span aria-hidden="true" style={{ width: `${(100 * count) / replay.total}%` }} />
+                  {count}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <p>
+          A matching 500 means the Rust server reproduced the recorded error.
+          Review whether you want to keep that behavior.
+        </p>
+      </details>
       <details>
         <summary>
           Run this check locally <span aria-hidden="true" />
@@ -267,7 +295,7 @@ export default function Verify() {
             />
             <div className="panel">
               <div className="titlebar">~/demo/real-world</div>
-              <pre>
+              <pre tabIndex={0} role="region" aria-label="Commands to verify a port">
                 <code>
                   <span className="p">$ </span>
                   {'rust-anything record <crate> --inputs <crate>/inputs.jsonl\n'}

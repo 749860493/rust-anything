@@ -197,6 +197,31 @@ fn a_ts_library_moves_unit_by_unit() {
     assert_eq!(replay.passed, replay.total, "{:?}", replay.failures);
     let fallback = replay.fallback.unwrap();
     assert_eq!(fallback.names, ["src/nums.ts: clamp"]);
+    let only = rust_anything::app::replay(&rust_anything::app::ReplayOptions {
+        case: Some("text"),
+        repo: &repo,
+        build: None,
+        timeout_secs: None,
+        port: None,
+    })
+    .unwrap();
+    assert!(only.total > 40);
+    assert_eq!(
+        serde_json::to_value(&only).unwrap()["fallback"]["basis"],
+        "library_exports"
+    );
+    assert!(
+        std::fs::read_to_string(&only.report)
+            .unwrap()
+            .contains("library exports still in the original")
+    );
+    assert!(matches!(
+        only.selection,
+        Some(rust_anything::app::ReplaySelection::Units {
+            selected: 1,
+            available: 1,
+        })
+    ));
     let lib = std::fs::read_to_string(repo.join("rust/app/src/lib.rs")).unwrap();
     assert!(lib.contains("pub use text_rs::port as text;"), "{lib}");
     assert!(

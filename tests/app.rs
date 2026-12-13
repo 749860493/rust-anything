@@ -2674,3 +2674,64 @@ fn a_missing_command_is_named_and_leaves_no_lock_folder() {
     assert!(!stderr.contains("os error"), "{stderr}");
     assert!(left.is_empty(), "{left:?}");
 }
+
+#[test]
+fn filtered_success_and_incomplete_fallback_measure_different_things() {
+    let Some(python) = common::python() else {
+        return;
+    };
+    let repo = common::Scratch::new(
+        std::env::temp_dir().join(format!("replay-scope-{}", std::process::id())),
+    );
+    let cases = app::cases_dir(&repo);
+    std::fs::create_dir_all(&cases).unwrap();
+    for name in ["seen", "silent"] {
+        std::fs::write(
+            cases.join(format!("{name}.toml")),
+            format!("args = [\"{name}\"]\nstdout = \"ok\\n\"\n"),
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        repo.join("app.py"),
+        r#"import os, sys
+if sys.argv[1] == "seen":
+    open(os.environ["RUST_ANYTHING_FALLBACK_LOG"], "a").close()
+print("changed" if sys.argv[1] == "silent" and os.path.exists(os.path.join(os.path.dirname(__file__), "broken")) else "ok")
+"#,
+    )
+    .unwrap();
+    let run = |extra: &[&str]| {
+        common::cli()
+            .current_dir(&repo)
+            .args(["app", "replay", ".", "--build", &format!("{python} app.py")])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let report = || std::fs::read_to_string(cases.join(app::REPORT_FILE)).unwrap();
+
+    std::fs::write(repo.join("broken"), "").unwrap();
+    let filtered = run(&["--case", "seen"]);
+    assert!(filtered.status.success(), "{filtered:?}");
+    assert!(String::from_utf8_lossy(&filtered.stdout).contains("Selected 1 of 2 cases"));
+    assert!(report().contains("All selected comparisons match."));
+    assert!(!report().contains("Every case matches."));
+    assert_eq!(run(&[]).status.code(), Some(1));
+    std::fs::remove_file(repo.join("broken")).unwrap();
+
+    let full = run(&["--json"]);
+    assert!(full.status.success(), "{full:?}");
+    let result: serde_json::Value = serde_json::from_slice(&full.stdout).unwrap();
+    assert_eq!(result["passed"], 2);
+    assert!(result.get("selection").is_none());
+    assert_eq!(result["fallback"], serde_json::Value::Null);
+    assert_eq!(
+        result["partial_fallback"],
+        serde_json::json!({
+            "reported": 1, "total": 2, "names": [], "unreported": ["silent"]
+        })
+    );
+    assert!(report().contains("Fallback rate unknown"));
+    assert!(!report().contains("0.0%"));
+}

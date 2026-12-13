@@ -1603,9 +1603,14 @@ fn replay_in_ci_detail(info: &ReplayInCi<'_>) -> String {
 
 /// The `replay` line: what passed against the lifted binary with the original hidden, what could
 /// be hidden, and how many cases still fell back to the original.
-fn replay_detail(passed: usize, total: usize, hidden: &[String], fell_back: usize) -> String {
+fn replay_detail(
+    passed: usize,
+    total: usize,
+    hidden: &[String],
+    fell_back: Option<usize>,
+) -> String {
     format!(
-        "{}/{} cases pass against the lifted binary with the original hidden ({}); {} {} fell back to the original",
+        "{}/{} cases pass against the lifted binary with the original hidden ({}). {}",
         passed,
         total,
         if hidden.is_empty() {
@@ -1613,8 +1618,10 @@ fn replay_detail(passed: usize, total: usize, hidden: &[String], fell_back: usiz
         } else {
             format!("moved away for the run: {}", hidden.join(", "))
         },
-        fell_back,
-        cases(fell_back)
+        match fell_back {
+            Some(n) => format!("{n} {} fell back to the original", cases(n)),
+            None => "The lifted binary did not report fallback status".to_owned(),
+        }
     )
 }
 
@@ -1903,10 +1910,13 @@ fn lift_app_dir(opts: &LiftOptions) -> Result<LiftOutcome> {
                 ));
             }
             match &replay.fallback {
-                None => blockers.push(
-                    "the front door does not report its fallbacks (src/original.rs changed?)"
-                        .to_string(),
-                ),
+                None => blockers.push(replay.partial_fallback.as_ref().map_or_else(
+                    || {
+                        "the front door does not report its fallbacks (src/original.rs changed?)"
+                            .to_string()
+                    },
+                    ToString::to_string,
+                )),
                 Some(f) if f.cases > 0 => {
                     let mut names = f.names.iter().take(10).cloned().collect::<Vec<_>>();
                     if f.names.len() > 10 {
@@ -2139,17 +2149,23 @@ fn lift_app_dir(opts: &LiftOptions) -> Result<LiftOutcome> {
             });
             drop(hidden);
             let replay = replay?;
-            let answered = replay.fallback.as_ref().map_or(0, |f| f.cases);
+            let answered = replay.fallback.as_ref().map(|f| f.cases);
             checklist.push(Item::new(
                 "replay",
-                if replay.passed != replay.total || answered != 0 {
+                if replay.passed != replay.total
+                    || answered.is_some_and(|n| n > 0)
+                    || replay.partial_fallback.is_some()
+                {
                     Mark::Fail
                 } else if names.is_empty() {
                     Mark::Warn
                 } else {
                     Mark::Pass
                 },
-                replay_detail(replay.passed, replay.total, &names, answered),
+                match &replay.partial_fallback {
+                    Some(partial) => partial.to_string(),
+                    None => replay_detail(replay.passed, replay.total, &names, answered),
+                },
             ));
             Some(replay)
         }
@@ -3291,9 +3307,10 @@ mod tests {
             replay_in_ci_detail(&one_across),
             "rust/app/tests/app_cases.rs runs the cases with trycmd on `cargo test`, which does not check the float tolerance, and skips the 1 case a normalizer that spans lines rewrote: run `rust-anything app replay <repo> --build <the binary>` in CI for those"
         );
+        assert!(replay_detail(2, 2, &[], None).contains("did not report fallback"));
         assert_eq!(
-            replay_detail(2, 3, &["tcli.py".to_string()], 1),
-            "2/3 cases pass against the lifted binary with the original hidden (moved away for the run: tcli.py); 1 case fell back to the original"
+            replay_detail(2, 3, &["tcli.py".to_string()], Some(1)),
+            "2/3 cases pass against the lifted binary with the original hidden (moved away for the run: tcli.py). 1 case fell back to the original"
         );
     }
 

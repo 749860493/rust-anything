@@ -169,10 +169,18 @@ rust-anything app replay . --build "target/release/mytool"
   `--http`, nothing is removed.
 - `app replay` runs any build against the cases, prints `passed/total`, writes
   `rust/app-cases/replay-report.md` with a diff per failing case, and exits non-zero on any
-  mismatch. A build that appends to the file named by `RUST_ANYTHING_FALLBACK_LOG` (one line per
-  fallback to the original), as the front door below does, also gets its fallback rate reported.
-- `app replay --case <name>` reruns one case by the name the report gives it: the fast,
-  repeatable loop for fixing a mismatch before running everything again.
+  mismatch. A passing run only covers the comparisons it made.
+- `app replay --case <name>` selects one CLI case, an HTTP case (including the prefix for a
+  flow), or a wired library unit. The CLI and Markdown report show how much you selected.
+  The JSON adds `selection` with `kind` (`cases` or `units`), `selected` and `available`.
+  The available count includes recorded cases whose files went missing. A library unit can
+  contain many calls. Run again without `--case` before judging the whole recording.
+- To measure fallback, the front door creates the file named by `RUST_ANYTHING_FALLBACK_LOG`
+  even if it stays empty, and appends a line for each fallback. A rate of zero requires
+  a measurement for every case in the run. If the rate is unknown, `fallback` is `null`.
+  When only some cases reported, `partial_fallback` gives `reported` and `total` counts,
+  confirmed fallback case `names` and the `unreported` case names. Two matching outputs
+  with only one case reporting can pass replay, but cannot clear the front door check for `lift`.
 - Each failing field names where it first differs: the line and column of the text (where its
   literal part stops matching), the JSON path inside a JSON body, or the status change
   (`200→500`). The report starts with a "Distinct differences" table: failing cases that differ
@@ -429,8 +437,9 @@ rust-anything app lift .
   PHP, C#, PowerShell and Swift library units have no shadow module yet. For these units,
   `app wire` stops and tells you how to switch to the generated wrapper.
 - `app replay` runs every wired unit's recorded cases through its bindings. The fallback rate is
-  the share of public exports Rust does not answer yet: unwired units, and exports `bridge` keeps
-  in the original language.
+  the share of public exports Rust does not answer yet, including unwired units and exports
+  `bridge` keeps in the original language. The JSON sets `fallback.basis` to `library_exports`.
+  Even with `--case`, that share describes the whole API. The pass count covers the selected calls.
 - `app lift` needs fallback 0 and every unit through `gate`; it strips the bindings, wrappers and
   shadows from the units and leaves `rust/app` as one pure Rust library. It does not touch any
   `port.rs`, so the cases that matched through the bindings still describe it; the checklist

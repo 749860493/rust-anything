@@ -1349,14 +1349,10 @@ fn diff_group_lines(d: &harness::DiffOutcome) -> Vec<String> {
 
 fn say_replay(replay: &app::ReplayOutcome) {
     say!("{}/{} cases passed", replay.passed, replay.total);
-    if let Some(f) = &replay.fallback {
-        say!(
-            "Fallback rate: {:.1}% ({}/{})",
-            f.rate * 100.0,
-            f.cases,
-            f.total
-        );
+    if let Some(selection) = &replay.selection {
+        say!("{selection} (--case).");
     }
+    say!("{}", replay.fallback_summary());
     say_groups(&replay.groups, replay.failures.len());
     for line in app::error_text_lines(replay) {
         say!("{line}");

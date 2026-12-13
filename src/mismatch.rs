@@ -1585,6 +1585,8 @@ mod tests {
                 args: vec![],
                 problems: vec![crate::app::Problem::new("stdout", "differs\n").at(at)],
             }],
+            selection: None,
+            partial_fallback: None,
             fallback: None,
             report: std::path::PathBuf::new(),
             groups: Vec::new(),

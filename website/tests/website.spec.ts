@@ -174,7 +174,9 @@ test('plans, setup and replay evidence are usable without client JavaScript', as
     await page.locator('main summary').filter({ hasText: 'VS Code' }).click()
     await expect(page.locator('details[open] code')).toContainText('mcpServers')
     await page.goto('/verify#replay')
-    await page.locator('#replay summary').click()
+    await page.locator('#replay summary').filter({ hasText: 'What did' }).click()
+    await expect(page.getByRole('table', { name: 'Recorded HTTP responses' })).toBeVisible()
+    await page.locator('#replay summary').filter({ hasText: 'Run this check locally' }).click()
     await expect(page.locator('#replay details code')).toHaveText('python3 scripts/replay-proof.py')
   } finally {
     await page.close()
@@ -201,7 +203,7 @@ for (const theme of ['light', 'dark']) {
   })
 }
 
-for (const width of [320, 1360]) {
+for (const width of [320, 390, 768, 1440]) {
   test(`inspect and reproduce the HTTP replay at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 850 })
     await page.goto('/')
@@ -209,6 +211,7 @@ for (const width of [320, 1360]) {
     await expect(page).toHaveURL(/\/verify#replay$/)
     const proof = page.getByRole('figure', { name: 'What if one post changes?' })
     await expect(proof).toContainText('GET /posts')
+    await expect(proof).toContainText('Selected 1 of 514 HTTP cases')
     await expect(proof).toContainText('Body mismatch at line 4, column 17')
     await expect(proof.locator('pre')).toContainText('"title": "a title"')
     await expect(proof.locator('pre')).toContainText('"title": "a changed title"')
@@ -216,7 +219,12 @@ for (const width of [320, 1360]) {
     await expect(proof).toContainText('145 cases expected a 4xx or 5xx response.')
     await expect(proof).toContainText('This build did not report fallback.')
     await expect(proof.getByRole('link', { name: 'Replay JSON' })).toHaveAttribute('href', /\/content\/replay-proof.json$/)
-    await proof.locator('summary').click()
+    await proof.locator('summary').filter({ hasText: 'What did' }).click()
+    const table = proof.getByRole('table', { name: 'Recorded HTTP responses' })
+    await expect(table).toBeVisible()
+    await expect(table.locator('tbody th')).toHaveText(['200', '201', '204', '206', '400', '404', '416', '500'])
+    await expect(table.locator('tbody td')).toHaveText(['348', '16', '3', '2', '11', '98', '1', '35'])
+    await proof.locator('summary').filter({ hasText: 'Run this check locally' }).click()
     await expect(proof.getByText('python3 scripts/replay-proof.py')).toBeVisible()
     expect(await proof.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
     expect(await proof.locator('pre').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)

@@ -230,11 +230,17 @@ pub(crate) fn replay_unwritten(
         total: 0,
         skipped: 0,
         failures: Vec::new(),
+        selection: None,
+        partial_fallback: None,
         fallback: None,
         report: app_dir.join(crate::app::REPORT_FILE),
         groups: Vec::new(),
     };
     let units = crate::app::only_case(state.units.iter().collect(), unit, |u| &u.name)?;
+    outcome.selection = unit.map(|_| crate::app::ReplaySelection::Units {
+        selected: units.len(),
+        available: state.units.len(),
+    });
     for unit in units {
         let crate_dir = app_dir.join(&unit.path);
         match crate::harness::diff(&crate::harness::DiffOptions {
@@ -312,6 +318,7 @@ pub(crate) fn replay_unwritten(
     let names = pending(state);
     let exports: usize = state.api.iter().map(|a| a.exports.len()).sum();
     outcome.fallback = Some(Fallback {
+        basis: crate::app::FallbackBasis::LibraryExports,
         cases: names.len(),
         total: exports,
         rate: names.len() as f64 / exports.max(1) as f64,
