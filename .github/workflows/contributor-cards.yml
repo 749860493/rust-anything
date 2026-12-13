@@ -46,6 +46,8 @@ jobs:
           ref: contributors
           path: branch
           persist-credentials: false
+      - name: Test contributor-card refresh
+        run: python3 -m unittest discover -s base/.github/contributor-cards -p 'test_*.py' -v
       - name: Install fonts
         run: |
           sudo apt-get update -q
