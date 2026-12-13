@@ -1,9 +1,6 @@
-//! `app shadow`: a proxy in front of a server and a build. Every request is answered by the
-//! original; the build gets the same request afterwards and its answer is compared. The build's
-//! outbound HTTP and mail go to local sinks and its files to a fresh copy, so no side effect
-//! happens twice. Mismatches are logged as shapes, never values.
+//! A shadow proxy always returns the original answer. It compares selected requests
+//! with the build and logs differences as shapes. Use disposable state for both sides.
 
-use std::collections::BTreeSet;
 use std::io::Write;
 use std::net::{SocketAddr, TcpListener, ToSocketAddrs};
 use std::path::{Path, PathBuf};
@@ -49,7 +46,15 @@ pub struct ShadowOptions<'a> {
 #[derive(Debug, Serialize)]
 pub struct ShadowOutcome {
     pub requests: usize,
+    /// In the selected route and method scope, before sampling.
+    pub eligible: usize,
+    /// Eligible requests selected, including failures before either side answered.
+    pub selected: usize,
+    /// Pairs of responses actually compared.
+    pub compared: usize,
     pub matched: usize,
+    pub original_errors: usize,
+    pub build_errors: usize,
     /// One per mismatching request, as shapes: the path is hashed and no value is kept.
     pub mismatches: Vec<Failure>,
     /// The distinct differences among the mismatches, most requests first.
@@ -102,7 +107,7 @@ fn shape(field: impl Into<String>, mut at: At) -> Problem {
 /// names, where the body first differs and its size.
 fn compare(
     norm: &Normalizers,
-    noisy: &BTreeSet<String>,
+    rules: &http::ShadowHeaders,
     original: &Resp,
     build: &Resp,
 ) -> Vec<Problem> {
@@ -114,29 +119,38 @@ fn compare(
         ));
     }
     for (k, expected) in &original.headers {
-        if http::never_compared(k) {
+        if http::never_compared(k) || rules.optional.contains(k) {
             continue;
         }
         let at = match build.headers.get(k) {
             None => At::new("missing key"),
-            Some(_) if noisy.contains(k) || http::presence_only(k) => continue,
+            Some(_) if rules.noisy.contains(k) || http::presence_only(k) => continue,
             Some(actual) => {
                 let (e, a) = (norm.apply(expected), norm.apply(actual));
                 let same = if k == "content-type" {
                     http::same_media_type(&e, &a)
                 } else {
-                    app::line_matches(&e, &a)
+                    e == a
                 };
                 if same {
                     continue;
                 }
-                text_at("text", e.split("[..]").next().unwrap_or_default(), &a)
+                text_at("text", &e, &a)
             }
         };
         problems.push(shape(format!("header {k}"), at));
     }
-    if app::compare(norm, &original.body, &build.body, false, false).is_some() {
-        let at = app::locate(norm, &original.body, &build.body, false, false);
+    for k in build.headers.keys() {
+        if !http::never_compared(k)
+            && !rules.optional.contains(k)
+            && !original.headers.contains_key(k)
+        {
+            problems.push(shape(format!("header {k}"), At::new("extra key")));
+        }
+    }
+    // A live response has no generated wildcards. Compare normalized values literally.
+    if app::compare_with(norm, &original.body, &build.body, false, false, false).is_some() {
+        let at = app::locate_with(norm, &original.body, &build.body, false, false, false);
         problems.push(shape("body", at));
     }
     problems
@@ -159,6 +173,41 @@ fn upstream_addr(text: &str) -> Result<SocketAddr> {
 }
 
 pub fn shadow(opts: &ShadowOptions) -> Result<ShadowOutcome> {
+    shadow_slice(opts, None, None)
+}
+
+/// Sampling applies to read methods only. Match whole path segments on the raw
+/// request target so /v1 does not select /v10 or a query containing /v1.
+fn eligible(req: &Req, prefix: Option<&str>, sampling: bool) -> bool {
+    if !sampling {
+        return true;
+    }
+    if !matches!(req.method.as_str(), "GET" | "HEAD" | "OPTIONS") {
+        return false;
+    }
+    let Some(prefix) = prefix else {
+        return true;
+    };
+    let path = req.path.split('?').next().unwrap_or_default();
+    let prefix = prefix.trim_end_matches('/');
+    path.strip_prefix(prefix)
+        .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('/'))
+}
+
+pub fn shadow_slice(
+    opts: &ShadowOptions,
+    prefix: Option<&str>,
+    every: Option<usize>,
+) -> Result<ShadowOutcome> {
+    let sampling = prefix.is_some() || every.is_some();
+    let every = every.unwrap_or(1);
+    ensure!(every > 0, "--sample-every must be at least 1");
+    if let Some(p) = prefix {
+        ensure!(
+            p.starts_with('/') && !p.contains(['?', '#']) && !p.contains(char::is_whitespace),
+            "--path-prefix must be a path beginning with / without query or fragment"
+        );
+    }
     app::check_timeout(opts.timeout_secs)?;
     ensure!(opts.requests != Some(0), "--requests must be at least 1");
     let repo = crate::walk::resolve_root(opts.repo)?;
@@ -187,7 +236,8 @@ pub fn shadow(opts: &ShadowOptions) -> Result<ShadowOutcome> {
         app::CONFIG_FILE
     );
     let timeout = Duration::from_secs(timeout_secs);
-    let noisy = http::noisy_headers(&repo);
+    let headers = http::shadow_headers(&repo);
+    let none = http::ShadowHeaders::default();
     let ready = http::ready_timeout(&http_config);
 
     let listener = TcpListener::bind(("127.0.0.1", opts.listen.unwrap_or(0)))
@@ -235,6 +285,11 @@ pub fn shadow(opts: &ShadowOptions) -> Result<ShadowOutcome> {
         .with_context(|| format!("creating {}", shadow_dir.display()))?;
     let mut outcome = ShadowOutcome {
         requests: 0,
+        eligible: 0,
+        selected: 0,
+        compared: 0,
+        original_errors: 0,
+        build_errors: 0,
         matched: 0,
         mismatches: Vec::new(),
         groups: Vec::new(),
@@ -250,18 +305,26 @@ pub fn shadow(opts: &ShadowOptions) -> Result<ShadowOutcome> {
         };
         client.set_read_timeout(Some(timeout))?;
         client.set_write_timeout(Some(timeout))?;
-        let Ok(req) = http::read_request(&mut client) else {
+        let Ok(http::IncomingRequest { req, .. }) = http::read_request(&mut client) else {
             let _ = client.write_all(
                 b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
             );
             continue;
         };
         outcome.requests += 1;
+        let selected = if eligible(&req, prefix, sampling) {
+            outcome.eligible += 1;
+            outcome.eligible.is_multiple_of(every)
+        } else {
+            false
+        };
+        outcome.selected += usize::from(selected);
         match http::exchange(upstream, &req, timeout) {
             Err(_) => {
                 let _ = client.write_all(
                     b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                 );
+                outcome.original_errors += 1;
                 let failure = mismatch(&req, vec![unsent()]);
                 record(&outcome, &failure, &req)?;
                 if let Some(progress) = opts.progress {
@@ -269,12 +332,24 @@ pub fn shadow(opts: &ShadowOptions) -> Result<ShadowOutcome> {
                 }
                 outcome.mismatches.push(failure);
             }
+            Ok((_, raw)) if !selected => {
+                let _ = client.write_all(&raw);
+            }
             Ok((answer, raw)) => {
                 let _ = client.write_all(&raw);
                 drop(client);
                 let problems = match http::exchange(build.addr, &req, timeout) {
-                    Ok((built, _)) => compare(&norm, &noisy, &answer, &built),
-                    Err(_) => vec![shape("response", At::new("no response"))],
+                    Ok((built, _)) => {
+                        outcome.compared += 1;
+                        let route = headers
+                            .get(&req.method)
+                            .and_then(|paths| paths.get(&req.path));
+                        compare(&norm, route.unwrap_or(&none), &answer, &built)
+                    }
+                    Err(_) => {
+                        outcome.build_errors += 1;
+                        vec![shape("response", At::new("no response"))]
+                    }
                 };
                 build.drain_effects(&repo);
                 if problems.is_empty() {
@@ -384,7 +459,7 @@ mod tests {
     #[test]
     fn answers_compare_by_status_headers_and_body_as_shapes() {
         let norm = Normalizers::new(&config(&["timestamps"])).unwrap();
-        let none = BTreeSet::new();
+        let none = http::ShadowHeaders::default();
         let a = resp(
             200,
             &[
@@ -419,7 +494,7 @@ mod tests {
     #[test]
     fn shadow_skips_the_headers_replay_skips_and_checks_tags_by_presence() {
         let norm = Normalizers::new(&config(&[])).unwrap();
-        let none = BTreeSet::new();
+        let none = http::ShadowHeaders::default();
         let original = resp(
             200,
             &[
@@ -447,7 +522,7 @@ mod tests {
     #[test]
     fn json_body_mismatch_hashes_quoted_keys_in_path_detail_and_groups() {
         let norm = Normalizers::new(&config(&[])).unwrap();
-        let none = BTreeSet::new();
+        let none = http::ShadowHeaders::default();
         let original = resp(
             200,
             &[("content-type", "application/json")],
@@ -490,12 +565,33 @@ mod tests {
     #[test]
     fn a_header_the_original_varied_on_is_checked_for_presence_only() {
         let norm = Normalizers::new(&config(&[])).unwrap();
-        let noisy: BTreeSet<String> = ["set-cookie".to_string()].into();
+        let noisy = http::ShadowHeaders {
+            noisy: ["set-cookie".to_string()].into(),
+            ..Default::default()
+        };
         let a = resp(200, &[("set-cookie", "id=1")], "");
         assert!(compare(&norm, &noisy, &a, &resp(200, &[("set-cookie", "id=2")], "")).is_empty());
         assert_eq!(
             fields(&compare(&norm, &noisy, &a, &resp(200, &[], ""))),
             ["header set-cookie"]
+        );
+    }
+
+    #[test]
+    fn optional_header_can_be_absent_from_either_response() {
+        let norm = Normalizers::new(&config(&[])).unwrap();
+        let rules = http::ShadowHeaders {
+            optional: ["x-debug".to_string()].into(),
+            ..Default::default()
+        };
+        let one = resp(200, &[("x-debug", "abc")], "");
+        let two = resp(200, &[], "");
+        assert!(compare(&norm, &rules, &one, &two).is_empty());
+        assert!(compare(&norm, &rules, &two, &one).is_empty());
+        let other = resp(200, &[("x-extra", "abc")], "");
+        assert_eq!(
+            fields(&compare(&norm, &rules, &one, &other)),
+            ["header x-extra"]
         );
     }
 
@@ -544,6 +640,11 @@ mod tests {
         };
         let outcome = ShadowOutcome {
             requests: 1,
+            eligible: 1,
+            selected: 1,
+            compared: 1,
+            original_errors: 0,
+            build_errors: 0,
             matched: 0,
             mismatches: Vec::new(),
             groups: Vec::new(),

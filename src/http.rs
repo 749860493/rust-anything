@@ -20,8 +20,7 @@ mod flow;
 use flow::{Bindings, Flow};
 
 use crate::app::{
-    self, Config, Failure, Fallback, Normalizers, Problem, RecordOptions, RecordOutcome,
-    ReplayOutcome,
+    self, Config, Failure, Normalizers, Problem, RecordOptions, RecordOutcome, ReplayOutcome,
 };
 
 pub const HTTP_DIR: &str = "http";
@@ -295,7 +294,7 @@ impl Req {
         }
     }
 
-    fn body_bytes(&self) -> Result<Option<Vec<u8>>> {
+    pub(crate) fn body_bytes(&self) -> Result<Option<Vec<u8>>> {
         if let Some(b64) = &self.body_base64 {
             Ok(Some(decode_base64_strict(b64)?))
         } else if let Some(text) = &self.body {
@@ -735,6 +734,15 @@ impl<R: TimedRead> TimedRead for Tee<R> {
 /// Sends `req` as `send` does, keeping the client's `Host`, and returns the parsed response with
 /// the bytes it came in, so a proxy can relay them unchanged.
 pub(crate) fn exchange(addr: SocketAddr, req: &Req, timeout: Duration) -> Result<(Resp, Vec<u8>)> {
+    exchange_with(addr, req, timeout, std::convert::identity)
+}
+
+pub(crate) fn exchange_with<R: TimedRead>(
+    addr: SocketAddr,
+    req: &Req,
+    timeout: Duration,
+    reader: impl FnOnce(TcpStream) -> R,
+) -> Result<(Resp, Vec<u8>)> {
     let host = req
         .headers
         .iter()
@@ -743,25 +751,37 @@ pub(crate) fn exchange(addr: SocketAddr, req: &Req, timeout: Duration) -> Result
     let deadline = Instant::now().checked_add(timeout);
     let stream = connect(addr, req, &host, timeout)?;
     let mut tee = Tee {
-        inner: stream,
+        inner: reader(stream),
         seen: Vec::new(),
     };
     let resp = read_response(&mut tee, req.method == "HEAD", deadline)?;
     Ok((resp, tee.seen))
 }
 
-/// Headers of a client's request that belong to its connection, not to the request.
-const HOP_HEADERS: [&str; 5] = [
-    "connection",
-    "keep-alive",
-    "transfer-encoding",
-    "content-length",
-    "expect",
-];
+/// Split a URI after the scheme. An empty path can still have a query.
+fn split_authority(rest: &str) -> (&str, String) {
+    let (host, target) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
+    let path = if target.starts_with('/') {
+        target.to_string()
+    } else {
+        format!("/{target}")
+    };
+    (host, path)
+}
+
+fn valid_request_target(method: &str, path: &str) -> bool {
+    path.starts_with('/') || (method == "OPTIONS" && path == "*")
+}
+
+pub(crate) struct IncomingRequest {
+    pub(crate) req: Req,
+    /// Check even discarded fields for credentials and upgrades before saving a capture.
+    pub(crate) removed_headers: BTreeMap<String, String>,
+}
 
 /// Reads one request from a client: the head, then a body framed by `Content-Length` or chunked.
 /// A client waiting on `Expect: 100-continue` is told to go on.
-pub(crate) fn read_request<S: TimedRead + Write>(stream: &mut S) -> Result<Req> {
+pub(crate) fn read_request<S: TimedRead + Write>(stream: &mut S) -> Result<IncomingRequest> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
     let header_end = loop {
@@ -782,21 +802,56 @@ pub(crate) fn read_request<S: TimedRead + Write>(stream: &mut S) -> Result<Req> 
         bail!("not an HTTP request: `{line}`");
     };
     let path = match target.split_once("://") {
-        Some((_, rest)) => rest.find('/').map_or("/", |i| &rest[i..]),
-        None => target,
+        Some((_, rest)) if !target.starts_with('/') => split_authority(rest).1,
+        _ => target.to_string(),
     };
-    ensure!(path.starts_with('/'), "not an HTTP request: `{line}`");
-    let mut headers = BTreeMap::new();
+    ensure!(
+        valid_request_target(method, &path),
+        "not an HTTP request: `{line}`"
+    );
+    let mut fields = BTreeMap::<String, (&str, String)>::new();
     let mut framing = BTreeMap::new();
+    let mut nominated = BTreeSet::new();
     for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            let (k, v) = (k.trim(), v.trim().to_string());
-            let lower = k.to_ascii_lowercase();
-            if HOP_HEADERS.contains(&lower.as_str()) {
-                framing.insert(lower, v);
-            } else {
-                headers.insert(k.to_string(), v);
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        let (k, v) = (k.trim(), v.trim());
+        let lower = k.to_ascii_lowercase();
+        match lower.as_str() {
+            "connection" => {
+                nominated.extend(v.split(',').map(|name| name.trim().to_ascii_lowercase()))
             }
+            "keep-alive" => continue,
+            "transfer-encoding" | "content-length" | "expect" => {
+                framing.insert(lower, v);
+            }
+            _ => {
+                // Fixtures have one value per name. Retain the first spelling and
+                // join field lines in wire order, including mixed casing.
+                let separator = if lower == "cookie" { "; " } else { ", " };
+                ensure!(
+                    lower != "host" || !fields.contains_key(&lower),
+                    "multiple Host headers"
+                );
+                fields
+                    .entry(lower)
+                    .and_modify(|(_, value)| {
+                        value.push_str(separator);
+                        value.push_str(v);
+                    })
+                    .or_insert_with(|| (k, v.to_string()));
+            }
+        }
+    }
+    // A Connection line can follow a field it names, or appear on multiple lines.
+    let mut headers = BTreeMap::new();
+    let mut removed_headers = BTreeMap::new();
+    for (lower, (name, value)) in fields {
+        if nominated.contains(&lower) {
+            removed_headers.insert(lower, value);
+        } else {
+            headers.insert(name.to_string(), value);
         }
     }
     if framing
@@ -823,13 +878,16 @@ pub(crate) fn read_request<S: TimedRead + Write>(stream: &mut S) -> Result<Req> 
         Some(bytes) => Req::from_body_bytes(bytes),
         None => (None, None),
     };
-    Ok(Req {
-        method: method.to_string(),
-        path: path.to_string(),
-        headers,
-        body,
-        body_base64,
-        body_file: None,
+    Ok(IncomingRequest {
+        req: Req {
+            method: method.to_string(),
+            path,
+            headers,
+            body,
+            body_base64,
+            body_file: None,
+        },
+        removed_headers,
     })
 }
 
@@ -1301,7 +1359,11 @@ fn run_all(
         if let Some(pace) = launch.pace {
             std::thread::sleep(pace);
         }
-        let fell_back = server.fallbacks().map(|after| after > before);
+        // The journal is append-only. A truncated log cannot establish zero fallbacks.
+        let fell_back = server
+            .fallbacks()
+            .filter(|&after| after >= before)
+            .map(|after| after > before);
         let effects = server.sinks.as_ref().map(|s| s.take(&server.cwd, repo));
         out.push((resp, fell_back, effects, req.path.clone()));
     }
@@ -1309,7 +1371,7 @@ fn run_all(
     Ok(out)
 }
 
-fn percent_decode(text: &str) -> String {
+pub(crate) fn percent_decode(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -1713,12 +1775,7 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
         return None;
     }
     let rest = rest.split('#').next()?;
-    let (host, target) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
-    let path = if target.starts_with('/') {
-        target.to_string()
-    } else {
-        format!("/{target}")
-    };
+    let (host, path) = split_authority(rest);
     let host = if host.starts_with('[') {
         host.split_inclusive(']').next().unwrap_or(host)
     } else {
@@ -1795,8 +1852,8 @@ fn read_inputs(path: &Path, repo: &Path) -> Result<Vec<InputRequest>> {
             )
         })?;
         ensure!(
-            input.req.path.starts_with('/'),
-            "{}:{}: `path` must start with /",
+            valid_request_target(&input.req.method, &input.req.path),
+            "{}:{}: `path` must start with / or be * for OPTIONS",
             path.display(),
             n + 1
         );
@@ -2002,6 +2059,29 @@ fn table(entries: &BTreeMap<String, String>) -> Table {
     t
 }
 
+/// A live capture has one observation. Never invent a wildcard from its body.
+pub(crate) fn write_capture(
+    dir: &Path,
+    name: &str,
+    req: &Req,
+    resp: &Resp,
+    norm: &Normalizers,
+) -> Result<()> {
+    let (headers, _, optional) = settle_headers(norm, &resp.headers, &resp.headers);
+    let binary = std::str::from_utf8(&resp.body).map_or(true, app::has_wildcard_text);
+    write_case(
+        dir,
+        name,
+        req,
+        resp.status,
+        &headers,
+        &optional,
+        &resp.body,
+        binary,
+        &[],
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn write_case(
     dir: &Path,
@@ -2012,6 +2092,7 @@ fn write_case(
     optional: &[String],
     body: &[u8],
     binary: bool,
+    literals: &[String],
 ) -> Result<()> {
     let mut doc = DocumentMut::new();
     let mut request = Table::new();
@@ -2028,6 +2109,13 @@ fn write_case(
     doc.insert("request", Item::Table(request));
     let mut response = Table::new();
     response["status"] = value(i64::from(status));
+    if !literals.is_empty() {
+        let mut list = toml_edit::Array::new();
+        for field in literals {
+            list.push(field.as_str());
+        }
+        response["literal"] = value(list);
+    }
     if binary {
         response["binary"] = value(true);
     }
@@ -2180,6 +2268,7 @@ pub(crate) fn record(
         binary: bool,
         headers: BTreeMap<String, String>,
         header_noisy: bool,
+        literals: Vec<String>,
         optional: Vec<String>,
         fx: Option<Vec<u8>>,
         fx_noise: Option<app::NoiseKind>,
@@ -2241,6 +2330,24 @@ pub(crate) fn record(
         {
             literal.push(format!("{name} ({})", crate::effects::EXT));
         }
+        // Only differences between observations create patterns. Keep stable
+        // wildcard-looking text literal, including alongside other noisy headers.
+        let mut literals = Vec::new();
+        if !binary && !varied(body_noise) && wild(&body) {
+            literals.push(BODY.to_string());
+        }
+        if !varied(fx_noise) && fx.as_deref().is_some_and(wild) {
+            literals.push(crate::effects::EXT.to_string());
+        }
+        for (k, value) in &headers {
+            if !presence_only(k)
+                && value.contains("[..]")
+                && a.headers.get(k).is_some_and(|v| norm.apply(v) == *value)
+                && b.headers.get(k).is_some_and(|v| norm.apply(v) == *value)
+            {
+                literals.push(format!("header {k}"));
+            }
+        }
         let mut texts = vec![
             body.clone(),
             req.path.clone().into_bytes(),
@@ -2270,6 +2377,7 @@ pub(crate) fn record(
             binary,
             headers,
             header_noisy,
+            literals,
             optional,
             fx,
             fx_noise,
@@ -2303,12 +2411,15 @@ pub(crate) fn record(
         binary,
         headers,
         header_noisy,
+        literals,
         optional,
         fx,
         fx_noise,
     } in settled
     {
-        write_case(&dir, name, req, status, &headers, &optional, &body, binary)?;
+        write_case(
+            &dir, name, req, status, &headers, &optional, &body, binary, &literals,
+        )?;
         if let Some(flow) = flow {
             let path = dir.join(format!("{name}.toml"));
             let mut doc: DocumentMut = std::fs::read_to_string(&path)?.parse()?;
@@ -2360,6 +2471,7 @@ struct Spec {
     req: Req,
     status: u16,
     headers: BTreeMap<String, String>,
+    literals: BTreeSet<String>,
     /// Headers the original sent in some runs and not in others; `None` for a case recorded
     /// before the list was kept.
     optional: Option<Vec<String>>,
@@ -2550,6 +2662,8 @@ fn load_spec(dir: &Path, path: &Path) -> Result<Spec> {
         },
         status: head.status,
         headers: strings(response.get("headers")),
+        literals: literal_fields(&doc)
+            .with_context(|| format!("{}: invalid literal fields", path.display()))?,
         optional: response
             .get("optional_headers")
             .and_then(Item::as_array)
@@ -2580,6 +2694,30 @@ pub(crate) const HTTP_TEXT_FIELDS: [(&str, bool); 2] = [(BODY, true), (crate::ef
 /// has no text key for them: the file is the only source.
 pub(crate) fn expected_file(name: &str, field: &str) -> String {
     format!("{name}.{field}")
+}
+
+/// Old and hand-written cases without this list keep their wildcard syntax.
+pub(crate) fn literal_fields(doc: &DocumentMut) -> Result<BTreeSet<String>> {
+    let Some(fields) = doc.get("response").and_then(|r| r.get("literal")) else {
+        return Ok(BTreeSet::new());
+    };
+    fields
+        .as_array()
+        .context("expected an array of literal response fields")?
+        .iter()
+        .map(|v| {
+            let field = v
+                .as_str()
+                .context("expected a literal response field name")?;
+            ensure!(
+                field == BODY
+                    || field == crate::effects::EXT
+                    || field.strip_prefix("header ").is_some_and(|k| !k.is_empty()),
+                "unknown literal response field"
+            );
+            Ok(field.to_ascii_lowercase())
+        })
+        .collect()
 }
 
 /// Whether an HTTP case marks its response as bytes (`response.binary = true`).
@@ -2630,15 +2768,34 @@ pub(crate) fn unrecorded_examples(repo: &Path, repo_arg: &Path) -> Result<Vec<St
     )
 }
 
-/// Response headers whose value differed between the original's own runs in some recorded case.
-pub(crate) fn noisy_headers(repo: &Path) -> BTreeSet<String> {
-    load_specs(&app::cases_dir(repo).join(HTTP_DIR), &record_hint(repo))
-        .unwrap_or_default()
-        .iter()
-        .flat_map(|spec| &spec.headers)
-        .filter(|(_, v)| v.contains("[..]"))
-        .map(|(k, _)| k.to_ascii_lowercase())
-        .collect()
+#[derive(Default)]
+pub(crate) struct ShadowHeaders {
+    /// Present on both runs, with a varying value.
+    pub noisy: BTreeSet<String>,
+    /// Only present on one run. Either side may omit it.
+    pub optional: BTreeSet<String>,
+}
+
+/// Scope a recording's header rules to that method and full request target.
+pub(crate) fn shadow_headers(repo: &Path) -> BTreeMap<String, BTreeMap<String, ShadowHeaders>> {
+    let mut result = BTreeMap::<String, BTreeMap<String, ShadowHeaders>>::new();
+    for spec in
+        load_specs(&app::cases_dir(repo).join(HTTP_DIR), &record_hint(repo)).unwrap_or_default()
+    {
+        let rules = result
+            .entry(spec.req.method)
+            .or_default()
+            .entry(spec.recorded_path)
+            .or_default();
+        rules.optional.extend(spec.optional.into_iter().flatten());
+        for (key, value) in &spec.headers {
+            let key = key.to_ascii_lowercase();
+            if value.contains("[..]") && !spec.literals.contains(&format!("header {key}")) {
+                rules.noisy.insert(key);
+            }
+        }
+    }
+    result
 }
 
 /// A recorded HTTP case, as much as the obligation ledger reads of it.
@@ -2741,6 +2898,14 @@ pub(crate) fn replay(
         Err(error) if config.recorded.is_empty() => return Err(error),
         Err(_) => Vec::new(),
     };
+    let available = case.map(|_| {
+        specs
+            .iter()
+            .map(|s| &s.name)
+            .chain(config.recorded.iter())
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+    });
     if let Some(name) = case
         && let Some(index) = specs
             .iter()
@@ -2775,17 +2940,19 @@ pub(crate) fn replay(
         total: 0,
         skipped: 0,
         failures: Vec::new(),
+        selection: available.map(|available| app::ReplaySelection::Cases {
+            selected: specs.len(),
+            available,
+        }),
+        partial_fallback: None,
         fallback: None,
         report: dir.join(app::REPORT_FILE),
         groups: Vec::new(),
     };
-    let (mut reported, mut fell_back) = (false, Vec::new());
+    let mut reports = crate::app::FallbackReports::default();
     for (spec, (answer, fallback, effects, _)) in specs.iter().zip(answers) {
         outcome.total += 1;
-        reported |= fallback.is_some();
-        if fallback == Some(true) {
-            fell_back.push(spec.name.clone());
-        }
+        reports.record(&spec.name, fallback);
         let mut problems = Vec::new();
         // `app record` writes a `.body` for every case it records, even an empty one: without it
         // the expected body is read as "compare nothing", so a build that answers anything there
@@ -2833,13 +3000,21 @@ pub(crate) fn replay(
                         Some(actual) => {
                             let expected = app::redact_repo(expected, &repo_forms);
                             let (e, a) = (norm.apply(&expected), norm.apply(actual));
-                            let same = if key == "content-type" && !e.contains("[..]") {
+                            let wild = e.contains("[..]")
+                                && !spec.literals.contains(&format!("header {key}"));
+                            let same = if wild {
+                                app::line_matches(&e, &a)
+                            } else if key == "content-type" {
                                 same_media_type(&e, &a)
                             } else {
-                                app::line_matches(&e, &a)
+                                e == a
                             };
                             if !same {
-                                let literal = e.split("[..]").next().unwrap_or_default();
+                                let literal = if wild {
+                                    e.split("[..]").next().unwrap_or_default()
+                                } else {
+                                    &e
+                                };
                                 let at = crate::mismatch::text_at("text", literal, &a);
                                 problems
                                     .push(Problem::new(field, format!("- {e}\n+ {a}\n")).at(at));
@@ -2876,7 +3051,8 @@ pub(crate) fn replay(
                         );
                     }
                 }
-                let unordered = norm.unordered(&spec.name, "body");
+                let unordered = norm.unordered(&spec.name, BODY);
+                let wild = !spec.literals.contains(BODY);
                 if resp.status == spec.status && spec.status >= 400 {
                     failed_alike = Some(spec.status);
                 }
@@ -2887,14 +3063,16 @@ pub(crate) fn replay(
                 if let Some(expected) = expected
                     && !(failed_alike.is_some() && norm.error_bodies.passes(&expected, &resp.body))
                     && let Some(detail) =
-                        app::compare(norm, &expected, &resp.body, spec.binary, unordered)
+                        app::compare_with(norm, &expected, &resp.body, spec.binary, unordered, wild)
                 {
-                    let at = app::locate(norm, &expected, &resp.body, spec.binary, unordered);
+                    let at =
+                        app::locate_with(norm, &expected, &resp.body, spec.binary, unordered, wild);
                     problems.push(Problem::new("body", detail).at(at));
                 }
             }
         }
         let unordered = norm.unordered(&spec.name, crate::effects::EXT);
+        let wild = !spec.literals.contains(crate::effects::EXT);
         let got = effects.as_deref().unwrap_or_default();
         if let Some(failure) = crate::effects::dump_failure(got) {
             problems.push(
@@ -2906,9 +3084,9 @@ pub(crate) fn replay(
             );
         }
         if let Some(expected) = &spec.effects
-            && let Some(detail) = app::compare(norm, expected, got, false, unordered)
+            && let Some(detail) = app::compare_with(norm, expected, got, false, unordered, wild)
         {
-            let at = app::locate(norm, expected, got, false, unordered);
+            let at = app::locate_with(norm, expected, got, false, unordered, wild);
             problems.push(Problem::new(crate::effects::EXT, detail).at(at));
         }
         if let (Some(status), [only]) = (failed_alike, problems.as_mut_slice())
@@ -2940,6 +3118,7 @@ pub(crate) fn replay(
             if specs.iter().any(|s| &s.name == name) {
                 continue;
             }
+            reports.record(name, None);
             outcome.total += 1;
             outcome.failures.push(Failure {
                 case: name.clone(),
@@ -2957,14 +3136,7 @@ pub(crate) fn replay(
             });
         }
     }
-    if reported {
-        outcome.fallback = Some(Fallback {
-            cases: fell_back.len(),
-            total: outcome.total,
-            rate: fell_back.len() as f64 / outcome.total.max(1) as f64,
-            names: fell_back,
-        });
-    }
+    reports.finish(&mut outcome);
     Ok(outcome)
 }
 
@@ -3613,7 +3785,7 @@ binary = true
         let mut c = client(
             b"POST /upper?x=1 HTTP/1.1\r\nHost: example.test\r\nContent-Type: text/plain\r\nContent-Length: 5\r\nConnection: keep-alive\r\n\r\nhelloEXTRA",
         );
-        let req = read_request(&mut c).unwrap();
+        let req = read_request(&mut c).unwrap().req;
         assert_eq!(
             (req.method.as_str(), req.path.as_str()),
             ("POST", "/upper?x=1")
@@ -3626,13 +3798,15 @@ binary = true
         let mut c = client(
             b"PUT http://example.test/a HTTP/1.1\r\nTransfer-Encoding: chunked\r\nExpect: 100-continue\r\n\r\n3\r\nab\xff\r\n0\r\n\r\n",
         );
-        let req = read_request(&mut c).unwrap();
+        let req = read_request(&mut c).unwrap().req;
         assert_eq!(req.path, "/a");
         assert_eq!(req.body, None);
         assert_eq!(req.body_bytes().unwrap().unwrap(), b"ab\xff");
         assert!(req.headers.is_empty(), "{req:?}");
         assert_eq!(c.heard, b"HTTP/1.1 100 Continue\r\n\r\n");
-        let req = read_request(&mut client(b"GET / HTTP/1.1\r\n\r\n")).unwrap();
+        let req = read_request(&mut client(b"GET / HTTP/1.1\r\n\r\n"))
+            .unwrap()
+            .req;
         assert_eq!((req.body, req.body_base64), (None, None));
         assert!(read_request(&mut client(b"hello\r\n\r\n")).is_err());
         assert!(
@@ -3644,12 +3818,24 @@ binary = true
     }
 
     #[test]
+    fn absolute_targets_keep_queries_and_repeated_cookies_use_a_cookie_separator() {
+        let mut c =
+            client(b"GET http://example.test?x=1 HTTP/1.1\r\nCookie: a=1\r\ncookie: b=2\r\n\r\n");
+        let req = read_request(&mut c).unwrap().req;
+        assert_eq!(req.path, "/?x=1");
+        assert_eq!(req.headers["Cookie"], "a=1; b=2");
+        assert!(
+            read_request(&mut client(b"GET / HTTP/1.1\r\nHost: a\r\nhost: b\r\n\r\n")).is_err()
+        );
+    }
+
+    #[test]
     fn an_exchange_keeps_the_raw_response_and_the_client_host() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let req = read_request(&mut stream).unwrap();
+            let req = read_request(&mut stream).unwrap().req;
             stream
                 .write_all(b"HTTP/1.1 201 Created\r\nX-Id: 7\r\nContent-Length: 2\r\n\r\nok")
                 .unwrap();
@@ -4150,6 +4336,7 @@ binary = true
             &[],
             b"ok",
             false,
+            &[],
         )
         .unwrap();
         let loaded = load_spec(&http_dir, &http_dir.join("b64.toml")).unwrap();

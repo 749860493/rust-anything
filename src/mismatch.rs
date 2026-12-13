@@ -363,10 +363,6 @@ pub(crate) fn text_at(kind: &str, expected: &str, actual: &str) -> At {
     }
 }
 
-fn strings_match(expected: &str, actual: &str) -> bool {
-    expected == actual || (expected.contains("[..]") && crate::app::line_matches(expected, actual))
-}
-
 /// What each wire marker (`{"$bigint": "12"}`) stands for in the original.
 const MARKERS: [(&str, &str); 10] = [
     ("$undefined", "undefined"),
@@ -423,7 +419,7 @@ fn marker_mixup(expected: &Value, actual: &Value, path: &str) -> Option<At> {
     })
 }
 
-fn walk(expected: &Value, actual: &Value, path: &str) -> Option<At> {
+fn walk(expected: &Value, actual: &Value, path: &str, wild: bool) -> Option<At> {
     let at = |kind: &str| At {
         path: Some(path.to_string()),
         kind: kind.to_string(),
@@ -465,7 +461,7 @@ fn walk(expected: &Value, actual: &Value, path: &str) -> Option<At> {
     }
     match (expected, actual) {
         (Value::String(e), Value::String(a)) => {
-            if strings_match(e, a) {
+            if e == a || (wild && crate::app::line_matches(e, a)) {
                 return None;
             }
             Some(At {
@@ -490,7 +486,7 @@ fn walk(expected: &Value, actual: &Value, path: &str) -> Option<At> {
                         });
                     }
                     Some(av) => {
-                        if let Some(found) = walk(ev, av, &key_path(path, k)) {
+                        if let Some(found) = walk(ev, av, &key_path(path, k), wild) {
                             return Some(found);
                         }
                     }
@@ -509,7 +505,7 @@ fn walk(expected: &Value, actual: &Value, path: &str) -> Option<At> {
         }
         (Value::Array(e), Value::Array(a)) => {
             for (i, (ev, av)) in e.iter().zip(a).enumerate() {
-                if let Some(found) = walk(ev, av, &format!("{path}[{i}]")) {
+                if let Some(found) = walk(ev, av, &format!("{path}[{i}]"), wild) {
                     return Some(found);
                 }
             }
@@ -539,7 +535,12 @@ fn walk(expected: &Value, actual: &Value, path: &str) -> Option<At> {
 
 /// The first difference inside two JSON values, rooted at `$`, with no channel.
 pub fn locate_in(expected: &Value, actual: &Value) -> At {
-    walk(expected, actual, "$").unwrap_or_else(|| At {
+    locate_in_with(expected, actual, true)
+}
+
+/// Structured responses keep their original keys, even in literal mode.
+pub(crate) fn locate_in_with(expected: &Value, actual: &Value, wild: bool) -> At {
+    walk(expected, actual, "$", wild).unwrap_or_else(|| At {
         path: Some("$".into()),
         ..At::new("value")
     })
@@ -1585,6 +1586,8 @@ mod tests {
                 args: vec![],
                 problems: vec![crate::app::Problem::new("stdout", "differs\n").at(at)],
             }],
+            selection: None,
+            partial_fallback: None,
             fallback: None,
             report: std::path::PathBuf::new(),
             groups: Vec::new(),

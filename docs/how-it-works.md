@@ -69,6 +69,71 @@ analyze --whole-app ──> app record ──> app front-door ──> per unit: 
 | Cache | `rust-anything clean` | Removes the build folder every port and bridge shares ([One build cache](#one-build-cache)) |
 | Agents | `rust-anything setup` | Registers the MCP server (`rust-anything mcp`, every step as a tool) and the workflow skill ([`skills/rust-anything/SKILL.md`](../skills/rust-anything/SKILL.md)) with your coding agents |
 
+### Check one boundary in two jobs
+
+The generated `rust-anything.json` describes the exported functions, classes, types and
+comparison settings. `cases.jsonl` supplies the calls and expected answers. For example, to
+check a Python unit before building the Rust extension, run these commands from the project root.
+
+```sh
+rust-anything record rust/score-rs --inputs calls.jsonl
+rust-anything contract rust/score-rs --json
+```
+
+The original runs during `record`. The first `contract` check validates its source fingerprint
+and recording, including coverage of each exported function and class. It refuses missing
+source, legacy evidence and empty recordings. It prints a SHA-256 over the exact manifest,
+cases, recording metadata and optional `pinned.json`. Keep that digest in a trusted job output.
+
+After building the Rust implementation, use the same files and the digest from the original
+job. Independent replay has been tested with the original source removed on Python and Go.
+Keep the entire generated crate, including the Go wrapper, and the bridge's runtime.
+
+```sh
+rust-anything build rust/score-rs
+rust-anything contract rust/score-rs --check "$ORIGINAL_SHA256" --json
+```
+
+The second check exercises the direct exports. Each case must run and match under the
+recorded comparison settings. Known differences cannot turn this check green. Use `gate`
+for the full checks, including custom batch indexes. A digest binds the two jobs to one
+recording. It cannot establish that the chosen inputs represent all production calls.
+
+Go uses the same enclosing `go.mod` as the driver, even if the selected project root is
+a subdirectory. File names in the fingerprint are relative to that module. It includes
+`go.mod`, `go.sum` when present, non-test Go files in the package and source imports
+resolved within the module. Unix filenames with invalid UTF-8 are tracked by their
+bytes and shown as percent-encoded keys under `./bytes/` in the file digests.
+Re-record if an older fingerprint covered fewer files.
+External dependencies, build tools and embedded data still need separate checks.
+
+A computed Go package error such as `ErrBusy` can use its name as a placeholder
+only when the original returned that error directly. A wrapped error must preserve its
+context. For example, return `ErrBusy: retry: not available` from Rust to reproduce
+`retry: not available` with that identity. Older recordings lack the evidence for the
+bare name. Record again with the original present before relying on that shorthand.
+
+### Bound automatic retries
+
+```sh
+rust-anything go --agent codex --rounds 5 --stop-on-repeat -- python3 main.py
+```
+
+`go` checks the original source and its tracked imports, recording, manifest, pins,
+accepted differences and gate settings after each agent turn. Changes stop the run.
+Review them before starting a new run.
+It leaves the files in place for inspection. Run agents only in a trusted environment.
+
+`--stop-on-repeat` also stops on two consecutive complete failed comparisons with identical
+mismatches, source and built library. The result stays `mismatch`. A different implementation
+gets a new check even if the number of failures stays the same. The option leaves incomplete
+runs, wasm, batch checks, compile errors and gate failures to the normal turn limit.
+It never reuses a passing result. The MCP `go` tool accepts `stop_on_repeat: true`.
+
+Before switching on a port, `go` requires the benchmark's own replay to match every case
+again. Each export needs a valid timing from both sides. Missing, duplicate or failed
+measurements stop the switch even when earlier checks passed.
+
 ## Fuzz with your own inputs
 
 The built-in generator does not know a function's real input domain: dates in many formats, a
@@ -392,16 +457,29 @@ installed, and TS that needs transforming (enums, parameter properties) is retri
 - **Units**: a folder of source files, or a file at a package's source root. Units whose code
   imports each other (not only types) are one unit, named after the first id; `merged` lists the
   others, and `bridge` takes any of them.
-- **Waves**: a unit's imports come in earlier waves. A cycle left after merging goes through
-  type-only imports, and its note says either unit can be ported first.
+- **Waves** show dependency depth. `units[].wave` includes types. A type-only back edge can
+  place two units in the same wave even when one calls the other. `next[].plan.runtime_wave`
+  counts only resolved runtime imports inside the plan. A leaf starts at zero and a caller
+  comes one wave after its deepest dependency. For example, if `math` imports types from
+  `animation` and `animation` imports functions from `math`, verify `math` first.
+  The default recorder uses native Node. It skips `import type` and `export type`
+  declarations but loads the module for `import { type T }` and `export { type T }`,
+  regardless of tsconfig settings. The planner retains those loads. A test runner
+  may erase inline type bindings, so these alone earn no direct test credit.
+  The planner follows exact workspace entry points and exported subpaths that resolve
+  to a single source file. Review packages when a runtime target is unavailable,
+  no standard Node ESM condition matches, or the declared targets and recorder's
+  workspace lookup disagree.
 - **Public API** (`seam` in `--json`, TS/JS): the functions and classes each planned package
   exports from its entry files, following `export *`, `export { a } from` and imported names
   exported again, each with whether it can cross the bridge as declared and why not. A unit's
-  `seam` counts the ones it defines that can.
+  `seam` counts distinct bridgeable definitions. Re-exporting one definition under two
+  names still counts once. Separate definitions on the same line count separately.
+  When default exports compete within a unit, bridge their files separately.
 - **Node version**: `engines.node` in `package.json`, `.nvmrc`, `.node-version`, `mise.toml` and
   `.tool-versions` are compared with the `node` on `PATH`, and a mismatch is a warning.
-- **Bridge**: napi-rs when the unit or anything it imports needs Node; wasm-bindgen for portable
-  code; keep in JS for UI and editor code.
+- **Bridge** uses napi-rs when the unit, a runtime dependency or the package's source
+  needs Node and wasm-bindgen for portable code. UI and editor code stay in JS.
 - **Readiness** (how safe) starts at 100 and subtracts, then clamps to 0–100:
 
   | Term | Weight |
@@ -410,33 +488,61 @@ installed, and TS that needs transforming (enums, parameter properties) is retri
   | Size | `lines / 40` |
   | Fan-in | `1.5` per unit that imports it, at most 15 |
   | Dependencies | 12 per crate with no Rust fit, 4 per crate not in the table |
-  | Tests | **+10** when a test file imports it directly; **+4** when only its package has tests, counting a test in *another* package that imports this one by name |
+  | Tests | **+10** when a test file imports it directly at runtime, **+4** when only its package has tests, counting a test in *another* package that imports this one by name at runtime |
 
 - **Status** is `ready` when readiness is 50 or more, the unit has no parse error and at most 25
   places use high-severity risks (the logarithm above makes a hundred string slices cost little
-  more than ten, so the count is checked on its own); `caution` otherwise. A `caution` unit is
-  listed under start here only when fewer than three are ready, and then says so in its notes.
+  more than ten, so the count is checked on its own). Other units get `caution`. A unit
+  with exports that all have to stay in the original also gets `caution`. The `keep` and
+  `blocked` decisions take precedence over either score.
 - **Density**: loops and string-offset operations per 100 lines, rounded to one decimal. It is reported, but the priority below uses loops only: a string-offset operation is a penalised risk and must not buy rank.
 - **Priority** is half readiness, half value, rounded to a whole number and clamped to 0–100, where value adds up to 100. It uses the readiness fraction before that is rounded for the report, so two units that both print 100 can still score differently:
 
   | Term | Weight |
   | --- | --- |
   | Compute | loops per 100 lines `× 4`, at most 50 |
-  | Tests | 30 when a test file imports it directly, 15 when only its package has tests |
+  | Tests | 30 when a test file imports it directly at runtime, 15 when only its package has tests |
   | Size | `lines / 4` below 80, 20 from 80 up to (not including) 600, 10 at 600 and above |
 
-- **Start here** takes `ready` units with at least 20 lines and at least one bridgeable export,
-  ordered first by whether the unit defines public API that can cross the bridge, then by
-  priority, then readiness (both highest first), wave (earliest first), density (highest
-  first) and id, and keeps the first ten. When fewer than three qualify it picks again from `ready`
-  and `caution` units. When that is still empty (no unit of 20 lines has a bridgeable export) it
-  drops the size floor. So one unit crossing 20 lines can change the list.
-- **Why these picks** (`next` in `--json`): for each start-here unit, why it was picked and what
-  the scores could not settle (a tie or a gap of 2 priority points or less with the next pick,
-  imports it could not follow, dependencies with no known crate, exports that stay in the
-  original, parse errors), with the `file:line` to read; then public API that cannot cross the
-  bridge, and packages planned whole or files left out because no entry imports them. The
-  output is the same for the same files, whatever order the file system lists them in.
+- **Start here** lists up to ten units with bridgeable exports. The planner starts with
+  `ready` units of at least 20 lines. If fewer than three qualify, it also considers `caution`.
+  If none qualify, it drops the size floor. It includes bridgeable prerequisites even if they
+  fall below the floor or need caution, following imports through re-export files.
+- **Order** puts `record` candidates before `review` candidates, then uses the earliest
+  runtime wave. Within a stage, a bridgeable public API comes first, then higher priority,
+  higher readiness, earlier full wave, higher density and finally unit id. A test import
+  indicates a place to look for examples. Run the tests to see which paths they exercise.
+
+### Reading a recommendation
+
+In `analyze --json`, `next[]` explains each pick and points to source locations in `look_at`.
+For a unit recommendation, read `plan.action` before acting.
+
+| Action | What to do |
+| --- | --- |
+| `record` | Capture representative calls and expected outputs before porting. The scan found no additional planning checks on the resolved import paths. |
+| `review` | Inspect the listed boundaries first. Resolve missing or out-of-scope imports, check package contracts, or trace one call through a cycle. Where relevant, fix the time and random inputs, compare repeated calls with a fresh run, and check stdout and arguments after the call. |
+| `defer` | Fix parse errors, resolve export name collisions or isolate a dependency marked `keep` or `blocked`. These units stay out of `start_here`. The report explains up to five deferred candidates and counts the rest. |
+
+`plan.runtime_dependencies` lists direct, in-scope runtime dependencies. `plan.checks`
+gives one example per kind of concern, naming the nearest affected `unit` and a source
+location in `at` when available. Equal distances break by unit id. A dependency reached
+along several paths contributes only once. A check anywhere along the path can require
+review or deferral without changing a caller's readiness or priority. The graph shows
+imports. Trace the selected call to establish whether it actually reaches that code.
+
+A `name-collision` check shows both definitions in `at` and `also_at`. Its `detail`
+identifies a repeated export or two function names that map to the same Rust identifier.
+Rename one export. If the definitions are in separate files, you can bridge a file alone.
+For a class that prints during construction, including from a parameter default or
+instance field initializer, compare that output independently. Class replay
+checks the results of the constructor and subsequent method calls.
+
+The report highlights ties or gaps of at most two priority points between comparable
+picks. Other `next` entries describe public exports the bridge cannot carry and scope
+decisions. The same files produce the same order regardless of directory enumeration.
+
+### Risk severities
 
 Every risk below appears in plans as `title xN` with the lines that raised it; this table says how
 bad it usually is and gives one example. The severities are the ones `analyze` scores with.
@@ -676,6 +782,15 @@ error is compared as its `Type: message` text.
 | A larger port | a `[[size]]` decision in `rust/obligations-decisions.toml` with its ADR | A port that re-implements what a crate provides, or handles cases one by one, passes `size` |
 
 ### A larger port by decision
+
+When a port depends on a local Rust workspace, `size` reports the port's line
+count separately from the lines in local dependencies. The total still determines
+the result. The scan can include code outside the API being called, such as a
+graphics library's Node-based comparison tool. Inspect the reported files first.
+To test a smaller boundary, gate the unchanged modules in isolation and replay
+the original contract against a second build linked to the full library. Report
+the scope of each check. A passing replay establishes agreement on those cases
+and leaves static findings on the full library open.
 
 `gate`'s `size` check fails a port longer than 3x the original's lines plus 50: past that, a port
 usually re-implements what a crate provides. Its line says what it counted on each side: the lines

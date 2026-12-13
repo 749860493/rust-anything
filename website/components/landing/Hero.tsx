@@ -244,8 +244,8 @@ export default function Hero({ t, locale = 'en' }: { t: Messages['hero']; locale
               {lang.proof ? 'match' : 'fixture'}
             </span>
           </div>
-          <a className="flow-foot underline underline-offset-4" href="/verify" lang="en">
-            Recorded results and verification limits →
+          <a className="flow-foot underline underline-offset-4" href="/verify#replay" lang="en">
+            See a failed HTTP replay and the fix
           </a>
         </div>
       </div>

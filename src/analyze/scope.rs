@@ -91,6 +91,7 @@ pub(super) struct Planned {
     pub planned: Vec<bool>,
     pub report: Option<ScopeReport>,
     pub entries: Vec<(String, Vec<usize>)>,
+    pub runtime_entries: BTreeMap<String, usize>,
 }
 
 const DEMO_DIRS: &[&str] = &[
@@ -145,6 +146,7 @@ struct Manifest {
     found: bool,
     published: bool,
     declares_entry: bool,
+    runtime: BTreeMap<String, Vec<String>>,
     entries: Vec<String>,
     patterns: Vec<String>,
     files: Vec<String>,
@@ -164,8 +166,41 @@ fn manifest(root: &Path, dir: &str) -> Manifest {
             && json["private"].as_bool() != Some(true),
         ..Manifest::default()
     };
-    let mut leaves = Vec::new();
-    collect_strings(&json["exports"], &mut leaves);
+    // Keep exact package subpaths separate. Multiple runtime conditions are
+    // unambiguous only when they all resolve to the same source file.
+    if let Some(map) = json["exports"]
+        .as_object()
+        .filter(|m| m.keys().any(|k| k.starts_with('.')))
+    {
+        // Node rejects an exports object mixing conditions and subpaths.
+        let valid = map.keys().all(|k| k == "." || k.starts_with("./"));
+        for (key, value) in map {
+            if valid
+                && let Some(suffix) = key.strip_prefix('.')
+                && !suffix.contains('*')
+                && let Some(targets) = runtime_targets(value)
+            {
+                m.runtime.insert(suffix.to_string(), targets);
+            }
+        }
+    } else if let Some(exports) = json.get("exports") {
+        if let Some(targets) = runtime_targets(exports) {
+            m.runtime.insert(String::new(), targets);
+        }
+    } else {
+        let targets = m.runtime.entry(String::new()).or_default();
+        for key in ["main", "module", "source", "svelte", "browser"] {
+            if let Some(path) = json[key].as_str() {
+                targets.push(path.to_string());
+            }
+        }
+        if targets.is_empty() {
+            targets.push("index".into());
+        }
+    }
+    let mut exports = Vec::new();
+    collect_strings(&json["exports"], &mut exports);
+    let mut leaves: Vec<_> = exports.iter().filter_map(|s| export_path(s)).collect();
     m.declares_entry = !json["exports"].is_null();
     for field in ENTRY_FIELDS {
         let value = &json[*field];
@@ -198,6 +233,87 @@ fn manifest(root: &Path, dir: &str) -> Manifest {
         }
     }
     m
+}
+
+/// Validate before source remapping can strip an invalid segment. Decode each
+/// URL segment separately so an escaped slash cannot smuggle in a new boundary.
+fn export_path(target: &str) -> Option<String> {
+    fn reserved(part: &str) -> bool {
+        matches!(part, "." | "..") || part.eq_ignore_ascii_case("node_modules")
+    }
+    let target = target.strip_prefix("./")?;
+    let path = if let Some((path, suffix)) = target.split_once(['?', '#']) {
+        // Node checks reserved segments across the full target. The first
+        // suffix fragment continues the preceding segment until a separator.
+        for part in suffix.split(['/', '\\']).skip(1) {
+            if reserved(&percent_encoding::percent_decode_str(part).decode_utf8_lossy()) {
+                return None;
+            }
+        }
+        path
+    } else {
+        target
+    };
+    if path.chars().any(char::is_control)
+        || path.split('%').skip(1).any(|s| {
+            !s.get(..2)
+                .is_some_and(|hex| hex.bytes().all(|c| c.is_ascii_hexdigit()))
+        })
+    {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for part in path.split('/') {
+        let part = percent_encoding::percent_decode_str(part)
+            .decode_utf8()
+            .ok()?;
+        if part.is_empty() || reserved(&part) || part.contains(['/', '\\', '\0']) {
+            return None;
+        }
+        parts.push(part);
+    }
+    Some(format!("./{}", parts.join("/")))
+}
+
+/// An unavailable runtime condition (including null) must not disappear when
+/// checking whether all branches agree. Type resolution has no runtime load.
+fn runtime_targets(value: &serde_json::Value) -> Option<Vec<String>> {
+    use serde_json::Value;
+    fn collect(value: &Value, out: &mut Vec<String>) -> Option<()> {
+        match value {
+            // Without a standard Node ESM branch an import can fail even if
+            // every custom condition and require point to the same file.
+            Value::Object(map)
+                if ["import", "node", "default"]
+                    .iter()
+                    .any(|key| map.contains_key(*key)) =>
+            {
+                for (key, target) in map {
+                    // Node rejects array-index keys anywhere in a condition map.
+                    if key
+                        .parse::<u32>()
+                        .is_ok_and(|i| i != u32::MAX && i.to_string() == *key)
+                    {
+                        return None;
+                    }
+                    if key != "types" && !key.starts_with("types@") {
+                        collect(target, out)?;
+                    }
+                }
+            }
+            Value::Array(items) if !items.is_empty() => {
+                for target in items {
+                    collect(target, out)?;
+                }
+            }
+            Value::String(path) => out.push(export_path(path)?),
+            _ => return None,
+        }
+        Some(())
+    }
+    let mut targets = Vec::new();
+    collect(value, &mut targets)?;
+    Some(targets)
 }
 
 fn collect_strings(value: &serde_json::Value, out: &mut Vec<String>) {
@@ -274,11 +390,67 @@ pub(super) fn plan(
     find: &dyn Fn(&str) -> Option<usize>,
 ) -> Result<Planned> {
     let n = ws.files.len();
+    let manifests: Vec<Manifest> = ws
+        .packages
+        .iter()
+        .map(|p| {
+            if lang == Lang::Ts {
+                manifest(root, &p.dir)
+            } else {
+                Manifest::default()
+            }
+        })
+        .collect();
+    let mut runtime_entries = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    let mut duplicates = BTreeSet::new();
+    for p in &ws.packages {
+        if !seen.insert(&p.name) {
+            duplicates.insert(&p.name);
+        }
+    }
+    for (pi, p) in ws.packages.iter().enumerate() {
+        if duplicates.contains(&p.name) {
+            continue;
+        }
+        for (suffix, targets) in &manifests[pi].runtime {
+            let resolve = |target: &String| {
+                source_bases(&p.dir, target)
+                    .iter()
+                    .find_map(|base| find(base))
+                    .or_else(|| {
+                        (target == "index")
+                            .then(|| find(&join(&p.dir, "src/index")))
+                            .flatten()
+                    })
+                    .filter(|&i| ws.files[i].package == pi && ws.files[i].kind != FileKind::Test)
+            };
+            if let Some(i) = targets.first().and_then(resolve)
+                && targets.iter().skip(1).all(|t| resolve(t) == Some(i))
+            {
+                let spec = format!("{}{suffix}", p.name);
+                // The recorder probes workspace sources before Node resolves exports.
+                // A disagreement needs review even for a single declared destination.
+                if !p.dir.is_empty() {
+                    let package = [(p.name.clone(), root.join(&p.src_root))];
+                    let hook = crate::gate::workspace_targets(&package, &spec)
+                        .into_iter()
+                        .flat_map(|path| crate::gate::source_candidates(&path))
+                        .find(|path| path.is_file());
+                    if hook.is_some_and(|path| path != root.join(&ws.files[i].path)) {
+                        continue;
+                    }
+                }
+                runtime_entries.insert(spec, i);
+            }
+        }
+    }
     if scope.everything && scope.exclude.is_empty() {
         return Ok(Planned {
             planned: vec![true; n],
             report: None,
             entries: Vec::new(),
+            runtime_entries,
         });
     }
     let candidate = |i: usize| ws.files[i].kind != FileKind::Test;
@@ -310,17 +482,6 @@ pub(super) fn plan(
         chosen_packages.extend(found);
     }
 
-    let manifests: Vec<Manifest> = ws
-        .packages
-        .iter()
-        .map(|p| {
-            if lang == Lang::Ts {
-                manifest(root, &p.dir)
-            } else {
-                Manifest::default()
-            }
-        })
-        .collect();
     let mut entries: Vec<(Vec<usize>, Vec<String>)> = Vec::with_capacity(ws.packages.len());
     for (pi, p) in ws.packages.iter().enumerate() {
         let m = &manifests[pi];
@@ -588,12 +749,44 @@ pub(super) fn plan(
         }),
         planned,
         entries: planned_entries,
+        runtime_entries,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validates_export_segments_before_source_mapping() {
+        for invalid in [
+            "././src/a.ts",
+            "./src/../a.ts",
+            "./src/.%2e/a.ts",
+            "./src/%2E/a.ts",
+            "./NODE_MODULES/a.ts",
+            "./%6eode%5Fmodules/a.ts",
+            "./src%2Fa.ts",
+            "./src%5ca.ts",
+            "./src\\a.ts",
+            "./src/%zz.ts",
+            "./src/%ff.ts",
+            "./src/%00.ts",
+            "./src/a.ts?x/%2e%2E/y",
+            "./src/a.ts#x\\..\\y",
+            "./src/a.ts?x#y/%6Eode_modules",
+        ] {
+            assert_eq!(export_path(invalid), None, "{invalid}");
+        }
+        assert_eq!(
+            export_path("./src/%61%20b.ts").as_deref(),
+            Some("./src/a b.ts")
+        );
+        assert_eq!(
+            export_path("./src/node_modules.ts").as_deref(),
+            Some("./src/node_modules.ts")
+        );
+    }
 
     #[test]
     fn maps_a_published_path_back_to_its_source() {

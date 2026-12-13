@@ -20,7 +20,8 @@ macro_rules! say_raw {
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use rust_anything::{
-    analyze, app, app_shadow, bridge, drift, front_door, gate, harness, lift, mcp, report, shadow,
+    analyze, app, app_capture, app_shadow, bridge, confidence, coverage, drift, front_door, gate,
+    harness, lift, mcp, mutation, report, shadow,
 };
 
 #[derive(Parser)]
@@ -51,6 +52,18 @@ enum Profile {
     /// Run on Android: the JNI library for the ABIs in `jniLibs/`, and on a connected device when
     /// replaying.
     Android,
+}
+
+#[derive(clap::Args)]
+struct EvidenceArgs {
+    /// Generated bridge directory. For `next` a repository root also works.
+    #[arg(default_value = ".", value_parser = absolute)]
+    crate_dir: PathBuf,
+    /// Inspect this numeric input domain. Zero-based argument position, repeatable.
+    #[arg(long = "interval", value_name = "FUNCTION:INDEX:LOWER:UPPER")]
+    intervals: Vec<coverage::Interval>,
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Subcommand)]
@@ -134,6 +147,38 @@ enum Cmd {
         /// (the bindings are deleted at cut-over). Kept in `rust-anything.json`.
         #[arg(long, value_enum)]
         end_state: Option<bridge::EndState>,
+    },
+    /// Inspect recorded input variety, boundaries and gaps without executing the port.
+    Coverage(EvidenceArgs),
+    /// Summarize current replay, held-out checks, input coverage and mutation results.
+    Confidence(EvidenceArgs),
+    /// Diagnose the next migration step. Never executes the suggested command.
+    Next(EvidenceArgs),
+    /// Rebuild and replay deliberate changes to a trusted JS/TS N-API port in private copies.
+    Mutate {
+        /// Generated bridge directory.
+        #[arg(default_value = ".", value_parser = absolute)]
+        crate_dir: PathBuf,
+        /// Maximum number of mutations to test (1 to 64).
+        #[arg(long, default_value_t = 8)]
+        limit: usize,
+        /// Whole replacement src/port.rs to test instead of automatic edits. Repeatable.
+        #[arg(long = "variant", value_name = "FILE", value_parser = absolute)]
+        variants: Vec<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Validate a unit's recording and print its SHA-256. Use --check to test the built
+    /// Rust bridge against that same contract independently, without accepted differences.
+    Contract {
+        /// Crate folder made by bridge.
+        #[arg(default_value = ".", value_parser = absolute)]
+        crate_dir: PathBuf,
+        /// Digest from the original-side check. Requires a built port.
+        #[arg(long, value_name = "SHA256")]
+        check: Option<String>,
+        #[arg(long)]
+        json: bool,
     },
     /// 2b. Regenerate the bindings and the language wrapper from the signatures in `port.rs`.
     Refresh {
@@ -533,6 +578,9 @@ enum Cmd {
         /// Agent turns: the port, then one more per failing diff or gate (default: 3).
         #[arg(long)]
         rounds: Option<usize>,
+        /// Stop on two consecutive identical full replay failures with the same port and binary.
+        #[arg(long, requires = "agent")]
+        stop_on_repeat: bool,
         /// Recorded cases that did not throw in the original, at least, before the port goes to
         /// an agent or is switched on. Lower it for a function with few possible inputs.
         #[arg(long, default_value_t = rust_anything::go::DEFAULT_MIN_CASES)]
@@ -1196,11 +1244,56 @@ enum AppCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Servers: put a proxy in front of the original and a build. Each request is answered by
-    /// the original; the build gets the same request and its answer is compared. The build's
-    /// outbound HTTP and mail go to local sinks and its files to a fresh copy, so no side effect
-    /// happens twice. Mismatches are logged to rust/app-cases/shadow/mismatches.jsonl as shapes
-    /// only (no values).
+    /// Capture local HTTP traffic from one running app without a second build.
+    /// By default only method, status, body sizes and timing go to trace.jsonl.
+    Capture {
+        /// Local server, e.g. 127.0.0.1:3000. Plain HTTP only.
+        #[arg(long, value_name = "IP:PORT")]
+        upstream: std::net::SocketAddr,
+        /// New private output directory. Existing paths are never overwritten.
+        #[arg(long)]
+        out: PathBuf,
+        /// Listen on 127.0.0.1 on this port. The default picks a free port.
+        #[arg(long, default_value_t = 0)]
+        listen: u16,
+        /// Stop after N parsed requests. Otherwise run until Ctrl-C.
+        #[arg(long, value_name = "N")]
+        requests: Option<usize>,
+        /// Seconds allowed for each client request and upstream exchange.
+        #[arg(long, default_value_t = 30)]
+        timeout: u64,
+        /// Write replay cases in plaintext, including paths, headers and bodies.
+        /// Use only synthetic test data. Common credential markers cause a skip.
+        #[arg(long)]
+        save_cases: bool,
+        /// Print the final counts as JSON. The listening address goes to stderr.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect a capture offline. Lists metadata only unless --show-case is given.
+    Inspect {
+        /// Directory written by app capture.
+        dir: PathBuf,
+        /// Filter by method category, e.g. GET or OTHER.
+        #[arg(long)]
+        method: Option<String>,
+        /// Filter by exact HTTP status.
+        #[arg(long)]
+        status: Option<u16>,
+        /// Include exchanges taking at least this many milliseconds.
+        #[arg(long, default_value_t = 0)]
+        min_ms: u64,
+        /// Show the first N rows (0 for totals only). Counts cover the whole selection.
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        /// Print a saved plaintext fixture and response body for this exchange number.
+        #[arg(long, value_name = "N", conflicts_with_all = ["method","status","min_ms","limit"])]
+        show_case: Option<usize>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Compare a build with the original server. Clients always get the original answer.
+    /// Either sampling flag restricts the build to GET, HEAD and OPTIONS. Use isolated state.
     Shadow {
         /// Repository root.
         #[arg(default_value = ".")]
@@ -1214,6 +1307,12 @@ enum AppCmd {
         /// An original that is already running; otherwise the saved command starts it.
         #[arg(long, value_name = "HOST:PORT")]
         upstream: Option<String>,
+        /// Compare only this path and its subpaths (raw path, excluding query).
+        #[arg(long)]
+        path_prefix: Option<String>,
+        /// Compare every Nth eligible request, starting with N. Never samples writes.
+        #[arg(long, value_name = "N")]
+        sample_every: Option<usize>,
         /// Stop after this many requests (for tests and CI); runs until Ctrl-C otherwise.
         #[arg(long, value_name = "N")]
         requests: Option<usize>,
@@ -1349,14 +1448,10 @@ fn diff_group_lines(d: &harness::DiffOutcome) -> Vec<String> {
 
 fn say_replay(replay: &app::ReplayOutcome) {
     say!("{}/{} cases passed", replay.passed, replay.total);
-    if let Some(f) = &replay.fallback {
-        say!(
-            "Fallback rate: {:.1}% ({}/{})",
-            f.rate * 100.0,
-            f.cases,
-            f.total
-        );
+    if let Some(selection) = &replay.selection {
+        say!("{selection} (--case).");
     }
+    say!("{}", replay.fallback_summary());
     say_groups(&replay.groups, replay.failures.len());
     for line in app::error_text_lines(replay) {
         say!("{line}");
@@ -2161,6 +2256,87 @@ fn run() -> Result<ExitCode> {
                 }
             }
         }
+        Cmd::Coverage(args) => {
+            let report = coverage::audit(&args.crate_dir, &args.intervals)?;
+            if args.json {
+                say!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                say!("{}", coverage::render(&report));
+            }
+        }
+        Cmd::Confidence(args) => {
+            let report = confidence::inspect(&args.crate_dir, &args.intervals)?;
+            if args.json {
+                say!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                say!("{}", confidence::text(&report));
+            }
+        }
+        Cmd::Next(args) => {
+            let next = confidence::next(&args.crate_dir, &args.intervals)?;
+            if args.json {
+                say!("{}", serde_json::to_string_pretty(&next)?);
+            } else {
+                say!("{}", next.text());
+            }
+        }
+        Cmd::Mutate {
+            crate_dir,
+            limit,
+            variants,
+            json,
+        } => {
+            let report = confidence::mutate(&crate_dir, limit, &variants)?;
+            if json {
+                say!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                say!("{}", mutation::text(&report));
+                if !report.saved {
+                    say!(
+                        "This result was not saved. Check for changed inputs, a newer experiment or a storage problem."
+                    );
+                }
+            }
+            if !report.passed {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+        Cmd::Contract {
+            crate_dir,
+            check,
+            json,
+        } => {
+            let c = rust_anything::contract::check(&crate_dir, check.as_deref())?;
+            if json {
+                say!("{}", serde_json::to_string_pretty(&c)?);
+            } else {
+                say!(
+                    "{} via {} ({} functions, {} classes)",
+                    c.language,
+                    c.bridge,
+                    c.functions.len(),
+                    c.classes.len()
+                );
+                if let Some(n) = c.matched {
+                    say!("{n}/{} direct bridge cases match", c.cases);
+                } else {
+                    say!(
+                        "{} recorded cases verified against the original source fingerprint",
+                        c.cases
+                    );
+                }
+                for name in &c.missing {
+                    say!("Missing export {name}");
+                }
+                for note in &c.notes {
+                    say!("{note}");
+                }
+                say!("SHA-256 {}", c.sha256);
+            }
+            if !c.passed {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
         Cmd::Refresh {
             crate_dir,
             batch,
@@ -2481,6 +2657,12 @@ fn run() -> Result<ExitCode> {
                 }
             }
             if d.failed > 0 || d.batches.iter().any(|b| !b.ok()) || !verified.ok() {
+                if !json {
+                    say!(
+                        "Inspect saved evidence with rust-anything next {}",
+                        app::cli_path(&crate_dir)
+                    );
+                }
                 return Ok(ExitCode::FAILURE);
             }
         }
@@ -2726,21 +2908,25 @@ fn run() -> Result<ExitCode> {
             lang,
             count,
             rounds,
+            stop_on_repeat,
             min_cases,
             json,
             command,
         } => {
             let root = path.or(root).unwrap_or_else(|| PathBuf::from("."));
-            let outcome = rust_anything::go::go(&rust_anything::go::Options {
-                root: &root,
-                command: &command,
-                lang,
-                agent: agent.as_deref().filter(|a| !a.trim().is_empty()),
-                function: function.as_deref(),
-                count,
-                rounds,
-                min_cases,
-            })?;
+            let outcome = rust_anything::go::go_with_repeat_stop(
+                &rust_anything::go::Options {
+                    root: &root,
+                    command: &command,
+                    lang,
+                    agent: agent.as_deref().filter(|a| !a.trim().is_empty()),
+                    function: function.as_deref(),
+                    count,
+                    rounds,
+                    min_cases,
+                },
+                stop_on_repeat,
+            )?;
             if json {
                 say!("{}", serde_json::to_string_pretty(&outcome)?);
             } else {
@@ -3091,6 +3277,12 @@ fn run() -> Result<ExitCode> {
                 say!("{}", serde_json::to_string_pretty(&outcome)?);
             } else {
                 say_raw!("{}", gate::text(&outcome));
+                if !outcome.passed {
+                    say!(
+                        "Inspect saved evidence with rust-anything next {}",
+                        app::cli_path(&crate_dir)
+                    );
+                }
             }
             if !outcome.passed {
                 return Ok(ExitCode::FAILURE);
@@ -3646,11 +3838,137 @@ fn run_app(command: AppCmd) -> Result<ExitCode> {
                 return Ok(ExitCode::FAILURE);
             }
         }
+        AppCmd::Capture {
+            upstream,
+            out,
+            listen,
+            requests,
+            timeout,
+            save_cases,
+            json,
+        } => {
+            let outcome = app_capture::capture(
+                &app_capture::CaptureOptions {
+                    upstream,
+                    out: &out,
+                    listen,
+                    requests,
+                    timeout_secs: timeout,
+                    save_cases,
+                },
+                |event| match event {
+                    app_capture::Event::Listening(addr) => {
+                        eprintln!("Capturing on http://{addr}");
+                        if save_cases {
+                            eprintln!(
+                                "Saving plaintext cases. Use synthetic data only. Review before sharing or replaying."
+                            );
+                        }
+                    }
+                    app_capture::Event::Recorded(row) if !json => {
+                        let status = row
+                            .status
+                            .map_or_else(|| "upstream error".into(), |s| s.to_string());
+                        say!(
+                            "#{} {} {} ({} ms, {})",
+                            row.index,
+                            row.method,
+                            status,
+                            row.elapsed_ms,
+                            row.result
+                        );
+                    }
+                    _ => {}
+                },
+            )?;
+            if json {
+                say!("{}", serde_json::to_string_pretty(&outcome)?);
+            } else {
+                say!(
+                    "{}/{} responses, {} saved, {} skipped, {} upstream errors",
+                    outcome.responses,
+                    outcome.requests,
+                    outcome.saved,
+                    outcome.skipped,
+                    outcome.upstream_errors
+                );
+                say!("Trace: {}", outcome.trace.display());
+                if outcome.saved > 0 {
+                    say!(
+                        "Replay with rust-anything app replay {} --build '<server command>'",
+                        app::cli_path(&out)
+                    );
+                }
+            }
+            if outcome.upstream_errors > 0 || outcome.skipped > 0 {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+        AppCmd::Inspect {
+            dir,
+            method,
+            status,
+            min_ms,
+            limit,
+            show_case,
+            json,
+        } => {
+            use rust_anything::app_inspect::{Filter, inspect};
+            let report = inspect(
+                &dir,
+                &Filter {
+                    method: method.as_deref(),
+                    status,
+                    min_ms,
+                    limit,
+                    show_case,
+                },
+            )?;
+            if json {
+                say!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                say!(
+                    "{}/{} exchanges selected, {} shown",
+                    report.selected,
+                    report.total,
+                    report.rows.len()
+                );
+                for (status, n) in report.statuses {
+                    say!("HTTP {status}  {n}");
+                }
+                for (result, n) in report.outcomes {
+                    say!("{result}  {n}");
+                }
+                if let Some(ms) = report.slowest_ms {
+                    say!("Slowest  {ms} ms");
+                }
+                for r in report.rows {
+                    let status = r.status.map_or_else(|| "-".into(), |s| s.to_string());
+                    let size = r
+                        .response_bytes
+                        .map_or_else(|| "-".into(), |n| n.to_string());
+                    say!(
+                        "#{} {} {status}   {} ms   {} / {size} bytes   {}",
+                        r.index,
+                        r.method,
+                        r.elapsed_ms,
+                        r.request_bytes,
+                        r.result
+                    );
+                }
+                if let Some(data) = report.payload {
+                    say!("Saved fixture and response body (plaintext)");
+                    say!("{}", serde_json::to_string_pretty(&data)?);
+                }
+            }
+        }
         AppCmd::Shadow {
             repo,
             build,
             listen,
             upstream,
+            path_prefix,
+            sample_every,
             requests,
             timeout,
             keep,
@@ -3675,20 +3993,41 @@ fn run_app(command: AppCmd) -> Result<ExitCode> {
                 }
                 _ => {}
             };
-            let outcome = app_shadow::shadow(&app_shadow::ShadowOptions {
-                repo: &repo,
-                build: &build,
-                listen,
-                upstream: upstream.as_deref(),
-                requests,
-                timeout_secs: timeout,
-                keep,
-                progress: Some(&progress),
-            })?;
+            let outcome = app_shadow::shadow_slice(
+                &app_shadow::ShadowOptions {
+                    repo: &repo,
+                    build: &build,
+                    listen,
+                    upstream: upstream.as_deref(),
+                    requests,
+                    timeout_secs: timeout,
+                    keep,
+                    progress: Some(&progress),
+                },
+                path_prefix.as_deref(),
+                sample_every,
+            )?;
             if json {
                 say!("{}", serde_json::to_string_pretty(&outcome)?);
             } else {
-                say!("{}/{} requests matched", outcome.matched, outcome.requests);
+                say!(
+                    "{}/{} responses matched ({} selected, {} eligible, {} requests)",
+                    outcome.matched,
+                    outcome.compared,
+                    outcome.selected,
+                    outcome.eligible,
+                    outcome.requests
+                );
+                if outcome.compared == 0 {
+                    say!("No response pairs compared. Check the path scope and sample interval.");
+                }
+                if outcome.original_errors + outcome.build_errors > 0 {
+                    say!(
+                        "{} original errors, {} build errors",
+                        outcome.original_errors,
+                        outcome.build_errors
+                    );
+                }
                 say_groups(&outcome.groups, outcome.mismatches.len());
                 if !outcome.mismatches.is_empty() {
                     say!("Log: {}", outcome.log.display());
@@ -3701,7 +4040,7 @@ fn run_app(command: AppCmd) -> Result<ExitCode> {
                     say!("{}", shadow_kept_hint(&repo, inputs));
                 }
             }
-            if !outcome.mismatches.is_empty() {
+            if outcome.compared == 0 || !outcome.mismatches.is_empty() {
                 return Ok(ExitCode::FAILURE);
             }
         }

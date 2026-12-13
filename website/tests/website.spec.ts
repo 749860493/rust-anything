@@ -161,10 +161,14 @@ test('mobile navigation keeps focus and a failed docs search can recover', async
   await expect(page.getByRole('option').first()).toHaveAttribute('href', '/pro')
 })
 
-test('plans and setup are usable without client JavaScript', async ({ browser, baseURL }) => {
+test('plans, setup and replay evidence are usable without client JavaScript', async ({ browser, baseURL }) => {
   const page = await browser.newPage({ baseURL, javaScriptEnabled: false })
   try {
     await page.goto('/pro')
+    await page.getByText('Inspect the lookup').click()
+    await expect(page.locator('#lookup pre').first()).toContainText('crate_lookup')
+    await page.getByText('See each result and rerun').click()
+    await expect(page.getByRole('table', { name: 'HTTP status decisions' })).toBeVisible()
     await page.getByText('Yearly', { exact: true }).click()
     await expect(page.getByText(LAUNCH.code, { exact: true })).toBeHidden()
     await expect(page.getByText('$190', { exact: true })).toBeVisible()
@@ -173,6 +177,11 @@ test('plans and setup are usable without client JavaScript', async ({ browser, b
     await page.getByRole('link', { name: 'Set up Pro' }).click()
     await page.locator('main summary').filter({ hasText: 'VS Code' }).click()
     await expect(page.locator('details[open] code')).toContainText('mcpServers')
+    await page.goto('/verify#replay')
+    await page.locator('#replay summary').filter({ hasText: 'What did' }).click()
+    await expect(page.getByRole('table', { name: 'Recorded HTTP responses' })).toBeVisible()
+    await page.locator('#replay summary').filter({ hasText: 'Run this check locally' }).click()
+    await expect(page.locator('#replay details code')).toHaveText('python3 scripts/replay-proof.py')
   } finally {
     await page.close()
   }
@@ -197,3 +206,72 @@ for (const theme of ['light', 'dark']) {
     }
   })
 }
+
+for (const width of [320, 390, 768, 1440]) {
+  test(`inspect and reproduce the HTTP replay at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 850 })
+    await page.goto('/')
+    await page.getByRole('link', { name: 'See a failed HTTP replay and the fix' }).click()
+    await expect(page).toHaveURL(/\/verify#replay$/)
+    const proof = page.getByRole('figure', { name: 'What if one post changes?' })
+    await expect(proof).toContainText('GET /posts')
+    await expect(proof).toContainText('Selected 1 of 514 HTTP cases')
+    await expect(proof).toContainText('Body mismatch at line 4, column 17')
+    await expect(proof.locator('pre')).toContainText('"title": "a title"')
+    await expect(proof.locator('pre')).toContainText('"title": "a changed title"')
+    await expect(proof).toContainText('514/514 HTTP cases matched · 0 skipped')
+    await expect(proof).toContainText('145 cases expected a 4xx or 5xx response.')
+    await expect(proof).toContainText('This build did not report fallback.')
+    await expect(proof.getByRole('link', { name: 'Replay JSON' })).toHaveAttribute('href', /\/content\/replay-proof.json$/)
+    await proof.locator('summary').filter({ hasText: 'What did' }).click()
+    const table = proof.getByRole('table', { name: 'Recorded HTTP responses' })
+    await expect(table).toBeVisible()
+    await expect(table.locator('tbody th')).toHaveText(['200', '201', '204', '206', '400', '404', '416', '500'])
+    await expect(table.locator('tbody td')).toHaveText(['348', '16', '3', '2', '11', '98', '1', '35'])
+    await proof.locator('summary').filter({ hasText: 'Run this check locally' }).click()
+    await expect(proof.getByText('python3 scripts/replay-proof.py')).toBeVisible()
+    expect(await proof.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+    expect(await proof.locator('pre').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+  })
+}
+
+for (const width of [320, 390, 768, 1440]) {
+  test(`Pro separates the saved lookup from the HTTP test at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 })
+    await page.goto('/pro#lookup')
+    const demo = page.locator('#lookup')
+    await expect(demo.locator('li')).toHaveText([/send\(\).*2\/7 match/, /error_for_status\(\).*5\/7 match/, /is_success\(\).*7\/7 match/])
+    await demo.getByText('Inspect the lookup').click()
+    await expect(demo.locator('pre').first()).toContainText('"reviewed": false')
+    await demo.getByText('See each result and rerun').click()
+    const table = demo.getByRole('table')
+    await expect(table.locator('tbody tr')).toHaveCount(7)
+    await expect(table.getByRole('row', { name: /302/ }).locator('td')).toHaveText(['Err', 'OK', 'OK', 'Err'])
+    await expect(table.getByRole('row', { name: /404/ }).locator('td')).toHaveText(['Err', 'OK', 'Err', 'Err'])
+    await expect(demo.locator('pre').last()).toContainText('node check.mjs')
+    expect(await demo.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  })
+}
+
+test('Pro links to a separate free verification example', async ({ page }) => {
+  await page.goto('/pro')
+  await page.getByRole('link', { name: /See the free verifier catch/ }).click()
+  await expect(page.locator('#replay')).toBeInViewport()
+})
+
+test('the install guide links to seven files from one verified release', async ({ page }) => {
+  await page.setViewportSize({width: 390, height: 844})
+  await page.goto('/')
+  await page.getByRole('link', {name: 'downloads and checksums', exact: true}).click()
+  await expect(page).toHaveURL(/\/docs\/introduction\/install#release-evidence$/)
+  await expect(page.locator('#release-evidence')).toBeVisible()
+  const base = 'https://github.com/erkamyaman/rust-anything/releases/download/'
+  const links = page.locator(`a[href^="${base}"]`)
+  await expect(links).toHaveCount(8)
+  const files = await links.evaluateAll(nodes => nodes.map(link => link.getAttribute('href')!))
+  expect(new Set(files).size).toBe(8)
+  expect(new Set(files.map(url => url.slice(base.length).split('/')[0])).size).toBe(1)
+  expect(files.filter(url => url.endsWith('/SHA256SUMS'))).toHaveLength(1)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+})

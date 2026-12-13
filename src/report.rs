@@ -2,9 +2,22 @@
 
 use std::fmt::Write;
 
-use crate::analyze::{Report, Status, UnitReport};
+use crate::analyze::{Action, Report, Status, UnitReport};
 
 const DETAILED_CANDIDATES: usize = 5;
+
+/// Only none or all of the cases print as `0.0%` or `100.0%`; a share that rounds to either
+/// reads `<0.1%` or `>99.9%`.
+pub(crate) fn fallback_percent(fallbacks: usize, total: usize) -> String {
+    let share = format!("{:.1}", 100.0 * (fallbacks as f64 / total.max(1) as f64));
+    if fallbacks > 0 && share == "0.0" {
+        "<0.1%".into()
+    } else if fallbacks < total && share == "100.0" {
+        ">99.9%".into()
+    } else {
+        format!("{share}%")
+    }
+}
 
 pub fn markdown(report: &Report, title: &str) -> String {
     let mut out = String::new();
@@ -148,7 +161,15 @@ fn render(out: &mut String, r: &Report, title: &str) -> std::fmt::Result {
             .iter()
             .filter(|u| u.status == Status::Caution && u.exports > 0 && u.bridgeable == 0)
             .collect();
-        if s.blocked > 0 {
+        if r.units
+            .iter()
+            .any(|u| matches!(u.status, Status::Ready | Status::Caution) && u.bridgeable > 0)
+        {
+            writeln!(
+                out,
+                "All candidate units are deferred. Resolve parse errors, export name collisions or blocked runtime boundaries before choosing a first port.\n"
+            )?;
+        } else if s.blocked > 0 {
             writeln!(
                 out,
                 "No unit is a safe first port yet. See the blocked units and dependencies below.\n"
@@ -188,23 +209,36 @@ fn render(out: &mut String, r: &Report, title: &str) -> std::fmt::Result {
     } else {
         writeln!(
             out,
-            "Best first ports: safe to port (readiness) and worth porting (loops and string work, tests, size).\n"
+            "Check runtime dependencies and side effects before porting. Priority combines readiness, loops, tests and size. Test counts show direct runtime imports.\n"
         )?;
         writeln!(
             out,
-            "| # | Unit | Lines | Priority | Readiness | Tests | Bridge | Main risks |"
+            "| # | Unit | Status | Next step | Lines | Priority | Readiness | Tests | Bridge | Main risks |"
         )?;
         writeln!(
             out,
-            "| ---: | --- | ---: | ---: | ---: | ---: | --- | --- |"
+            "| ---: | --- | --- | --- | ---: | ---: | ---: | ---: | --- | --- |"
         )?;
         for (i, id) in r.start_here.iter().enumerate() {
             let Some(u) = unit(r, id) else { continue };
+            let next = r
+                .next
+                .iter()
+                .find(|n| n.about == *id)
+                .and_then(|n| n.plan.as_ref());
+            let action = match next.map(|p| p.action) {
+                Some(Action::Record) => "record",
+                Some(Action::Review) => "review",
+                Some(Action::Defer) => "defer",
+                None => "—",
+            };
             writeln!(
                 out,
-                "| {} | `{}` | {} | {} | {} | {} | {} | {} |",
+                "| {} | `{}` | {} | {} | {} | {} | {} | {} | {} | {} |",
                 i + 1,
                 u.id,
+                u.status.label(),
+                action,
                 u.loc,
                 u.priority,
                 u.readiness,
@@ -227,7 +261,7 @@ fn render(out: &mut String, r: &Report, title: &str) -> std::fmt::Result {
         writeln!(out, "## Order by package\n")?;
         writeln!(
             out,
-            "Packages come after the workspace packages they use. Inside a package, port by wave: a unit's imports are in earlier waves.\n"
+            "The full import wave includes type-only dependencies. Use the runtime plan under Start here for port order.\n"
         )?;
         for p in &r.packages {
             let deps = if p.workspace_deps.is_empty() {
@@ -246,7 +280,7 @@ fn render(out: &mut String, r: &Report, title: &str) -> std::fmt::Result {
             )?;
             writeln!(
                 out,
-                "| Wave | Unit | Status | Lines | Readiness | Bridge | Main risks |"
+                "| Full import wave | Unit | Status | Lines | Readiness | Bridge | Main risks |"
             )?;
             writeln!(out, "| ---: | --- | --- | ---: | ---: | --- | --- |")?;
             let mut units: Vec<&UnitReport> =
@@ -406,7 +440,7 @@ fn public_api(out: &mut String, r: &Report) -> std::fmt::Result {
     writeln!(out, "## Public API\n")?;
     writeln!(
         out,
-        "What each package exports from its entry files. Units that define one that can cross the bridge come first under Start here.\n"
+        "What each package exports from its entry files. Within comparable runtime stages, Start here favors units that expose a bridgeable public API.\n"
     )?;
     let mut packages: Vec<&str> = r.seam.iter().map(|i| i.package.as_str()).collect();
     packages.dedup();
@@ -419,7 +453,9 @@ fn public_api(out: &mut String, r: &Report) -> std::fmt::Result {
             .collect();
         let kept: Vec<String> = items
             .iter()
-            .filter(|i| !i.bridgeable)
+            .filter(|i| {
+                !i.bridgeable && i.reason.as_deref() != Some(crate::bridge::MULTI_DEFAULT_REASON)
+            })
             .map(|i| {
                 format!(
                     "`{}` ({})",
@@ -427,6 +463,11 @@ fn public_api(out: &mut String, r: &Report) -> std::fmt::Result {
                     i.reason.as_deref().unwrap_or("its signature")
                 )
             })
+            .collect();
+        let separate: Vec<_> = items
+            .iter()
+            .filter(|i| i.reason.as_deref() == Some(crate::bridge::MULTI_DEFAULT_REASON))
+            .map(|i| format!("`{}`", i.name))
             .collect();
         let mut line = format!("- `{package}`: {}", count(items.len(), "public export"));
         if !crossing.is_empty() {
@@ -439,6 +480,13 @@ fn public_api(out: &mut String, r: &Report) -> std::fmt::Result {
         }
         if !kept.is_empty() {
             let _ = write!(line, "; {} cannot: {}", kept.len(), listed(&kept, 3));
+        }
+        if !separate.is_empty() {
+            let _ = write!(
+                line,
+                ". Bridge files with competing default exports separately ({})",
+                listed(&separate, 3)
+            );
         }
         writeln!(out, "{line}.")?;
     }
@@ -482,7 +530,7 @@ fn unit_detail(out: &mut String, u: &UnitReport) -> std::fmt::Result {
     writeln!(out, "### `{}`\n", u.id)?;
     writeln!(
         out,
-        "{} in {}, wave {}, priority {}, readiness {}, bridge **{}**.\n",
+        "{} in {}, full import wave {}, priority {}, readiness {}, bridge **{}**.\n",
         count(u.loc, "line"),
         count(u.files.len(), "file"),
         u.wave,

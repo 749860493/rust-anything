@@ -880,12 +880,9 @@ fn runtime(r: &Runtime) -> Check {
             std::env::var_os("CC").is_some_and(|v| !v.is_empty()),
         ),
         "wasm-bindgen" => {
-            let lock = std::env::current_dir()
+            let locked = std::env::current_dir()
                 .ok()
-                .and_then(|dir| std::fs::read_to_string(dir.join("Cargo.lock")).ok());
-            let locked = lock
-                .as_deref()
-                .and_then(|lock| crate::harness::locked_version(lock, "wasm-bindgen"));
+                .and_then(|dir| crate::harness::locked_wasm_bindgen(&dir));
             wasm_bindgen_check(check, banner.as_deref(), locked.as_deref())
         }
         _ => check,

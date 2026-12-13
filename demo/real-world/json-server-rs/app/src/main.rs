@@ -1,6 +1,6 @@
 mod units;
 
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::process::ExitCode;
 
 use app_rs::port::cli;
@@ -31,21 +31,25 @@ async fn main() -> ExitCode {
         return ExitCode::from(1);
     };
     let banner = units::app::banner();
-    let listener =
-        match tokio::net::TcpListener::bind(SocketAddr::from(([0u16, 0, 0, 0, 0, 0, 0, 0], port)))
-            .await
-        {
-            Ok(listener) => listener,
-            Err(_) => {
-                match tokio::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port))).await {
-                    Ok(listener) => listener,
-                    Err(e) => {
-                        eprintln!("Error: listen {e} :::{port}");
-                        return ExitCode::from(1);
-                    }
-                }
-            }
-        };
+    // A local replay must never fall back to listening on a public interface.
+    let addresses = if std::env::var_os("JSON_SERVER_LOOPBACK_ONLY").is_some() {
+        [
+            SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+            SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
+        ]
+    } else {
+        [
+            SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)),
+            SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)),
+        ]
+    };
+    let listener = match tokio::net::TcpListener::bind(&addresses[..]).await {
+        Ok(listener) => listener,
+        Err(e) => {
+            eprintln!("Error: listen {e} :::{port}");
+            return ExitCode::from(1);
+        }
+    };
     let listener = listener.tap_io(|tcp| {
         let _ = tcp.set_nodelay(true);
     });

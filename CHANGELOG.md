@@ -7,6 +7,58 @@
   `kotlin.random.Random.nextInt()`, keeps its effect visible. Before, the package hid the call and
   the function was ported as pure; a class under another package (`com.acme.System`) still is not
   read as the standard one (#2293).
+
+- `analyze` explains runtime order, dependencies, state and boundary risks. It defers
+  broken candidates and names both sources of colliding exports.
+- `coverage` inspects input gaps and `mutate` tests whether a trusted JS/TS N-API
+  recording catches changes to the port. `confidence` summarizes current evidence
+  and `next` gives one reviewable step. [Guide](docs/verification-confidence.md).
+- Existing local receipts need a fresh full replay and gate for the new summaries.
+  Rust callers constructing `analyze::Next` or `gate::GateOutcome` with literals
+  should include `plan` or `held_out` and `replay_id` respectively.
+
+- `gate` shows how many Rust lines came from the port and how many came from local
+  dependencies. When a library pushes the total over the size limit, the report
+  explains how to verify a module separately and replay the full build.
+
+- `analyze` and `bridge` now find local classes in TypeScript and JavaScript export lists,
+  including `export { Vector3 }` and `export { Local as Public }`. Both read class method
+  and constructor JSDoc and recognize public fields assigned in JavaScript constructors.
+  When no export can cross the bridge, the plan explains what blocks a class.
+
+- `app inspect` filters offline HTTP captures and can show one explicitly saved fixture.
+- `app shadow --path-prefix /catalog --sample-every 20` compares every twentieth eligible
+  read. Reports separate requests, eligible reads, selected requests and actual comparisons.
+  Rust struct literals for `ShadowOutcome` need the new counters.
+- `contract` checks the original recording and the built Rust bridge independently using a
+  shared SHA-256. `go` stops when the verification inputs change during an agent run.
+  `--stop-on-repeat` can end identical failed replays early.
+- Live HTTP comparisons catch extra response headers and literal `[..]` or `...` changes.
+  Record again to preserve literal markers in older HTTP fixtures.
+- Go replays can use the generated wrapper without the original module. A bare computed
+  error name needs a fresh recording showing the original returned it directly.
+  Go fingerprints now include package siblings and local source imports relative to the
+  enclosing module. Re-record when the wider fingerprint marks an old recording stale.
+- `go` refuses automatic activation on an incomplete benchmark or a failing repeat check.
+- The install guide now includes the release downloads checked by `scripts/release-proof.py`.
+
+- `app capture` traces requests to one running loopback HTTP server. Use `--save-cases` with
+  synthetic data to save plaintext replay cases in a separate directory. The default trace
+  omits URLs, headers and bodies.
+- The [Pro example](https://rustanything.ai/pro#lookup) now includes a saved MCP lookup
+  and an independent, reproducible Axios and Reqwest status comparison.
+
+- `app replay --case` reports the selection alongside the result. Incomplete fallback logs
+  now give `fallback: null` and a `partial_fallback` breakdown. Packaging and lift report
+  missing evidence, and library fallback counts identify exports. Small nonzero rates
+  display as `<0.1%`. The verification page shows the recorded HTTP status counts.
+  Older JSON still loads. Rust callers constructing `ReplayOutcome` need the new `selection`
+  and `partial_fallback` fields, and `Fallback` literals need `basis`.
+
+- [Verify](https://rustanything.ai/verify#replay) shows a real HTTP mismatch and the
+  restored json-server replay. Run `python3 scripts/replay-proof.py` from the repository
+  root to check the published results against the current CLI and saved responses.
+
 - `rules` and every agent prompt read a hand-written `rust/RULES.md` saved with a byte-order mark
   or as UTF-16 (Notepad, PowerShell 5's `>`), as the other hand-edited files are read. Before, the
   mark hid the first rule and a UTF-16 file read as no rules (#2258).

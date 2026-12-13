@@ -201,9 +201,10 @@ pub fn scan(source: &str) -> FileFacts {
     });
     syntax::walk(root, |node| match node.kind() {
         "import_spec" => {
-            if let Some(path) = node.child_by_field_name("path") {
-                let spec = text(path, source).trim_matches(|c| c == '"' || c == '`');
-                match spec {
+            if let Some(path) = node.child_by_field_name("path")
+                && let Some(spec) = unquote_go_string(path, source)
+            {
+                match spec.as_str() {
                     "unsafe" => add(&mut facts, Risk::Pointers, node),
                     "reflect" => add(&mut facts, Risk::Reflection, node),
                     "sync" | "sync/atomic" => add(&mut facts, Risk::Concurrency, node),
@@ -212,7 +213,7 @@ pub fn scan(source: &str) -> FileFacts {
                     _ => {}
                 }
                 facts.imports.push(Import {
-                    specifier: spec.to_string(),
+                    specifier: spec,
                     type_only: false,
                     dynamic: false,
                 });
@@ -1036,13 +1037,15 @@ fn record_import_spec(spec: Node, source: &str, out: &mut HashMap<String, String
     let Some(path_node) = spec.child_by_field_name("path") else {
         return;
     };
-    let path = text(path_node, source).trim_matches(|c| c == '"' || c == '`');
+    let Some(path) = unquote_go_string(path_node, source) else {
+        return;
+    };
     let local = spec
         .child_by_field_name("name")
         .map(|n| text(n, source).trim().to_string())
-        .unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path).to_string());
+        .unwrap_or_else(|| path.rsplit('/').next().unwrap_or(&path).to_string());
     if local != "_" && local != "." && !local.is_empty() {
-        out.insert(local, path.to_string());
+        out.insert(local, path);
     }
 }
 
@@ -1156,23 +1159,44 @@ fn unquote_go_string(node: Node, source: &str) -> Option<String> {
             .map(|s| s.replace('\r', "")),
         "interpreted_string_literal" => {
             let inner = raw.strip_prefix('"')?.strip_suffix('"')?;
-            let mut out = String::with_capacity(inner.len());
-            let mut chars = inner.chars();
-            while let Some(c) = chars.next() {
-                if c != '\\' {
-                    out.push(c);
+            // Byte escapes can form one UTF-8 character together. Decode
+            // them before checking text, while Unicode escapes are scalars.
+            let mut out = Vec::with_capacity(inner.len());
+            let mut bytes = inner.bytes();
+            while let Some(b) = bytes.next() {
+                if b != b'\\' {
+                    out.push(b);
                     continue;
                 }
-                match chars.next()? {
-                    '\\' => out.push('\\'),
-                    '"' => out.push('"'),
-                    'n' => out.push('\n'),
-                    'r' => out.push('\r'),
-                    't' => out.push('\t'),
+                let escape = bytes.next()?;
+                let mut digits = |count, base, start: u32| {
+                    (0..count).try_fold(start, |v, _| {
+                        let d = char::from(bytes.next()?).to_digit(base)?;
+                        v.checked_mul(base)?.checked_add(d)
+                    })
+                };
+                match escape {
+                    b'\\' | b'"' => out.push(escape),
+                    b'a' => out.push(7),
+                    b'b' => out.push(8),
+                    b'f' => out.push(12),
+                    b'n' => out.push(b'\n'),
+                    b'r' => out.push(b'\r'),
+                    b't' => out.push(b'\t'),
+                    b'v' => out.push(11),
+                    b'x' => out.push(u8::try_from(digits(2, 16, 0)?).ok()?),
+                    b'0'..=b'7' => {
+                        out.push(u8::try_from(digits(2, 8, u32::from(escape - b'0'))?).ok()?)
+                    }
+                    b'u' | b'U' => {
+                        let width = if escape == b'u' { 4 } else { 8 };
+                        let ch = char::from_u32(digits(width, 16, 0)?)?;
+                        out.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
+                    }
                     _ => return None,
                 }
             }
-            Some(out)
+            String::from_utf8(out).ok()
         }
         _ => None,
     }
@@ -1616,6 +1640,26 @@ func Echo(p Point) Point { return p }"#,
     }
 
     #[test]
+    fn scan_uses_go_import_values() {
+        let facts = scan(
+            r#"package p
+import (
+    "example.org/a"
+    b `example.org/b`
+    _ "example.org/\x63"
+)"#,
+        );
+        assert_eq!(
+            facts
+                .imports
+                .iter()
+                .map(|i| i.specifier.as_str())
+                .collect::<Vec<_>>(),
+            ["example.org/a", "example.org/b", "example.org/c"]
+        );
+    }
+
+    #[test]
     fn unquotes_errors_new_literals() {
         fn unquote(arg: &str) -> Option<String> {
             let source = format!("package x\n\nvar ErrX = errors.New({arg})\n");
@@ -1635,9 +1679,21 @@ func Echo(p Point) Point { return p }"#,
             unquote(r#""a\\b \"q\" n\n r\r t\t""#).as_deref(),
             Some("a\\b \"q\" n\n r\r t\t")
         );
-        assert_eq!(unquote(r#""caf\u00e9""#), None);
-        assert_eq!(unquote(r#""\x41""#), None);
-        assert_eq!(unquote(r#""\101""#), None);
+        assert_eq!(unquote(r#""caf\u00e9""#).as_deref(), Some("café"));
+        assert_eq!(unquote(r#""\x41\101""#).as_deref(), Some("AA"));
+        assert_eq!(unquote(r#""\xc3\251\U0001F600""#).as_deref(), Some("é😀"));
+        assert_eq!(
+            unquote(r#""\a\b\f\v""#).as_deref(),
+            Some("\x07\x08\x0c\x0b")
+        );
+        assert_eq!(unquote(r#""\400""#), None);
+        assert_eq!(unquote(r#""\uD800""#), None);
+        assert_eq!(unquote(r#""\U00110000""#), None);
+        let controls: String = ('\0'..='\x1f').collect();
+        assert_eq!(
+            unquote(&serde_json::to_string(&controls).unwrap()),
+            Some(controls)
+        );
     }
 
     #[test]

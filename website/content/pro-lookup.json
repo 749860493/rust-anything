@@ -1,0 +1,24 @@
+{
+  "arguments": {
+    "ecosystem": "npm",
+    "package": "axios"
+  },
+  "structuredContent": {
+    "crates": [
+      {
+        "name": "reqwest",
+        "use_for": "HTTP client"
+      }
+    ],
+    "differences": [
+      "axios rejects on non-2xx status by default; reqwest returns Ok and needs error_for_status().",
+      "axios parses JSON bodies automatically."
+    ],
+    "ecosystem": "js",
+    "found": true,
+    "package": "axios",
+    "recipes": [],
+    "reviewed": false
+  },
+  "tool": "crate_lookup"
+}

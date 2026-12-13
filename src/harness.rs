@@ -182,6 +182,18 @@ pub struct LeftOut {
 }
 
 impl DiffOutcome {
+    /// Direct replay is evidence for automatic decisions only if every call
+    /// ran and matched without a known-difference allowance.
+    pub(crate) fn all_replayed(&self) -> bool {
+        self.total > 0
+            && self.passed == self.total
+            && self.failed == 0
+            && self.accepted == 0
+            && self.missing.is_empty()
+            && self.left_out.is_empty()
+            && self.not_rerun == 0
+    }
+
     /// The recorded cases there were to compare: those compared and those left out.
     pub fn available(&self) -> usize {
         self.total + self.left_out.iter().map(|l| l.cases).sum::<usize>()
@@ -238,12 +250,51 @@ pub fn compared_of_available(compared: usize, left_out: &[LeftOut]) -> String {
 /// Stamps a diff of the crate's own port with `port`, the version taken before it ran, and saves
 /// it as `.rust-anything/last-diff.json`, with the first mismatches, as `diff` prints them, and a
 /// few of every distinct difference, each marked with its group.
-fn keep_last(crate_dir: &Path, outcome: &mut DiffOutcome, port: String) {
+fn keep_last(
+    crate_dir: &Path,
+    outcome: &mut DiffOutcome,
+    port: String,
+    replay_id: Option<String>,
+    custom: bool,
+) {
     let stamp = crate::state::Stamp::of(port, "diff");
     outcome.schema = Some(stamp.schema);
     outcome.at = Some(stamp.at);
     outcome.port = Some(stamp.port);
     if let Ok(mut saved) = serde_json::to_value(&*outcome) {
+        if custom {
+            // Keep LAST_DIFF as the most recent diagnostic for existing callers.
+            // Save the previous default verdict, without arguments or results,
+            // only when an override would otherwise displace it.
+            use crate::state::{self, DEFAULT_DIFF, LAST_DIFF};
+            let preserved = state::load::<Value>(crate_dir, LAST_DIFF).is_some_and(|mut last| {
+                if last["uses_default_receipt"] == true {
+                    return true;
+                }
+                if !last["replay_id"].is_string() {
+                    return false;
+                }
+                last["mismatches"] = serde_json::json!([]);
+                if let Some(groups) = last.get_mut("groups").and_then(Value::as_array_mut) {
+                    for group in groups {
+                        if let Some(obj) = group.as_object_mut() {
+                            obj.insert("example".into(), Value::Null);
+                        }
+                    }
+                }
+                if let Some(batches) = last.get_mut("batches").and_then(Value::as_array_mut) {
+                    for batch in batches {
+                        if let Some(obj) = batch.as_object_mut() {
+                            obj.insert("mismatches".into(), serde_json::json!([]));
+                        }
+                    }
+                }
+                state::save_result(crate_dir, DEFAULT_DIFF, &last)
+            });
+            saved["uses_default_receipt"] = preserved.into();
+        } else if let Some(id) = replay_id {
+            saved["replay_id"] = Value::String(id);
+        }
         saved["mismatches"] = Value::Array(crate::mismatch::sampled(
             &outcome.mismatches,
             SHOWN_MISMATCHES,
@@ -1309,10 +1360,12 @@ pub(crate) fn install_dated(
     crate_dir: &Path,
     started: std::time::SystemTime,
 ) -> Result<()> {
-    let locked = std::fs::metadata(crate_dir.join("Cargo.lock")).and_then(|m| m.modified());
+    let finished = std::time::SystemTime::now();
+    let locked =
+        std::fs::metadata(crate::gate::cargo_lockfile(crate_dir)?).and_then(|m| m.modified());
     let dated = match locked {
-        Ok(at) if at > started => at,
-        _ => started,
+        Ok(at) if at > started && at <= finished => at,
+        _ => started.min(finished),
     };
     copy_dated(built, dest, dated)
 }
@@ -1424,8 +1477,18 @@ pub(crate) fn ensure_built(crate_dir: &Path, manifest: &Manifest) -> Result<()> 
 
 /// The library `diff` loads, when it is older than the crate's sources: a forgotten `build`
 /// would otherwise test the previous port.
-fn stale_build(crate_dir: &Path, manifest: &Manifest) -> Option<PathBuf> {
-    let built = match manifest.kind {
+fn stale_build(crate_dir: &Path, manifest: &Manifest) -> Result<Option<PathBuf>> {
+    let Some(built) = replay_artifact(crate_dir, manifest) else {
+        return Ok(None);
+    };
+    let stale = check_freshness(crate_dir, &built)
+        .context("cannot verify build inputs for default replay. Resolve the source scan failure and rebuild before comparing")?;
+    Ok(stale.then_some(built))
+}
+
+/// The native library the driver loads, even when build returned a package directory.
+pub(crate) fn replay_artifact(crate_dir: &Path, manifest: &Manifest) -> Option<PathBuf> {
+    Some(match manifest.kind {
         Kind::Napi => crate_dir.join(format!("{}.node", manifest.lib_name())),
         Kind::Pyo3 => crate::harness_py::native_file(crate_dir, manifest),
         Kind::Ffi if manifest.language == crate::lang::Lang::Php => {
@@ -1451,10 +1514,9 @@ fn stale_build(crate_dir: &Path, manifest: &Manifest) -> Option<PathBuf> {
         {
             crate::harness_c::built_library(crate_dir, manifest).ok()?
         }
-        Kind::Ffi if manifest.language == crate::lang::Lang::Ruby => ["so", "bundle"]
-            .iter()
-            .map(|ext| crate_dir.join(format!("ruby/{}_native.{ext}", manifest.lib_name())))
-            .find(|p| p.exists())?,
+        Kind::Ffi if manifest.language == crate::lang::Lang::Ruby => {
+            crate::harness_ruby::built_file(crate_dir, manifest)?
+        }
         Kind::Wasm => {
             let pkg = crate_dir.join("pkg");
             let wasm = pkg.join(format!("{}_bg.wasm", manifest.lib_name()));
@@ -1465,38 +1527,52 @@ fn stale_build(crate_dir: &Path, manifest: &Manifest) -> Option<PathBuf> {
             }
         }
         _ => return None,
-    };
-    sources_newer_than(crate_dir, &built).then_some(built)
+    })
 }
 
-/// True when the crate's `Cargo.toml`, `Cargo.lock`, `build.rs` or any `.rs` file under `src/`,
-/// or the same of a crate it depends on by `path` (a split port, the crates a front door wires
-/// in), is newer than `built`.
+/// True when a Cargo file, build script, Rust source under `src/` or nested
+/// literal include in this crate or a local dependency is newer than `built`.
 ///
 /// A library dated on a whole second, as a file system that keeps only seconds dates it (drvfs
 /// under WSL), is compared by whole seconds: the `Cargo.lock` its own build wrote a moment before
 /// the link can carry a fraction of the same second and would otherwise always look newer.
 pub(crate) fn sources_newer_than(crate_dir: &Path, built: &Path) -> bool {
-    let Ok(built_at) = std::fs::metadata(built).and_then(|m| m.modified()) else {
-        return false;
+    check_freshness(crate_dir, built).unwrap_or(true)
+}
+
+/// Preserve the reason for an incomplete scan in diagnostic commands. Package
+/// and device checks with a boolean interface must also reject unknown builds.
+pub(crate) fn check_freshness(crate_dir: &Path, built: &Path) -> Result<bool> {
+    let built_at = match std::fs::metadata(built) {
+        Ok(meta) => meta.modified()?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.into()),
     };
     let since_epoch = |t: std::time::SystemTime| t.duration_since(std::time::UNIX_EPOCH).ok();
     let whole_seconds = since_epoch(built_at).is_some_and(|d| d.subsec_nanos() == 0);
     let mut sources = Vec::new();
+    let mut remaining = crate::gate::MAX_LITERAL_INCLUDES;
     crate_sources(
         crate_dir,
         &mut std::collections::BTreeSet::new(),
         &mut sources,
-    );
-    sources
-        .iter()
-        .filter_map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
-        .any(
-            |changed| match (whole_seconds, since_epoch(changed), since_epoch(built_at)) {
-                (true, Some(changed), Some(built)) => changed.as_secs() > built.as_secs(),
-                _ => changed > built_at,
-            },
-        )
+        &mut remaining,
+    )?;
+    for source in sources {
+        let changed = match std::fs::metadata(&source) {
+            Ok(meta) => meta.modified()?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+        };
+        let newer = match (whole_seconds, since_epoch(changed), since_epoch(built_at)) {
+            (true, Some(changed), Some(built)) => changed.as_secs() > built.as_secs(),
+            _ => changed > built_at,
+        };
+        if newer {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The files a crate is built from: its manifest, lockfile, build script and sources, then those
@@ -1505,44 +1581,66 @@ fn crate_sources(
     dir: &Path,
     seen: &mut std::collections::BTreeSet<PathBuf>,
     out: &mut Vec<PathBuf>,
-) {
+    remaining: &mut usize,
+) -> Result<()> {
     let key = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
-    if !seen.insert(key) {
-        return;
+    if !seen.insert(key.clone()) {
+        return Ok(());
     }
-    out.extend(["Cargo.toml", "Cargo.lock", "build.rs"].map(|f| dir.join(f)));
-    out.extend(
-        walkdir_rs(&dir.join("src"))
-            .into_iter()
-            .filter(|p| p.extension().is_some_and(|e| e == "rs")),
-    );
-    let Ok(manifest) = std::fs::read_to_string(dir.join("Cargo.toml")) else {
-        return;
+    let dir = key.as_path();
+    out.extend(["Cargo.toml", "Cargo.lock"].map(|f| dir.join(f)));
+    let mut sources = walkdir_rs(&dir.join("src"))?;
+    let manifest = crate::gate::cargo_manifest(dir)?;
+    crate::gate::cargo_sources(dir, manifest.as_ref(), &mut sources)?;
+    crate::gate::collect_includes(dir, sources, out, remaining)?;
+    let Some(manifest) = manifest else {
+        return Ok(());
     };
-    static PATH: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let path = PATH.get_or_init(|| regex::Regex::new(r#"\bpath\s*=\s*"([^"]+)""#).unwrap());
-    for found in path.captures_iter(&manifest) {
-        let dependency = dir.join(&found[1]);
-        if dependency.join("Cargo.toml").is_file() {
-            crate_sources(&dependency, seen, out);
+    for dependency in crate::gate::cargo_input_paths(
+        dir,
+        &manifest,
+        &["dependencies", "build-dependencies"],
+        seen.len() == 1,
+        out,
+    )? {
+        if dependency.join("Cargo.toml").try_exists()? {
+            crate_sources(&dependency, seen, out, remaining)?;
         }
     }
+    Ok(())
 }
 
-fn walkdir_rs(dir: &Path) -> Vec<PathBuf> {
+fn walkdir_rs(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut out = Vec::new();
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return out;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            out.extend(walkdir_rs(&path));
-        } else {
-            out.push(path);
+    if !dir.try_exists()? {
+        return Ok(out);
+    }
+    let mut stack = vec![dir.to_owned()];
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some(dir) = stack.pop() {
+        if !seen.insert(dir.canonicalize()?) {
+            continue;
+        }
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            let mut kind = entry.file_type()?;
+            let rust = path.extension().is_some_and(|e| e == "rs");
+            if kind.is_symlink() {
+                match path.metadata() {
+                    Ok(meta) => kind = meta.file_type(),
+                    Err(e) if !rust && e.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            if kind.is_dir() {
+                stack.push(path);
+            } else if rust {
+                out.push(path);
+            }
         }
     }
-    out
+    Ok(out)
 }
 
 /// Builds a JNI crate for Android: one library per ABI, installed into `jniLibs/`.
@@ -1555,6 +1653,9 @@ pub fn build_android(
 }
 
 pub fn build(crate_dir: &Path) -> Result<PathBuf> {
+    // Host builds install the very library whose identity diff and gate record.
+    // The recording lock is reentrant for builds started by the gate itself.
+    let _lock = crate::fuzz::RecordingLock::take(crate_dir)?;
     build_unit(crate_dir)
         .map_err(|err| explain_linker(err, crate::doctor::missing_command("cc").as_deref()))
 }
@@ -1735,9 +1836,7 @@ fn build_unit(crate_dir: &Path) -> Result<PathBuf> {
             )
             .map_err(explain_wasm_target)?;
             // wasm-bindgen's CLI must match the crate's wasm-bindgen version exactly.
-            let lock = std::fs::read_to_string(crate_dir.join("Cargo.lock")).unwrap_or_default();
-            let wanted = locked_version(&lock, "wasm-bindgen")
-                .context("wasm-bindgen missing from Cargo.lock")?;
+            let wanted = wasm_bindgen_for_build(crate_dir)?;
             if let Some(mismatch) =
                 wasm_bindgen_mismatch(&wanted, wasm_bindgen_version().as_deref())
             {
@@ -1965,9 +2064,15 @@ pub fn bench_rows(
         .filter_map(|f| {
             let (old, new) = (original.get(&f.name)?, rust.get(&f.name)?);
             let (o, n) = (old["ns"].as_f64()?, new["ns"].as_f64()?);
+            let cases = old["cases"].as_u64()?;
+            if cases == 0 || new["cases"].as_u64() != Some(cases)
+                || ![o, n, o / n].iter().all(|v| v.is_finite() && *v > 0.0) {
+                eprintln!("bench: omitted {} because the two timings are invalid or cover different case counts", f.name);
+                return None;
+            }
             Some(BenchRow {
                 name: f.name.clone(),
-                cases: usize::try_from(old["cases"].as_u64().unwrap_or(0)).unwrap_or(0),
+                cases: usize::try_from(cases).ok()?,
                 original_ns: o,
                 rust_ns: n,
                 speedup: o / n,
@@ -2028,6 +2133,14 @@ pub fn bench(opts: &BenchOptions) -> Result<Vec<BenchRow>> {
 }
 
 pub fn bench_with(opts: &BenchOptions, counts: bool) -> Result<Vec<BenchRow>> {
+    bench_replay(opts, counts).map(|(rows, _)| rows)
+}
+
+/// `go` needs the full replay verdict even if a failing export has no timing row.
+pub(crate) fn bench_replay(
+    opts: &BenchOptions,
+    counts: bool,
+) -> Result<(Vec<BenchRow>, DiffOutcome)> {
     if opts.min_ms == 0 {
         bail!("`--min-ms` must be at least 1");
     }
@@ -2071,7 +2184,7 @@ pub fn bench_with(opts: &BenchOptions, counts: bool) -> Result<Vec<BenchRow>> {
         row.failing = failing(&row.name, &outcome, &counts);
     }
     crate::gate_settings::save_bench(&crate_dir, stamp, &rows);
-    Ok(rows)
+    Ok((rows, outcome))
 }
 
 fn failing(row: &str, outcome: &DiffOutcome, counts: &BTreeMap<String, (usize, usize)>) -> bool {
@@ -2570,7 +2683,15 @@ pub fn diff_full(opts: &DiffOptions) -> Result<DiffOutcome> {
 }
 
 pub(crate) fn diff_reviewed(opts: &DiffOptions, entries: &[Value]) -> Result<DiffOutcome> {
+    let _lock = crate::fuzz::RecordingLock::take_recovered(&std::path::absolute(opts.crate_dir)?)?;
     let port = crate::state::port_version(opts.crate_dir);
+    let custom =
+        !opts.node_args.is_empty() || opts.ignore_key_order || opts.float_tolerance.is_some();
+    let replay_id = if opts.module.is_none() && !custom {
+        crate::state::replay_id(opts.crate_dir)
+    } else {
+        None
+    };
     let (exact, recording) = replay(opts, None)?;
     let mut outcome = located(settle_replay(
         opts,
@@ -2603,7 +2724,9 @@ pub(crate) fn diff_reviewed(opts: &DiffOptions, entries: &[Value]) -> Result<Dif
                 }
             }
         }
-        keep_last(opts.crate_dir, &mut outcome, port);
+        let replay_id =
+            replay_id.filter(|id| crate::state::replay_id(opts.crate_dir).as_ref() == Some(id));
+        keep_last(opts.crate_dir, &mut outcome, port, replay_id, custom);
     }
     Ok(outcome)
 }
@@ -2708,7 +2831,7 @@ pub fn diff_android(
         "no recorded cases to compare; run `rust-anything record` first"
     );
     if opts.module.is_none() {
-        keep_last(opts.crate_dir, &mut outcome, port);
+        keep_last(opts.crate_dir, &mut outcome, port, None, true);
     }
     // After `keep_last`, which picks its examples from all of them.
     outcome.mismatches.truncate(SHOWN_MISMATCHES);
@@ -2883,7 +3006,7 @@ fn replay(opts: &DiffOptions, limit: Option<std::time::Duration>) -> Result<(Dif
     let manifest = Manifest::load(opts.crate_dir)?;
     check_node_flags(opts.module, None, opts.node_args, &manifest)?;
     if opts.module.is_none()
-        && let Some(built) = stale_build(opts.crate_dir, &manifest)
+        && let Some(built) = stale_build(opts.crate_dir, &manifest)?
     {
         bail!(
             "{} is older than the crate's sources, so diff would test the previous port; run \
@@ -3165,20 +3288,89 @@ fn ruby_closure(root: &Path, files: Vec<PathBuf>) -> Vec<PathBuf> {
     })
 }
 
-/// The version of `package` in a Cargo.lock.
-pub(crate) fn locked_version(lock: &str, package: &str) -> Option<String> {
-    let mut lines = lock.lines();
-    while let Some(line) = lines.next() {
-        if line.trim() == format!("name = \"{package}\"") {
-            let version = lines
-                .next()?
-                .trim()
-                .strip_prefix("version = \"")?
-                .strip_suffix('"')?;
-            return Some(version.to_string());
-        }
+/// Static fast path shared with doctor and preflight. A workspace pin alone
+/// says nothing about whether this member actually uses wasm-bindgen.
+pub(crate) fn locked_wasm_bindgen(crate_dir: &Path) -> Option<String> {
+    let doc = crate::gate::cargo_manifest(crate_dir).ok()??;
+    let dep = doc.get("dependencies")?.get("wasm-bindgen")?;
+    if dep.get("package").is_some()
+        || dep.get("workspace").is_some()
+        || dep.get("optional").and_then(|v| v.as_bool()) == Some(true)
+    {
+        return None;
     }
-    None
+    let lock = std::fs::read_to_string(crate::gate::cargo_lockfile(crate_dir).ok()?).ok()?;
+    let lock = lock.parse::<toml_edit::DocumentMut>().ok()?;
+    let packages = lock.get("package")?.as_array_of_tables()?;
+    let name = doc.get("package")?.get("name")?.as_str()?;
+    let member = packages.iter().find(|p| {
+        !p.contains_key("source") && p.get("name").and_then(|v| v.as_str()) == Some(name)
+    })?;
+    let deps = member.get("dependencies")?.as_array()?;
+    if !deps.iter().any(|d| d.as_str() == Some("wasm-bindgen")) {
+        return None;
+    }
+    let mut pins = packages
+        .iter()
+        .filter(|p| p.get("name").and_then(|n| n.as_str()) == Some("wasm-bindgen"));
+    let version = pins.next()?.get("version")?.as_str()?;
+    pins.next().is_none().then(|| version.to_owned())
+}
+
+/// Cargo.lock combines all members, targets and dependency kinds. Only the
+/// build needs to disambiguate these, using the same target without updating
+/// the lock or accessing the network.
+fn wasm_bindgen_for_build(crate_dir: &Path) -> Result<String> {
+    if let Some(pin) = locked_wasm_bindgen(crate_dir) {
+        return Ok(pin);
+    }
+    let doc = crate::gate::cargo_manifest(crate_dir)?.context("missing Cargo.toml")?;
+    let member = doc
+        .get("package")
+        .and_then(|p| p.get("name"))
+        .and_then(|n| n.as_str())
+        .context("missing package.name for wasm-bindgen version check")?;
+    let mut query = Command::new("cargo");
+    query
+        .args([
+            "tree", "--frozen", "--color", "never", "--prefix", "none", "--format", "{p}",
+        ])
+        .args([
+            "--target",
+            "wasm32-unknown-unknown",
+            "--edges",
+            "normal,no-proc-macro",
+        ])
+        .args(["--package", member, "--manifest-path"])
+        .arg(std::path::absolute(crate_dir)?.join("Cargo.toml"));
+    // Match the build's Cargo config discovery even if the caller has a
+    // .cargo/config.toml with patches that change dependency resolution.
+    let _scratch = scratch_cwd(&mut query)?;
+    let out = crate::process::output(&mut query, crate::process::QUICK)?;
+    anyhow::ensure!(
+        out.success(),
+        "cannot resolve the locked wasm-bindgen version for {member}: {}",
+        out.stderr_text().trim()
+    );
+    let tree = out.stdout_text();
+    // The process runner bounds captured output. Never trust a truncated tree.
+    anyhow::ensure!(
+        tree.starts_with(&format!("{member} v")),
+        "incomplete Cargo dependency tree for {member}"
+    );
+    let mut versions = tree.lines().filter_map(|line| {
+        line.strip_prefix("wasm-bindgen v")?
+            .split_whitespace()
+            .next()
+    });
+    let version = versions
+        .next()
+        .with_context(|| format!("no wasm-bindgen in the locked Wasm dependencies of {member}"))?;
+    anyhow::ensure!(
+        versions.all(|v| v == version),
+        "multiple wasm-bindgen versions in the locked Wasm dependencies of {member}"
+    );
+    Ok(version.to_owned())
 }
 
 /// Deterministic inputs for one function: edge cases first, then seeded random mixes.
@@ -5620,6 +5812,29 @@ writeFileSync(outPath, JSON.stringify(summary, null, 2))
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn all_replayed_requires_every_case_without_exceptions() {
+        let mut d = super::DiffOutcome::default();
+        assert!(!d.all_replayed());
+        d.total = 2;
+        d.passed = 2;
+        assert!(d.all_replayed());
+        d.accepted = 1;
+        assert!(!d.all_replayed());
+        d.accepted = 0;
+        d.not_rerun = 1;
+        assert!(!d.all_replayed());
+        d.not_rerun = 0;
+        d.missing.push("other".into());
+        assert!(!d.all_replayed());
+        d.missing.clear();
+        d.left_out.push(super::LeftOut {
+            cases: 1,
+            why: "not run".into(),
+        });
+        assert!(!d.all_replayed());
+    }
+
     /// The watchdog stops timing at the line the driver writes after its last case; a driver that
     /// wrote another would have its summary timed as part of the last case.
     #[test]
@@ -6123,6 +6338,278 @@ done"#;
         );
     }
 
+    #[test]
+    #[cfg(unix)]
+    fn missing_link_targets_matter_for_sources_and_includes_only() {
+        use std::{fs, os::unix::fs::symlink};
+        let scratch = super::Scratch(crate::app::temp_dir("source-links").unwrap());
+        let root = scratch.path();
+        fs::create_dir(root.join("src")).unwrap();
+        let lib = root.join("src/lib.rs");
+        fs::write(&lib, "").unwrap();
+        symlink("absent", root.join("src/assets")).unwrap();
+        let built = root.join("probe.node");
+        fs::write(&built, "").unwrap();
+        let check = || super::check_freshness(root, &built);
+        assert!(!check().unwrap());
+        fs::write(&lib, r#"const TABLE: &[u8] = include_bytes!("assets");"#).unwrap();
+        assert!(check().is_err());
+        fs::write(&lib, "").unwrap();
+        symlink("absent", root.join("src/module.rs")).unwrap();
+        assert!(check().is_err());
+    }
+
+    #[test]
+    fn editing_only_a_local_cargo_override_invalidates_the_build_and_receipts() {
+        use std::fs;
+        use std::time::{Duration, SystemTime};
+
+        let scratch = super::Scratch(crate::app::temp_dir("local-overrides").unwrap());
+        let dir = scratch.path().join("unit");
+        let helper = scratch.path().join("helper");
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::create_dir_all(helper.join("src")).unwrap();
+        fs::write(
+            dir.join(crate::bridge::MANIFEST),
+            serde_json::json!({
+                "schema":"rust-anything/bridge@1", "root":"..", "unit":"unit.ts",
+                "language":"ts", "kind":"napi", "crate_name":"unit", "exports":[]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(dir.join("src/lib.rs"), "pub fn unit() {}").unwrap();
+        fs::write(dir.join("Cargo.lock"), "version = 3\n").unwrap();
+        fs::write(dir.join("build.rs"), "fn main() {}").unwrap();
+        // Cargo ignores patches in dependencies. Following this absent path
+        // would prevent a fingerprint even before the source edit.
+        fs::write(
+            helper.join("Cargo.toml"),
+            "[package]\nname='helper'\nversion='0.1.0'\n[patch.crates-io]\nother={path='../ignored'}\n",
+        ).unwrap();
+        fs::create_dir_all(dir.join("member/src")).unwrap();
+        fs::write(dir.join("member/src/lib.rs"), "pub use helper::VALUE;").unwrap();
+        fs::write(
+            dir.join("member/Cargo.toml"),
+            "[package]\nname='member'\nversion='0.1.0'\n[dependencies]\nhelper.workspace=true\n",
+        )
+        .unwrap();
+        let source = helper.join("src/lib.rs");
+        let built = dir.join("unit.node");
+        let minute = Duration::from_secs(60);
+        let now = SystemTime::now();
+        fs::File::create(&built)
+            .unwrap()
+            .set_modified(now + minute)
+            .unwrap();
+        for declaration in [
+            "[dependencies]\nhelper='0.1'\n[patch.crates-io]\nhelper={path=\"../helper\"}",
+            "[dependencies]\nhelper={git='https://example.invalid/repo'}\n\
+             [patch.'https://example.invalid/repo'.helper]\npath='../helper'",
+            "[dependencies]\nhelper='0.1'\n[replace]\n'helper:0.1.0'={path='../helper'}",
+            "[workspace.dependencies]\nhelper={path='../helper'}\n[dependencies]\nhelper.workspace=true",
+            "[workspace]\nmembers=['member']\n[workspace.dependencies]\nhelper={path='../helper'}\n\
+             [dependencies]\nmember={path='member'}",
+            "[target.'cfg(unix)'.build_dependencies.helper]\npath='../helper'",
+        ] {
+            fs::write(
+                dir.join("Cargo.toml"),
+                format!("[package]\nname='unit'\nversion='0.1.0'\nedition='2021'\n{declaration}\n"),
+            )
+            .unwrap();
+            fs::write(&source, "pub const VALUE: i32 = 1;").unwrap();
+            let before = crate::state::replay_id(&dir).unwrap();
+            assert!(!super::sources_newer_than(&dir, &built), "{declaration}");
+            fs::write(&source, "pub const VALUE: i32 = 2;").unwrap();
+            assert_ne!(
+                crate::state::replay_id(&dir).unwrap(),
+                before,
+                "{declaration}"
+            );
+            fs::File::options()
+                .write(true)
+                .open(&source)
+                .unwrap()
+                .set_modified(now + 2 * minute)
+                .unwrap();
+            let error = super::diff(&super::DiffOptions {
+                crate_dir: &dir,
+                module: None,
+                node_args: &[],
+                ignore_key_order: false,
+                float_tolerance: None,
+            })
+            .unwrap_err();
+            assert!(
+                error.to_string().contains("older than the crate's sources"),
+                "{declaration}: {error:#}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_workspace_member_tracks_root_overrides_and_inherited_paths() {
+        use std::fs;
+        use std::time::{Duration, SystemTime};
+
+        let scratch = super::Scratch(crate::app::temp_dir("member-inputs").unwrap());
+        let root = scratch.path().canonicalize().unwrap();
+        let dir = root.join("crates/unit");
+        for name in [
+            "crates/unit",
+            "crates/other",
+            "helper",
+            "patched",
+            "codegen",
+        ] {
+            let path = root.join(name);
+            fs::create_dir_all(path.join("src")).unwrap();
+            fs::write(path.join("src/lib.rs"), "pub const VALUE: i32 = 1;").unwrap();
+            fs::write(
+                path.join("Cargo.toml"),
+                format!(
+                    "[package]\nname='{}'\nversion='0.1.0'\n",
+                    name.trim_start_matches("crates/")
+                ),
+            )
+            .unwrap();
+        }
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers=['crates/*']\n[workspace.dependencies]\n\
+             helper={path='helper'}\ncodegen={path='codegen'}\nunused={path='unrelated'}\n\
+             [patch.crates-io]\npatched={path='patched'}\n",
+        )
+        .unwrap();
+        fs::write(root.join("Cargo.lock"), "version = 3\n").unwrap();
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname='unit'\nversion='0.1.0'\n[dependencies]\n\
+             helper.workspace=true\nother={path='../other'}\npatched='0.1'\n\
+             [patch.crates-io]\nignored={path='not-used'}\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("crates/other/Cargo.toml"),
+            "[package]\nname='other'\nversion='0.1.0'\n[target.'cfg(unix)'.build-dependencies]\ncodegen.workspace=true\n",
+        ).unwrap();
+        let built = dir.join("unit.node");
+        let minute = Duration::from_secs(60);
+        let now = SystemTime::now();
+        fs::File::create(&built)
+            .unwrap()
+            .set_modified(now + minute)
+            .unwrap();
+        let inputs = || crate::state::gate_source_id(&dir, true).unwrap();
+        let before = inputs();
+        for name in [
+            "helper/src/lib.rs",
+            "codegen/src/lib.rs",
+            "patched/src/lib.rs",
+            "Cargo.toml",
+            "Cargo.lock",
+        ] {
+            assert!(!super::check_freshness(&dir, &built).unwrap(), "{name}");
+            let path = root.join(name);
+            let original = fs::read_to_string(&path).unwrap();
+            fs::write(&path, format!("{original}\n")).unwrap();
+            assert_ne!(inputs(), before, "{name}");
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(now + 2 * minute)
+                .unwrap();
+            assert!(super::check_freshness(&dir, &built).unwrap(), "{name}");
+            fs::write(path, original).unwrap();
+            assert_eq!(inputs(), before, "{name}");
+        }
+
+        // No workspace fields or explicit membership in this package. Cargo
+        // includes it through the listed sibling's path dependency.
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers=['crates/other']\n[patch.crates-io]\npatched={path='patched'}\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("crates/other/Cargo.toml"),
+            "[package]\nname='other'\nversion='0.1.0'\n[dependencies]\nunit={path='../unit'}\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname='unit'\nversion='0.1.0'\n[dependencies]\npatched='0.1'\n",
+        )
+        .unwrap();
+        assert_eq!(
+            crate::gate::cargo_lockfile(&dir).unwrap(),
+            root.join("Cargo.lock")
+        );
+        let implicit = inputs();
+        fs::write(root.join("patched/src/lib.rs"), "pub const VALUE: i32 = 2;").unwrap();
+        assert_ne!(inputs(), implicit);
+    }
+
+    #[test]
+    fn workspace_discovery_respects_explicit_roots_exclusions_and_standalone_packages() {
+        use std::fs;
+
+        let scratch = super::Scratch(crate::app::temp_dir("workspace-selection").unwrap());
+        let root = scratch.path().canonicalize().unwrap();
+        let workspace = root.join("shared");
+        let external = root.join("external");
+        fs::create_dir_all(&workspace).unwrap();
+        fs::create_dir_all(&external).unwrap();
+        fs::write(
+            workspace.join("Cargo.toml"),
+            "[workspace]\nmembers=['../external','crates/*']\nexclude=['crates/excluded']\n\
+             [workspace.dependencies]\nhelper={path='helper'}\n\
+             [replace]\n'legacy:1.0.0'={path='legacy'}\n",
+        )
+        .unwrap();
+        fs::write(
+            external.join("Cargo.toml"),
+            "[package]\nname='port'\nworkspace='../shared'\n[dependencies]\nhelper.workspace=true\n",
+        ).unwrap();
+        let lock = crate::gate::cargo_lockfile(&external).unwrap();
+        assert_eq!(lock, workspace.join("Cargo.lock"));
+        let doc = crate::gate::cargo_manifest(&external).unwrap().unwrap();
+        let paths = crate::gate::cargo_input_paths(
+            &external,
+            &doc,
+            &["dependencies"],
+            true,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(paths, [workspace.join("helper"), workspace.join("legacy")]);
+        for (name, own) in [
+            ("crates/excluded", ""),
+            ("crates/independent", "[workspace]"),
+            ("unrelated", ""),
+        ] {
+            let dir = workspace.join(name);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join("Cargo.toml"),
+                format!("[package]\nname='port'\n{own}\n"),
+            )
+            .unwrap();
+            assert_eq!(
+                crate::gate::cargo_lockfile(&dir).unwrap(),
+                dir.join("Cargo.lock")
+            );
+            assert_eq!(crate::gate::evidence_sources(&dir).unwrap().len(), 2);
+        }
+        fs::write(
+            external.join("Cargo.toml"),
+            "[package]\nname='port'\n[dependencies]\nhelper.workspace=true\n",
+        )
+        .unwrap();
+        assert!(crate::gate::evidence_sources(&external).is_err());
+    }
+
     /// On a file system that keeps whole seconds, the library is dated on the second; a
     /// `Cargo.lock` written earlier in that second, with a fraction, is not newer, while a source
     /// saved in a later second is. A library with a fraction is compared exactly.
@@ -6347,7 +6834,7 @@ name = \"x\"
         let checked = crate::state::port_version(&dir);
         std::fs::write(dir.join("src/port.rs"), "pub fn f() { todo!() }\n").unwrap();
         let mut outcome = super::DiffOutcome::default();
-        super::keep_last(&dir, &mut outcome, checked.clone());
+        super::keep_last(&dir, &mut outcome, checked.clone(), None, false);
         let saved: serde_json::Value = crate::state::load(&dir, crate::state::LAST_DIFF).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(saved["port"], serde_json::json!(checked));
@@ -6379,7 +6866,7 @@ name = \"x\"
             ..Default::default()
         };
         crate::mismatch::annotate(&mut outcome);
-        super::keep_last(&dir, &mut outcome, "p".into());
+        super::keep_last(&dir, &mut outcome, "p".into(), None, false);
         let saved: serde_json::Value = crate::state::load(&dir, crate::state::LAST_DIFF).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         let kept = |f: &str| {
@@ -6855,6 +7342,25 @@ assert(enc(o).count === 1 && reads === 4, 'answers still read getters')
     }
 
     #[test]
+    fn a_build_cannot_replace_the_artifact_during_a_replay() {
+        let dir = super::Scratch(crate::app::temp_dir("build-lock").unwrap());
+        let path = dir.path().to_owned();
+        // Once unlocked, a malformed manifest exits without invoking Cargo.
+        std::fs::write(path.join(crate::bridge::MANIFEST), "{").unwrap();
+        let held = crate::fuzz::RecordingLock::take(&path).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let build = std::thread::spawn(move || {
+            tx.send(()).unwrap();
+            super::build(&path)
+        });
+        rx.recv().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!build.is_finished());
+        drop(held);
+        assert!(build.join().unwrap().is_err());
+    }
+
+    #[test]
     fn an_android_diff_waits_for_the_recording() {
         let dir = crate::app::temp_dir("harness-android-lock").unwrap();
         std::fs::write(
@@ -7317,6 +7823,82 @@ mod unknown_name_tests {
 #[cfg(test)]
 mod libnode_tests {
     use super::*;
+
+    #[test]
+    fn wasm_bindgen_uses_the_selected_members_locked_wasm_graph() {
+        use std::fs;
+        let scratch = Scratch(crate::app::temp_dir("wasm-pins").unwrap());
+        let root = scratch.path();
+        let package = |dir: &str, name: &str, version: &str, deps: &str| {
+            let path = root.join(dir);
+            fs::create_dir_all(path.join("src")).unwrap();
+            fs::write(path.join("src/lib.rs"), "").unwrap();
+            fs::write(
+                path.join("Cargo.toml"),
+                format!("[package]\nname='{name}'\nversion='{version}'\nedition='2021'\n{deps}"),
+            )
+            .unwrap();
+            path
+        };
+        package("old", "wasm-bindgen", "0.2.1", "");
+        package("new", "wasm-bindgen", "0.2.2", "");
+        let older = "[dependencies]\nwasm-bindgen={path='../old'}";
+        let newer = "[dependencies]\nwasm-bindgen={path='../new'}";
+        let sibling = package("sibling", "sibling", "0.1.0", older);
+        let unit = package("unit", "unit", "0.1.0", newer);
+        let caller = package(
+            "caller",
+            "caller",
+            "0.1.0",
+            "[dependencies]\nunit={path='../unit'}\n[dev-dependencies]\nsibling={path='../sibling'}",
+        );
+        let both = package(
+            "both",
+            "both",
+            "0.1.0",
+            "[dependencies]\nunit={path='../unit'}\nsibling={path='../sibling'}",
+        );
+        let unused = package("unused", "unused", "0.1.0", "");
+        fs::write(root.join("Cargo.toml"), "[workspace]\nmembers=['unit','sibling','caller','both','unused']\nexclude=['old','new']\nresolver='2'\n").unwrap();
+        assert!(
+            Command::new("cargo")
+                .args(["generate-lockfile", "--offline", "--quiet"])
+                .current_dir(root)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(locked_wasm_bindgen(&unit).is_none());
+        assert_eq!(wasm_bindgen_for_build(&unit).unwrap(), "0.2.2");
+        assert_eq!(wasm_bindgen_for_build(&sibling).unwrap(), "0.2.1");
+        assert_eq!(wasm_bindgen_for_build(&caller).unwrap(), "0.2.2");
+        assert!(
+            wasm_bindgen_for_build(&both)
+                .unwrap_err()
+                .to_string()
+                .contains("multiple wasm-bindgen")
+        );
+        assert!(
+            wasm_bindgen_for_build(&unused)
+                .unwrap_err()
+                .to_string()
+                .contains("no wasm-bindgen")
+        );
+
+        // A unique direct pin is also suitable for doctor and preflight.
+        let standalone = package(
+            "standalone",
+            "standalone",
+            "0.1.0",
+            &format!("[workspace]\n{newer}"),
+        );
+        let lock = standalone.join("Cargo.lock");
+        let pin = "[[package]]\nname='wasm-bindgen'\nversion='0.2.2'\n";
+        fs::write(&lock, pin).unwrap();
+        assert!(locked_wasm_bindgen(&standalone).is_none());
+        fs::write(&lock, format!("{pin}[[package]]\nname='standalone'\nversion='0.1.0'\ndependencies=['wasm-bindgen']\n")).unwrap();
+        assert_eq!(locked_wasm_bindgen(&standalone).as_deref(), Some("0.2.2"));
+    }
 
     #[test]
     fn a_napi_build_without_libnode_gets_the_way_out() {

@@ -207,7 +207,17 @@ fn scan_http(root: &Path, rules: &Rules, name: &str, found: &mut Vec<Found>) {
             return;
         }
     };
+    let literals = match http::literal_fields(&doc) {
+        Ok(fields) => fields,
+        Err(e) => {
+            found.push(Found::unread(&case, "case", &toml, e.to_string()));
+            return;
+        }
+    };
     for (field, binary_applies) in http::HTTP_TEXT_FIELDS {
+        if literals.contains(field) {
+            continue;
+        }
         // The effects of an HTTP case are compared as text, even in a case marked binary.
         let binary = binary_applies && http::response_is_binary(&doc);
         if applies(rules, binary, name, field) {
@@ -564,6 +574,13 @@ mod tests {
         );
         write(&root, "rust/app-cases/http/b.body", "...\n");
         write(&root, "rust/app-cases/http/b.effects", "plain\n");
+        write(
+            &root,
+            "rust/app-cases/http/c.toml",
+            &format!("{req}literal = ['body', 'effects']\n"),
+        );
+        write(&root, "rust/app-cases/http/c.body", "...\n");
+        write(&root, "rust/app-cases/http/c.effects", "...\n");
         let sources = Sources::read(&root).unwrap();
         let found = scan(&root, &sources);
         let got: Vec<(&str, &str)> = found

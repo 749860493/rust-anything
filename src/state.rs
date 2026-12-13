@@ -7,7 +7,7 @@
 //! `rust-anything.json`. A saved result whose `port` differs from [`port_version`] now was made
 //! on another version of the port.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -29,7 +29,12 @@ pub fn schema(command: &str) -> String {
 }
 
 /// The commands whose JSON carries a `schema`, for `--version --json`.
-pub const SCHEMAS: [&str; 19] = [
+pub const SCHEMAS: [&str; 24] = [
+    "coverage",
+    "mutate",
+    "confidence",
+    "next",
+    "contract",
     "map",
     "gate",
     "diff",
@@ -51,8 +56,10 @@ pub const SCHEMAS: [&str; 19] = [
     "minimize",
 ];
 
+pub const LAST_MUTATION: &str = ".rust-anything/last-mutation.json";
 pub const LAST_GATE: &str = ".rust-anything/last-gate.json";
 pub const LAST_DIFF: &str = ".rust-anything/last-diff.json";
+pub(crate) const DEFAULT_DIFF: &str = ".rust-anything/last-default-diff.json";
 
 const INPUTS: [&str; 5] = [
     "Cargo.toml",
@@ -123,6 +130,158 @@ pub fn port_version(crate_dir: &Path) -> String {
     digest[..8].iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Drivers load or compile these wrappers alongside the native artifact. Include
+/// additions and removals, even under ignored folders such as wasm-bindgen's pkg/.
+/// Exclude compiler outputs and interpreter caches that replay can regenerate.
+fn loader_sources(
+    dir: &Path,
+    manifest: &crate::bridge::Manifest,
+    sources: &mut Vec<PathBuf>,
+) -> anyhow::Result<()> {
+    use crate::{bridge::Kind, lang::Lang};
+    let (folder, extensions): (&str, &[&str]) = match (manifest.kind, manifest.language) {
+        (Kind::Wasm, _) => ("pkg", &["js", "cjs", "mjs", "json"]),
+        (Kind::Pyo3, _) => ("python", &["py"]),
+        (Kind::Ffi, Lang::Go) => ("go", &["go", "mod", "sum", "c", "h"]),
+        (Kind::Ffi, Lang::Java | Lang::Kotlin) => ("java", &["java"]),
+        (Kind::Ffi, Lang::Ruby) => ("ruby", &["rb"]),
+        (Kind::Ffi, Lang::Php) => ("php", &["php"]),
+        (Kind::Ffi, Lang::Csharp) => ("cs", &["cs"]),
+        (Kind::Ffi, Lang::Powershell) => ("ps", &["ps1", "psm1"]),
+        (Kind::Ffi, Lang::Swift) => ("swift", &["swift", "modulemap", "h"]),
+        // N-API uses index.cjs, already included below. C uses the manifest directly.
+        _ => return Ok(()),
+    };
+    let root = dir.join(folder);
+    if !root.try_exists()? {
+        return Ok(());
+    }
+    for entry in ignore::WalkBuilder::new(root)
+        .standard_filters(false)
+        .build()
+    {
+        let entry = entry?;
+        let path = entry.path();
+        anyhow::ensure!(
+            !entry.path_is_symlink() || !path.is_dir(),
+            "cannot fingerprint a linked loader directory"
+        );
+        if !entry.file_type().is_some_and(|t| t.is_dir())
+            && path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|ext| extensions.contains(&ext))
+        {
+            sources.push(entry.into_path());
+        }
+    }
+    Ok(())
+}
+
+/// Bind an observation to more than the historical port stamp. Include the recording
+/// receipt, comparison settings, local Rust dependencies and generated entry points.
+/// This describes a local snapshot. It does not attest to a machine or toolchain.
+pub(crate) fn evidence_id(dir: &Path) -> anyhow::Result<String> {
+    let dir = dir.canonicalize()?;
+    let manifest = crate::bridge::Manifest::load(&dir)?;
+    inputs_id(&dir, &manifest)
+}
+
+fn inputs_id(dir: &Path, manifest: &crate::bridge::Manifest) -> anyhow::Result<String> {
+    let mut sources = crate::gate::evidence_sources(dir)?;
+    loader_sources(dir, manifest, &mut sources)?;
+    sources.extend(
+        [
+            "Cargo.lock",
+            "index.cjs",
+            "index.js",
+            "index.mjs",
+            "pyproject.toml",
+        ]
+        .map(|file| dir.join(file)),
+    );
+    source_id(dir, sources)
+}
+
+fn source_id(dir: &Path, mut sources: Vec<PathBuf>) -> anyhow::Result<String> {
+    sources.sort();
+    sources.dedup();
+    let files = sources
+        .iter()
+        .map(|path| {
+            path.strip_prefix(dir)
+                .unwrap_or(path)
+                .to_str()
+                .ok_or_else(|| anyhow::anyhow!("cannot fingerprint a non-UTF-8 source path"))
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let mut hash = Sha256::new();
+    hash.update(b"rust-anything/evidence@1\0");
+    hash.update(port_version(dir));
+    hash.update(crate::contract::agent_inputs(dir)?);
+    hash.update(crate::contract::fingerprint(dir, &files)?);
+    Ok(hash
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+/// Capture gate inputs before any check runs. A first build can create its
+/// lockfile, native library and wasm bindings. Those outputs are bound by the
+/// replay ID once the build has finished.
+pub(crate) fn gate_source_id(dir: &Path, had_lockfile: bool) -> anyhow::Result<String> {
+    let dir = dir.canonicalize()?;
+    let mut files = crate::gate::evidence_sources(&dir)?;
+    if !had_lockfile {
+        let lock = crate::gate::cargo_lockfile(&dir)?;
+        files.retain(|path| path != &lock);
+    }
+    source_id(&dir, files)
+}
+
+/// Cached results refer to a particular built library as well as the source.
+pub(crate) fn replay_id(dir: &Path) -> Option<String> {
+    let dir = dir.canonicalize().ok()?;
+    let manifest = crate::bridge::Manifest::load(&dir).ok()?;
+    if manifest.kind == crate::bridge::Kind::Wasm {
+        // A JS-only stand-in can help diagnose an old build, but cannot attest
+        // to the complete wasm-bindgen output that the generated loader uses.
+        let pkg = dir.join("pkg");
+        let lib = manifest.lib_name();
+        if !dir.join("index.cjs").is_file()
+            || !pkg.join(format!("{lib}.js")).is_file()
+            || !pkg.join(format!("{lib}_bg.wasm")).is_file()
+        {
+            return None;
+        }
+    }
+    let artifact = crate::harness::replay_artifact(&dir, &manifest)?;
+    if !artifact.is_file() {
+        return None;
+    }
+    let mut hash = Sha256::new();
+    // Earlier receipts did not distinguish a replay under custom Node options.
+    hash.update(b"rust-anything/default-replay@1\0");
+    hash.update(inputs_id(&dir, &manifest).ok()?);
+    hash.update(crate::contract::fingerprint(&dir, &[artifact.to_str()?]).ok()?);
+    Some(
+        hash.finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect(),
+    )
+}
+
+/// Additional Node options can change module resolution and preload code. Such
+/// runs may still be saved for diagnostics, but cannot certify the default run.
+pub(crate) fn replay_id_for_run(dir: &Path, node_args: &[String]) -> Option<String> {
+    if !node_args.is_empty() {
+        return None;
+    }
+    replay_id(dir)
+}
+
 /// Now, in UTC to the second: `2026-11-28T10:15:03Z`.
 pub fn now() -> String {
     crate::audit::utc(
@@ -161,6 +320,11 @@ impl Stamp {
 /// Writes `value` to `crate_dir/rel`. The result was already printed, so a file that cannot
 /// be written is a warning.
 pub fn save<T: Serialize>(crate_dir: &Path, rel: &str, value: &T) {
+    save_result(crate_dir, rel, value);
+}
+
+/// Return persistence status independently of the verdict of the experiment.
+pub(crate) fn save_result<T: Serialize>(crate_dir: &Path, rel: &str, value: &T) -> bool {
     let path = crate_dir.join(rel);
     let written = path
         .parent()
@@ -170,7 +334,9 @@ pub fn save<T: Serialize>(crate_dir: &Path, rel: &str, value: &T) {
         .and_then(|text| Ok(write_whole(&path, &text)?));
     if let Err(e) = written {
         eprintln!("warning: {} was not written: {e:#}", path.display());
+        return false;
     }
+    true
 }
 
 /// `path` holding all of `text`, or still holding what it had.
@@ -229,6 +395,153 @@ pub fn relative_to_repo(text: &str, repo: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+
+    fn fixture(kind: &str, language: &str) -> crate::harness::Scratch {
+        let scratch = crate::harness::Scratch(crate::app::temp_dir("evidence").unwrap());
+        let dir = scratch.path();
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname='unit'\nversion='0.1.0'\n",
+        )
+        .unwrap();
+        let manifest = serde_json::json!({
+            "schema": crate::bridge::SCHEMA,
+            "root": ".",
+            "unit": "check",
+            "language": language,
+            "kind": kind,
+            "crate_name": "unit",
+            "exports": [crate::ts::exports::ExportedFn { name: "add".into(), ..Default::default() }]
+        });
+        fs::write(dir.join(crate::bridge::MANIFEST), manifest.to_string()).unwrap();
+        scratch
+    }
+
+    #[test]
+    fn replay_tracks_wasm_and_python_loaders_independently_of_native_bytes() {
+        for (kind, lang, loader) in [
+            ("wasm", "ts", "pkg/unit.js"),
+            ("pyo3", "python", "python/unit/__init__.py"),
+        ] {
+            let scratch = fixture(kind, lang);
+            let dir = scratch.path();
+            let m = crate::bridge::Manifest::load(dir).unwrap();
+            let loader = dir.join(loader);
+            fs::create_dir_all(loader.parent().unwrap()).unwrap();
+            fs::write(&loader, "first wrapper").unwrap();
+            let binary = if kind == "wasm" {
+                fs::write(dir.join("index.cjs"), "require('./pkg/unit.js')").unwrap();
+                dir.join("pkg/unit_bg.wasm")
+            } else {
+                crate::harness_py::native_file(dir, &m)
+            };
+            fs::write(&binary, "same native code").unwrap();
+            let id = || replay_id(dir);
+            let original = id();
+            assert!(original.is_some());
+            fs::write(loader.with_extension("pyc"), "cache").unwrap();
+            assert_eq!(id(), original);
+            fs::write(&loader, "different wrapper").unwrap();
+            assert_ne!(id(), original);
+            fs::remove_file(&loader).unwrap();
+            assert_ne!(id(), original);
+            if kind == "wasm" {
+                assert!(id().is_none());
+            }
+            fs::write(&loader, "first wrapper").unwrap();
+            assert_eq!(id(), original);
+            fs::remove_file(&binary).unwrap();
+            assert!(id().is_none());
+        }
+    }
+
+    #[test]
+    fn ffi_receipts_include_the_sources_compiled_or_loaded_by_the_driver() {
+        for (lang, file) in [
+            ("go", "go/go.mod"),
+            ("go", "go/unit.go"),
+            ("java", "java/org/example/Unit.java"),
+            ("kotlin", "java/rustanything/Unit.java"),
+            ("ruby", "ruby/unit.rb"),
+            ("php", "php/unit.php"),
+            ("powershell", "ps/unit.ps1"),
+            ("csharp", "cs/Unit.cs"),
+            ("swift", "swift/Unit.swift"),
+            ("swift", "swift/UnitNative/module.modulemap"),
+        ] {
+            let scratch = fixture("ffi", lang);
+            let dir = scratch.path();
+            let path = dir.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, "first").unwrap();
+            let original = evidence_id(dir).unwrap();
+            fs::write(&path, "second").unwrap();
+            assert_ne!(original, evidence_id(dir).unwrap(), "{file}");
+        }
+    }
+
+    #[test]
+    fn ruby_replay_uses_only_the_extension_loaded_on_this_platform() {
+        let scratch = fixture("ffi", "ruby");
+        let dir = scratch.path();
+        let m = crate::bridge::Manifest::load(dir).unwrap();
+        fs::create_dir(dir.join("ruby")).unwrap();
+        let native = crate::harness_ruby::native_file(dir, &m);
+        let other = native.with_extension(if cfg!(target_os = "macos") {
+            "so"
+        } else {
+            "bundle"
+        });
+        fs::write(other, "other platform").unwrap();
+        assert!(replay_id(dir).is_none());
+        fs::write(&native, "current").unwrap();
+        assert_eq!(crate::harness::replay_artifact(dir, &m), Some(native));
+        assert!(replay_id(dir).is_some());
+    }
+
+    #[test]
+    fn custom_node_options_cannot_qualify_as_a_default_replay() {
+        let scratch = fixture("napi", "ts");
+        let dir = scratch.path();
+        let args = ["--conditions=staging".to_owned()];
+        fs::write(dir.join("unit.node"), "").unwrap();
+        fs::write(
+            dir.join("index.cjs"),
+            "exports.add = (a,b) => process.execArgv.includes('--conditions=staging') ? a+b : a-b",
+        )
+        .unwrap();
+        fs::write(
+            dir.join(crate::harness::CASES),
+            r#"{"fn":"add","args":[1,2],"ok":3,"post":true}"#,
+        )
+        .unwrap();
+        let default = replay_id_for_run(dir, &[]).unwrap();
+        assert_eq!(replay_id(dir).unwrap(), default);
+        assert!(replay_id_for_run(dir, &args).is_none());
+        if std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let run = |node_args| {
+            crate::harness::diff_full(&crate::harness::DiffOptions {
+                crate_dir: dir,
+                module: None,
+                node_args,
+                ignore_key_order: false,
+                float_tolerance: None,
+            })
+            .unwrap()
+        };
+        let saved = || load::<serde_json::Value>(dir, LAST_DIFF).unwrap();
+        assert_eq!(run(&[]).failed, 1);
+        assert_eq!(saved()["replay_id"], default);
+        assert_eq!(run(&args).passed, 1);
+        assert!(saved().get("replay_id").is_none());
+    }
 
     #[test]
     fn port_version_follows_the_port_and_its_cases_only() {

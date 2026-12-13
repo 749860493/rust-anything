@@ -124,8 +124,9 @@ rust-anything app replay . --build "target/release/mytool"
   produce is a difference too. A case whose files changed after recording, a case marked
   `status = "skipped"` and a recorded case whose files are gone each count as a case that did not
   pass (so `app lift` refuses): record again, or delete the case's entry from the file to accept an
-  edit on purpose. A recording without this file (an older one) replays as before, reading `[..]`
-  and `...` as wildcards, and says so on standard error.
+  edit on purpose. Replay also checks the `recorded` list in `rust-anything.json` for missing
+  cases. To retire a case intentionally, update both lists or record again. Legacy recordings
+  without the digest file still read `[..]` and `...` as wildcards and warn on standard error.
 - The repository's own path, wherever the original prints it (a Python traceback, a Node stack),
   is recorded as `[REPO]`, as the case's working folder is recorded as `[CWD]`, so a recording
   still replays after the repository moves. An older recording that holds the path itself still
@@ -169,10 +170,18 @@ rust-anything app replay . --build "target/release/mytool"
   `--http`, nothing is removed.
 - `app replay` runs any build against the cases, prints `passed/total`, writes
   `rust/app-cases/replay-report.md` with a diff per failing case, and exits non-zero on any
-  mismatch. A build that appends to the file named by `RUST_ANYTHING_FALLBACK_LOG` (one line per
-  fallback to the original), as the front door below does, also gets its fallback rate reported.
-- `app replay --case <name>` reruns one case by the name the report gives it: the fast,
-  repeatable loop for fixing a mismatch before running everything again.
+  mismatch. A passing run only covers the comparisons it made.
+- `app replay --case <name>` selects one CLI case, an HTTP case (including the prefix for a
+  flow), or a wired library unit. The CLI and Markdown report show how much you selected.
+  The JSON adds `selection` with `kind` (`cases` or `units`), `selected` and `available`.
+  The available count includes recorded cases whose files went missing. A library unit can
+  contain many calls. Run again without `--case` before judging the whole recording.
+- To measure fallback, the front door creates the file named by `RUST_ANYTHING_FALLBACK_LOG`
+  even if it stays empty, and appends a line for each fallback. A rate of zero requires
+  a measurement for every case in the run. If the rate is unknown, `fallback` is `null`.
+  When only some cases reported, `partial_fallback` gives `reported` and `total` counts,
+  confirmed fallback case `names` and the `unreported` case names. Two matching outputs
+  with only one case reporting can pass replay, but cannot clear the front door check for `lift`.
 - Each failing field names where it first differs: the line and column of the text (where its
   literal part stops matching), the JSON path inside a JSON body, or the status change
   (`200→500`). The report starts with a "Distinct differences" table: failing cases that differ
@@ -285,6 +294,10 @@ rust-anything app lift .
   and `Last-Modified` must be there when the original sent them, with any value. Every other
   header the original sent is compared, and one the build sends that the original did not is a
   difference (`optional_headers` lists the ones only some runs of the original sent).
+  When the server consistently returns text like `[..]` or a line containing just `...`,
+  new recordings list those fields under `response.literal` in the case TOML. Replay
+  compares their normalized values literally. Older fixtures keep wildcard behavior.
+  Record again if your server returns such text.
   `Content-Type` is compared as a media type: letter case, spaces around `;`, the order of the
   parameters and `charset=utf-8` on JSON do not count. An error answer (status 400 or above)
   whose status and headers match but whose body differs reads `body (..., error message; status
@@ -349,11 +362,86 @@ first recording run. Route evidence and front-door suggestions use that concrete
 replay resolves the template afresh. Existing tools that predate this recording format do
 not understand these bindings: use a version that supports flows to replay these cases.
 
+#### Capture HTTP traffic from one server
+
+You can start before you have a Rust build. Point `app capture` at a running local HTTP
+server you control. The proxy listens on IPv4 loopback and sends each request once to the
+original. A POST really writes, so use a disposable environment.
+
+```sh
+rust-anything app capture --upstream 127.0.0.1:3000 --listen 8080 --out trace-01
+```
+
+Send requests to `http://127.0.0.1:8080`. Stop with Ctrl-C or pass `--requests N` to end
+after N well-formed requests. Inspect `trace-01/trace.jsonl` as you go. It stores a sequence
+number, method category, status, request and response body sizes, elapsed milliseconds
+and outcome. It omits URLs, header values and payloads. An upstream failure returns 502 to
+the client and records a null upstream status. Use `--json` for a final machine-readable
+summary. The proxy prints its address on standard error.
+
+**Save replay cases only with synthetic data.** For example, start with a local server on
+port 3000, then run the first command in one terminal and the two curl commands in another.
+
+```sh
+rust-anything app capture --upstream 127.0.0.1:3000 --listen 8080 --out sample-01 --requests 2 --save-cases
+```
+
+```sh
+curl http://127.0.0.1:8080/items
+curl http://127.0.0.1:8080/missing
+```
+
+Inspect `sample-01/rust/app-cases/http/`. Each saved exchange has a TOML request and expected
+response status and headers, plus a `.body` file. The capture directory must be new. It gets a
+local `.gitignore` and owner-only directory permissions on Unix. It does not change your
+existing recordings. Replay starts the supplied build in the capture directory, so give it
+an absolute command path and make sure it listens on `PORT`.
+
+```sh
+rust-anything app replay sample-01 --build "node /absolute/path/to/server.js"
+```
+
+- `--save-cases` writes plaintext. Common credential markers in paths, headers and bodies,
+  encoded or non-UTF-8 payloads, protocol upgrades, unsupported methods and ambiguous header
+  wildcards cause the whole case to be omitted. These filters can miss personal data and
+  custom secrets. Use synthetic fixtures and review every file before sharing. The default
+  metadata trace is independent of these filters.
+- At a bounded stop, skipped cases or upstream failures give a nonzero exit. The client still
+  gets the original HTTP response for a skipped case. A recorded 404 or 500 is a valid exchange.
+  The replay denominator covers saved cases only. Compare it with the capture summary.
+- Capture takes one observation per request. It cannot detect nondeterminism or infer
+  dependencies on earlier responses. Replaying writes can repeat side effects. Use a scratch
+  database and `app record --http` with explicit flows when state needs to be reset or bound.
+- Use plain HTTP/1.x and a numeric loopback upstream. Messages are buffered, capped at 16 MiB
+  per direction including framing, and processed serially. TLS, upgrades and streaming are
+  outside this workflow. The default timeout is 30 seconds per read phase.
+
+#### Inspect a capture offline
+
+Stop the recorder and inspect the capture directory locally. Neither server needs to run.
+
+```sh
+rust-anything app inspect trace-01
+rust-anything app inspect trace-01 --method GET --status 404 --min-ms 10 --limit 5 --json
+rust-anything app inspect trace-01 --limit 0
+```
+
+Combine filters to narrow the selection. Counts by status and outcome and the slowest
+upstream time cover every selected exchange, even when only the first five rows are shown.
+Upstream failures have no HTTP status and appear under `upstream_error`. Use `--limit 0` for
+totals only. The default view reads just `trace.jsonl`.
+
+For synthetic data captured with `--save-cases`, inspect a single **plaintext** fixture with
+`rust-anything app inspect sample-01 --show-case 2 --json`. The number is the exchange index,
+including skipped requests. Only saved exchanges have payloads. The result contains the
+replay TOML and response body. Framing and volatile headers can differ from the wire.
+Keep plaintext out of shared logs and use only directories you trust.
+
 #### Shadow live traffic
 
 Recorded cases cover what the docs, `--inputs` and traps thought of. `app shadow` checks a build
 against real requests too: a proxy sends each request to the original, relays its answer to the
-client byte for byte, then sends the same request to the build and compares the two answers
+client byte for byte, then forwards selected requests to the build and compares the answers
 (status, headers other than the per-response ones a recording leaves out, body) with the saved
 normalizers. Headers follow the replay's rules: `Server-Timing` and the framing headers are not
 compared, `ETag` and `Last-Modified` only have to be there, and `Content-Type` is compared as a
@@ -364,17 +452,35 @@ rust-anything app shadow . --build rust/app/target/release/app --listen 8080
 rust-anything app shadow . --build ./server-rs --upstream 127.0.0.1:3000 --keep
 ```
 
-- Clients only ever get the original's answer, and the build is asked after the client has it,
-  so a slow or broken build changes nothing for them. Requests are handled one at a time.
-- The original runs for real: the saved command starts it (with its saved `--arg`s), or
-  `--upstream HOST:PORT` points at one already running. Each side effect happens once, there.
+To compare a slice of a stateless endpoint, start with a small deterministic sample.
+
+```sh
+rust-anything app shadow . --build ./server-rs --path-prefix /catalog --sample-every 20 --requests 1000 --json
+```
+
+- Every valid request goes to the original. The build receives the 20th, 40th and subsequent
+  multiples of 20 among eligible requests. The count restarts with the proxy. Periodic
+  traffic can bias this sample. Choose a smaller interval to expand it.
+- Either sampling flag limits the build to GET, HEAD and OPTIONS. The path filter matches
+  `/catalog` and its descendants on the raw path, excluding the query. `/catalogue` stays
+  out. With neither flag all methods still reach the build, including writes.
+- `requests` counts parsed requests. `eligible` counts those in scope, `selected` counts the
+  sample, `compared` counts response pairs, and `matched` counts equal pairs. For instance,
+  200 eligible requests among 1,000 give at most 10 comparisons here. A completed run with
+  zero comparisons, any mismatch or a response failure exits 1.
+- The original answers the client before the build runs. Requests are serial, so a slow build
+  can delay later clients. The saved command starts the original, or `--upstream HOST:PORT`
+  points at one already running. Use disposable state. Even a GET can change data, and a
+  sample omits calls that may have affected later answers.
 - The build runs on a port of its own with the HTTP and mail sinks of `--effects` always on
   (`HTTP_PROXY`, `SMTP_HOST`, `SMTP_PORT` and any saved `--effect-env`), and the `--fresh` paths
   copied from the repository into a working directory of its own when it starts. Its effects are
   dropped, not compared. `--db-reset` and `--db-dump` are not run, and a database the build
   reaches over the network is not isolated: point the build at a copy.
-- A header whose value differed between the original's own runs when it was recorded is checked
-  for presence only.
+- Shadow compares literal response text after normalization, including `[..]` and `...`,
+  and reports unexpected headers. A header whose recorded value varied is checked for
+  presence only on the same method and request target, including the query. An optional
+  header on that request can be absent from either side.
 - Each mismatch is a line in `rust/app-cases/shadow/mismatches.jsonl` with the method, a hash of
   the path and, for each field that differed (`body`, `status`, `header content-type`), its
   shape as `app replay --redact` writes it: where it first differs, kind, line and column,
@@ -382,8 +488,8 @@ rust-anything app shadow . --build ./server-rs --upstream 127.0.0.1:3000 --keep
   differences with how many requests each covers. `--keep` appends the request itself to
   `rust/app-cases/shadow/inputs.jsonl`, which `app record --inputs` turns into a case, so a
   mismatch seen live is replayed with the full diff from then on.
-- It runs until Ctrl-C; `--requests 100` stops after 100 requests and exits 1 if any mismatched.
-  CLIs are not covered yet, and there is no MCP tool, since it runs until stopped.
+- It runs until Ctrl-C. `--requests 100` stops after 100 parsed requests.
+  This proxy covers HTTP servers. It runs from the CLI.
 
 For a unit inside the app, `shadow <crate>` writes a drop-in that answers every caller from the
 original and compares the port's answer. For TS/JS and Python it takes the limits a mirror needs:
@@ -429,8 +535,9 @@ rust-anything app lift .
   PHP, C#, PowerShell and Swift library units have no shadow module yet. For these units,
   `app wire` stops and tells you how to switch to the generated wrapper.
 - `app replay` runs every wired unit's recorded cases through its bindings. The fallback rate is
-  the share of public exports Rust does not answer yet: unwired units, and exports `bridge` keeps
-  in the original language.
+  the share of public exports Rust does not answer yet, including unwired units and exports
+  `bridge` keeps in the original language. The JSON sets `fallback.basis` to `library_exports`.
+  Even with `--case`, that share describes the whole API. The pass count covers the selected calls.
 - `app lift` needs fallback 0 and every unit through `gate`; it strips the bindings, wrappers and
   shadows from the units and leaves `rust/app` as one pure Rust library. It does not touch any
   `port.rs`, so the cases that matched through the bindings still describe it; the checklist
@@ -467,9 +574,8 @@ rebuild, since `app front-door` never overwrites an existing `rust/app`.
 | `across_lines` | *(written by `app record`)* | Recomputed when a saved normalizer can match a line break: the cases and outputs where one did, which the lifted `cargo test` skips. Absent in an older recording, which skips every case with a `[..]` |
 | `recorded` | *(written by `app record`)* | Tracks generated case names so stale cases are cleaned up on the next `app record` |
 
-Six of the seven are MCP tools: `app_record`, `app_replay`, `app_front_door`, `app_wire`, `app_lift`
-and `app_drift`. `app shadow` is CLI only: it holds a proxy open in front of two servers, so a call has
-nothing to return until the session ends.
+The MCP tools are `app_record`, `app_replay`, `app_front_door`, `app_wire`, `app_lift` and `app_drift`.
+`app capture` and `app shadow` run as CLI proxies until the session ends.
 
 ### Keep up with the original
 

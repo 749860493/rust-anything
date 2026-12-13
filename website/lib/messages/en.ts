@@ -152,7 +152,7 @@ export const en = {
     ],
     installTitle: 'Install',
     installDesc: 'Install the CLI, then register the MCP server and the workflow skill with Claude Code, Codex, Cursor, Gemini CLI and OpenCode.',
-    installNote: 'Prebuilt binaries for macOS, Linux and Windows are on each [GitHub release]({releases}).',
+    installNote: 'See [downloads and checksums](/docs/introduction/install#release-evidence) for macOS, Linux and Windows or browse [all releases]({releases}).',
     agentPrompt: 'Install Rust Anything: run `cargo install rust-anything`, then `rust-anything setup`.',
     agentRestart: 'Tell me when to restart you.',
     loopTitle: 'How a port gets done',
