@@ -3104,6 +3104,7 @@ fn unavailable_workspace_condition_requires_review() {
         r#"{"types":null,"import":"./src/entry.ts","require":"./src/entry.ts"}"#,
         r#"{"default":"./src/entry.ts"}"#,
         r#"{"node":{"import":"./src/entry.ts"}}"#,
+        r#""./src/%65ntry.ts""#,
     ] {
         let report = inspect(targets);
         let plan = runtime_plan(&report, "src/use.ts");
@@ -3119,6 +3120,9 @@ fn unavailable_workspace_condition_requires_review() {
         r#"{"custom":"./src/entry.ts"}"#,
         r#"{"import":{"custom":"./src/entry.ts"}}"#,
         r#"{"import":"src/entry.ts"}"#,
+        r#""././src/entry.ts""#,
+        r#"{"node":"./%2E/src/entry.ts","default":"./src/entry.ts"}"#,
+        r#"{"0":"./src/entry.ts","default":"./src/entry.ts"}"#,
         "null",
     ] {
         let report = inspect(targets);
@@ -3127,6 +3131,98 @@ fn unavailable_workspace_condition_requires_review() {
         assert!(plan.runtime_dependencies.is_empty());
         assert!(plan.checks.iter().any(|c| c.kind == Check::Workspace));
     }
+    std::fs::write(
+        root.join("package.json"),
+        r#"{"name":"pkg","exports":{".":"./src/entry.ts","import":"./src/entry.ts"}}"#,
+    )
+    .unwrap();
+    let mixed = scoped(&root, Scope::everything()).unwrap();
+    assert_eq!(runtime_plan(&mixed, "src/use.ts").action, Action::Review);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn node_requirements_follow_every_package_in_a_runtime_cycle() {
+    use rust_anything::analyze::Scope;
+    let root = std::env::temp_dir().join(format!("ra-node-cycle-{}", std::process::id()));
+    write_tree(
+        &root,
+        &[
+            (
+                "package.json",
+                r#"{"name":"mono","private":true,"workspaces":["packages/*"]}"#,
+            ),
+            (
+                "packages/a/package.json",
+                r#"{"name":"a","exports":"./src/a.ts"}"#,
+            ),
+            (
+                "packages/b/package.json",
+                r#"{"name":"b","exports":"./src/b.ts"}"#,
+            ),
+            (
+                "packages/c/package.json",
+                r#"{"name":"c","exports":"./src/c.ts"}"#,
+            ),
+            (
+                "packages/a/src/a.ts",
+                "import 'b'\nexport function a(): number { return 1 }\n",
+            ),
+            (
+                "packages/b/src/b.ts",
+                "import 'a'\nimport 'node:fs'\nexport type T = number\nexport function b(): number { return 2 }\n",
+            ),
+            (
+                "packages/b/src/helper.ts",
+                "export function helper(): number { return 3 }\n",
+            ),
+            (
+                "packages/c/src/c.ts",
+                "import type { T } from 'b'\nexport function c(): number { return 4 }\n",
+            ),
+            ("packages/c/build.ts", "import 'node:fs'\n"),
+        ],
+    );
+    let inspect = || scoped(&root, Scope::everything()).unwrap();
+    let report = inspect();
+    let runtime = |name: &str| {
+        report
+            .packages
+            .iter()
+            .find(|p| p.name == name)
+            .unwrap()
+            .runtime
+    };
+    let merged = unit(&report, "packages/a/src/a.ts");
+    assert_eq!(merged.merged, ["packages/b/src/b.ts"]);
+    assert_eq!(merged.bridge, Bridge::NapiRs);
+    assert_eq!(runtime("a"), "node");
+    assert_eq!(runtime("b"), "node");
+    assert_eq!(
+        unit(&report, "packages/b/src/helper.ts").bridge,
+        Bridge::NapiRs
+    );
+    // Neither a declaration-only import nor a build script makes c/src use Node.
+    assert_eq!(runtime("c"), "portable");
+    assert_eq!(
+        unit(&report, "packages/c/src/c.ts").bridge,
+        Bridge::WasmBindgen
+    );
+
+    // If only b's separate helper uses Node, the merged unit still belongs
+    // to b for the package-wide bridge decision, even though a owns its id.
+    std::fs::write(
+        root.join("packages/b/src/b.ts"),
+        "import 'a'\nexport type T = number\nexport function b(): number { return 2 }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("packages/b/src/helper.ts"),
+        "import 'node:fs'\nexport function helper(): number { return 3 }\n",
+    )
+    .unwrap();
+    let report = inspect();
+    assert_eq!(unit(&report, "packages/a/src/a.ts").bridge, Bridge::NapiRs);
     std::fs::remove_dir_all(&root).unwrap();
 }
 

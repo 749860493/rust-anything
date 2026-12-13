@@ -1309,15 +1309,16 @@ fn build(
             .map(|u| u.platforms.contains(&Platform::Node))
             .collect::<Vec<_>>(),
     );
-    // A package is Node-only when its source root needs Node; build scripts beside it do not count.
+    // A runtime cycle may span several packages. Count every member's source
+    // root, excluding build scripts beside it, regardless of the retained id.
     let node_packages: BTreeSet<usize> = units
         .iter()
         .enumerate()
-        .filter(|(u, unit)| {
-            let src = &ws.packages[unit.package].src_root;
-            node_reach[*u] && (src.is_empty() || unit.id.starts_with(&format!("{src}/")))
-        })
-        .map(|(_, unit)| unit.package)
+        .filter(|(u, _)| node_reach[*u])
+        .flat_map(|(_, unit)| &unit.files)
+        .map(|&i| &ws.files[i])
+        .filter(|f| Path::new(&f.path).starts_with(&ws.packages[f.package].src_root))
+        .map(|f| f.package)
         .collect();
     let ctx = Ctx {
         lang,
@@ -1760,7 +1761,12 @@ fn score(u: usize, ctx: &Ctx) -> UnitReport {
         Bridge::KeepInJs
     } else if ctx.lang != Lang::Ts {
         Bridge::for_lang(ctx.lang)
-    } else if ctx.node_reach[u] || ctx.node_packages.contains(&unit.package) {
+    } else if ctx.node_reach[u]
+        || unit
+            .files
+            .iter()
+            .any(|&i| ctx.node_packages.contains(&ws.files[i].package))
+    {
         Bridge::NapiRs
     } else {
         Bridge::WasmBindgen

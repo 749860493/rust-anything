@@ -172,8 +172,11 @@ fn manifest(root: &Path, dir: &str) -> Manifest {
         .as_object()
         .filter(|m| m.keys().any(|k| k.starts_with('.')))
     {
+        // Node rejects an exports object mixing conditions and subpaths.
+        let valid = map.keys().all(|k| k == "." || k.starts_with("./"));
         for (key, value) in map {
-            if let Some(suffix) = key.strip_prefix('.')
+            if valid
+                && let Some(suffix) = key.strip_prefix('.')
                 && !suffix.contains('*')
                 && let Some(targets) = runtime_targets(value)
             {
@@ -195,8 +198,9 @@ fn manifest(root: &Path, dir: &str) -> Manifest {
             targets.push("index".into());
         }
     }
-    let mut leaves = Vec::new();
-    collect_strings(&json["exports"], &mut leaves);
+    let mut exports = Vec::new();
+    collect_strings(&json["exports"], &mut exports);
+    let mut leaves: Vec<_> = exports.iter().filter_map(|s| export_path(s)).collect();
     m.declares_entry = !json["exports"].is_null();
     for field in ENTRY_FIELDS {
         let value = &json[*field];
@@ -231,6 +235,34 @@ fn manifest(root: &Path, dir: &str) -> Manifest {
     m
 }
 
+/// Validate before source remapping can strip an invalid segment. Decode each
+/// URL segment separately so an escaped slash cannot smuggle in a new boundary.
+fn export_path(target: &str) -> Option<String> {
+    let path = target.strip_prefix("./")?.split(['?', '#']).next()?;
+    if path.chars().any(char::is_control)
+        || path.split('%').skip(1).any(|s| {
+            !s.get(..2)
+                .is_some_and(|hex| hex.bytes().all(|c| c.is_ascii_hexdigit()))
+        })
+    {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for part in path.split('/') {
+        let part = percent_encoding::percent_decode_str(part)
+            .decode_utf8()
+            .ok()?;
+        if matches!(part.as_ref(), "" | "." | "..")
+            || part.eq_ignore_ascii_case("node_modules")
+            || part.contains(['/', '\\', '\0'])
+        {
+            return None;
+        }
+        parts.push(part);
+    }
+    Some(format!("./{}", parts.join("/")))
+}
+
 /// An unavailable runtime condition (including null) must not disappear when
 /// checking whether all branches agree. Type resolution has no runtime load.
 fn runtime_targets(value: &serde_json::Value) -> Option<Vec<String>> {
@@ -245,6 +277,13 @@ fn runtime_targets(value: &serde_json::Value) -> Option<Vec<String>> {
                     .any(|key| map.contains_key(*key)) =>
             {
                 for (key, target) in map {
+                    // Node rejects array-index keys anywhere in a condition map.
+                    if key
+                        .parse::<u32>()
+                        .is_ok_and(|i| i != u32::MAX && i.to_string() == *key)
+                    {
+                        return None;
+                    }
                     if key != "types" && !key.starts_with("types@") {
                         collect(target, out)?;
                     }
@@ -255,7 +294,7 @@ fn runtime_targets(value: &serde_json::Value) -> Option<Vec<String>> {
                     collect(target, out)?;
                 }
             }
-            Value::String(path) if path.starts_with("./") => out.push(path.clone()),
+            Value::String(path) => out.push(export_path(path)?),
             _ => return None,
         }
         Some(())
@@ -705,6 +744,34 @@ pub(super) fn plan(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validates_export_segments_before_source_mapping() {
+        for invalid in [
+            "././src/a.ts",
+            "./src/../a.ts",
+            "./src/.%2e/a.ts",
+            "./src/%2E/a.ts",
+            "./NODE_MODULES/a.ts",
+            "./%6eode%5Fmodules/a.ts",
+            "./src%2Fa.ts",
+            "./src%5ca.ts",
+            "./src\\a.ts",
+            "./src/%zz.ts",
+            "./src/%ff.ts",
+            "./src/%00.ts",
+        ] {
+            assert_eq!(export_path(invalid), None, "{invalid}");
+        }
+        assert_eq!(
+            export_path("./src/%61%20b.ts").as_deref(),
+            Some("./src/a b.ts")
+        );
+        assert_eq!(
+            export_path("./src/node_modules.ts").as_deref(),
+            Some("./src/node_modules.ts")
+        );
+    }
 
     #[test]
     fn maps_a_published_path_back_to_its_source() {

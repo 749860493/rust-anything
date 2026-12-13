@@ -3593,19 +3593,40 @@ fn named_path_deps(dir: &Path) -> Vec<(String, String)> {
     else {
         return Vec::new();
     };
-    dependency_paths(&doc, &["dependencies"])
+    dependency_paths(&doc, &["dependencies"], false)
 }
 
+/// Collect explicit local Cargo inputs from ordinary and target-specific
+/// tables. Only the root manifest can override sources for the whole build.
 pub(crate) fn dependency_paths(
     doc: &toml_edit::DocumentMut,
     sections: &[&str],
+    root_overrides: bool,
 ) -> Vec<(String, String)> {
     let mut tables = Vec::new();
-    for section in sections {
+    let mut add_section = |section: &str| {
         tables.extend(doc.get(section));
         if let Some(targets) = doc.get("target").and_then(|t| t.as_table_like()) {
             tables.extend(targets.iter().filter_map(|(_, t)| t.get(section)));
         }
+    };
+    for &section in sections {
+        add_section(section);
+        // Older editions still accept the underscore spellings.
+        match section {
+            "build-dependencies" => add_section("build_dependencies"),
+            "dev-dependencies" => add_section("dev_dependencies"),
+            _ => {}
+        }
+    }
+    if root_overrides {
+        if let Some(patches) = doc.get("patch").and_then(|t| t.as_table_like()) {
+            tables.extend(patches.iter().map(|(_, table)| table));
+        }
+        tables.extend(doc.get("replace"));
+        // A member may inherit a path the root does not itself use. Track
+        // every local workspace declaration relative to the declaring root.
+        tables.extend(doc.get("workspace").and_then(|w| w.get("dependencies")));
     }
     let mut out = Vec::new();
     for table in tables.into_iter().filter_map(|t| t.as_table_like()) {
@@ -3697,25 +3718,31 @@ struct LiteralInclude {
 
 /// Collect literal include paths even when nested inside another macro. A
 /// build script's computed paths cannot be inferred from the Rust source.
-fn literal_includes(source: &str, remaining: &mut usize) -> Result<Vec<LiteralInclude>> {
-    use proc_macro2::{TokenStream, TokenTree};
+fn literal_includes(
+    stream: proc_macro2::TokenStream,
+    remaining: &mut usize,
+) -> Result<Vec<LiteralInclude>> {
+    use proc_macro2::TokenTree;
     use syn::ext::IdentExt;
     let mut paths = Vec::new();
-    if !source.contains("include") {
-        return Ok(paths);
-    }
-    let stream = source
-        .parse::<TokenStream>()
-        .map_err(|_| anyhow::anyhow!("cannot inspect Rust include paths"))?;
-    let mut pending = vec![stream];
-    while let Some(stream) = pending.pop() {
+    let mut pending = vec![(stream, false)];
+    while let Some((stream, in_definition)) = pending.pop() {
         let mut tokens = stream.into_iter().peekable();
         while let Some(token) = tokens.next() {
             match token {
-                TokenTree::Group(g) => pending.push(g.stream()),
+                TokenTree::Group(g) => pending.push((g.stream(), in_definition)),
                 TokenTree::Ident(id) if matches!(tokens.peek(), Some(TokenTree::Punct(p)) if p.as_char() == '!') =>
                 {
                     let id = id.unraw();
+                    if id == "macro_rules" {
+                        tokens.next();
+                        if let (Some(TokenTree::Ident(_)), Some(TokenTree::Group(body))) =
+                            (tokens.next(), tokens.next())
+                        {
+                            pending.push((body.stream(), true));
+                        }
+                        continue;
+                    }
                     if id != "include" && id != "include_str" && id != "include_bytes" {
                         continue;
                     }
@@ -3725,6 +3752,12 @@ fn literal_includes(source: &str, remaining: &mut usize) -> Result<Vec<LiteralIn
                         if let Some(TokenTree::Literal(l)) = tokens.next()
                             && let Ok(s) = syn::parse_str::<syn::LitStr>(&l.to_string())
                         {
+                            // Rust resolves emitted includes at the expansion site.
+                            // A plausible file beside the definition can be a decoy.
+                            anyhow::ensure!(
+                                !in_definition,
+                                "cannot establish the call site of a literal include in macro_rules!"
+                            );
                             *remaining = remaining
                                 .checked_sub(1)
                                 .context("too many literal Rust includes")?;
@@ -3733,7 +3766,7 @@ fn literal_includes(source: &str, remaining: &mut usize) -> Result<Vec<LiteralIn
                                 code: id == "include",
                             });
                         } else {
-                            pending.push(args.stream());
+                            pending.push((args.stream(), in_definition));
                         }
                     }
                 }
@@ -3744,8 +3777,8 @@ fn literal_includes(source: &str, remaining: &mut usize) -> Result<Vec<LiteralIn
     Ok(paths)
 }
 
-/// Rust resolves paths relative to the file containing the macro, even
-/// when that file is an included expression with no .rs extension.
+/// A direct include is relative to its source file, even when that file
+/// is an included expression with no .rs extension.
 pub(crate) fn collect_includes(
     root: &Path,
     mut pending: Vec<PathBuf>,
@@ -3753,13 +3786,28 @@ pub(crate) fn collect_includes(
     remaining: &mut usize,
 ) -> Result<()> {
     let mut scanned = BTreeSet::new();
+    let mut fragments = Vec::new();
+    let mut data = BTreeSet::new();
+    let mut code = BTreeSet::new();
     while let Some(file) = pending.pop() {
         if !scanned.insert(file.clone()) {
             continue;
         }
         anyhow::ensure!(file.is_file(), "expected a regular Rust source");
-        let source = std::fs::read_to_string(&file)?;
-        for include in literal_includes(&source, remaining)? {
+        files.push(file.clone());
+        let bytes = std::fs::read(&file)?;
+        // A .rs suffix is a candidate, not proof Cargo compiles this file.
+        // A fixture can precede its include_str! or include_bytes! owner
+        // in the walk. Defer classifying fragments until all owners are known.
+        let source = std::str::from_utf8(&bytes).ok();
+        if source.is_some_and(|s| !s.contains("include")) {
+            continue;
+        }
+        let Some(stream) = source.and_then(|s| s.parse().ok()) else {
+            fragments.push(file);
+            continue;
+        };
+        for include in literal_includes(stream, remaining)? {
             let path = file.parent().unwrap_or(root).join(include.path);
             let target = lexical(&path);
             anyhow::ensure!(target.starts_with(root), "Rust include outside the crate");
@@ -3769,15 +3817,23 @@ pub(crate) fn collect_includes(
             if path.try_exists()? {
                 anyhow::ensure!(path.canonicalize()? == target, "linked Rust include");
                 if include.code {
+                    code.insert(target.clone());
                     pending.push(target);
                     continue;
                 }
+                data.insert(target.clone());
             } else {
                 anyhow::ensure!(!target.try_exists()?, "ambiguous Rust include path");
             }
             files.push(target);
         }
-        files.push(file);
+    }
+    for file in fragments {
+        anyhow::ensure!(
+            data.contains(&file) && !code.contains(&file),
+            "cannot inspect Rust include paths in {}",
+            file.display()
+        );
     }
     Ok(())
 }
@@ -3801,6 +3857,7 @@ pub(crate) fn evidence_sources(dir: &Path) -> Result<Vec<PathBuf>> {
         for (_, path) in dependency_paths(
             &doc,
             &["dependencies", "build-dependencies", "dev-dependencies"],
+            seen.len() == 1,
         ) {
             pending.push(root.join(path));
         }
@@ -4813,6 +4870,86 @@ mod tests {
         );
         fs::write(root.join("tables/one.inc"), r#"include!("../../outside");"#).unwrap();
         assert!(visit(5).is_err());
+    }
+
+    #[test]
+    fn rust_named_fixtures_are_hashed_even_when_their_contents_are_not_rust() {
+        use std::fs;
+        let scratch = crate::harness::Scratch(crate::app::temp_dir("include-data").unwrap());
+        let dir = scratch.path();
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname='probe'\nversion='0.1.0'\n",
+        )
+        .unwrap();
+        fs::create_dir_all(dir.join("tests/fixtures")).unwrap();
+        let owner = dir.join("tests/api.rs");
+        let fragment = dir.join("tests/fixtures/fragment.rs");
+        let binary = dir.join("tests/fixtures/bytes.rs");
+        let fixture = r#"
+            const T: &str = include_str!("fixtures/fragment.rs");
+            const B: &[u8] = include_bytes!("fixtures/bytes.rs");
+        "#;
+        fs::write(&owner, fixture).unwrap();
+        fs::write(&fragment, "include!(").unwrap();
+        fs::write(&binary, [0xff]).unwrap();
+        let id = || crate::state::gate_source_id(dir, false);
+        let first = id().unwrap();
+        fs::write(&fragment, "include!{").unwrap();
+        assert_ne!(id().unwrap(), first);
+        fs::write(&fragment, "include!(").unwrap();
+        fs::write(&binary, [0xfe]).unwrap();
+        assert_ne!(id().unwrap(), first);
+
+        // The same file can be both data and code. Its dependencies still count.
+        fs::write(
+            &owner,
+            format!(r#"{fixture} include!("fixtures/fragment.rs");"#),
+        )
+        .unwrap();
+        assert!(id().is_err());
+        fs::write(&fragment, r#"const C: &str = include_str!("table.txt");"#).unwrap();
+        let nested = dir.join("tests/fixtures/table.txt");
+        fs::write(&nested, "a").unwrap();
+        let before = id().unwrap();
+        fs::write(nested, "b").unwrap();
+        assert_ne!(id().unwrap(), before);
+    }
+
+    #[test]
+    fn a_macro_definition_cannot_certify_data_beside_the_wrong_file() {
+        use std::fs;
+        let scratch = crate::harness::Scratch(crate::app::temp_dir("include-call-site").unwrap());
+        let dir = scratch.path();
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname='probe'\nversion='0.1.0'\n",
+        )
+        .unwrap();
+        fs::create_dir_all(dir.join("tests/fixtures")).unwrap();
+        fs::create_dir(dir.join("tests/helper")).unwrap();
+        fs::write(
+            dir.join("tests/api.rs"),
+            r#"include!("fixtures/macros.inc"); mod helper;"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("tests/helper/mod.rs"),
+            r#"#[test] fn check() { assert_eq!(fixture!(), "real"); }"#,
+        )
+        .unwrap();
+        fs::write(dir.join("tests/fixtures/expected.txt"), "decoy").unwrap();
+        fs::write(dir.join("tests/helper/expected.txt"), "real").unwrap();
+        let macros = dir.join("tests/fixtures/macros.inc");
+        fs::write(
+            &macros,
+            r#"macro_rules! fixture { () => { include_str!("expected.txt") }; }"#,
+        )
+        .unwrap();
+        let error = crate::state::gate_source_id(dir, false).unwrap_err();
+        assert!(error.to_string().contains("call site"));
+        fs::write(macros, r#"macro_rules! fixture { () => { "real" }; }"#).unwrap();
+        assert!(crate::state::gate_source_id(dir, false).is_ok());
     }
 
     #[test]

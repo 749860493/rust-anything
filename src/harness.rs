@@ -1597,9 +1597,11 @@ fn crate_sources(
     let Some(manifest) = manifest else {
         return;
     };
-    for (_, path) in
-        crate::gate::dependency_paths(&manifest, &["dependencies", "build-dependencies"])
-    {
+    for (_, path) in crate::gate::dependency_paths(
+        &manifest,
+        &["dependencies", "build-dependencies"],
+        seen.len() == 1,
+    ) {
         let dependency = dir.join(path);
         if dependency.join("Cargo.toml").is_file() {
             crate_sources(&dependency, seen, out, remaining);
@@ -6259,6 +6261,94 @@ done"#;
             newer,
             "a source saved while cargo built is newer than the library it built"
         );
+    }
+
+    #[test]
+    fn editing_only_a_local_cargo_override_invalidates_the_build_and_receipts() {
+        use std::fs;
+        use std::time::{Duration, SystemTime};
+
+        let scratch = super::Scratch(crate::app::temp_dir("local-overrides").unwrap());
+        let dir = scratch.path().join("unit");
+        let helper = scratch.path().join("helper");
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::create_dir_all(helper.join("src")).unwrap();
+        fs::write(
+            dir.join(crate::bridge::MANIFEST),
+            serde_json::json!({
+                "schema":"rust-anything/bridge@1", "root":"..", "unit":"unit.ts",
+                "language":"ts", "kind":"napi", "crate_name":"unit", "exports":[]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(dir.join("src/lib.rs"), "pub fn unit() {}").unwrap();
+        fs::write(dir.join("Cargo.lock"), "version = 3\n").unwrap();
+        fs::write(dir.join("build.rs"), "fn main() {}").unwrap();
+        // Cargo ignores patches in dependencies. Following this absent path
+        // would prevent a fingerprint even before the source edit.
+        fs::write(
+            helper.join("Cargo.toml"),
+            "[package]\nname='helper'\nversion='0.1.0'\n[patch.crates-io]\nother={path='../ignored'}\n",
+        ).unwrap();
+        fs::create_dir_all(dir.join("member/src")).unwrap();
+        fs::write(dir.join("member/src/lib.rs"), "pub use helper::VALUE;").unwrap();
+        fs::write(
+            dir.join("member/Cargo.toml"),
+            "[package]\nname='member'\nversion='0.1.0'\n[dependencies]\nhelper.workspace=true\n",
+        )
+        .unwrap();
+        let source = helper.join("src/lib.rs");
+        let built = dir.join("unit.node");
+        let minute = Duration::from_secs(60);
+        let now = SystemTime::now();
+        fs::File::create(&built)
+            .unwrap()
+            .set_modified(now + minute)
+            .unwrap();
+        for declaration in [
+            "[dependencies]\nhelper='0.1'\n[patch.crates-io]\nhelper={path=\"../helper\"}",
+            "[dependencies]\nhelper={git='https://example.invalid/repo'}\n\
+             [patch.'https://example.invalid/repo'.helper]\npath='../helper'",
+            "[dependencies]\nhelper='0.1'\n[replace]\n'helper:0.1.0'={path='../helper'}",
+            "[workspace.dependencies]\nhelper={path='../helper'}\n[dependencies]\nhelper.workspace=true",
+            "[workspace]\nmembers=['member']\n[workspace.dependencies]\nhelper={path='../helper'}\n\
+             [dependencies]\nmember={path='member'}",
+            "[target.'cfg(unix)'.build_dependencies.helper]\npath='../helper'",
+        ] {
+            fs::write(
+                dir.join("Cargo.toml"),
+                format!("[package]\nname='unit'\nversion='0.1.0'\nedition='2021'\n{declaration}\n"),
+            )
+            .unwrap();
+            fs::write(&source, "pub const VALUE: i32 = 1;").unwrap();
+            let before = crate::state::replay_id(&dir).unwrap();
+            assert!(!super::sources_newer_than(&dir, &built), "{declaration}");
+            fs::write(&source, "pub const VALUE: i32 = 2;").unwrap();
+            assert_ne!(
+                crate::state::replay_id(&dir).unwrap(),
+                before,
+                "{declaration}"
+            );
+            fs::File::options()
+                .write(true)
+                .open(&source)
+                .unwrap()
+                .set_modified(now + 2 * minute)
+                .unwrap();
+            let error = super::diff(&super::DiffOptions {
+                crate_dir: &dir,
+                module: None,
+                node_args: &[],
+                ignore_key_order: false,
+                float_tolerance: None,
+            })
+            .unwrap_err();
+            assert!(
+                error.to_string().contains("older than the crate's sources"),
+                "{declaration}: {error:#}"
+            );
+        }
     }
 
     /// On a file system that keeps whole seconds, the library is dated on the second; a
