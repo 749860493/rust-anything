@@ -859,7 +859,15 @@ fn python_ports_keep_exception_constructor_arguments() {
         ),
         (
             "pick/__init__.py",
-            "def pick(n: int) -> str:\n    if n < 0:\n        raise ValueError(\"negative\", n)\n    return str(n)\n",
+            r#"def pick(n: int) -> str:
+    if n == -3:
+        raise TypeError("bad")
+    if n == -4:
+        raise TypeError("bad", n)
+    if n < 0:
+        raise ValueError("negative", n)
+    return str(n)
+"#,
         ),
     ];
     let good = project("py-error-args-good", &files);
@@ -886,6 +894,12 @@ pub struct PickIndex(Vec<i64>);
 impl PickIndex {
     pub fn new(items: Vec<i64>) -> Self { Self(items) }
     pub fn run(&self) -> Result<Vec<String>, String> {
+        if self.0 == [-4] {
+            return Err(serde_json::json!({"$error":{"type":"TypeError","message":{},"args":["bad",-4]}}).to_string());
+        }
+        if self.0 == [4] {
+            return Err(serde_json::json!({"$error":{"type":"ValueError","message":"bad","args":["bad",4]}}).to_string());
+        }
         self.0.iter().copied().map(pick).collect()
     }
 }
@@ -895,7 +909,10 @@ impl PickIndex {
     bridge::refresh(&dir).unwrap();
     port_with(
         &dir,
-        "if n < 0 {\n        return Err(serde_json::json!({\"$error\": {\"type\": \"ValueError\", \"message\": \"negative\", \"args\": [\"negative\", n]}}).to_string());\n    }\n    Ok(n.to_string())",
+        r#"if n == -3 {return Err(serde_json::json!({"$error":{"type":"TypeError","message":"bad","args":["bad"]}}).to_string());}
+    if n == -4 {return Err(serde_json::json!({"$error":{"type":"TypeError","message":"bad","args":["bad",n]}}).to_string());}
+    if n < 0 {return Err(serde_json::json!({"$error":{"type":"ValueError","message":"negative","args":["negative",n]}}).to_string());}
+    Ok(n.to_string())"#,
     );
     let input = "{\"fn\": \"pick\", \"args\": [-2]}\n{\"fn\": \"pick\", \"args\": [2]}\n";
     let report = record_and_diff(&dir, input);
@@ -930,6 +947,43 @@ impl PickIndex {
         String::from_utf8_lossy(&out.stdout).trim(),
         "('negative', -2)"
     );
+
+    // Without --messages the batch still has to raise the correct class.
+    // A malformed message marker on -4 changes the class to ValueError.
+    // -3 produces a text recording from a valid structured port payload.
+    // Exactly the reviewed structured error is permitted for 4.
+    let inputs = dir.join("inputs.jsonl");
+    std::fs::write(
+        &inputs,
+        r#"{"fn":"pick","args":[-3]}
+{"fn":"pick","args":[-4]}
+{"fn":"pick","args":[4]}
+"#,
+    )
+    .unwrap();
+    succeeded(
+        &common::cli()
+            .arg("record")
+            .arg(&dir)
+            .args(["--count", "0", "--inputs"])
+            .arg(&inputs)
+            .output()
+            .unwrap(),
+    );
+    std::fs::write(dir.join("known-diffs.jsonl"), r#"{"fn":"pick","args":[4],"actual":{"error":{"$error":{"type":"ValueError","message":"('bad', 4)","args":["bad",4]}}},"reason":"reviewed fixture"}"#).unwrap();
+    let diff = harness::diff(&harness::DiffOptions {
+        crate_dir: &dir,
+        module: None,
+        node_args: &[],
+        ignore_key_order: false,
+        float_tolerance: None,
+    })
+    .unwrap();
+    assert_eq!(diff.failed, 0, "{diff:?}");
+    let batch = &diff.batches[0];
+    assert_eq!((batch.passed, batch.failed), (2, 1), "{batch:?}");
+    assert_eq!(batch.mismatches[0]["item"], "-4", "{batch:?}");
+    assert_eq!(batch.used_known_diffs, [0]);
 
     // A port that returns one string is not exact: the arguments differ.
     let bad = project("py-error-args-bad", &files);
@@ -971,7 +1025,18 @@ class RewrittenError(Exception):
     def __init__(self, n):
         super().__init__("bad", n)
 
+class Bad(Exception):
+    def __init__(self, x):
+        self.x = x
+        super().__init__(x, 42)
+    def __str__(self):
+        return self.x
+
 def parse(n: int) -> int:
+    if n == 5:
+        raise Bad("problem")
+    if n == 6:
+        raise FileNotFoundError(2, "missing", "file.txt")
     if n == 1:
         raise KeyError("x")
     if n == 3:
@@ -990,6 +1055,8 @@ def parse(n: int) -> int:
     port_with(
         &dir,
         r#"if n == 1 {return Err("KeyError: 'x'".into());}
+    if n == 5 {return Err(serde_json::json!({"$error":{"type":"pkg.parser.Bad","message":"problem","args":["problem",42]}}).to_string());}
+    if n == 6 {return Err(serde_json::json!({"$error":{"type":"FileNotFoundError","message":"missing","args":[2,"missing"],"filename":"file.txt"}}).to_string());}
     if n == 3 {return Err(serde_json::json!({"$error":{"type":"pkg.parser.RewrittenError","message":"bad","args":["bad", n]}}).to_string());}
     if n == 4 {return Err(serde_json::json!({"$error":{"type":"ValueError","message":"bad","args":[
        "bad",{"$date":"2020-01-01"},{"$time":"01:02:00"},{"$datetime":"2020-01-01T03:04:00"},
@@ -1000,13 +1067,41 @@ def parse(n: int) -> int:
     );
     let report = record_and_diff(
         &dir,
-        "{\"fn\":\"parse\",\"args\":[1]}\n{\"fn\":\"parse\",\"args\":[2]}\n{\"fn\":\"parse\",\"args\":[3]}\n{\"fn\":\"parse\",\"args\":[4]}\n",
+        "{\"fn\":\"parse\",\"args\":[1]}\n{\"fn\":\"parse\",\"args\":[2]}\n{\"fn\":\"parse\",\"args\":[3]}\n{\"fn\":\"parse\",\"args\":[4]}\n{\"fn\":\"parse\",\"args\":[5]}\n{\"fn\":\"parse\",\"args\":[6]}\n",
     );
-    assert_eq!(report["passed"], 4, "{report:#}");
-    let script = format!(
-        "import sys\nsys.path[:0]=[{:?},{:?}]\nimport pkg_errors_rs as m\nfrom pkg.parser import ParseError\ntry:\n    m.parse(2)\nexcept ParseError as e:\n    assert e.args == ('bad', {{'x'}}, {{'$set':['x']}}, '\\ud800','\\ud800\\udc00')\nelse:\n    assert False",
-        dir.join("python"),
-        root.0
+    assert_eq!(report["passed"], 6, "{report:#}");
+    let script = r#"
+import sys, pickle
+sys.path[:0] = sys.argv[1:]
+import pkg_errors_rs as m
+from pkg.parser import ParseError, Bad
+try:
+    m.parse(2)
+except ParseError as e:
+    assert e.args == ('bad', {'x'}, {'$set':['x']}, '\ud800','\ud800\udc00')
+else:
+    assert False
+try:
+    m.parse(5)
+except Bad as e:
+    for err in (e, pickle.loads(pickle.dumps(e))):
+        assert isinstance(err, Bad) and str(err) == 'problem' and err.args == ('problem', 42)
+else:
+    assert False
+try:
+    m.parse(6)
+except FileNotFoundError as e:
+    assert type(e) is FileNotFoundError and e.filename == 'file.txt'
+else:
+    assert False
+"#;
+    succeeded(
+        &Command::new(python)
+            .arg("-c")
+            .arg(script)
+            .arg(dir.join("python"))
+            .arg(&root.0)
+            .output()
+            .unwrap(),
     );
-    succeeded(&Command::new(python).arg("-c").arg(script).output().unwrap());
 }

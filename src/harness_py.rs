@@ -756,7 +756,14 @@ def error_text(e):
     except TypeError:  # noqa: BLE001
         extra = False
     if extra:
-        return {"$error": {"type": kind, "message": encoded, "args": enc(list(args))}}
+        details = {"type": kind, "message": encoded, "args": enc(list(args))}
+        if isinstance(e, OSError):
+            # OSError strips the paths from args, but renders them in str(e).
+            for key in ("filename", "filename2", "winerror"):
+                value = getattr(e, key, None)
+                if value is not None:
+                    details[key] = enc(value)
+        return {"$error": details}
     if isinstance(encoded, dict):
         return {"$error": {"type": kind, "message": encoded}}
     return f"{kind}: {message}"

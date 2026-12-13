@@ -557,7 +557,12 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
             .or_default()
             .push(syntax::line(node));
     };
-    let aliases = import_aliases(root, source, &|_| true);
+    // Resolve references under the same bindings as the export check. A
+    // module-wide alias table confuses parameter declarations with reads.
+    let mut uses = HashMap::new();
+    visit_imported_uses(root, source, HashMap::new(), |node, resolved| {
+        uses.insert(node.id(), resolved);
+    });
     syntax::walk(root, |node| match node.kind() {
         "import_statement" => {
             for child in named_children(node) {
@@ -596,8 +601,9 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
                 return;
             };
             // `from re import sub`, `import re as regex`: the scan judges the name the module has.
-            let resolved = resolve_alias(text(function, source), &aliases);
-            let callee = resolved.as_str();
+            let callee = uses
+                .get(&node.id())
+                .map_or_else(|| text(function, source), String::as_str);
             match callee {
                 "eval" | "exec" | "compile" | "__import__" | "importlib.import_module" => {
                     add(&mut facts, Risk::DynamicCode, node)
@@ -745,7 +751,7 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
             add(&mut facts, Risk::ArrayParameters, node)
         }
         "global_statement" => add(&mut facts, Risk::SharedState, node),
-        "attribute" | "identifier" if reads_process_value(node, source, &aliases) => {
+        "attribute" | "identifier" if uses.contains_key(&node.id()) => {
             add(&mut facts, Risk::SharedState, node)
         }
         "raise_statement" | "try_statement" => add(&mut facts, Risk::Exceptions, node),
@@ -2350,9 +2356,6 @@ pub fn dataclass_types(source: &str) -> Vec<crate::ts::exports::LocalType> {
     out
 }
 
-/// Resolve imported calls and process-value reads where they occur, in source order.
-/// An import inside a nested function must not change a sibling's bindings. Visit
-/// only bodies, so a parameter declaration is never mistaken for a read.
 fn imported_environment_read(
     definition: Node,
     source: &str,
@@ -2360,7 +2363,33 @@ fn imported_environment_read(
     params: &[Param],
 ) -> Option<String> {
     let names: Vec<_> = params.iter().map(|p| p.name.as_str()).collect();
-    let mut scopes = vec![(definition, module_aliases.clone())];
+    let mut found = None;
+    visit_imported_uses(
+        definition,
+        source,
+        module_aliases.clone(),
+        |node, mut resolved| {
+            if found.is_none() {
+                if node.kind() == "call" {
+                    resolved.push('(');
+                }
+                found = super::effects::function_reason(super::Lang::Python, &names, &resolved);
+            }
+        },
+    );
+    found
+}
+
+/// Resolve imported calls and process values in lexical scope. A nested
+/// function evaluates defaults when defined, but reads captured names when
+/// called. A local import or parameter never changes a sibling's bindings.
+fn visit_imported_uses(
+    definition: Node,
+    source: &str,
+    aliases: HashMap<String, String>,
+    mut visit: impl FnMut(Node, String),
+) {
+    let mut scopes = vec![(definition, aliases)];
     while let Some((scope, mut aliases)) = scopes.pop() {
         if let Some(parameters) = scope.child_by_field_name("parameters") {
             for param in named_children(parameters) {
@@ -2371,15 +2400,45 @@ fn imported_environment_read(
                 aliases.remove(text(name, source));
             }
         }
-        let mut stack = vec![scope.child_by_field_name("body")?];
+        let mut nested = Vec::new();
+        let mut closures = HashMap::new();
+        let mut called = BTreeSet::new();
+        let mut revision = 0;
+        let body = match scope.child_by_field_name("body") {
+            Some(body) => body,
+            None if scope.kind() == "module" => scope,
+            None => continue,
+        };
+        let mut stack = vec![body];
         while let Some(node) = stack.pop() {
             match node.kind() {
-                "function_definition" | "lambda" | "class_definition" => {
-                    scopes.push((node, aliases.clone()));
+                "function_definition" | "lambda" => {
+                    if let Some(params) = node.child_by_field_name("parameters") {
+                        stack.extend(
+                            named_children(params)
+                                .into_iter()
+                                .rev()
+                                .filter_map(|param| param.child_by_field_name("value")),
+                        );
+                    }
+                    if let Some(name) = node.child_by_field_name("name") {
+                        closures.insert(text(name, source), (node, None));
+                    }
+                    nested.push(node);
+                    continue;
+                }
+                "class_definition" => {
+                    if node.child_by_field_name("body").is_some() {
+                        scopes.push((node, aliases.clone()));
+                    }
+                    if let Some(bases) = node.child_by_field_name("superclasses") {
+                        stack.push(bases);
+                    }
                     continue;
                 }
                 "import_statement" | "import_from_statement" => {
                     aliases.extend(import_aliases(node, source, &|_| true));
+                    revision += 1;
                     continue;
                 }
                 "assignment"
@@ -2402,37 +2461,47 @@ fn imported_environment_read(
                         p.kind() == "assignment" && p.child_by_field_name("left") == Some(node)
                     }) =>
                 {
-                    if !inside_conditional(node, scope) {
-                        aliases.remove(text(node, source));
+                    if !inside_conditional(node, scope)
+                        && aliases.remove(text(node, source)).is_some()
+                    {
+                        revision += 1;
                     }
                     continue;
                 }
                 "attribute" | "identifier" if reads_process_value(node, source, &aliases) => {
-                    let resolved = resolve_alias(text(node, source), &aliases);
-                    return super::effects::function_reason(super::Lang::Python, &names, &resolved);
+                    visit(node, resolve_alias(text(node, source), &aliases));
                 }
                 "call"
                     if let Some(f) = node.child_by_field_name("function")
                         && matches!(f.kind(), "identifier" | "attribute") =>
                 {
                     let callee = text(f, source);
-                    let resolved = resolve_alias(callee, &aliases);
-                    if resolved != callee
-                        && let Some(reason) = super::effects::function_reason(
-                            super::Lang::Python,
-                            &names,
-                            &format!("{resolved}("),
-                        )
+                    // Evaluate a captured body once per distinct set of
+                    // bindings reaching its direct calls.
+                    if let Some((inner, last)) = closures.get_mut(callee)
+                        && *last != Some(revision)
                     {
-                        return Some(reason);
+                        *last = Some(revision);
+                        called.insert(inner.id());
+                        scopes.push((*inner, aliases.clone()));
+                    }
+                    let resolved = resolve_alias(callee, &aliases);
+                    if resolved != callee {
+                        visit(node, resolved);
                     }
                 }
                 _ => {}
             }
             stack.extend(named_children(node).into_iter().rev());
         }
+        // Escaping functions (including top-level exports) can see imports
+        // made after their definition. Defer bodies until their scope ends.
+        for inner in nested {
+            if !called.contains(&inner.id()) && inner.child_by_field_name("body").is_some() {
+                scopes.push((inner, aliases.clone()));
+            }
+        }
     }
-    None
 }
 
 pub(crate) fn is_main_guard(statement: Node, source: &str) -> bool {
@@ -3258,6 +3327,10 @@ fn public_attribute_writes(body: Node, source: &str, method: &str, out: &mut Vec
             && let Some(left) = node.child_by_field_name("left")
         {
             let dict_write = left.kind() == "subscript"
+                && !left
+                    .child_by_field_name("subscript")
+                    .and_then(|key| plain_string_literal(unwrap_parens(key), source))
+                    .is_some_and(|name| name.starts_with('_'))
                 && left.child_by_field_name("value").is_some_and(|v| {
                     matches!(
                         text(unwrap_parens(v), source),
@@ -5088,11 +5161,56 @@ def clock() -> float: return t.time()
     }
 
     #[test]
+    fn process_reads_follow_nested_defaults_and_late_bound_imports() {
+        let src = r#"from sys import argv
+import os as o
+def shadow(argv: list[str]) -> str:
+    return argv[0]
+def first() -> str:
+    return argv[0]
+def default() -> str:
+    def inner(o=o.getenv("HOME", "")):
+        return o
+    return inner()
+def late() -> str:
+    def inner():
+        return env.getenv("HOME", "")
+    import os as env
+    return inner()
+def captured() -> str:
+    def inner():
+        return commands[0]
+    from sys import orig_argv as commands
+    result = inner()
+    commands = ["new"]
+    return result
+def nested_shadow() -> str:
+    def inner(argv):
+        return argv[0]
+    return inner(["mine"])
+"#;
+        let (fns, _) = exports("scope.py", src);
+        for f in &fns {
+            let blocked = !matches!(f.name.as_str(), "shadow" | "nested_shadow");
+            assert_eq!(f.blocker.is_some(), blocked, "{f:?}");
+        }
+        assert_eq!(fns.len(), 6);
+        let shared = scan(src).risks.remove(&Risk::SharedState).unwrap();
+        assert_eq!(shared, [6, 8, 13, 18]);
+        let shadow = "from sys import argv\ndef f(argv: list[str]) -> str: return argv[0]\n";
+        assert!(!scan(shadow).risks.contains_key(&Risk::SharedState));
+    }
+
+    #[test]
     fn dict_writes_do_not_confuse_private_attribute_prefixes() {
         for (target, blocked) in [
             ("self.__dict__cache", false),
             ("self.__dict__ ['x']", true),
             ("vars(self)['x']", true),
+            ("vars(self)['_cache']", false),
+            ("self.__dict__['_cache']", false),
+            ("self.__dict__[key]", true),
+            ("self.__dict__", true),
         ] {
             let source = format!("class C:\n    def set(self):\n        {target} = 1\n");
             let (_, classes) = exports("attrs.py", &source);

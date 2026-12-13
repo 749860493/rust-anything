@@ -592,7 +592,7 @@ enum ExpectedError {
     Typed(String),
     /// Error class and message, under `record --messages`.
     TypedMessage { error_type: String, message: String },
-    /// Structured Python exceptions carry wire-encoded constructor arguments.
+    /// The Python recorder encodes exceptions as text or a structured object.
     Python {
         error: String,
         messages: bool,
@@ -645,9 +645,9 @@ impl ExpectedError {
                 error,
                 messages,
                 sort_keys,
-            } => format!(
-                "python_error_matches(&err, {error:?}, {messages}, {sort_keys}, replay_python_error)"
-            ),
+            } => {
+                format!("python_error_matches(raised.as_ref(), {error:?}, {messages}, {sort_keys})")
+            }
             Self::Typed(ty) => format!(
                 "error_matches_typed({:?}, &err, {:?})",
                 error_lang_tag(lang),
@@ -767,7 +767,19 @@ fn recorded_error_with(
 }
 
 fn listed_error(actual: &Value, lang: Lang) -> Option<ExpectedError> {
-    let text = actual.get("error")?.as_str()?;
+    let error = actual.get("error")?;
+    if lang == Lang::Python {
+        // A known difference permits exactly the reviewed outcome. Neither
+        // --ignore-key-order nor an omitted --messages loosens this check.
+        return (actual.as_object()?.len() == 1
+            && (error.is_string() || error["$error"].is_object()))
+        .then(|| ExpectedError::Python {
+            error: error.to_string(),
+            messages: true,
+            sort_keys: false,
+        });
+    }
+    let text = error.as_str()?;
     if lang == Lang::Go {
         return Some(recorded_error(actual, lang));
     }
@@ -1046,7 +1058,7 @@ fn build_batch_test_body(
             }
         } else if case.get("error").is_some() {
             *uses_error_check = true;
-            let primary_err = if ctx.lang == Lang::Python && case["error"]["$error"].is_object() {
+            let primary_err = if ctx.lang == Lang::Python {
                 ExpectedError::Python {
                     error: case["error"].to_string(),
                     messages: ctx.messages,
@@ -1343,6 +1355,13 @@ fn build_batch_test_body(
             .map(|(e, known_idx)| (e.check_expr(ctx.lang), *known_idx))
             .collect();
         let _ = writeln!(out, "                    Ok(Err(err)) => {{");
+        if ctx.lang == Lang::Python && !err_checks.is_empty() {
+            // Replay once even if this case has several known alternatives.
+            let _ = writeln!(
+                out,
+                "                        let raised = if is_rust_panic_err(&err) {{ None }} else {{ replay_python_error(&err) }};"
+            );
+        }
         if err_checks.is_empty() {
             let _ = writeln!(out, "                        failed += 1;");
             let _ = writeln!(
@@ -2015,9 +2034,7 @@ fn sync_generated_tests(
     source.push_str(COMMON_HELPERS);
     if uses_error_check {
         source.push_str(ERROR_HELPERS);
-        if manifest.language == Lang::Python
-            && cases.iter().any(|case| case["error"]["$error"].is_object())
-        {
+        if manifest.language == Lang::Python {
             source.push_str(include_str!("batch_python_error.rs.in"));
         }
         if manifest.language == Lang::Go {
@@ -2220,7 +2237,7 @@ fn run_with(
         if let Some(py) = pyo3_python.as_deref() {
             cmd.env("PYO3_PYTHON", py);
         }
-        let _sources = (manifest.language == Lang::Python && manifest.messages)
+        let _sources = (manifest.language == Lang::Python)
             .then(|| crate::harness_py::batch_error_driver(&mut cmd, crate_dir, &manifest))
             .transpose()?;
         let output =
@@ -3793,19 +3810,18 @@ mod tests {
     fn custom_python_batches_preserve_structured_exception_arguments() {
         let wanted = r#"{"$error":{"type":"ValueError","message":"('negative', -2)","args":["negative",-2]}}"#;
         let payload = wanted.replace("('negative', -2)", "negative");
-        let replay = |err: &str| {
-            assert_eq!(err, payload);
-            serde_json::from_str(wanted).ok()
-        };
-        assert!(python_error_matches(&payload, wanted, true, false, replay));
+        let rendered: Value = serde_json::from_str(wanted).unwrap();
+        assert!(python_error_matches(Some(&rendered), wanted, true, false));
         assert!(!python_error_matches(
-            &payload, &payload, true, false, replay
+            Some(&rendered),
+            &payload,
+            true,
+            false
         ));
-        assert!(!python_error_matches(&payload, wanted, true, false, |_| {
-            None
-        }));
+        assert!(!python_error_matches(None, wanted, false, false));
         let matches = |got: &str, want: &str, sort: bool| {
-            python_error_matches(got, want, false, sort, |_| panic!("unneeded replay"))
+            let got = serde_json::from_str(got).unwrap_or_else(|_| json!(got));
+            python_error_matches(Some(&got), want, false, sort)
         };
         for other in [
             "TypeError: wrong".into(),
@@ -3817,7 +3833,7 @@ mod tests {
         ] {
             assert!(!matches(&other, wanted, false), "{other}");
         }
-        let builtin = wanted.replace("ValueError", "builtins.TypeError");
+        let builtin = wanted.replace("ValueError", "TypeError");
         let custom = wanted.replace("ValueError", "domain.TypeError");
         assert!(!matches(&builtin, &custom, false));
         assert!(!matches(&custom, &builtin, false));
@@ -3826,6 +3842,26 @@ mod tests {
         assert!(!matches(&ordered, &reversed, false));
         assert!(matches(&ordered, &reversed, true));
         assert!(matches(&payload, wanted, false));
+        assert!(matches("TypeError: other", r#""TypeError: bad""#, false));
+        let approved: Value = serde_json::from_str(&ordered).unwrap();
+        assert_eq!(
+            listed_error(&json!({"error":approved}), Lang::Python),
+            Some(ExpectedError::Python {
+                error: ordered.clone(),
+                messages: true,
+                sort_keys: false
+            })
+        );
+        assert!(!python_error_matches(
+            Some(&approved),
+            &reversed,
+            true,
+            false
+        ));
+        assert_eq!(
+            listed_error(&json!({"error":approved,"stdout":"extra"}), Lang::Python),
+            None
+        );
     }
 
     #[test]

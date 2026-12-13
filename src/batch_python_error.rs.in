@@ -1,65 +1,38 @@
-/// Match a structured Python error returned by a custom batch port. A scalar
-/// "ValueError: ..." cannot reproduce the recorded constructor arguments.
+/// Compare what the Python binding actually raised, regardless of whether
+/// the port supplied plain text or a structured payload. The scalar driver's
+/// argument extraction allowance cannot apply to a custom Rust index.
 fn python_error_matches(
-    err: &str,
+    actual: Option<&serde_json::Value>,
     wanted: &str,
     messages: bool,
     sort_keys: bool,
-    replay: impl FnOnce(&str) -> Option<serde_json::Value>,
 ) -> bool {
-    let (Ok(got), Ok(want)) = (
-        serde_json::from_str::<serde_json::Value>(err),
-        serde_json::from_str::<serde_json::Value>(wanted),
-    ) else {
+    use serde_json::Value;
+    let (Some(got), Ok(want)) = (actual, serde_json::from_str::<Value>(wanted)) else {
         return false;
     };
-    let got = &got["$error"];
-    let want = &want["$error"];
-    let Some(kind) = got["type"].as_str() else {
-        return false;
-    };
-    // Only builtins have a canonical bare spelling. Two unrelated modules may
-    // declare different classes with the same name, including TypeError.
-    fn canonical(value: &str) -> &str {
-        value.strip_prefix("builtins.").unwrap_or(value)
-    }
-    let Some(wanted_kind) = want["type"].as_str() else {
-        return false;
-    };
-    if canonical(kind) != canonical(wanted_kind)
-        || !got
-            .get("message")
-            .is_some_and(|message| message.is_string() || message.is_object())
-        || got.get("args").is_some_and(|args| !args.is_array())
-        || got.get("args").is_some() != want.get("args").is_some()
-    {
-        return false;
-    }
-    let same = |field: &str| {
+    let same = |a: &Value, b: &Value| {
         if sort_keys {
-            got[field] == want[field]
+            a == b
         } else {
             // Value equality ignores object key order even with preserve_order.
             matches!(
-                (serde_json::to_vec(&got[field]), serde_json::to_vec(&want[field])),
+                (serde_json::to_vec(a), serde_json::to_vec(b)),
                 (Ok(a), Ok(b)) if a == b
             )
         }
     };
-    if !same("args") {
-        return false;
+    if messages {
+        return same(got, &want);
     }
-    if !messages || got.get("args").is_none() {
-        return !messages || same("message");
+    fn kind(error: &Value) -> Option<&str> {
+        error["$error"]["type"]
+            .as_str()
+            .or_else(|| error.as_str()?.split_once(':').map(|(name, _)| name))
     }
-    // When args are present, the wrapper constructs the exception from
-    // them. Only Python can render its actual text (including custom __str__).
-    let Some(rendered) = replay(err) else {
-        return false;
-    };
-    let actual = &rendered["$error"];
-    actual["type"].as_str().map(canonical) == Some(canonical(wanted_kind))
-        && actual["message"] == want["message"]
+    kind(got).is_some()
+        && kind(got) == kind(&want)
+        && same(&got["$error"]["args"], &want["$error"]["args"])
 }
 
 /// Keep one interpreter per test thread and close its input on drop so it

@@ -22,7 +22,9 @@ shows how 504 extra inputs caught 63 mismatches in a deliberately changed port.
   Go packages now consider sibling files, build constraints and defined types.
   Re-record Python exceptions to distinguish classes in different modules and
   compare arguments that were recorded separately. Use qualified names for
-  custom exceptions. Old text-only records lack those details.
+  custom exceptions. Refresh and rebuild generated Python bridges for the new
+  replay helper. Re-record `OSError` cases to include filenames. Old text-only
+  records lack those details.
 
 ### Contributor fixes
 
