@@ -105,3 +105,57 @@ fn record(root: &Path, module: &str) -> anyhow::Result<()> {
     assert_eq!(recording.errors, 0);
     Ok(())
 }
+
+#[test]
+fn go_file_scope_uses_siblings_and_force_names_skipped_sources() {
+    use rust_anything::{
+        analyze::{Scope, analyze_scoped},
+        lang::Lang,
+    };
+    let dir = std::env::temp_dir().join(format!("ra-go-scope-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("go.mod"), "module example.com/demo\n\ngo 1.21\n").unwrap();
+    std::fs::write(
+        dir.join("api.go"),
+        "package p\nfunc Echo(x ID) ID {return x}\nfunc Keep() int {return 1}",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("types.go"),
+        "package p\ntype ID string\nfunc Other() int {return 3}",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("ignore.go"),
+        "//go:build ignore\n\npackage p\ntype ID int",
+    )
+    .unwrap();
+    let scope = Scope {
+        include: vec!["api.go".into()],
+        ..Scope::default()
+    };
+    let report = analyze_scoped(&dir, Some(Lang::Go), &scope).unwrap();
+    assert_eq!(report.units[0].files, ["api.go"]);
+    assert_eq!(report.units[0].bridgeable, 2);
+    std::fs::write(dir.join("types.go"), [0xff, 0xfe, 0xff]).unwrap();
+    let mut opts = bridge::Options {
+        root: &dir,
+        unit: "api.go",
+        kind: None,
+        out: Some(dir.join("port")),
+        name: Some("demo-rs".into()),
+        force: false,
+        keep: vec![],
+        lang: Some(Lang::Go),
+        batch: vec![],
+        as_json: vec![],
+        allocator: Default::default(),
+    };
+    assert!(bridge::bridge(&opts).is_err());
+    opts.force = true;
+    let outcome = bridge::bridge(&opts).unwrap();
+    assert_eq!(outcome.exports, ["Keep"]);
+    assert!(outcome.notes.iter().any(|s| s.contains("types.go")));
+    let _ = std::fs::remove_dir_all(&dir);
+}

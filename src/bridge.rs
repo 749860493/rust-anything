@@ -2877,28 +2877,38 @@ pub fn bridge_as(opts: &Options, batch_flag: &str) -> Result<Outcome> {
         crate::lang::csharp::UnitAliasCollisions::default()
     };
     // A Go package shares its types across files, so every file is read with its siblings.
-    let go_package_texts: Vec<(String, String)> = if lang == crate::lang::Lang::Go {
-        unit.files
-            .iter()
-            .filter(|f| f.ends_with(".go"))
-            .filter_map(|f| {
-                std::fs::read_to_string(root.join(f))
-                    .ok()
-                    .map(|text| (f.clone(), crate::recording::strip_enable_blocks(text)))
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let mut go_package_texts = std::collections::BTreeMap::new();
+    let mut skipped_go = Vec::new();
+    if lang == crate::lang::Lang::Go {
+        for file in &unit.files {
+            match std::fs::read_to_string(root.join(file)) {
+                Ok(text) => {
+                    go_package_texts.insert(file, crate::recording::strip_enable_blocks(text));
+                }
+                Err(e) if opts.force => {
+                    skipped_go.push(format!("Skipped Go source `{file}` under --force: {e}"))
+                }
+                Err(e) => return Err(e).with_context(|| format!("reading {file}")),
+            }
+        }
+    }
     // The files of a unit share barrels and workspace packages: parse each once.
     let mut type_cache = TypeCache::default();
     for file in &unit.files {
         if file.ends_with(".vue") || file.ends_with(".svelte") || file.ends_with(".astro") {
             continue;
         }
-        let text = crate::recording::strip_enable_blocks(
-            std::fs::read_to_string(root.join(file)).with_context(|| format!("reading {file}"))?,
-        );
+        let text = if lang == crate::lang::Lang::Go {
+            let Some(text) = go_package_texts.get(file) else {
+                continue;
+            };
+            text.clone()
+        } else {
+            crate::recording::strip_enable_blocks(
+                std::fs::read_to_string(root.join(file))
+                    .with_context(|| format!("reading {file}"))?,
+            )
+        };
         if lang != crate::lang::Lang::Ts {
             let (functions, foreign_classes) = if lang == crate::lang::Lang::Csharp {
                 (
@@ -2915,7 +2925,7 @@ pub fn bridge_as(opts: &Options, batch_flag: &str) -> Result<Outcome> {
                 let others: Vec<&str> = go_package_texts
                     .iter()
                     .filter(|(path, _)| {
-                        path != file && path.rsplit_once('/').map_or("", |(d, _)| d) == dir
+                        **path != file && path.rsplit_once('/').map_or("", |(d, _)| d) == dir
                     })
                     .map(|(_, text)| text.as_str())
                     .collect();
@@ -3219,8 +3229,9 @@ pub fn bridge_as(opts: &Options, batch_flag: &str) -> Result<Outcome> {
             .map(|outcome| with_parse_warning(outcome, unit.parse_errors));
     }
     if kind == Kind::Ffi {
-        return bridge_ffi(&manifest, &on_disk, &crate_dir, &js_only)
-            .map(|outcome| with_parse_warning(outcome, unit.parse_errors));
+        let mut outcome = bridge_ffi(&manifest, &on_disk, &crate_dir, &js_only)?;
+        outcome.notes.extend(skipped_go);
+        return Ok(with_parse_warning(outcome, unit.parse_errors));
     }
     let port = codegen::port_rs(&manifest);
     let fns = codegen::parse_port(&port);

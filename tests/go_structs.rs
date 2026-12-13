@@ -76,11 +76,75 @@ fn discover_skips_a_file_the_host_cannot_build() {
         paths.contains(&"linux.go"),
         "a plain `linux.go` name is not a build suffix: {paths:?}"
     );
-    assert!(!paths.contains(&"win_windows.go"), "{paths:?}");
+    assert_eq!(
+        paths.contains(&"win_windows.go"),
+        std::env::var("GOOS").map_or(cfg!(windows), |os| os == "windows"),
+        "{paths:?}"
+    );
     assert!(!paths.contains(&"gen.go"), "{paths:?}");
     assert_eq!(
         rust_anything::lang::go::host_applies("x.go", "//go:build linux\npackage x\n"),
-        std::env::consts::OS == "linux"
+        matches!(
+            std::env::var("GOOS")
+                .as_deref()
+                .unwrap_or(std::env::consts::OS),
+            "linux" | "android"
+        )
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn header_constraints_only_match_real_directives() {
+    use rust_anything::lang::go::host_applies;
+    assert!(host_applies("x.go", "/*\n//go:build ignore\n*/\npackage p"));
+    assert!(!host_applies("x.go", "//go:build\tignore\npackage p"));
+    assert!(host_applies("x.go", "// +build ignore\npackage p"));
+    assert!(!host_applies("x.go", "// +build ignore\n\npackage p"));
+    assert!(!host_applies("x.go", "//go:build go1.999\n\npackage p"));
+    assert_ne!(
+        host_applies("x.go", "//go:build cgo\npackage p"),
+        host_applies("x.go", "//go:build !cgo\npackage p")
+    );
+}
+
+#[test]
+fn named_containers_resolve_before_wire_and_effect_checks() {
+    let code = r#"package p
+type Base = string
+type Z Base
+type A []Z
+type M map[string]A
+type Count uint64
+type Bytes []byte
+type Cycle []Cycle
+func Set(a A) { a[0]="x" }
+func Echo(m M) M { return m }
+func Read(b Bytes) int { return len(b) }
+func Size(c Count) Count { return c }
+func CycleSize(c Cycle) int { return len(c) }
+"#;
+    let out = rust_anything::lang::go::exports("api.go", code);
+    assert_eq!(out[0].params[0].ts_type, "string[]");
+    assert_eq!(out[0].mutates, ["a"]);
+    assert_eq!(out[1].returns, "Record<string, string[]>");
+    assert_eq!(out[1].params[0].native_type.as_deref(), Some("M"));
+    for (f, reason) in out[2..]
+        .iter()
+        .zip(["base64", "unsigned", "refers to itself"])
+    {
+        assert!(f.blocker.as_deref().unwrap_or("").contains(reason), "{f:?}");
+    }
+}
+
+#[test]
+fn a_space_after_the_tag_colon_is_not_a_json_tag() {
+    let src = r#"package p
+type S struct { N int `json: "value"` }
+func Read(s S) int {return s.N}
+"#;
+    assert_eq!(
+        rust_anything::lang::go::struct_fields(&[src.into()], "S").unwrap()[0].2,
+        "N"
+    );
 }

@@ -98,23 +98,73 @@ const GOARCH: &[&str] = &[
     "ppc64le", "riscv64", "s390x", "wasm",
 ];
 
-fn host_goos() -> &'static str {
-    match std::env::consts::OS {
-        "macos" => "darwin",
-        other => other,
-    }
+/// Cache the original toolchain's target, release and cgo default. No package is
+/// loaded or built to inspect the target. Continue to analyze when Go is absent.
+struct BuildTarget {
+    os: String,
+    arch: String,
+    minor: Option<u32>,
+    cgo: bool,
 }
 
-fn host_goarch() -> &'static str {
-    match std::env::consts::ARCH {
-        "x86_64" => "amd64",
-        "x86" => "386",
-        "aarch64" => "arm64",
-        "loongarch64" => "loong64",
-        "powerpc64" => "ppc64",
-        other => other,
+impl BuildTarget {
+    fn local() -> Self {
+        let mut go = std::process::Command::new("go");
+        go.env("GOWORK", "off")
+            .env("GOFLAGS", "-mod=mod")
+            .env("GOTOOLCHAIN", "local")
+            .args(["env", "-json", "GOOS", "GOARCH", "GOVERSION", "CGO_ENABLED"]);
+        let env: serde_json::Value = crate::process::output(&mut go, crate::process::QUICK)
+            .ok()
+            .filter(|output| output.success())
+            .and_then(|output| serde_json::from_str(&output.stdout_text()).ok())
+            .unwrap_or_default();
+        let setting = |key: &str, fallback: &str| {
+            env[key]
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| std::env::var(key).ok().filter(|s| !s.is_empty()))
+                .unwrap_or_else(|| fallback.to_owned())
+        };
+        let os = setting(
+            "GOOS",
+            match std::env::consts::OS {
+                "macos" => "darwin",
+                other => other,
+            },
+        );
+        let arch = setting(
+            "GOARCH",
+            match std::env::consts::ARCH {
+                "x86_64" => "amd64",
+                "x86" => "386",
+                "aarch64" => "arm64",
+                "loongarch64" => "loong64",
+                "powerpc64" => "ppc64",
+                other => other,
+            },
+        );
+        let minor = env["GOVERSION"]
+            .as_str()
+            .and_then(|v| v.split_once("go1."))
+            .and_then(|(_, v)| v.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok());
+        Self {
+            os,
+            arch,
+            minor,
+            cgo: setting("CGO_ENABLED", "0") == "1",
+        }
+    }
+
+    fn matches_os(&self, os: &str) -> bool {
+        os == self.os
+            || matches!(
+                (os, self.os.as_str()),
+                ("linux", "android") | ("darwin", "ios") | ("solaris", "illumos")
+            )
     }
 }
+static TARGET: std::sync::LazyLock<BuildTarget> = std::sync::LazyLock::new(BuildTarget::local);
 
 fn is_unix_goos(os: &str) -> bool {
     matches!(
@@ -134,23 +184,21 @@ fn is_unix_goos(os: &str) -> bool {
     )
 }
 
-/// Whether a `//go:build` tag is satisfied on this host. An unknown tag is false, as the go
-/// tool treats it; `cgo` is false because the generated port uses cgo itself only on the other
-/// side of the wire, and `go1.N` is assumed satisfied because the toolchain is current.
 fn tag_on(tag: &str) -> bool {
-    if tag == host_goos() || tag == host_goarch() || (tag == "linux" && host_goos() == "android") {
-        return true;
+    match tag {
+        "unix" => is_unix_goos(&TARGET.os),
+        "gc" => true,
+        "cgo" => TARGET.cgo,
+        _ => {
+            TARGET.matches_os(tag)
+                || tag == TARGET.arch
+                || tag
+                    .strip_prefix("go1.")
+                    .and_then(|n| n.parse::<u32>().ok())
+                    .zip(TARGET.minor)
+                    .is_some_and(|(wanted, installed)| wanted <= installed)
+        }
     }
-    if tag == "unix" {
-        return is_unix_goos(host_goos());
-    }
-    if tag == "gc" {
-        return true;
-    }
-    if let Some(rest) = tag.strip_prefix("go1.") {
-        return !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit());
-    }
-    false
 }
 
 /// A tiny evaluator for a `//go:build` expression: `!`, `&&`, `||`, parentheses and tags.
@@ -245,16 +293,16 @@ fn file_suffix_holds(name: &str) -> bool {
     if parts.len() >= 3 {
         let n = parts.len();
         if GOOS.contains(&parts[n - 2]) && GOARCH.contains(&parts[n - 1]) {
-            return parts[n - 2] == host_goos() && parts[n - 1] == host_goarch();
+            return TARGET.matches_os(parts[n - 2]) && parts[n - 1] == TARGET.arch;
         }
     }
     if parts.len() >= 2 {
         let last = parts[parts.len() - 1];
         if GOOS.contains(&last) {
-            return last == host_goos();
+            return TARGET.matches_os(last);
         }
         if GOARCH.contains(&last) {
-            return last == host_goarch();
+            return last == TARGET.arch;
         }
     }
     true
@@ -264,31 +312,59 @@ fn file_suffix_holds(name: &str) -> bool {
 /// `//go:build` (or old `// +build`) lines before the package clause. A file that the host
 /// cannot build is not a unit, and must not be offered as one.
 pub fn host_applies(name: &str, source: &str) -> bool {
-    if !file_suffix_holds(name) {
+    if name.starts_with(['_', '.']) || !file_suffix_holds(name) {
         return false;
     }
-    let mut go_build = None;
-    let mut plus_build: Vec<&str> = Vec::new();
-    for line in source.lines() {
-        let line = line.trim();
-        if line == "package" || line.starts_with("package ") {
-            break;
+    let mut block = false;
+    let mut plus_build = Vec::new();
+    let mut eligible = 0;
+    let mut modern = None;
+    // A legacy constraint needs a blank line before package documentation.
+    // A block comment can contain examples that look exactly like directives.
+    for raw in super::without_bom(source).lines() {
+        let mut line = raw.trim();
+        if !block && line.is_empty() {
+            eligible = plus_build.len();
         }
-        if let Some(expr) = line.strip_prefix("//go:build ") {
-            go_build = Some(expr.trim());
-            break;
+        loop {
+            if block {
+                let Some((_, rest)) = line.split_once("*/") else {
+                    break;
+                };
+                block = false;
+                line = rest.trim_start();
+            } else if let Some(rest) = line.strip_prefix("/*") {
+                block = true;
+                line = rest;
+            } else {
+                break;
+            }
         }
-        if let Some(expr) = line.strip_prefix("// +build ") {
+        if block || line.is_empty() {
+            continue;
+        }
+        let Some(comment) = line.strip_prefix("//") else {
+            break;
+        };
+        if let Some(expr) = comment
+            .strip_prefix("go:build")
+            .filter(|s| s.starts_with(char::is_whitespace))
+        {
+            if modern.replace(expr.trim()).is_some() {
+                return false;
+            }
+        } else if let Some(expr) = comment
+            .trim_start()
+            .strip_prefix("+build")
+            .filter(|s| s.starts_with(char::is_whitespace))
+        {
             plus_build.push(expr.trim());
         }
     }
-    if let Some(expr) = go_build {
-        return build_expr_holds(expr);
-    }
-    if !plus_build.is_empty() {
-        return legacy_build_holds(&plus_build);
-    }
-    true
+    modern.map_or_else(
+        || legacy_build_holds(&plus_build[..eligible]),
+        build_expr_holds,
+    )
 }
 
 pub fn discover(root: &Path) -> Result<Workspace> {
@@ -622,7 +698,7 @@ fn struct_tag_value<'a>(tag: &'a str, key: &str) -> Option<&'a str> {
         if name.is_empty() || name.contains(char::is_whitespace) || name.contains('"') {
             return None;
         }
-        let after = rest[colon + 1..].trim_start();
+        let after = &rest[colon + 1..];
         let body = after.strip_prefix('"')?;
         let mut escaped = false;
         let mut close = None;
@@ -791,56 +867,50 @@ fn collect_structs(out: &mut Structs, defined: &mut Defined, root: Node, source:
 
 /// Turns the defined types into wire types: a chain of names is followed to the type that
 /// crosses, a cycle and a type the wire cannot carry get a reason that names the underlying type.
-fn resolve_defined(out: &mut Structs, defined: &Defined) {
-    let mut names: Vec<&String> = defined.keys().collect();
-    names.sort();
-    for name in names {
-        if out.contains_key(name.as_str()) {
-            continue;
-        }
-        let mut chain = vec![name.clone()];
-        let mut current = name.clone();
-        let mut underlying = String::new();
-        let mut failure = None;
-        loop {
-            match defined.get(&current) {
-                Some(Ok(text)) => {
-                    let next = text.trim();
-                    if defined.contains_key(next) {
-                        if chain.iter().any(|c| c == next) {
-                            chain.push(next.to_string());
-                            failure = Some(format!(
-                                "uses the type `{name}`, a defined type that refers to itself: {}",
-                                chain.join(" -> ")
-                            ));
-                            break;
-                        }
-                        chain.push(next.to_string());
-                        current = next.to_string();
-                        continue;
-                    }
-                    underlying = next.to_string();
-                    break;
-                }
-                Some(Err(reason)) => {
-                    failure = Some(format!("uses the type `{name}`, which {reason}"));
-                    break;
-                }
-                None => {
-                    failure = Some(format!(
-                        "uses the type `{name}`, which is not declared in this package"
-                    ));
-                    break;
-                }
-            }
-        }
-        let value = match failure {
-            Some(reason) => Err(reason),
-            None => nested_go_to_ts(&underlying, out).map_err(|reason| {
-                format!("uses the type `{name}`, a defined type of `{underlying}`: {reason}")
-            }),
-        };
-        out.insert(name.clone(), value);
+fn resolve_defined(out: &mut Structs, defined: &Defined, aliases: &[super::TypeAlias]) {
+    // The alias expander already follows names within maps and slices and guards
+    // cycles and exponential expansion. Use it only for the wire representation.
+    let mut wire = aliases.to_vec();
+    wire.extend(defined.iter().filter_map(|(name, ty)| {
+        Some(super::TypeAlias {
+            name: name.clone(),
+            target: ty.as_ref().ok()?.clone(),
+            generic: false,
+        })
+    }));
+    for (name, decl) in defined {
+        let value = decl
+            .as_ref()
+            .map_err(|why| format!("uses the type `{name}`, which {why}"))
+            .and_then(|_| {
+                super::resolve_type_aliases(name, &wire).map_err(|why| {
+                    let why = why
+                        .strip_prefix("type alias cycle: ")
+                        .map_or_else(|| why.clone(), |chain| format!("refers to itself: {chain}"));
+                    format!("uses the type `{name}`, which {why}")
+                })
+            })
+            .and_then(|resolved| {
+                let underlying = resolved.text.trim();
+                let leaf = underlying.rsplit(']').next().unwrap_or(underlying).trim();
+                let reason = if matches!(leaf, "byte" | "uint8")
+                    && underlying.trim_end_matches(leaf).trim_end().ends_with("[]")
+                {
+                    "a byte slice crosses as base64".to_owned()
+                } else if matches!(leaf, "uint" | "uint64" | "uintptr") {
+                    "the signed wire integer cannot represent its full unsigned range".to_owned()
+                } else {
+                    return nested_go_to_ts(underlying, out).map_err(|reason| {
+                        format!(
+                            "uses the type `{name}`, a defined type of `{underlying}`: {reason}"
+                        )
+                    });
+                };
+                Err(format!(
+                    "uses the type `{name}`, a defined type of `{underlying}`: {reason}"
+                ))
+            });
+        insert_struct(out, name.clone(), value);
     }
 }
 
@@ -1024,7 +1094,7 @@ pub fn exports_with_sources(path: &str, source: &str, others: &[&str]) -> Vec<Ex
             }
         }
     }
-    resolve_defined(&mut structs, &defined);
+    resolve_defined(&mut structs, &defined, &aliases);
     let mut out = Vec::new();
     for node in named_children(root) {
         if node.kind() != "function_declaration" {
