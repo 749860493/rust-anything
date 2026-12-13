@@ -2392,7 +2392,12 @@ mod tests {
             .split("\n- **")
             .next()
             .expect("the Status bullet is not empty");
-        for status in [Status::Ready, Status::Caution, Status::Blocked, Status::Keep] {
+        for status in [
+            Status::Ready,
+            Status::Caution,
+            Status::Blocked,
+            Status::Keep,
+        ] {
             let label = format!("`{}`", status.label());
             assert!(
                 bullet.contains(&label),

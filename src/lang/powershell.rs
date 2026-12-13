@@ -23,131 +23,61 @@ pub(crate) const SKIP_DIRS: &[&str] = &["node_modules", "target", "bin", "obj", 
 
 // ---- discovery -------------------------------------------------------------------------------
 
-/// PowerShell source with comments removed: `#` to the end of the line outside a
-/// quoted string, and `<# ... #>` blocks. Newlines are kept so line positions survive.
-fn without_comments(text: &str) -> String {
-    #[derive(Clone, Copy, PartialEq)]
-    enum State {
-        Code,
-        Single,
-        Double,
-        Block,
+/// Read only the manifest's RequiredModules entry. Using the parser keeps comments,
+/// here-strings, and even a sample assignment in Description out of the result.
+fn required_modules(source: &str) -> Vec<String> {
+    // The grammar expects ASCII delimiters and LF/CRLF. PowerShell also accepts
+    // typographic quotation marks and old manifests with CR-only line endings.
+    let mut source = super::without_bom(source)
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace(['‘', '’', '‚', '‛'], "'")
+        .replace(['“', '”', '„'], "\"");
+    if !source.contains("@{") {
+        // A fragment consisting only of manifest entries.
+        source = format!("@{{\n{source}\n}}");
     }
-    let mut out = String::with_capacity(text.len());
-    let mut state = State::Code;
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        match state {
-            State::Code => match c {
-                '#' => {
-                    for n in chars.by_ref() {
-                        if matches!(n, '\n' | '\r') {
-                            out.push(n);
-                            break;
-                        }
-                    }
-                }
-                '<' if chars.peek() == Some(&'#') => {
-                    chars.next();
-                    state = State::Block;
-                }
-                '\'' => {
-                    out.push(c);
-                    state = State::Single;
-                }
-                '"' => {
-                    out.push(c);
-                    state = State::Double;
-                }
-                _ => out.push(c),
-            },
-            State::Single => {
-                out.push(c);
-                if c == '\'' {
-                    if chars.peek() == Some(&'\'') {
-                        out.push(chars.next().expect("peeked"));
-                    } else {
-                        state = State::Code;
-                    }
-                }
-            }
-            State::Double => {
-                out.push(c);
-                match c {
-                    '`' => {
-                        if let Some(n) = chars.next() {
-                            out.push(n);
-                        }
-                    }
-                    '"' => {
-                        if chars.peek() == Some(&'"') {
-                            out.push(chars.next().expect("peeked"));
-                        } else {
-                            state = State::Code;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            State::Block => {
-                if c == '#' && chars.peek() == Some(&'>') {
-                    chars.next();
-                    state = State::Code;
-                } else if matches!(c, '\n' | '\r') {
-                    out.push(c);
-                }
-            }
+    let Some(tree) = syntax::parse(&language(), &source) else {
+        return Vec::new();
+    };
+    let mut body = None;
+    syntax::walk(tree.root_node(), |n| {
+        if body.is_none() && n.kind() == "hash_literal_body" {
+            body = Some(n);
         }
-    }
-    out
-}
-
-/// The module names a `.psd1` manifest lists under `RequiredModules`, as plain names or
-/// `@{ ModuleName = 'x'; ... }` entries.
-fn required_modules(text: &str) -> Vec<String> {
-    let text = without_comments(&super::without_bom(text));
-    static ENTRY: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let entry = ENTRY.get_or_init(|| {
-        regex::Regex::new(r#"(?i)ModuleName\s*=\s*['"]([^'"]+)['"]|['"]([^'"]+)['"]"#)
-            .expect("valid regex")
     });
-    let lower = text.to_ascii_lowercase();
-    let Some(start) = lower.find("requiredmodules") else {
+    let key_is = |entry: Node, key: &str| {
+        entry.kind() == "hash_entry"
+            && named_children(entry).into_iter().any(|n| {
+                n.kind() == "key_expression"
+                    && text(n, &source)
+                        .trim()
+                        .trim_matches(['\'', '"'])
+                        .eq_ignore_ascii_case(key)
+            })
+    };
+    let Some(required) = body.and_then(|b| {
+        named_children(b)
+            .into_iter()
+            .find(|&e| key_is(e, "RequiredModules"))
+    }) else {
         return Vec::new();
     };
-    let rest = &text[start..];
-    let Some(open) = rest.find(['(', '\'', '"', '@']) else {
-        return Vec::new();
-    };
-    let mut depth = 0i32;
-    let mut end = rest.len();
-    for (i, c) in rest[open..].char_indices() {
-        match c {
-            '(' | '{' => depth += 1,
-            ')' | '}' => depth -= 1,
-            '\n' | '\r' if depth <= 0 => {
-                end = open + i;
-                break;
-            }
-            _ => {}
-        }
-        if depth < 0 {
-            end = open + i;
-            break;
-        }
-    }
-    let body = &rest[open..end];
+    // An entry can be a quoted name or a module specification. In the latter
+    // case only ModuleName is a dependency, never a version or a GUID.
     let mut names = Vec::new();
-    for c in entry.captures_iter(body) {
-        if let Some(name) = c.get(1) {
-            names.push(name.as_str().to_string());
-        } else if let Some(name) = c.get(2)
-            && !body[..c.get(0).map_or(0, |m| m.start())]
-                .trim_end()
-                .to_ascii_lowercase()
-                .ends_with('=')
-        {
-            names.push(name.as_str().to_string());
+    let mut stack = vec![required];
+    while let Some(n) = stack.pop() {
+        match n.kind() {
+            "key_expression" | "comment" => continue,
+            "hash_entry" if n != required && !key_is(n, "ModuleName") => continue,
+            "string_literal" => {
+                let name = text(n, &source).trim_matches(['\'', '"']);
+                if !name.is_empty() {
+                    names.push(name.to_owned());
+                }
+            }
+            _ => stack.extend(named_children(n).into_iter().rev()),
         }
     }
     names.dedup();
@@ -1274,6 +1204,26 @@ mod tests {
             "comment scan took {:?}",
             start.elapsed()
         );
+    }
+
+    #[test]
+    fn required_modules_ignores_quoted_examples_and_comments_after_here_strings() {
+        let text = r##"@{
+    Description = “Bob's module. RequiredModules = @('OldModule')”
+    Notes = @'
+It's useful.
+'@
+    Author = @"
+A "quote" and # inside.
+"@
+    PrivateData = @{ RequiredModules = @('Nested') }
+    'RequiredModules' = @(
+        'Pester',
+        # 'OldModule'
+        @{ ModuleName = 'P#S'; ModuleVersion = '5.0' }
+    )
+}"##;
+        assert_eq!(required_modules(text), ["Pester", "P#S"]);
     }
 
     fn local(spec: &str) -> Option<String> {
