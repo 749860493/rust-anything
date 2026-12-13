@@ -578,7 +578,11 @@ pub fn lib_rs(m: &Manifest, port: &str) -> String {
         }
         let from = base.addr();
         let at = target.addr();
-        Some(at.checked_sub(from).filter(|&offset| offset <= len))
+        // A real allocation cannot be usize::MAX bytes. Pass this slot
+        // through as an out-of-range offset. Leaving it alone is distinct
+        // from writing None, which explicitly clears the caller's pointer.
+        let offset = at.checked_sub(from).filter(|&offset| offset <= len);
+        Some(Some(offset.unwrap_or(usize::MAX)))
     }
 
     /// Points the pointer behind `slot` at `offset` bytes into `base` (`NULL` for `None`); a
@@ -592,7 +596,7 @@ pub fn lib_rs(m: &Manifest, port: &str) -> String {
         // SAFETY: as in `offset_in`.
         if let (Some(target), Some(offset)) = (unsafe { slot.as_mut() }, offset) {
             match offset {
-                Some(o) if o <= len => *target = base.wrapping_add(o).cast(),
+                Some(o) if o <= len && o != usize::MAX && !base.is_null() => *target = base.wrapping_add(o).cast(),
                 Some(_) => {}
                 None => *target = std::ptr::null(),
             }
@@ -714,17 +718,18 @@ pub fn lib_rs(m: &Manifest, port: &str) -> String {
                 .iter()
                 .map(|(name, base, len)| {
                     format!(
-                        "let mut {}_offset = crate::__rust_anything_c_abi::offset_in({name}, {base}, {len});\n    ",
-                        name.trim_start_matches("r#")
+                        "let {id}_offset_len = if {name}.is_null() {{ 0 }} else {{ {len} }};\n    \
+                         let mut {id}_offset = crate::__rust_anything_c_abi::offset_in({name}, {base}, {id}_offset_len);\n    ",
+                        id = name.trim_start_matches("r#")
                     )
                 })
                 .collect();
             let after: String = outptrs
                 .iter()
-                .map(|(name, base, len)| {
+                .map(|(name, base, _)| {
                     format!(
-                        "\n    crate::__rust_anything_c_abi::set_offset({name}, {base}, {len}, {}_offset);",
-                        name.trim_start_matches("r#")
+                        "\n    crate::__rust_anything_c_abi::set_offset({name}, {base}, {id}_offset_len, {id}_offset);",
+                        id = name.trim_start_matches("r#")
                     )
                 })
                 .collect();

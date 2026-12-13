@@ -537,6 +537,7 @@ fn project_types(
             bodies.remove(&name);
         }
         for (name, why) in reasons {
+            bodies.remove(&name);
             refused.entry(name).or_insert(why);
         }
     }
@@ -575,7 +576,10 @@ fn project_types(
         })
         .collect();
     for (name, target) in aliases {
-        if let Some(fields) = structs.get(&target).cloned() {
+        if let Some(why) = refused.get(&target).cloned() {
+            structs.remove(&name);
+            refused.insert(name, why);
+        } else if let Some(fields) = structs.get(&target).cloned() {
             structs.entry(name).or_insert(fields);
         }
     }
@@ -726,6 +730,9 @@ fn collect_structs(
                 return;
             }
             let name = text(declarator, source).to_string();
+            if let Some(tag) = ty.child_by_field_name("name") {
+                aliases.insert(name.clone(), format!("struct {}", text(tag, source)));
+            }
             if ty.child_by_field_name("body").is_some() {
                 if is_packed(node, source, &packed) || is_packed(ty, source, &packed) {
                     refuse_packed(refused, &name);
@@ -738,8 +745,6 @@ fn collect_structs(
                     }
                     None => opaque.push(name),
                 }
-            } else if let Some(tag) = ty.child_by_field_name("name") {
-                aliases.insert(name, format!("struct {}", text(tag, source)));
             }
         }
         _ => {}
@@ -781,6 +786,49 @@ fn refuse_packed(refused: &mut HashMap<String, String>, name: &str) {
     );
 }
 
+/// A stack entry records whether an earlier branch was certainly taken.
+/// Evaluate only constant conditions, without guessing values of build macros.
+#[derive(Default)]
+struct PreprocessorBranches {
+    inactive: bool,
+    stack: Vec<(bool, bool)>,
+}
+
+impl PreprocessorBranches {
+    fn enabled(&mut self, line: &str) -> bool {
+        let Some(directive) = line.trim_start().strip_prefix('#') else {
+            return !self.inactive;
+        };
+        let directive = directive.trim_start();
+        let (kind, expr) = directive.split_at(
+            directive
+                .find(|c: char| !c.is_ascii_alphabetic())
+                .unwrap_or(directive.len()),
+        );
+        let condition = match expr.trim() {
+            "0" | "(0)" => Some(false),
+            "1" | "(1)" => Some(true),
+            _ => None,
+        };
+        match kind {
+            "if" | "ifdef" | "ifndef" => {
+                self.stack.push((self.inactive, condition == Some(true)));
+                self.inactive |= condition == Some(false);
+            }
+            "elif" | "else" => {
+                if let Some((parent, taken)) = self.stack.last_mut() {
+                    self.inactive =
+                        *parent || *taken || (kind == "elif" && condition == Some(false));
+                    *taken |= kind == "else" || condition == Some(true);
+                }
+            }
+            "endif" => self.inactive = self.stack.pop().is_some_and(|(parent, _)| parent),
+            _ => {}
+        }
+        !self.inactive
+    }
+}
+
 /// Byte ranges where `#pragma pack` gives records a layout of their own: from the directive
 /// that sets a non-default alignment to the one that restores it.
 fn pragma_pack_ranges(source: &str) -> Vec<(usize, usize)> {
@@ -791,8 +839,13 @@ fn pragma_pack_ranges(source: &str) -> Vec<(usize, usize)> {
     let mut offset = 0usize;
     // Keep byte positions aligned with tree-sitter, including multi-line comments.
     let code = super::effects::blank(super::Lang::C, source);
+    let mut branches = PreprocessorBranches::default();
     for line in code.split_inclusive('\n') {
         let end = offset + line.len();
+        if !branches.enabled(line) {
+            offset = end;
+            continue;
+        }
         if let Some(inner) = line
             .trim_start()
             .strip_prefix('#')
@@ -933,6 +986,15 @@ fn root_name(node: Node, source: &str) -> Option<String> {
     }
 }
 
+fn integer_zero(literal: &str) -> bool {
+    let digits = literal.trim_end_matches(['u', 'U', 'l', 'L']);
+    let digits = ["0x", "0X", "0b", "0B"]
+        .iter()
+        .find_map(|p| digits.strip_prefix(p))
+        .unwrap_or(digits);
+    !digits.is_empty() && digits.bytes().all(|b| b == b'0')
+}
+
 fn is_null_pointer(mut node: Node, source: &str) -> bool {
     loop {
         let inner = match node.kind() {
@@ -941,7 +1003,8 @@ fn is_null_pointer(mut node: Node, source: &str) -> bool {
                 .into_iter()
                 .find(|n| n.kind() != "comment"),
             "null" | "null_pointer" => return true,
-            _ => return matches!(text(node, source), "0" | "NULL" | "nullptr"),
+            "number_literal" => return integer_zero(text(node, source)),
+            _ => return matches!(text(node, source), "NULL" | "nullptr"),
         };
         let Some(n) = inner else { return false };
         node = n;
@@ -1058,7 +1121,7 @@ fn outptr_write_reason(
         if left.kind() == "subscript_expression"
             && left
                 .child_by_field_name("index")
-                .is_none_or(|i| text(i, source) != "0")
+                .is_none_or(|i| !integer_zero(text(i, source)))
         {
             why = Some(format!("indexes beyond the single output pointer `{out}`"));
             return;
@@ -2195,6 +2258,48 @@ int same(struct T p) { struct T { int x; }; return p.x; }
         assert!(refused["struct S"].contains("different fields"));
         assert!(!bodies.contains_key("struct S"));
         assert_eq!(bodies["struct T"].len(), 1);
+    }
+
+    #[test]
+    fn disabled_pack_does_not_change_the_active_layout() {
+        let src = "#if 0\n#if 1\n#pragma pack(1)\n#endif\n#elif 0\n#pragma pack(2)\n#endif\nstruct S { int i; };";
+        assert!(pragma_pack_ranges(src).is_empty());
+        let src = "#if 0\n#else\n#pragma pack(1)\n#endif\n#if 1\n#else\n#pragma pack(pop)\n#endif\nstruct S { int i; };";
+        assert_eq!(pragma_pack_ranges(src)[0].1, src.len());
+    }
+
+    #[test]
+    fn out_pointer_accepts_integer_spelling_of_zero_only() {
+        for (index, blocked) in [
+            ("0u", false),
+            ("0x00UL", false),
+            ("00", false),
+            ("1L", true),
+            ("n", true),
+        ] {
+            let source =
+                format!("int f(const char *s, const char **out) {{ out[{index}] = s; return 0; }}");
+            assert_eq!(
+                exports("t.c", &source)[0].blocker.is_some(),
+                blocked,
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_alias_cannot_revive_a_layout_rejected_within_a_file() {
+        let dir = std::env::temp_dir().join(format!("ra-c-alias-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("first.h"), "struct S { int x; };").unwrap();
+        std::fs::write(dir.join("other.c"),"struct S { double y; }; typedef struct S Alias; void f(void) { struct S { int y; }; } typedef struct Good { int z; } Valid;").unwrap();
+        let (_, layouts, refused) = project_types(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(layouts.contains_key("Valid"));
+        for name in ["Alias", "struct S"] {
+            assert!(!layouts.contains_key(name));
+            assert!(refused[name].contains("different fields"));
+        }
     }
 
     #[test]

@@ -460,15 +460,29 @@ fn android_cfg(meta: &syn::Meta, abi: Abi) -> Option<bool> {
 }
 
 fn enabled_for(attrs: &[syn::Attribute], abi: Abi) -> bool {
-    attrs
-        .iter()
-        .filter(|attr| attr.path().is_ident("cfg"))
-        .all(|attr| {
-            attr.parse_args::<syn::Meta>()
+    // Unknown cfg_attr conditions cannot justify ignoring an entry point.
+    fn enabled(meta: &syn::Meta, abi: Abi) -> bool {
+        let syn::Meta::List(list) = meta else {
+            return true;
+        };
+        if list.path.is_ident("cfg") {
+            return list
+                .parse_args::<syn::Meta>()
                 .ok()
-                .and_then(|meta| android_cfg(&meta, abi))
-                != Some(false)
-        })
+                .and_then(|m| android_cfg(&m, abi))
+                != Some(false);
+        }
+        if list.path.is_ident("cfg_attr")
+            && let Ok(parts) = list.parse_args_with(
+                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+            )
+            && parts.first().and_then(|m| android_cfg(m, abi)) == Some(true)
+        {
+            return parts.iter().skip(1).all(|part| enabled(part, abi));
+        }
+        true
+    }
+    attrs.iter().all(|attr| enabled(&attr.meta, abi))
 }
 
 /// The JNI entry points `src/lib.rs` declares.
@@ -489,6 +503,9 @@ fn expected_symbols(crate_dir: &Path, abi: Abi) -> Result<Vec<String>> {
         }
 
         fn visit_item_fn(&mut self, function: &'ast syn::ItemFn) {
+            if !enabled_for(&function.attrs, self.abi) {
+                return;
+            }
             let sig = &function.sig;
             if sig
                 .abi
@@ -496,10 +513,10 @@ fn expected_symbols(crate_dir: &Path, abi: Abi) -> Result<Vec<String>> {
                 .and_then(|abi| abi.name.as_ref())
                 .is_some_and(|abi| abi.value() == "system")
                 && sig.ident.to_string().starts_with("Java_")
-                && enabled_for(&function.attrs, self.abi)
             {
                 self.names.push(sig.ident.to_string());
             }
+            syn::visit::visit_item_fn(self, function);
         }
     }
     let file = syn::parse_file(&lib).context("parsing src/lib.rs for JNI entry points")?;
@@ -747,16 +764,26 @@ mod tests {
             pub extern "system" fn Java_Wide() {}
             #[cfg(feature="unknown")]
             pub extern "system" fn Java_Unknown() {}
+            #[cfg_attr(target_arch="x86", cfg(any()))]
+            fn helper() { pub extern "system" fn Java_Inner() {} }
+            #[cfg_attr(feature="unknown", cfg(any()))]
+            pub extern "system" fn Java_Maybe() {}
         "#,
         )
         .unwrap();
         assert_eq!(
             expected_symbols(&dir, Abi::Arm64).unwrap(),
-            ["Java_A", "Java_Unknown", "Java_Wide"]
+            [
+                "Java_A",
+                "Java_Inner",
+                "Java_Maybe",
+                "Java_Unknown",
+                "Java_Wide"
+            ]
         );
         assert_eq!(
             expected_symbols(&dir, Abi::X86).unwrap(),
-            ["Java_Unknown", "Java_X"]
+            ["Java_Maybe", "Java_Unknown", "Java_X"]
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }

@@ -272,7 +272,11 @@ fn writable_slot_beyond_nul() {
     let base = backing.as_ptr();
     let mut slot = base.wrapping_add(8);
     let mut state = offset_in(&mut slot, base, 3);
-    assert_eq!(state, Some(None));
+    set_offset(&mut slot, base, 3, state);
+    assert_eq!(slot, base.wrapping_add(8), "unmodified slot changed");
+    set_offset(&mut slot, base, 3, Some(Some(2)));
+    assert_eq!(slot, base.wrapping_add(2));
+    slot = base.wrapping_add(8);
     set_offset(&mut slot, base, 3, Some(Some(4)));
     assert_eq!(slot, base.wrapping_add(8));
     *state.as_mut().unwrap() = None;
