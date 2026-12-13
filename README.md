@@ -92,6 +92,14 @@ A Rust front door can send a request back to the original program. That request 
 
 Prettier produced byte-identical output. ESLint matched stdout, stderr and exit codes. The final json-server binary served all 514 recorded HTTP requests without Node.
 
+[See a failed HTTP replay and the recovery](https://rustanything.ai/verify#replay).
+Changing one post title in a copy of the database leaves the status at 200. The verifier
+flags the response body at line 4, column 17. Restore the data and all 514 cases match,
+including 145 that expect a 4xx or 5xx response.
+[Run the check locally](demo/real-world/json-server-rs/README.md#check-the-verifier) or
+[inspect both JSON reports](website/content/replay-proof.json). This replay checks the
+recorded responses. The standalone build was verified separately.
+
 **Speed depends on the workload.** The Prettier CLI took 0.20 s versus 3.63 s on 59 repository files (**18×**). Most of that gain came from avoiding Node startup. In a separate warmed-up benchmark over 2,360 files, the median speedup per file was about **7×**. With 50 connections, json-server served 115,000 versus 19,700 `GET /posts` requests per second in one run.
 
 | Library | Matched / recorded | What the runs showed |

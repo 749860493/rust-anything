@@ -36,6 +36,11 @@ export default function LookupDemo() {
             Record a missing resource and a successful request. Replay both and compare the caller’s return value or
             error. Check redirects separately.
           </p>
+          <p className="mt-3">
+            <a className="underline underline-offset-4" href="/verify#replay">
+              See the free verifier catch a changed response in json-server
+            </a>
+          </p>
           <p className="mt-3 flex flex-wrap gap-4 underline-offset-4">
             <a className="underline" href="https://axios-http.com/docs/handling_errors">
               Axios errors

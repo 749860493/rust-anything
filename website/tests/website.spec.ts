@@ -161,7 +161,7 @@ test('mobile navigation keeps focus and a failed docs search can recover', async
   await expect(page.getByRole('option').first()).toHaveAttribute('href', '/pro')
 })
 
-test('plans and setup are usable without client JavaScript', async ({ browser, baseURL }) => {
+test('plans, setup and replay evidence are usable without client JavaScript', async ({ browser, baseURL }) => {
   const page = await browser.newPage({ baseURL, javaScriptEnabled: false })
   try {
     await page.goto('/pro')
@@ -173,6 +173,9 @@ test('plans and setup are usable without client JavaScript', async ({ browser, b
     await page.getByRole('link', { name: 'Set up Pro' }).click()
     await page.locator('main summary').filter({ hasText: 'VS Code' }).click()
     await expect(page.locator('details[open] code')).toContainText('mcpServers')
+    await page.goto('/verify#replay')
+    await page.locator('#replay summary').click()
+    await expect(page.locator('#replay details code')).toHaveText('python3 scripts/replay-proof.py')
   } finally {
     await page.close()
   }
@@ -197,3 +200,32 @@ for (const theme of ['light', 'dark']) {
     }
   })
 }
+
+for (const width of [320, 1360]) {
+  test(`inspect and reproduce the HTTP replay at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 850 })
+    await page.goto('/')
+    await page.getByRole('link', { name: 'See a failed HTTP replay and the fix' }).click()
+    await expect(page).toHaveURL(/\/verify#replay$/)
+    const proof = page.getByRole('figure', { name: 'What if one post changes?' })
+    await expect(proof).toContainText('GET /posts')
+    await expect(proof).toContainText('Body mismatch at line 4, column 17')
+    await expect(proof.locator('pre')).toContainText('"title": "a title"')
+    await expect(proof.locator('pre')).toContainText('"title": "a changed title"')
+    await expect(proof).toContainText('514/514 HTTP cases matched · 0 skipped')
+    await expect(proof).toContainText('145 cases expected a 4xx or 5xx response.')
+    await expect(proof).toContainText('This build did not report fallback.')
+    await expect(proof.getByRole('link', { name: 'Replay JSON' })).toHaveAttribute('href', /\/content\/replay-proof.json$/)
+    await proof.locator('summary').click()
+    await expect(proof.getByText('python3 scripts/replay-proof.py')).toBeVisible()
+    expect(await proof.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+    expect(await proof.locator('pre').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+  })
+}
+
+test('the illustrative Pro lookup links to a separate free verification example', async ({ page }) => {
+  await page.goto('/pro')
+  await page.getByText('How to verify the change').click()
+  await page.getByRole('link', { name: /See the free verifier catch/ }).click()
+  await expect(page.locator('#replay')).toBeInViewport()
+})
