@@ -132,13 +132,13 @@ rust-anything cases <crate>                    # what the recording holds: kinds
 ```
 
 - If the original has tests, record their calls too: `record <crate> --from-tests -- npx jest`
-  (TS/JS, any runner), `-- pytest` (Python) or `-- bundle exec rspec` (Ruby, any runner). Every
-  call the suite makes to the unit's exported functions becomes a case; the source is restored
-  afterwards. `--sandbox` isolates the original during recording (no network, read-only repo, CPU
-  limit), but does not combine with `--from-tests`. Use `--pin-clock` (`--no-pin-clock` to undo) on
-  TS/JS napi and Python crates when results depend on the clock or random numbers, and
-  `bridge --as-json <TYPE_PARAM>` on TS/JS units to bridge a generic data parameter as JSON instead
-  of keeping the export in TS.
+  (TS/JS, any runner), `-- pytest` (Python) or `-- bundle exec rspec` (Ruby, any runner). Calls the
+  suite makes to the unit's exported functions become cases (in Ruby, calls with non-data arguments
+  such as `Object.new` are skipped); the source is restored afterwards. `--sandbox` isolates the
+  original during recording (no network, read-only repo, CPU limit), but does not combine with
+  `--from-tests`. Use `--pin-clock` (`--no-pin-clock` to undo) on TS/JS napi and Python crates when
+  results depend on the clock or random numbers, and `bridge --as-json <TYPE_PARAM>` on TS/JS units
+  to bridge a generic data parameter as JSON instead of keeping the export in TS.
 - Add real-world inputs with `--inputs inputs.jsonl` (`{"fn": name, "args": [...]}` per line; a file of your own, not the recording) when
   the generated ones cannot reach the interesting paths (structured arguments, domain strings).
   A string argument there that holds JSON or base64 JSON gets cases with its inner values changed
@@ -339,9 +339,10 @@ refuses them and names what to do instead once `diff` passes (require or compile
 wrapper in place of the original; for PowerShell, `enable`).
 
 For TS/JS, Python and PowerShell, `rust-anything enable <crate>` switches a gated unit on in place
-instead: one marked block in the original files rebinds its functions to Rust for every caller
-(`--only <fn>` switches on selected exports; `--partial` switches on only the functions whose
-recorded cases all match and conflicts with `--only` and `--force`).
+instead: one marked block in the original files rebinds its functions to Rust for every caller. For
+TS/JS and Python, `--only <fn>` switches on selected exports and `--partial` switches on only the
+functions whose recorded cases all match (conflicts with `--only` and `--force`; PowerShell refuses
+subset enabling because dot-sourcing rebinds every function in the file).
 `rust-anything disable <crate>` removes it byte for byte; `RUST_ANYTHING_UNIT_<NAME>=original`
 runs the original for one run. Ask the user before enabling: it edits their source files.
 
