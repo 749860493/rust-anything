@@ -20,6 +20,8 @@ shows how 504 extra inputs caught 63 mismatches in a deliberately changed port.
   The detailed entries below describe the added evidence and counters.
 - Refresh generated bridges and re-record when source fingerprints change.
   Go packages now consider sibling files, build constraints and defined types.
+  Re-record Python exceptions to distinguish classes in different modules and
+  compare their constructor arguments. Old text-only records lack those details.
 
 ### Contributor fixes
 
