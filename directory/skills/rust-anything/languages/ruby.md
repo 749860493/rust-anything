@@ -3,9 +3,11 @@
 The bridge is a magnus extension that defines the same modules. Types come from YARD tags
 (`@param name [String, nil]`); an untagged parameter takes its default's type, else `f64` when the
 body does arithmetic with it, else `serde_json::Value`. `*args`, `**options`, blocks and methods
-that `yield` stay in Ruby. Building the extension needs Ruby 3. Record calls from an existing test
-suite with `record <crate> --from-tests -- bundle exec rspec` (any runner), and pass keyword
-arguments in `--inputs` via `"kwargs": {...}`.
+that `yield` stay in Ruby. Building the extension needs Ruby 3.
+
+<!-- skillunit:start lang-ruby-from-tests -->
+Record calls from an existing test suite with `record <crate> --from-tests -- bundle exec rspec` (any runner), and pass keyword arguments in `--inputs` via `"kwargs": {...}`.
+<!-- skillunit:end lang-ruby-from-tests -->
 
 ## Constructs
 
