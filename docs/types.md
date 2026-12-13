@@ -9,7 +9,11 @@ How to read the tables:
 - **Port type** is the Rust type of a parameter or result. A port function returns
   `Result<T, String>` and the table gives the `T`; in C it returns `T`, as the C function does.
 - `serde_json::Value` means the value crosses as JSON as it is: objects, maps, unions of different
-  types and anything the mapping does not know.
+  types and anything the mapping does not know. One exception: an object with a single key the
+  wire reserves as a marker (`$bigint`, `$date`, `$num`, `$bytes`, `$error`, `$undefined`, ...)
+  comes back as the value it names, because a port must be able to return a `bigint`, a `Date` or
+  `-0`. When such an object is data, write it as `{"$object": ...}`, the escape the wire already
+  reserves.
 - **refused** means the function stays in its language. The note is the reason `bridge` prints,
   where it names the type.
 - A parameter with a default becomes `Option<T>`, unless the default is a literal Rust can write
