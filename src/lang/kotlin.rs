@@ -495,6 +495,19 @@ fn kotlin_to_ts_inner(t: &str, in_param: bool) -> Result<String, String> {
 
 // ---- exports ---------------------------------------------------------------------------------
 
+/// Records a blocker, preferring a class-state reason over a wire-shape one such as an unsigned
+/// type: callers inherit class-state reasons through `state_through_calls`, while a wire-shape
+/// reason stops at the function itself.
+fn keep_blocker(blocker: &mut Option<String>, reason: String) {
+    match blocker {
+        None => *blocker = Some(reason),
+        Some(current) if !super::is_uses_class(current) && super::is_uses_class(&reason) => {
+            *blocker = Some(reason);
+        }
+        Some(_) => {}
+    }
+}
+
 /// A Kotlin type as a Java type the generated wrappers can declare and reflection can read.
 /// `None` when the type has no Java counterpart in the bridged subset.
 fn kotlin_to_java(t: &str) -> Option<String> {
@@ -1310,18 +1323,18 @@ fn collect(
                     .find(|n| is_type_node(n.kind()))
                     .map_or_else(|| "Any".to_string(), |n| type_text(*n, source));
                 if let Some(class) = shadowing_classifier(function, &ptype, ctx) {
-                    blocker.get_or_insert_with(|| super::uses_class(&class));
+                    keep_blocker(&mut blocker, super::uses_class(&class));
                 }
                 let resolved = super::resolve_type_aliases_at_use(&ptype, &aliases, ctx.aliases);
                 if let Ok(resolved) = &resolved
                     && let Some(class) = alias_target_shadowing_classifier(resolved, ctx)
                 {
-                    blocker.get_or_insert_with(|| super::uses_class(&class));
+                    keep_blocker(&mut blocker, super::uses_class(&class));
                 }
                 let resolved_type = match &resolved {
                     Ok(resolved) => resolved.text.as_str(),
                     Err(reason) => {
-                        blocker.get_or_insert_with(|| reason.clone());
+                        keep_blocker(&mut blocker, reason.clone());
                         ptype.as_str()
                     }
                 };
@@ -1331,7 +1344,7 @@ fn collect(
                             kotlin_to_ts_param(target).err()
                         })
                     });
-                    blocker.get_or_insert(reason);
+                    keep_blocker(&mut blocker, reason);
                     "unknown".into()
                 });
                 let java_type = kotlin_to_java_param(resolved_type).unwrap_or_else(|| {
@@ -1373,7 +1386,7 @@ fn collect(
         });
         let resolved = if explicit_ret.is_some() {
             if let Some(class) = shadowing_classifier(function, &ret, ctx) {
-                blocker.get_or_insert_with(|| super::uses_class(&class));
+                keep_blocker(&mut blocker, super::uses_class(&class));
             }
             super::resolve_type_aliases_at_use(&ret, &aliases, ctx.aliases)
         } else {
@@ -1385,12 +1398,12 @@ fn collect(
         if let Ok(resolved) = &resolved
             && let Some(class) = alias_target_shadowing_classifier(resolved, ctx)
         {
-            blocker.get_or_insert_with(|| super::uses_class(&class));
+            keep_blocker(&mut blocker, super::uses_class(&class));
         }
         let resolved_type = match &resolved {
             Ok(resolved) => resolved.text.as_str(),
             Err(reason) => {
-                blocker.get_or_insert_with(|| reason.clone());
+                keep_blocker(&mut blocker, reason.clone());
                 ret.as_str()
             }
         };
@@ -1398,7 +1411,7 @@ fn collect(
             let reason = resolved.as_ref().map_or(reason.clone(), |r| {
                 super::alias_mapping_reason(r, reason, |target| kotlin_to_ts(target).err())
             });
-            blocker.get_or_insert(reason);
+            keep_blocker(&mut blocker, reason);
             "unknown".into()
         });
         let native_return = kotlin_to_java(resolved_type).unwrap_or_else(|| {
@@ -2282,6 +2295,23 @@ fun stamp(n: Long): Long = System.nanoTime() + n
             );
             assert!(!reason.contains("uses the class"), "{kotlin}: {reason}");
         }
+    }
+
+    #[test]
+    fn a_mixed_signature_keeps_the_class_state_reason() {
+        let src = r#"package acme
+
+class Widget
+
+fun target(n: UInt, x: Widget): Int = 0
+"#;
+        let fns = exports("src/main/kotlin/acme/Target.kt", src);
+        let target = fns.iter().find(|f| f.name == "target").unwrap();
+        assert_eq!(
+            target.blocker.as_deref(),
+            Some("uses the class `Widget`"),
+            "a class-state reason must reach the callers, not the unsigned wire reason"
+        );
     }
 
     #[test]
