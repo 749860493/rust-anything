@@ -2043,7 +2043,8 @@ fn collect(
 }
 
 /// Whether a parameter's default can be copied into the wrapper as it is written: a number (a
-/// negative one too), a string, a char, `true`, `false`, `null` or `default`.
+/// negative one too), a string, a char, `true`, `false`, `null`, `default`, or a constant of a built-in
+/// type such as `int.MaxValue`.
 fn literal_default(node: Node) -> bool {
     match node.kind() {
         "integer_literal"
@@ -3395,7 +3396,7 @@ mod tests {
                    public static string Name(string @event, int @params = 0) => @event;\n\
                    public static string Lit(int n = 0, string s = \"a\", bool b = false, double d = -1.5, int m = -3, string? t = null, int z = default, long l = 10L, string v = @\"x\\y\") => s;\n\
                    public static int Typed(int n = default(int)) => n;\n\
-                   public static long Caps(int max = int.MaxValue, long min = long.MinValue, byte b = byte.MaxValue) => min;\n\
+                   public static long Caps(int max = int.\nMaxValue, long min = long.MinValue, byte b = byte.MaxValue) => min;\n\
                    public static int Qualified(int max = System.Int32.MaxValue) => max;\n\
                    public static int Hidden(System.Collections.Generic.List<int> xs = default(Inner)) => 1;\n\
                    }\n";
