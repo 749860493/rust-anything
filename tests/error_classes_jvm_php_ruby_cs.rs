@@ -812,7 +812,7 @@ fn python_ports_raise_the_units_own_exception_class() {
          for arg in (\"}}\", \"!\"):\n    try:\n        m.parse(arg)\n    \
          except BaseException as error:\n        print(type(error).__module__, type(error).__name__)\n",
         dir.join("python"),
-        &root.0,
+        root.0,
     );
     let out = Command::new(python).arg("-c").arg(script).output().unwrap();
     succeeded(&out);
@@ -871,7 +871,7 @@ fn python_ports_keep_exception_constructor_arguments() {
         "import sys\nsys.path[:0] = [{:?}, {:?}]\nimport pick_error_args_rs as m\n\
          try:\n    m.pick(-2)\nexcept BaseException as error:\n    print(repr(error.args))\n",
         dir.join("python"),
-        &good.0
+        good.0
     );
     let out = Command::new(python).arg("-c").arg(script).output().unwrap();
     succeeded(&out);
@@ -938,7 +938,7 @@ def parse(n: int) -> int:
     let script = format!(
         "import sys\nsys.path[:0]=[{:?},{:?}]\nimport pkg_errors_rs as m\nfrom pkg.parser import ParseError\ntry:\n    m.parse(2)\nexcept ParseError as e:\n    assert e.args == ('bad', {{'x'}}, {{'$set':['x']}}, '\\ud800','\\ud800\\udc00')\nelse:\n    assert False",
         dir.join("python"),
-        &root.0
+        root.0
     );
     succeeded(&Command::new(python).arg("-c").arg(script).output().unwrap());
 }
