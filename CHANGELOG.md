@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+## 6.1.0 (2026-12-13)
+
+### When does a Rust batch beat JavaScript?
+
+`rust-anything bench <crate> --batch-sweep <function>` now tests a generated N-API
+batch against the original JS/TS function. Each size gets five paired trials.
+Both sides must match every selected result. The sweep includes allocation,
+packing and readback. It recommends the smallest tested size that keeps
+winning at every larger size tested, or reports no sustained win.
+
+Use `--batch-sizes 1,2,5,10` to choose sizes and `--json` to see the raw pairs.
+MCP users can set `batch_sweep` and `batch_sizes`. This experiment leaves
+the saved scalar benchmark and activation decision unchanged.
+
+On one M4, JS won all 15 scalar comparisons in a Three-rs math port. In a
+separate experiment on 600 curves, a custom packed Rust export won 2 of 15
+paired trials at 20 curves per call and 14 of 15 at 50. All three sweeps
+picked 50. [See the raw results](https://rustanything.ai/verify#three-rs)
+and [try it on your own port](https://rustanything.ai/docs/concepts/bench#find-a-batch-size).
+
 ## 6.0.0 (2026-12-13)
 
 ### Check what a passing replay covers
