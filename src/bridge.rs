@@ -1327,9 +1327,9 @@ impl RType {
             return Self::Json;
         }
         if let Some(inner) = ts.strip_suffix("[]") {
-            return Self::Vec(Box::new(Self::from_ts(
-                inner.trim_start_matches('(').trim_end_matches(')'),
-            )));
+            // Only from_ts can tell whether parentheses enclose the entire
+            // element. Trimming both ends independently breaks nested arrays.
+            return Self::Vec(Box::new(Self::from_ts(inner)));
         }
         for wrapper in ["Array<", "ReadonlyArray<"] {
             if let Some(inner) = ts.strip_prefix(wrapper).and_then(|t| t.strip_suffix('>')) {
@@ -4865,6 +4865,8 @@ mod tests {
         assert_eq!(RType::from_ts("string").rust(), "String");
         assert_eq!(RType::from_ts("readonly string[]").rust(), "Vec<String>");
         assert_eq!(RType::from_ts("Array<number>").rust(), "Vec<f64>");
+        let nested = crate::lang::php::php_to_ts("list<list<?int>>");
+        assert_eq!(RType::from_ts(&nested).rust(), "Vec<Vec<Option<i64>>>");
         assert_eq!(
             RType::from_ts("string | undefined").rust(),
             "Option<String>"

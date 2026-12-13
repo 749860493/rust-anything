@@ -424,7 +424,8 @@ fn kotlin_to_ts_inner(t: &str, in_param: bool) -> Result<String, String> {
         Some(i) if t.ends_with('>') => (&t[..i], split_top(&t[i + 1..t.len() - 1])),
         _ => (t, Vec::new()),
     };
-    let head = head.trim().rsplit('.').next().unwrap_or(head);
+    let qualified = head.trim();
+    let head = qualified.rsplit('.').next().unwrap_or(qualified);
     let arg = |i: usize| -> Result<String, String> {
         args.get(i).map_or_else(
             || Err(format!("raw `{head}`")),
@@ -471,7 +472,9 @@ fn kotlin_to_ts_inner(t: &str, in_param: bool) -> Result<String, String> {
         }
         // Kotlin compiles a function that takes or returns an unsigned type under a mangled JVM
         // name, which the Java wire does not call.
-        "UInt" | "ULong" | "UShort" | "UByte" => {
+        "UInt" | "ULong" | "UShort" | "UByte"
+            if qualified == head || qualified.strip_prefix("kotlin.") == Some(head) =>
+        {
             return Err(format!(
                 "uses `{head}`, an unsigned type the Java wire cannot carry"
             ));
@@ -1405,7 +1408,8 @@ fn collect(
         };
         let returns = kotlin_to_ts(resolved_type).unwrap_or_else(|reason| {
             if let Ok(r) = &resolved {
-                let reason = super::alias_mapping_reason(r, reason, |target| kotlin_to_ts(target).err());
+                let reason =
+                    super::alias_mapping_reason(r, reason, |target| kotlin_to_ts(target).err());
                 type_blocker(&mut blocker, reason);
             }
             "unknown".into()
@@ -1537,6 +1541,23 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     let root = tree.root_node();
     let mut classifiers = Vec::new();
     syntax::walk(root, |node| {
+        if node.kind() == "import" && node.is_named() {
+            let spec = text(node, source)
+                .trim_start_matches("import")
+                .trim()
+                .trim_end_matches(';');
+            let (path, alias) = spec.split_once(" as ").unwrap_or((spec, ""));
+            let name = if alias.is_empty() {
+                path.rsplit('.').next().unwrap_or(path)
+            } else {
+                alias.trim()
+            };
+            if matches!(name, "UInt" | "ULong" | "UShort" | "UByte")
+                && path.strip_prefix("kotlin.") != Some(name)
+            {
+                classifiers.push((name.to_owned(), None));
+            }
+        }
         if matches!(node.kind(), "class_declaration" | "object_declaration")
             && let Some(name) = node.child_by_field_name("name")
         {
@@ -1910,6 +1931,22 @@ mod tests {
         assert_eq!(direct.blocker, None, "{direct:?}");
         assert_eq!(direct.params[0].ts_type, "int[]");
         assert_eq!(direct.returns, "int[]");
+    }
+
+    #[test]
+    fn unsigned_names_from_other_packages_still_carry_class_state() {
+        let source = "package demo
+import other.UInt
+fun f(x: UInt): Int = x.n
+fun g(x: other.ULong): Int = x.n
+fun h(x: kotlin.UInt): Int = x.toInt()
+";
+        let out = exports("src/demo/Numbers.kt", source);
+        assert_eq!(out.len(), 3, "{out:?}");
+        for f in &out {
+            let reason = f.blocker.as_deref().unwrap();
+            assert_eq!(crate::lang::holds_state(reason), f.name != "h", "{f:?}");
+        }
     }
 
     #[test]
