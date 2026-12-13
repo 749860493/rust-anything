@@ -1,4 +1,4 @@
-use rust_anything::lang::{java, kotlin};
+use rust_anything::lang::{holds_state, java, kotlin};
 
 fn kotlin_blocker(path: &str, source: &str, name: &str) -> Option<String> {
     kotlin::exports(path, source)
@@ -54,6 +54,51 @@ fn kotlin_property_chains_and_shadowing_are_read_correctly() {
 }
 
 #[test]
+fn kotlin_getter_scope_is_not_the_function_parameter_scope() {
+    // The parameter `b` does not shadow `b` inside the getter of `a`: the getter has its own
+    // scope, and it reads the environment.
+    let source = "val a: String get() = b\nval b: String get() = System.getenv(\"HOME\")\n\nfun home(b: String): String = a\n";
+    let why = kotlin_blocker("scope.kt", source, "home").expect("the getter is in scope");
+    assert!(why.contains("environment"), "{why}");
+}
+
+#[test]
+fn kotlin_string_literals_and_comments_are_not_property_reads() {
+    let source = "val started: Long get() = System.currentTimeMillis()\n\nfun label(): String = \"started\"\n";
+    assert_eq!(kotlin_blocker("label.kt", source, "label"), None);
+}
+
+#[test]
+fn kotlin_property_clock_with_parameters_is_still_clock_state() {
+    let source = "val started: Long get() = System.currentTimeMillis()\n\nfun age(offset: Long): Long = started + offset\n";
+    let why = kotlin_blocker("offset.kt", source, "age").expect("age reads the clock");
+    assert_eq!(why, "reads the clock (`System.currentTimeMillis`)");
+    assert!(holds_state(&why), "a caller must inherit this reason");
+
+    // The bridge propagates the reason to a function that calls `age`.
+    let fns = kotlin::exports(
+        "offset.kt",
+        "val started: Long get() = System.currentTimeMillis()\n\nfun age(offset: Long): Long = started + offset\nfun wrap(offset: Long): Long = age(offset)\n",
+    );
+    let states = rust_anything::bridge::state_through_calls(&fns);
+    let wrap = fns.iter().position(|f| f.name == "wrap").unwrap();
+    assert!(
+        states[wrap]
+            .as_deref()
+            .is_some_and(|why| why.contains("clock")),
+        "wrap must inherit the clock state: {:?}",
+        states[wrap]
+    );
+}
+
+#[test]
+fn kotlin_property_owner_resolves_the_bare_name() {
+    // The bare `started` is the top-level literal, not `Clock.started`.
+    let source = "object Clock {\n  val started: Long get() = System.currentTimeMillis()\n}\nval started: Long = 5L\n\nfun age(): Long = started\n";
+    assert_eq!(kotlin_blocker("owner.kt", source, "age"), None);
+}
+
+#[test]
 fn java_static_final_initialized_from_the_clock_is_not_pure() {
     let source = "public class T {\n  static final long START = System.currentTimeMillis();\n  public static long age() { return START; }\n}\n";
     let why = java_blocker("T.java", source, "age").expect("age reads a clock-derived constant");
@@ -66,4 +111,8 @@ fn java_static_final_initialized_from_the_clock_is_not_pure() {
     let block = "public class T {\n  static final long START;\n  static { START = System.currentTimeMillis(); }\n  public static long age() { return START; }\n}\n";
     let why = java_blocker("T.java", block, "age").expect("age reads a clock-derived constant");
     assert!(why.contains("static field"), "{why}");
+
+    // A block-local with the same name hides the field; the field is still the literal 5L.
+    let shadowed = "public class T {\n  static final long START = 5L;\n  static { long START; START = System.currentTimeMillis(); }\n  public static long age() { return START; }\n}\n";
+    assert_eq!(java_blocker("T.java", shadowed, "age"), None);
 }

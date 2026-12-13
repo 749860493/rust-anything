@@ -899,6 +899,21 @@ fn effectful_static_fields(body: Node, source: &str) -> Vec<String> {
         if initializer.kind() != "static_initializer" {
             continue;
         }
+        // A block-local declaration hides a field of the same name. Collect the names first,
+        // so `long START; START = clock();` does not mark the class's `START` as effectful.
+        let mut locals = Vec::new();
+        syntax::walk(initializer, |node| {
+            if node.kind() != "local_variable_declaration" {
+                return;
+            }
+            for declarator in named_children(node) {
+                if declarator.kind() == "variable_declarator"
+                    && let Some(name) = declarator.child_by_field_name("name")
+                {
+                    locals.push(text(name, source).to_string());
+                }
+            }
+        });
         syntax::walk(initializer, |node| {
             if node.kind() != "assignment_expression" {
                 return;
@@ -910,6 +925,9 @@ fn effectful_static_fields(body: Node, source: &str) -> Vec<String> {
                 return;
             };
             let name = text(left, source);
+            if locals.iter().any(|local| local == name) {
+                return;
+            }
             if name.chars().all(|c| c.is_alphanumeric() || c == '_')
                 && name
                     .chars()
