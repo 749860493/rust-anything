@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `analyze` on a C# project is faster: each file is parsed once, not three times, when it looks
+  for alias collisions, and only files that contain `global` are parsed for global aliases. The
+  report is unchanged.
 - `analyze` explains runtime order, dependencies, state and boundary risks. It defers
   broken candidates and names both sources of colliding exports.
 - `coverage` inspects input gaps and `mutate` tests whether a trusted JS/TS N-API
