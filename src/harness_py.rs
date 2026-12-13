@@ -721,6 +721,8 @@ def error_text(e):
     `ValueError("negative", -2)` and `diff` can see a dropped argument."""
     message = str(e)
     encoded = enc_str(message)
+    cls = type(e)
+    kind = cls.__name__ if cls.__module__ == "builtins" else f"{cls.__module__}.{cls.__name__}"
     args = getattr(e, "args", ())
 
     def implied(value):
@@ -736,10 +738,10 @@ def error_text(e):
     except TypeError:  # noqa: BLE001
         extra = False
     if extra:
-        return {"$error": {"type": type(e).__name__, "message": encoded, "args": enc(list(args))}}
+        return {"$error": {"type": kind, "message": encoded, "args": enc(list(args))}}
     if isinstance(encoded, dict):
-        return {"$error": {"type": type(e).__name__, "message": encoded}}
-    return f"{type(e).__name__}: {message}"
+        return {"$error": {"type": kind, "message": encoded}}
+    return f"{kind}: {message}"
 
 
 def required_count(fn):
@@ -1362,6 +1364,11 @@ out["wrong_type_rejected"] = not m.same({"error": "ValueError: x"}, {"error": "T
 out["same_type_accepted"] = m.same({"error": "ValueError: x"}, {"error": "ValueError: y"}, False)
 def failure(value):
     return {"error": m.error_text(ValueError("bad", value))}
+DomainError = type("TypeError", (Exception,), {"__module__": "domain"})
+for args in [("bad",), ("bad", 1)]:
+    a, b = ({"error": m.error_text(kind(*args))} for kind in [DomainError, TypeError])
+    assert not m.same(a, b, False)
+    assert not m.same(a, b, False, True)
 out["bool_args_differ_from_int"] = not m.same(failure(True), failure(1), False)
 out["dropped_args_rejected"] = not m.same(failure(True), {"error": "ValueError: bad"}, False)
 a, b = failure({"x": 1, "y": 2}), failure({"y": 2, "x": 1})

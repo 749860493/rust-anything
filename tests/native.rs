@@ -3240,6 +3240,7 @@ fn python_errors_raise_the_originals_own_classes() {
              \"sentence\" => Err(\"Could not open it: no such file\".into()),\n        \
              \"combining\" => Err(\"guard.errors.q\u{301}Error: marked\".into()),\n        \
              \"needs-more\" => Err(\"json.decoder.JSONDecodeError: takes a document and a position\".into()),\n        \
+             \"legacy-field\" => Err(\"guard.errors.FieldError: name: too long\".into()),\n        \
              \"args-dropped\" => Err(\"guard.errors.DroppedError: dropped\".into()),\n        \
              \"frozen\" => Err(\"guard.errors.FrozenError: fixed\".into()),\n        \
              \"redirect\" => Err(\"guard.errors.RedirectError: moved\".into()),\n        \
@@ -3249,7 +3250,7 @@ fn python_errors_raise_the_originals_own_classes() {
         .replacen(
             "unimplemented!(\"port `name_of` from guard/__init__.py\")",
             "if text.is_empty() {\n        return Err(\"guard.errors.EmptyError: nothing given\".into());\n    }\n    \
-             if text.chars().count() > 3 {\n        return Err(\"guard.errors.FieldError: name: too long\".into());\n    }\n    Ok(text)",
+             if text.chars().count() > 3 {\n        return Err(serde_json::json!({\"$error\":{\"type\":\"guard.errors.FieldError\",\"message\":\"name: too long\",\"args\":[\"name\",\"too long\"]}}).to_string());\n    }\n    Ok(text)",
             1,
         );
     assert!(port.contains("guard.errors.GuardError"), "{port}");
@@ -3281,6 +3282,7 @@ out = []
 try:
     name_of("long name")
 except FieldError as e:
+    assert e.args == ("name", "too long")
     out.append(f"caught {type(e).__name__}: {e}")
 for f, arg in [(check, ""), (need, ""), (need, "not-a-class"), (need, "not-an-error"),
                (need, "no-module"), (need, "sentence"), (need, "needs-more"),
@@ -3295,7 +3297,8 @@ import pickle
 raised = []
 for _ in range(2):
     try:
-        name_of("long name")
+        # Keep exercising legacy text-only errors and their pickling fallback.
+        need("legacy-field")
     except FieldError as e:
         raised.append(e)
 first, second = raised

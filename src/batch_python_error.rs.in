@@ -12,10 +12,20 @@ fn python_error_matches(err: &str, wanted: &str, messages: bool, sort_keys: bool
     let Some(kind) = got["type"].as_str() else {
         return false;
     };
-    if kind.rsplit('.').next() != want["type"].as_str().and_then(|s| s.rsplit('.').next())
+    // Only builtins have a canonical bare spelling. Two unrelated modules may
+    // declare different classes with the same name, including TypeError.
+    fn canonical(value: &str) -> &str {
+        value.strip_prefix("builtins.").unwrap_or(value)
+    }
+    let Some(wanted_kind) = want["type"].as_str() else {
+        return false;
+    };
+    if canonical(kind) != canonical(wanted_kind)
         || !got
             .get("message")
             .is_some_and(|message| message.is_string() || message.is_object())
+        || got.get("args").is_some_and(|args| !args.is_array())
+        || got.get("args").is_some() != want.get("args").is_some()
     {
         return false;
     }
@@ -23,7 +33,11 @@ fn python_error_matches(err: &str, wanted: &str, messages: bool, sort_keys: bool
         if sort_keys {
             got[field] == want[field]
         } else {
-            got[field].to_string() == want[field].to_string()
+            // Value equality ignores object key order even with preserve_order.
+            matches!(
+                (serde_json::to_vec(&got[field]), serde_json::to_vec(&want[field])),
+                (Ok(a), Ok(b)) if a == b
+            )
         }
     };
     same("args") && (!messages || same("message"))
