@@ -714,8 +714,8 @@ fn recorded_error(obj: &Value, lang: Lang) -> ExpectedError {
                 .or_else(|| obj["error"].as_str()?.split_once(':').map(|(kind, _)| kind))
                 && is_python_exception_name(kind)
             {
-                let simple = kind.rsplit('.').next().unwrap_or(kind);
-                return ExpectedError::Typed(simple.to_string());
+                let name = kind.strip_prefix("builtins.").unwrap_or(kind);
+                return ExpectedError::Typed(name.to_string());
             }
             ExpectedError::Any
         }
@@ -2606,7 +2606,10 @@ fn error_matches_typed(lang: &str, err: &str, want: &str) -> bool {
             let got = match err.split_once(": ") {
                 Some((kind, _)) if !kind.is_empty() && kind.split('.').all(is_ident) => {
                     if kind.contains('.') {
-                        kind.rsplit('.').next().unwrap_or("ValueError")
+                        if want.contains('.') {
+                            return kind == want;
+                        }
+                        kind.strip_prefix("builtins.").unwrap_or(kind)
                     } else if PY_BUILTINS.contains(&kind) {
                         kind
                     } else {
@@ -2657,10 +2660,6 @@ fn error_message<'a>(lang: &str, err: &'a str) -> &'a str {
                     kind,
                     "TypeError" | "RangeError" | "SyntaxError" | "ReferenceError" | "URIError" | "EvalError"
                 ),
-                "python" => {
-                    error_matches_typed(lang, err, kind.rsplit('.').next().unwrap_or(kind))
-                        && (kind.contains('.') || error_matches_typed(lang, err, kind))
-                }
                 "java" => error_matches_typed(lang, err, kind.rsplit(['.', '$']).next().unwrap_or(kind)),
                 _ => error_matches_typed(lang, err, kind),
             } =>
@@ -3793,6 +3792,8 @@ mod tests {
             "TypeError: wrong".into(),
             "ValueError: bad".into(),
             wanted.replace("ValueError", "TypeError"),
+            wanted.replace("ValueError", "domain.ValueError"),
+            r#"{"$error":{"type":"ValueError","message":"bad"}}"#.into(),
             wanted.replace("true", "1"),
         ] {
             assert!(
@@ -3800,6 +3801,10 @@ mod tests {
                 "{other}"
             );
         }
+        let builtin = wanted.replace("ValueError", "builtins.TypeError");
+        let custom = wanted.replace("ValueError", "domain.TypeError");
+        assert!(!python_error_matches(&builtin, &custom, false, false));
+        assert!(!python_error_matches(&custom, &builtin, false, false));
         let other = wanted.replacen("bad", "different", 1);
         assert!(python_error_matches(&other, wanted, false, false));
         assert!(!python_error_matches(&other, wanted, true, false));
@@ -3972,7 +3977,9 @@ fn main() {{\n\
     assert!(!error_matches_typed(\"python\", \"TypeError: bad\", \"ValueError\"));\n\
     assert!(error_matches_typed(\"python\", \"Input: negative\", \"ValueError\"));\n\
     assert!(!error_matches_typed(\"python\", \"MyError: msg\", \"MyError\"));\n\
-    assert!(error_matches_typed(\"python\", \"pkg.errors.MyError: msg\", \"MyError\"));\n\
+    assert!(error_matches_typed(\"python\", \"pkg.errors.MyError: msg\", \"pkg.errors.MyError\"));\n\
+    assert!(!error_matches_typed(\"python\", \"builtins.TypeError: msg\", \"domain.TypeError\"));\n\
+    assert!(!error_matches_typed(\"python\", \"domain.TypeError: msg\", \"TypeError\"));\n\
     assert!(error_matches_typed(\"python\", \"UserWarning: too short\", \"UserWarning\"));\n\
     assert!(error_matches_typed(\"python\", \"DeprecationWarning: old\", \"DeprecationWarning\"));\n\
     assert!(error_matches_typed(\"python\", \"ResourceWarning: open\", \"ResourceWarning\"));\n\
