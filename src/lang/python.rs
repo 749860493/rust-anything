@@ -2114,6 +2114,19 @@ pub fn exports_in(
         .collect();
     let mut functions = Vec::new();
     let mut classes = Vec::new();
+    let class_names: Vec<String> = named_children(root)
+        .into_iter()
+        .filter_map(|item| {
+            let (_, definition) = unwrap_decorated(item, source);
+            (definition.kind() == "class_definition")
+                .then(|| {
+                    definition
+                        .child_by_field_name("name")
+                        .map(|n| text(n, source).to_string())
+                })
+                .flatten()
+        })
+        .collect();
     for item in named_children(root) {
         let (decorators, definition) = unwrap_decorated(item, source);
         match definition.kind() {
@@ -2142,6 +2155,16 @@ pub fn exports_in(
                          takes the command line over when the whole app moves"
                             .into(),
                     );
+                }
+                // `f.returns` is the mapped hint: aliases are expanded, `Annotated` metadata
+                // is dropped, and a forward reference is unquoted while a `Literal` value
+                // keeps its quotes. Inspect that, not the raw annotation.
+                if f.blocker.is_none()
+                    && let Some(class) = named_class(&f.returns, &class_names)
+                {
+                    f.blocker = Some(format!(
+                        "returns an instance of `{class}`, which would cross as plain data, not as the class"
+                    ));
                 }
                 if public(&f.name) {
                     functions.push(f);
@@ -3056,6 +3079,11 @@ fn class(
                 let method_name = definition
                     .child_by_field_name("name")
                     .map_or("", |n| text(n, source));
+                // `self.name = ...` with a public name: callers can read the attribute, and the
+                // wrapper exposes methods only, so the class cannot cross unchanged.
+                if let Some(body) = definition.child_by_field_name("body") {
+                    public_attribute_writes(body, source, method_name, &mut blockers);
+                }
                 if method_name == "__init__" {
                     let constructor_aliases =
                         without_type_parameter_aliases(definition, source, &visible_aliases);
@@ -3069,25 +3097,15 @@ fn class(
                     );
                     constructor = params;
                     blockers.extend(blocker);
-                    // `self.name = ...` with a public name: callers can read the attribute.
-                    if let Some(body) = definition.child_by_field_name("body") {
-                        syntax::walk(body, |n| {
-                            if n.kind() == "assignment"
-                                && let Some(left) = n.child_by_field_name("left")
-                                && let Some(attr) = text(left, source).strip_prefix("self.")
-                                && !attr.starts_with('_')
-                                && !attr.contains('.')
-                            {
-                                blockers.push(format!("public attribute `{attr}`"));
-                            }
-                        });
+                    if constructor.iter().any(|p| p.keyword_only) {
+                        blockers.push("constructor takes a keyword-only parameter".into());
                     }
                 } else if method_name.starts_with("__") && method_name.ends_with("__") {
                     blockers.push(format!("special method `{method_name}`"));
                 } else if method_name.starts_with('_') {
                 } else if let Some(d) = decorators.first() {
                     blockers.push(format!("`@{d}` method `{method_name}`"));
-                } else if let Some(f) = function(
+                } else if let Some(mut f) = function(
                     path,
                     definition,
                     source,
@@ -3096,6 +3114,10 @@ fn class(
                     &visible_aliases,
                     file_aliases,
                 ) {
+                    if f.params.iter().any(|p| p.keyword_only) {
+                        f.blocker
+                            .get_or_insert_with(|| "takes a keyword-only parameter".into());
+                    }
                     if f.is_async || f.is_generator {
                         blockers.push(format!("async or generator method `{}`", f.name));
                     }
@@ -3132,6 +3154,87 @@ fn class(
         methods,
         blocker: (!blockers.is_empty()).then(|| blockers.join(", ")),
     })
+}
+
+/// Public attributes a method writes: `self.name = ...`, `self.name += ...`,
+/// `setattr(self, "name", ...)`, or a write through `self.__dict__`. The bindings expose
+/// methods, not attributes, so such a class would lose the attribute for its callers.
+fn public_attribute_writes(body: Node, source: &str, method: &str, out: &mut Vec<String>) {
+    fn visit(node: Node, source: &str, method: &str, out: &mut Vec<String>) {
+        // A nested class body runs in the enclosing method, so a bare `self.value = 1`
+        // there writes this class's attribute. Its methods have their own `self` and do
+        // not run here, so skip them.
+        if node.kind() == "class_definition" {
+            if let Some(body) = node.child_by_field_name("body") {
+                for child in named_children(body) {
+                    if child.kind() != "function_definition" {
+                        visit(child, source, method, out);
+                    }
+                }
+            }
+            return;
+        }
+        if matches!(node.kind(), "assignment" | "augmented_assignment")
+            && let Some(left) = node.child_by_field_name("left")
+        {
+            let left = text(left, source);
+            if left.starts_with("self.__dict__") || left.starts_with("vars(self)") {
+                out.push(format!("`{method}` writes attributes through `__dict__`"));
+            } else if let Some(attr) = left.strip_prefix("self.")
+                && !attr.starts_with('_')
+                && !attr.contains('.')
+                && !attr.contains('[')
+            {
+                out.push(format!("public attribute `{attr}` set by `{method}`"));
+            }
+        }
+        if node.kind() == "call"
+            && let Some(function) = node.child_by_field_name("function")
+            && text(function, source) == "setattr"
+            && let Some(arguments) = node.child_by_field_name("arguments")
+        {
+            let parts: Vec<Node> = named_children(arguments);
+            if parts.len() >= 2 && text(parts[0], source) == "self" {
+                let name = text(parts[1], source).trim_matches(['"', '\'']);
+                if !name.starts_with('_') {
+                    out.push(format!("public attribute `{name}` set by `{method}`"));
+                }
+            }
+        }
+        for child in named_children(node) {
+            visit(child, source, method, out);
+        }
+    }
+
+    visit(body, source, method, out);
+}
+
+/// The first class of this unit that a return hint names, if any.
+fn named_class(hint: &str, classes: &[String]) -> Option<String> {
+    // A mapped hint can hold strings: `Literal["User"]` maps to `'User'`. They name
+    // values, not classes, so drop quoted text instead of trimming the whole hint.
+    let hint = hint.trim();
+    let mut bare = String::with_capacity(hint.len());
+    let mut quote = None;
+    let mut escaped = false;
+    for ch in hint.chars() {
+        match quote {
+            Some(current) => {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == current {
+                    quote = None;
+                }
+            }
+            None if ch == '"' || ch == '\'' => quote = Some(ch),
+            None => bare.push(ch),
+        }
+    }
+    bare.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .find(|word| classes.iter().any(|class| class == word))
+        .map(str::to_string)
 }
 
 /// The integer values of a `Literal[...]` hint, also under `Annotated[...]`, so `record` can

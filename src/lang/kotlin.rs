@@ -1051,6 +1051,10 @@ struct CollectCtx<'a> {
     aliases: &'a [super::TypeAlias],
     classifiers: &'a [(String, Option<usize>)],
     package: Option<&'a str>,
+    /// Every property of the file: its name, its owning object or class (if any), and its
+    /// declaration, getter included. A function that names one runs the getter or the
+    /// initializer, so its effects are the function's.
+    properties: &'a [(String, Option<String>, String)],
 }
 
 fn enclosing_classifiers(function: Node<'_>) -> Vec<usize> {
@@ -1194,6 +1198,116 @@ fn alias_target_shadowing_classifier(
                     .map(|(name, _)| name.clone())
             })
     })
+}
+
+/// The function's text plus the declarations of the file's properties it names. A property's
+/// getter (`val started get() = System.currentTimeMillis()`) or initializer runs when the body
+/// reads the property (`fun age() = started`), so the effect happens inside the call.
+fn effect_text(
+    body: &str,
+    properties: &[(String, Option<String>, String)],
+    params: &[&str],
+    scope: Option<&str>,
+) -> String {
+    // A bare name resolves to the nearest declaration: the function's object, then the file.
+    // Drop declarations that a same-named nearer one hides, so `Clock.started` cannot leak into
+    // a top-level function that reads the top-level `started`.
+    let mut visible: Vec<&(String, Option<String>, String)> = Vec::new();
+    for property in properties {
+        let rank = match scope {
+            Some(scope) if property.1.as_deref() == Some(scope) => Some(0),
+            _ if property.1.is_none() => Some(1),
+            _ => None,
+        };
+        if rank.is_none() {
+            continue;
+        }
+        if let Some(existing) = visible.iter().position(|p| p.0 == property.0) {
+            let existing_rank = match scope {
+                Some(scope) if visible[existing].1.as_deref() == Some(scope) => 0,
+                _ => 1,
+            };
+            if rank < Some(existing_rank) {
+                visible[existing] = property;
+            }
+        } else {
+            visible.push(property);
+        }
+    }
+    let mut out = body.to_string();
+    let mut added: Vec<String> = Vec::new();
+    // A parameter shadows a property the body names directly. It does not shadow the same name
+    // inside a getter reached through another property: that getter has its own scope.
+    for (name, _, declaration) in &visible {
+        if params.contains(&name.as_str()) {
+            continue;
+        }
+        if mentions(&out, name) && !added.contains(declaration) {
+            out.push('\n');
+            out.push_str(declaration);
+            added.push(declaration.clone());
+        }
+    }
+    // A getter can read another effectful property. Scan the declarations that were added, not
+    // the function body again, so a parameter keeps shadowing its direct reads.
+    let mut next = 0;
+    while next < added.len() {
+        let declaration = added[next].clone();
+        for (name, _, property) in &visible {
+            if !added.contains(property) && mentions(&declaration, name) {
+                out.push('\n');
+                out.push_str(property);
+                added.push(property.clone());
+            }
+        }
+        next += 1;
+    }
+    out
+}
+
+/// Whether `name` appears in `text` as a whole identifier, not inside a longer one. String
+/// literals and comments are blanked first: `fun label() = "started"` does not read `started`.
+fn mentions(text: &str, name: &str) -> bool {
+    let clean = super::effects::blank(super::Lang::Kotlin, text);
+    let ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    clean.match_indices(name).any(|(i, _)| {
+        let before = clean[..i].chars().next_back();
+        let after = clean[i + name.len()..].chars().next();
+        !before.is_some_and(ident) && !after.is_some_and(ident)
+    })
+}
+
+fn collect_properties(
+    node: Node<'_>,
+    owner: Option<&str>,
+    source: &str,
+    out: &mut Vec<(String, Option<String>, String)>,
+) {
+    for child in named_children(node) {
+        match child.kind() {
+            "property_declaration" => {
+                if let Some(name) = declared_name(child, source) {
+                    out.push((
+                        name,
+                        owner.map(str::to_string),
+                        text(child, source).to_string(),
+                    ));
+                }
+            }
+            "object_declaration" | "class_declaration" | "companion_object" => {
+                let name = child
+                    .child_by_field_name("name")
+                    .map(|n| text(n, source).to_string())
+                    .or_else(|| owner.map(str::to_string));
+                for body in named_children(child) {
+                    if body.kind() == "class_body" {
+                        collect_properties(body, name.as_deref(), source, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 fn collect(
@@ -1429,12 +1543,19 @@ fn collect(
         }
         if blocker.is_none() {
             let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
-            blocker = super::effects::reason_with_imports(
-                super::Lang::Kotlin,
-                &names,
-                text(function, source),
-                source,
-            );
+            let body = named_children(function)
+                .iter()
+                .find(|n| n.kind() == "function_body")
+                .map_or_else(|| text(function, source), |n| text(*n, source));
+            let scope = (container.kind() != "function_declaration")
+                .then(|| container.child_by_field_name("name"))
+                .flatten()
+                .map(|n| text(n, source).to_string());
+            let code = effect_text(body, ctx.properties, &names, scope.as_deref());
+            // A clock call reached through a property getter must use the state-holding
+            // wording, whatever the function's arity, so callers inherit it.
+            blocker = super::reads_clock_text(super::Lang::Kotlin, &code)
+                .or_else(|| super::effects::reason_with_imports(super::Lang::Kotlin, &names, &code, source));
         }
         let (mutates, prints) = crate::ts::exports::observed_effects(
             super::Lang::Kotlin,
@@ -1582,6 +1703,8 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
         Some(p) => format!("{p}.{class}"),
         None => class.to_string(),
     };
+    let mut properties = Vec::new();
+    collect_properties(root, None, source, &mut properties);
     let mut out = Vec::new();
     let package = package_name_in(root, source);
     let state = MutableState::of(root, source, package.as_deref());
@@ -1592,6 +1715,7 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
         aliases: &aliases,
         classifiers: &classifiers,
         package: package.as_deref(),
+        properties: &properties,
     };
     for child in named_children(root) {
         match child.kind() {

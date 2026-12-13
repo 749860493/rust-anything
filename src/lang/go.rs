@@ -609,6 +609,79 @@ fn hidden_field(field: &str, json_name: Option<&str>) -> Option<&'static str> {
     }
 }
 
+/// The value of one complete key in a Go struct tag (`json:"name,opt"`).
+///
+/// A key ends at its colon and starts after whitespace, so `myjson:",string"` does not
+/// supply the `json` key. The value is a Go quoted string; its closing quote ends the value.
+fn struct_tag_value<'a>(tag: &'a str, key: &str) -> Option<&'a str> {
+    let mut rest = tag.trim().trim_matches('`');
+    while !rest.is_empty() {
+        rest = rest.trim_start();
+        let colon = rest.find(':')?;
+        let name = &rest[..colon];
+        if name.is_empty() || name.contains(char::is_whitespace) || name.contains('"') {
+            return None;
+        }
+        let after = rest[colon + 1..].trim_start();
+        let body = after.strip_prefix('"')?;
+        let mut escaped = false;
+        let mut close = None;
+        for (i, ch) in body.char_indices() {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                close = Some(i);
+                break;
+            }
+        }
+        let end = close?;
+        if name == key {
+            return Some(&body[..end]);
+        }
+        rest = &body[end + 1..];
+    }
+    None
+}
+
+/// The name and options of a `json:"name,opt,..."` struct tag.
+fn json_tag(tag: &str) -> (Option<String>, Vec<String>) {
+    let Some(inner) = struct_tag_value(tag, "json") else {
+        return (None, Vec::new());
+    };
+    let mut parts = inner.split(',');
+    let name = parts.next().unwrap_or("").to_string();
+    (Some(name), parts.map(str::to_string).collect())
+}
+
+/// Whether `json:",string"` changes how encoding/json writes this field type.
+///
+/// The option applies to string, boolean and number fields. encoding/json ignores it on
+/// slices, arrays, maps, structs and interfaces, so those fields keep their normal JSON type.
+fn json_string_option_applies(field_type: &str) -> bool {
+    matches!(
+        field_type.trim(),
+        "string"
+            | "bool"
+            | "int"
+            | "int8"
+            | "int16"
+            | "int32"
+            | "int64"
+            | "uint"
+            | "uint8"
+            | "uint16"
+            | "uint32"
+            | "uint64"
+            | "uintptr"
+            | "byte"
+            | "rune"
+            | "float32"
+            | "float64"
+    )
+}
+
 /// Adds one file's structs to `out`. A name that two files define with different fields is
 /// refused: only one of the two can describe the value on the wire.
 fn collect_structs(out: &mut Structs, defined: &mut Defined, root: Node, source: &str) {
@@ -655,16 +728,14 @@ fn collect_structs(out: &mut Structs, defined: &mut Defined, root: Node, source:
             let mut fields = Vec::new();
             let mut ok = true;
             let mut hidden = None;
+            let mut tag_reason = None;
+            let mut keys: Vec<String> = Vec::new();
             for n in direct_struct_fields(ty) {
                 let field_type = n
                     .child_by_field_name("type")
                     .map_or("", |t| text(t, source));
                 let tag = n.child_by_field_name("tag").map_or("", |t| text(t, source));
-                let json_name = tag
-                    .split("json:\"")
-                    .nth(1)
-                    .and_then(|r| r.split('"').next())
-                    .map(|r| r.split(',').next().unwrap_or("").to_string());
+                let (json_name, options) = json_tag(tag);
                 let mut cursor = n.walk();
                 let names: Vec<String> = n
                     .children_by_field_name("name", &mut cursor)
@@ -683,16 +754,33 @@ fn collect_structs(out: &mut Structs, defined: &mut Defined, root: Node, source:
                         });
                         continue;
                     }
+                    if options.iter().any(|option| option == "string")
+                        && json_string_option_applies(field_type)
+                    {
+                        tag_reason.get_or_insert_with(|| {
+                            format!(
+                                "uses the type `{type_name}`, whose field `{field}` is tagged `json:\",string\"`, so JSON carries it as a string"
+                            )
+                        });
+                    }
                     match nested_go_to_ts(field_type, &HashMap::new()) {
                         Ok(t) => {
                             let key = json_name.clone().filter(|j| !j.is_empty()).unwrap_or(field);
+                            if keys.iter().any(|seen| seen == &key) {
+                                tag_reason.get_or_insert_with(|| {
+                                    format!(
+                                        "uses the type `{type_name}`, where two fields share the JSON name `{key}`, and encoding/json drops both"
+                                    )
+                                });
+                            }
+                            keys.push(key.clone());
                             fields.push(format!("{key}: {t}"));
                         }
                         Err(_) => ok = false,
                     }
                 }
             }
-            if let Some(reason) = hidden {
+            if let Some(reason) = hidden.or(tag_reason) {
                 insert_struct(out, type_name, Err(reason));
             } else if ok {
                 insert_struct(out, type_name, Ok(format!("{{ {} }}", fields.join("; "))));
@@ -1299,11 +1387,7 @@ pub fn struct_fields(sources: &[String], name: &str) -> Option<Vec<(String, Stri
                         .map_or("", |t| text(t, source))
                         .to_string();
                     let tag = n.child_by_field_name("tag").map_or("", |t| text(t, source));
-                    let json = tag
-                        .split("json:\"")
-                        .nth(1)
-                        .and_then(|r| r.split('"').next())
-                        .map(|r| r.split(',').next().unwrap_or("").to_string());
+                    let (json, options) = json_tag(tag);
                     let mut cursor = n.walk();
                     let names: Vec<String> = n
                         .children_by_field_name("name", &mut cursor)
@@ -1324,6 +1408,12 @@ pub fn struct_fields(sources: &[String], name: &str) -> Option<Vec<(String, Stri
                             .clone()
                             .filter(|j| !j.is_empty())
                             .unwrap_or_else(|| field.clone());
+                        if (options.iter().any(|option| option == "string")
+                            && json_string_option_applies(&field_type))
+                            || out.iter().any(|(_, _, seen)| seen == &key)
+                        {
+                            ok = false;
+                        }
                         out.push((field, field_type.clone(), key));
                     }
                 }
