@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `app inspect` filters offline HTTP captures and can show one explicitly saved fixture.
+- `app shadow --path-prefix /catalog --sample-every 20` compares every twentieth eligible
+  read. Reports separate requests, eligible reads, selected requests and actual comparisons.
+  Rust struct literals for `ShadowOutcome` need the new counters.
+- `contract` checks the original recording and the built Rust bridge independently using a
+  shared SHA-256. `go` stops when the verification inputs change during an agent run.
+  `--stop-on-repeat` can end identical failed replays early.
+- The install guide now includes the release downloads checked by `scripts/release-proof.py`.
+
 - `app capture` traces requests to one running loopback HTTP server. Use `--save-cases` with
   synthetic data to save plaintext replay cases in a separate directory. The default trace
   omits URLs, headers and bodies.

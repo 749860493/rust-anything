@@ -3052,3 +3052,80 @@ HTTPServer(("127.0.0.1", int(os.environ["PORT"])), Handler).serve_forever()
     assert_eq!(partial.names, ["b"]);
     assert_eq!(partial.unreported, ["a", "c"]);
 }
+
+#[test]
+fn shadow_samples_only_read_requests_under_a_whole_path_and_never_passes_an_empty_sample() {
+    if !common::have("node") {
+        return;
+    }
+    let repo = fixture("ts", "shadow-slice");
+    record(&repo, "node server.js", false);
+    let source = std::fs::read_to_string(repo.join("server.js")).unwrap();
+    let log = repo.join("calls.jsonl");
+    std::fs::write(
+        repo.join("build.js"),
+        source.replace(
+            "const path = req.url",
+            &format!(
+                r#"require("fs").appendFileSync({}, req.method + " " + req.url + "\n");
+    const path = req.url"#,
+                serde_json::to_string(&log).unwrap()
+            ),
+        ),
+    )
+    .unwrap();
+    let run = |paths: &[&str]| {
+        let port = common::fixed_port();
+        let child = common::cli()
+            .args(["app", "shadow"])
+            .arg(&repo)
+            .args([
+                "--listen",
+                &port.to_string(),
+                "--build",
+                "node build.js",
+                "--requests",
+                &paths.len().to_string(),
+                "--sample-every",
+                "2",
+                "--path-prefix",
+                "/div",
+                "--json",
+            ])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        for path in paths {
+            let response = ask(
+                port,
+                &format!("{path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
+            );
+            assert!(response.starts_with("HTTP/1.1"), "{response}");
+        }
+        let out = child.wait_with_output().unwrap();
+        let json: serde_json::Value =
+            serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{out:?}"));
+        (out.status.success(), json)
+    };
+    let (ok, result) = run(&[
+        "GET /div/1/2",
+        "GET /divert",
+        "POST /div/2/3",
+        "GET /div/4/2?q=x",
+        "GET /hello?path=/div",
+        "GET /div/8/1",
+    ]);
+    assert!(ok, "{result}");
+    assert_eq!(result["requests"], 6);
+    assert_eq!(result["eligible"], 3);
+    assert_eq!(result["selected"], 1);
+    assert_eq!(result["compared"], 1);
+    assert_eq!(result["matched"], 1);
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "GET /div/4/2?q=x\n");
+    let (ok, result) = run(&["GET /div/1/2"]);
+    assert!(!ok);
+    assert_eq!(result["compared"], 0);
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "GET /div/4/2?q=x\n");
+    std::fs::remove_dir_all(repo).unwrap();
+}

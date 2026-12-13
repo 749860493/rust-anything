@@ -383,6 +383,15 @@ fn say(steps: &mut Vec<String>, line: String) {
 }
 
 pub fn go(opts: &Options) -> Result<Outcome> {
+    go_with_repeat_stop(opts, false)
+}
+
+/// A repeat can only end a run in failure. No successes or partial comparisons are cached.
+pub fn go_with_repeat_stop(opts: &Options, stop_on_repeat: bool) -> Result<Outcome> {
+    anyhow::ensure!(
+        !stop_on_repeat || opts.agent.is_some(),
+        "`--stop-on-repeat` needs `--agent`"
+    );
     if let Some(r) = opts.rounds {
         anyhow::ensure!(r >= 1, "`--rounds` must be at least 1");
         if opts.agent.is_none() {
@@ -610,6 +619,32 @@ pub fn go(opts: &Options) -> Result<Outcome> {
     } else {
         0
     };
+    // The lock must be released for an agent to run diff. Check the original
+    // evidence again when the lock returns, even if the agent ran record itself.
+    let baseline = opts
+        .agent
+        .map(|_| crate::contract::agent_inputs(&crate_dir))
+        .transpose()?;
+    let changed = || -> Result<bool> {
+        Ok(match &baseline {
+            Some(key) => *key != crate::contract::agent_inputs(&crate_dir)?,
+            None => false,
+        })
+    };
+    let refuse = |steps| {
+        let problem =
+            "The recording, bridge manifest or verification settings changed during the agent run.";
+        let next = "Review the verification inputs and restore or re-record the intended cases before running go again. No port was enabled by go.";
+        outcome(
+            Stage::GateFailed,
+            steps,
+            None,
+            None,
+            vec![problem.into()],
+            next.into(),
+        )
+    };
+    let mut previous = None;
     let mut round = 0;
     let mut need_port = !crate::gate::ported_check(&crate_dir).passed;
     let (cases, matched) = loop {
@@ -649,7 +684,11 @@ pub fn go(opts: &Options) -> Result<Outcome> {
             if !status.success() {
                 bail!("`{agent}` failed ({status})");
             }
+            if changed()? {
+                return Ok(refuse(steps));
+            }
             if !crate::gate::ported_check(&crate_dir).passed {
+                previous = None;
                 say(&mut steps, "the agent left stubs in src/port.rs".into());
                 prompt = format!(
                     "{task}\n\nsrc/port.rs still has `todo!`, `unimplemented!` or functions that only panic. Finish them.\n"
@@ -658,7 +697,29 @@ pub fn go(opts: &Options) -> Result<Outcome> {
             }
         }
 
-        let checked = check(&crate_dir, &mut steps)?;
+        let mut current = None;
+        let mut checked = check(
+            &crate_dir,
+            &mut steps,
+            stop_on_repeat.then_some(&mut current),
+        )?;
+        if changed()? {
+            return Ok(refuse(steps));
+        }
+        if round < rounds && !checked.stop && current.is_some() && current == previous {
+            say(
+                &mut steps,
+                format!(
+                    "stopped after {round} agent turns: two consecutive checks found the same failure on the same port and binary"
+                ),
+            );
+            checked.stop = true;
+            checked.next = Some(format!(
+                "No progress. Inspect the mismatch in {} before retrying. The unit stays off.",
+                crate::app::cli_path(&crate_dir)
+            ));
+        }
+        previous = current;
         if checked.problems.is_empty() {
             break (checked.cases, checked.matched);
         }
@@ -698,6 +759,9 @@ pub fn go(opts: &Options) -> Result<Outcome> {
         resolve_from: None,
         node_args: &[],
     })?;
+    if changed()? {
+        return Ok(refuse(steps));
+    }
     let speedup = crate::harness::verdict(&rows, manifest.language, &crate_dir).speedup;
     say(
         &mut steps,
@@ -846,8 +910,45 @@ fn diff_failure(diff: &crate::harness::DiffOutcome, crate_dir: &Path) -> Option<
     None
 }
 
+/// Only compare complete, ordinary failed replays. A changing report, a missing
+/// artifact or a multi-file wasm build cannot establish a repeat.
+fn retry_key(dir: &Path, diff: &crate::harness::DiffOutcome) -> Option<String> {
+    let manifest = Manifest::load(dir).ok()?;
+    let binary = crate::harness::replay_artifact(dir, &manifest)?;
+    if diff.failed == 0
+        || diff.accepted != 0
+        || diff.not_rerun != 0
+        || diff.failed != diff.mismatches.len()
+        || !diff.batches.is_empty()
+        || !manifest.batches.is_empty()
+        || !diff.left_out.is_empty()
+        || !diff.missing.is_empty()
+        || !binary.is_file()
+        || manifest.kind == crate::bridge::Kind::Wasm
+    {
+        return None;
+    }
+    let inputs = ["Cargo.lock", "build.rs", binary.to_str()?];
+    let original = crate::recording::snapshot(&manifest)?;
+    let data = serde_json::to_vec(&(
+        crate::state::port_version(dir),
+        crate::contract::agent_inputs(dir).ok()?,
+        crate::contract::fingerprint(dir, &inputs).ok()?,
+        original.digests,
+        diff.total,
+        diff.passed,
+        &diff.mismatches,
+    ))
+    .ok()?;
+    Some(crate::recording::sha256_hex(&data))
+}
+
 /// Build, diff and gate: the cases, how many match, and what still fails.
-fn check(crate_dir: &Path, steps: &mut Vec<String>) -> Result<CheckResult> {
+fn check(
+    crate_dir: &Path,
+    steps: &mut Vec<String>,
+    repeat: Option<&mut Option<String>>,
+) -> Result<CheckResult> {
     if !Manifest::load(crate_dir)?.batches.is_empty()
         && let Err(e) = crate::bridge::refresh(crate_dir)
     {
@@ -883,13 +984,20 @@ fn check(crate_dir: &Path, steps: &mut Vec<String>) -> Result<CheckResult> {
             stop: false,
         });
     }
-    let diff = crate::harness::diff(&crate::harness::DiffOptions {
-        crate_dir,
-        module: None,
-        ignore_key_order: false,
-        node_args: &[],
-        float_tolerance: None,
-    })?;
+    let mut diff = crate::harness::diff_keeping_all(
+        &crate::harness::DiffOptions {
+            crate_dir,
+            module: None,
+            ignore_key_order: false,
+            node_args: &[],
+            float_tolerance: None,
+        },
+        &[],
+    )?;
+    if let Some(key) = repeat {
+        *key = retry_key(crate_dir, &diff);
+    }
+    crate::harness::shown_only(&mut diff);
     say(steps, diff_line(&diff));
     if let Some(failed) = diff_failure(&diff, crate_dir) {
         return Ok(failed);

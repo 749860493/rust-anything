@@ -1,7 +1,5 @@
-//! `app shadow`: a proxy in front of a server and a build. Every request is answered by the
-//! original; the build gets the same request afterwards and its answer is compared. The build's
-//! outbound HTTP and mail go to local sinks and its files to a fresh copy, so no side effect
-//! happens twice. Mismatches are logged as shapes, never values.
+//! A shadow proxy always returns the original answer. It compares selected requests
+//! with the build and logs differences as shapes. Use disposable state for both sides.
 
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -49,7 +47,15 @@ pub struct ShadowOptions<'a> {
 #[derive(Debug, Serialize)]
 pub struct ShadowOutcome {
     pub requests: usize,
+    /// In the selected route and method scope, before sampling.
+    pub eligible: usize,
+    /// Eligible requests selected, including failures before either side answered.
+    pub selected: usize,
+    /// Pairs of responses actually compared.
+    pub compared: usize,
     pub matched: usize,
+    pub original_errors: usize,
+    pub build_errors: usize,
     /// One per mismatching request, as shapes: the path is hashed and no value is kept.
     pub mismatches: Vec<Failure>,
     /// The distinct differences among the mismatches, most requests first.
@@ -159,6 +165,41 @@ fn upstream_addr(text: &str) -> Result<SocketAddr> {
 }
 
 pub fn shadow(opts: &ShadowOptions) -> Result<ShadowOutcome> {
+    shadow_slice(opts, None, None)
+}
+
+/// Sampling applies to read methods only. Match whole path segments on the raw
+/// request target so /v1 does not select /v10 or a query containing /v1.
+fn eligible(req: &Req, prefix: Option<&str>, sampling: bool) -> bool {
+    if !sampling {
+        return true;
+    }
+    if !matches!(req.method.as_str(), "GET" | "HEAD" | "OPTIONS") {
+        return false;
+    }
+    let Some(prefix) = prefix else {
+        return true;
+    };
+    let path = req.path.split('?').next().unwrap_or_default();
+    let prefix = prefix.trim_end_matches('/');
+    path.strip_prefix(prefix)
+        .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('/'))
+}
+
+pub fn shadow_slice(
+    opts: &ShadowOptions,
+    prefix: Option<&str>,
+    every: Option<usize>,
+) -> Result<ShadowOutcome> {
+    let sampling = prefix.is_some() || every.is_some();
+    let every = every.unwrap_or(1);
+    ensure!(every > 0, "--sample-every must be at least 1");
+    if let Some(p) = prefix {
+        ensure!(
+            p.starts_with('/') && !p.contains(['?', '#']) && !p.contains(char::is_whitespace),
+            "--path-prefix must be a path beginning with / without query or fragment"
+        );
+    }
     app::check_timeout(opts.timeout_secs)?;
     ensure!(opts.requests != Some(0), "--requests must be at least 1");
     let repo = crate::walk::resolve_root(opts.repo)?;
@@ -235,6 +276,11 @@ pub fn shadow(opts: &ShadowOptions) -> Result<ShadowOutcome> {
         .with_context(|| format!("creating {}", shadow_dir.display()))?;
     let mut outcome = ShadowOutcome {
         requests: 0,
+        eligible: 0,
+        selected: 0,
+        compared: 0,
+        original_errors: 0,
+        build_errors: 0,
         matched: 0,
         mismatches: Vec::new(),
         groups: Vec::new(),
@@ -257,11 +303,19 @@ pub fn shadow(opts: &ShadowOptions) -> Result<ShadowOutcome> {
             continue;
         };
         outcome.requests += 1;
+        let selected = if eligible(&req, prefix, sampling) {
+            outcome.eligible += 1;
+            outcome.eligible.is_multiple_of(every)
+        } else {
+            false
+        };
+        outcome.selected += usize::from(selected);
         match http::exchange(upstream, &req, timeout) {
             Err(_) => {
                 let _ = client.write_all(
                     b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                 );
+                outcome.original_errors += 1;
                 let failure = mismatch(&req, vec![unsent()]);
                 record(&outcome, &failure, &req)?;
                 if let Some(progress) = opts.progress {
@@ -269,12 +323,21 @@ pub fn shadow(opts: &ShadowOptions) -> Result<ShadowOutcome> {
                 }
                 outcome.mismatches.push(failure);
             }
+            Ok((_, raw)) if !selected => {
+                let _ = client.write_all(&raw);
+            }
             Ok((answer, raw)) => {
                 let _ = client.write_all(&raw);
                 drop(client);
                 let problems = match http::exchange(build.addr, &req, timeout) {
-                    Ok((built, _)) => compare(&norm, &noisy, &answer, &built),
-                    Err(_) => vec![shape("response", At::new("no response"))],
+                    Ok((built, _)) => {
+                        outcome.compared += 1;
+                        compare(&norm, &noisy, &answer, &built)
+                    }
+                    Err(_) => {
+                        outcome.build_errors += 1;
+                        vec![shape("response", At::new("no response"))]
+                    }
                 };
                 build.drain_effects(&repo);
                 if problems.is_empty() {
@@ -544,6 +607,11 @@ mod tests {
         };
         let outcome = ShadowOutcome {
             requests: 1,
+            eligible: 1,
+            selected: 1,
+            compared: 1,
+            original_errors: 0,
+            build_errors: 0,
             matched: 0,
             mismatches: Vec::new(),
             groups: Vec::new(),

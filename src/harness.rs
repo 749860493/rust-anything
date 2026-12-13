@@ -1425,7 +1425,13 @@ pub(crate) fn ensure_built(crate_dir: &Path, manifest: &Manifest) -> Result<()> 
 /// The library `diff` loads, when it is older than the crate's sources: a forgotten `build`
 /// would otherwise test the previous port.
 fn stale_build(crate_dir: &Path, manifest: &Manifest) -> Option<PathBuf> {
-    let built = match manifest.kind {
+    let built = replay_artifact(crate_dir, manifest)?;
+    sources_newer_than(crate_dir, &built).then_some(built)
+}
+
+/// The native library the driver loads, even when build returned a package directory.
+pub(crate) fn replay_artifact(crate_dir: &Path, manifest: &Manifest) -> Option<PathBuf> {
+    Some(match manifest.kind {
         Kind::Napi => crate_dir.join(format!("{}.node", manifest.lib_name())),
         Kind::Pyo3 => crate::harness_py::native_file(crate_dir, manifest),
         Kind::Ffi if manifest.language == crate::lang::Lang::Php => {
@@ -1465,8 +1471,7 @@ fn stale_build(crate_dir: &Path, manifest: &Manifest) -> Option<PathBuf> {
             }
         }
         _ => return None,
-    };
-    sources_newer_than(crate_dir, &built).then_some(built)
+    })
 }
 
 /// True when the crate's `Cargo.toml`, `Cargo.lock`, `build.rs` or any `.rs` file under `src/`,

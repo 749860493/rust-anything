@@ -136,6 +136,18 @@ enum Cmd {
         #[arg(long, value_enum)]
         end_state: Option<bridge::EndState>,
     },
+    /// Validate a unit's recording and print its SHA-256. Use --check to test the built
+    /// Rust bridge against that same contract independently, without accepted differences.
+    Contract {
+        /// Crate folder made by bridge.
+        #[arg(default_value = ".", value_parser = absolute)]
+        crate_dir: PathBuf,
+        /// Digest from the original-side check. Requires a built port.
+        #[arg(long, value_name = "SHA256")]
+        check: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// 2b. Regenerate the bindings and the language wrapper from the signatures in `port.rs`.
     Refresh {
         /// Crate folder made by `bridge`.
@@ -534,6 +546,9 @@ enum Cmd {
         /// Agent turns: the port, then one more per failing diff or gate (default: 3).
         #[arg(long)]
         rounds: Option<usize>,
+        /// Stop on two consecutive identical full replay failures with the same port and binary.
+        #[arg(long, requires = "agent")]
+        stop_on_repeat: bool,
         /// Recorded cases that did not throw in the original, at least, before the port goes to
         /// an agent or is switched on. Lower it for a function with few possible inputs.
         #[arg(long, default_value_t = rust_anything::go::DEFAULT_MIN_CASES)]
@@ -1223,11 +1238,30 @@ enum AppCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Servers: put a proxy in front of the original and a build. Each request is answered by
-    /// the original; the build gets the same request and its answer is compared. The build's
-    /// outbound HTTP and mail go to local sinks and its files to a fresh copy, so no side effect
-    /// happens twice. Mismatches are logged to rust/app-cases/shadow/mismatches.jsonl as shapes
-    /// only (no values).
+    /// Inspect a capture offline. Lists metadata only unless --show-case is given.
+    Inspect {
+        /// Directory written by app capture.
+        dir: PathBuf,
+        /// Filter by method category, e.g. GET or OTHER.
+        #[arg(long)]
+        method: Option<String>,
+        /// Filter by exact HTTP status.
+        #[arg(long)]
+        status: Option<u16>,
+        /// Include exchanges taking at least this many milliseconds.
+        #[arg(long, default_value_t = 0)]
+        min_ms: u64,
+        /// Show the first N rows (0 for totals only). Counts cover the whole selection.
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        /// Print a saved plaintext fixture and response body for this exchange number.
+        #[arg(long, value_name = "N", conflicts_with_all = ["method","status","min_ms","limit"])]
+        show_case: Option<usize>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Compare a build with the original server. Clients always get the original answer.
+    /// Either sampling flag restricts the build to GET, HEAD and OPTIONS. Use isolated state.
     Shadow {
         /// Repository root.
         #[arg(default_value = ".")]
@@ -1241,6 +1275,12 @@ enum AppCmd {
         /// An original that is already running; otherwise the saved command starts it.
         #[arg(long, value_name = "HOST:PORT")]
         upstream: Option<String>,
+        /// Compare only this path and its subpaths (raw path, excluding query).
+        #[arg(long)]
+        path_prefix: Option<String>,
+        /// Compare every Nth eligible request, starting with N. Never samples writes.
+        #[arg(long, value_name = "N")]
+        sample_every: Option<usize>,
         /// Stop after this many requests (for tests and CI); runs until Ctrl-C otherwise.
         #[arg(long, value_name = "N")]
         requests: Option<usize>,
@@ -2184,6 +2224,42 @@ fn run() -> Result<ExitCode> {
                 }
             }
         }
+        Cmd::Contract {
+            crate_dir,
+            check,
+            json,
+        } => {
+            let c = rust_anything::contract::check(&crate_dir, check.as_deref())?;
+            if json {
+                say!("{}", serde_json::to_string_pretty(&c)?);
+            } else {
+                say!(
+                    "{} via {} ({} functions, {} classes)",
+                    c.language,
+                    c.bridge,
+                    c.functions.len(),
+                    c.classes.len()
+                );
+                if let Some(n) = c.matched {
+                    say!("{n}/{} direct bridge cases match", c.cases);
+                } else {
+                    say!(
+                        "{} recorded cases verified against the original source fingerprint",
+                        c.cases
+                    );
+                }
+                for name in &c.missing {
+                    say!("Missing export {name}");
+                }
+                for note in &c.notes {
+                    say!("{note}");
+                }
+                say!("SHA-256 {}", c.sha256);
+            }
+            if !c.passed {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
         Cmd::Refresh {
             crate_dir,
             batch,
@@ -2749,21 +2825,25 @@ fn run() -> Result<ExitCode> {
             lang,
             count,
             rounds,
+            stop_on_repeat,
             min_cases,
             json,
             command,
         } => {
             let root = path.or(root).unwrap_or_else(|| PathBuf::from("."));
-            let outcome = rust_anything::go::go(&rust_anything::go::Options {
-                root: &root,
-                command: &command,
-                lang,
-                agent: agent.as_deref().filter(|a| !a.trim().is_empty()),
-                function: function.as_deref(),
-                count,
-                rounds,
-                min_cases,
-            })?;
+            let outcome = rust_anything::go::go_with_repeat_stop(
+                &rust_anything::go::Options {
+                    root: &root,
+                    command: &command,
+                    lang,
+                    agent: agent.as_deref().filter(|a| !a.trim().is_empty()),
+                    function: function.as_deref(),
+                    count,
+                    rounds,
+                    min_cases,
+                },
+                stop_on_repeat,
+            )?;
             if json {
                 say!("{}", serde_json::to_string_pretty(&outcome)?);
             } else {
@@ -3735,11 +3815,71 @@ fn run_app(command: AppCmd) -> Result<ExitCode> {
                 return Ok(ExitCode::FAILURE);
             }
         }
+        AppCmd::Inspect {
+            dir,
+            method,
+            status,
+            min_ms,
+            limit,
+            show_case,
+            json,
+        } => {
+            use rust_anything::app_inspect::{Filter, inspect};
+            let report = inspect(
+                &dir,
+                &Filter {
+                    method: method.as_deref(),
+                    status,
+                    min_ms,
+                    limit,
+                    show_case,
+                },
+            )?;
+            if json {
+                say!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                say!(
+                    "{}/{} exchanges selected, {} shown",
+                    report.selected,
+                    report.total,
+                    report.rows.len()
+                );
+                for (status, n) in report.statuses {
+                    say!("HTTP {status}  {n}");
+                }
+                for (result, n) in report.outcomes {
+                    say!("{result}  {n}");
+                }
+                if let Some(ms) = report.slowest_ms {
+                    say!("Slowest  {ms} ms");
+                }
+                for r in report.rows {
+                    let status = r.status.map_or_else(|| "-".into(), |s| s.to_string());
+                    let size = r
+                        .response_bytes
+                        .map_or_else(|| "-".into(), |n| n.to_string());
+                    say!(
+                        "#{} {} {status}   {} ms   {} / {size} bytes   {}",
+                        r.index,
+                        r.method,
+                        r.elapsed_ms,
+                        r.request_bytes,
+                        r.result
+                    );
+                }
+                if let Some(data) = report.payload {
+                    say!("Saved fixture and response body (plaintext)");
+                    say!("{}", serde_json::to_string_pretty(&data)?);
+                }
+            }
+        }
         AppCmd::Shadow {
             repo,
             build,
             listen,
             upstream,
+            path_prefix,
+            sample_every,
             requests,
             timeout,
             keep,
@@ -3764,20 +3904,41 @@ fn run_app(command: AppCmd) -> Result<ExitCode> {
                 }
                 _ => {}
             };
-            let outcome = app_shadow::shadow(&app_shadow::ShadowOptions {
-                repo: &repo,
-                build: &build,
-                listen,
-                upstream: upstream.as_deref(),
-                requests,
-                timeout_secs: timeout,
-                keep,
-                progress: Some(&progress),
-            })?;
+            let outcome = app_shadow::shadow_slice(
+                &app_shadow::ShadowOptions {
+                    repo: &repo,
+                    build: &build,
+                    listen,
+                    upstream: upstream.as_deref(),
+                    requests,
+                    timeout_secs: timeout,
+                    keep,
+                    progress: Some(&progress),
+                },
+                path_prefix.as_deref(),
+                sample_every,
+            )?;
             if json {
                 say!("{}", serde_json::to_string_pretty(&outcome)?);
             } else {
-                say!("{}/{} requests matched", outcome.matched, outcome.requests);
+                say!(
+                    "{}/{} responses matched ({} selected, {} eligible, {} requests)",
+                    outcome.matched,
+                    outcome.compared,
+                    outcome.selected,
+                    outcome.eligible,
+                    outcome.requests
+                );
+                if outcome.compared == 0 {
+                    say!("No response pairs compared. Check the path scope and sample interval.");
+                }
+                if outcome.original_errors + outcome.build_errors > 0 {
+                    say!(
+                        "{} original errors, {} build errors",
+                        outcome.original_errors,
+                        outcome.build_errors
+                    );
+                }
                 say_groups(&outcome.groups, outcome.mismatches.len());
                 if !outcome.mismatches.is_empty() {
                     say!("Log: {}", outcome.log.display());
@@ -3790,7 +3951,7 @@ fn run_app(command: AppCmd) -> Result<ExitCode> {
                     say!("{}", shadow_kept_hint(&repo, inputs));
                 }
             }
-            if !outcome.mismatches.is_empty() {
+            if outcome.compared == 0 || !outcome.mismatches.is_empty() {
                 return Ok(ExitCode::FAILURE);
             }
         }

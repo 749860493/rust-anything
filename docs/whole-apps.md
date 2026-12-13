@@ -412,11 +412,32 @@ rust-anything app replay sample-01 --build "node /absolute/path/to/server.js"
   per direction including framing, and processed serially. TLS, upgrades and streaming are
   outside this workflow. The default timeout is 30 seconds per read phase.
 
+#### Inspect a capture offline
+
+Stop the recorder and inspect the capture directory locally. Neither server needs to run.
+
+```sh
+rust-anything app inspect trace-01
+rust-anything app inspect trace-01 --method GET --status 404 --min-ms 10 --limit 5 --json
+rust-anything app inspect trace-01 --limit 0
+```
+
+Combine filters to narrow the selection. Counts by status and outcome and the slowest
+upstream time cover every selected exchange, even when only the first five rows are shown.
+Upstream failures have no HTTP status and appear under `upstream_error`. Use `--limit 0` for
+totals only. The default view reads just `trace.jsonl`.
+
+For synthetic data captured with `--save-cases`, inspect a single **plaintext** fixture with
+`rust-anything app inspect sample-01 --show-case 2 --json`. The number is the exchange index,
+including skipped requests. Only saved exchanges have payloads. The result contains the
+replay TOML and response body. Framing and volatile headers can differ from the wire.
+Keep plaintext out of shared logs and use only directories you trust.
+
 #### Shadow live traffic
 
 Recorded cases cover what the docs, `--inputs` and traps thought of. `app shadow` checks a build
 against real requests too: a proxy sends each request to the original, relays its answer to the
-client byte for byte, then sends the same request to the build and compares the two answers
+client byte for byte, then forwards selected requests to the build and compares the answers
 (status, headers other than the per-response ones a recording leaves out, body) with the saved
 normalizers. Headers follow the replay's rules: `Server-Timing` and the framing headers are not
 compared, `ETag` and `Last-Modified` only have to be there, and `Content-Type` is compared as a
@@ -427,10 +448,26 @@ rust-anything app shadow . --build rust/app/target/release/app --listen 8080
 rust-anything app shadow . --build ./server-rs --upstream 127.0.0.1:3000 --keep
 ```
 
-- Clients only ever get the original's answer, and the build is asked after the client has it,
-  so a slow or broken build changes nothing for them. Requests are handled one at a time.
-- The original runs for real: the saved command starts it (with its saved `--arg`s), or
-  `--upstream HOST:PORT` points at one already running. Each side effect happens once, there.
+To compare a slice of a stateless endpoint, start with a small deterministic sample.
+
+```sh
+rust-anything app shadow . --build ./server-rs --path-prefix /catalog --sample-every 20 --requests 1000 --json
+```
+
+- Every valid request goes to the original. The build receives the 20th, 40th and subsequent
+  multiples of 20 among eligible requests. The count restarts with the proxy. Periodic
+  traffic can bias this sample. Choose a smaller interval to expand it.
+- Either sampling flag limits the build to GET, HEAD and OPTIONS. The path filter matches
+  `/catalog` and its descendants on the raw path, excluding the query. `/catalogue` stays
+  out. With neither flag all methods still reach the build, including writes.
+- `requests` counts parsed requests. `eligible` counts those in scope, `selected` counts the
+  sample, `compared` counts response pairs, and `matched` counts equal pairs. For instance,
+  200 eligible requests among 1,000 give at most 10 comparisons here. A completed run with
+  zero comparisons, any mismatch or a response failure exits 1.
+- The original answers the client before the build runs. Requests are serial, so a slow build
+  can delay later clients. The saved command starts the original, or `--upstream HOST:PORT`
+  points at one already running. Use disposable state. Even a GET can change data, and a
+  sample omits calls that may have affected later answers.
 - The build runs on a port of its own with the HTTP and mail sinks of `--effects` always on
   (`HTTP_PROXY`, `SMTP_HOST`, `SMTP_PORT` and any saved `--effect-env`), and the `--fresh` paths
   copied from the repository into a working directory of its own when it starts. Its effects are
@@ -445,8 +482,8 @@ rust-anything app shadow . --build ./server-rs --upstream 127.0.0.1:3000 --keep
   differences with how many requests each covers. `--keep` appends the request itself to
   `rust/app-cases/shadow/inputs.jsonl`, which `app record --inputs` turns into a case, so a
   mismatch seen live is replayed with the full diff from then on.
-- It runs until Ctrl-C; `--requests 100` stops after 100 requests and exits 1 if any mismatched.
-  CLIs are not covered yet, and there is no MCP tool, since it runs until stopped.
+- It runs until Ctrl-C. `--requests 100` stops after 100 parsed requests.
+  This proxy covers HTTP servers. It runs from the CLI.
 
 For a unit inside the app, `shadow <crate>` writes a drop-in that answers every caller from the
 original and compares the port's answer. For TS/JS and Python it takes the limits a mirror needs:
