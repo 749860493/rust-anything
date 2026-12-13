@@ -2046,7 +2046,11 @@ fn run() -> Result<ExitCode> {
                             depth: explore_depth,
                         },
                     ),
-                    Profile::Android => harness::record_android(&opts, device.as_deref()),
+                    Profile::Android => harness::record_android_allowing(
+                        &opts,
+                        device.as_deref(),
+                        allow_dropped.unwrap_or(0),
+                    ),
                 }
             })();
             let outcome = match recorded {

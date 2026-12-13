@@ -1874,7 +1874,9 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 };
                 let recorded = match profile {
                     Profile::Host => harness::record_exploring(&opts, allow_dropped, explore)?,
-                    Profile::Android => harness::record_android(&opts, device.as_deref())?,
+                    Profile::Android => {
+                        harness::record_android_allowing(&opts, device.as_deref(), allow_dropped)?
+                    }
                 };
                 anyhow::Ok((helper, recorded))
             })();

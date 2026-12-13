@@ -928,7 +928,7 @@ pub fn record_exploring(
         restore_recording(&out, previous);
         bail!(
             "{}",
-            dropped_refusal(generated, &dropped, opts.crate_dir, had_previous)
+            dropped_refusal(generated, &dropped, opts.crate_dir, had_previous, "")
         );
     }
     if !inapplicable.is_empty() {
@@ -1084,12 +1084,13 @@ fn dropped_refusal(
     dropped: &[DroppedCase],
     crate_dir: &Path,
     had_previous: bool,
+    profile: &str,
 ) -> String {
     let mut text = dropped_message(generated, dropped);
     let _ = write!(
         text,
         "\nChange the original or the inputs so each one records. To accept the loss, run \
-         `rust-anything record {} --allow-dropped {}`. {}",
+         `rust-anything record {}{profile} --allow-dropped {}`. {}",
         crate::app::cli_path(crate_dir),
         dropped.len(),
         if had_previous {
@@ -1136,6 +1137,15 @@ pub(crate) fn record_with(
 /// Records on a connected Android device: the cases are generated here, the original Kotlin
 /// runs under ART, and the results come back as the same `cases.jsonl`.
 pub fn record_android(opts: &RecordOptions, device: Option<&str>) -> Result<RecordOutcome> {
+    record_android_allowing(opts, device, 0)
+}
+
+/// Record on Android with the same explicit drop allowance as the host.
+pub fn record_android_allowing(
+    opts: &RecordOptions,
+    device: Option<&str>,
+    allowed: usize,
+) -> Result<RecordOutcome> {
     anyhow::ensure!(
         !opts.sandbox,
         "`--sandbox` runs the original on this machine; it does not apply to `--profile android`"
@@ -1153,22 +1163,25 @@ pub fn record_android(opts: &RecordOptions, device: Option<&str>) -> Result<Reco
         decoded,
     } = generate_cases(opts, &manifest)?;
     clear_timed_out(&opts.crate_dir.join(WORK_DIR))?;
-    // What an earlier record on the host left out is not what this one left out: `drops` reads
-    // that count as its own when the driver's progress file says nothing.
-    let _ = std::fs::remove_file(opts.crate_dir.join(WORK_DIR).join(DROPPED));
-    let out = crate::android_device::record(opts.crate_dir, &manifest, &cases, device)?;
+    let (out, counted) =
+        crate::android_device::record_allowing(opts.crate_dir, &manifest, &cases, device, allowed)?;
+    let (inapplicable, dropped): (Vec<_>, Vec<_>) =
+        counted.into_iter().partition(|d| d.kind == INAPPLICABLE);
     crate::recording::stamp_recording(&out, &cases, manifest.language)?;
     if let Some(fingerprint) = &fingerprint {
-        // The original ran in the device's zone, which this machine's says nothing about.
         crate::recording::save_recorded_from(
             opts.crate_dir,
             &manifest,
             fingerprint,
             None,
-            serde_json::json!({ "time_zone": null, "locale": null, "sources": true }),
+            serde_json::json!({ "time_zone": null, "locale": null, "sources": true,
+                "generated": cases.len(), "dropped": dropped.len(), "inapplicable": inapplicable.len() }),
         )?;
     }
     let mut outcome = summarize(opts, &out, traps, regex_functions, None)?;
+    outcome.generated = cases.len();
+    outcome.inapplicable = inapplicable.len();
+    outcome.dropped = dropped;
     outcome.nested = nested;
     outcome.decoded = decoded;
     Ok(outcome)
@@ -1390,36 +1403,45 @@ fn copy_dated(built: &Path, dest: &Path, at: std::time::SystemTime) -> Result<()
     std::fs::rename(&tmp, dest).with_context(|| format!("installing {}", dest.display()))
 }
 
-/// Installs the recording the Android driver wrote, once it accounts for every input it was given,
-/// the way [`record_cases`] does on the host.
-///
-/// The driver exits 0 having written fewer lines than it was given: it `continue`s on an input
-/// whose arguments do not fit the parameter types the original declares, and on a function or a
-/// class the unit does not hold. Installing that file would make `cases.jsonl` shorter with no word
-/// about it — and `Recorded N cases` would name the smaller N — while the recording that was there
-/// would be gone. `progress` is the file the driver writes as `RUST_ANYTHING_PROGRESS`, so an input
-/// that cannot be called is listed rather than counted as lost; without it the count of lines is
-/// all there is, as for a path that counted nothing ([`drops`]).
+/// Only this run's device output and progress are evidence. The host's previous
+/// `dropped.json` and timeouts may belong to a different set of inputs.
 pub(crate) fn install_android_recording(
     crate_dir: &Path,
     written: &Path,
     progress: Option<&str>,
     dest: &Path,
     cases: &[Value],
-) -> Result<()> {
-    let (generated, counted) = match progress {
-        Some(progress) => {
-            let text = std::fs::read_to_string(written).unwrap_or_default();
-            let (_, reached, invalid) = progress_counts(progress, 0);
-            let mut dropped = Vec::new();
-            account_for(cases, &text, reached, &invalid, &mut dropped);
-            (cases.len(), dropped)
-        }
-        None => drops(crate_dir, written, cases.len())?,
-    };
-    write_dropped(&crate_dir.join(WORK_DIR), generated, &counted)?;
-    let (inapplicable, dropped): (Vec<DroppedCase>, Vec<DroppedCase>) =
-        counted.into_iter().partition(|d| d.kind == INAPPLICABLE);
+    allowed: usize,
+) -> Result<Vec<DroppedCase>> {
+    let text = std::fs::read_to_string(written)?;
+    let generated = cases.len();
+    let (_, reached, invalid) = progress.map_or_else(
+        || (None, generated, std::collections::BTreeSet::new()),
+        |log| progress_counts(log, 0),
+    );
+    let mut count = 0;
+    for (i, line) in text.lines().enumerate() {
+        let row = parse_recorded(written, i + 1, line)?;
+        anyhow::ensure!(
+            row.is_object()
+                && (row.get("ok").is_some()
+                    || row.get("error").is_some()
+                    || row.get("results").is_some()),
+            "invalid Android outcome at line {}",
+            i + 1
+        );
+        count += 1;
+    }
+    anyhow::ensure!(
+        reached <= generated && count + invalid.len() <= reached,
+        "Android output disagrees with input count or progress"
+    );
+    let mut counted = Vec::new();
+    account_for(cases, &text, reached, &invalid, &mut counted);
+    let (inapplicable, dropped): (Vec<_>, Vec<_>) = counted
+        .iter()
+        .cloned()
+        .partition(|d| d.kind == INAPPLICABLE);
     if !inapplicable.is_empty() {
         eprintln!(
             "{} of {generated} generated inputs do not fit the original's parameter types, so it \
@@ -1427,13 +1449,22 @@ pub(crate) fn install_android_recording(
             inapplicable.len()
         );
     }
-    if dropped.len() > allow_dropped(0) {
+    if dropped.len() > allow_dropped(allowed) {
         bail!(
             "{}",
-            dropped_refusal(generated, &dropped, crate_dir, dest.exists())
+            dropped_refusal(
+                generated,
+                &dropped,
+                crate_dir,
+                dest.exists(),
+                " --profile android"
+            )
         );
     }
-    install(written, dest)
+    refuse_recorded_secrets(written, None, unicode_env())?;
+    write_dropped(&crate_dir.join(WORK_DIR), generated, &counted)?;
+    install(written, dest)?;
+    Ok(counted)
 }
 
 /// Confirms the port's native library exists before running diff, bench or fuzz against it.
@@ -4533,7 +4564,7 @@ fn progress_counts(
         .lines()
         .filter_map(|l| l.split_whitespace().next()?.parse::<usize>().ok())
         .max();
-    let reached = last_started.map_or(0, |i| (i + 1).saturating_sub(skip));
+    let reached = last_started.map_or(0, |i| i.saturating_add(1).saturating_sub(skip));
     let invalid: std::collections::BTreeSet<usize> = progress
         .lines()
         .filter_map(|l| {
@@ -6046,13 +6077,13 @@ mod tests {
         ];
         let dir = std::path::Path::new("rust/calc-rs");
         let command = "`rust-anything record rust/calc-rs --allow-dropped 2`";
-        let kept = super::dropped_refusal(25, &dropped, dir, true);
+        let kept = super::dropped_refusal(25, &dropped, dir, true, "");
         assert!(kept.contains(command), "{kept}");
         assert!(
             kept.ends_with("The previous cases.jsonl was kept."),
             "{kept}"
         );
-        let first = super::dropped_refusal(25, &dropped, dir, false);
+        let first = super::dropped_refusal(25, &dropped, dir, false, "");
         assert!(first.contains(command), "{first}");
         assert!(!first.contains("previous"), "{first}");
         assert!(first.ends_with("No cases.jsonl was written."), "{first}");

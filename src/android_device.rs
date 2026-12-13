@@ -329,6 +329,16 @@ pub fn record(
     cases: &[Value],
     device: Option<&str>,
 ) -> Result<PathBuf> {
+    record_allowing(crate_dir, m, cases, device, 0).map(|(out, _)| out)
+}
+
+pub(crate) fn record_allowing(
+    crate_dir: &Path,
+    m: &Manifest,
+    cases: &[Value],
+    device: Option<&str>,
+    allowed: usize,
+) -> Result<(PathBuf, Vec<crate::harness::DroppedCase>)> {
     check_language(m)?;
     let device = Device::connect(device)?;
     let work = work_dir(crate_dir, "record")?;
@@ -364,8 +374,15 @@ pub fn record(
     // The driver exits 0 having written fewer lines than it was given, so the file it wrote is
     // installed only once it accounts for every input: otherwise `cases.jsonl` would come back
     // shorter with no word about it, and the recording that was there would be gone.
-    crate::harness::install_android_recording(crate_dir, &local, progress.as_deref(), &out, cases)?;
-    Ok(out)
+    let counted = crate::harness::install_android_recording(
+        crate_dir,
+        &local,
+        progress.as_deref(),
+        &out,
+        cases,
+        allowed,
+    )?;
+    Ok((out, counted))
 }
 
 /// Diffs the Android `.so` built for the connected device's ABI against the recording.
@@ -543,9 +560,15 @@ mod tests {
             Some("0\n1 invalid\n1\n"),
             &dest,
             &cases,
+            0,
         )
         .unwrap_err();
-        eprintln!("refused: {error:#}");
+        assert!(
+            error
+                .to_string()
+                .contains("--profile android --allow-dropped 1"),
+            "{error}"
+        );
         assert_eq!(
             lines(&dest),
             vec![old.to_string()],
@@ -565,6 +588,7 @@ mod tests {
             Some("0\n1 invalid\n2\n"),
             &dest,
             &cases,
+            0,
         )
         .unwrap();
         assert_eq!(lines(&dest), written, "the whole recording was installed");
@@ -572,8 +596,9 @@ mod tests {
         // No progress file to read back: the count of lines is all there is, and two inputs that
         // wrote nothing are still a short recording.
         let (crate_dir, pulled, dest) = fixture("unread", &[first], &[old]);
+        crate::harness::write_dropped(&crate_dir.join(crate::harness::WORK_DIR), 3, &[]).unwrap();
         assert!(
-            crate::harness::install_android_recording(&crate_dir, &pulled, None, &dest, &cases)
+            crate::harness::install_android_recording(&crate_dir, &pulled, None, &dest, &cases, 0)
                 .is_err()
         );
         assert_eq!(
@@ -581,5 +606,16 @@ mod tests {
             vec![old.to_string()],
             "the previous recording was kept"
         );
+        let dropped =
+            crate::harness::install_android_recording(&crate_dir, &pulled, None, &dest, &cases, 2)
+                .unwrap();
+        assert_eq!(dropped.len(), 2);
+        assert_eq!(lines(&dest), [first]);
+        std::fs::write(&pulled, "{bad json\n").unwrap();
+        assert!(
+            crate::harness::install_android_recording(&crate_dir, &pulled, None, &dest, &cases, 3)
+                .is_err()
+        );
+        assert_eq!(lines(&dest), [first]);
     }
 }
