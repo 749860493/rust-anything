@@ -758,6 +758,16 @@ fn function_list(arguments: &str) -> Vec<String> {
                     i += 1;
                 }
             }
+            b'<' if bytes.get(i + 1) == Some(&b'#') => {
+                i += 2;
+                while i < bytes.len() {
+                    if bytes[i] == b'#' && bytes.get(i + 1) == Some(&b'>') {
+                        i += 2;
+                        break;
+                    }
+                    i += 1;
+                }
+            }
             b'`' if matches!(bytes.get(i + 1), Some(b'\r' | b'\n')) => i += 1,
             b',' => {
                 after_comma = true;
@@ -799,16 +809,28 @@ fn function_list(arguments: &str) -> Vec<String> {
             q @ (b'\'' | b'"') => {
                 let start = i + 1;
                 i = start;
-                while i < bytes.len() && bytes[i] != q {
+                while i < bytes.len() {
+                    if q == b'\'' && bytes[i] == b'\'' && bytes.get(i + 1) == Some(&b'\'') {
+                        i += 2;
+                        continue;
+                    }
+                    if bytes[i] == q {
+                        break;
+                    }
                     i += if q == b'"' && bytes[i] == b'`' && i + 1 < bytes.len() {
                         2
                     } else {
                         1
                     };
                 }
-                let word = arguments[start..i].trim();
+                let raw = arguments[start..i].trim();
+                let word = if q == b'\'' {
+                    raw.replace("''", "'")
+                } else {
+                    raw.to_string()
+                };
                 if param.starts_with("-f") && !word.is_empty() {
-                    list.push(word.to_string());
+                    list.push(word);
                 }
                 i = (i + 1).min(bytes.len());
                 after_comma = false;
@@ -819,10 +841,7 @@ fn function_list(arguments: &str) -> Vec<String> {
             _ => {
                 let start = i;
                 while i < bytes.len()
-                    && !matches!(
-                        bytes[i],
-                        b' ' | b'\t' | b'\r' | b'\n' | b',' | b'(' | b')' | b'#'
-                    )
+                    && !matches!(bytes[i], b' ' | b'\t' | b'\r' | b'\n' | b',' | b'(' | b')')
                 {
                     i += 1;
                 }
@@ -1482,5 +1501,11 @@ A "quote" and # inside.
             function_list("-Alias gf -Function Get-Foo, Set-Bar"),
             vec!["Get-Foo", "Set-Bar"]
         );
+        assert_eq!(
+            function_list("-Function @('Get-Public'\n<#\n'Get-Private'\n#>\n)"),
+            vec!["Get-Public"]
+        );
+        assert_eq!(function_list("-Function 'Get-*''*'"), vec!["Get-*'*"]);
+        assert_eq!(function_list("-Function Get#Foo"), vec!["Get#Foo"]);
     }
 }
