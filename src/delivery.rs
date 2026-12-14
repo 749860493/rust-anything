@@ -621,7 +621,7 @@ fn select_in(dir: &Path, sel: &Select, budget: &Budget) -> Result<Value> {
     de.disable_recursion_limit();
     let whole: Value = serde::Deserialize::deserialize(&mut de)
         .with_context(|| format!("reading the kept result {}", path.display()))?;
-    let pointer = sel.pointer.trim();
+    let pointer = sel.pointer.as_str();
     if !pointer.is_empty() && !pointer.starts_with('/') {
         anyhow::bail!("`pointer` must be empty or start with `/`, not `{pointer}`");
     }
@@ -1052,6 +1052,65 @@ mod tests {
         retain_in(dir, &serde_json::to_string(value).unwrap())
             .unwrap()
             .id
+    }
+
+    #[test]
+    fn result_preserves_literal_spaces_in_json_pointers() {
+        let dir = scratch("pointer-spaces");
+        let complete = json!({
+            "name": "ordinary",
+            "name ": "trailing",
+            " name": "leading",
+            " ": "space",
+            "": "empty",
+        });
+        let id = kept(&dir, &complete);
+        let b = budget(DEFAULT_BUDGET_BYTES);
+        for (pointer, expected) in [
+            ("/name", json!("ordinary")),
+            ("/name ", json!("trailing")),
+            ("/ name", json!("leading")),
+            ("/ ", json!("space")),
+            ("/", json!("empty")),
+            ("", complete),
+        ] {
+            let got = select_in(
+                &dir,
+                &Select {
+                    id: id.clone(),
+                    pointer: pointer.into(),
+                    ..Default::default()
+                },
+                &b,
+            )
+            .unwrap();
+            assert_eq!(got["value"], expected, "{pointer:?}");
+            assert_eq!(got["pointer"], pointer);
+        }
+        for pointer in [" /name", "\t/name", " ", "name"] {
+            let err = select_in(
+                &dir,
+                &Select {
+                    id: id.clone(),
+                    pointer: pointer.into(),
+                    ..Default::default()
+                },
+                &b,
+            )
+            .unwrap_err();
+            assert!(err.to_string().starts_with("`pointer` must be"), "{err}");
+        }
+        let err = select_in(
+            &dir,
+            &Select {
+                id,
+                pointer: "/name  ".into(),
+                ..Default::default()
+            },
+            &b,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("is not in the result"), "{err}");
     }
 
     #[test]

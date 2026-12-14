@@ -21,6 +21,8 @@
   already do for methods.
 - C# alias collision checks reuse a single parse per file. Global alias discovery
   skips parsing files without the `global` keyword.
+- `result` preserves spaces in JSON pointers so `/name ` selects the key
+  with a trailing space.
 - Fixed `bench --batch-sweep` rejecting matching boolean results from generated
   N-API batches. The sweep now reads bytes 0 and 1 as false and true.
 - `coverage` now reads a Python `$int` marker as a number when binary64 holds
