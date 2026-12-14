@@ -2921,13 +2921,14 @@ fn batch_sweep_rejects_an_oversized_batch_before_loading_the_original() {
     }
     let root = project("oversized-sweep", &[]);
     let marker = root.join("loaded.txt");
-    let marker_path = marker.display().to_string().replace('\\', "/");
+    // JSON string syntax is valid JavaScript, so any path (quotes, backslashes) stays a literal.
+    let marker_path = serde_json::to_string(&marker.display().to_string()).unwrap();
     // The marker line runs when the module is initialized, so it shows whether Node imported it.
     std::fs::write(
         root.join("check.ts"),
         [
             "import {appendFileSync} from 'node:fs';".to_string(),
-            format!("appendFileSync('{marker_path}', 'loaded;');"),
+            format!("appendFileSync({marker_path}, 'loaded;');"),
             "export function hasAt(text: string): boolean { return text.includes('@'); }".into(),
             "export function size(text: string): number { return text.length; }".into(),
         ]
