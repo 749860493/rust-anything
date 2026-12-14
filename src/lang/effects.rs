@@ -255,6 +255,8 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "os.getcwdb(",
             "Path.home(",
             "Path.cwd(",
+            // Fully qualified pathlib calls need a resolved import. Python's
+            // syntax pass checks those after handling local shadowing.
             "expanduser(",
             "os.path.expanduser(",
             // Substitutes variables from `os.environ` (`$VAR`, `${VAR}`, `%VAR%` on Windows).
@@ -278,6 +280,39 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "platform.node(",
             "os.uname(",
             "platform.uname(",
+            // The locale and time zone this machine is set to.
+            "locale.getlocale(",
+            "locale.getpreferredencoding(",
+            "locale.getencoding(",
+            "locale.getdefaultlocale(",
+            "locale.localeconv(",
+            "locale.nl_langinfo(",
+            "time.tzname",
+            "time.timezone",
+            "time.altzone",
+            "time.daylight",
+            // The terminal's size, free disk space, load, process times and the programs on PATH.
+            "shutil.get_terminal_size(",
+            "os.get_terminal_size(",
+            "shutil.disk_usage(",
+            "os.getloadavg(",
+            "os.times(",
+            "shutil.which(",
+            // The operating system, processor and Python build this machine runs.
+            "platform.system(",
+            "platform.machine(",
+            "platform.processor(",
+            "platform.release(",
+            "platform.version(",
+            "platform.platform(",
+            "platform.architecture(",
+            "platform.python_version(",
+            "platform.python_version_tuple(",
+            "platform.python_implementation(",
+            "platform.libc_ver(",
+            "platform.mac_ver(",
+            "platform.win32_ver(",
+            "platform.freedesktop_os_release(",
         ],
         Lang::Go => &[
             "os.Getenv(",
@@ -1218,6 +1253,11 @@ const WHOLE_MEMBERS: &[&str] = &[
     "sys.argv",
     "sys.orig_argv",
     "sys.executable",
+    // `time.timezone` is not `time.timezone_name`.
+    "time.tzname",
+    "time.timezone",
+    "time.altzone",
+    "time.daylight",
     "FileHandle.standardOutput",
     "FileHandle.standardError",
     // Ruby standard streams and RNG module: `STDOUT_PATH` or `SecureRandomHelper` is another name.
@@ -3491,6 +3531,18 @@ mod tests {
             "def f(x):\n    return parser.sys.argv[0] + x",
             "def f(x):\n    return parser. sys.argv[0] + x",
             "def f(x):\n    return sys.executable_path + x",
+            // A longer name is another attribute, not the machine's time zone.
+            "def f(x):\n    return time.timezone_name + x",
+            "def f(x):\n    return time.tznames[0] + x",
+            "def f(x):\n    return x.astimezone(datetime.timezone.utc)",
+            // Not the module function: a project's own object, or a longer name.
+            "def f(x):\n    return self.shutil.which(x)",
+            "def f(x):\n    return os.times_table(x)",
+            // A longer name is another function, not the machine's.
+            "def f(x):\n    return platform.systems(x)",
+            "def f(x):\n    return platform.machine_name(x)",
+            // A project's own `Path` reached through another object is not pathlib's.
+            "def f(x):\n    return config.Path.home() + x",
         ] {
             assert_eq!(reason(Lang::Python, &[], code), None, "{code}");
         }
@@ -3532,6 +3584,34 @@ mod tests {
                 "def f(x):\n    return platform.uname().node + x",
             ),
             (Lang::Python, "def f(x):\n    return os.cpu_count() * x"),
+            (
+                Lang::Python,
+                "def f(x):\n    return locale.getlocale()[0] + x",
+            ),
+            (
+                Lang::Python,
+                "def f(x):\n    return locale.getpreferredencoding() + x",
+            ),
+            (Lang::Python, "def f(x):\n    return time.tzname[0] + x"),
+            (Lang::Python, "def f(x):\n    return x - time.timezone"),
+            (
+                Lang::Python,
+                "def f(x):\n    return shutil.get_terminal_size().columns - x",
+            ),
+            (
+                Lang::Python,
+                "def f(x):\n    return shutil.disk_usage(x).free",
+            ),
+            (Lang::Python, "def f(x):\n    return os.getloadavg()[0] * x"),
+            (Lang::Python, "def f(x):\n    return shutil.which(x)"),
+            (Lang::Python, "def f(x):\n    return platform.system() + x"),
+            (Lang::Python, "def f(x):\n    return platform.machine() + x"),
+            (
+                Lang::Python,
+                "def f(x):\n    return platform.python_version() + x",
+            ),
+            (Lang::Python, "def f(x):\n    return str(Path.home() / x)"),
+            (Lang::Python, "def f(x):\n    return str(Path.cwd() / x)"),
             (Lang::Ts, "function f(x){ return process.env.HOME + x }"),
             (Lang::Ts, "function f(x){ return os.tmpdir() + x }"),
             (Lang::Ts, "function f(x){ return process.pid + x }"),

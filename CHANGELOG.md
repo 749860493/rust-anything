@@ -45,6 +45,31 @@
 - Fixed the Python bindings of an export whose name ends in `_` (gettext's `N_`)
   failing `cargo clippy -- -D warnings`, and so `gate`. `N_` is `n_` in Rust, and
   its generated `n__inner` and `n__py` broke rustc's `non_snake_case` lint.
+- Fixed `bridge` porting Python functions that read the locale
+  (`locale.getlocale()` and others) or the time zone (`time.tzname`,
+  `time.timezone`). They now stay in Python (#2364 by @cykaan).
+- Fixed `bridge` porting Python functions that read the terminal size, disk
+  usage, load average, process times or `shutil.which()`. They now stay in
+  Python (#2363 by @cykaan).
+- Fixed `bridge` porting Python functions that read `platform.system()`,
+  `platform.machine()`, `platform.python_version()` and the other `platform`
+  calls that describe the machine. They now stay in Python (#2362 by @cykaan).
+- Fixed `bridge` porting Python functions that call `pathlib.Path.home()` or
+  `pathlib.Path.cwd()` through the module. They now stay in Python, since they
+  read the machine's home or working directory (#2361 by @cykaan).
+- Python scans now flag direct writes to module dictionaries, lists and sets
+  as shared state. The bridge keeps those functions in Python so the write stays
+  visible to callers (#2375 by @tridev-tej, reported in #2356 by @Nibblex).
+- Fixed `bench --batch-sweep` rejecting matching boolean results from generated
+  N-API batches. The sweep now reads bytes 0 and 1 as false and true.
+- `bridge` now reads Python name bindings in the order the file runs them. A plain
+  `import datetime` replaces an earlier `import time as datetime`, so a function
+  that calls `datetime.time().hour` is ported instead of dropped, and the reverse
+  order still keeps the clock reader in Python. An assignment copies a bound name
+  (`p = os`), and a call resolves through parentheses and spaces
+  (`(os.getenv)(...)`, `os . getenv(...)`), so these readers stay in Python and
+  are not recorded with one machine's value (#2344 by @brixtonpham, #2348 by
+  @leninworld and #2349 by @Bindles, fixes #2329 and #2330).
 
 ## 6.0.0 (2026-12-13)
 
