@@ -3327,7 +3327,8 @@ fn a_bridged_pyo3_crate_passes_clippy() {
             (
                 "lint/__init__.py",
                 "def same(data: dict) -> dict:\n    return data\n\n\n\
-                 def greet(name: str, note: str | None = None) -> str:\n    return name\n",
+                 def greet(name: str, note: str | None = None) -> str:\n    return name\n\n\n\
+                 def N_(message: str) -> str:\n    return message\n",
             ),
         ],
     );
@@ -3357,11 +3358,20 @@ fn a_bridged_pyo3_crate_passes_clippy() {
             "unimplemented!(\"port `greet` from lint/__init__.py\")",
             "Ok(note.unwrap_or(name))",
             1,
+        )
+        .replacen(
+            "unimplemented!(\"port `N_` from lint/__init__.py\")",
+            "Ok(message)",
+            1,
         );
     assert!(port.contains("Ok(note.unwrap_or(name))"), "{port}");
+    assert!(port.contains("Ok(message)"), "{port}");
     std::fs::write(dir.join("src/port.rs"), &port).unwrap();
     let lib = std::fs::read_to_string(dir.join("src/lib.rs")).unwrap();
     assert!(lib.contains("pub fn optional_note("), "{lib}");
+    // A name ending in `_` (gettext's `N_`) is `n_` in Rust, so its bindings are `n__inner` and
+    // `n__py`: rustc's `non_snake_case` lint must not fail them.
+    assert!(lib.contains("fn n__py("), "{lib}");
     assert!(
         dir.join("src/pyconv.rs").exists(),
         "a JSON-valued unit uses pyconv"

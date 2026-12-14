@@ -16,6 +16,9 @@
   `last-gate.json`, but `gate` writes them at the top level, so such a
   dependency was never recognized and was counted whole, generated bindings
   included.
+- Fixed the Python bindings of an export whose name ends in `_` (gettext's `N_`)
+  failing `cargo clippy -- -D warnings`, and so `gate`. `N_` is `n_` in Rust, and
+  its generated `n__inner` and `n__py` broke rustc's `non_snake_case` lint.
 
 ## 6.0.0 (2026-12-13)
 
