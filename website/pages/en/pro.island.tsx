@@ -1,3 +1,4 @@
+import { proSkills } from '../../lib/proSkills'
 import Navbar from '../../components/site/Navbar' with { island: 'load' }
 import WaitlistForm from '../../components/pro/WaitlistForm' with { island: 'visible' }
 import Pricing from '../../components/pro/Pricing' with { island: 'load' }
@@ -29,11 +30,11 @@ export default function Pro() {
                 Catch behavior changes in a Rust rewrite.
               </h1>
               <p className="mt-5 max-w-xl text-lg leading-relaxed text-muted">
-                Give your coding agent seven migration skills, Rust crate recommendations and porting recipes.
+                Give your coding agent {proSkills.length} migration skills, Rust crate recommendations and porting recipes.
                 Check for missing test cases locally and share a migration report with your team.
               </p>
               <div className="mt-5 flex flex-wrap gap-x-6 gap-y-2 text-[15px] font-medium">
-                <a href="#skills" className={link}>Explore all seven skills</a>
+                <a href="#skills" className={link}>Explore all {proSkills.length} skills</a>
                 <a href="#case-study" className={link}>See the checkout case study</a>
               </div>
               <div className="mt-7 flex flex-wrap items-center gap-x-5 gap-y-4">

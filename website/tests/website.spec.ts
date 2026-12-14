@@ -300,17 +300,48 @@ test('the install guide links to seven files from one verified release', async (
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 })
 
-test('Pro shows all seven hosted skills and links to installation', async ({ page }) => {
+test('Pro shows all hosted skills and links to installation', async ({ page }) => {
   await page.goto('/pro')
-  await page.getByRole('link', { name: 'Explore all seven skills' }).click()
+  await page.getByRole('link', { name: 'Explore all 14 skills' }).click()
   await expect(page.locator('#skills dt code')).toHaveText([
-    'migration-review', 'port-pitfalls', 'port-web-server', 'port-database-layer',
-    'port-cli', 'port-erp-reports', 'fix-diff-mismatches',
+    'migration-review', 'port-pitfalls', 'fix-diff-mismatches',
+    'port-web-server', 'port-partial-updates', 'port-database-layer', 'port-erp-reports',
+    'port-cli', 'verify-native-install', 'port-python-bindings',
+    'port-protobuf-relay', 'verify-stream-boundaries', 'port-async-writes', 'port-daily-schedules',
   ])
+  await expect(page.locator('#skills details')).toHaveCount(7)
+  await page.getByRole('link', { name: /Messages and jobs/ }).click()
+  await expect(page.locator('#skills-runtime')).toBeInViewport()
+  const relay = page.locator('#skills details').filter({ hasText: 'Preserve newer Protobuf fields' })
+  await relay.locator('summary').click()
+  await expect(relay.getByText(/2 of 8/)).toBeVisible()
   await page.getByRole('link', { name: 'How to install a skill' }).click()
   await expect(page.locator('#install-skills')).toBeInViewport()
   await expect(page.locator('#install-skills')).toContainText('skills_list')
   await expect(page.locator('#install-skills')).toContainText('skill_get')
+})
+
+test('Pro skill examples work from the keyboard and remain readable on phones', async ({ page, request }) => {
+  await page.setViewportSize({ width: 320, height: 780 })
+  await page.goto('/pro#skills')
+  const catalog = page.locator('#skills')
+  const descriptions = catalog.locator('details')
+  const skillIds = await catalog.locator('dt code').allTextContents()
+  const inventory = await request.get('/llms.txt')
+  expect(inventory.ok()).toBe(true)
+  const body = await inventory.text()
+  expect(body).toContain(skillIds.length + ' migration skills')
+  for (const id of skillIds) expect(body).toContain(id)
+  for (const detail of await descriptions.all()) {
+    const toggle = detail.locator('summary')
+    await toggle.focus()
+    await toggle.press('Enter')
+    await expect(detail.getByText(/Synthetic example/)).toBeVisible()
+    await expect(detail.getByRole('link')).toHaveAttribute('href', /^https:\/\//)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    await toggle.press('Space')
+    await expect(detail.getByText(/Synthetic example/)).toBeHidden()
+  }
 })
 
 for (const width of [320, 1360]) {

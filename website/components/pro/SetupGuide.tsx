@@ -120,7 +120,7 @@ export default function SetupGuide() {
       <section id="install-skills" className="scroll-mt-24">
         <h2 className="text-xl font-semibold text-fg">4. Install a migration skill</h2>
         <p className="mt-2">
-          Choose one of the <a href="/pro#skills" className="underline underline-offset-4 hover:text-fg">seven skills</a>.
+          Choose a task from the <a href="/pro#skills" className="underline underline-offset-4 hover:text-fg">skill catalog</a>.
           Start with this prompt to inspect the files for a migration review.
         </p>
         <div className="my-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-card p-4 text-fg">
