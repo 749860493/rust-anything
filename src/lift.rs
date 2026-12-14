@@ -1266,6 +1266,36 @@ const EMBEDDED_RUNTIMES: [&str; 18] = [
     "cmd_lib",
 ];
 
+/// Only exact `#[cfg(test)]` modules are absent from the shipped binary.
+/// Preserve line numbers and scan the entire source if syntax is ambiguous.
+fn runtime_source(mut source: String) -> String {
+    use syn::spanned::Spanned;
+    if !source.contains("cfg") || !source.contains("test") {
+        return source;
+    }
+    // parse_file strips a shebang and BOM, shifting byte offsets in `source`.
+    let Ok(file) = syn::parse_str::<syn::File>(&source) else {
+        return source;
+    };
+    for item in file.items.into_iter().rev() {
+        if let syn::Item::Mod(module) = item
+            && module.attrs.iter().any(|a| {
+                a.path().is_ident("cfg")
+                    && a.parse_args::<syn::Ident>()
+                        .is_ok_and(|name| name == "test")
+            })
+        {
+            let range = module.span().byte_range();
+            let lines = source[range.clone()]
+                .bytes()
+                .filter(|&b| b == b'\n')
+                .count();
+            source.replace_range(range, &"\n".repeat(lines));
+        }
+    }
+    source
+}
+
 /// What the scan of a lifted front door looks for: the recorded command's words and the
 /// repository folder name the original; everything else is generic.
 struct EscapeScan<'a> {
@@ -1304,7 +1334,7 @@ impl<'a> EscapeScan<'a> {
     /// an embedded interpreter, a path into the original.
     fn scan(&self, crates: &[PathBuf]) -> (Vec<String>, Vec<String>) {
         let spawn = Regex::new(
-            r"\bprocess::Command::new\b|\btokio::process\b|\bCommandExt\b|\.exec\(\)|\blibc::(?:exec\w*|system|popen|posix_spawn\w*|fork)\b",
+            r"\bprocess::Command::new\b|\btokio::process\b|\bCommandExt\s*::\s*exec\b|\.exec\(\)|\blibc::(?:exec\w*|system|popen|posix_spawn\w*|fork)\b",
         )
         .expect("valid regex");
         let plain_new = Regex::new(r"\bCommand::new\b").expect("valid regex");
@@ -1350,7 +1380,7 @@ impl<'a> EscapeScan<'a> {
                     .unwrap_or(&file)
                     .display()
                     .to_string();
-                let source = std::fs::read_to_string(&file).unwrap_or_default();
+                let source = runtime_source(std::fs::read_to_string(&file).unwrap_or_default());
                 let text = without_comments(&source);
                 let code = code_only(&source);
                 let code: Vec<&str> = code.lines().collect();
@@ -2720,6 +2750,42 @@ mod tests {
         let (failures, _) = EscapeScan::new(repo, &run).scan(&[dir]);
         std::fs::remove_dir_all(&root).unwrap();
         assert!(failures.iter().any(|f| f.contains("pyo3")), "{failures:?}");
+    }
+
+    #[test]
+    fn process_group_setup_and_test_fixtures_are_not_runtime_escapes() {
+        let source = r#"
+            use std::os::unix::process::CommandExt;
+            use std::process::Command;
+
+            fn run() { Command::new("git").process_group(0).status(); }
+            #[cfg(test)]
+            mod tests {
+                fn fixture() { Command::new("/bin/sh").arg("fixture.py").status(); }
+            }
+        "#;
+        let (root, dir) = crate_with("lift-scan-groups", source, "");
+        let run = vec!["python3".into()];
+        let scan = EscapeScan::new(&root, &run);
+        let (failures, warnings) = scan.scan(std::slice::from_ref(&dir));
+        assert!(failures.is_empty(), "{failures:?}");
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("`git`"));
+        for (program, diagnostic) in [
+            ("\"/bin/sh\"", "starts `/bin/sh`"),
+            ("\"python3\"", "starts `python3`"),
+            ("var", "not a string literal"),
+        ] {
+            let runtime =
+                format!("{source}\nfn real(var: &str) {{ Command::new({program}).status(); }}");
+            std::fs::write(dir.join("src/glue.rs"), runtime).unwrap();
+            let (failures, _) = scan.scan(std::slice::from_ref(&dir));
+            assert!(
+                failures.iter().any(|f| f.contains(diagnostic)),
+                "{failures:?}"
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
