@@ -2218,6 +2218,10 @@ pub struct HeldOutCounts {
 
 #[derive(Debug, Default, Serialize)]
 pub struct GateOutcome {
+    /// Complete gate inputs for a local dependency's size exemption. Unlike
+    /// the port stamp this includes data files, local crates and Cargo.lock.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gate_input_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub held_out: Option<HeldOutCounts>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2431,18 +2435,35 @@ pub fn gate_with(
             );
         }
     }
-    if outcome.replay_id.is_some()
-        && (before.is_none()
-            || before != crate::state::gate_source_id(crate_dir, had_lockfile).ok()
-            || outcome.replay_id != crate::state::replay_id(crate_dir))
-    {
-        outcome.replay_id = None;
-        outcome.notes.push("The gate inputs or built artifact changed during verification. Rerun the gate for a current receipt.".into());
+    if outcome.passed || outcome.replay_id.is_some() {
+        let current = stable_gate_inputs(crate_dir, had_lockfile, before);
+        if current.is_none()
+            || (outcome.replay_id.is_some()
+                && outcome.replay_id != crate::state::replay_id(crate_dir))
+        {
+            outcome.replay_id = None;
+            outcome.notes.push("The gate inputs or built artifact changed during verification. Rerun the gate for a current receipt.".into());
+        } else if outcome.passed {
+            outcome.gate_input_id = current;
+        }
     }
     outcome.stamp = stamp;
     crate::audit::gate(crate_dir, &outcome);
     crate::state::save(crate_dir, crate::state::LAST_GATE, &outcome);
     Ok(outcome)
+}
+
+// On a first build only the creation of the active lockfile is allowed.
+// Compare on the original basis, but bind future uses to the resulting lock.
+fn stable_gate_inputs(dir: &Path, had_lockfile: bool, before: Option<String>) -> Option<String> {
+    let before = before?;
+    let current = crate::state::gate_source_id(dir, true).ok()?;
+    let unchanged = if had_lockfile {
+        before == current
+    } else {
+        before == crate::state::gate_source_id(dir, false).ok()?
+    };
+    unchanged.then_some(current)
 }
 
 /// The app a unit crate was lifted into, when `app lift` has made `rust/app` pure Rust.
@@ -3897,8 +3918,8 @@ pub(crate) fn cargo_input_paths(
     Ok(paths)
 }
 
-/// What the last gate of a rust-anything crate at `dir` said, when it passed on the code the crate
-/// has now (`state::port_version`).
+/// A port stamp alone misses literal includes and transitive build inputs.
+/// Count the dependency normally if the full snapshot is absent or unreadable.
 fn gated_crate(dir: &Path) -> Option<String> {
     Manifest::load(dir).ok()?;
     let last: serde_json::Value = crate::state::load(dir, crate::state::LAST_GATE)?;
@@ -3912,6 +3933,7 @@ fn gated_crate(dir: &Path) -> Option<String> {
     };
     if last["passed"] != serde_json::Value::Bool(true)
         || stamp["port"].as_str()? != crate::state::port_version(dir)
+        || last["gate_input_id"].as_str()? != crate::state::gate_source_id(dir, true).ok()?
     {
         return None;
     }
@@ -6506,6 +6528,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
         assert!(!check.passed, "{check:?}");
         let text = super::text(&GateOutcome {
+            gate_input_id: None,
             passed: false,
             cases: None,
             stamp: crate::state::Stamp::default(),
@@ -6632,6 +6655,7 @@ mod tests {
     #[test]
     fn text_aligns_all_check_details_including_error_cases_and_known_diffs() {
         let outcome = GateOutcome {
+            gate_input_id: None,
             passed: true,
             cases: None,
             stamp: crate::state::Stamp::default(),
@@ -6695,6 +6719,7 @@ mod tests {
     #[test]
     fn text_says_when_error_messages_were_not_compared() {
         let outcome = |unchecked_messages| GateOutcome {
+            gate_input_id: None,
             passed: true,
             cases: None,
             stamp: crate::state::Stamp::default(),
@@ -6725,6 +6750,7 @@ mod tests {
     #[test]
     fn text_aligns_continuation_and_fix_lines_with_the_detail() {
         let outcome = GateOutcome {
+            gate_input_id: None,
             passed: false,
             cases: None,
             stamp: crate::state::Stamp::default(),
@@ -7744,6 +7770,7 @@ mod guard_tests {
             crate::state::LAST_GATE,
             &serde_json::json!({
                 "stamp": {"schema": "gate", "at": "2026-12-07T10:00:00Z", "port": crate::state::port_version(&lib)},
+                "gate_input_id": crate::state::gate_source_id(&lib, true).unwrap(),
                 "passed": true,
                 "behavior": {"matched": 200, "total": 200},
             }),
@@ -7810,7 +7837,17 @@ mod guard_tests {
             format!("#[path = \"../implementation.rs\"] mod implementation;\n{original}"),
         )
         .unwrap();
+        let included = lib.join("value.txt");
+        std::fs::write(&included, "original").unwrap();
+        std::fs::write(
+            &outside,
+            r#"pub const VALUE: &str = include_str!("value.txt");"#,
+        )
+        .unwrap();
+        let before = crate::state::gate_source_id(&lib, false).unwrap();
+        std::fs::write(lib.join("Cargo.lock"), "version = 3\n").unwrap();
         let outcome = GateOutcome {
+            gate_input_id: stable_gate_inputs(&lib, false, Some(before.clone())),
             stamp: crate::state::Stamp::new(&lib, "gate"),
             passed: true,
             behavior: Some(crate::audit::Count {
@@ -7841,6 +7878,22 @@ mod guard_tests {
             outcome.stamp.at
         );
         assert!(runtime.detail.contains(&named), "{named}\n{runtime:?}");
+        let mut incomplete = saved.clone();
+        incomplete.as_object_mut().unwrap().remove("gate_input_id");
+        crate::state::save(&lib, crate::state::LAST_GATE, &incomplete);
+        assert!(gated_crate(&lib).is_none());
+        crate::state::save(&lib, crate::state::LAST_GATE, &outcome);
+        std::fs::write(&included, "changed").unwrap();
+        assert_eq!(crate::state::port_version(&lib), outcome.stamp.port);
+        assert!(stable_gate_inputs(&lib, false, Some(before)).is_none());
+        assert!(gated_crate(&lib).is_none());
+        assert!(!size_check(&krate, &m, &mut Vec::new()).unwrap().passed);
+        std::fs::write(&included, "original").unwrap();
+        assert!(gated_crate(&lib).is_some());
+        std::fs::write(lib.join("Cargo.lock"), "version = 4\n").unwrap();
+        assert!(gated_crate(&lib).is_none());
+        std::fs::write(lib.join("Cargo.lock"), "version = 3\n").unwrap();
+        assert!(gated_crate(&lib).is_some());
         std::fs::write(&outside, "pub fn changed() {}").unwrap();
         assert!(gated_crate(&lib).is_none());
         let stale = size_check(&krate, &m, &mut Vec::new()).unwrap();
