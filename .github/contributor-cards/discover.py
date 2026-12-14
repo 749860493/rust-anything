@@ -1,11 +1,12 @@
+"""Find PRs whose merge commits became reachable in this push to main."""
 import json
 import subprocess
 import sys
 
 
-def gh_pages(endpoint):
+def gh_pages(*args):
     result = subprocess.run(
-        ["gh", "api", "--paginate", "--slurp", endpoint],
+        ["gh", "api", "--paginate", "--slurp", *args],
         check=True,
         capture_output=True,
         text=True,
@@ -13,30 +14,39 @@ def gh_pages(endpoint):
     return json.loads(result.stdout)
 
 
+# Commit associations can return just the outer PR for every commit of a group.
+# Ask for independent merge records in this repository. Project only the three
+# fields needed, including for older PRs that were merged indirectly.
+MERGED = """
+query($owner: String!, $name: String!, $endCursor: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(states: MERGED, baseRefName: "main", first: 100, after: $endCursor,
+                 orderBy: {field: CREATED_AT, direction: DESC}) {
+      pageInfo { hasNextPage endCursor }
+      nodes { number mergeCommit { oid } author { login } }
+    }
+  }
+}
+"""
+
+
 def discover_prs(repo, before, after, pages=gh_pages):
-    if not before or not after or before == "0" * 40:
+    if not before or not after or before == "0" * 40 or before == after:
         return []
-
-    compare = pages(f"repos/{repo}/compare/{before}...{after}")
-    commits = [commit["sha"] for page in compare for commit in page.get("commits", [])]
-    commit_set = set(commits)
+    owner, name = repo.split("/")
+    compare = pages(f"repos/{repo}/compare/{before}...{after}?per_page=100")
+    commits = {item["sha"] for page in compare for item in page["commits"]}
+    if not commits:
+        return []
+    merged = pages("graphql", "-f", f"query={MERGED}", "-f", f"owner={owner}", "-f", f"name={name}")
     recipients = {}
-
-    for sha in commits:
-        associated = pages(f"repos/{repo}/commits/{sha}/pulls")
-        for page in associated:
-            for pr in page:
-                merge_sha = pr.get("merge_commit_sha")
-                author = (pr.get("user") or {}).get("login", "").strip()
-                number = pr.get("number")
-                if (
-                    pr.get("merged_at")
-                    and merge_sha in commit_set
-                    and author
-                    and number
-                ):
-                    recipients.setdefault(author.casefold(), number)
-
+    for page in merged:
+        for pr in page["data"]["repository"]["pullRequests"]["nodes"]:
+            login = (pr.get("author") or {}).get("login") or ""
+            number = pr["number"]
+            if ((pr.get("mergeCommit") or {}).get("oid") in commits and login
+                    and type(number) is int and number > 0):
+                recipients.setdefault(login.casefold(), number)
     return list(recipients.values())
 
 
