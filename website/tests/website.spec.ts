@@ -41,7 +41,12 @@ for (const width of [320, 390, 768, 1360]) {
     await page.setViewportSize({ width, height: 850 })
     await page.goto('/pro')
     const pricing = page.getByRole('region', { name: 'Rust Anything Pro pricing' })
-    await expect(pricing.getByRole('heading', { level: 2 })).toHaveText(['Pro', 'Team', 'Free CLI'])
+    const intro = page.getByRole('heading', { level: 1 })
+    await expect(intro).toHaveText('Catch behavior changes in a Rust rewrite')
+    await expect(intro).toBeInViewport()
+    expect(await intro.evaluate(el => el.getBoundingClientRect().bottom <=
+      document.getElementById('pricing-title')!.getBoundingClientRect().top)).toBe(true)
+    await expect(pricing.getByRole('heading', { level: 3 })).toHaveText(['Pro', 'Team', 'Free CLI'])
     await expect(pricing.getByText(`$${PRO.monthly}`, { exact: true })).toBeInViewport()
     await expect(pricing.getByRole('link', { name: /Continue to Polar/ })).toBeInViewport()
     await expect(pricing.getByText('$0', { exact: true })).toBeVisible()
