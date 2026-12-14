@@ -350,11 +350,12 @@ fn generated_go_java_python_templates_include_safety_guards() {
         },
     )
     .unwrap();
+    let module_lookups = py_lib.matches("getattr(\"modules\")").count();
+    let guarded_imports = py_lib.matches("py.import(module)").count();
+    let package_guards = py_lib.matches("ORIGINAL_PACKAGES.contains(&top)").count();
     assert!(
-        py_lib.contains("getattr(\"modules\")")
-            && py_lib.matches("py.import(module)").count() == 2
-            && py_lib.matches("ORIGINAL_PACKAGES.contains(&top)").count() == 2,
-        "Python error lookup must use sys.modules and import only the original's own packages"
+        module_lookups == 2 && guarded_imports == 2 && package_guards == 2,
+        "Python error lookup must use sys.modules and import only the original's own packages; found {module_lookups} sys.modules lookups, {guarded_imports} imports, and {package_guards} package guards"
     );
 
     let m_java = Manifest {
