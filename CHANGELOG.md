@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- PHP bridges leave free functions that return by reference in PHP, as they
+  already do for methods.
 - Fixed `bench --batch-sweep` rejecting matching boolean results from generated
   N-API batches. The sweep now reads bytes 0 and 1 as false and true.
 
