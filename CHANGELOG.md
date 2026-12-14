@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Swift discovery ignores commented-out `.package(...)` declarations in
+  `Package.swift`.
 - Fixed `bench --batch-sweep` rejecting matching boolean results from generated
   N-API batches. The sweep now reads bytes 0 and 1 as false and true.
 

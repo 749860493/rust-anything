@@ -70,6 +70,8 @@ const UI_MODULES: &[&str] = &["SwiftUI", "UIKit", "AppKit", "WatchKit"];
 /// Package names from `.package(url: ...)` and `.package(name: ...)` in a `Package.swift`.
 pub fn package_dependencies(manifest: &str) -> Vec<String> {
     let manifest = super::without_bom(manifest);
+    let tree = syntax::parse(&language(), manifest).expect("Swift grammar must load");
+    let manifest = strip_comments(tree.root_node(), manifest, 0..manifest.len());
     let mut out = Vec::new();
     for (i, _) in manifest.match_indices(".package(") {
         let rest = &manifest[i + ".package(".len()..];
@@ -1719,6 +1721,44 @@ func rawGreet(_ name: String, note: String = #"hi \#(defaultWidth)"#) -> String 
         assert_eq!(
             package_dependencies(manifest),
             ["swift-argument-parser", "swift-collections", "Local"]
+        );
+    }
+
+    #[test]
+    fn package_dependencies_ignore_comments_and_preserve_following_declarations() {
+        for manifest in [
+            r#"// .package(url: "https://github.com/example/LineOnly.git", from: "1.0.0")"#,
+            r#"/* .package(name: "BlockOnly", path: "../BlockOnly") */"#,
+        ] {
+            assert!(package_dependencies(manifest).is_empty(), "{manifest}");
+        }
+        let manifest = r#"// swift-tools-version: 5.9
+import PackageDescription
+
+let package = Package(
+    name: "Geo",
+    dependencies: [
+        // .package(name: "LineComment", path: "../LineComment"), /*
+        .package(url: "https://github.com/apple/swift-argument-parser", from: "1.2.0"),
+        /*
+        .package(url: "https://github.com/example/BlockComment.git", from: "1.0.0"),
+        /* .package(name: "NestedComment", path: "../NestedComment") */
+        .package(name: "StillCommented", path: "../StillCommented"),
+        */
+        .package(url: "https://github.com/apple/swift-collections.git", from: "1.0.0"),
+        /* .package(name: "InlineComment", path: "../InlineComment") */ .package(name: "Local", path: "../Local/*literal*/"),
+        .package(name: "AfterLocal", path: "../AfterLocal"), // .package(name: "TrailingComment", path: "../TrailingComment")
+        .package(url: "https://github.com/apple/swift-collections.git", from: "1.0.0"),
+    ]
+)"#;
+        assert_eq!(
+            package_dependencies(manifest),
+            [
+                "swift-argument-parser",
+                "swift-collections",
+                "Local",
+                "AfterLocal"
+            ]
         );
     }
 
