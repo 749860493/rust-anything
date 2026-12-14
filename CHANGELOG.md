@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 6.1.0 (2026-12-14)
+
 - `rust-anything explain rust E0382` suggests what to test when fixing a moved value.
   Run `explain rust` for all supported codes and topics. Both MCP port prompts accept
   `rust_issue` and an optional `domain`. The checks work offline and name relevant
@@ -69,7 +71,8 @@
 - npm packaging preserves previous output if a platform binary is missing.
 - Contributor cards refresh after grouped merges and ordinary PR merges.
 - Fixed `bench --batch-sweep` rejecting matching boolean results from generated
-  N-API batches. The sweep now reads bytes 0 and 1 as false and true.
+  N-API batches. The sweep now reads bytes 0 and 1 as false and true
+  (#2342 by @ChinesePrince07).
 - `bridge` now reads Python name bindings in the order the file runs them. A plain
   `import datetime` replaces an earlier `import time as datetime`, so a function
   that calls `datetime.time().hour` is ported instead of dropped, and the reverse
