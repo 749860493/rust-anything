@@ -902,7 +902,7 @@ fn observed_ts_effects(
             owners.push(&param.name);
         }
     }
-    let seen = crate::lang::effects::observed_with_rest(lang, &names, code, &copies.0);
+    let seen = crate::lang::effects::observed_with_rest(lang, &names, code, &copies.0, false);
     let mut mutates = Vec::new();
     for (binding, owner) in names.into_iter().zip(owners) {
         if mutates.last() != Some(owner) && seen.mutates.iter().any(|s| s == binding) {
@@ -964,6 +964,7 @@ pub fn observed_effects(
                 // Arrays and collections change under the caller; a String, a boxed number and
                 // a primitive do not.
                 !p.native_type.as_deref().is_some_and(|t| {
+                    let t = t.strip_prefix("java.util.").unwrap_or(t);
                     t.ends_with("[]")
                         || [
                             "List",
@@ -1006,7 +1007,9 @@ pub fn observed_effects(
         })
         .map(|p| p.name.as_str())
         .collect();
-    let seen = crate::lang::effects::observed(lang, &names, code);
+    // The Java and Kotlin exporters resolve visible JDK imports before this
+    // call. Bare names here can belong to a parameter or a project class.
+    let seen = crate::lang::effects::observed_with_rest(lang, &names, code, &[], true);
     (seen.mutates, seen.prints)
 }
 

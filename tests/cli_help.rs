@@ -59,6 +59,33 @@ fn current() -> Vec<(String, String)> {
 }
 
 #[test]
+fn json_help_describes_the_output() {
+    for command in [
+        "coverage",
+        "confidence",
+        "next",
+        "mutate",
+        "contract",
+        "app inspect",
+    ] {
+        let args: Vec<_> = command.split_whitespace().collect();
+        let help = help_of(&args);
+        let mut lines = help.lines();
+        let row = lines
+            .find(|line| line.split_whitespace().next() == Some("--json"))
+            .unwrap_or_else(|| panic!("{command}: missing --json"));
+        let indent = row.len() - row.trim_start().len();
+        assert!(
+            row.split_whitespace().nth(1).is_some()
+                || lines.next().is_some_and(|next| {
+                    !next.trim().is_empty() && next.len() - next.trim_start().len() > indent
+                }),
+            "{command}: empty --json description"
+        );
+    }
+}
+
+#[test]
 fn website_cli_help_matches_the_binary() {
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("website/content/cli-help.json");

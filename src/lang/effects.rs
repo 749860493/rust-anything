@@ -255,6 +255,8 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "os.getcwdb(",
             "Path.home(",
             "Path.cwd(",
+            // Fully qualified pathlib calls need a resolved import. Python's
+            // syntax pass checks those after handling local shadowing.
             "expanduser(",
             "os.path.expanduser(",
             // Substitutes variables from `os.environ` (`$VAR`, `${VAR}`, `%VAR%` on Windows).
@@ -278,6 +280,39 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "platform.node(",
             "os.uname(",
             "platform.uname(",
+            // The locale and time zone this machine is set to.
+            "locale.getlocale(",
+            "locale.getpreferredencoding(",
+            "locale.getencoding(",
+            "locale.getdefaultlocale(",
+            "locale.localeconv(",
+            "locale.nl_langinfo(",
+            "time.tzname",
+            "time.timezone",
+            "time.altzone",
+            "time.daylight",
+            // The terminal's size, free disk space, load, process times and the programs on PATH.
+            "shutil.get_terminal_size(",
+            "os.get_terminal_size(",
+            "shutil.disk_usage(",
+            "os.getloadavg(",
+            "os.times(",
+            "shutil.which(",
+            // The operating system, processor and Python build this machine runs.
+            "platform.system(",
+            "platform.machine(",
+            "platform.processor(",
+            "platform.release(",
+            "platform.version(",
+            "platform.platform(",
+            "platform.architecture(",
+            "platform.python_version(",
+            "platform.python_version_tuple(",
+            "platform.python_implementation(",
+            "platform.libc_ver(",
+            "platform.mac_ver(",
+            "platform.win32_ver(",
+            "platform.freedesktop_os_release(",
         ],
         Lang::Go => &[
             "os.Getenv(",
@@ -1218,6 +1253,11 @@ const WHOLE_MEMBERS: &[&str] = &[
     "sys.argv",
     "sys.orig_argv",
     "sys.executable",
+    // `time.timezone` is not `time.timezone_name`.
+    "time.tzname",
+    "time.timezone",
+    "time.altzone",
+    "time.daylight",
     "FileHandle.standardOutput",
     "FileHandle.standardError",
     // Ruby standard streams and RNG module: `STDOUT_PATH` or `SecureRandomHelper` is another name.
@@ -1622,7 +1662,7 @@ fn after_brackets(s: &str) -> Option<&str> {
 
 /// The parameter whose object `code` changes in place, if any.
 fn mutated_param(lang: Lang, params: &[&str], code: &str) -> Option<String> {
-    mutation(lang, params, code, false)
+    mutation(lang, params, code, false, false)
 }
 
 /// A JS rest binding owns a shallow copy. Only a second access can reach a
@@ -1640,7 +1680,86 @@ fn through_rest_copy(after: &str) -> Option<&str> {
     tail.starts_with(['.', '[']).then_some(tail)
 }
 
-fn mutation(lang: Lang, params: &[&str], code: &str, rest_copy: bool) -> Option<String> {
+/// A short name is a JDK helper only when imported. The exporters have the
+/// file scope, while the lower-level effect checks also accept bare snippets.
+#[derive(Default)]
+pub(super) struct JdkHelpers {
+    owners: HashMap<&'static str, bool>,
+    wildcard: bool,
+}
+
+impl JdkHelpers {
+    pub(super) fn import(&mut self, path: &str) {
+        if path == "java.util.*" {
+            self.wildcard = true;
+        } else if let Some((package, name)) = path.rsplit_once('.') {
+            for owner in ["Arrays", "Collections"] {
+                if name == owner {
+                    self.owners.insert(owner, package == "java.util");
+                }
+            }
+        }
+    }
+
+    // Qualify imported owners only. Receiver mutations such as
+    // Collections.clear() still need the original parameter name, even
+    // when it shadows an imported helper. Explicit aliases take precedence.
+    pub(super) fn add_imports(&self, names: &mut HashMap<String, String>) {
+        for owner in ["Arrays", "Collections"] {
+            if self.owners.get(owner).copied().unwrap_or(self.wildcard) {
+                names
+                    .entry(owner.to_owned())
+                    .or_insert_with(|| format!("java.util.{owner}"));
+            }
+        }
+    }
+}
+
+/// Grouping, Java array casts and Kotlin non-null assertions retain the
+/// caller's object. A clone, an index or another expression need not.
+fn jvm_mutation_target(lang: Lang, args: &str) -> Option<&str> {
+    let mut arg = args.trim_start();
+    let mut depth = 0;
+    while let Some(tail) = arg.strip_prefix('(') {
+        arg = tail.trim_start();
+        if lang == Lang::Java
+            && !arg.starts_with('(')
+            && let Some((ty, value)) = arg.split_once(')')
+            && ty.trim_end().ends_with(']')
+            && ty
+                .chars()
+                .all(|c| is_ident(c) || c.is_whitespace() || matches!(c, '.' | '[' | ']'))
+            && (value.trim_start().starts_with(is_ident) || value.trim_start().starts_with('('))
+        {
+            arg = value.trim_start();
+            continue;
+        }
+        depth += 1;
+    }
+    let mut tail = arg.trim_start_matches(is_ident);
+    let name = &arg[..arg.len() - tail.len()];
+    loop {
+        tail = tail.trim_start();
+        if lang == Lang::Kotlin
+            && let Some(rest) = tail.strip_prefix("!!")
+        {
+            tail = rest;
+        } else if depth > 0 {
+            tail = tail.strip_prefix(')')?;
+            depth -= 1;
+        } else {
+            return (!name.is_empty() && tail.starts_with([',', ')'])).then_some(name);
+        }
+    }
+}
+
+fn mutation(
+    lang: Lang,
+    params: &[&str],
+    code: &str,
+    rest_copy: bool,
+    qualified_helpers: bool,
+) -> Option<String> {
     let sigil = matches!(lang, Lang::Php | Lang::Powershell);
     let fold = lang == Lang::Powershell;
     let hay = if fold {
@@ -1652,7 +1771,7 @@ fn mutation(lang: Lang, params: &[&str], code: &str, rest_copy: bool) -> Option<
         if p.is_empty() {
             continue;
         }
-        let name = p.trim_start_matches('$');
+        let name = if sigil { p.trim_start_matches('$') } else { p };
         let needle = match (sigil, fold) {
             (true, true) => format!("${}", name.to_ascii_lowercase()),
             (true, false) => format!("${name}"),
@@ -1758,9 +1877,22 @@ fn mutation(lang: Lang, params: &[&str], code: &str, rest_copy: bool) -> Option<
         (Lang::Java, "Arrays.sort("),
         (Lang::Java, "Arrays.fill("),
         (Lang::Java, "Arrays.setAll("),
+        (Lang::Java, "Arrays.parallelSort("),
+        (Lang::Java, "Arrays.parallelSetAll("),
+        (Lang::Java, "Arrays.parallelPrefix("),
+        (Lang::Java, "Collections.rotate("),
         (Lang::Kotlin, "Collections.sort("),
         (Lang::Kotlin, "Collections.reverse("),
         (Lang::Kotlin, "Collections.shuffle("),
+        (Lang::Kotlin, "Collections.swap("),
+        (Lang::Kotlin, "Collections.fill("),
+        (Lang::Kotlin, "Arrays.sort("),
+        (Lang::Kotlin, "Arrays.fill("),
+        (Lang::Kotlin, "Arrays.setAll("),
+        (Lang::Kotlin, "Arrays.parallelSort("),
+        (Lang::Kotlin, "Arrays.parallelSetAll("),
+        (Lang::Kotlin, "Arrays.parallelPrefix("),
+        (Lang::Kotlin, "Collections.rotate("),
         (Lang::Go, "sort.Ints("),
         (Lang::Go, "sort.Strings("),
         (Lang::Go, "sort.Float64s("),
@@ -1794,14 +1926,25 @@ fn mutation(lang: Lang, params: &[&str], code: &str, rest_copy: bool) -> Option<
             let Some(args) = call_args(&code[at + name.len()..]) else {
                 continue;
             };
-            let first: String = args
-                .trim_start()
-                .trim_start_matches('&')
-                .chars()
-                .take_while(|c| is_ident(*c))
-                .collect();
+            let first = if matches!(lang, Lang::Java | Lang::Kotlin) {
+                if qualified_helpers && !code[..at].ends_with("java.util.") {
+                    continue;
+                }
+                let Some(name) = jvm_mutation_target(lang, args) else {
+                    continue;
+                };
+                name
+            } else {
+                let arg = args.trim_start().trim_start_matches('&');
+                &arg[..arg.len() - arg.trim_start_matches(is_ident).len()]
+            };
             if let Some(p) = params.iter().find(|p| {
-                p.trim_start_matches('$') == first.trim_start_matches('$') && !p.is_empty()
+                !p.is_empty()
+                    && if sigil {
+                        p.trim_start_matches('$') == first.trim_start_matches('$')
+                    } else {
+                        **p == first
+                    }
             }) {
                 return Some(format!(
                     "mutates its argument `{p}` in place ({})",
@@ -1939,7 +2082,7 @@ fn call_text(code: &str, at: usize) -> &str {
 
 /// What `code` (a top-level function of a language that [`observes`]) changes and prints.
 pub fn observed(lang: Lang, params: &[&str], code: &str) -> Observed {
-    observed_with_rest(lang, params, code, &[])
+    observed_with_rest(lang, params, code, &[], false)
 }
 
 pub(crate) fn observed_with_rest(
@@ -1947,6 +2090,7 @@ pub(crate) fn observed_with_rest(
     params: &[&str],
     code: &str,
     copies: &[String],
+    qualified_helpers: bool,
 ) -> Observed {
     if !observes(lang) {
         return Observed::default();
@@ -1959,7 +2103,14 @@ pub(crate) fn observed_with_rest(
         .iter()
         .filter(|p| {
             !p.is_empty()
-                && mutation(lang, &[**p], &code, copies.iter().any(|name| name == **p)).is_some()
+                && mutation(
+                    lang,
+                    &[**p],
+                    &code,
+                    copies.iter().any(|name| name == **p),
+                    qualified_helpers,
+                )
+                .is_some()
         })
         .map(|p| (*p).to_string())
         .collect();
@@ -2221,6 +2372,23 @@ pub fn environment_call_reason(lang: Lang, callee: &str) -> Option<String> {
     })
 }
 
+/// Only resolved clock calls belong here. Running the entire effect checker
+/// on a constructor would also reject printing and argument mutation.
+pub(super) fn python_clock_read(name: &str) -> bool {
+    name.contains('.')
+        && clock_and_random(Lang::Python)
+            .iter()
+            .any(|needle| match needle.strip_suffix('(') {
+                Some(call) => name == call,
+                None => name.starts_with(needle),
+            })
+}
+
+pub(super) fn python_clock_reason(name: &str) -> Option<String> {
+    python_clock_read(name)
+        .then(|| format!("takes nothing and reads the clock or randomness (`{name}`): one recorded case is one moment"))
+}
+
 pub fn function_reason(lang: Lang, params: &[&str], code: &str) -> Option<String> {
     reason_with(lang, params, code, observes(lang))
 }
@@ -2327,6 +2495,28 @@ pub fn reason_with_imports(
 }
 
 fn reason_with(lang: Lang, params: &[&str], code: &str, observed: bool) -> Option<String> {
+    check_effects(lang, params, code, observed, false)
+}
+
+/// The Python syntax pass resolves import-dependent reads separately. A
+/// spelling like `platform.system()` alone may refer to a local object.
+pub(super) fn python_text_reason(params: &[&str], code: &str, method: bool) -> Option<String> {
+    check_effects(
+        Lang::Python,
+        params,
+        code,
+        !method && observes(Lang::Python),
+        true,
+    )
+}
+
+fn check_effects(
+    lang: Lang,
+    params: &[&str],
+    code: &str,
+    observed: bool,
+    defer_python_imports: bool,
+) -> Option<String> {
     let raw = code;
     let code = blank(lang, code);
     // C records its arguments back after the call (`out` and `buffer` parameters), so only
@@ -2350,6 +2540,9 @@ fn reason_with(lang: Lang, params: &[&str], code: &str, observed: bool) -> Optio
     };
     let find = |hay: &str, needles: &[&str]| -> Option<String> {
         needles.iter().find_map(|n| {
+            if defer_python_imports && super::python::requires_import(n.trim_end_matches('(')) {
+                return None;
+            }
             if lang == Lang::Ts && params.contains(&"process") && n.starts_with("process.") {
                 return None;
             }
@@ -2562,7 +2755,7 @@ pub const NODE_EMITS_WARNING: &str = "calls `process.emitWarning`: the port emit
      `process.on('warning')` listeners never see it, and under `--throw-deprecation` a \
      `DeprecationWarning` is thrown as an uncaught exception, so behavior can differ";
 
-const PYTHON_LOG_METHODS: &[&str] = &[
+pub(super) const PYTHON_LOG_METHODS: &[&str] = &[
     "debug",
     "info",
     "warning",
@@ -2990,6 +3183,104 @@ mod tests {
                 "{lang:?} {code}: {why:?}"
             );
         }
+    }
+
+    #[test]
+    fn kotlin_java_util_array_and_collection_helpers_mutate_parameters() {
+        // Kotlin calls the same java.util helpers as Java, and they sort or fill in place.
+        for code in [
+            "fun f(xs: IntArray): Int { Arrays.sort(xs); return 1 }",
+            "fun f(xs: IntArray): Int { java.util.Arrays.sort(xs); return 1 }",
+            "fun f(xs: IntArray): Int { Arrays.fill(xs, 0); return 1 }",
+            "fun f(xs: IntArray): Int { Arrays.setAll(xs) { it }; return 1 }",
+            "fun f(xs: IntArray): Int { Arrays.parallelSort(xs); return 1 }",
+            "fun f(xs: IntArray): Int { Arrays.parallelSetAll(xs) { it }; return 1 }",
+            "fun f(xs: IntArray): Int { Arrays.parallelPrefix(xs) { a, b -> a + b }; return 1 }",
+            "fun f(xs: MutableList<Int>): Int { Collections.swap(xs, 0, 1); return 1 }",
+            "fun f(xs: MutableList<Int>): Int { Collections.fill(xs, 0); return 1 }",
+            "fun f(xs: MutableList<Int>): Int { Collections.rotate(xs, 1); return 1 }",
+        ] {
+            let why = reason(Lang::Kotlin, &["xs"], code);
+            assert!(
+                why.as_deref().is_some_and(|w| w.contains("mutates")),
+                "{code}: {why:?}"
+            );
+        }
+        let code = "fun f(xs: IntArray): Int { com.acme.Arrays.sort(xs); return 1 }";
+        assert_eq!(reason(Lang::Kotlin, &["xs"], code), None, "{code}");
+    }
+
+    #[test]
+    fn java_parallel_array_helpers_and_rotate_mutate_parameters() {
+        for code in [
+            "int f(int[] xs) { Arrays.parallelSort(xs); return 1; }",
+            "int f(int[] xs) { Arrays.parallelSetAll(xs, i -> i); return 1; }",
+            "int f(int[] xs) { Arrays.parallelPrefix(xs, Integer::sum); return 1; }",
+            "int f(List<Integer> xs) { Collections.rotate(xs, 1); return 1; }",
+        ] {
+            let why = reason(Lang::Java, &["xs"], code);
+            assert!(
+                why.as_deref().is_some_and(|w| w.contains("mutates")),
+                "{code}: {why:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn jvm_helpers_only_mutate_a_complete_parameter_argument() {
+        for lang in [Lang::Java, Lang::Kotlin] {
+            for (arg, changed) in [
+                ("(( xs ))", true),
+                ("(xs), 0, 1", true),
+                ("xs.clone()", false),
+                ("(xs).clone()", false),
+                ("xs[0]", false),
+                ("(xs[0])", false),
+                ("xs + ys", false),
+            ] {
+                let code = format!("Arrays.parallelSort({arg})");
+                assert_eq!(
+                    mutated_param(lang, &["xs"], &code).is_some(),
+                    changed,
+                    "{lang:?}: {code}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn jvm_wrappers_preserve_identity_and_java_dollars_are_part_of_the_name() {
+        for (lang, arg, changes) in [
+            (Lang::Java, "(int[]) xs", true),
+            (Lang::Java, "((java.lang.String []) (xs))", true),
+            (Lang::Java, "(int[]) xs.clone()", false),
+            (Lang::Java, "xs[0]", false),
+            (Lang::Kotlin, "xs!!", true),
+            (Lang::Kotlin, "(xs!!)!!", true),
+            (Lang::Kotlin, "xs!!.clone()", false),
+        ] {
+            let code = format!("java.util.Arrays.parallelSort({arg})");
+            assert_eq!(
+                mutated_param(lang, &["xs"], &code).is_some(),
+                changes,
+                "{code}"
+            );
+        }
+        for call in ["java.util.Arrays.parallelSort(xs)", "xs[0] = 1"] {
+            assert!(
+                mutated_param(Lang::Java, &["$xs"], call).is_none(),
+                "{call}"
+            );
+        }
+        assert_eq!(
+            observed(
+                Lang::Java,
+                &["xs", "$xs"],
+                "java.util.Arrays.parallelSort($xs)"
+            )
+            .mutates,
+            ["$xs"]
+        );
     }
 
     #[test]
@@ -3437,6 +3728,18 @@ mod tests {
             "def f(x):\n    return parser.sys.argv[0] + x",
             "def f(x):\n    return parser. sys.argv[0] + x",
             "def f(x):\n    return sys.executable_path + x",
+            // A longer name is another attribute, not the machine's time zone.
+            "def f(x):\n    return time.timezone_name + x",
+            "def f(x):\n    return time.tznames[0] + x",
+            "def f(x):\n    return x.astimezone(datetime.timezone.utc)",
+            // Not the module function: a project's own object, or a longer name.
+            "def f(x):\n    return self.shutil.which(x)",
+            "def f(x):\n    return os.times_table(x)",
+            // A longer name is another function, not the machine's.
+            "def f(x):\n    return platform.systems(x)",
+            "def f(x):\n    return platform.machine_name(x)",
+            // A project's own `Path` reached through another object is not pathlib's.
+            "def f(x):\n    return config.Path.home() + x",
         ] {
             assert_eq!(reason(Lang::Python, &[], code), None, "{code}");
         }
@@ -3478,6 +3781,34 @@ mod tests {
                 "def f(x):\n    return platform.uname().node + x",
             ),
             (Lang::Python, "def f(x):\n    return os.cpu_count() * x"),
+            (
+                Lang::Python,
+                "def f(x):\n    return locale.getlocale()[0] + x",
+            ),
+            (
+                Lang::Python,
+                "def f(x):\n    return locale.getpreferredencoding() + x",
+            ),
+            (Lang::Python, "def f(x):\n    return time.tzname[0] + x"),
+            (Lang::Python, "def f(x):\n    return x - time.timezone"),
+            (
+                Lang::Python,
+                "def f(x):\n    return shutil.get_terminal_size().columns - x",
+            ),
+            (
+                Lang::Python,
+                "def f(x):\n    return shutil.disk_usage(x).free",
+            ),
+            (Lang::Python, "def f(x):\n    return os.getloadavg()[0] * x"),
+            (Lang::Python, "def f(x):\n    return shutil.which(x)"),
+            (Lang::Python, "def f(x):\n    return platform.system() + x"),
+            (Lang::Python, "def f(x):\n    return platform.machine() + x"),
+            (
+                Lang::Python,
+                "def f(x):\n    return platform.python_version() + x",
+            ),
+            (Lang::Python, "def f(x):\n    return str(Path.home() / x)"),
+            (Lang::Python, "def f(x):\n    return str(Path.cwd() / x)"),
             (Lang::Ts, "function f(x){ return process.env.HOME + x }"),
             (Lang::Ts, "function f(x){ return os.tmpdir() + x }"),
             (Lang::Ts, "function f(x){ return process.pid + x }"),

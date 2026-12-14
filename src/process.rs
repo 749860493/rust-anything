@@ -390,19 +390,43 @@ pub(crate) fn spawn_error(cmd: &Command, what: &str, err: std::io::Error) -> any
     })
 }
 
-fn spawn_with(cmd: &mut Command, stdin: Stdio) -> Result<(Child, crate::mcp::Tracked)> {
-    if crate::mcp::cancelled() {
-        bail!("`{}` was not started: the call was cancelled", shown(cmd));
+/// A freshly written program can still be held open by a concurrent fork.
+/// Only retry a failed exec that never ran the program. Cancellation while
+/// waiting must prevent another launch.
+fn retry_busy<T>(
+    mut spawn: impl FnMut() -> std::io::Result<T>,
+    mut wait: impl FnMut(),
+    cancelled: impl Fn() -> bool,
+) -> Option<std::io::Result<T>> {
+    let mut retries = 3;
+    loop {
+        if cancelled() {
+            return None;
+        }
+        match spawn() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && retries > 0 => {
+                retries -= 1;
+                wait();
+            }
+            result => return Some(result),
+        }
     }
+}
+
+fn spawn_with(cmd: &mut Command, stdin: Stdio) -> Result<(Child, crate::mcp::Tracked)> {
     cmd.stdin(stdin);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt as _;
         cmd.process_group(0);
     }
-    let child = cmd
-        .spawn()
-        .map_err(|e| spawn_error(cmd, &format!("`{}`", shown(cmd)), e))?;
+    let child = retry_busy(
+        || cmd.spawn(),
+        || std::thread::sleep(Duration::from_millis(50)),
+        crate::mcp::cancelled,
+    )
+    .with_context(|| format!("`{}` was not started: the call was cancelled", shown(cmd)))?
+    .map_err(|e| spawn_error(cmd, &format!("`{}`", shown(cmd)), e))?;
     let tracked = crate::mcp::track(child.id());
     Ok((child, tracked))
 }
@@ -1408,5 +1432,55 @@ mod tests {
         assert!(!perm.downcast_ref::<SpawnError>().unwrap().missing);
         let perm_msg = format!("{perm:#}");
         assert!(perm_msg.starts_with("running cargo build"), "{perm_msg}");
+    }
+
+    #[test]
+    fn busy_exec_retries_only_until_released() {
+        use std::cell::Cell;
+        use std::io::ErrorKind;
+        let busy = Cell::new(true);
+        let mut attempts = 0;
+        let result = retry_busy(
+            || {
+                attempts += 1;
+                if busy.get() {
+                    Err(ErrorKind::ExecutableFileBusy.into())
+                } else {
+                    Ok("ran")
+                }
+            },
+            || busy.set(false),
+            || false,
+        );
+        assert_eq!(result.unwrap().unwrap(), "ran");
+        assert_eq!(attempts, 2);
+    }
+
+    #[test]
+    fn busy_exec_stops_on_cancellation_or_exhaustion_and_preserves_other_errors() {
+        use std::cell::Cell;
+        use std::io::ErrorKind;
+        for (kind, cancel, expected) in [
+            (ErrorKind::ExecutableFileBusy, true, 1),
+            (ErrorKind::ExecutableFileBusy, false, 4),
+            (ErrorKind::PermissionDenied, false, 1),
+        ] {
+            let cancelled = Cell::new(false);
+            let mut attempts = 0;
+            let result = retry_busy::<()>(
+                || {
+                    attempts += 1;
+                    Err(kind.into())
+                },
+                || cancelled.set(cancel),
+                || cancelled.get(),
+            );
+            assert_eq!(attempts, expected);
+            if cancel {
+                assert!(result.is_none());
+            } else {
+                assert_eq!(result.unwrap().unwrap_err().kind(), kind);
+            }
+        }
     }
 }

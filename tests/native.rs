@@ -2915,6 +2915,184 @@ fn batch_sweep_reads_boolean_bytes_including_the_partial_batch() {
 }
 
 #[test]
+fn batch_sweep_validates_the_function_name_before_setup() {
+    let dir = project(
+        "batch-sweep-name",
+        &[(
+            "rust-anything.json",
+            r#"{"schema":"rust-anything/bridge@1","root":".","unit":"check.ts","kind":"napi","crate_name":"check-rs","exports":[]}"#,
+        )],
+    );
+    let bench = |function: &str| {
+        common::cli()
+            .arg("bench")
+            .arg(&*dir)
+            .args(["--batch-sweep", function])
+            .output()
+            .unwrap()
+    };
+    let native_windows = cfg!(windows) && std::env::var_os("MSYSTEM").is_none();
+
+    let copied = bench("hasAt:text");
+    assert!(!copied.status.success());
+    let error = String::from_utf8_lossy(&copied.stderr);
+    assert!(
+        error.contains("batch sweep takes the function name alone; use --batch-sweep hasAt"),
+        "{error}"
+    );
+    assert!(!error.contains("--batch hasAt:text"), "{error}");
+
+    let dollar = bench("has$At:text");
+    assert!(!dollar.status.success());
+    let error = String::from_utf8_lossy(&dollar.stderr);
+    let dollar_arg = if native_windows {
+        r#"has$"At""#
+    } else {
+        "'has$At'"
+    };
+    assert!(
+        error.contains(&format!(
+            "batch sweep takes the function name alone; use --batch-sweep {dollar_arg}"
+        )),
+        "{error}"
+    );
+
+    let quoted = bench("has'At:text");
+    assert!(!quoted.status.success());
+    let error = String::from_utf8_lossy(&quoted.stderr);
+    let quoted_arg = if native_windows {
+        r#""has'At""#
+    } else {
+        r"'has'\''At'"
+    };
+    assert!(
+        error.contains(&format!(
+            "batch sweep takes the function name alone; use --batch-sweep {quoted_arg}"
+        )),
+        "{error}"
+    );
+
+    for blank in [":text", "", " \t "] {
+        let output = bench(blank);
+        assert!(!output.status.success());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            error.contains("--batch-sweep needs a non-empty function name"),
+            "{blank:?}: {error}"
+        );
+        assert!(!error.contains("--batch :"), "{blank:?}: {error}");
+    }
+
+    let missing = bench("hasAt");
+    assert!(!missing.status.success());
+    let error = String::from_utf8_lossy(&missing.stderr);
+    assert!(
+        error.contains("no generated batch for `hasAt`. Add one with `rust-anything refresh"),
+        "{error}"
+    );
+    assert!(
+        error.contains("--batch hasAt:<parameter>` and rebuild"),
+        "{error}"
+    );
+
+    let padded = bench(" hasAt ");
+    assert!(!padded.status.success());
+    let error = String::from_utf8_lossy(&padded.stderr);
+    assert!(
+        error.contains("no generated batch for `hasAt`. Add one with `rust-anything refresh"),
+        "{error}"
+    );
+    assert!(
+        error.contains("--batch hasAt:<parameter>` and rebuild"),
+        "{error}"
+    );
+    assert!(!error.contains("` hasAt `"), "{error}");
+}
+
+#[test]
+fn batch_sweep_rejects_an_oversized_batch_before_loading_the_original() {
+    if !common::have("node") {
+        return;
+    }
+    let root = project("oversized-sweep", &[]);
+    let marker = root.join("loaded.txt");
+    // JSON string syntax is valid JavaScript, so any path (quotes, backslashes) stays a literal.
+    let marker_path = serde_json::to_string(&marker.display().to_string()).unwrap();
+    // The marker line runs when the module is initialized, so it shows whether Node imported it.
+    std::fs::write(
+        root.join("check.ts"),
+        [
+            "import {appendFileSync} from 'node:fs';".to_string(),
+            format!("appendFileSync({marker_path}, 'loaded;');"),
+            "export function hasAt(text: string): boolean { return text.includes('@'); }".into(),
+            "export function size(text: string): number { return text.length; }".into(),
+        ]
+        .join("\n"),
+    )
+    .unwrap();
+    let dir = batch_unit(
+        &root,
+        "check.ts",
+        ("sweep-oversized", Some(Kind::Napi)),
+        "hasAt:text",
+        "Ok(text.contains('@'))",
+    );
+    let inputs = root.join("inputs.jsonl");
+    // Two calls to the batched export and a third to another one: the other call does not count.
+    std::fs::write(
+        &inputs,
+        r#"{"fn":"hasAt","args":["a@b"]}
+{"fn":"size","args":["abc"]}
+{"fn":"hasAt","args":["plain"]}"#,
+    )
+    .unwrap();
+    let record = common::cli()
+        .arg("record")
+        .arg(&dir)
+        .args(["--count", "0", "--inputs"])
+        .arg(inputs)
+        .output()
+        .unwrap();
+    assert!(record.status.success(), "{record:?}");
+    // Recording imported the original too. Start counting from here.
+    std::fs::remove_file(&marker).unwrap();
+    let bench = |size: &str| {
+        common::cli()
+            .arg("bench")
+            .arg(&dir)
+            .args(["--batch-sweep", "hasAt", "--batch-sizes", size])
+            .args(["--min-ms", "1", "--json"])
+            .output()
+            .unwrap()
+    };
+    let output = bench("1,3");
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains("batch size 3") && error.contains("hasAt") && error.contains("1 to 2"),
+        "{error}"
+    );
+    assert!(
+        !error.contains("RangeError") && !error.contains("    at "),
+        "{error}"
+    );
+    assert!(
+        !marker.exists(),
+        "the original was imported before the size was checked"
+    );
+
+    let output = bench("1,2");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["cases"], 2);
+    assert!(marker.exists(), "a valid sweep must load the original");
+}
+
+#[test]
 fn batch_sweep_checks_real_calls_and_keeps_scalar_evidence_separate() {
     if !common::have("node") {
         return;
@@ -3327,7 +3505,8 @@ fn a_bridged_pyo3_crate_passes_clippy() {
             (
                 "lint/__init__.py",
                 "def same(data: dict) -> dict:\n    return data\n\n\n\
-                 def greet(name: str, note: str | None = None) -> str:\n    return name\n",
+                 def greet(name: str, note: str | None = None) -> str:\n    return name\n\n\n\
+                 def N_(message: str) -> str:\n    return message\n",
             ),
         ],
     );
@@ -3357,11 +3536,19 @@ fn a_bridged_pyo3_crate_passes_clippy() {
             "unimplemented!(\"port `greet` from lint/__init__.py\")",
             "Ok(note.unwrap_or(name))",
             1,
+        )
+        .replacen(
+            "unimplemented!(\"port `N_` from lint/__init__.py\")",
+            "Ok(message)",
+            1,
         );
     assert!(port.contains("Ok(note.unwrap_or(name))"), "{port}");
+    assert!(port.contains("Ok(message)"), "{port}");
     std::fs::write(dir.join("src/port.rs"), &port).unwrap();
     let lib = std::fs::read_to_string(dir.join("src/lib.rs")).unwrap();
     assert!(lib.contains("pub fn optional_note("), "{lib}");
+    // Let clippy check the generated helpers without disabling user lints.
+    assert!(lib.contains("fn n_0py("), "{lib}");
     assert!(
         dir.join("src/pyconv.rs").exists(),
         "a JSON-valued unit uses pyconv"

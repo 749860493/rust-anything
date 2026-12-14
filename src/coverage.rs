@@ -221,11 +221,15 @@ fn number(v: &Value, lang: Lang) -> Option<f64> {
         return None;
     }
     // The Python recorder preserves the type of an integral float with this
-    // marker. An identically shaped object in a JS recording is ordinary data.
-    if lang == Lang::Python
-        && let Some(text) = v["$float"].as_str()
-    {
-        return text.parse::<f64>().ok().filter(|n| n.is_finite());
+    // marker, and writes an int outside ±2^53 as `$int`. An identically shaped
+    // object in a JS recording is ordinary data.
+    if lang == Lang::Python {
+        if let Some(text) = v["$float"].as_str() {
+            return text.parse::<f64>().ok().filter(|n| n.is_finite());
+        }
+        if let Some(text) = v["$int"].as_str() {
+            return exact_integer(text);
+        }
     }
     match v["$num"].as_str()? {
         "-0" => Some(-0.0),
@@ -234,6 +238,21 @@ fn number(v: &Value, lang: Lang) -> Option<f64> {
         "-Infinity" => Some(f64::NEG_INFINITY),
         _ => None,
     }
+}
+
+/// The `f64` for an integer written as digits, when binary64 holds it exactly:
+/// 2^54 does, 2^54 + 1 does not, and 2^128 does although it is past `i128`. A
+/// rounded value would make the interval arithmetic wrong, and a count of it
+/// would say the input was covered when the port cannot see that number.
+fn exact_integer(text: &str) -> Option<f64> {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    if text == "-0" || digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let n = text.parse::<f64>().ok().filter(|n| n.is_finite())?;
+    // Fixed precision formats the exact integer held by binary64, without
+    // exponent notation. Require the recorder's canonical decimal spelling.
+    (format!("{n:.0}") == text).then_some(n)
 }
 
 // Use a fixed vocabulary. Even an unusual object key or a custom sentinel can

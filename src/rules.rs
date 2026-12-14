@@ -125,6 +125,32 @@ pub fn load(root: &Path) -> Vec<String> {
     parse(crate::lang::without_bom(&text))
 }
 
+fn decode(bytes: &[u8]) -> Result<(std::borrow::Cow<'_, str>, &'static encoding_rs::Encoding)> {
+    let (encoding, skip) = match encoding_rs::Encoding::for_bom(bytes) {
+        Some(marked) => marked,
+        None => (encoding_rs::UTF_8, 0),
+    };
+    let text = encoding
+        .decode_without_bom_handling_and_without_replacement(&bytes[skip..])
+        .with_context(|| format!("invalid {} in rules file", encoding.name()))?;
+    Ok((text, encoding))
+}
+
+fn encode(text: &str, encoding: &'static encoding_rs::Encoding) -> Vec<u8> {
+    if encoding == encoding_rs::UTF_8 {
+        return text.as_bytes().to_vec();
+    }
+    text.encode_utf16()
+        .flat_map(|unit| {
+            if encoding == encoding_rs::UTF_16LE {
+                unit.to_le_bytes()
+            } else {
+                unit.to_be_bytes()
+            }
+        })
+        .collect()
+}
+
 /// Appends each rule that is not in the file yet, creating the file when needed. With no rules
 /// to add it only reads. The file is locked from the read to the write, so two adds at once keep
 /// both rules.
@@ -154,10 +180,11 @@ pub fn add(root: &Path, rules: &[String]) -> Result<RulesOutcome> {
     handle
         .lock()
         .with_context(|| format!("locking {}", file.display()))?;
-    let mut text = String::new();
+    let mut bytes = Vec::new();
     handle
-        .read_to_string(&mut text)
+        .read_to_end(&mut bytes)
         .with_context(|| format!("reading {}", file.display()))?;
+    let (text, encoding) = decode(&bytes).with_context(|| format!("reading {}", file.display()))?;
     let mut have = parse(&text);
     let mut added = Vec::new();
     let mut skipped = Vec::new();
@@ -179,9 +206,10 @@ pub fn add(root: &Path, rules: &[String]) -> Result<RulesOutcome> {
         for rule in &added {
             tail.push_str(&format!("- {rule}\n"));
         }
+        let tail = encode(&tail, encoding);
         handle
             .seek(SeekFrom::End(0))
-            .and_then(|_| handle.write_all(tail.as_bytes()))
+            .and_then(|_| handle.write_all(&tail))
             .with_context(|| format!("writing {}", file.display()))?;
     }
     Ok(RulesOutcome {
@@ -291,6 +319,81 @@ mod tests {
                 "an agent prompt keeps every rule ({text:?}): {asked}"
             );
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rules_add_preserves_encoding_and_deduplicates() {
+        let dir = crate::app::temp_dir("rules-add-encoded").unwrap();
+        std::fs::create_dir_all(dir.join("rust")).unwrap();
+        let path = dir.join(FILE);
+        type Encoder = fn(&str) -> Vec<u8>;
+        let encodings: [(&[u8], Encoder); 4] = [
+            (&[0xff, 0xfe], |text| {
+                text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+            }),
+            (&[0xfe, 0xff], |text| {
+                text.encode_utf16().flat_map(u16::to_be_bytes).collect()
+            }),
+            (&[], |text| text.as_bytes().to_vec()),
+            (&[0xef, 0xbb, 0xbf], |text| text.as_bytes().to_vec()),
+        ];
+        for (bom, encode) in encodings {
+            for (original, tail) in [
+                ("# Port rules\r\n\r\n- keep café 😀\r\n", "- new rule 🦀\n"),
+                ("- keep café 😀", "\n- new rule 🦀\n"),
+            ] {
+                let original = [bom.to_vec(), encode(original)].concat();
+                std::fs::write(&path, &original).unwrap();
+                let out = add(
+                    &dir,
+                    &[
+                        "keep café 😀".into(),
+                        "new  rule 🦀".into(),
+                        "new rule 🦀".into(),
+                    ],
+                )
+                .unwrap();
+                assert_eq!(out.rules, ["keep café 😀", "new rule 🦀"]);
+                assert_eq!(out.added, ["new rule 🦀"]);
+                assert_eq!(out.skipped, ["keep café 😀", "new rule 🦀"]);
+                let expected = [original, encode(tail)].concat();
+                assert_eq!(std::fs::read(&path).unwrap(), expected);
+                assert_eq!(load(&dir), out.rules);
+                let duplicate = add(&dir, &["keep café 😀".into(), "new rule 🦀".into()]).unwrap();
+                assert!(duplicate.added.is_empty());
+                assert_eq!(duplicate.skipped, ["keep café 😀", "new rule 🦀"]);
+                assert_eq!(std::fs::read(&path).unwrap(), expected);
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rules_add_rejects_invalid_encoding_without_writing() {
+        let dir = crate::app::temp_dir("rules-add-invalid").unwrap();
+        std::fs::create_dir_all(dir.join("rust")).unwrap();
+        let path = dir.join(FILE);
+        for original in [
+            vec![0x80],
+            vec![0xef, 0xbb, 0xbf, 0x80],
+            vec![0xff, 0xfe, b'-'],
+            vec![0xfe, 0xff, 0],
+            vec![0xff, 0xfe, 0x00, 0xd8],
+            vec![0xfe, 0xff, 0xd8, 0x00],
+            vec![0xff, 0xfe, 0x00, 0xdc],
+            vec![0xfe, 0xff, 0xdc, 0x00],
+            vec![0xff, 0xfe, b'-', 0, b' ', 0, b'a', 0, 0x00, 0xd8],
+            vec![0xfe, 0xff, 0, b'-', 0, b' ', 0, b'a', 0xd8, 0x00],
+        ] {
+            std::fs::write(&path, &original).unwrap();
+            assert!(add(&dir, &["a".into()]).is_err(), "{original:?}");
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+        }
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(add(&dir, &["new rule".into()]).is_err());
+        assert!(path.is_dir());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

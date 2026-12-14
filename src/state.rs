@@ -3,7 +3,7 @@
 //! `gate`, `diff` and `report` each save their last result under `<crate>/.rust-anything/`
 //! (`last-gate.json`, `last-diff.json`) or next to the card (`report.json`), stamped with the
 //! time and the port version they ran on. The port version is a hash of what decides the port's
-//! behavior: `src/`, `Cargo.toml`, `cases.jsonl`, `known-diffs.jsonl`, `known-failures.txt` and
+//! behavior: `src/`, additional Rust sources counted by the gate, `Cargo.toml`, `cases.jsonl`, `known-diffs.jsonl`, `known-failures.txt` and
 //! `rust-anything.json`. A saved result whose `port` differs from [`port_version`] now was made
 //! on another version of the port.
 
@@ -112,6 +112,21 @@ pub fn port_version(crate_dir: &Path) -> String {
         &crate_dir.join("src"),
         &mut std::collections::HashSet::new(),
         &mut files,
+    );
+    // A path dependency may include a module outside src/ via #[path].
+    // Include every extra Rust file the size guard would otherwise exempt.
+    // Preserve existing file order for ordinary crates and linked sources.
+    let mut extra = crate::gate::source_rs(crate_dir);
+    // Cargo can disable or replace build.rs. Apply the same rule as the
+    // freshness check, including explicit targets and custom entry files.
+    if let Ok(manifest) = crate::gate::cargo_manifest(crate_dir) {
+        let _ = crate::gate::cargo_sources(crate_dir, manifest.as_ref(), &mut extra);
+    }
+    let mut covered: std::collections::HashSet<_> = files.iter().cloned().collect();
+    files.extend(
+        extra
+            .into_iter()
+            .filter(|p| covered.insert(p.clone()) && p.is_file()),
     );
     files.extend(
         INPUTS

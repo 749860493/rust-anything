@@ -46,8 +46,12 @@ fn files(crate_dir: &Path, m: &Manifest, rust: bool) -> Result<Vec<PathBuf>> {
             .canonical()?;
         let (using, types): (Vec<String>, Vec<String>) = files
             .iter()
-            .filter_map(|file| std::fs::read_to_string(file).ok())
-            .map(|source| type_definitions(&source))
+            // A `.ps1` the Windows PowerShell ISE saved is UTF-16 with a byte-order mark, and
+            // `read_source` is the reader this crate gives a source: read as strict UTF-8 it
+            // contributed nothing, `types` came out empty, and the port raised a class no one
+            // had declared.
+            .filter_map(|file| crate::analyze::read_source(file).map(|(source, _)| (file, source)))
+            .map(|(file, source)| type_definitions(&source, file.parent()))
             .unzip();
         let types = types.concat();
         if types.is_empty() {
@@ -64,7 +68,7 @@ fn files(crate_dir: &Path, m: &Manifest, rust: bool) -> Result<Vec<PathBuf>> {
 /// The `using` lines and the classes and enums of an original file. The port raises a class the
 /// original defines, and in production the wrapper runs after the original has defined it; under
 /// `diff` the wrapper runs alone, so these run first.
-fn type_definitions(source: &str) -> (String, String) {
+fn type_definitions(source: &str, dir: Option<&Path>) -> (String, String) {
     use crate::lang::syntax::{named_children, parse, text};
     let Some(tree) = parse(&tree_sitter_powershell::LANGUAGE.into(), source) else {
         return Default::default();
@@ -87,14 +91,83 @@ fn type_definitions(source: &str) -> (String, String) {
         .map(str::trim)
         .take_while(|l| l.is_empty() || l.starts_with('#') || is_using(l))
         .filter(|l| is_using(l))
-        .map(|l| format!("{l}\n"))
+        .map(|l| absolute_using(l, dir))
         .collect();
     (using, types)
 }
 
+/// A static relative module path is resolved beside its source script. Moving the
+/// directive into the harness must not move its base or alter module name lookup.
+fn absolute_using(line: &str, dir: Option<&Path>) -> String {
+    let unchanged = || format!("{line}\n");
+    let Some(dir) = dir else {
+        return unchanged();
+    };
+    let Some(rest) = line.get(5..).map(str::trim_start) else {
+        return unchanged();
+    };
+    let Some((kind, target)) = rest.split_once(char::is_whitespace) else {
+        return unchanged();
+    };
+    if !kind.eq_ignore_ascii_case("module") {
+        return unchanged();
+    }
+    let target = target.trim_start();
+    // Keep a terminator or trailing comment outside the rewritten literal.
+    let split = match target.chars().next() {
+        Some(quote @ ('\'' | '"')) => {
+            // PowerShell doubles a literal quote. Stop at the closing quote
+            // even if a later comment also contains one.
+            let mut chars = target.char_indices().skip(1).peekable();
+            loop {
+                let Some((index, ch)) = chars.next() else {
+                    return unchanged();
+                };
+                if ch == quote && chars.next_if(|(_, c)| *c == quote).is_none() {
+                    break index + 1;
+                }
+            }
+        }
+        _ => target
+            .find(|c: char| c.is_whitespace() || c == ';')
+            .unwrap_or(target.len()),
+    };
+    let (arg, tail) = target.split_at(split);
+    if !tail.trim_start().starts_with([';', '#']) && !tail.trim().is_empty() {
+        return unchanged();
+    }
+    let path = if let Some(s) = arg.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        s.replace("''", "'")
+    } else {
+        // Do not try to evaluate variables, expressions or PowerShell escapes.
+        if arg.contains(['$', '`', '@', '{', '}']) {
+            return unchanged();
+        }
+        match arg.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+            Some(s) => s.replace("\"\"", "\""),
+            None => arg.to_owned(),
+        }
+    };
+    if !path.contains(['/', '\\']) || path.starts_with(['/', '\\', '~']) || path.contains(':') {
+        return unchanged();
+    }
+    let relative = path.replace(['/', '\\'], std::path::MAIN_SEPARATOR_STR);
+    let joined: PathBuf = dir.join(relative).components().collect();
+    // A project directory can contain spaces, apostrophes and dollar signs.
+    // PowerShell treats smart single quotes as delimiters as well.
+    let mut escaped = String::new();
+    for ch in joined.to_string_lossy().chars() {
+        if matches!(ch, '\'' | '\u{2018}'..='\u{201b}') {
+            escaped.push(ch);
+        }
+        escaped.push(ch);
+    }
+    format!("using module '{escaped}'{tail}\n")
+}
+
 fn is_using(line: &str) -> bool {
-    line.get(..6)
-        .is_some_and(|w| w.eq_ignore_ascii_case("using "))
+    line.split_once(char::is_whitespace)
+        .is_some_and(|(word, _)| word.eq_ignore_ascii_case("using"))
 }
 
 fn driver_command(
@@ -266,7 +339,7 @@ mod tests {
                       enum Level { Low; High }\n\n\
                       function Test-Age { param([int]$Age) $Age }\n\
                       Write-Output 'loaded'\n";
-        let (using, types) = type_definitions(source);
+        let (using, types) = type_definitions(source, None);
         assert_eq!(using, "using namespace System.Collections.Generic\n");
         assert_eq!(
             types,
@@ -274,7 +347,7 @@ mod tests {
              enum Level { Low; High }\n"
         );
         assert_eq!(
-            type_definitions("function Test-Age { param([int]$Age) $Age }\n"),
+            type_definitions("function Test-Age { param([int]$Age) $Age }\n", None),
             (String::new(), String::new())
         );
     }
@@ -437,5 +510,121 @@ mod tests {
                 serde_json::json!(6)
             ]
         );
+    }
+
+    #[test]
+    fn a_utf16_source_keeps_its_type_definitions_for_the_port() {
+        // PowerShell ISE saves a script as UTF-16 with a byte-order mark. The port has to read the
+        // classes the original defines out of it too, or the wrapper it runs alone under `diff`
+        // cannot raise the class the original throws.
+        let tmp = TempDir::new("ps-utf16-types");
+        let source = "class ValidationError : Exception {\n}\n\
+                      \n\
+                      function Test-Age {\n    param([int]$Age)\n    $Age\n}\n";
+        let mut bytes = vec![0xff, 0xfe];
+        bytes.extend(source.encode_utf16().flat_map(u16::to_le_bytes));
+        std::fs::write(tmp.0.join("Tools.psm1"), bytes).unwrap();
+        let m = manifest(&tmp.0, vec![export("Test-Age", "Tools.psm1")], Vec::new());
+        let crate_dir = tmp.0.join("rust/tools");
+        let wrapper = crate_dir.join(crate::codegen_powershell::wrapper_path(&m));
+        std::fs::create_dir_all(wrapper.parent().unwrap()).unwrap();
+        std::fs::write(&wrapper, "# wrapper").unwrap();
+        let got = files(&crate_dir, &m, true).unwrap();
+        let types = crate_dir.join(WORK_DIR).join("types.ps1");
+        assert!(
+            types.is_file(),
+            "the port wrote no type definitions, so the wrapper raises a class no one declared"
+        );
+        assert_eq!(
+            got,
+            vec![types.canonical().unwrap(), wrapper.canonical().unwrap()]
+        );
+        assert_eq!(
+            std::fs::read_to_string(&types).unwrap(),
+            "class ValidationError : Exception {\n}\n"
+        );
+    }
+
+    #[test]
+    fn a_relative_using_module_is_written_against_the_source_folder() {
+        let tmp = TempDir::new("ps-module-location");
+        let dir = tmp.0.join("O'Brien Tools");
+        let path = |file: &str| dir.join(file).display().to_string().replace('\'', "''");
+        for spec in [
+            "./dep.psm1",
+            r".\dep.psm1",
+            "'./dep.psm1'",
+            "\"./dep.psm1\"",
+        ] {
+            let source =
+                format!("using module {spec}\nusing namespace System.Text\nclass Problem {{ }}\n");
+            let (using, types) = type_definitions(&source, Some(&dir));
+            assert_eq!(
+                using,
+                format!(
+                    "using module '{}'\nusing namespace System.Text\n",
+                    path("dep.psm1")
+                )
+            );
+            assert_eq!(types, "class Problem { }\n");
+        }
+        let parent = dir.join("..").join("shared").join("dep.psm1");
+        assert_eq!(
+            absolute_using("USING\tModule  ../shared/dep.psm1; # keep", Some(&dir)),
+            format!(
+                "using module '{}'; # keep\n",
+                parent.display().to_string().replace('\'', "''")
+            )
+        );
+        assert_eq!(
+            absolute_using(
+                "using module './Bob''s tools.psm1' # it's relative",
+                Some(&dir)
+            ),
+            format!(
+                "using module '{}' # it's relative\n",
+                path("Bob's tools.psm1")
+            )
+        );
+        assert_eq!(
+            absolute_using("using module ./dep.psm1", None),
+            "using module ./dep.psm1\n"
+        );
+    }
+
+    #[test]
+    fn static_using_paths_preserve_literal_quotes() {
+        for quote in ['\'', '‘', '’', '‚', '‛'] {
+            let dir = PathBuf::from(format!("O{quote}Brien"));
+            let expected = PathBuf::from(format!("O{quote}{quote}Brien")).join("say\"hi.psm1");
+            assert_eq!(
+                absolute_using(r#"using module "./say""hi.psm1"; # keep"#, Some(&dir)),
+                format!("using module '{}'; # keep\n", expected.display()),
+            );
+        }
+    }
+
+    #[test]
+    fn module_names_and_absolute_paths_retain_their_lookup_rules() {
+        let tmp = TempDir::new("ps-module-targets");
+        let dir = tmp.0.join("src");
+        let absolute = tmp.0.join("dep.psm1").display().to_string();
+        for spec in [
+            "Dep",
+            "'Dep'",
+            "\"Dep\"",
+            "dep.psm1",
+            "Pester; # tests",
+            "@{ ModuleName = 'Dep'; ModuleVersion = '1.0' }",
+            &absolute,
+            &format!("'{absolute}'"),
+            &format!("\"{absolute}\""),
+            "'/abs/dep.psm1'",
+            r"C:\Tools\Dep.psm1",
+            r"\\server\share\Dep.psm1",
+        ] {
+            let line = format!("using module {spec}");
+            assert_eq!(absolute_using(&line, Some(&dir)), format!("{line}\n"));
+        }
     }
 }

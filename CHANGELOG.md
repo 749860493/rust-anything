@@ -2,8 +2,75 @@
 
 ## Unreleased
 
+- `coverage`, `confidence`, `next`, `mutate`, `contract` and `app inspect` now describe
+  their `--json` output in CLI help and the website reference.
+- Fixed `bench --batch-sweep` accepting batch specifications and printing invalid
+  refresh guidance. Function names are now trimmed and safely quoted in CLI and
+  MCP hints.
+- `bench --batch-sweep` now rejects a batch size above the function's recorded calls
+  before it loads the original or the addon, and the CLI and MCP error names the
+  function, the size and the valid range instead of a Node stack trace.
+- Swift bridges preserve optional parameters and returns written with `!`.
+  For example, `UInt64!` now maps to `Option<u64>` instead of `u64`.
+- C# discovery recognizes test package IDs and `IsTestProject` values
+  regardless of letter case.
+- Swift discovery ignores commented-out `.package(...)` declarations in
+  `Package.swift`.
+- PHP bridges leave free functions that return by reference in PHP, as they
+  already do for methods.
+- C# alias collision checks reuse a single parse per file. Global alias discovery
+  skips parsing files without the `global` keyword.
+- `result` preserves spaces in JSON pointers so `/name ` selects the key
+  with a trailing space.
+- Markdown report tables keep multiline reasons for intended differences
+  in a single row.
+- `rules --add` can append to a UTF-16 `RULES.md` with a byte order mark
+  without rewriting existing rules.
+- The profile report keeps separate porting advice for same-named functions
+  at different source locations.
+- Recordings keep the matching input source even when a driver skips 256
+  or more calls to the same function.
+- `coverage` now reads a Python `$int` marker as a number when binary64 holds
+  the integer exactly, so 2^54 counts as an interior input and its result as
+  inside the interval. 2^54 + 1, a malformed marker and a JS object with the
+  same key stay nonnumeric (#2331).
+- Fixed `gate` counting a gated rust-anything path dependency in `size`. It
+  looked for the dependency's port version and time under `stamp` in its
+  `last-gate.json`, but `gate` writes them at the top level, so such a
+  dependency was never recognized and was counted whole, generated bindings
+  included. The exemption now checks the complete saved gate inputs, including
+  files embedded at compile time. Rerun the dependency's gate once if its old
+  result has no `gate_input_id`.
+- Fixed the Python bindings of an export whose name ends in `_` (gettext's `N_`)
+  failing `cargo clippy -- -D warnings`, and so `gate`. `N_` is `n_` in Rust, and
+  its generated `n__inner` and `n__py` broke rustc's `non_snake_case` lint.
+- Fixed `bridge` porting Python functions that read the locale
+  (`locale.getlocale()` and others) or the time zone (`time.tzname`,
+  `time.timezone`). They now stay in Python (#2364 by @cykaan).
+- Fixed `bridge` porting Python functions that read the terminal size, disk
+  usage, load average, process times or `shutil.which()`. They now stay in
+  Python (#2363 by @cykaan).
+- Fixed `bridge` porting Python functions that read `platform.system()`,
+  `platform.machine()`, `platform.python_version()` and the other `platform`
+  calls that describe the machine. They now stay in Python (#2362 by @cykaan).
+- Fixed `bridge` porting Python functions that call `pathlib.Path.home()` or
+  `pathlib.Path.cwd()` through the module. They now stay in Python, since they
+  read the machine's home or working directory (#2361 by @cykaan).
+- Python scans now flag direct writes to module dictionaries, lists and sets
+  as shared state. The bridge keeps those functions in Python so the write stays
+  visible to callers (#2375 by @tridev-tej, reported in #2356 by @Nibblex).
+- npm packaging preserves previous output if a platform binary is missing.
+- Contributor cards refresh after grouped merges and ordinary PR merges.
 - Fixed `bench --batch-sweep` rejecting matching boolean results from generated
   N-API batches. The sweep now reads bytes 0 and 1 as false and true.
+- `bridge` now reads Python name bindings in the order the file runs them. A plain
+  `import datetime` replaces an earlier `import time as datetime`, so a function
+  that calls `datetime.time().hour` is ported instead of dropped, and the reverse
+  order still keeps the clock reader in Python. An assignment copies a bound name
+  (`p = os`), and a call resolves through parentheses and spaces
+  (`(os.getenv)(...)`, `os . getenv(...)`), so these readers stay in Python and
+  are not recorded with one machine's value (#2344 by @brixtonpham, #2348 by
+  @leninworld and #2349 by @Bindles, fixes #2329 and #2330).
 
 ## 6.0.0 (2026-12-13)
 

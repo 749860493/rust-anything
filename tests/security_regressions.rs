@@ -350,15 +350,24 @@ fn generated_go_java_python_templates_include_safety_guards() {
         },
     )
     .unwrap();
-    assert!(
-        py_lib.contains("getattr(\"modules\")")
-            && py_lib.matches("py.import(module)").count() == 2
-            && py_lib
-                .matches("Err(_) if ORIGINAL_PACKAGES.contains(&top) => py.import(module)")
-                .count()
-                == 2,
-        "Python error lookup must use sys.modules and import only the original's own packages"
-    );
+    // Match each guard with its own import, regardless of whitespace and
+    // whether the match arm uses a block. Counting the two independently
+    // would allow an inverted guard or a swapped fallback arm to pass.
+    let compact: String = py_lib.split_whitespace().collect();
+    assert_eq!(compact.matches("getattr(\"modules\")").count(), 2);
+    let lookup = "py.import(module).ok()?.into_any()";
+    assert_eq!(compact.matches(lookup).count(), 2);
+    let arms: Vec<_> = compact
+        .split("Err(_)ifORIGINAL_PACKAGES.contains(&top)=>")
+        .skip(1)
+        .collect();
+    assert_eq!(arms.len(), 2);
+    for arm in arms {
+        assert!(
+            arm.strip_prefix('{').unwrap_or(arm).starts_with(lookup),
+            "the allow-list must guard the import itself"
+        );
+    }
 
     let m_java = Manifest {
         kind: Kind::Ffi,

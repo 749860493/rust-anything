@@ -704,10 +704,18 @@ fn wire_fns<'m>(m: &'m Manifest, api: &'m PortApi) -> Vec<WireFn<'m>> {
             wire_js.push('_');
         }
         let rust = format!(
-            "\n{statics}\n/// `{js}` over the binary wire.\n#[{attr}(js_name = \"{wire_js}\")]\npub fn {name}_wire({len}) -> {ret} {{\n    \
+            "\n{statics}\n/// `{js}` over the binary wire.\n#[{attr}(js_name = \"{wire_js}\")]\n{allow}pub fn {name}_wire({len}) -> {ret} {{\n    \
              wire_io({len_arg}|{reader}, {writer}| {{\n{reads}{write}        Ok(())\n    }})\n}}\n",
             js = f.js_name,
             name = f.rust_name.trim_start_matches("r#"),
+            allow = if crate::codegen::needs_snake_allow(&format!(
+                "{}_wire",
+                f.rust_name.trim_start_matches("r#")
+            )) {
+                "#[allow(non_snake_case)]\n"
+            } else {
+                ""
+            },
         );
         out.push(WireFn {
             export: e,
@@ -827,6 +835,67 @@ pub fn index_cjs(m: &Manifest, api: &PortApi) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn wire_manifest(kind: crate::bridge::Kind, name: &str) -> Manifest {
+        Manifest {
+            schema: "1".into(),
+            root: std::path::PathBuf::from("/nonexistent-rust-anything"),
+            root_written: None,
+            unit: "a.ts".into(),
+            language: crate::lang::Lang::Ts,
+            kind,
+            crate_name: "a-rs".into(),
+            exports: vec![ExportedFn {
+                name: name.into(),
+                file: "a.ts".into(),
+                line: 1,
+                params: vec![crate::ts::exports::Param {
+                    name: "point".into(),
+                    ts_type: "{ x: number; y: number }".into(),
+                    ..Default::default()
+                }],
+                returns: "number".into(),
+                ..Default::default()
+            }],
+            classes: Vec::new(),
+            js_only: Vec::new(),
+            batches: Vec::new(),
+            allocator: Default::default(),
+            float_tolerance: None,
+            ignore_key_order: false,
+            messages: false,
+            no_messages: false,
+            end_state: None,
+            domain: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_wire_helper_for_a_name_ending_in_an_underscore_allows_non_snake_case() {
+        for (kind, attr) in [
+            (crate::bridge::Kind::Wasm, "wasm_bindgen"),
+            (crate::bridge::Kind::Napi, "napi"),
+        ] {
+            let m = wire_manifest(kind, "N_");
+            let api = crate::codegen::parse_port(&crate::codegen::port_rs(&m));
+            let lib = napi_rs(&m, &api);
+            assert!(
+                lib.contains(&format!(
+                    "#[{attr}(js_name = \"N_Wire\")]\n#[allow(non_snake_case)]\npub fn n__wire("
+                )),
+                "{kind:?}: {lib}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_wire_helper_for_a_snake_case_name_has_no_lint_allowance() {
+        let m = wire_manifest(crate::bridge::Kind::Wasm, "area");
+        let api = crate::codegen::parse_port(&crate::codegen::port_rs(&m));
+        let lib = napi_rs(&m, &api);
+        assert!(lib.contains("pub fn area_wire("), "{lib}");
+        assert!(!lib.contains("#[allow(non_snake_case)]"), "{lib}");
+    }
 
     #[test]
     fn the_argument_length_has_an_array_buffer_of_its_own() {

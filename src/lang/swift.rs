@@ -70,29 +70,41 @@ const UI_MODULES: &[&str] = &["SwiftUI", "UIKit", "AppKit", "WatchKit"];
 /// Package names from `.package(url: ...)` and `.package(name: ...)` in a `Package.swift`.
 pub fn package_dependencies(manifest: &str) -> Vec<String> {
     let manifest = super::without_bom(manifest);
+    let tree = syntax::parse(&language(), manifest).expect("Swift grammar must load");
     let mut out = Vec::new();
-    for (i, _) in manifest.match_indices(".package(") {
-        let rest = &manifest[i + ".package(".len()..];
-        let call = &rest[..rest.find(')').unwrap_or(rest.len())];
-        let quoted = |key: &str| -> Option<String> {
-            let at = call.find(key)? + key.len();
-            let after = call[at..].trim_start().strip_prefix(':')?.trim_start();
-            let after = after.strip_prefix('"')?;
-            Some(after[..after.find('"')?].to_string())
+    syntax::walk(tree.root_node(), |node| {
+        if node.kind() != "call_expression" {
+            return;
+        }
+        let Some(callee) = node.named_child(0) else {
+            return;
         };
-        let name = quoted("name").or_else(|| {
-            let url = quoted("url")?;
-            let last = url.trim_end_matches('/').rsplit('/').next()?.to_string();
-            Some(last.trim_end_matches(".git").to_string())
-        });
-        if let Some(name) = name
+        if !text(callee, manifest).ends_with(".package") {
+            return;
+        }
+        let call = strip_comments(node, manifest, callee.end_byte()..node.end_byte());
+        if let Some(name) = package_name(&call)
             && !name.is_empty()
             && !out.contains(&name)
         {
             out.push(name);
         }
-    }
+    });
     out
+}
+
+fn package_name(call: &str) -> Option<String> {
+    let quoted = |key: &str| -> Option<String> {
+        let at = call.find(key)? + key.len();
+        let after = call[at..].trim_start().strip_prefix(':')?.trim_start();
+        let after = after.strip_prefix('"')?;
+        Some(after[..after.find('"')?].to_string())
+    };
+    quoted("name").or_else(|| {
+        let url = quoted("url")?;
+        let last = url.trim_end_matches('/').rsplit('/').next()?;
+        Some(last.trim_end_matches(".git").to_string())
+    })
 }
 
 fn is_test(rel: &str, name: &str) -> bool {
@@ -587,7 +599,7 @@ pub struct SwiftSig {
     pub thrown_type: Option<String>,
     pub is_async: bool,
     pub generic: bool,
-    /// The result type as written; `()` when there is none.
+    /// The result type, with implicitly unwrapped optionals normalized to `?`; `()` when absent.
     pub ret: String,
 }
 
@@ -658,6 +670,20 @@ fn strip_comments(node: Node, source: &str, range: std::ops::Range<usize>) -> St
     out
 }
 
+fn signature_type(node: Node, source: &str) -> String {
+    let mut ty = strip_comments(node, source, node.byte_range())
+        .trim()
+        .to_string();
+    let mut next = node.next_sibling();
+    while let Some(extra) = next.filter(Node::is_extra) {
+        next = extra.next_sibling();
+    }
+    if next.is_some_and(|sibling| sibling.kind() == "!") {
+        ty.push('?');
+    }
+    ty
+}
+
 fn read_signature(function: Node, source: &str) -> Option<(SwiftSig, Vec<SwiftParamSpan>)> {
     let name = text(function.child_by_field_name("name")?, source).to_string();
     let mut params = Vec::new();
@@ -700,8 +726,7 @@ fn read_signature(function: Node, source: &str) -> Option<(SwiftSig, Vec<SwiftPa
                         }
                         (_, "...") => variadic = true,
                         (Some("name"), _) => {
-                            let raw = strip_comments(n, source, n.byte_range());
-                            ty = Some(format!("{modifiers}{}", raw.trim()));
+                            ty = Some(format!("{modifiers}{}", signature_type(n, source)));
                         }
                         _ => {}
                     }
@@ -758,11 +783,7 @@ fn read_signature(function: Node, source: &str) -> Option<(SwiftSig, Vec<SwiftPa
             "->" => after_arrow = true,
             "type_constraints" => generic = true,
             _ if after_arrow && ret.is_none() && field == Some("name") => {
-                ret = Some(
-                    strip_comments(child, source, child.byte_range())
-                        .trim()
-                        .to_string(),
-                );
+                ret = Some(signature_type(child, source));
             }
             _ => {}
         }
@@ -1429,6 +1450,94 @@ func generic(_ value: Pair<Int>) -> Int { 0 }
     }
 
     #[test]
+    fn implicitly_unwrapped_optionals_keep_signature_and_export_optionality() {
+        for (base, dialect) in [
+            ("UInt64", "int"),
+            ("UInt", "int"),
+            ("Int64", "int"),
+            ("Int", "int"),
+            ("Swift.UInt64", "int"),
+            ("Swift.Int", "int"),
+            ("[UInt64]", "int[]"),
+        ] {
+            for (suffix, normalized, optional) in
+                [("!", "?", true), ("?", "?", true), ("", "", false)]
+            {
+                let prototype =
+                    format!("public func echo(_ input: {base}{suffix}) -> {base}{suffix}");
+                let expected = format!("{base}{normalized}");
+                let sig = signature(&prototype).unwrap();
+                assert_eq!(
+                    (sig.params[0].ty.as_str(), sig.ret.as_str()),
+                    (expected.as_str(), expected.as_str()),
+                    "{prototype}"
+                );
+                let source = format!("{prototype} {{ return input }}");
+                let out = exports("Sources/Echo.swift", &source);
+                assert_eq!(out.len(), 1, "{source}");
+                let f = &out[0];
+                assert_eq!(f.blocker, None, "{source}");
+                assert_eq!(f.prototype.as_deref(), Some(prototype.as_str()));
+                assert_eq!(f.params[0].native_type.as_deref(), Some(expected.as_str()));
+                assert_eq!(f.native_return.as_deref(), Some(expected.as_str()));
+                let expected_dialect = if optional {
+                    format!("{dialect} | undefined")
+                } else {
+                    dialect.to_string()
+                };
+                assert_eq!(f.params[0].ts_type, expected_dialect, "{source}");
+                assert_eq!(f.returns, expected_dialect, "{source}");
+            }
+        }
+    }
+
+    #[test]
+    fn implicitly_unwrapped_optionals_generate_optional_driver_bindings() {
+        let source = "public func echo(_ input: UInt64!) -> UInt64! { return input }\n\
+                      public func signed(_ input: Int64!) -> Int64! { return input }";
+        let m: crate::bridge::Manifest = serde_json::from_value(serde_json::json!({
+            "schema": "",
+            "root": "",
+            "unit": "Sources/Echo.swift",
+            "language": super::super::Lang::Swift,
+            "kind": crate::bridge::Kind::Ffi,
+            "crate_name": "echo-rs",
+            "exports": exports("Sources/Echo.swift", source)
+        }))
+        .unwrap();
+        let driver = crate::codegen_swift::driver(&m, false);
+        assert!(
+            driver.contains("let p0: UInt64?"),
+            "missing optional unsigned binding"
+        );
+        assert!(
+            driver.contains("let p0: Int64?"),
+            "missing optional signed binding"
+        );
+        let wrapper = crate::codegen_swift::wrapper(&m).unwrap();
+        for prototype in [
+            "public func echo(_ input: UInt64!) -> UInt64!",
+            "public func signed(_ input: Int64!) -> Int64!",
+        ] {
+            assert!(wrapper.contains(prototype), "{prototype}");
+        }
+        assert_eq!(
+            crate::codegen_swift::unsigned_port_type(
+                m.exports[0].params[0].native_type.as_deref().unwrap()
+            )
+            .as_deref(),
+            Some("Option<u64>")
+        );
+        assert_eq!(
+            crate::codegen_swift::unsigned_port_type(
+                m.exports[0].native_return.as_deref().unwrap()
+            )
+            .as_deref(),
+            Some("Option<u64>")
+        );
+    }
+
+    #[test]
     fn exports_are_top_level_and_visible() {
         let src = r###"import Foundation
 
@@ -1719,6 +1828,66 @@ func rawGreet(_ name: String, note: String = #"hi \#(defaultWidth)"#) -> String 
         assert_eq!(
             package_dependencies(manifest),
             ["swift-argument-parser", "swift-collections", "Local"]
+        );
+    }
+
+    #[test]
+    fn package_dependencies_ignore_comments_and_preserve_following_declarations() {
+        for manifest in [
+            r#"// .package(url: "https://github.com/example/LineOnly.git", from: "1.0.0")"#,
+            r#"/* .package(name: "BlockOnly", path: "../BlockOnly") */"#,
+        ] {
+            assert!(package_dependencies(manifest).is_empty(), "{manifest}");
+        }
+        for (manifest, expected) in [
+            (
+                r#"let hint = ".package("; /* ) */
+let package = Package(name: "Demo", dependencies: [.package(name: "Foo", path: "../Foo")])"#,
+                "Foo",
+            ),
+            (r#".package(name: "Foo", path: "../Foo")"#, "Foo"),
+            (
+                r#".package(name: "Foo(Bar)", path: "../Foo/*literal*/")"#,
+                "Foo(Bar)",
+            ),
+            (
+                r#".package(url: "https://example.com/Foo(Bar).git", from: "1.0.0")"#,
+                "Foo(Bar)",
+            ),
+            (
+                r#".package(/* name: "Ignored" */ name: "Live", path: "../Live")"#,
+                "Live",
+            ),
+        ] {
+            assert_eq!(package_dependencies(manifest), [expected], "{manifest}");
+        }
+        let manifest = r#"// swift-tools-version: 5.9
+import PackageDescription
+
+let package = Package(
+    name: "Geo",
+    dependencies: [
+        // .package(name: "LineComment", path: "../LineComment"), /*
+        .package(url: "https://github.com/apple/swift-argument-parser", from: "1.2.0"),
+        /*
+        .package(url: "https://github.com/example/BlockComment.git", from: "1.0.0"),
+        /* .package(name: "NestedComment", path: "../NestedComment") */
+        .package(name: "StillCommented", path: "../StillCommented"),
+        */
+        .package(url: "https://github.com/apple/swift-collections.git", from: "1.0.0"),
+        /* .package(name: "InlineComment", path: "../InlineComment") */ .package(name: "Local", path: "../Local/*literal*/"),
+        .package(name: "AfterLocal", path: "../AfterLocal"), // .package(name: "TrailingComment", path: "../TrailingComment")
+        .package(url: "https://github.com/apple/swift-collections.git", from: "1.0.0"),
+    ]
+)"#;
+        assert_eq!(
+            package_dependencies(manifest),
+            [
+                "swift-argument-parser",
+                "swift-collections",
+                "Local",
+                "AfterLocal"
+            ]
         );
     }
 

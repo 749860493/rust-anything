@@ -6,6 +6,7 @@
 //! with the Rust result it gives and why; any other difference still fails, and so does an entry
 //! that no longer happens, so the list cannot outlive the differences it explains.
 
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -646,13 +647,16 @@ fn original_bytes(file: &Path) -> Option<Vec<u8>> {
 
 /// UTF-8 source of `file` as the original wrote it, without any `enable` block.
 pub(crate) fn original_text(file: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(file).ok()?;
+    // The reader `analyze` and `bridge` give a source: UTF-8, then a UTF-16 byte-order mark,
+    // then lossily. Read as strict UTF-8, a source that `analyze` reads fine gave `None` here,
+    // and both callers take `None` for "the file is not there".
+    let (text, _) = crate::analyze::read_source(file)?;
     Some(strip_enable_blocks(text))
 }
 
 /// Like `original_text`, plus the number of lines removed by stripping `enable` blocks.
 pub(crate) fn original_text_with_shift(file: &Path) -> Option<(String, usize)> {
-    let raw = std::fs::read_to_string(file).ok()?;
+    let (raw, _) = crate::analyze::read_source(file)?;
     let raw_lines = raw.lines().count();
     let orig = strip_enable_blocks(raw);
     let shift = raw_lines.saturating_sub(orig.lines().count());
@@ -2633,10 +2637,13 @@ pub(crate) fn stamp_sources(
     if !inputs.iter().any(|c| c.get(FROM).is_some()) {
         return None;
     }
-    let ids: Vec<String> = inputs
-        .iter()
-        .map(|case| crate::fuzz::case_id_for_language(case, language))
-        .collect();
+    let mut indices: HashMap<String, VecDeque<usize>> = HashMap::new();
+    for (j, case) in inputs.iter().enumerate() {
+        indices
+            .entry(crate::fuzz::case_id_for_language(case, language))
+            .or_default()
+            .push_back(j);
+    }
     let name = |c: &Value| {
         c["fn"]
             .as_str()
@@ -2649,10 +2656,17 @@ pub(crate) fn stamp_sources(
         let mut stamped = None;
         if let Ok(case) = crate::harness::parse_deep(line) {
             let id = crate::fuzz::case_id_for_language(&case, language);
-            let end = (next + 256).min(inputs.len());
-            let at = (next..end).find(|&j| ids[j] == id).or_else(|| {
-                (next < inputs.len() && name(&inputs[next]) == name(&case)).then_some(next)
-            });
+            let at = indices
+                .get_mut(&id)
+                .and_then(|positions| {
+                    while positions.front().is_some_and(|&j| j < next) {
+                        positions.pop_front();
+                    }
+                    positions.pop_front()
+                })
+                .or_else(|| {
+                    (next < inputs.len() && name(&inputs[next]) == name(&case)).then_some(next)
+                });
             if let Some(j) = at {
                 next = j + 1;
                 stamped = inputs[j].get(FROM).map(|from| with_from(line, from));
@@ -3286,6 +3300,51 @@ mod tests {
         let found = known_diffs(&dir).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(found.is_empty());
+    }
+
+    /// The reader the rest of the tool reads a source with: `analyze` finds the unit with
+    /// `read_source`, which decodes UTF-16 (a Windows editor's byte-order mark) and, failing
+    /// that, lossily, and `bridge` types the file it was given with it. `original_text` read the
+    /// same file as strict UTF-8, so a file `analyze` had just typed gave the type cache nothing
+    /// and the port lost the type it imports without a word.
+    #[test]
+    fn a_source_read_source_can_read_is_read_here_too() {
+        let dir = crate::app::temp_dir("recording-original-text").unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let unit = "import { Point } from './types'\nexport function f(p: Point): number {\n  return p.x\n}\n";
+        let types = "export interface Point { x: number }\n";
+        std::fs::write(dir.join("src/f.ts"), unit).unwrap();
+        // `Out-File` in Windows PowerShell 5 writes UTF-16 LE with a byte-order mark.
+        let mut utf16 = vec![0xff, 0xfe];
+        utf16.extend(types.encode_utf16().flat_map(u16::to_le_bytes));
+        std::fs::write(dir.join("src/types.ts"), &utf16).unwrap();
+        let (shared, _) = crate::analyze::read_source(&dir.join("src/types.ts")).unwrap();
+        assert_eq!(
+            shared, types,
+            "the reader the rest of the tool uses reads it"
+        );
+        let text = original_text(&dir.join("src/types.ts"));
+        let shifted = original_text_with_shift(&dir.join("src/types.ts"));
+        let names: Vec<String> = crate::bridge::types_in_scope(&dir, "src/f.ts", unit)
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            text.as_deref(),
+            Some(types),
+            "a source read_source reads must be read here too"
+        );
+        assert_eq!(
+            shifted,
+            Some((types.to_string(), 0)),
+            "and with the same line numbers"
+        );
+        assert_eq!(
+            names,
+            ["Point"],
+            "the type the port takes from an imported file"
+        );
     }
 }
 
@@ -4614,6 +4673,65 @@ mod source_tests {
             stamp_sources(text, &inputs[..1], crate::lang::Lang::Ts),
             None
         );
+    }
+
+    #[test]
+    fn sources_match_after_many_skipped_inputs_in_order() {
+        let mut inputs: Vec<Value> = (1..=257)
+            .map(|n| json!({ "fn": "f", "args": [n], "from": { "source": "inputs", "line": n } }))
+            .collect();
+        inputs.extend([
+            json!({ "fn": "f", "args": [257.0], "from": { "source": "inputs", "line": 258 } }),
+            json!({ "fn": "f", "args": [257], "from": { "source": "inputs", "line": 259 } }),
+            json!({ "fn": "g", "args": [1], "from": { "source": "inputs", "line": 260 } }),
+            json!({ "fn": "f", "args": [400], "from": { "source": "inputs", "line": 261 } }),
+            json!({ "class": "C", "ctor": [1], "calls": [], "from": { "source": "inputs", "line": 262 } }),
+            json!({ "fn": "h", "args": [1] }),
+            json!({ "fn": "i", "args": [1], "from": { "source": "inputs", "line": 264 } }),
+        ]);
+        let text = concat!(
+            "not json\n",
+            "{\"fn\":\"unknown\",\"args\":[]}\n",
+            "{\"fn\":\"f\",\"args\":[257],\"ok\":257}\n",
+            "{\"fn\":\"f\",\"args\":[257],\"ok\":257}\n",
+            "{\"fn\":\"g\",\"args\":[1],\"ok\":1}\n",
+            "{\"fn\":\"f\",\"args\":[257],\"ok\":257}\n",
+            "{\"fn\":\"f\",\"args\":[1],\"ok\":1}\n",
+            "{\"class\":\"C\",\"ctor\":[9],\"calls\":[]}\n",
+            "{\"fn\":\"h\",\"args\":[1],\"ok\":1}\n",
+            "{\"fn\":\"i\",\"args\":[1],\"ok\":1}\n",
+            "{\"fn\":\"f\",\"args\":[257],\"ok\":257}\n",
+        );
+        for (language, second) in [
+            (crate::lang::Lang::Ts, 258),
+            (crate::lang::Lang::Python, 259),
+        ] {
+            let lines = [
+                None,
+                None,
+                Some(257),
+                Some(second),
+                Some(260),
+                Some(261),
+                None,
+                Some(262),
+                None,
+                Some(264),
+                None,
+            ];
+            let expected: String = text
+                .lines()
+                .zip(lines)
+                .map(|(line, source)| {
+                    let stamped = match source {
+                        Some(n) => with_from(line, &json!({ "source": "inputs", "line": n })),
+                        None => line.to_string(),
+                    };
+                    format!("{stamped}\n")
+                })
+                .collect();
+            assert_eq!(stamp_sources(text, &inputs, language).unwrap(), expected);
+        }
     }
 
     #[test]

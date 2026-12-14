@@ -360,6 +360,14 @@ fn local(f: &PortFn, want: &str) -> String {
     fresh_local(&mut taken, want)
 }
 
+// Keep the separator distinct for x and x_ without creating x__py or
+// relaxing the lint on the entire crate (including the hand-written port).
+fn binding_helper(name: &str, suffix: &str) -> String {
+    let base = name.trim_start_matches("r#");
+    let separator = if base.ends_with('_') { "0" } else { "_" };
+    format!("{base}{separator}{suffix}")
+}
+
 fn fresh_local(taken: &mut Vec<String>, want: &str) -> String {
     let mut name = want.to_string();
     while taken.iter().any(|n| n == &name) {
@@ -737,7 +745,7 @@ fn to_py_expr(ty: &str, x: &str, token: &str) -> String {
 /// the package's `_effects` wrapper writes the arguments back into the caller's objects, prints,
 /// then returns the result or raises the exception (built here, by the same rules as any other
 /// error).
-fn effects_binding(m: &Manifest, f: &PortFn) -> String {
+fn effects_binding(m: &Manifest, f: &PortFn, inner: &str, wrapper: &str) -> String {
     let visible = f.visible();
     let view = PortFn {
         params: visible
@@ -765,10 +773,6 @@ fn effects_binding(m: &Manifest, f: &PortFn) -> String {
     let after_var = fresh_local(&mut taken, "after");
     let exception_var = fresh_local(&mut taken, "exception");
     let items_var = fresh_local(&mut taken, "items");
-    let inner = local(
-        &view,
-        &format!("{}_inner", f.rust_name.trim_start_matches("r#")),
-    );
     let mut body = String::new();
     for (n, t, mutable) in &visible {
         body.push_str(&convert(n, t, *mutable));
@@ -831,13 +835,13 @@ fn effects_binding(m: &Manifest, f: &PortFn) -> String {
     format!(
         "\nfn {inner}({token}: Python<'_>, {}) -> Result<Py<PyAny>, String> {{\n{body}}}\n\n\
          /// `{js}`.\n#[pyfunction]\n#[pyo3(name = \"{js}\", signature = ({sig}))]\n\
-         fn {name}_py({token}: Python<'_>, {}) -> PyResult<Py<PyAny>> {{\n    {inner}({token}, {}).map_err(crate::error)\n}}\n",
+         fn {name}({token}: Python<'_>, {}) -> PyResult<Py<PyAny>> {{\n    {inner}({token}, {}).map_err(crate::error)\n}}\n",
         params.join(", "),
         py_params(m, &view, params_of(m, &view, None)).join(", "),
         names.join(", "),
         js = f.js_name,
         sig = signature(&view, params_of(m, &view, None)),
-        name = f.rust_name.trim_start_matches("r#"),
+        name = wrapper,
     )
 }
 
@@ -955,12 +959,45 @@ pub fn lib_rs(m: &Manifest, api: &PortApi, modules: &Modules) -> Result<String, 
         "    m.add_function(wrap_pyfunction!(crate::unpickled_error, m)?)?;".to_string(),
         "    m.add_function(wrap_pyfunction!(crate::replay_error, m)?)?;".to_string(),
     ];
+    // A pyfunction also emits a module in the type namespace. Allocate
+    // names once for both definitions and registrations, reserving all
+    // classes and functions even if they occur later in the input.
+    let batches = if m.batches.is_empty() {
+        None
+    } else {
+        Some(crate::codegen_batch::py_rs(m, api)?)
+    };
+    let mut reserved: std::collections::HashSet<String> = api
+        .classes
+        .iter()
+        .map(|c| c.rust_name.as_str())
+        .chain(api.functions.iter().map(|f| f.rust_name.as_str()))
+        .chain(
+            batches
+                .iter()
+                .flat_map(|(_, classes)| classes.iter().map(String::as_str)),
+        )
+        .map(|name| name.trim_start_matches("r#").to_owned())
+        .collect();
+    let mut allocate = |f: &PortFn, suffix: &str| {
+        let mut name = binding_helper(&f.rust_name, suffix);
+        while f
+            .params
+            .iter()
+            .any(|(param, _)| param.trim_start_matches("r#") == name)
+            || !reserved.insert(name.clone())
+        {
+            name.push('_');
+        }
+        name
+    };
     for f in &api.functions {
+        let inner = allocate(f, "inner");
+        let wrapper = allocate(f, "py");
         if f.has_effects() {
-            out.push_str(&effects_binding(m, f));
+            out.push_str(&effects_binding(m, f, &inner, &wrapper));
             registrations.push(format!(
-                "    m.add_function(wrap_pyfunction!(crate::{}_py, m)?)?;",
-                f.rust_name.trim_start_matches("r#")
+                "    m.add_function(wrap_pyfunction!(crate::{wrapper}, m)?)?;"
             ));
             continue;
         }
@@ -969,9 +1006,6 @@ pub fn lib_rs(m: &Manifest, api: &PortApi, modules: &Modules) -> Result<String, 
             .iter()
             .map(|(n, t)| format!("{n}: {}", binding_type(t)))
             .collect();
-        let base_name = f.rust_name.trim_start_matches("r#");
-        let inner = local(f, &format!("{base_name}_inner"));
-        let wrapper = format!("{}_py", base_name);
         let args: Vec<&str> = f.params.iter().map(|(n, _)| n.as_str()).collect();
         let _ = writeln!(
             out,
@@ -1050,10 +1084,10 @@ pub fn lib_rs(m: &Manifest, api: &PortApi, modules: &Modules) -> Result<String, 
                         .map(|(n, t)| format!("{n}: {}", binding_type(t))),
                 )
                 .collect();
-            let method_base = method.rust_name.trim_start_matches("r#");
+            let method_inner = binding_helper(&method.rust_name, "inner");
             let _ = writeln!(
                 out,
-                "\n    fn {method_base}_inner({}) -> Result<{}, String> {{\n{}    }}",
+                "\n    fn {method_inner}({}) -> Result<{}, String> {{\n{}    }}",
                 params.join(", "),
                 ret(method),
                 indent(&body(
@@ -1094,12 +1128,12 @@ pub fn lib_rs(m: &Manifest, api: &PortApi, modules: &Modules) -> Result<String, 
             } else {
                 sig
             };
-            let method_base = method.rust_name.trim_start_matches("r#");
-            let method_wrapper = format!("{method_base}_py");
+            let method_inner = binding_helper(&method.rust_name, "inner");
+            let method_wrapper = binding_helper(&method.rust_name, "py");
             let _ = writeln!(
                 out,
                 "\n    #[pyo3(name = \"{}\", signature = ({}))]\n    fn {method_wrapper}({sig}) -> PyResult<{}> {{\n        \
-                 Self::{method_base}_inner({}){}\n    }}",
+                 Self::{method_inner}({}){}\n    }}",
                 method.js_name,
                 signature(method, params_of(m, method, Some(js))),
                 py_ret(method),
@@ -1110,8 +1144,7 @@ pub fn lib_rs(m: &Manifest, api: &PortApi, modules: &Modules) -> Result<String, 
         out.push_str("}\n");
         registrations.push(format!("    m.add_class::<crate::{name}>()?;"));
     }
-    if !m.batches.is_empty() {
-        let (code, classes) = crate::codegen_batch::py_rs(m, api)?;
+    if let Some((code, classes)) = batches {
         out.push_str(&code);
         for c in classes {
             registrations.push(format!("    m.add_class::<crate::{c}>()?;"));
@@ -2922,6 +2955,36 @@ print('ok')
     }
 
     #[test]
+    fn the_bindings_of_a_name_ending_in_an_underscore_pass_the_snake_case_lint() {
+        // The generated name also becomes a hidden PyO3 module. The Python
+        // name stays N_ and its Rust wrapper must stay distinct from N.
+        let api = PortApi {
+            functions: vec![PortFn {
+                js_name: "N_".into(),
+                rust_name: "n_".into(),
+                params: vec![("message".into(), "String".into())],
+                ret: "String".into(),
+                fallible: false,
+                is_async: false,
+            }],
+            ..Default::default()
+        };
+        let modules = Modules {
+            utf16: false,
+            js: false,
+        };
+        let lib = lib_rs(&verdict_manifest(), &api, &modules).unwrap();
+        assert!(
+            lib.contains("fn n_0inner(") && lib.contains("fn n_0py("),
+            "{lib}"
+        );
+        assert!(lib.contains("wrap_pyfunction!(crate::n_0py, m)"), "{lib}");
+        assert!(lib.contains("name = \"N_\""), "{lib}");
+        assert!(!lib.contains("non_snake_case"), "{lib}");
+        assert_ne!(binding_helper("n", "py"), binding_helper("n_", "py"));
+    }
+
+    #[test]
     fn an_export_named_like_a_generated_item_does_not_clash_with_it() {
         let export = |name: &str, ty: &str| PortFn {
             js_name: name.into(),
@@ -2970,6 +3033,8 @@ print('ok')
                 export("square_area", "i64"),
                 export("square_new", "i64"),
                 export("box_area", "i64"),
+                export("n_", "i64"),
+                export("n", "&mut Vec<i64>"),
             ],
             classes: vec![
                 class(
@@ -2979,6 +3044,10 @@ print('ok')
                 class("Grid", &[("cell_count", "cell_count")]),
                 class("GridCell", &[("count", "count")]),
                 class("Box", &[("area", "area")]),
+                class("n_0py", &[]),
+                class("n_0py_", &[]),
+                class("n_py", &[]),
+                class("n_inner", &[]),
             ],
             ..Default::default()
         };
@@ -3002,6 +3071,14 @@ print('ok')
         names.dedup();
         assert_eq!(before, names.len(), "{lib}");
 
+        for wrapper in ["n_0py__", "n_py_"] {
+            assert!(lib.contains(&format!("fn {wrapper}(")), "{lib}");
+            assert!(
+                lib.contains(&format!("wrap_pyfunction!(crate::{wrapper}, m)")),
+                "{lib}"
+            );
+        }
+        assert!(lib.contains("fn n_inner_("), "{lib}");
         let mut by_class: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
         let mut current: Option<&str> = None;
         for line in lib.lines() {

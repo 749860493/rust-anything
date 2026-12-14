@@ -425,6 +425,30 @@ fn deep_arguments_count_in_full_and_malformed_rows_still_fail() {
 }
 
 #[test]
+fn a_python_int_marker_counts_only_when_binary64_holds_it_exactly() {
+    let row = |n: &str| json!({"fn":"score","args":[{"$int": n}, 1],"ok":{"$int": n}});
+    let rows = [
+        row("18014398509481984"),                       // 2^54
+        row("18014398509481985"),                       // 2^54 + 1
+        row("340282366920938463463374607431768211456"), // 2^128, past i128
+        row("340282366920938463463374607431768211457"), // 2^128 + 1
+        row("nope"),
+    ];
+    let mut m = manifest();
+    m.language = Lang::Python;
+    let py = report(&m, &rows, &["score:0:0:1e40"]);
+    let r = &py.functions[0].intervals[0];
+    assert_eq!(
+        (r.non_numeric, r.interior, r.finite_returns_inside),
+        (3, 2, 2)
+    );
+    assert!(!has(&py, "no_interior"));
+    m.language = Lang::Ts;
+    let js = report(&m, &rows, &["score:0:0:1e40"]);
+    assert_eq!(js.functions[0].intervals[0].non_numeric, 5);
+}
+
+#[test]
 fn identifies_an_uncovered_region_without_echoing_inputs() {
     let rows =
         [0.0, 0.125, 0.25, 0.55, 0.71875, 1.0].map(|n| json!({"fn":"score","args":[n,1],"ok":0}));
@@ -454,4 +478,35 @@ fn interprets_integral_float_markers_only_in_python_recordings() {
         ),
         (1, 2, 2)
     );
+}
+
+#[test]
+fn interprets_int_markers_only_in_python_recordings() {
+    let rows = [
+        json!({"fn":"score","args":[{"$int":"18014398509481984"}],"ok":{"$int":"18014398509481984"}}),
+    ];
+    let mut m = manifest();
+    let js = report(&m, &rows, &["score:0:0:36028797018963968"]);
+    assert_eq!(js.functions[0].intervals[0].non_numeric, 1);
+
+    m.language = Lang::Python;
+    let py = report(&m, &rows, &["score:0:0:36028797018963968"]);
+    let r = &py.functions[0].intervals[0];
+    assert_eq!(
+        (r.non_numeric, r.interior, r.finite_returns_inside),
+        (0, 1, 1)
+    );
+    assert!(!has(&py, "no_interior"));
+
+    let malformed = [
+        json!({"fn":"score","args":[{"$int":"1.5"}],"ok":1}),
+        json!({"fn":"score","args":[{"$int":"NaN"}],"ok":1}),
+        json!({"fn":"score","args":[{"$int":"abc"}],"ok":1}),
+        json!({"fn":"score","args":[{"$int":"+2"}],"ok":1}),
+        json!({"fn":"score","args":[{"$int":"-0"}],"ok":{"$int":"-0"}}),
+        json!({"fn":"score","args":[{"$int":"1e2"}],"ok":1}),
+    ];
+    let bad = report(&m, &malformed, &["score:0:0:36028797018963968"]);
+    assert_eq!(bad.functions[0].intervals[0].non_numeric, malformed.len());
+    assert_eq!(shape(&json!({"$num":"-0"}), Lang::Python), "negative_zero");
 }

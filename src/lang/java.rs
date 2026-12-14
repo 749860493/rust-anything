@@ -604,16 +604,68 @@ fn keep_reason(blocker: &mut Option<String>, reason: String) {
     }
 }
 
-/// Whether `source` imports a class named `name` from a package other than `java.math`
-/// (`import com.acme.BigDecimal;`), so the bare name is the project's class.
-fn imports_own_class(source: &str, name: &str) -> bool {
-    source.lines().any(|line| {
-        line.trim()
-            .strip_prefix("import ")
-            .and_then(|rest| rest.trim().strip_suffix(';'))
-            .and_then(|path| path.trim().rsplit_once('.'))
-            .is_some_and(|(package, class)| class == name && package != "java.math")
+/// Whether a non-wildcard import names a class called `name` from a package other than
+/// `java.math` (`import com.acme.BigDecimal;`), so the bare name is the project's class.
+fn imports_own_class(imports: &[(String, bool)], name: &str) -> bool {
+    let has_single_type_import = imports.iter().any(|(path, is_static)| {
+        !*is_static && path.rsplit('.').next().is_some_and(|class| class == name)
+    });
+    imports.iter().any(|(path, is_static)| {
+        path.rsplit_once('.').is_some_and(|(package, class)| {
+            class == name && package != "java.math" && (!*is_static || !has_single_type_import)
+        })
     })
+}
+
+fn imported_names(root: Node<'_>, source: &str) -> Vec<(String, bool)> {
+    named_children(root)
+        .into_iter()
+        .filter(|node| node.kind() == "import_declaration")
+        .filter(|declaration| {
+            !named_children(*declaration)
+                .iter()
+                .any(|node| node.kind() == "asterisk")
+        })
+        .filter_map(|declaration| {
+            let is_static = {
+                let mut cursor = declaration.walk();
+                declaration
+                    .children(&mut cursor)
+                    .any(|node| node.kind() == "static")
+            };
+            let name = named_children(declaration)
+                .into_iter()
+                .find(|node| node.kind() == "scoped_identifier")?;
+            Some((name, is_static))
+        })
+        .map(|(name, is_static)| {
+            let mut parts = Vec::new();
+            syntax::walk(name, |node| {
+                if node.kind() == "identifier" {
+                    parts.push(text(node, source));
+                }
+            });
+            (parts.join("."), is_static)
+        })
+        .collect()
+}
+
+fn signature_uses_unqualified(node: Node<'_>, source: &str, name: &str) -> bool {
+    let Some(ty) = node.child_by_field_name("type") else {
+        return false;
+    };
+    let mut found = false;
+    syntax::walk(ty, |node| {
+        if node.kind() == "type_identifier"
+            && text(node, source) == name
+            && node
+                .parent()
+                .is_none_or(|parent| parent.kind() != "scoped_type_identifier")
+        {
+            found = true;
+        }
+    });
+    found
 }
 
 /// Whether a set type is the JDK's: unqualified, or under `java.util`. `com.acme.Set` is the
@@ -694,7 +746,12 @@ fn static_names(root: Node, source: &str) -> Vec<(String, String)> {
             continue;
         }
         if let [.., class, member] = parts.as_slice() {
-            names.push((member.to_string(), format!("{class}.{member}")));
+            let target = if matches!(*class, "Arrays" | "Collections") {
+                parts.join(".")
+            } else {
+                format!("{class}.{member}")
+            };
+            names.push((member.to_string(), target));
         }
     }
     names
@@ -849,12 +906,42 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
         tree = updated;
     }
     let package = package_name_in(tree.root_node(), source);
+    let imports = imported_names(tree.root_node(), source);
+    let mut helpers = super::effects::JdkHelpers::default();
+    for (path, is_static) in &imports {
+        if !is_static {
+            helpers.import(path);
+        }
+    }
+    for node in named_children(tree.root_node()) {
+        if node.kind() == "import_declaration"
+            && named_children(node).iter().any(|n| n.kind() == "asterisk")
+        {
+            let mut parts = Vec::new();
+            syntax::walk(node, |n| {
+                if n.kind() == "identifier" {
+                    parts.push(text(n, source));
+                }
+            });
+            if parts == ["java", "util"] {
+                helpers.import("java.util.*");
+            }
+        } else if let Some(name) = node.child_by_field_name("name") {
+            helpers.import(&format!("local.{}", text(name, source)));
+        }
+    }
+    let mut owners = HashMap::new();
+    helpers.add_imports(&mut owners);
     let mut out = Vec::new();
     for node in named_children(tree.root_node()) {
         visit_type(
             path,
             source,
-            package.as_deref(),
+            JavaFile {
+                package: package.as_deref(),
+                imports: &imports,
+                helpers: &owners,
+            },
             node,
             &mut Vec::new(),
             false,
@@ -910,18 +997,31 @@ fn type_is_public(node: Node<'_>, source: &str, implicit_public: bool) -> bool {
 struct FieldScope {
     owner: String,
     declared: HashSet<String>,
+    nested_types: HashSet<String>,
     stateful: HashSet<String>,
+}
+
+#[derive(Clone, Copy)]
+struct JavaFile<'a> {
+    package: Option<&'a str>,
+    imports: &'a [(String, bool)],
+    helpers: &'a HashMap<String, String>,
 }
 
 fn visit_type(
     path: &str,
     source: &str,
-    package: Option<&str>,
+    file: JavaFile<'_>,
     node: Node<'_>,
     scopes: &mut Vec<FieldScope>,
     implicit_public: bool,
     out: &mut Vec<ExportedFn>,
 ) {
+    let JavaFile {
+        package,
+        imports,
+        helpers,
+    } = file;
     if !matches!(
         node.kind(),
         "class_declaration" | "record_declaration" | "interface_declaration" | "enum_declaration"
@@ -975,6 +1075,20 @@ fn visit_type(
     scopes.push(FieldScope {
         owner: qualified.clone(),
         declared,
+        nested_types: members
+            .iter()
+            .filter(|n| {
+                matches!(
+                    n.kind(),
+                    "class_declaration"
+                        | "interface_declaration"
+                        | "record_declaration"
+                        | "enum_declaration"
+                )
+            })
+            .filter_map(|n| n.child_by_field_name("name"))
+            .map(|n| text(n, source).to_owned())
+            .collect(),
         stateful: static_mutable_fields(&members, source)
             .into_iter()
             .collect(),
@@ -990,7 +1104,7 @@ fn visit_type(
         ) {
             // A type inside an interface is public implicitly; inside a class, record or enum
             // it needs the keyword.
-            visit_type(path, source, package, method, scopes, is_interface, out);
+            visit_type(path, source, file, method, scopes, is_interface, out);
             continue;
         }
         if method.kind() != "method_declaration" {
@@ -1015,6 +1129,7 @@ fn visit_type(
         }
         let mut params = Vec::new();
         let mut signature = Vec::new();
+        let mut unqualified_signature_types = Vec::new();
         if let Some(list) = method.child_by_field_name("parameters") {
             for p in named_children(list) {
                 let (ty, pname) = match p.kind() {
@@ -1031,6 +1146,13 @@ fn visit_type(
                     _ => continue,
                 };
                 let ts_type = java_to_ts_param(&ty).unwrap_or_else(|reason| {
+                    if let Some(name) = reason
+                        .strip_prefix(JDK_VALUE_PREFIX)
+                        .and_then(|r| r.split('`').next())
+                        && signature_uses_unqualified(p, source, name)
+                    {
+                        unqualified_signature_types.push(name.to_owned());
+                    }
                     keep_reason(&mut blocker, reason);
                     "unknown".into()
                 });
@@ -1045,16 +1167,21 @@ fn visit_type(
         }
         let ret = declared_type(method, source, "void");
         let returns = java_to_ts(&ret).unwrap_or_else(|reason| {
+            if let Some(name) = reason
+                .strip_prefix(JDK_VALUE_PREFIX)
+                .and_then(|r| r.split('`').next())
+                && signature_uses_unqualified(method, source, name)
+            {
+                unqualified_signature_types.push(name.to_owned());
+            }
             keep_reason(&mut blocker, reason);
             "unknown".into()
         });
-        if let Some(b) = &blocker
-            && let Some(name) = b
-                .strip_prefix(JDK_VALUE_PREFIX)
-                .and_then(|r| r.split('`').next())
-            && imports_own_class(source, name)
+        if let Some(name) = unqualified_signature_types
+            .iter()
+            .find(|name| imports_own_class(imports, name))
         {
-            blocker = Some(super::uses_class(name));
+            keep_reason(&mut blocker, super::uses_class(name));
         }
         let calls = method
             .child_by_field_name("body")
@@ -1085,8 +1212,21 @@ fn visit_type(
                 "shadows the generated Java runtime package `rustanything`".to_owned()
             });
         }
+        let code = text(method, source);
+        let locals = std::cell::OnceCell::new();
+        let observed = super::effects::expand_visible_aliases(code, helpers, |owner, offset| {
+            !scopes
+                .iter()
+                .any(|s| s.declared.contains(owner) || s.nested_types.contains(owner))
+                && !locals
+                    .get_or_init(|| java_locals(method, source))
+                    .iter()
+                    .any(|(name, scope)| {
+                        *name == owner && scope.contains(&(method.start_byte() + offset))
+                    })
+        });
         let (mutates, prints) =
-            crate::ts::exports::observed_effects(super::Lang::Java, &params, text(method, source));
+            crate::ts::exports::observed_effects(super::Lang::Java, &params, &observed);
         out.push(ExportedFn {
             mutates,
             prints,
@@ -1862,6 +2002,189 @@ public class Ops {
     }
 
     #[test]
+    fn a_line_comment_after_a_project_bigdecimal_import_is_ignored() {
+        let source = "import com.acme.BigDecimal; // project value\n\
+                      public class Fees {\n\
+                      public static BigDecimal fee() { return BigDecimal.current(); }\n\
+                      }\n";
+        let fns = exports("Fees.java", source);
+        let fee = fns.iter().find(|f| f.name == "fee").unwrap();
+        assert_eq!(
+            fee.blocker.as_deref(),
+            Some("uses the class `BigDecimal`"),
+            "{fns:?}"
+        );
+    }
+
+    #[test]
+    fn a_block_comment_after_a_project_bigdecimal_import_is_ignored() {
+        let source = "import com.acme.BigDecimal; /* project value */\n\
+                      public class Fees {\n\
+                      public static BigDecimal fee() { return BigDecimal.current(); }\n\
+                      }\n";
+        let fns = exports("Fees.java", source);
+        let fee = fns.iter().find(|f| f.name == "fee").unwrap();
+        assert_eq!(
+            fee.blocker.as_deref(),
+            Some("uses the class `BigDecimal`"),
+            "{fns:?}"
+        );
+    }
+
+    #[test]
+    fn whitespace_in_a_jdk_bigdecimal_import_does_not_make_it_a_project_class() {
+        let source = "import java.math .BigDecimal; // note\n\
+                      import com.acme.Invoice;\n\
+                      import static java.math.BigDecimal.ZERO;\n\
+                      import java.util.*;\n\
+                      public class Fees {\n\
+                      public static BigDecimal fee(BigDecimal amount) { return amount; }\n\
+                      }\n";
+        let tree = syntax::parse(&language(), source).unwrap();
+        assert_eq!(
+            imported_names(tree.root_node(), source),
+            [
+                ("java.math.BigDecimal".to_string(), false),
+                ("com.acme.Invoice".to_string(), false),
+                ("java.math.BigDecimal.ZERO".to_string(), true)
+            ]
+        );
+        let fns = exports("Fees.java", source);
+        let fee = fns.iter().find(|f| f.name == "fee").unwrap();
+        assert!(
+            fee.blocker
+                .as_deref()
+                .is_some_and(|reason| reason.starts_with(JDK_VALUE_PREFIX)),
+            "{fns:?}"
+        );
+    }
+
+    #[test]
+    fn a_static_import_does_not_override_a_single_type_import() {
+        let paired = "import java.math.BigDecimal;\n\
+                      import static com.acme.Constants.BigDecimal;\n\
+                      public class Fees {\n\
+                      public static BigDecimal fee(BigDecimal amount) { return amount; }\n\
+                      }\n";
+        let fns = exports("Fees.java", paired);
+        let fee = fns.iter().find(|f| f.name == "fee").unwrap();
+        assert!(
+            fee.blocker
+                .as_deref()
+                .is_some_and(|reason| reason.starts_with(JDK_VALUE_PREFIX)),
+            "{fns:?}"
+        );
+
+        let nested = "import static com.acme.Outer.BigDecimal;\n\
+                      public class Fees {\n\
+                      public static BigDecimal fee(BigDecimal amount) { return amount; }\n\
+                      }\n";
+        let fns = exports("Fees.java", nested);
+        let fee = fns.iter().find(|f| f.name == "fee").unwrap();
+        assert_eq!(
+            fee.blocker.as_deref(),
+            Some("uses the class `BigDecimal`"),
+            "{fns:?}"
+        );
+    }
+
+    #[test]
+    fn a_qualified_jdk_bigdecimal_is_not_renamed_by_a_project_import() {
+        let source = "import com.acme.BigDecimal; // project\n\
+                      public class Fees {\n\
+                      public static java.math.BigDecimal fee(java.math.BigDecimal amount) { return amount; }\n\
+                      public static java.math.BigDecimal mixed(BigDecimal amount) { return amount; }\n\
+                      }\n";
+        let fns = exports("Fees.java", source);
+        let fee = fns.iter().find(|f| f.name == "fee").unwrap();
+        assert!(
+            fee.blocker
+                .as_deref()
+                .is_some_and(|reason| reason.starts_with(JDK_VALUE_PREFIX)),
+            "{fns:?}"
+        );
+        let mixed = fns.iter().find(|f| f.name == "mixed").unwrap();
+        assert_eq!(
+            mixed.blocker.as_deref(),
+            Some("uses the class `BigDecimal`"),
+            "an unqualified project type takes precedence: {fns:?}"
+        );
+    }
+
+    #[test]
+    fn any_unqualified_project_value_type_takes_precedence() {
+        let source = "import com.acme.BigInteger;\n\
+                      public class Values {\n\
+                      public static BigInteger mixed(java.math.BigDecimal amount) { return null; }\n\
+                      }\n";
+        let fns = exports("Values.java", source);
+        let mixed = fns.iter().find(|f| f.name == "mixed").unwrap();
+        assert_eq!(
+            mixed.blocker.as_deref(),
+            Some("uses the class `BigInteger`"),
+            "an unqualified project type takes precedence: {fns:?}"
+        );
+    }
+
+    #[test]
+    fn a_project_import_inside_a_multiline_comment_does_not_count() {
+        let source = r#"/*
+import com.acme.BigDecimal;
+*/
+import java.math.BigDecimal;
+public class Fees {
+    public static BigDecimal fee() { return BigDecimal.ZERO; }
+}
+"#;
+        let fns = exports("Fees.java", source);
+        let fee = fns.iter().find(|f| f.name == "fee").unwrap();
+        assert!(
+            fee.blocker
+                .as_deref()
+                .is_some_and(|reason| reason.starts_with(JDK_VALUE_PREFIX)),
+            "{fns:?}"
+        );
+    }
+
+    #[test]
+    fn a_multiline_comment_between_real_imports_preserves_the_project_class() {
+        let source = r#"import com.acme.BigDecimal; /* note
+ */ import java.util.List;
+public class Fees {
+    public static BigDecimal fee() { return BigDecimal.current(); }
+}
+"#;
+        let fns = exports("Fees.java", source);
+        let fee = fns.iter().find(|f| f.name == "fee").unwrap();
+        assert_eq!(
+            fee.blocker.as_deref(),
+            Some("uses the class `BigDecimal`"),
+            "{fns:?}"
+        );
+    }
+
+    #[test]
+    fn imports_in_string_and_text_block_contents_do_not_count() {
+        let source = r#"import java.math.BigDecimal;
+public class Fees {
+    private static final String LINE = "import com.acme.BigDecimal;";
+    private static final String TEXT = """
+import com.acme.BigDecimal;
+""";
+    public static BigDecimal fee() { return BigDecimal.ZERO; }
+}
+"#;
+        let fns = exports("Fees.java", source);
+        let fee = fns.iter().find(|f| f.name == "fee").unwrap();
+        assert!(
+            fee.blocker
+                .as_deref()
+                .is_some_and(|reason| reason.starts_with(JDK_VALUE_PREFIX)),
+            "{fns:?}"
+        );
+    }
+
+    #[test]
     fn a_method_that_reads_the_clock_or_the_default_locale_stays_in_java() {
         // Issue #745, remaining part: a port reads the machine it runs on, not the one the
         // original ran on.
@@ -2188,6 +2511,68 @@ public class Ops {
         assert_eq!(artifact.as_deref(), Some("prefixed-app"));
         assert_eq!(deps, ["org.slf4j:slf4j-api"]);
         assert!(dev.is_empty());
+    }
+
+    #[test]
+    fn helper_names_can_also_be_mutable_java_parameters() {
+        for owner in ["Arrays", "Collections"] {
+            let src = format!(
+                "import java.util.*; public class M {{ public static void reset(java.util.List<Integer> {owner}) {{ {owner}.clear(); }} }}"
+            );
+            assert_eq!(exports("M.java", &src)[0].mutates, [owner]);
+        }
+    }
+
+    #[test]
+    fn only_imported_or_qualified_jdk_helpers_mark_mutations() {
+        for (imports, call, expected) in [
+            (
+                "import java.util.Arrays;",
+                "Arrays.parallelSort((int[])xs)",
+                true,
+            ),
+            ("import java.util.*;", "Arrays.parallelSort(xs)", true),
+            ("import acme.Arrays;", "Arrays.parallelSort(xs)", false),
+            (
+                "import acme.Arrays;",
+                "java.util.Arrays.parallelSort(xs)",
+                true,
+            ),
+            (
+                "class Arrays { static void parallelSort(int[] xs) {} }",
+                "Arrays.parallelSort(xs)",
+                false,
+            ),
+            (
+                "import java.util.*; class Arrays { static void parallelSort(int[] xs) {} }",
+                "Arrays.parallelSort(xs)",
+                false,
+            ),
+        ] {
+            let src = format!(
+                "{imports} public class M {{ public static void run(int[] xs) {{ {call}; }} }}"
+            );
+            let methods = exports("M.java", &src);
+            assert_eq!(!methods[0].mutates.is_empty(), expected, "{src}");
+        }
+    }
+
+    #[test]
+    fn static_parallel_sort_resolves_before_observing_mutations() {
+        let source = r#"import static java.util.Arrays.parallelSort;
+public class Demo {
+    public static void update(int[] xs) { parallelSort((xs)); }
+    public static void copy(int[] xs) { parallelSort(xs.clone()); }
+    public static class Local {
+        public static int unchanged(int[] xs) { parallelSort(xs); return xs[0]; }
+        private static void parallelSort(int[] xs) {}
+    }
+}"#;
+        let methods = exports("Demo.java", source);
+        let method = |name: &str| methods.iter().find(|m| m.name == name).unwrap();
+        assert_eq!(method("update").mutates, ["xs"]);
+        assert!(method("copy").mutates.is_empty());
+        assert!(method("unchanged").mutates.is_empty());
     }
 
     #[test]

@@ -213,9 +213,12 @@ pub(crate) fn with_local_imports(
         }
     }
     while let Some(file) = todo.pop() {
-        let Ok(text) = std::fs::read_to_string(&file) else {
+        // Match Node's UTF-8 replacement decoding. The general source reader would
+        // also follow imports in UTF-16 modules that Node cannot load.
+        let Ok(bytes) = std::fs::read(&file) else {
             continue;
         };
+        let text = String::from_utf8_lossy(&bytes);
         for import in crate::ts::scan::scan(&file.to_string_lossy(), &text).imports {
             if import.type_only {
                 continue;
@@ -430,7 +433,7 @@ fn port_files(crate_dir: &Path) -> Vec<PathBuf> {
 
 /// Where compiled Rust other than tests can live: `src/`, a stray file next to `Cargo.toml`
 /// (`#[path]` can include it) and `build.rs`; not `tests/`, `benches/` and `examples/`.
-fn source_rs(crate_dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn source_rs(crate_dir: &Path) -> Vec<PathBuf> {
     let mut files = walk_rs(crate_dir);
     files.retain(|p| {
         let rel = p.strip_prefix(crate_dir).unwrap_or(p);
@@ -2215,6 +2218,10 @@ pub struct HeldOutCounts {
 
 #[derive(Debug, Default, Serialize)]
 pub struct GateOutcome {
+    /// Complete gate inputs for a local dependency's size exemption. Unlike
+    /// the port stamp this includes data files, local crates and Cargo.lock.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gate_input_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub held_out: Option<HeldOutCounts>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2428,18 +2435,35 @@ pub fn gate_with(
             );
         }
     }
-    if outcome.replay_id.is_some()
-        && (before.is_none()
-            || before != crate::state::gate_source_id(crate_dir, had_lockfile).ok()
-            || outcome.replay_id != crate::state::replay_id(crate_dir))
-    {
-        outcome.replay_id = None;
-        outcome.notes.push("The gate inputs or built artifact changed during verification. Rerun the gate for a current receipt.".into());
+    if outcome.passed || outcome.replay_id.is_some() {
+        let current = stable_gate_inputs(crate_dir, had_lockfile, before);
+        if current.is_none()
+            || (outcome.replay_id.is_some()
+                && outcome.replay_id != crate::state::replay_id(crate_dir))
+        {
+            outcome.replay_id = None;
+            outcome.notes.push("The gate inputs or built artifact changed during verification. Rerun the gate for a current receipt.".into());
+        } else if outcome.passed {
+            outcome.gate_input_id = current;
+        }
     }
     outcome.stamp = stamp;
     crate::audit::gate(crate_dir, &outcome);
     crate::state::save(crate_dir, crate::state::LAST_GATE, &outcome);
     Ok(outcome)
+}
+
+// On a first build only the creation of the active lockfile is allowed.
+// Compare on the original basis, but bind future uses to the resulting lock.
+fn stable_gate_inputs(dir: &Path, had_lockfile: bool, before: Option<String>) -> Option<String> {
+    let before = before?;
+    let current = crate::state::gate_source_id(dir, true).ok()?;
+    let unchanged = if had_lockfile {
+        before == current
+    } else {
+        before == crate::state::gate_source_id(dir, false).ok()?
+    };
+    unchanged.then_some(current)
 }
 
 /// The app a unit crate was lifted into, when `app lift` has made `rust/app` pure Rust.
@@ -3894,13 +3918,22 @@ pub(crate) fn cargo_input_paths(
     Ok(paths)
 }
 
-/// What the last gate of a rust-anything crate at `dir` said, when it passed on the code the crate
-/// has now (`state::port_version`).
+/// A port stamp alone misses literal includes and transitive build inputs.
+/// Count the dependency normally if the full snapshot is absent or unreadable.
 fn gated_crate(dir: &Path) -> Option<String> {
     Manifest::load(dir).ok()?;
     let last: serde_json::Value = crate::state::load(dir, crate::state::LAST_GATE)?;
+    // `gate` saves `GateOutcome`, whose stamp is flattened: `port` and `at` beside `passed`. A
+    // `stamp` object holding them is read too.
+    // Never let a legacy nested stamp override a conflicting current record.
+    let stamp = match (last.get("port"), last.get("stamp")) {
+        (Some(_), None) => &last,
+        (None, Some(old)) if old.is_object() => old,
+        _ => return None,
+    };
     if last["passed"] != serde_json::Value::Bool(true)
-        || last["stamp"]["port"].as_str()? != crate::state::port_version(dir)
+        || stamp["port"].as_str()? != crate::state::port_version(dir)
+        || last["gate_input_id"].as_str()? != crate::state::gate_source_id(dir, true).ok()?
     {
         return None;
     }
@@ -3913,7 +3946,7 @@ fn gated_crate(dir: &Path) -> Option<String> {
     };
     Some(format!(
         "its own gate passed on this code at {}{cases}",
-        last["stamp"]["at"].as_str().unwrap_or("an unknown time")
+        stamp["at"].as_str().unwrap_or("an unknown time")
     ))
 }
 
@@ -5237,7 +5270,9 @@ mod tests {
         }
         manifest("build=false");
         let original = id().unwrap();
+        let stamp = crate::state::port_version(root);
         fs::write(&default, "include!(").unwrap();
+        assert_eq!(crate::state::port_version(root), stamp);
         assert_eq!(id().unwrap(), original);
         assert!(inspect().is_ok());
         fs::write(
@@ -5247,6 +5282,15 @@ mod tests {
         .unwrap();
         fs::write(root.join("table"), "one").unwrap();
         manifest("build='compile.in'");
+        let stamp = crate::state::port_version(root);
+        fs::write(&default, "fn main() {}").unwrap();
+        assert_eq!(crate::state::port_version(root), stamp);
+        fs::write(
+            root.join("compile.in"),
+            r#"fn main(){println!("{}",include_str!("table"));}"#,
+        )
+        .unwrap();
+        assert_ne!(crate::state::port_version(root), stamp);
         let original = id().unwrap();
         fs::write(root.join("table"), "two").unwrap();
         assert_ne!(original, id().unwrap());
@@ -6484,6 +6528,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
         assert!(!check.passed, "{check:?}");
         let text = super::text(&GateOutcome {
+            gate_input_id: None,
             passed: false,
             cases: None,
             stamp: crate::state::Stamp::default(),
@@ -6610,6 +6655,7 @@ mod tests {
     #[test]
     fn text_aligns_all_check_details_including_error_cases_and_known_diffs() {
         let outcome = GateOutcome {
+            gate_input_id: None,
             passed: true,
             cases: None,
             stamp: crate::state::Stamp::default(),
@@ -6673,6 +6719,7 @@ mod tests {
     #[test]
     fn text_says_when_error_messages_were_not_compared() {
         let outcome = |unchecked_messages| GateOutcome {
+            gate_input_id: None,
             passed: true,
             cases: None,
             stamp: crate::state::Stamp::default(),
@@ -6703,6 +6750,7 @@ mod tests {
     #[test]
     fn text_aligns_continuation_and_fix_lines_with_the_detail() {
         let outcome = GateOutcome {
+            gate_input_id: None,
             passed: false,
             cases: None,
             stamp: crate::state::Stamp::default(),
@@ -7722,6 +7770,7 @@ mod guard_tests {
             crate::state::LAST_GATE,
             &serde_json::json!({
                 "stamp": {"schema": "gate", "at": "2026-12-07T10:00:00Z", "port": crate::state::port_version(&lib)},
+                "gate_input_id": crate::state::gate_source_id(&lib, true).unwrap(),
                 "passed": true,
                 "behavior": {"matched": 200, "total": 200},
             }),
@@ -7756,6 +7805,103 @@ mod guard_tests {
             !changed.passed && changed.detail.contains("in path dependency `core-lib`"),
             "{changed:?}"
         );
+        std::fs::remove_dir_all(repo).unwrap();
+    }
+
+    #[test]
+    fn a_crate_whose_last_gate_file_was_written_by_gate_is_left_out_of_size() {
+        // `gate` saves its `GateOutcome`, whose stamp is flattened: `port` and `at` sit at the top
+        // of `last-gate.json`, beside `passed`, with no `stamp` object.
+        let (repo, krate, lib, m) = bridge_over_library("guard-dep-gated-outcome");
+        let outside = lib.join("implementation.rs");
+        std::fs::write(&outside, "pub fn other() {}").unwrap();
+        let body: String = (0..400)
+            .map(|i| format!("pub fn f{i}() -> i32 {{\n    {i}\n}}\n"))
+            .collect();
+        std::fs::write(
+            lib.join("src/lib.rs"),
+            format!("{body}pub fn frame() {{}}\n"),
+        )
+        .unwrap();
+        let mut own = serde_json::to_value(&m).unwrap();
+        own["crate_name"] = serde_json::json!("core-lib");
+        std::fs::write(
+            lib.join(crate::bridge::MANIFEST),
+            serde_json::to_string(&own).unwrap(),
+        )
+        .unwrap();
+        let entry = lib.join("src/lib.rs");
+        let original = std::fs::read_to_string(&entry).unwrap();
+        std::fs::write(
+            &entry,
+            format!("#[path = \"../implementation.rs\"] mod implementation;\n{original}"),
+        )
+        .unwrap();
+        let included = lib.join("value.txt");
+        std::fs::write(&included, "original").unwrap();
+        std::fs::write(
+            &outside,
+            r#"pub const VALUE: &str = include_str!("value.txt");"#,
+        )
+        .unwrap();
+        let before = crate::state::gate_source_id(&lib, false).unwrap();
+        std::fs::write(lib.join("Cargo.lock"), "version = 3\n").unwrap();
+        let outcome = GateOutcome {
+            gate_input_id: stable_gate_inputs(&lib, false, Some(before.clone())),
+            stamp: crate::state::Stamp::new(&lib, "gate"),
+            passed: true,
+            behavior: Some(crate::audit::Count {
+                matched: 200,
+                total: 200,
+            }),
+            ..Default::default()
+        };
+        crate::state::save(&lib, crate::state::LAST_GATE, &outcome);
+        let saved: serde_json::Value = crate::state::load(&lib, crate::state::LAST_GATE).unwrap();
+        assert!(
+            saved.get("stamp").is_none() && saved["port"] == outcome.stamp.port.as_str(),
+            "{saved}"
+        );
+
+        let size = size_check(&krate, &m, &mut Vec::new()).unwrap();
+        assert!(
+            size.passed
+                && size
+                    .detail
+                    .contains("; gated rust-anything crate `core-lib` not counted"),
+            "{size:?}"
+        );
+        let runtime = runtime_check(&krate, &m);
+        let named = format!(
+            "path dependency `core-lib` (../core/lib) is a gated rust-anything crate (its own gate \
+             passed on this code at {}, 200 of 200 recorded cases)",
+            outcome.stamp.at
+        );
+        assert!(runtime.detail.contains(&named), "{named}\n{runtime:?}");
+        let mut incomplete = saved.clone();
+        incomplete.as_object_mut().unwrap().remove("gate_input_id");
+        crate::state::save(&lib, crate::state::LAST_GATE, &incomplete);
+        assert!(gated_crate(&lib).is_none());
+        crate::state::save(&lib, crate::state::LAST_GATE, &outcome);
+        std::fs::write(&included, "changed").unwrap();
+        assert_eq!(crate::state::port_version(&lib), outcome.stamp.port);
+        assert!(stable_gate_inputs(&lib, false, Some(before)).is_none());
+        assert!(gated_crate(&lib).is_none());
+        assert!(!size_check(&krate, &m, &mut Vec::new()).unwrap().passed);
+        std::fs::write(&included, "original").unwrap();
+        assert!(gated_crate(&lib).is_some());
+        std::fs::write(lib.join("Cargo.lock"), "version = 4\n").unwrap();
+        assert!(gated_crate(&lib).is_none());
+        std::fs::write(lib.join("Cargo.lock"), "version = 3\n").unwrap();
+        assert!(gated_crate(&lib).is_some());
+        std::fs::write(&outside, "pub fn changed() {}").unwrap();
+        assert!(gated_crate(&lib).is_none());
+        let stale = size_check(&krate, &m, &mut Vec::new()).unwrap();
+        assert!(!stale.detail.contains("not counted"), "{stale:?}");
+        let mut mixed = saved;
+        mixed["stamp"] = serde_json::json!({"port": crate::state::port_version(&lib)});
+        crate::state::save(&lib, crate::state::LAST_GATE, &mixed);
+        assert!(gated_crate(&lib).is_none());
         std::fs::remove_dir_all(repo).unwrap();
     }
 
@@ -8833,5 +8979,65 @@ mod known_failures_tests {
             "{}",
             text(&outcome)
         );
+    }
+
+    fn walked(dir: &Path, unit: &str) -> Vec<String> {
+        use crate::walk::Canonical;
+        let root = dir.canonical().unwrap();
+        let unit_dir = unit.rsplit_once('/').map_or("", |(d, _)| d);
+        let aliases = crate::ts::tsconfig::PathAliases::nearest(dir, unit_dir);
+        super::with_local_imports(dir, &aliases, vec![dir.join(unit)])
+            .iter()
+            .map(|p| {
+                p.strip_prefix(&root)
+                    .unwrap_or(p)
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_import_walk_reads_a_module_saved_in_another_encoding_as_node_reads_it() {
+        // Node reads a module's bytes as UTF-8 with replacement, so a `.ts` saved by an editor
+        // that writes Latin-1 still runs. `read_to_string` refused that file, and the walk
+        // dropped every import of it: a file only its lazy `import()` reaches never entered the
+        // fingerprint, so changing it left the recording "up to date with the original".
+        let dir = crate::app::temp_dir("gate-walk-encoding").unwrap();
+        std::fs::write(
+            dir.join("lib.ts"),
+            "import { mid } from './mid'\nexport const f = () => mid(1)\n",
+        )
+        .unwrap();
+        // `café` in a comment, the `é` written as the one byte that encoding gives it.
+        std::fs::write(
+            dir.join("mid.ts"),
+            b"// caf\xe9\nexport const mid = (n: number) => n + 1\nexport const other = () => import('./lazy')\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("lazy.ts"), "export const hidden = () => 42\n").unwrap();
+        let files = walked(&dir, "lib.ts");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(files, ["lazy.ts", "lib.ts", "mid.ts"]);
+    }
+
+    #[test]
+    fn the_import_walk_does_not_decode_utf16_as_a_node_module() {
+        let dir = crate::app::temp_dir("gate-walk-utf16").unwrap();
+        std::fs::write(
+            dir.join("lib.mjs"),
+            "export const later = () => import('./mid.mjs')",
+        )
+        .unwrap();
+        std::fs::write(dir.join("ghost.mjs"), "export const value = 42").unwrap();
+        for encode in [u16::to_le_bytes, u16::to_be_bytes] {
+            let bytes: Vec<_> = "\u{feff}import './ghost.mjs'"
+                .encode_utf16()
+                .flat_map(encode)
+                .collect();
+            std::fs::write(dir.join("mid.mjs"), bytes).unwrap();
+            assert_eq!(walked(&dir, "lib.mjs"), ["lib.mjs", "mid.mjs"]);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -373,6 +373,13 @@ dependency is part of the port: `path_deps` follows them recursively, and a chec
 port's files reads them through `with_dep_files`. A gated rust-anything crate is still read; its
 own gate checked it against another recording, not this one.
 
+**A dependency's Rust files can stay the same while its compiled output changes.**
+For example, editing `value.txt` changes the result of `include_str!("../value.txt")`.
+Before excluding a dependency from `size`, the gate compares its saved `gate_input_id`
+with the current inputs, including literal includes, local Cargo dependencies and the
+active lockfile. A missing or stale ID keeps the dependency in the count. After upgrading,
+rerun `rust-anything gate <dependency-dir>` on the dependency first, then gate its caller.
+
 **`size` and the fingerprint counted what the import walk found, not what ran.** A walk that missed
 tsconfig `paths` made `size` fail a correct port at 21.3x and left 175 files out of the
 fingerprint, and the `size` line gave no way to tell. `record` now saves the files V8 coverage shows

@@ -394,14 +394,55 @@ const READ_BY_NAME: &[(&str, &str)] = &[
     ("multiprocessing", "cpu_count"),
     ("platform", "node"),
     ("platform", "uname"),
+    ("locale", "getlocale"),
+    ("locale", "getpreferredencoding"),
+    ("locale", "getencoding"),
+    ("locale", "getdefaultlocale"),
+    ("locale", "localeconv"),
+    ("locale", "nl_langinfo"),
+    ("datetime", "datetime"),
+    ("datetime", "date"),
+    ("time", "tzname"),
+    ("time", "timezone"),
+    ("time", "altzone"),
+    ("time", "daylight"),
+    ("shutil", "get_terminal_size"),
+    ("os", "get_terminal_size"),
+    ("shutil", "disk_usage"),
+    ("os", "getloadavg"),
+    ("os", "times"),
+    ("shutil", "which"),
+    ("platform", "system"),
+    ("platform", "machine"),
+    ("platform", "processor"),
+    ("platform", "release"),
+    ("platform", "version"),
+    ("platform", "platform"),
+    ("platform", "architecture"),
+    ("platform", "python_version"),
+    ("platform", "python_version_tuple"),
+    ("platform", "python_implementation"),
+    ("platform", "libc_ver"),
+    ("platform", "mac_ver"),
+    ("platform", "win32_ver"),
+    ("platform", "freedesktop_os_release"),
     ("sys", "argv"),
     ("sys", "orig_argv"),
     ("sys", "executable"),
 ];
 
 /// Attributes that read the running process however they are used, not only when called: the
-/// environment, and the command line and interpreter it was started with.
-const READ_AS_VALUE: &[&str] = &["os.environ", "sys.argv", "sys.orig_argv", "sys.executable"];
+/// environment, the command line and interpreter it was started with, and the time zone.
+const READ_AS_VALUE: &[&str] = &[
+    "os.environ",
+    "sys.argv",
+    "sys.orig_argv",
+    "sys.executable",
+    "time.tzname",
+    "time.timezone",
+    "time.altzone",
+    "time.daylight",
+];
 
 /// Local names of imported modules and functions, to the dotted name they have in their module:
 /// `import re as regex` gives `regex` -> `re`; `from re import sub as s` gives `s` -> `re.sub`.
@@ -416,16 +457,28 @@ fn import_aliases(
         "import_statement" | "import_from_statement" if !keep(node) => {}
         "import_statement" => {
             for child in named_children(node) {
-                if child.kind() == "aliased_import"
-                    && let (Some(name), Some(alias)) = (
-                        child.child_by_field_name("name"),
-                        child.child_by_field_name("alias"),
-                    )
-                {
-                    out.insert(
-                        text(alias, source).to_string(),
-                        text(name, source).to_string(),
-                    );
+                match child.kind() {
+                    "aliased_import" => {
+                        if let (Some(name), Some(alias)) = (
+                            child.child_by_field_name("name"),
+                            child.child_by_field_name("alias"),
+                        ) {
+                            out.insert(
+                                text(alias, source).to_string(),
+                                text(name, source).to_string(),
+                            );
+                        }
+                    }
+                    // `import datetime` binds `datetime`; `import a.b` binds `a`. A later
+                    // import of the name replaces what an earlier one bound.
+                    "dotted_name" | "identifier" => {
+                        let name = text(child, source);
+                        let first = name.split('.').next().unwrap_or(name).trim();
+                        if !first.is_empty() {
+                            out.insert(first.to_string(), first.to_string());
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -469,13 +522,39 @@ fn import_aliases(
     out
 }
 
-/// Module imports visible to functions, excluding class and function-local imports.
+// A conditional import or copy adds a possible target for just that name.
+// Keeping alternative targets on the name avoids branching the whole scope.
+type ImportedBindings = HashMap<String, BTreeSet<String>>;
+
+fn primary_bindings(aliases: &ImportedBindings) -> HashMap<String, String> {
+    aliases
+        .iter()
+        .filter_map(|(name, paths)| paths.first().map(|path| (name.clone(), path.clone())))
+        .collect()
+}
+
+fn resolved_names(name: &str, aliases: &ImportedBindings) -> BTreeSet<String> {
+    let (root, tail) = name
+        .split_once('.')
+        .map_or((name, ""), |(root, _)| (root, &name[root.len()..]));
+    match aliases.get(root) {
+        Some(paths) => paths.iter().map(|path| format!("{path}{tail}")).collect(),
+        None if requires_import(name) => BTreeSet::new(),
+        None => BTreeSet::from([name.to_string()]),
+    }
+}
+
+/// Exported functions use the final module bindings. Replay the same ordered
+/// imports and assignments as the scan, without rechecking nested bodies.
+fn module_bindings(root: Node, source: &str) -> ImportedBindings {
+    walk_imported_uses(root, source, HashMap::new(), None)
+}
+
 pub(super) fn module_import_aliases(source: &str) -> HashMap<String, String> {
     let Some(tree) = parse(source) else {
         return HashMap::new();
     };
-    let root = tree.root_node();
-    import_aliases(root, source, &|n| at_module_level(n, root))
+    primary_bindings(&module_bindings(tree.root_node(), source))
 }
 
 /// The function a node is written inside, if any.
@@ -493,19 +572,56 @@ fn resolve_alias(callee: &str, aliases: &HashMap<String, String>) -> String {
     }
 }
 
+/// A dotted reference without formatting or parentheses around it.
+fn dotted_reference(node: Node, source: &str) -> Option<String> {
+    let mut node = unwrap_parens(node);
+    let mut parts = Vec::new();
+    loop {
+        match node.kind() {
+            "identifier" => {
+                parts.push(text(node, source));
+                parts.reverse();
+                return Some(parts.join("."));
+            }
+            "attribute" => {
+                parts.push(text(node.child_by_field_name("attribute")?, source));
+                node = unwrap_parens(node.child_by_field_name("object")?);
+            }
+            _ => return None,
+        }
+    }
+}
+
 /// A use of `os.environ`, `sys.argv` or another of [`READ_AS_VALUE`]: written out, or by the name
 /// it was imported as. The import itself, an attribute that is only called `environ`
 /// (`request.environ`) and a keyword's label, in a call or a `case` pattern, are not uses.
-fn reads_process_value(node: Node, source: &str, aliases: &HashMap<String, String>) -> bool {
-    if !READ_AS_VALUE.contains(&resolve_alias(text(node, source), aliases).as_str()) {
-        return false;
+fn process_values(node: Node, source: &str, aliases: &ImportedBindings) -> BTreeSet<String> {
+    // Each value above is a module and a member. Replacing the first
+    // segment with an alias cannot shorten a longer chain. We still visit
+    // the object below, so os.environ.get and (sys.argv).copy are covered.
+    if node.kind() == "attribute"
+        && node
+            .child_by_field_name("object")
+            .is_some_and(|obj| unwrap_parens(obj).kind() != "identifier")
+    {
+        return BTreeSet::new();
     }
-    node.parent().is_none_or(|p| match p.kind() {
-        "dotted_name" | "aliased_import" | "keyword_pattern" => false,
-        "attribute" => p.child_by_field_name("attribute") != Some(node),
-        "keyword_argument" => p.child_by_field_name("name") != Some(node),
-        _ => true,
-    })
+    let Some(name) = dotted_reference(node, source) else {
+        return BTreeSet::new();
+    };
+    let mut values = resolved_names(&name, aliases);
+    values.retain(|name| READ_AS_VALUE.contains(&name.as_str()));
+    if !values.is_empty()
+        && node.parent().is_some_and(|p| match p.kind() {
+            "dotted_name" | "aliased_import" | "keyword_pattern" => true,
+            "attribute" => p.child_by_field_name("attribute") == Some(node),
+            "keyword_argument" => p.child_by_field_name("name") == Some(node),
+            _ => false,
+        })
+    {
+        values.clear();
+    }
+    values
 }
 
 /// A set written as the last operand of `in` or `not in` is gone once it has answered, so its order
@@ -550,6 +666,8 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
     };
     let root = tree.root_node();
     facts.parse_errors = usize::from(root.has_error());
+    let containers = module_container_names(root, source);
+    let mut container_bindings = HashMap::new();
     let add = |facts: &mut FileFacts, risk: Risk, node: Node| {
         facts
             .risks
@@ -563,6 +681,10 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
     visit_imported_uses(root, source, HashMap::new(), |node, resolved| {
         uses.entry(node.id()).or_default().insert(resolved);
     });
+    let mut writes_shared = |node| {
+        !containers.is_empty()
+            && container_write(node, source, &containers, &mut container_bindings).is_some()
+    };
     syntax::walk(root, |node| match node.kind() {
         "import_statement" => {
             for child in named_children(node) {
@@ -597,6 +719,9 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
             }
         }
         "call" => {
+            if writes_shared(node) {
+                add(&mut facts, Risk::SharedState, node);
+            }
             let Some(function) = node.child_by_field_name("function") else {
                 return;
             };
@@ -617,39 +742,7 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
                     add(&mut facts, Risk::DynamicTyping, node);
                 }
                 "globals" | "locals" | "vars" => add(&mut facts, Risk::Reflection, node),
-                "time.time"
-                | "time.time_ns"
-                | "time.monotonic"
-                | "time.monotonic_ns"
-                | "time.perf_counter"
-                | "time.perf_counter_ns"
-                | "time.process_time"
-                | "time.process_time_ns"
-                | "time.thread_time"
-                | "time.thread_time_ns"
-                | "time.clock_gettime"
-                | "time.clock_gettime_ns"
-                | "time.localtime"
-                | "time.gmtime"
-                | "time.strftime"
-                | "time.ctime"
-                | "time.asctime"
-                | "datetime.now"
-                | "datetime.utcnow"
-                | "datetime.today"
-                | "date.today"
-                | "datetime.datetime.now"
-                | "datetime.datetime.utcnow"
-                | "datetime.datetime.today"
-                | "datetime.date.today"
-                | "os.urandom"
-                // A new file or folder under a random name on each call (#2228).
-                | "tempfile.mkstemp"
-                | "tempfile.mkdtemp" => add(&mut facts, Risk::ClockAndRandom, node),
-                _ if callee.starts_with("random.")
-                    || callee.starts_with("secrets.")
-                    || callee.starts_with("uuid.uuid") =>
-                {
+                _ if super::effects::python_clock_read(callee) => {
                     add(&mut facts, Risk::ClockAndRandom, node);
                 }
                 "set" | "frozenset" if !only_tested(node) => {
@@ -709,9 +802,8 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
                 | "platform.node"
                 | "os.uname"
                 | "platform.uname"
-                | "pathlib.Path.home"
-                | "pathlib.Path.cwd"
                 | "socket.gethostname" => add(&mut facts, Risk::SharedState, node),
+                _ if requires_import(callee) => add(&mut facts, Risk::SharedState, node),
                 _ if callee.ends_with(".find")
                     || callee.ends_with(".index")
                     || callee.ends_with(".rfind") =>
@@ -725,13 +817,19 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
                     record(callee);
                 }
             } else {
-                record(text(function, source));
+                let raw = text(function, source);
+                if !requires_import(raw) {
+                    record(raw);
+                }
             }
         }
         "subscript" if named_children(node).iter().any(|c| c.kind() == "slice") => {
             add(&mut facts, Risk::StringOffsets, node)
         }
         "binary_operator" | "augmented_assignment" => {
+            if node.kind() == "augmented_assignment" && writes_shared(node) {
+                add(&mut facts, Risk::SharedState, node);
+            }
             let op = node
                 .child_by_field_name("operator")
                 .map_or("", |o| text(o, source));
@@ -775,6 +873,12 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
         | "dictionary_comprehension"
         | "generator_expression" => {
             facts.loops += 1;
+            if node.kind() == "for_statement" && writes_shared(node) {
+                add(&mut facts, Risk::SharedState, node);
+            }
+        }
+        "for_in_clause" | "as_pattern" | "with_item" if writes_shared(node) => {
+            add(&mut facts, Risk::SharedState, node)
         }
         "class_definition" if node.child_by_field_name("superclasses").is_some() => {
             add(&mut facts, Risk::ClassInheritance, node)
@@ -793,21 +897,486 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
                 add(&mut facts, Risk::DynamicTyping, node);
             }
         }
-        "assignment" => {
-            // `Class.method = ...`, `module.attr = ...`: rewriting code at runtime.
-            let left = node
-                .child_by_field_name("left")
-                .map_or("", |l| text(l, source));
-            if left.contains('.')
-                && !left.starts_with("self.")
-                && left.chars().next().is_some_and(char::is_uppercase)
+        "assignment" | "delete_statement" => {
+            if writes_shared(node) {
+                add(&mut facts, Risk::SharedState, node);
+            }
+            // Keep the existing monkeypatching diagnostic independent.
+            if node.kind() == "assignment"
+                && let Some(left) = node.child_by_field_name("left")
             {
-                add(&mut facts, Risk::Monkeypatching, node);
+                let written = text(left, source);
+                if written.contains('.')
+                    && !written.starts_with("self.")
+                    && written.chars().next().is_some_and(char::is_uppercase)
+                {
+                    add(&mut facts, Risk::Monkeypatching, node);
+                }
             }
         }
         _ => {}
     });
     facts
+}
+
+/// Direct module bindings initialized with mutable containers.
+fn module_container_names<'s>(root: Node, source: &'s str) -> BTreeSet<&'s str> {
+    let mut containers = BTreeSet::new();
+    syntax::walk(root, |node| {
+        if node.kind() != "assignment" || !at_module_level(node, root) {
+            return;
+        }
+        let (Some(left), Some(mut right)) = (
+            node.child_by_field_name("left"),
+            node.child_by_field_name("right"),
+        ) else {
+            return;
+        };
+        right = unwrap_parens(right);
+        while right.kind() == "assignment" {
+            let Some(value) = right.child_by_field_name("right") else {
+                return;
+            };
+            right = unwrap_parens(value);
+        }
+        // Only zip exact, static tuple/list displays. A subscript target
+        // writes through an existing object and never introduces a name.
+        let mut pairs = vec![(left, right)];
+        while let Some((target, value)) = pairs.pop() {
+            let target = unwrap_grouped_target(target);
+            let value = unwrap_parens(value);
+            if target.kind() == "identifier" {
+                if mutable_initializer(value, source) {
+                    containers.insert(text(target, source));
+                }
+            } else if matches!(
+                target.kind(),
+                "tuple_pattern" | "list_pattern" | "pattern_list"
+            ) && matches!(value.kind(), "tuple" | "list" | "expression_list")
+            {
+                let items = |node| {
+                    named_children(node)
+                        .into_iter()
+                        .filter(|n| !n.is_extra())
+                        .collect::<Vec<_>>()
+                };
+                let left = items(target);
+                let right = items(value);
+                if left.len() == right.len()
+                    && !left
+                        .iter()
+                        .chain(&right)
+                        .any(|n| n.kind().contains("splat"))
+                {
+                    pairs.extend(left.into_iter().zip(right));
+                }
+            }
+        }
+    });
+    containers
+}
+
+fn mutable_initializer(value: Node, source: &str) -> bool {
+    let mut pending = vec![value];
+    while let Some(node) = pending.pop() {
+        let node = unwrap_parens(node);
+        match node.kind() {
+            "list" | "list_comprehension" => return true,
+            "dictionary" | "set" | "dictionary_comprehension" | "set_comprehension"
+                if node == value =>
+            {
+                return true;
+            }
+            "call"
+                if node.child_by_field_name("function").is_some_and(|f| {
+                    let name = text(f, source);
+                    name == "list" || (node == value && matches!(name, "dict" | "set"))
+                }) =>
+            {
+                return true;
+            }
+            // Repetition produces a list whether it appears on the left or right.
+            "binary_operator"
+                if node
+                    .child_by_field_name("operator")
+                    .is_some_and(|op| text(op, source) == "*") =>
+            {
+                pending.extend(node.child_by_field_name("left"));
+                pending.extend(node.child_by_field_name("right"));
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+enum ContainerBinding {
+    Local,
+    Global,
+    Outer,
+}
+
+/// Resolve direct writes consistently for the risk ledger and the bridge.
+/// The recording can see mutated arguments, but it cannot replay a module cache.
+fn container_write<'s>(
+    node: Node,
+    source: &'s str,
+    containers: &BTreeSet<&str>,
+    bindings: &mut HashMap<(usize, &'s str), ContainerBinding>,
+) -> Option<&'s str> {
+    let target = match node.kind() {
+        "call" => {
+            let callee = unwrap_parens(node.child_by_field_name("function")?);
+            if callee.kind() != "attribute"
+                || !matches!(
+                    text(callee.child_by_field_name("attribute")?, source),
+                    "append"
+                        | "extend"
+                        | "insert"
+                        | "clear"
+                        | "remove"
+                        | "pop"
+                        | "popitem"
+                        | "reverse"
+                        | "sort"
+                        | "update"
+                        | "setdefault"
+                        | "add"
+                        | "discard"
+                        | "difference_update"
+                        | "intersection_update"
+                        | "symmetric_difference_update"
+                        | "__setitem__"
+                        | "__delitem__"
+                )
+            {
+                return None;
+            }
+            let value = unwrap_parens(callee.child_by_field_name("object")?);
+            return module_container(value, source, containers, bindings);
+        }
+        "assignment" | "augmented_assignment" if node.child_by_field_name("right").is_some() => {
+            node.child_by_field_name("left")?
+        }
+        "for_statement" | "for_in_clause" => node.child_by_field_name("left")?,
+        "as_pattern" | "with_item" => node.child_by_field_name("alias")?,
+        "delete_statement" => node,
+        _ => return None,
+    };
+    let mut targets = vec![target];
+    while let Some(target) = targets.pop() {
+        let target = unwrap_parens(target);
+        if node.kind() == "augmented_assignment" && target.kind() == "identifier" {
+            return module_container(target, source, containers, bindings);
+        }
+        if target.kind() == "subscript"
+            && let Some(value) = target.child_by_field_name("value")
+        {
+            // In `*CACHE[:], = rows`, tree-sitter attaches the star to
+            // the receiver. In a for target it wraps the whole subscript.
+            let receiver = if value.kind() == "list_splat" {
+                value.named_child(0).unwrap_or(value)
+            } else {
+                value
+            };
+            if let Some(name) =
+                module_container(unwrap_parens(receiver), source, containers, bindings)
+            {
+                return Some(name);
+            }
+        }
+        if matches!(
+            target.kind(),
+            "delete_statement"
+                | "as_pattern_target"
+                | "expression_list"
+                | "list_splat_pattern"
+                | "list_splat"
+                | "pattern_list"
+                | "tuple_pattern"
+                | "list_pattern"
+                | "tuple"
+                | "list"
+        ) {
+            targets.extend(named_children(target));
+        }
+    }
+    None
+}
+
+fn module_container<'s>(
+    target: Node,
+    source: &'s str,
+    containers: &BTreeSet<&str>,
+    bindings: &mut HashMap<(usize, &'s str), ContainerBinding>,
+) -> Option<&'s str> {
+    let name = text(target, source);
+    if target.kind() != "identifier" || !containers.contains(name) {
+        return None;
+    }
+    std::iter::successors(target.parent(), |node| node.parent())
+        .filter(|scope| match scope.kind() {
+            // Defaults and base expressions execute in the enclosing scope.
+            "function_definition" | "lambda" | "class_definition" => scope
+                .child_by_field_name("body")
+                .is_some_and(|body| body.byte_range().contains(&target.start_byte())),
+            // Only the first iterable is evaluated outside the comprehension.
+            "list_comprehension"
+            | "dictionary_comprehension"
+            | "set_comprehension"
+            | "generator_expression" => named_children(*scope)
+                .into_iter()
+                .find(|child| child.kind() == "for_in_clause")
+                .is_some_and(|first| {
+                    !first
+                        .children_by_field_name("right", &mut first.walk())
+                        .any(|iter| iter.byte_range().contains(&target.start_byte()))
+                }),
+            _ => false,
+        })
+        .enumerate()
+        // Nested scopes do not capture the class namespace.
+        .filter(|(depth, scope)| *depth == 0 || scope.kind() != "class_definition")
+        .find_map(|(_, scope)| {
+            match bindings
+                .entry((scope.id(), name))
+                .or_insert_with(|| scope_container_binding(scope, name, source))
+            {
+                // A class-level global bypasses its namespace, even after
+                // assignment. Only ordinary class bindings depend on order.
+                ContainerBinding::Global => Some(true),
+                _ if scope.kind() == "class_definition" => {
+                    class_name_is_bound(scope, target, name, source).then_some(false)
+                }
+                ContainerBinding::Local => Some(false),
+                ContainerBinding::Outer => None,
+            }
+        })
+        .unwrap_or(true)
+        .then_some(name)
+}
+
+fn class_name_is_bound(scope: Node, target: Node, name: &str, source: &str) -> bool {
+    let Some(body) = scope.child_by_field_name("body") else {
+        return false;
+    };
+    let mut bound = false;
+    let mut stack = vec![(body, true)];
+    while let Some((node, definite)) = stack.pop() {
+        if node.start_byte() >= target.start_byte() {
+            continue;
+        }
+        if node.kind() == "assignment" && node.child_by_field_name("right").is_none() {
+            continue;
+        }
+        // Class names resolve at runtime. A possibly empty loop cannot
+        // establish a new class binding after the loop or in its else arm.
+        let loop_body = if node.kind() == "for_statement" {
+            node.child_by_field_name("body")
+        } else {
+            None
+        };
+        let may_skip = loop_body.is_some_and(|body| {
+            !body.byte_range().contains(&target.start_byte())
+                && !node
+                    .child_by_field_name("right")
+                    .is_some_and(nonempty_literal)
+        });
+        if node_binding_position(node, name, source)
+            .is_some_and(|position| position <= target.start_byte())
+        {
+            if node.kind() == "delete_statement" {
+                bound = false;
+            } else if definite && !may_skip {
+                bound = true;
+            }
+        }
+        for child in scope_binding_children(node).into_iter().rev() {
+            // Preserve fallback to the module if a conditional can skip the
+            // assignment. A use in the same arm implies the arm was entered.
+            let mut runs = !may_skip || Some(child) != loop_body;
+            if child.kind() == "case_clause" {
+                runs = child.byte_range().contains(&target.start_byte());
+            }
+            if matches!(
+                node.kind(),
+                "if_statement" | "elif_clause" | "while_statement"
+            ) && matches!(child.kind(), "block" | "else_clause" | "elif_clause")
+                && !child.byte_range().contains(&target.start_byte())
+            {
+                let condition = node.child_by_field_name("condition").map(unwrap_parens);
+                let known = condition.map(|n| n.kind());
+                match (child.kind(), known) {
+                    ("block", Some("false")) | ("else_clause" | "elif_clause", Some("true")) => {
+                        continue;
+                    }
+                    ("block", Some("true")) => {}
+                    ("else_clause", Some("false"))
+                        if !named_children(node)
+                            .iter()
+                            .any(|arm| arm.kind() == "elif_clause") => {}
+                    _ => runs = false,
+                }
+            }
+            stack.push((child, definite && runs));
+        }
+    }
+    bound
+}
+
+fn nonempty_literal(iterable: Node) -> bool {
+    let iterable = unwrap_parens(iterable);
+    matches!(
+        iterable.kind(),
+        "list" | "tuple" | "expression_list" | "set" | "dictionary"
+    ) && named_children(iterable).into_iter().any(|child| {
+        !child.is_extra() && !matches!(child.kind(), "list_splat" | "dictionary_splat")
+    })
+}
+
+fn scope_container_binding(scope: Node, name: &str, source: &str) -> ContainerBinding {
+    if matches!(
+        scope.kind(),
+        "list_comprehension"
+            | "dictionary_comprehension"
+            | "set_comprehension"
+            | "generator_expression"
+    ) {
+        // The iteration targets are local even in the element expression,
+        // which precedes them in the source. A walrus binds outside instead.
+        return if named_children(scope)
+            .into_iter()
+            .filter(|child| child.kind() == "for_in_clause")
+            .filter_map(|clause| clause.child_by_field_name("left"))
+            .any(|left| binding_target_contains(left, name, source))
+        {
+            ContainerBinding::Local
+        } else {
+            ContainerBinding::Outer
+        };
+    }
+    let mut bound = Vec::new();
+    if let Some(parameters) = scope.child_by_field_name("parameters") {
+        for param in named_children(parameters) {
+            let target = param
+                .child_by_field_name("name")
+                .or_else(|| param.named_child(0))
+                .unwrap_or(param);
+            target_names(target, source, &mut bound);
+        }
+    }
+    if bound.iter().any(|bound| bound == name) {
+        return ContainerBinding::Local;
+    }
+    let mut binding = ContainerBinding::Outer;
+    let mut stack: Vec<_> = scope.child_by_field_name("body").into_iter().collect();
+    while let Some(node) = stack.pop() {
+        // A global declaration applies to the whole scope, including +=.
+        if node.kind() == "global_statement"
+            && named_children(node)
+                .into_iter()
+                .any(|id| text(id, source) == name)
+        {
+            return ContainerBinding::Global;
+        }
+        if node_binding_position(node, name, source).is_some() {
+            binding = ContainerBinding::Local;
+        }
+        stack.extend(scope_binding_children(node));
+    }
+    binding
+}
+
+fn scope_binding_children(node: Node) -> Vec<Node> {
+    match node.kind() {
+        "function_definition" | "lambda" => node
+            .child_by_field_name("parameters")
+            .into_iter()
+            .flat_map(named_children)
+            .filter_map(|param| param.child_by_field_name("value"))
+            .collect(),
+        "class_definition" | "case_pattern" => Vec::new(),
+        _ => named_children(node),
+    }
+}
+
+fn node_binding_position(node: Node, name: &str, source: &str) -> Option<usize> {
+    let target = match node.kind() {
+        "assignment" | "augmented_assignment" | "for_statement" => node.child_by_field_name("left"),
+        "named_expression" | "function_definition" | "class_definition" => {
+            node.child_by_field_name("name")
+        }
+        "as_pattern" | "with_item" => node.child_by_field_name("alias"),
+        "import_statement" | "import_from_statement" => {
+            let mut cursor = node.walk();
+            return node
+                .children_by_field_name("name", &mut cursor)
+                .any(|target| {
+                    let local = target.child_by_field_name("alias").unwrap_or(target);
+                    text(local, source).split('.').next() == Some(name)
+                })
+                .then(|| node.end_byte());
+        }
+        "case_pattern" => {
+            return pattern_binds_name(node, name, source).then(|| node.end_byte());
+        }
+        "delete_statement" => Some(node),
+        _ => None,
+    };
+    target
+        .filter(|target| binding_target_contains(*target, name, source))
+        .map(|target| match node.kind() {
+            // A class uses its namespace in execution order. The RHS and
+            // default argument values can still read the earlier binding.
+            "assignment"
+            | "augmented_assignment"
+            | "named_expression"
+            | "function_definition"
+            | "class_definition" => node.end_byte(),
+            "for_statement" => node
+                .child_by_field_name("right")
+                .unwrap_or(target)
+                .end_byte(),
+            _ => target.end_byte(),
+        })
+}
+
+fn pattern_binds_name(pattern: Node, name: &str, source: &str) -> bool {
+    let children = named_children(pattern);
+    match pattern.kind() {
+        "identifier" => text(pattern, source) == name,
+        "dotted_name" => children.len() == 1 && text(pattern, source) == name,
+        "class_pattern" | "keyword_pattern" => children
+            .into_iter()
+            .skip(1)
+            .any(|child| pattern_binds_name(child, name, source)),
+        "dict_pattern" => {
+            let mut cursor = pattern.walk();
+            pattern
+                .children_by_field_name("value", &mut cursor)
+                .chain(
+                    children
+                        .into_iter()
+                        .filter(|child| child.kind() == "splat_pattern"),
+                )
+                .any(|child| pattern_binds_name(child, name, source))
+        }
+        "case_pattern" | "as_pattern" | "list_pattern" | "tuple_pattern" | "union_pattern"
+        | "splat_pattern" => children
+            .into_iter()
+            .any(|child| pattern_binds_name(child, name, source)),
+        _ => false,
+    }
+}
+
+fn binding_target_contains(target: Node, name: &str, source: &str) -> bool {
+    match target.kind() {
+        "identifier" => text(target, source) == name,
+        "attribute" | "subscript" => false,
+        _ => named_children(target)
+            .into_iter()
+            .any(|child| binding_target_contains(child, name, source)),
+    }
 }
 
 /// Where a Python import points.
@@ -1379,6 +1948,173 @@ fn target_names(node: Node<'_>, source: &str, out: &mut Vec<String>) {
             out.push(text(node, source).into());
         } else {
             stack.extend(named_children(node));
+        }
+    }
+}
+
+enum ImportedUseWork<'tree> {
+    Visit(Node<'tree>),
+    Bind(String, Option<BTreeSet<String>>),
+    Invoke(Node<'tree>),
+    Iterate(Node<'tree>, Option<ImportedBindings>, Option<usize>),
+    EnterComprehension(BTreeSet<String>),
+    LeaveComprehension,
+}
+
+/// Python evaluates the first iterable in the enclosing scope. The element
+/// appears first in the syntax tree but runs after all clauses and filters.
+fn comprehension_work<'tree>(
+    node: Node<'tree>,
+    source: &str,
+    aliases: &ImportedBindings,
+    stack: &mut Vec<ImportedUseWork<'tree>>,
+) {
+    let mut targets = BTreeSet::new();
+    let mut first = Vec::new();
+    let mut body = Vec::new();
+    let mut clauses = Vec::new();
+    for child in named_children(node) {
+        match child.kind() {
+            "for_in_clause" => {
+                let iterable = if first.is_empty() {
+                    &mut first
+                } else {
+                    &mut clauses
+                };
+                iterable.extend(
+                    child
+                        .children_by_field_name("right", &mut child.walk())
+                        .map(ImportedUseWork::Visit),
+                );
+                if let Some(left) = child.child_by_field_name("left") {
+                    let mut work = Vec::new();
+                    target_work(left, source, None, false, aliases, &mut work);
+                    for task in work {
+                        if let ImportedUseWork::Bind(name, _) = task {
+                            targets.insert(name);
+                        } else {
+                            // A subscript or attribute target evaluates its object.
+                            clauses.push(task);
+                        }
+                    }
+                }
+            }
+            "if_clause" => clauses.push(ImportedUseWork::Visit(child)),
+            _ => body.push(ImportedUseWork::Visit(child)),
+        }
+    }
+    stack.push(ImportedUseWork::LeaveComprehension);
+    stack.extend(body.into_iter().rev());
+    stack.extend(clauses.into_iter().rev());
+    stack.push(ImportedUseWork::EnterComprehension(targets));
+    stack.extend(first.into_iter().rev());
+}
+
+// Exact lookups use at most three segments. Keep one representative
+// per prefix and terminal method for deeper paths (random.*, *.find,
+// etc.). Keep existing representatives first so a loop that repeatedly
+// appends a member always converges, even for lexicographically earlier paths.
+fn join_paths(known: &mut BTreeSet<String>, incoming: BTreeSet<String>) -> bool {
+    fn deep_key(path: &str) -> Option<(String, String, String)> {
+        let mut parts = path.splitn(4, '.');
+        let root = parts.next()?;
+        let member = parts.next()?;
+        parts.next()?;
+        let last = parts.next()?.rsplit('.').next()?;
+        Some((root.to_owned(), member.to_owned(), last.to_owned()))
+    }
+    let before = known.len();
+    let mut deep: BTreeSet<_> = known.iter().filter_map(|path| deep_key(path)).collect();
+    known.extend(
+        incoming
+            .into_iter()
+            .filter(|path| deep_key(path).is_none_or(|key| deep.insert(key))),
+    );
+    known.len() != before
+}
+
+fn target_work<'tree>(
+    node: Node<'tree>,
+    source: &str,
+    right: Option<Node<'tree>>,
+    conditional: bool,
+    aliases: &ImportedBindings,
+    out: &mut Vec<ImportedUseWork<'tree>>,
+) {
+    let node = unwrap_grouped_target(node);
+    match node.kind() {
+        "identifier" => {
+            let name = text(node, source);
+            let mut paths = right
+                .and_then(|right| dotted_reference(right, source))
+                .filter(|right| aliases.contains_key(right.split('.').next().unwrap_or(right)))
+                .map(|right| resolved_names(&right, aliases));
+            if conditional {
+                // An unexecuted assignment leaves the prior binding intact.
+                let Some(incoming) = paths.take() else { return };
+                let mut joined = aliases.get(name).cloned().unwrap_or_default();
+                join_paths(&mut joined, incoming);
+                paths = Some(joined);
+            }
+            out.push(ImportedUseWork::Bind(name.into(), paths));
+        }
+        "attribute" => {
+            if let Some(object) = node.child_by_field_name("object") {
+                out.push(ImportedUseWork::Visit(object));
+            }
+        }
+        "subscript" => out.extend(named_children(node).into_iter().map(ImportedUseWork::Visit)),
+        _ => {
+            // Evaluate all matching RHS elements against the same pre-store
+            // bindings. Only then execute the queued targets left to right.
+            let elements = |n| {
+                named_children(n)
+                    .into_iter()
+                    .filter(|n| !n.is_extra())
+                    .collect::<Vec<_>>()
+            };
+            let targets = elements(node);
+            let values = right
+                .map(unwrap_parens)
+                .filter(|n| matches!(n.kind(), "tuple" | "list" | "expression_list"))
+                .map(elements)
+                .filter(|items| {
+                    items.len() == targets.len()
+                        && !targets
+                            .iter()
+                            .chain(items)
+                            .any(|n| n.kind().contains("splat"))
+                });
+            for (index, child) in targets.into_iter().enumerate() {
+                target_work(
+                    child,
+                    source,
+                    values.as_ref().map(|v| v[index]),
+                    conditional,
+                    aliases,
+                    out,
+                );
+            }
+        }
+    }
+}
+
+fn unwrap_grouped_target(mut node: Node) -> Node {
+    loop {
+        if !matches!(node.kind(), "parenthesized_expression" | "tuple_pattern") {
+            return node;
+        }
+        let mut cursor = node.walk();
+        if node.children(&mut cursor).any(|child| child.kind() == ",") {
+            return node;
+        }
+        let children: Vec<_> = named_children(node)
+            .into_iter()
+            .filter(|child| !child.is_extra())
+            .collect();
+        match children.as_slice() {
+            [only] => node = *only,
+            _ => return node,
         }
     }
 }
@@ -2139,12 +2875,30 @@ pub fn exports_in(
         })
     };
     let entry = entry_calls(root, source, path.ends_with("__main__.py"));
-    let aliases = import_aliases(root, source, &|n| at_module_level(n, root));
-    let loggers: Vec<String> = named_children(root)
-        .into_iter()
-        .filter(|n| n.kind() == "expression_statement")
-        .flat_map(|n| super::effects::python_logger_names(text(n, source), &aliases))
-        .collect();
+    let aliases = module_bindings(root, source);
+    let containers = module_container_names(root, source);
+    let mut container_bindings = HashMap::new();
+    // A class crosses as one unit. Its constructor and methods can write the
+    // same module state as a function, even if the instance looks unchanged.
+    let mut shared_state_blocker = |definition: Node| {
+        if containers.is_empty() {
+            return None;
+        }
+        let body = definition.child_by_field_name("body")?;
+        let mut blocker = None;
+        syntax::walk(body, |node| {
+            if blocker.is_none()
+                && let Some(name) =
+                    container_write(node, source, &containers, &mut container_bindings)
+            {
+                blocker = Some(format!(
+                    "writes shared module state `{name}`: a recording cannot reproduce that update for other callers"
+                ));
+            }
+        });
+        blocker
+    };
+    let (loggers, definition_reads) = definition_effects(root, source);
     let mut functions = Vec::new();
     let mut classes = Vec::new();
     let class_names: Vec<String> = named_children(root)
@@ -2176,7 +2930,16 @@ pub fn exports_in(
                     continue;
                 };
                 if f.blocker.is_none() {
-                    f.blocker = imported_environment_read(definition, source, &aliases, &f.params);
+                    f.blocker = imported_environment_read(
+                        definition,
+                        source,
+                        &aliases,
+                        &f.params,
+                        &definition_reads,
+                    );
+                }
+                if f.blocker.is_none() {
+                    f.blocker = shared_state_blocker(definition);
                 }
                 f.warnings = function_warnings(definition, source, &loggers, &aliases);
                 let parser = definition
@@ -2209,10 +2972,21 @@ pub fn exports_in(
                 }
             }
             "class_definition" => {
-                let Some(c) = class(path, definition, source, &decorators, &type_aliases) else {
+                let Some(mut c) = class(
+                    path,
+                    definition,
+                    source,
+                    &decorators,
+                    &type_aliases,
+                    &aliases,
+                    &definition_reads,
+                ) else {
                     continue;
                 };
                 if public(&c.name) {
+                    if c.blocker.is_none() {
+                        c.blocker = shared_state_blocker(definition);
+                    }
                     classes.push(c);
                 }
             }
@@ -2220,6 +2994,96 @@ pub fn exports_in(
         }
     }
     (functions, classes)
+}
+
+/// Python evaluates a logger initializer and a parameter default in the
+/// surrounding scope, before later imports and assignments can change it.
+fn definition_effects(root: Node, source: &str) -> (Vec<String>, HashMap<usize, String>) {
+    let mut definition_reads = HashMap::new();
+    if !source.contains('=') {
+        return (Vec::new(), definition_reads);
+    }
+    let mut initializers = BTreeSet::new();
+    visit_imported_uses(root, source, HashMap::new(), |node, resolved| {
+        if node.kind() == "call" && matches!(resolved.as_str(), "logging.getLogger" | "getLogger") {
+            initializers.insert(node.id());
+        }
+        // A default or class attribute captures the value at definition
+        // time, regardless of how many arguments a later call supplies.
+        let read = machine_read_reason(node, &resolved).or_else(|| {
+            (node.kind() == "call" && super::effects::python_clock_read(&resolved)).then(|| {
+                format!(
+                    "reads the clock or randomness (`{resolved}`) when the definition is evaluated"
+                )
+            })
+        });
+        if let Some(reason) = read {
+            let mut initializer = false;
+            for parent in std::iter::successors(node.parent(), |n| n.parent()) {
+                match parent.kind() {
+                    "lambda" | "function_definition" => break,
+                    "assignment" | "augmented_assignment" => initializer = true,
+                    "class_definition" => {
+                        // A private attribute can supply a public method with
+                        // the machine value captured when the class was built.
+                        if initializer {
+                            definition_reads.entry(parent.id()).or_insert(reason);
+                        }
+                        break;
+                    }
+                    "default_parameter" | "typed_default_parameter" => {
+                        if let Some(def) = parent.parent().and_then(|params| params.parent())
+                            && def.kind() == "function_definition"
+                        {
+                            definition_reads.entry(def.id()).or_insert(reason);
+                        }
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    });
+    let mut loggers = BTreeSet::new();
+    for statement in named_children(root) {
+        match statement.kind() {
+            "import_statement" | "import_from_statement" => {
+                for name in import_aliases(statement, source, &|_| true).keys() {
+                    loggers.remove(name.as_str());
+                }
+                continue;
+            }
+            "function_definition" | "class_definition" | "decorated_definition" => {
+                let (_, def) = unwrap_decorated(statement, source);
+                if let Some(name) = def.child_by_field_name("name") {
+                    loggers.remove(text(name, source));
+                }
+                continue;
+            }
+            "expression_statement" => {}
+            _ => continue,
+        }
+        for assignment in named_children(statement)
+            .into_iter()
+            .filter(|a| a.kind() == "assignment")
+        {
+            if let Some(left) = assignment.child_by_field_name("left")
+                && left.kind() == "identifier"
+                && let Some(right) = assignment.child_by_field_name("right")
+            {
+                let name = text(left, source);
+                if initializers.contains(&unwrap_parens(right).id()) {
+                    loggers.insert(name);
+                } else {
+                    loggers.remove(name);
+                }
+            }
+        }
+    }
+    (
+        loggers.into_iter().map(str::to_string).collect(),
+        definition_reads,
+    )
 }
 
 /// Port warnings for an exported function. Imports inside it shadow the module's, and a nested
@@ -2231,7 +3095,7 @@ fn function_warnings(
     definition: Node,
     source: &str,
     loggers: &[String],
-    module_aliases: &HashMap<String, String>,
+    module_aliases: &ImportedBindings,
 ) -> Vec<String> {
     let mut functions = Vec::new();
     syntax::walk(definition, |n| {
@@ -2246,9 +3110,12 @@ fn function_warnings(
         let own = import_aliases(f, source, &|n| enclosing_function(n) == Some(f));
         let mut aliases = match enclosing_function(f).and_then(|p| visible.get(&p.id())) {
             Some(outer) if f != definition => outer.clone(),
-            _ => module_aliases.clone(),
+            _ => primary_bindings(module_aliases),
         };
-        let bears = f == definition || !own.is_empty();
+        let bears = f == definition
+            || own.iter().any(|(name, target)| {
+                name != target || aliases.get(name).is_some_and(|outer| outer != target)
+            });
         aliases.extend(own);
         visible.insert(f.id(), aliases);
         if bears {
@@ -2257,6 +3124,14 @@ fn function_warnings(
     }
     let mut found = [false; 2];
     for &scope in &scopes {
+        if loggers.is_empty()
+            && !text(scope, source).contains("getLogger")
+            && !visible[&scope.id()]
+                .values()
+                .any(|v| v == "logging.getLogger")
+        {
+            continue;
+        }
         let mut code = text(scope, source).as_bytes().to_vec();
         for inner in scopes.iter().filter(|i| i.id() != scope.id()) {
             let (from, to) = (inner.start_byte(), inner.end_byte());
@@ -2269,15 +3144,27 @@ fn function_warnings(
             }
         }
         let code = String::from_utf8(code).unwrap_or_default();
-        for w in super::effects::port_warnings(
+        found[1] |= super::effects::port_warnings(
             super::Lang::Python,
             &code,
             loggers,
             &visible[&scope.id()],
-        ) {
-            found[usize::from(w != super::effects::PYTHON_WARNS)] = true;
-        }
+        )
+        .iter()
+        .any(|warning| warning == super::effects::LOGS_THROUGH_LOGGING);
     }
+    // A logger object may come from getLogger rather than a module import.
+    // Keep that evidence from the text pass. For imported calls check every
+    // path reaching the call, including conditional imports and later resets.
+    visit_imported_uses(definition, source, module_aliases.clone(), |node, name| {
+        if node.kind() != "call" {
+            return;
+        }
+        found[0] |= matches!(name.as_str(), "warnings.warn" | "warnings.warn_explicit");
+        found[1] |= name
+            .strip_prefix("logging.")
+            .is_some_and(|method| super::effects::PYTHON_LOG_METHODS.contains(&method));
+    });
     // The order `port_warnings` gives.
     [
         (found[0], super::effects::PYTHON_WARNS),
@@ -2368,31 +3255,83 @@ pub fn dataclass_types(source: &str) -> Vec<crate::ts::exports::LocalType> {
     out
 }
 
+/// These machine reads need a real module binding in addition to the
+/// matching spelling. The same rule applies during scanning and bridging.
+pub(super) fn requires_import(name: &str) -> bool {
+    super::effects::python_clock_read(name)
+        || matches!(
+            name,
+            "time.tzname"
+                | "time.timezone"
+                | "time.altzone"
+                | "time.daylight"
+                | "locale.getlocale"
+                | "locale.getpreferredencoding"
+                | "locale.getencoding"
+                | "locale.getdefaultlocale"
+                | "locale.localeconv"
+                | "locale.nl_langinfo"
+                | "shutil.get_terminal_size"
+                | "os.get_terminal_size"
+                | "shutil.disk_usage"
+                | "os.getloadavg"
+                | "os.times"
+                | "shutil.which"
+                | "platform.system"
+                | "platform.machine"
+                | "platform.processor"
+                | "platform.release"
+                | "platform.version"
+                | "platform.platform"
+                | "platform.architecture"
+                | "platform.python_version"
+                | "platform.python_version_tuple"
+                | "platform.python_implementation"
+                | "platform.libc_ver"
+                | "platform.mac_ver"
+                | "platform.win32_ver"
+                | "platform.freedesktop_os_release"
+                | "pathlib.Path.home"
+                | "pathlib.Path.cwd"
+        )
+}
+
+fn is_pathlib_read(name: &str) -> bool {
+    matches!(name, "pathlib.Path.home" | "pathlib.Path.cwd")
+}
+
+fn machine_read_reason(node: Node, resolved: &str) -> Option<String> {
+    if node.kind() != "call" || is_pathlib_read(resolved) {
+        // The binding walker only visits values in READ_AS_VALUE.
+        return Some(format!(
+            "reads the environment (`{resolved}`): the recording would hold this machine's value"
+        ));
+    }
+    super::effects::environment_call_reason(super::Lang::Python, resolved)
+}
+
 fn imported_environment_read(
     definition: Node,
     source: &str,
-    module_aliases: &HashMap<String, String>,
+    module_aliases: &ImportedBindings,
     params: &[Param],
+    definition_reads: &HashMap<usize, String>,
 ) -> Option<String> {
-    let names: Vec<_> = params.iter().map(|p| p.name.as_str()).collect();
+    if let Some(reason) = definition_reads.get(&definition.id()) {
+        return Some(reason.clone());
+    }
     let mut found = None;
     visit_imported_uses(
         definition,
         source,
         module_aliases.clone(),
-        |node, mut resolved| {
-            if found.is_none() {
-                if node.kind() == "call" {
-                    // Unaliased calls are checked in the ordinary effect pass.
-                    if node
-                        .child_by_field_name("function")
-                        .is_some_and(|f| text(f, source) == resolved)
-                    {
-                        return;
-                    }
-                    resolved.push('(');
-                }
-                found = super::effects::function_reason(super::Lang::Python, &names, &resolved);
+        |node, resolved| {
+            if found.is_some() {
+                return;
+            }
+            found = machine_read_reason(node, &resolved);
+            if found.is_none() && params.is_empty() && node.kind() == "call" {
+                found = super::effects::python_clock_reason(&resolved);
             }
         },
     );
@@ -2405,13 +3344,30 @@ fn imported_environment_read(
 fn visit_imported_uses(
     definition: Node,
     source: &str,
-    aliases: HashMap<String, String>,
+    aliases: ImportedBindings,
     mut visit: impl FnMut(Node, String),
 ) {
-    // Each lookup depends only on the first name, and imports and
-    // assignments change names independently. Remember each binding (including
-    // absence) per scope, not the Cartesian product of enclosing call paths.
-    let mut seen = HashMap::<usize, HashMap<String, BTreeSet<Option<String>>>>::new();
+    walk_imported_uses(definition, source, aliases, Some(&mut visit));
+}
+
+type ImportObserver<'a> = dyn FnMut(Node, String) + 'a;
+
+fn walk_imported_uses(
+    definition: Node,
+    source: &str,
+    aliases: ImportedBindings,
+    mut observer: Option<&mut ImportObserver<'_>>,
+) -> ImportedBindings {
+    let bindings_only = observer.is_none();
+    let mut visit = |node, name| {
+        if let Some(f) = &mut observer {
+            f(node, name);
+        }
+    };
+    // An assignment can copy between two captured names. Check complete
+    // snapshots together, excluding names never mentioned in this scope.
+    let mut seen = HashMap::<usize, Vec<ImportedBindings>>::new();
+    let mut module_exit = None;
     let mut scopes = vec![(definition, aliases)];
     while let Some((scope, mut aliases)) = scopes.pop() {
         if let Some(parameters) = scope.child_by_field_name("parameters") {
@@ -2423,33 +3379,154 @@ fn visit_imported_uses(
                 aliases.remove(text(name, source));
             }
         }
-        let mut changed = !seen.contains_key(&scope.id());
-        let bindings = seen.entry(scope.id()).or_default();
-        for (name, values) in bindings.iter_mut() {
-            if !aliases.contains_key(name) {
-                changed |= values.insert(None);
-            }
+        if scope != definition {
+            let body = text(scope, source);
+            aliases.retain(|name, _| body.contains(name.as_str()));
         }
-        for (name, value) in &aliases {
-            changed |= bindings
-                .entry(name.clone())
-                .or_default()
-                .insert(Some(value.clone()));
-        }
-        if !changed {
+        let snapshots = seen.entry(scope.id()).or_default();
+        if snapshots.contains(&aliases) {
             continue;
         }
+        // Bound the number of distinct snapshots retained per nested body.
+        // For large call trees widen the final snapshot, visiting it again
+        // only when an additional import can reach the body.
+        if snapshots.len() < 16 {
+            snapshots.push(aliases.clone());
+        } else {
+            let merged = snapshots.last_mut().unwrap();
+            let mut changed = false;
+            for (name, paths) in aliases {
+                let known = merged.entry(name).or_default();
+                let before = known.len();
+                known.extend(paths);
+                changed |= known.len() != before;
+            }
+            if !changed {
+                continue;
+            }
+            aliases = merged.clone();
+        }
+        // A method can close over the scope containing its class, but bare
+        // names in its body do not resolve through the class namespace.
+        let aliases_outside_class = if scope.kind() == "class_definition" {
+            aliases.clone()
+        } else {
+            HashMap::new()
+        };
         let mut nested = Vec::new();
         let mut closures = HashMap::new();
-        let mut called = BTreeSet::new();
+        let mut called = HashMap::new();
+        let mut direct_calls = BTreeSet::new();
+        let mut escaped = BTreeSet::new();
         let mut revision = 0;
         let body = match scope.child_by_field_name("body") {
             Some(body) => body,
             None if scope.kind() == "module" => scope,
             None => continue,
         };
-        let mut stack = vec![body];
-        while let Some(node) = stack.pop() {
+        let mut stack = vec![ImportedUseWork::Visit(body)];
+        let mut comprehensions: Vec<(BTreeSet<String>, ImportedBindings)> = Vec::new();
+        while let Some(work) = stack.pop() {
+            let node = match work {
+                ImportedUseWork::Visit(node) => node,
+                ImportedUseWork::Invoke(inner) => {
+                    // The callee was selected before evaluating arguments.
+                    // Its free variables are looked up after those arguments.
+                    if called.insert(inner.id(), revision) == Some(revision) {
+                        continue;
+                    }
+                    let mut captured = aliases.clone();
+                    if scope.kind() == "class_definition" {
+                        captured = aliases_outside_class.clone();
+                    } else {
+                        // A call inside a comprehension still sees updates
+                        // from walrus arguments, but not iteration variables.
+                        for (targets, outer) in comprehensions.iter().rev() {
+                            for name in targets {
+                                if let Some(paths) = outer.get(name) {
+                                    captured.insert(name.clone(), paths.clone());
+                                } else {
+                                    captured.remove(name);
+                                }
+                            }
+                        }
+                    }
+                    scopes.push((inner, captured));
+                    continue;
+                }
+                ImportedUseWork::Iterate(statement, previous, remaining) => {
+                    if let Some(mut entry) = previous {
+                        // The next iteration can observe writes from the last.
+                        // Join instead of replacing to preserve the empty path.
+                        let mut changed = false;
+                        for (name, paths) in aliases {
+                            changed |= join_paths(entry.entry(name).or_default(), paths);
+                        }
+                        aliases = entry;
+                        if !changed {
+                            continue;
+                        }
+                    }
+                    if remaining == Some(0) {
+                        continue;
+                    }
+                    stack.push(ImportedUseWork::Iterate(
+                        statement,
+                        Some(aliases.clone()),
+                        remaining.map(|n| n - 1),
+                    ));
+                    if let Some(body) = statement.child_by_field_name("body") {
+                        stack.push(ImportedUseWork::Visit(body));
+                    }
+                    if let Some(test_or_target) = statement
+                        .child_by_field_name("condition")
+                        .or_else(|| statement.child_by_field_name("left"))
+                    {
+                        stack.push(ImportedUseWork::Visit(test_or_target));
+                    }
+                    continue;
+                }
+                ImportedUseWork::EnterComprehension(targets) => {
+                    let outer = aliases.clone();
+                    if scope.kind() == "class_definition" && comprehensions.is_empty() {
+                        aliases = aliases_outside_class.clone();
+                    }
+                    aliases.retain(|name, _| !targets.contains(name));
+                    comprehensions.push((targets, outer));
+                    continue;
+                }
+                ImportedUseWork::LeaveComprehension => {
+                    let (targets, mut outer) = comprehensions.pop().unwrap();
+                    if scope.kind() == "class_definition" && comprehensions.is_empty() {
+                        aliases = outer;
+                    } else {
+                        // Only iteration targets are local. A walrus in a
+                        // comprehension can rebind a name outside it.
+                        outer.retain(|name, _| targets.contains(name));
+                        aliases.extend(outer);
+                    }
+                    continue;
+                }
+                ImportedUseWork::Bind(name, binding) => {
+                    let changed = if let Some(binding) = binding {
+                        let changed = aliases.get(&name) != Some(&binding);
+                        aliases.insert(name, binding);
+                        changed
+                    } else {
+                        aliases.remove(&name).is_some()
+                    };
+                    revision += usize::from(changed);
+                    continue;
+                }
+            };
+            // Definitions replace copied names, but default arguments and
+            // class bases are evaluated before the new name becomes visible.
+            if matches!(node.kind(), "function_definition" | "class_definition")
+                && let Some(name) = node.child_by_field_name("name")
+                && !inside_conditional(node, scope)
+            {
+                stack.push(ImportedUseWork::Bind(text(name, source).into(), None));
+            }
             match node.kind() {
                 "function_definition" | "lambda" => {
                     if let Some(params) = node.child_by_field_name("parameters") {
@@ -2457,91 +3534,271 @@ fn visit_imported_uses(
                             named_children(params)
                                 .into_iter()
                                 .rev()
-                                .filter_map(|param| param.child_by_field_name("value")),
+                                .filter_map(|param| param.child_by_field_name("value"))
+                                .map(ImportedUseWork::Visit),
                         );
                     }
                     if let Some(name) = node.child_by_field_name("name") {
-                        closures.insert(text(name, source), (node, None));
+                        closures.insert(text(name, source), node);
                     }
-                    nested.push(node);
+                    if !bindings_only && !comprehensions.is_empty() {
+                        // Lambdas capture iteration variables even if they
+                        // escape and are called after the loop has ended.
+                        scopes.push((node, aliases.clone()));
+                    } else {
+                        nested.push(node);
+                    }
                     continue;
                 }
                 "class_definition" => {
-                    if node.child_by_field_name("body").is_some() {
-                        scopes.push((node, aliases.clone()));
+                    if !bindings_only && node.child_by_field_name("body").is_some() {
+                        let aliases = if scope.kind() == "class_definition" {
+                            aliases_outside_class.clone()
+                        } else {
+                            aliases.clone()
+                        };
+                        scopes.push((node, aliases));
                     }
                     if let Some(bases) = node.child_by_field_name("superclasses") {
-                        stack.push(bases);
+                        stack.push(ImportedUseWork::Visit(bases));
                     }
                     continue;
                 }
                 "import_statement" | "import_from_statement" => {
-                    aliases.extend(import_aliases(node, source, &|_| true));
+                    let imports = import_aliases(node, source, &|_| true);
+                    let conditional = inside_conditional(node, scope);
+                    for (name, target) in imports {
+                        if conditional {
+                            aliases.entry(name).or_default().insert(target);
+                        } else {
+                            closures.remove(name.as_str());
+                            aliases.insert(name, BTreeSet::from([target]));
+                        }
+                    }
                     revision += 1;
                     continue;
                 }
-                "assignment"
-                    if node
-                        .child_by_field_name("left")
-                        .is_some_and(|n| n.kind() == "identifier") =>
-                {
+                "assignment" | "named_expression" => {
                     // The assignment target itself is not a read. Its previous
                     // binding is still visible in the right hand expression.
-                    if let Some(right) = node.child_by_field_name("right") {
-                        // An annotation alone or an identity assignment keeps
-                        // the current binding. Still visit the RHS as a read.
-                        if let Some(left) = node.child_by_field_name("left")
-                            && text(left, source) != text(unwrap_parens(right), source)
-                        {
-                            stack.push(left);
-                        }
-                        stack.push(right);
+                    let left = node
+                        .child_by_field_name("left")
+                        .or_else(|| node.child_by_field_name("name"));
+                    let right = node
+                        .child_by_field_name("right")
+                        .or_else(|| node.child_by_field_name("value"));
+                    if let Some(left) = left
+                        && right.is_some()
+                    {
+                        stack.push(ImportedUseWork::Visit(left));
+                    }
+                    if let Some(right) = right {
+                        stack.push(ImportedUseWork::Visit(right));
                     }
                     continue;
                 }
-                "identifier"
-                    if node.parent().is_some_and(|p| {
-                        p.kind() == "assignment" && p.child_by_field_name("left") == Some(node)
+                "augmented_assignment" => {
+                    // The target is read before the right hand expression, then
+                    // the in-place result is stored back into the target.
+                    if let Some(left) = node.child_by_field_name("left").map(unwrap_grouped_target)
+                        && left.kind() == "identifier"
+                    {
+                        let name = text(left, source).to_string();
+                        stack.push(ImportedUseWork::Bind(
+                            name.clone(),
+                            aliases.get(&name).cloned(),
+                        ));
+                    }
+                    if let Some(right) = node.child_by_field_name("right") {
+                        stack.push(ImportedUseWork::Visit(right));
+                    }
+                    if let Some(left) = node.child_by_field_name("left") {
+                        stack.push(ImportedUseWork::Visit(left));
+                    }
+                    continue;
+                }
+                "list_comprehension"
+                | "set_comprehension"
+                | "dictionary_comprehension"
+                | "generator_expression" => {
+                    comprehension_work(node, source, &aliases, &mut stack);
+                    continue;
+                }
+                "for_statement" | "while_statement" => {
+                    if let Some(otherwise) = node.child_by_field_name("alternative") {
+                        stack.push(ImportedUseWork::Visit(otherwise));
+                    }
+                    let iterable = node.child_by_field_name("right");
+                    let remaining = iterable
+                        .map(unwrap_parens)
+                        .filter(|items| {
+                            matches!(items.kind(), "list" | "tuple" | "expression_list")
+                        })
+                        .and_then(|items| {
+                            let values = named_children(items);
+                            (!values.iter().any(|v| v.kind().contains("splat")))
+                                .then(|| values.iter().filter(|v| !v.is_extra()).count())
+                        });
+                    stack.push(ImportedUseWork::Iterate(node, None, remaining));
+                    // Unlike the condition of a while loop, a for iterable
+                    // is evaluated only once, even if its body is revisited.
+                    if let Some(iterable) = iterable {
+                        stack.push(ImportedUseWork::Visit(iterable));
+                    }
+                    continue;
+                }
+                _ if !matches!(node.kind(), "attribute" | "subscript")
+                    && node.parent().is_some_and(|parent| match parent.kind() {
+                        "assignment" | "augmented_assignment" | "for_statement" => {
+                            parent.child_by_field_name("left") == Some(node)
+                        }
+                        "named_expression" => parent.child_by_field_name("name") == Some(node),
+                        "as_pattern" | "with_item" => {
+                            parent.child_by_field_name("alias") == Some(node)
+                        }
+                        _ => false,
                     }) =>
                 {
-                    if !inside_conditional(node, scope)
-                        && aliases.remove(text(node, source)).is_some()
+                    let parent = node.parent().unwrap();
+                    let with_item = if parent.kind() == "with_item" {
+                        Some(parent)
+                    } else if parent.kind() == "as_pattern" {
+                        let guard = std::iter::successors(parent.parent(), |n| n.parent())
+                            .find(|n| matches!(n.kind(), "with_item" | "except_clause" | "case"));
+                        if guard.is_none_or(|guard| guard.kind() != "with_item") {
+                            continue;
+                        }
+                        guard
+                    } else {
+                        None
+                    };
+                    let target = unwrap_grouped_target(node);
+                    let conditional_parent = if let Some(with_item) = with_item {
+                        std::iter::successors(with_item.parent(), |n| n.parent())
+                            .find(|n| n.kind() == "with_statement")
+                            .and_then(|with_statement| with_statement.parent())
+                    } else {
+                        node.parent()
+                    };
+                    let name = text(target, source);
+                    let right = parent
+                        .child_by_field_name("right")
+                        .or_else(|| parent.child_by_field_name("value"));
+                    if matches!(parent.kind(), "assignment" | "named_expression")
+                        && target.kind() == "identifier"
+                        && right.is_some_and(|right| text(unwrap_parens(right), source) == name)
                     {
-                        revision += 1;
+                        continue;
                     }
+                    if parent.kind() == "augmented_assignment" && target.id() != node.id() {
+                        stack.push(ImportedUseWork::Visit(target));
+                        continue;
+                    }
+                    if parent.kind() == "augmented_assignment" {
+                        if !bindings_only && node.kind() == "identifier" {
+                            for value in process_values(node, source, &aliases) {
+                                visit(node, value);
+                            }
+                        }
+                        continue;
+                    }
+                    let right = right
+                        .filter(|_| matches!(parent.kind(), "assignment" | "named_expression"));
+                    let conditional = inside_conditional_from(conditional_parent, scope);
+                    if !conditional && target.kind() == "identifier" {
+                        if let Some(inner) = right
+                            .map(unwrap_parens)
+                            .filter(|v| v.kind() == "identifier")
+                            .and_then(|v| closures.get(text(v, source)).copied())
+                        {
+                            closures.insert(name, inner);
+                        } else {
+                            closures.remove(name);
+                        }
+                    }
+                    let mut work = Vec::new();
+                    target_work(target, source, right, conditional, &aliases, &mut work);
+                    stack.extend(work.into_iter().rev());
                     continue;
                 }
-                "attribute" | "identifier" if reads_process_value(node, source, &aliases) => {
-                    visit(node, resolve_alias(text(node, source), &aliases));
+                "attribute" | "identifier" if !bindings_only => {
+                    if node.kind() == "identifier"
+                        && !direct_calls.contains(&node.id())
+                        && let Some(inner) = closures.get(text(node, source))
+                    {
+                        escaped.insert(inner.id());
+                    }
+                    for value in process_values(node, source, &aliases) {
+                        visit(node, value);
+                    }
                 }
                 "call"
                     if let Some(f) = node.child_by_field_name("function")
-                        && matches!(f.kind(), "identifier" | "attribute") =>
+                        && let Some(callee) = dotted_reference(f, source) =>
                 {
-                    let callee = text(f, source);
-                    // Evaluate a captured body once per distinct set of
-                    // bindings reaching its direct calls.
-                    if let Some((inner, last)) = closures.get_mut(callee)
-                        && *last != Some(revision)
+                    if !bindings_only
+                        && let Some(inner) = closures.get(callee.as_str())
+                        && !comprehensions
+                            .iter()
+                            .any(|(targets, _)| targets.contains(&callee))
                     {
-                        *last = Some(revision);
-                        called.insert(inner.id());
-                        scopes.push((*inner, aliases.clone()));
+                        direct_calls.insert(unwrap_parens(f).id());
+                        stack.push(ImportedUseWork::Invoke(*inner));
                     }
-                    visit(node, resolve_alias(callee, &aliases));
+                    for resolved in resolved_names(&callee, &aliases) {
+                        visit(node, resolved);
+                    }
                 }
                 _ => {}
             }
-            stack.extend(named_children(node).into_iter().rev());
+            // Only the object is evaluated. A member label cannot bind a
+            // name or read a separate process value. Avoid a parent lookup
+            // for every label in a long attribute chain.
+            if node.kind() == "attribute"
+                && let Some(obj) = node.child_by_field_name("object")
+            {
+                stack.push(ImportedUseWork::Visit(obj));
+                continue;
+            }
+            stack.extend(
+                named_children(node)
+                    .into_iter()
+                    .rev()
+                    .map(ImportedUseWork::Visit),
+            );
+        }
+        if bindings_only {
+            return aliases;
+        }
+        if scope.kind() == "module" {
+            module_exit = Some(aliases.clone());
         }
         // Escaping functions (including top-level exports) can see imports
         // made after their definition. Defer bodies until their scope ends.
         for inner in nested {
-            if !called.contains(&inner.id()) && inner.child_by_field_name("body").is_some() {
-                scopes.push((inner, aliases.clone()));
+            if (!called.contains_key(&inner.id()) || escaped.contains(&inner.id()))
+                && inner.child_by_field_name("body").is_some()
+            {
+                let aliases = if scope.kind() == "class_definition" {
+                    // The class body and defaults ran with the entry snapshot.
+                    // A method called after module initialization sees the
+                    // later globals, outside the class's own namespace.
+                    if enclosing_function(scope).is_none() {
+                        module_exit
+                            .as_ref()
+                            .unwrap_or(&aliases_outside_class)
+                            .clone()
+                    } else {
+                        aliases_outside_class.clone()
+                    }
+                } else {
+                    aliases.clone()
+                };
+                scopes.push((inner, aliases));
             }
         }
     }
+    HashMap::new()
 }
 
 pub(crate) fn is_main_guard(statement: Node, source: &str) -> bool {
@@ -2894,12 +4151,7 @@ fn function(
         let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
         // A method's effects stay unseen (the calls after it show the instance, not the
         // arguments); a top-level function's are recorded.
-        blocker = if method {
-            super::effects::reason(super::Lang::Python, &names, text(node, source))
-        } else {
-            // imported_environment_read resolves aliases using this file's existing tree.
-            super::effects::function_reason(super::Lang::Python, &names, text(node, source))
-        };
+        blocker = super::effects::python_text_reason(&names, text(node, source), method);
     }
     let (mutates, prints) = if method {
         (Vec::new(), false)
@@ -3008,7 +4260,11 @@ fn target_contains(target: Node, name: &str, source: &str) -> bool {
 
 /// Whether `node` sits inside a conditional/loop, so a reassignment is not definite.
 fn inside_conditional(node: Node, body: Node) -> bool {
-    let mut parent = node.parent();
+    inside_conditional_from(node.parent(), body)
+}
+
+fn inside_conditional_from(mut parent: Option<Node>, body: Node) -> bool {
+    let mut child = None;
     while let Some(p) = parent {
         if p.id() == body.id() {
             break;
@@ -3029,6 +4285,33 @@ fn inside_conditional(node: Node, body: Node) -> bool {
         ) {
             return true;
         }
+        if let Some(child) = child {
+            if p.kind() == "boolean_operator" && p.child_by_field_name("right") == Some(child) {
+                return true;
+            }
+            match p.kind() {
+                "list_comprehension"
+                | "set_comprehension"
+                | "dictionary_comprehension"
+                | "generator_expression"
+                | "comparison_operator"
+                | "conditional_expression" => {
+                    let mut children = named_children(p).into_iter().filter(|n| !n.is_extra());
+                    if p.kind() == "comparison_operator" {
+                        if children.position(|n| n == child) > Some(1) {
+                            return true;
+                        }
+                    } else if children.next() == Some(child)
+                        || (p.kind() == "conditional_expression"
+                            && children.next_back() == Some(child))
+                    {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        child = Some(p);
         parent = p.parent();
     }
     false
@@ -3228,11 +4511,14 @@ fn class(
     source: &str,
     decorators: &[String],
     file_aliases: &[super::TypeAlias],
+    module_aliases: &ImportedBindings,
+    definition_reads: &HashMap<usize, String>,
 ) -> Option<ExportedClass> {
     let visible_aliases = without_type_parameter_aliases(node, source, file_aliases);
     let visible_aliases = class_aliases(node, source, &visible_aliases);
     let name = text(node.child_by_field_name("name")?, source).to_string();
     let mut blockers = Vec::new();
+    blockers.extend(definition_reads.get(&node.id()).cloned());
     if let Some(bases) = node.child_by_field_name("superclasses") {
         let bases: Vec<&str> = named_children(bases)
             .into_iter()
@@ -3273,6 +4559,13 @@ fn class(
                     );
                     constructor = params;
                     blockers.extend(blocker);
+                    blockers.extend(imported_environment_read(
+                        definition,
+                        source,
+                        module_aliases,
+                        &constructor,
+                        definition_reads,
+                    ));
                     if constructor.iter().any(|p| p.keyword_only) {
                         blockers.push("constructor takes a keyword-only parameter".into());
                     }
@@ -3302,6 +4595,15 @@ fn class(
                         .any(|w| w == name || w == "Self")
                     {
                         blockers.push(format!("method `{}` returns an instance", f.name));
+                    }
+                    if f.blocker.is_none() {
+                        f.blocker = imported_environment_read(
+                            definition,
+                            source,
+                            module_aliases,
+                            &f.params,
+                            definition_reads,
+                        );
                     }
                     methods.push(f);
                 }
@@ -5164,6 +6466,909 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
     }
 
     #[test]
+    fn direct_writes_to_module_containers_block_the_bridge() {
+        for (init, action) in [
+            ("{}", "REGISTRY[key] = value"),
+            ("dict()", "REGISTRY.update({key: value})"),
+            ("{}", "REGISTRY.setdefault(key, value)"),
+            ("{}", "del REGISTRY[key]"),
+            ("{}", "REGISTRY[key] += value"),
+            ("[]", "REGISTRY.append(value)"),
+            ("set()", "REGISTRY.add(value)"),
+        ] {
+            let source = format!(
+                "REGISTRY = {init}\ndef remember(key: str, value: str) -> str:\n    {action}\n    return value\n"
+            );
+            let (fns, _) = exports("scope.py", &source);
+            assert!(
+                fns[0]
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|s| s.contains("REGISTRY")),
+                "{action}: {fns:?}"
+            );
+            assert_eq!(
+                scan(&source)
+                    .risks
+                    .get(&Risk::SharedState)
+                    .map(Vec::as_slice),
+                Some([3].as_slice()),
+                "{action}"
+            );
+            let local = source.replace(
+                &format!("    {action}"),
+                &format!("    REGISTRY = {init}\n    {action}"),
+            );
+            assert_eq!(exports("scope.py", &local).0[0].blocker, None, "{action}");
+            assert!(
+                !scan(&local).risks.contains_key(&Risk::SharedState),
+                "{action}"
+            );
+        }
+    }
+
+    #[test]
+    fn module_containers_follow_repetition_and_matched_unpacking() {
+        for (initializer, shared) in [
+            ("CACHE = [0] * 2", true),
+            ("CACHE = 2 * ([0] * 3)", true),
+            ("CACHE = 2 * 3", false),
+            ("CACHE, OTHER = [], 0", true),
+            ("OTHER, (n, CACHE) = (0, (1, []))", true),
+            ("[OTHER, CACHE] = [0, []]", true),
+            ("OTHER, CACHE = [], 0", false),
+            ("CACHE[0], OTHER = [], 0", false),
+        ] {
+            let source = format!(
+                "{initializer}\ndef update(value: int) -> int:\n    CACHE[0] = value\n    return value\n"
+            );
+            let facts = scan(&source);
+            assert_eq!(facts.parse_errors, 0, "{source}");
+            assert_eq!(
+                facts.risks.contains_key(&Risk::SharedState),
+                shared,
+                "{source}"
+            );
+            let (functions, _) = exports("scope.py", &source);
+            assert_eq!(
+                functions[0]
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|s| s.contains("CACHE")),
+                shared,
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn class_global_overrides_an_earlier_container_assignment() {
+        for (declaration, shared) in [
+            ("global _cache", true),
+            ("pass", false),
+            ("global other", false),
+            ("def probe(self): global _cache", false),
+        ] {
+            let source = format!(
+                "_cache = []\nclass Store:\n    {declaration}\n    _cache = []\n    _cache.append(1)\n"
+            );
+            let facts = scan(&source);
+            assert_eq!(facts.parse_errors, 0, "{source}");
+            assert_eq!(
+                facts
+                    .risks
+                    .get(&Risk::SharedState)
+                    .is_some_and(|lines| lines.contains(&5)),
+                shared,
+                "{source}"
+            );
+            let (_, classes) = exports("scope.py", &source);
+            assert_eq!(
+                classes[0]
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|s| s.contains("_cache")),
+                shared,
+                "{classes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn global_augmented_assignments_block_class_exports() {
+        for method in ["__init__", "extend"] {
+            for (declaration, shared) in [("global CACHE", true), ("CACHE = []", false)] {
+                let source = format!(
+                    "CACHE = []\nclass Store:\n    def {method}(self, values: list[int]):\n        {declaration}\n        CACHE += values\n"
+                );
+                let facts = scan(&source);
+                assert_eq!(facts.parse_errors, 0, "{source}");
+                assert_eq!(
+                    facts
+                        .risks
+                        .get(&Risk::SharedState)
+                        .is_some_and(|lines| lines.contains(&5)),
+                    shared,
+                    "{source}"
+                );
+                let (_, classes) = exports("scope.py", &source);
+                assert_eq!(
+                    classes[0]
+                        .blocker
+                        .as_deref()
+                        .is_some_and(|s| s.contains("CACHE")),
+                    shared,
+                    "{classes:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn module_container_writes_follow_loop_and_expression_scopes() {
+        for (action, shared) in [
+            ("with nullcontext(rows) as CACHE[:]: pass", true),
+            ("with nullcontext(rows) as CACHE: CACHE.append(1)", false),
+            ("*CACHE[:], = rows", true),
+            ("for *CACHE[:], in rows: pass", true),
+            ("*CACHE, = rows", false),
+            ("for CACHE[:] in rows: pass", true),
+            ("for _, CACHE[0] in rows: pass", true),
+            ("for CACHE in rows: CACHE.append(1)", false),
+            ("[1 for CACHE[:] in rows]", true),
+            ("[CACHE.append(1) for CACHE in rows]", false),
+            ("{i: CACHE.append(1) for i, CACHE in rows}", false),
+            ("{CACHE.pop() for CACHE in rows}", false),
+            ("(CACHE.append(1) for row in rows for CACHE in row)", false),
+            ("[CACHE.append(1) for CACHE in CACHE.pop()]", true),
+            ("[item for CACHE in rows for item in CACHE.pop()]", false),
+            ("[CACHE.append(1) for row in rows]", true),
+            ("(lambda CACHE: CACHE.append(1))(rows)", false),
+            ("(lambda row: CACHE.append(row))(rows)", true),
+            ("(lambda CACHE=CACHE.pop(): CACHE.append(1))()", true),
+        ] {
+            let source = format!(
+                "CACHE = []\ndef run(rows: list[list[int]]) -> int:\n    {action}\n    return 0\n"
+            );
+            let facts = scan(&source);
+            assert_eq!(facts.parse_errors, 0, "{action}");
+            assert_eq!(
+                facts.risks.contains_key(&Risk::SharedState),
+                shared,
+                "{action}"
+            );
+            let (functions, _) = exports("scope.py", &source);
+            assert_eq!(
+                functions[0]
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|s| s.contains("CACHE")),
+                shared,
+                "{action}: {functions:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn class_branches_and_loops_must_execute_to_shadow_module_state() {
+        for (statements, shared) in [
+            (
+                "match 0:\n        case 1: _cache = []\n    _cache.append(1)",
+                true,
+            ),
+            (
+                "match 0:\n        case 0:\n            _cache = []\n            _cache.append(1)",
+                false,
+            ),
+            ("if False: _cache = []\n    _cache.append(1)", true),
+            ("if flag: _cache = []\n    _cache.append(1)", true),
+            ("if True: _cache = []\n    _cache.append(1)", false),
+            (
+                "if flag:\n        _cache = []\n        _cache.append(1)",
+                false,
+            ),
+            (
+                "_cache = []\n    if flag: _cache = []\n    _cache.append(1)",
+                false,
+            ),
+            (
+                "if flag: pass\n    else: _cache = []\n    _cache.append(1)",
+                true,
+            ),
+            ("for _cache in []: pass\n    _cache.append(1)", true),
+            ("for _cache in rows: pass\n    _cache.append(1)", true),
+            ("for row in rows: _cache = []\n    _cache.append(1)", true),
+            ("for _cache in rows: _cache.append(1)", false),
+            ("for _cache in [[]]: pass\n    _cache.append(1)", false),
+            (
+                "for _cache in rows: pass\n    _cache = []\n    _cache.append(1)",
+                false,
+            ),
+            (
+                "_cache = []\n    for _cache in rows: pass\n    _cache.append(1)",
+                false,
+            ),
+        ] {
+            let source = format!("_cache = []\nclass Store:\n    {statements}\n");
+            let facts = scan(&source);
+            assert_eq!(facts.parse_errors, 0, "{source}");
+            assert_eq!(
+                facts.risks.contains_key(&Risk::SharedState),
+                shared,
+                "{source}"
+            );
+            let (_, classes) = exports("scope.py", &source);
+            assert_eq!(
+                classes[0]
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|s| s.contains("_cache")),
+                shared,
+                "{source}: {classes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn class_assignment_reads_the_previous_container_binding() {
+        for (earlier, shared) in [("", true), ("    _cache = {}\n", false)] {
+            let source = format!(
+                "_cache = {{}}\nclass Store:\n{earlier}    _cache = _cache.setdefault('key', {{}})\n"
+            );
+            let facts = scan(&source);
+            assert_eq!(facts.parse_errors, 0);
+            assert_eq!(facts.risks.contains_key(&Risk::SharedState), shared);
+            let (_, classes) = exports("scope.py", &source);
+            assert_eq!(
+                classes[0]
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|s| s.contains("_cache")),
+                shared,
+                "{classes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn module_container_writes_block_the_whole_python_class() {
+        for method in [
+            "def put(self, value: str) -> str:\n        REGISTRY['last'] = value\n        return value",
+            "def __init__(self, value: str):\n        REGISTRY.update(last=value)",
+        ] {
+            let source = format!("REGISTRY = {{}}\nclass Store:\n    {method}\n");
+            let (_, classes) = exports("store.py", &source);
+            assert!(
+                crate::bridge::class_reason(&classes[0], &[], false)
+                    .is_some_and(|reason| reason.contains("REGISTRY")),
+                "{method}"
+            );
+            assert!(scan(&source).risks.contains_key(&Risk::SharedState));
+        }
+        let source = r#"_cache = {}
+class Store:
+    _cache = {}
+    _cache["initial"] = "value"
+    def put(self, value: str) -> str:
+        _cache = {}
+        _cache["last"] = value
+        return _cache["last"]
+"#;
+        let (_, classes) = exports("store.py", source);
+        assert_eq!(crate::bridge::class_reason(&classes[0], &[], false), None);
+        assert!(!scan(source).risks.contains_key(&Risk::SharedState));
+    }
+
+    #[test]
+    fn conditional_imports_and_copies_keep_each_possible_reader() {
+        for bindings in [
+            "import datetime as lib\nif flag:\n    import time as lib",
+            "import time as lib\nif flag:\n    import datetime as lib",
+            "import datetime as lib\nimport time as clock\nif flag:\n    lib = clock",
+        ] {
+            for (reset, blocked) in [("", true), ("import datetime as lib\n", false)] {
+                let source =
+                    format!("{bindings}\n{reset}def now() -> str:\n    return str(lib.time())\n");
+                assert_eq!(
+                    scan(&source).risks.contains_key(&Risk::ClockAndRandom),
+                    blocked,
+                    "{source}"
+                );
+                let (functions, _) = exports("scope.py", &source);
+                assert_eq!(
+                    functions[0]
+                        .blocker
+                        .as_deref()
+                        .is_some_and(|s| s.contains("time.time")),
+                    blocked,
+                    "{source}: {functions:?}"
+                );
+            }
+        }
+        let source =
+            "import math as m\nif flag:\n    import sys as m\ndef read():\n    return m.argv\n";
+        assert!(scan(source).risks.contains_key(&Risk::SharedState));
+        assert!(
+            exports("scope.py", source).0[0]
+                .blocker
+                .as_deref()
+                .is_some_and(|s| s.contains("sys.argv"))
+        );
+    }
+
+    #[test]
+    fn unpacking_resolves_the_right_side_before_any_store() {
+        for statement in [
+            "o, p = object(), o",
+            "o, (p, _) = 0, (o, 1)",
+            "[o, p] = [None, o]",
+        ] {
+            let source = format!(
+                "def read():\n    import os as o\n    {statement}\n    return p.getenv('KEY')\n"
+            );
+            assert!(
+                scan(&source).risks.contains_key(&Risk::SharedState),
+                "{source}"
+            );
+            assert!(
+                exports("scope.py", &source).0[0]
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|s| s.contains("os.getenv")),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn captured_values_are_checked_as_whole_call_snapshots() {
+        let source = r#"def f(flag: bool) -> str:
+    a = str
+    from os import getenv as b
+    def read():
+        nonlocal a
+        if flag:
+            a = b
+        return a("RA_TEST")
+    read()
+    from builtins import str as a
+    read()
+    a = str
+    from builtins import str as b
+    read()
+    from builtins import str as a
+    return read()
+"#;
+        assert!(scan(source).risks.contains_key(&Risk::SharedState));
+        assert!(
+            exports("scope.py", source).0[0]
+                .blocker
+                .as_deref()
+                .is_some_and(|s| s.contains("os.getenv"))
+        );
+
+        // Each name separately has appeared in another snapshot. Even a
+        // change in just their combination must reach the nested reader.
+        let tree = parse(source).unwrap();
+        let mut captures = Vec::new();
+        visit_imported_uses(tree.root_node(), source, HashMap::new(), |node, name| {
+            if node.kind() == "call" && text(node, source).starts_with("a(") {
+                captures.push(name);
+            }
+        });
+        assert_eq!(
+            captures.iter().filter(|name| *name == "os.getenv").count(),
+            2,
+            "{captures:?}"
+        );
+    }
+
+    #[test]
+    fn conditional_member_chains_do_not_enumerate_all_subsequences() {
+        let mut source = String::from("import os as lib\n");
+        for i in 0..30 {
+            source.push_str(&format!("if flag:\n    lib = lib.item{i}\n"));
+        }
+        let tree = parse(&source).unwrap();
+        let aliases = module_bindings(tree.root_node(), &source);
+        assert!(aliases["lib"].contains("os"));
+        assert!(aliases["lib"].len() < 1_000);
+    }
+
+    #[test]
+    fn import_resolution_respects_the_binding_at_each_call() {
+        for (scope, risk) in [
+            (
+                "import time as datetime\n    if False:\n        import datetime\n    return datetime.time()",
+                Risk::ClockAndRandom,
+            ),
+            (
+                "import time as os\n    import os . path\n    return os.urandom(4)",
+                Risk::ClockAndRandom,
+            ),
+            (
+                "import time as t\n    t = t.time()\n    return t",
+                Risk::ClockAndRandom,
+            ),
+            (
+                "import os as o\n    return (o) . environ['HOME']",
+                Risk::SharedState,
+            ),
+            (
+                "import os as p\n    import re as r\n    if False:\n        p = r\n    return p.getenv('HOME')",
+                Risk::SharedState,
+            ),
+            (
+                "import os as o\n    read = o.getenv\n    return read('HOME')",
+                Risk::SharedState,
+            ),
+        ] {
+            let code = format!("def sample():\n    {scope}\n");
+            let (fns, _) = exports("scope.py", &code);
+            assert!(fns[0].blocker.is_some(), "{scope}: {fns:?}");
+            assert!(scan(&code).risks.contains_key(&risk), "{scope}");
+        }
+        let code = "import os as o\np = o\nclass p:\n    pass\ndef f(): return p.getenv('x')\n";
+        assert_eq!(exports("scope.py", code).0[0].blocker, None);
+        assert!(!scan(code).risks.contains_key(&Risk::SharedState));
+        let code = "def f():\n    import warnings as math\n    math.warn('old')\n    import math\n";
+        assert_eq!(
+            exports("scope.py", code).0[0].warnings,
+            [super::super::effects::PYTHON_WARNS]
+        );
+        let after =
+            "def f():\n    import warnings as math\n    import math\n    math.warn('old')\n";
+        assert!(exports("scope.py", after).0[0].warnings.is_empty());
+    }
+
+    #[test]
+    fn comprehensions_shadow_imports_only_inside_the_iteration_scope() {
+        for expression in [
+            "[platform.system() for platform in rows]",
+            "{platform.system() for platform in rows if platform.system()}",
+            "{k: platform.system() for k, platform in rows}",
+            "list(platform.system() for platform in rows)",
+            "[x for platform in rows for x in platform.system()]",
+            "[[platform.system() for _ in rows] for platform in rows]",
+            "[(lambda: platform.system())() for platform in rows]",
+        ] {
+            let source = format!("import platform\ndef read(rows):\n    return {expression}\n");
+            assert!(
+                !scan(&source).risks.contains_key(&Risk::SharedState),
+                "{source}"
+            );
+            assert!(
+                !exports("scope.py", &source).0[0]
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|s| s.contains("platform.system")),
+                "{source}"
+            );
+        }
+        for expression in [
+            "[platform for platform in platform.system()]",
+            "[x for x in rows if platform.system()]",
+            "[x for _ in rows for x in platform.system()]",
+            "([platform for platform in rows], platform.system())",
+            "[[platform for platform in rows] for _ in rows if platform.system()]",
+        ] {
+            let source = format!("import platform\ndef read(rows):\n    return {expression}\n");
+            assert!(
+                scan(&source).risks.contains_key(&Risk::SharedState),
+                "{source}"
+            );
+            assert!(
+                exports("scope.py", &source).0[0]
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|s| s.contains("platform.system")),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn project_objects_named_pathlib_are_not_environment_reads() {
+        for code in [
+            "import pathlib\ndef f(pathlib): return pathlib.Path.home()",
+            "import pathlib\ndef f():\n    pathlib = Project()\n    return pathlib.Path.cwd()",
+            "pathlib = Project()\ndef f(): return pathlib.Path.home()",
+        ] {
+            let (fns, _) = exports("scope.py", code);
+            assert_eq!(fns[0].blocker, None, "{code}");
+            assert!(!scan(code).risks.contains_key(&Risk::SharedState), "{code}");
+        }
+    }
+
+    #[test]
+    fn pathlib_home_and_cwd_through_the_module_stay_in_python() {
+        let source = r#"import pathlib
+import pathlib as pl
+
+def home() -> str: return str(pathlib.Path.home())
+def cwd() -> str: return str(pathlib.Path.cwd())
+def aliased() -> str: return str(pl.Path.home())
+def local() -> str:
+    import pathlib
+    return str(pathlib.Path.home())
+def joined(name: str) -> str: return str(pathlib.Path(name).parent)
+"#;
+        let (fns, _) = exports("paths.py", source);
+        let blocker = |name: &str| {
+            fns.iter()
+                .find(|f| f.name == name)
+                .unwrap()
+                .blocker
+                .as_deref()
+        };
+        for (name, call) in [
+            ("home", "pathlib.Path.home"),
+            ("cwd", "pathlib.Path.cwd"),
+            ("aliased", "pathlib.Path.home"),
+            ("local", "pathlib.Path.home"),
+        ] {
+            let why = blocker(name).unwrap_or_default();
+            assert!(
+                why.contains(call) && why.contains("reads the environment"),
+                "{name}: {why}"
+            );
+        }
+        assert_eq!(blocker("joined"), None);
+    }
+
+    #[test]
+    fn machine_reads_need_the_import_at_the_call() {
+        for (module, expression) in [
+            ("platform", "platform.system()"),
+            ("locale", "locale.getlocale()"),
+            ("time", "time.tzname"),
+            ("os", "os.get_terminal_size()"),
+            ("os", "os.getloadavg()"),
+            ("os", "os.times()"),
+            ("shutil", "shutil.disk_usage('root')"),
+            ("shutil", "shutil.which('git')"),
+        ] {
+            let real =
+                format!("import {module}\ndef inspect() -> str:\n    return str({expression})\n");
+            assert!(scan(&real).risks.contains_key(&Risk::SharedState), "{real}");
+            assert!(
+                exports("example.py", &real).0[0].blocker.is_some(),
+                "{real}"
+            );
+            for local in [
+                format!(
+                    "import {module}\ndef inspect() -> str:\n    {module} = Project()\n    return str({expression})\n"
+                ),
+                format!(
+                    "import project as {module}\ndef inspect() -> str:\n    return str({expression})\n"
+                ),
+                format!(
+                    "import {module}\ndef inspect({module}: str) -> str:\n    return str({expression})\n"
+                ),
+            ] {
+                assert!(
+                    !scan(&local).risks.contains_key(&Risk::SharedState),
+                    "{local}"
+                );
+                assert_eq!(exports("example.py", &local).0[0].blocker, None, "{local}");
+            }
+        }
+    }
+
+    #[test]
+    fn defaults_use_imports_at_definition_time() {
+        for (before, after, blocked) in [
+            ("import platform", "import project as platform", true),
+            ("import project as platform", "import platform", false),
+            ("platform = Project()", "import platform", false),
+        ] {
+            let source = format!(
+                r#"{before}
+def label(value: str = platform.system()) -> str: return value
+class Method:
+    def label(self, value: str = platform.system()) -> str: return value
+class Construct:
+    def __init__(self, value: str = platform.system()):
+        self._value = value
+    def label(self) -> str: return self._value
+{after}
+"#
+            );
+            let (functions, classes) = exports("labels.py", &source);
+            assert_eq!(classes.len(), 2);
+            for reason in [
+                functions[0].blocker.clone(),
+                crate::bridge::class_reason(&classes[0], &[], false),
+                crate::bridge::class_reason(&classes[1], &[], false),
+            ] {
+                if blocked {
+                    assert!(
+                        reason
+                            .as_deref()
+                            .is_some_and(|why| why.contains("platform.system")),
+                        "{reason:?}: {source}"
+                    );
+                } else {
+                    assert_eq!(reason, None, "{source}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn definition_time_clocks_block_even_when_the_caller_supplies_arguments() {
+        let source = r#"import time as t
+def stamp(x: int, at: float = t.time()) -> float: return at
+class Initializer:
+    _stamp = t.time()
+    def read(self) -> float: return self._stamp
+class Method:
+    def read(self, at: float = t.time()) -> float: return at
+class Constructor:
+    def __init__(self, at: float = t.time()):
+        self._stamp = at
+    def read(self) -> float: return self._stamp
+t = Project()
+"#;
+        let (functions, classes) = exports("stamps.py", source);
+        assert_eq!(classes.len(), 3);
+        for reason in std::iter::once(functions[0].blocker.clone()).chain(
+            classes
+                .iter()
+                .map(|c| crate::bridge::class_reason(c, &[], false)),
+        ) {
+            assert!(
+                reason
+                    .as_deref()
+                    .is_some_and(|r| r.contains("time.time") && !r.contains("takes nothing")),
+                "{reason:?}"
+            );
+        }
+        let own = source.replace("import time as t", "t = Project()");
+        let (functions, classes) = exports("stamps.py", &own);
+        assert_eq!(functions[0].blocker, None);
+        assert!(
+            classes
+                .iter()
+                .all(|c| crate::bridge::class_reason(c, &[], false).is_none())
+        );
+    }
+
+    #[test]
+    fn wildcard_datetime_imports_track_clock_classes_until_rebound() {
+        for (class, call) in [
+            ("datetime", "now"),
+            ("datetime", "today"),
+            ("date", "today"),
+        ] {
+            for (setup, blocked) in [
+                ("from datetime import *\n".to_owned(), true),
+                (
+                    format!("from datetime import *\n{class} = Project()\n"),
+                    false,
+                ),
+            ] {
+                let source =
+                    format!("{setup}def stamp() -> str: return {class}.{call}().isoformat()\n");
+                assert_eq!(
+                    scan(&source).risks.contains_key(&Risk::ClockAndRandom),
+                    blocked,
+                    "{source}"
+                );
+                let (functions, _) = exports("stamps.py", &source);
+                let reason = functions[0].blocker.as_deref();
+                assert_eq!(
+                    reason.is_some_and(|r| r.contains("clock")),
+                    blocked,
+                    "{source}: {reason:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn class_initializers_and_methods_see_different_module_bindings() {
+        for (setup, later, initializer, blocked) in [
+            ("", "import platform as pf", false, true),
+            ("import platform as pf", "pf = Project()", false, false),
+            ("import platform as pf", "pf = Project()", true, true),
+            ("pf = Project()", "import platform as pf", true, false),
+        ] {
+            let body = if initializer {
+                "_label = pf.system()\n    def label(self) -> str: return self._label"
+            } else {
+                "def label(self) -> str: return pf.system()"
+            };
+            let source = format!("{setup}\nclass Label:\n    {body}\n{later}\n");
+            let (_, classes) = exports("label.py", &source);
+            let reason = crate::bridge::class_reason(&classes[0], &[], false);
+            assert_eq!(reason.is_some(), blocked, "{source}: {reason:?}");
+            assert_eq!(
+                scan(&source).risks.contains_key(&Risk::SharedState),
+                blocked,
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn constructor_clock_checks_do_not_depend_on_the_spelling() {
+        for (import, call, blocked) in [
+            ("import time", "time.time()", true),
+            ("import time as t", "t.time()", true),
+            ("import project as time", "time.time()", false),
+            (
+                "class _Fixed:\n    def time(self): return 1\ntime = _Fixed()",
+                "time.time()",
+                false,
+            ),
+            ("", "print('hello')", false),
+        ] {
+            let source = format!(
+                "{import}\nclass Stamp:\n    def __init__(self):\n        self._stamp = {call}\n    def value(self) -> float: return self._stamp\n"
+            );
+            let (_, classes) = exports("stamp.py", &source);
+            let reason = crate::bridge::class_reason(&classes[0], &[], false);
+            if blocked {
+                assert!(
+                    reason
+                        .as_deref()
+                        .is_some_and(|why| why.contains("time.time")),
+                    "{reason:?}: {source}"
+                );
+            } else {
+                assert_eq!(reason, None, "{source}");
+            }
+        }
+    }
+
+    #[test]
+    fn constructors_and_methods_check_the_actual_import() {
+        let direct = "import os\nclass Runtime:\n    def __init__(self):\n        self._host = os.getenv('HOST')\n    def host(self) -> str:\n        return self._host\n";
+        let (_, classes) = exports("runtime.py", direct);
+        assert!(
+            classes[0]
+                .blocker
+                .as_deref()
+                .is_some_and(|why| why.contains("os.getenv"))
+        );
+        for body in [
+            "def home(self) -> str:\n        return str(P.home())",
+            "def __init__(self):\n        self._home = P.home()\n    def home(self) -> str:\n        return str(self._home)",
+        ] {
+            for (origin, blocked) in [("pathlib", true), ("project", false)] {
+                let source = format!("from {origin} import Path as P\nclass Paths:\n    {body}\n");
+                let (_, classes) = exports("paths.py", &source);
+                let reason = crate::bridge::class_reason(&classes[0], &[], false);
+                if blocked {
+                    assert!(
+                        reason.is_some_and(|why| why.contains("pathlib.Path.home")),
+                        "{source}"
+                    );
+                } else {
+                    assert_eq!(reason, None, "{source}");
+                }
+                assert_eq!(
+                    scan(&source).risks.contains_key(&Risk::SharedState),
+                    blocked,
+                    "{source}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn platform_reads_of_this_machine_stay_in_python() {
+        let source = r#"import platform
+import platform as pf
+from platform import python_version as pyver
+
+def system() -> str: return platform.system()
+def machine() -> str: return pf.machine()
+def version() -> str: return pyver()
+def described() -> str: return platform.platform(terse=True)
+def own(system: str) -> str: return system.lower()
+"#;
+        let (fns, _) = exports("machine.py", source);
+        let blocker = |name: &str| {
+            fns.iter()
+                .find(|f| f.name == name)
+                .unwrap()
+                .blocker
+                .as_deref()
+        };
+        for (name, call) in [
+            ("system", "platform.system"),
+            ("machine", "platform.machine"),
+            ("version", "platform.python_version"),
+            ("described", "platform.platform"),
+        ] {
+            let why = blocker(name).unwrap_or_default();
+            assert!(
+                why.contains(call) && why.contains("reads the environment"),
+                "{name}: {why}"
+            );
+        }
+        assert_eq!(blocker("own"), None);
+    }
+
+    #[test]
+    fn terminal_disk_and_load_reads_stay_in_python() {
+        let source = r#"import os
+import shutil
+from shutil import which as find
+
+def width() -> int: return shutil.get_terminal_size().columns
+def rows() -> int: return os.get_terminal_size().lines
+def free(path: str) -> int: return shutil.disk_usage(path).free
+def load() -> float: return os.getloadavg()[0]
+def cpu() -> float: return os.times().user
+def tool(name: str) -> str: return find(name) or ""
+def own(width: int) -> int: return width * 2
+"#;
+        let (fns, _) = exports("machine.py", source);
+        let blocker = |name: &str| {
+            fns.iter()
+                .find(|f| f.name == name)
+                .unwrap()
+                .blocker
+                .as_deref()
+        };
+        for (name, call) in [
+            ("width", "shutil.get_terminal_size"),
+            ("rows", "os.get_terminal_size"),
+            ("free", "shutil.disk_usage"),
+            ("load", "os.getloadavg"),
+            ("cpu", "os.times"),
+            ("tool", "shutil.which"),
+        ] {
+            let why = blocker(name).unwrap_or_default();
+            assert!(
+                why.contains(call) && why.contains("reads the environment"),
+                "{name}: {why}"
+            );
+        }
+        assert_eq!(blocker("own"), None);
+    }
+
+    #[test]
+    fn locale_and_time_zone_reads_stay_in_python() {
+        let source = r#"import locale
+import time
+from time import tzname as zones
+
+def language() -> str: return locale.getlocale()[0] or ""
+def encoding() -> str: return locale.getpreferredencoding()
+def zone() -> str: return time.tzname[0]
+def offset() -> int: return time.timezone
+def imported() -> str: return zones[1]
+def own(timezone: int) -> int: return timezone * 60
+"#;
+        let (fns, _) = exports("zone.py", source);
+        let blocker = |name: &str| {
+            fns.iter()
+                .find(|f| f.name == name)
+                .unwrap()
+                .blocker
+                .as_deref()
+        };
+        for (name, read) in [
+            ("language", "locale.getlocale"),
+            ("encoding", "locale.getpreferredencoding"),
+            ("zone", "time.tzname"),
+            ("offset", "time.timezone"),
+            ("imported", "time.tzname"),
+        ] {
+            let why = blocker(name).unwrap_or_default();
+            assert!(
+                why.contains(read) && why.contains("reads the environment"),
+                "{name}: {why}"
+            );
+        }
+        assert_eq!(blocker("own"), None);
+    }
+
+    #[test]
     fn process_value_reads_use_the_binding_at_the_reference() {
         let source = r#"from sys import orig_argv as args
 import time as t
@@ -5201,6 +7406,223 @@ def clock() -> float: return t.time()
     }
 
     #[test]
+    fn augmented_assignment_reads_process_values_before_rebinding_them() {
+        let source = "from os import environ\nenviron |= {\"A\": \"1\"}\nenviron[\"B\"]\n\
+            from sys import argv\nargv += [\"x\"]\nargv[0]\n";
+        assert_eq!(scan(source).risks[&Risk::SharedState], [2, 3, 5, 6]);
+    }
+
+    #[test]
+    fn augmented_assignment_reads_target_before_rhs_rebinding() {
+        let source = r#"def f():
+    from os import environ as env
+    env |= (env := {})
+"#;
+        let (fns, _) = exports("scope.py", source);
+        assert!(
+            fns[0]
+                .blocker
+                .as_deref()
+                .is_some_and(|reason| reason.contains("os.environ")),
+            "{fns:?}"
+        );
+        assert!(scan(source).risks.contains_key(&Risk::SharedState));
+    }
+
+    #[test]
+    fn augmented_assignment_restores_target_binding_after_rhs() {
+        let source = r#"def f():
+    from os import environ as env
+    env |= (env := {})
+    return env["HOME"]
+"#;
+        let (fns, _) = exports("scope.py", source);
+        assert!(
+            fns[0]
+                .blocker
+                .as_deref()
+                .is_some_and(|reason| reason.contains("os.environ")),
+            "{fns:?}"
+        );
+        assert_eq!(scan(source).risks[&Risk::SharedState], [3, 4]);
+
+        let other = r#"def f():
+    from os import environ as env
+    from os import environ as other
+    env |= (env := {}) | (other := {})
+    env["HOME"]
+    return other["HOME"]
+"#;
+        assert_eq!(scan(other).risks[&Risk::SharedState], [4, 5]);
+    }
+
+    #[test]
+    fn grouped_augmented_assignment_reads_and_restores_target_binding() {
+        let source = r#"def f():
+    from os import environ as env
+    (env) |= (env := {})
+    return env["HOME"]
+"#;
+        let (fns, _) = exports("scope.py", source);
+        assert!(
+            fns[0]
+                .blocker
+                .as_deref()
+                .is_some_and(|reason| reason.contains("os.environ")),
+            "{fns:?}"
+        );
+        assert_eq!(scan(source).risks[&Risk::SharedState], [3, 4]);
+
+        let subscript = r#"def f():
+    from os import environ as env
+    (env["A"]) += "x"
+"#;
+        assert_eq!(scan(subscript).risks[&Risk::SharedState], [3]);
+
+        let attribute = r#"def f():
+    import os as o
+    (o.environ) |= {"A": "1"}
+"#;
+        assert_eq!(scan(attribute).risks[&Risk::SharedState], [3]);
+    }
+
+    #[test]
+    fn conditional_augmented_assignment_still_reads_target() {
+        let source = r#"def f(flag=False):
+    from os import environ as env
+    if flag:
+        env |= {"A": "1"}
+"#;
+        let (fns, _) = exports("scope.py", source);
+        assert!(
+            fns[0]
+                .blocker
+                .as_deref()
+                .is_some_and(|reason| reason.contains("os.environ")),
+            "{fns:?}"
+        );
+        assert!(scan(source).risks.contains_key(&Risk::SharedState));
+    }
+
+    #[test]
+    fn conditional_walrus_keeps_the_import_binding() {
+        for expression in [
+            "False and (o := object())",
+            "True or (o := object())",
+            "(o := object()) if False else None",
+            "None if True else (o := object())",
+            "[None for _ in [] if (o := object())]",
+        ] {
+            let source = format!(
+                "def f():\n    import os as o\n    {expression}\n    return o.getenv('HOME', '')\n"
+            );
+            let (fns, _) = exports("scope.py", &source);
+            assert!(
+                fns[0]
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|reason| reason.contains("os.getenv")),
+                "{expression}: {fns:?}"
+            );
+            assert!(
+                scan(&source).risks.contains_key(&Risk::SharedState),
+                "{expression}"
+            );
+        }
+    }
+
+    #[test]
+    fn composite_assignment_targets_visit_evaluated_expressions() {
+        for target in [
+            "x, items[o.getenv('HOME', '')]",
+            "x, o.getenv('HOME', '').value",
+        ] {
+            let source = format!("def f(items):\n    import os as o\n    {target} = (1, 2)\n");
+            let (fns, _) = exports("scope.py", &source);
+            assert!(
+                fns[0]
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|reason| reason.contains("os.getenv")),
+                "{target}: {fns:?}"
+            );
+            assert!(
+                scan(&source).risks.contains_key(&Risk::SharedState),
+                "{target}"
+            );
+        }
+    }
+
+    #[test]
+    fn conditional_composite_target_visits_evaluated_expressions() {
+        let source = r#"def f(flag, items):
+    import os as o
+    if flag:
+        x, items[o.getenv("HOME", "")] = (1, 2)
+"#;
+        let (fns, _) = exports("scope.py", source);
+        assert!(
+            fns[0]
+                .blocker
+                .as_deref()
+                .is_some_and(|reason| reason.contains("os.getenv")),
+            "{fns:?}"
+        );
+        assert!(scan(source).risks.contains_key(&Risk::SharedState));
+    }
+
+    #[test]
+    fn for_composite_target_visits_evaluated_expressions() {
+        let source = r#"def f(items, xs):
+    import os as o
+    for a, items[o.getenv("K", "")] in xs:
+        pass
+"#;
+        let (fns, _) = exports("scope.py", source);
+        assert!(
+            fns[0]
+                .blocker
+                .as_deref()
+                .is_some_and(|reason| reason.contains("os.getenv")),
+            "{fns:?}"
+        );
+        assert!(scan(source).risks.contains_key(&Risk::SharedState));
+    }
+
+    #[test]
+    fn assignment_targets_are_evaluated_left_to_right() {
+        let source = r#"def f(items):
+    import os as o
+    items[o.getenv("HOME", "")], o = (1, 2)
+"#;
+        let (fns, _) = exports("scope.py", source);
+        assert!(
+            fns[0]
+                .blocker
+                .as_deref()
+                .is_some_and(|reason| reason.contains("os.getenv")),
+            "{fns:?}"
+        );
+        assert!(scan(source).risks.contains_key(&Risk::SharedState));
+
+        for source in [
+            r#"def f(items):
+    import os as o
+    o, items[o.getenv("HOME", "")] = (1, 2)
+"#,
+            r#"def f(items):
+    import os as o
+    items[0], o = (1, 2)
+    return o.getenv("HOME", "")
+"#,
+        ] {
+            let (fns, _) = exports("scope.py", source);
+            assert_eq!(fns[0].blocker, None, "{fns:?}");
+            assert!(!scan(source).risks.contains_key(&Risk::SharedState));
+        }
+    }
+
+    #[test]
     fn self_assignment_keeps_the_import_binding() {
         for (assignment, read) in [
             ("o = o", true),
@@ -5227,6 +7649,550 @@ def clock() -> float: return t.time()
                 "{assignment}"
             );
         }
+    }
+
+    #[test]
+    fn grouped_self_assignment_keeps_only_identity_bindings() {
+        for statement_text in ["(o) = o", "((o)) = o"] {
+            let source = format!(
+                "def f():\n    import os as o\n    {statement_text}\n    return o.getenv('HOME', '')\n"
+            );
+            let tree = parse(&source).unwrap();
+            let definition = named_children(tree.root_node())[0];
+            let body = definition.child_by_field_name("body").unwrap();
+            let statement = named_children(body)[1];
+            let assignment = assignment(statement).unwrap();
+            assert_eq!(
+                assignment.child_by_field_name("left").unwrap().kind(),
+                "tuple_pattern"
+            );
+            let (fns, _) = exports("scope.py", &source);
+            assert!(
+                fns[0]
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|reason| reason.contains("os.getenv")),
+                "{fns:?}"
+            );
+            assert!(scan(&source).risks.contains_key(&Risk::SharedState));
+        }
+
+        for (assignment, preserved) in [
+            ("(o,) = (o,)", true),
+            ("o, x = o, 1", true),
+            ("[o] = [o]", true),
+            ("x, o = 1, object()", false),
+            ("[o] = [object()]", false),
+            ("(o,) = (None,)", false),
+        ] {
+            let source = format!(
+                "def f():\n    import os as o\n    {assignment}\n    return o.getenv('HOME', '')\n"
+            );
+            let (fns, _) = exports("scope.py", &source);
+            assert_eq!(
+                fns[0]
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|reason| reason.contains("os.getenv")),
+                preserved,
+                "{assignment}: {fns:?}"
+            );
+            assert_eq!(
+                scan(&source).risks.contains_key(&Risk::SharedState),
+                preserved,
+                "{assignment}"
+            );
+        }
+    }
+
+    #[test]
+    fn conditional_expression_bindings_do_not_replace_imports() {
+        for statement in ["[(o := object()) for _ in []]", "0 > 1 < (o := object())"] {
+            let source = format!(
+                "def f():\n    import os as o\n    {statement}\n    return o.getenv('HOME', '')\n"
+            );
+            let (fns, _) = exports("scope.py", &source);
+            assert!(
+                fns[0]
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|reason| reason.contains("os.getenv")),
+                "{statement}: {fns:?}"
+            );
+            assert!(scan(&source).risks.contains_key(&Risk::SharedState));
+        }
+    }
+
+    #[test]
+    fn identity_named_expression_keeps_import_binding() {
+        let source =
+            "def f():\n    import os as o\n    (o := o)\n    return o.getenv('HOME', '')\n";
+        let (fns, _) = exports("scope.py", source);
+        assert!(
+            fns[0]
+                .blocker
+                .as_deref()
+                .is_some_and(|reason| reason.contains("os.getenv")),
+            "{fns:?}"
+        );
+        assert!(scan(source).risks.contains_key(&Risk::SharedState));
+    }
+
+    #[test]
+    fn module_self_assignment_keeps_the_import_binding() {
+        for assignment in ["o = o", "o = (o)"] {
+            let source =
+                format!("import os as o\n{assignment}\ndef f(): return o.getenv('HOME', '')\n");
+            let (fns, _) = exports("scope.py", &source);
+            assert!(
+                fns[0]
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|reason| reason.contains("os.getenv")),
+                "{assignment}: {fns:?}"
+            );
+            assert!(
+                scan(&source).risks.contains_key(&Risk::SharedState),
+                "{assignment}"
+            );
+        }
+    }
+
+    #[test]
+    fn getenv_calls_follow_import_bindings() {
+        let mut direct_reason = None::<String>;
+        for (body, read) in [
+            ("import os\n    return os.getenv('HOME', '')", true),
+            (
+                "import os\n    p = os\n    return p.getenv('HOME', '')",
+                true,
+            ),
+            ("import os as o\n    return (o.getenv)('HOME', '')", true),
+            ("import os as o\n    return o . getenv('HOME', '')", true),
+            (
+                "import os as o\n    p = o\n    return p.getenv('HOME', '')",
+                true,
+            ),
+            (
+                "import os as o\n    p = o\n    p = value\n    return p.getenv('HOME', '')",
+                false,
+            ),
+            ("return value.getenv('HOME', '')", false),
+        ] {
+            let source = format!("def f(value=object()):\n    {body}\n");
+            let (fns, _) = exports("scope.py", &source);
+            let blocker = fns[0].blocker.as_deref();
+            assert_eq!(
+                blocker.is_some_and(|reason| reason.contains("os.getenv")),
+                read,
+                "{body}: {fns:?}"
+            );
+            if read {
+                match direct_reason.as_deref() {
+                    Some(reason) => assert_eq!(blocker, Some(reason), "{body}"),
+                    None => direct_reason = blocker.map(str::to_string),
+                }
+            }
+            assert_eq!(
+                scan(&source).risks.contains_key(&Risk::SharedState),
+                read,
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn module_copy_bindings_do_not_diverge_between_scan_and_exports() {
+        let source = "import os as o\np = o\ndef f():\n    return p.getenv('HOME', '')\n";
+        let (fns, _) = exports("scope.py", source);
+        assert!(fns[0].blocker.as_deref().unwrap().contains("os.getenv"));
+        assert!(scan(source).risks.contains_key(&Risk::SharedState));
+    }
+
+    #[test]
+    fn class_copy_bindings_do_not_flow_into_methods() {
+        let source = r#"import os as o
+env = object()
+class C:
+    env = o
+    def read(self):
+        return env.getenv("HOME", "")
+"#;
+        let (_, classes) = exports("scope.py", source);
+        assert!(
+            !classes[0]
+                .blocker
+                .as_deref()
+                .is_some_and(|reason| reason.contains("os.getenv"))
+        );
+        assert!(!scan(source).risks.contains_key(&Risk::SharedState));
+    }
+
+    #[test]
+    fn copied_import_bindings_are_cleared_by_rebinding_targets() {
+        for statement in [
+            "p, unused = Lookup(), 0",
+            "[p, unused] = Lookup(), 0",
+            "*p, unused = [Lookup()], 0",
+            "p: object = Lookup()",
+            "with manager() as p:\n        pass",
+            "(p := Lookup())",
+        ] {
+            let source = format!(
+                "def f():\n    import os as o\n    p = o\n    {}\n    return p.getenv('HOME', '')\n",
+                statement.replace('\n', "\n    ")
+            );
+            assert!(
+                !parse(&source).unwrap().root_node().has_error(),
+                "{statement}"
+            );
+            let (fns, _) = exports("scope.py", &source);
+            assert!(
+                !fns[0]
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|reason| reason.contains("os.getenv")),
+                "{statement}: {fns:?}"
+            );
+            assert!(
+                !scan(&source).risks.contains_key(&Risk::SharedState),
+                "{statement}"
+            );
+        }
+
+        let source = "def f():\n    import os as p\n    p, unused = (p.getenv('HOME', ''), 0), 0\n";
+        assert!(
+            exports("scope.py", source).0[0]
+                .blocker
+                .as_deref()
+                .is_some_and(|reason| reason.contains("os.getenv"))
+        );
+        assert!(scan(source).risks.contains_key(&Risk::SharedState));
+    }
+
+    fn assert_conditional_binding_keeps_copied_import(statement: &str) {
+        let source = format!(
+            "def f(value=None):\n    import os as o\n    p = o\n    {}\n    return p.getenv('HOME', '')\n",
+            statement.replace('\n', "\n    ")
+        );
+        assert!(
+            !parse(&source).unwrap().root_node().has_error(),
+            "{statement}"
+        );
+        let (fns, _) = exports("scope.py", &source);
+        assert!(
+            fns[0]
+                .blocker
+                .as_deref()
+                .is_some_and(|reason| reason.contains("os.getenv")),
+            "{statement}: {fns:?}"
+        );
+        assert!(
+            scan(&source).risks.contains_key(&Risk::SharedState),
+            "{statement}"
+        );
+    }
+
+    #[test]
+    fn empty_for_target_keeps_copied_import_binding() {
+        assert_conditional_binding_keeps_copied_import("for p in []:\n        pass");
+    }
+
+    #[test]
+    fn non_running_except_target_keeps_copied_import_binding() {
+        assert_conditional_binding_keeps_copied_import(
+            "try:\n        pass\n    except Exception as p:\n        pass",
+        );
+    }
+
+    #[test]
+    fn unmatched_case_target_keeps_copied_import_binding() {
+        assert_conditional_binding_keeps_copied_import(
+            "match value:\n        case 0 as p:\n            pass",
+        );
+    }
+
+    #[test]
+    fn rebinding_targets_inside_outer_conditionals_keep_copied_bindings() {
+        for statement in [
+            "if condition:\n        for p in [Lookup()]:\n            pass",
+            "try:\n        with manager() as p:\n            pass\n    except Exception:\n        pass",
+            "match value:\n        case 0:\n            for p in [Lookup()]:\n                pass",
+            "while condition:\n        with manager() as p:\n            pass",
+            "for unused in []:\n        with manager() as p:\n            pass",
+            "if condition:\n        match value:\n            case object() as p:\n                pass",
+            "if condition:\n        try:\n            pass\n        except Exception as p:\n            pass",
+        ] {
+            let source = format!(
+                "def f(condition=False, value=None):\n    import os as o\n    p = o\n    {}\n    return p.getenv('HOME', '')\n",
+                statement.replace('\n', "\n    ")
+            );
+            assert!(
+                !parse(&source).unwrap().root_node().has_error(),
+                "{statement}"
+            );
+            let (fns, _) = exports("scope.py", &source);
+            assert!(
+                fns[0]
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|reason| reason.contains("os.getenv")),
+                "{statement}: {fns:?}"
+            );
+            assert!(
+                scan(&source).risks.contains_key(&Risk::SharedState),
+                "{statement}"
+            );
+        }
+    }
+
+    #[test]
+    fn nested_class_bindings_do_not_flow_into_methods() {
+        let source = r#"import os as o
+env = object()
+class A:
+    env = o
+    class B:
+        def read(self):
+            return env.getenv("HOME", "")
+"#;
+        let tree = parse(source).unwrap();
+        let mut reads = Vec::new();
+        visit_imported_uses(tree.root_node(), source, HashMap::new(), |node, name| {
+            if node.kind() == "call" {
+                reads.push(name);
+            }
+        });
+        assert!(!reads.iter().any(|name| name == "os.getenv"), "{reads:?}");
+        assert!(!scan(source).risks.contains_key(&Risk::SharedState));
+    }
+
+    #[test]
+    fn plain_import_replaces_earlier_alias_in_both_orders() {
+        let cleared = r#"def hour() -> int:
+    import time as datetime
+    import datetime
+    return datetime.time().hour
+
+def control(x: int) -> int:
+    return x
+"#;
+        let (fns, _) = exports("scope.py", cleared);
+        assert_eq!(fns.len(), 2);
+        assert_eq!(fns.iter().find(|f| f.name == "hour").unwrap().blocker, None);
+        assert_eq!(
+            fns.iter().find(|f| f.name == "control").unwrap().blocker,
+            None
+        );
+        assert!(!scan(cleared).risks.contains_key(&Risk::ClockAndRandom));
+
+        let reversed = r#"def now() -> float:
+    import datetime
+    import time as datetime
+    return datetime.time()
+"#;
+        let (rev_fns, _) = exports("scope.py", reversed);
+        assert!(
+            rev_fns[0]
+                .blocker
+                .as_deref()
+                .is_some_and(|s| s.contains("time.time")),
+            "expected clock blocker: {rev_fns:?}"
+        );
+        assert!(scan(reversed).risks.contains_key(&Risk::ClockAndRandom));
+    }
+
+    #[test]
+    fn process_reads_reach_parentheses_spaces_and_copied_names() {
+        let source = r#"class Box:
+    def getenv(self, name: str, default: str) -> str:
+        return default
+
+def grouped() -> str:
+    import os as o
+    return (o.getenv)("HOME", "")
+
+def spaced() -> str:
+    import os as o
+    return o . getenv("HOME", "")
+
+def copied() -> str:
+    import os as o
+    p = o
+    return p.getenv("HOME", "")
+
+def cleared() -> str:
+    import os as o
+    p = o
+    p = Box()
+    return p.getenv("HOME", "")
+
+def method() -> str:
+    b = Box()
+    return b.getenv("HOME", "")
+
+def control(x: int) -> int:
+    return x
+"#;
+        let (fns, _) = exports("scope.py", source);
+        let blocker = |name: &str| {
+            fns.iter()
+                .find(|f| f.name == name)
+                .unwrap_or_else(|| panic!("{name}: {fns:?}"))
+                .blocker
+                .clone()
+        };
+        for name in ["grouped", "spaced", "copied"] {
+            let blocked = blocker(name).unwrap_or_default();
+            assert!(blocked.contains("os.getenv"), "{name}: {blocked}");
+        }
+        for name in ["cleared", "method", "control"] {
+            assert_eq!(blocker(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_module_level_copy_keeps_the_imported_reader() {
+        let source = r#"import os as o
+p = o
+
+def read() -> str:
+    return p.getenv("HOME", "")
+
+def control(x: int) -> int:
+    return x
+"#;
+        let (fns, _) = exports("scope.py", source);
+        let blocker = |name: &str| fns.iter().find(|f| f.name == name).unwrap().blocker.clone();
+        assert!(blocker("read").unwrap().contains("os.getenv"));
+        assert_eq!(blocker("control"), None);
+    }
+
+    #[test]
+    fn a_copy_inside_a_conditional_still_binds_the_name() {
+        let source = r#"def read(flag: bool) -> str:
+    import os as o
+    if flag:
+        p = o
+    return p.getenv("HOME", "")
+"#;
+        let (fns, _) = exports("scope.py", source);
+        assert!(
+            fns[0]
+                .blocker
+                .as_deref()
+                .is_some_and(|s| s.contains("os.getenv")),
+            "{fns:?}"
+        );
+    }
+
+    fn assert_platform_reader(source: &str, expected: bool) {
+        let facts = scan(source);
+        assert_eq!(facts.parse_errors, 0, "{source}");
+        assert_eq!(
+            facts.risks.contains_key(&Risk::SharedState),
+            expected,
+            "{source}"
+        );
+        let (functions, _) = exports("scope.py", source);
+        assert_eq!(
+            functions[0]
+                .blocker
+                .as_deref()
+                .is_some_and(|s| s.contains("platform.system")),
+            expected,
+            "{source}: {functions:?}"
+        );
+    }
+
+    #[test]
+    fn loop_body_reaches_the_bindings_from_prior_iterations() {
+        for (header, expected) in [
+            ("for _ in (0, 1)", true),
+            ("for _ in 0, 1", true),
+            ("for _ in 0,", false),
+            ("for _ in (0,)", false),
+            ("for _ in [*values]", true),
+            ("for _ in values", true),
+            ("while values", true),
+            ("for _ in [0]", false),
+            ("for _ in []", false),
+        ] {
+            let source = format!(
+                "def label(values):\n    from builtins import str as read\n    from platform import system as machine\n    {header}:\n        result = read()\n        read = machine\n    return result\n"
+            );
+            assert_platform_reader(&source, expected);
+        }
+        let source = r#"def label(values):
+    from builtins import str as read, str as later
+    from platform import system as machine
+    for item in values:
+        result = read()
+        read = later
+        later = machine
+    return result
+"#;
+        assert_platform_reader(source, true);
+        let empty = r#"def label(values):
+    from platform import system as read
+    for _ in values:
+        from builtins import str as read
+    return read()
+"#;
+        assert_platform_reader(empty, true);
+    }
+
+    #[test]
+    fn loop_alias_growth_converges_and_the_iterable_runs_once() {
+        let source = r#"def f():
+    import example as x
+    for item in rows():
+        x = x.first
+        x = x.last
+"#;
+        let mut iterables = 0;
+        let tree = parse(source).unwrap();
+        visit_imported_uses(tree.root_node(), source, HashMap::new(), |_, name| {
+            iterables += usize::from(name == "rows");
+        });
+        assert_eq!(iterables, 1);
+    }
+
+    #[test]
+    fn closure_captures_are_read_after_call_arguments() {
+        for (argument, expected) in [
+            ("current := machine", true),
+            ("machine", false),
+            ("(current := machine, current := str)", false),
+        ] {
+            let source = format!(
+                "def label():\n    from builtins import str as current\n    from platform import system as machine\n    def read(_):\n        return current()\n    return read({argument})\n"
+            );
+            assert_platform_reader(&source, expected);
+        }
+    }
+
+    #[test]
+    fn a_direct_call_does_not_hide_a_later_escaped_closure() {
+        let source = r#"def label():
+    def read():
+        return pf.system()
+    if False:
+        read()
+    import platform as pf
+    reader = read
+    return reader()
+"#;
+        assert_platform_reader(source, true);
+        let copied = source.replace(
+            "return reader()",
+            "value = reader()\n    import math as pf\n    return value",
+        );
+        assert_platform_reader(&copied, true);
+        let escaped = source.replace("reader = read\n    return reader()", "return [read][0]()");
+        assert_platform_reader(&escaped, true);
+        let direct_only = source.replace("reader = read\n    return reader()", "return ''");
+        assert_platform_reader(&direct_only, false);
     }
 
     #[test]
@@ -5316,6 +8282,251 @@ def nested_shadow() -> str:
         assert_eq!(shared, [6, 8, 13, 18]);
         let shadow = "from sys import argv\ndef f(argv: list[str]) -> str: return argv[0]\n";
         assert!(!scan(shadow).risks.contains_key(&Risk::SharedState));
+    }
+
+    #[test]
+    fn module_dictionary_subscript_writes_are_shared_state() {
+        for (source, expected) in [
+            ("REGISTRY: dict[str, str] = {}\n", &[][..]),
+            (
+                "REGISTRY: dict[str, str] = {}\ndef lookup(key: str) -> str:\n    return REGISTRY[key]\n",
+                &[][..],
+            ),
+            (
+                "REGISTRY: dict[str, str] = {}\ndef remember(REGISTRY: dict[str, str], key: str, value: str) -> str:\n    REGISTRY[key] = value\n    return key.upper()\n",
+                &[][..],
+            ),
+            (
+                "REGISTRY: dict[str, str] = {}\ndef remember(key: str, value: str) -> str:\n    REGISTRY: dict[str, str] = {}\n    REGISTRY[key] = value\n    return key.upper()\n",
+                &[][..],
+            ),
+            (
+                "REGISTRY: dict[str, str] = {}\ndef remember(key: str, value: str) -> str:\n    REGISTRY[key] = value\n    REGISTRY = {}\n    return key.upper()\n",
+                &[][..],
+            ),
+            (
+                "REGISTRY: dict[str, str] = {}\ndef outer(REGISTRY: dict[str, str]):\n    def remember(key: str, value: str) -> str:\n        REGISTRY[key] = value\n        return key.upper()\n    return remember\n",
+                &[][..],
+            ),
+            (
+                "REGISTRY: dict[str, str] = {}\ndef outer():\n    REGISTRY = {}\n    def remember(key: str, value: str) -> str:\n        REGISTRY[key] = value\n        return key.upper()\n    return remember\n",
+                &[][..],
+            ),
+            (
+                "REGISTRY = {}\ndef remember(key: str, value: str) -> str:\n    REGISTRY, other = {}, {}\n    REGISTRY[key] = value\n    return key.upper()\n",
+                &[][..],
+            ),
+            (
+                "REGISTRY = {}\ndef remember(key: str, value: str) -> str:\n    for REGISTRY in [{}]:\n        REGISTRY[key] = value\n    return key.upper()\n",
+                &[][..],
+            ),
+            (
+                "REGISTRY = {}\ndef remember(key: str, value: str) -> str:\n    from elsewhere import registry as REGISTRY\n    REGISTRY[key] = value\n    return key.upper()\n",
+                &[][..],
+            ),
+            (
+                "REGISTRY = {}\nclass Local:\n    REGISTRY = {}\n    REGISTRY['key'] = 'value'\n",
+                &[][..],
+            ),
+            (
+                "def remember(key: str, value: str) -> str:\n    REGISTRY = {}\n    REGISTRY[key] = value\n    return key.upper()\n",
+                &[][..],
+            ),
+            (
+                "COUNT = 0\ndef increment() -> int:\n    global COUNT\n    COUNT += 1\n    return COUNT\n",
+                &[3][..],
+            ),
+            (
+                "REGISTRY: dict[str, str] = {}\ndef remember(key: str, value: str) -> str:\n    REGISTRY[key] = value\n    return key.upper()\n",
+                &[3][..],
+            ),
+            (
+                "REGISTRY = {}\ndef remember(key: str, value: str) -> str:\n    REGISTRY[key] = value\n    REGISTRY[value] = key\n    return key.upper()\n",
+                &[3, 4][..],
+            ),
+            (
+                "REGISTRY: dict[str, str] = {}\ndef outer():\n    def remember(key: str, value: str) -> str:\n        REGISTRY[key] = value\n        return key.upper()\n    return remember\n",
+                &[4][..],
+            ),
+            (
+                "REGISTRY = {}\nclass Local:\n    REGISTRY = {}\n    def remember(self, key: str, value: str) -> str:\n        REGISTRY[key] = value\n        return key.upper()\n",
+                &[5][..],
+            ),
+        ] {
+            let facts = scan(source);
+            assert_eq!(facts.parse_errors, 0, "{source}");
+            assert_eq!(
+                facts
+                    .risks
+                    .get(&Risk::SharedState)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default(),
+                expected,
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn module_dictionary_match_captures_are_function_local() {
+        for (pattern, shared) in [
+            ("REGISTRY", false),
+            ("[REGISTRY]", false),
+            ("{'key': REGISTRY}", false),
+            ("{} as REGISTRY", false),
+            ("Box(REGISTRY)", false),
+            ("Kind.REGISTRY", true),
+            ("REGISTRY()", true),
+            ("Box(REGISTRY=other)", true),
+        ] {
+            let source = format!(
+                "REGISTRY = {{}}\ndef remember(value):\n    match value:\n        case {pattern}:\n            REGISTRY['key'] = 1\n"
+            );
+            let facts = scan(&source);
+            assert_eq!(facts.parse_errors, 0, "{source}");
+            assert_eq!(
+                facts.risks.get(&Risk::SharedState).map(Vec::as_slice),
+                shared.then_some(&[5][..]),
+                "{source}"
+            );
+        }
+        let source = "REGISTRY = {}\ndef remember(value):\n    REGISTRY['key'] = 1\n    match value:\n        case REGISTRY:\n            pass\n";
+        assert!(!scan(source).risks.contains_key(&Risk::SharedState));
+    }
+
+    #[test]
+    fn module_dictionary_class_bindings_follow_statement_order() {
+        let source = "REGISTRY = {}\nclass Local:\n    REGISTRY['before'] = 1\n    REGISTRY = {}\n    REGISTRY['after'] = 2\n    def remember(self):\n        REGISTRY['method'] = 3\n";
+        let facts = scan(source);
+        assert_eq!(facts.parse_errors, 0);
+        assert_eq!(
+            facts.risks.get(&Risk::SharedState).map(Vec::as_slice),
+            Some(&[3, 7][..])
+        );
+    }
+
+    #[test]
+    fn module_dictionary_direct_binding_regressions() {
+        let mut failures = Vec::new();
+        for (name, source, expected) in [
+            (
+                "relative import",
+                "REGISTRY = {}\ndef remember():\n    from .other import REGISTRY\n    REGISTRY['key'] = 1\n",
+                &[][..],
+            ),
+            (
+                "aliased relative import",
+                "REGISTRY = {}\ndef remember():\n    from .other import registry as REGISTRY\n    REGISTRY['key'] = 1\n",
+                &[][..],
+            ),
+            (
+                "import module is not a target",
+                "REGISTRY = {}\ndef remember():\n    from .REGISTRY import other\n    REGISTRY['key'] = 1\n",
+                &[4][..],
+            ),
+            (
+                "import original is not a target",
+                "REGISTRY = {}\ndef remember():\n    from .other import REGISTRY as other\n    REGISTRY['key'] = 1\n",
+                &[4][..],
+            ),
+            (
+                "parenthesized dictionary",
+                "REGISTRY = {}\ndef remember():\n    ((REGISTRY))['key'] = 1\n",
+                &[3][..],
+            ),
+            (
+                "tuple target",
+                "REGISTRY = {}\ndef remember():\n    REGISTRY['key'], other = 1, 2\n",
+                &[3][..],
+            ),
+            (
+                "nested unpacking target",
+                "REGISTRY = {}\ndef remember():\n    [other, ((REGISTRY)['key'], last)] = [1, (2, 3)]\n",
+                &[3][..],
+            ),
+            (
+                "nested subscript is not direct",
+                "REGISTRY = {}\ndef remember():\n    (REGISTRY['nested'])['key'] = 1\n",
+                &[][..],
+            ),
+            (
+                "conditional declaration",
+                "if True:\n    REGISTRY = {}\ndef remember():\n    REGISTRY['key'] = 1\n",
+                &[4][..],
+            ),
+            (
+                "try declaration",
+                "try:\n    REGISTRY = {}\nexcept Exception:\n    pass\ndef remember():\n    REGISTRY['key'] = 1\n",
+                &[6][..],
+            ),
+            (
+                "chained declaration",
+                "FIRST = REGISTRY = {}\ndef remember():\n    FIRST['key'] = 1\n    REGISTRY['key'] = 2\n",
+                &[3, 4][..],
+            ),
+            (
+                "non-module declarations",
+                "class Local:\n    REGISTRY = {}\ndef local():\n    OTHER = {}\ndef remember():\n    REGISTRY['key'] = 1\n    OTHER['key'] = 2\n",
+                &[][..],
+            ),
+            (
+                "nested class skips outer class",
+                "REGISTRY = {}\nclass Outer:\n    REGISTRY = {}\n    class Inner:\n        REGISTRY['key'] = 1\n",
+                &[5][..],
+            ),
+            (
+                "nested class keeps enclosing function",
+                "REGISTRY = {}\ndef outer():\n    REGISTRY = {}\n    class Outer:\n        class Inner:\n            REGISTRY['key'] = 1\n",
+                &[][..],
+            ),
+            (
+                "class annotation has no value",
+                "REGISTRY = {}\nclass Local:\n    REGISTRY: dict\n    REGISTRY['key'] = 1\n",
+                &[4][..],
+            ),
+            (
+                "function annotation is local",
+                "REGISTRY = {}\ndef remember():\n    REGISTRY: dict\n    REGISTRY['key'] = 1\n",
+                &[][..],
+            ),
+            (
+                "class deletion ends binding",
+                "REGISTRY = {}\nclass Local:\n    REGISTRY = {}\n    REGISTRY['local'] = 1\n    del REGISTRY\n    REGISTRY['module'] = 2\n    REGISTRY = {}\n    REGISTRY['local_again'] = 3\n",
+                &[6][..],
+            ),
+            (
+                "nested default walrus binds enclosing function",
+                "REGISTRY = {}\ndef remember():\n    def inner(value=(REGISTRY := {})):\n        pass\n    REGISTRY['key'] = 1\n",
+                &[][..],
+            ),
+            (
+                "lambda default walrus binds enclosing function",
+                "REGISTRY = {}\ndef remember():\n    inner = lambda value=(REGISTRY := {}): value\n    REGISTRY['key'] = 1\n",
+                &[][..],
+            ),
+            (
+                "nested default walrus binds class",
+                "REGISTRY = {}\nclass Local:\n    def inner(value=(REGISTRY := {})):\n        pass\n    REGISTRY['key'] = 1\n",
+                &[][..],
+            ),
+            (
+                "nested body walrus stays nested",
+                "REGISTRY = {}\ndef remember():\n    def inner():\n        return (REGISTRY := {})\n    REGISTRY['key'] = 1\n",
+                &[5][..],
+            ),
+        ] {
+            let facts = scan(source);
+            assert_eq!(facts.parse_errors, 0, "{name}: {source}");
+            let actual = facts
+                .risks
+                .get(&Risk::SharedState)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            if actual != expected {
+                failures.push(format!("{name}: expected {expected:?}, got {actual:?}"));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     #[test]
@@ -5878,6 +9089,59 @@ def nested_shadow() -> str:
     }
 
     #[test]
+    fn logging_warnings_follow_all_bindings_at_each_call() {
+        use super::super::effects::LOGS_THROUGH_LOGGING;
+        for (imports, call, warns) in [
+            (
+                "import json as api\nif flag: import logging as api",
+                "api.info('x')",
+                true,
+            ),
+            (
+                "import logging as api\nif flag: import json as api",
+                "api.info('x')",
+                true,
+            ),
+            (
+                "import json as api\nif flag: import logging as api\nimport json as api",
+                "api.info('x')",
+                false,
+            ),
+            (
+                "from json import loads as emit\nif flag: from logging import info as emit",
+                "emit('x')",
+                true,
+            ),
+            (
+                "import json as api",
+                "if flag: import logging as api\n    api.info('x')",
+                true,
+            ),
+            (
+                "",
+                "import logging as api\n    api.info('x')\n    import json as api",
+                true,
+            ),
+            (
+                "import logging as api",
+                "import json as api\n    api.info('x')",
+                false,
+            ),
+        ] {
+            let source = format!("{imports}\ndef sample():\n    {call}\n");
+            let (functions, _) = exports("logging.py", &source);
+            assert_eq!(
+                functions[0]
+                    .warnings
+                    .iter()
+                    .any(|w| w == LOGS_THROUGH_LOGGING),
+                warns,
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
     fn logging_and_warnings_are_ported_with_warnings() {
         use super::super::effects::{LOGS_THROUGH_LOGGING, PYTHON_WARNS};
         let source = "import logging\nimport warnings\nimport os\n\n\
@@ -5909,6 +9173,52 @@ def nested_shadow() -> str:
                 .is_some_and(|b| b.starts_with("reads the environment"))
         );
         assert!(get("plain").warnings.is_empty());
+    }
+
+    #[test]
+    fn logger_creation_uses_the_alias_at_initialization() {
+        for (setup, warns) in [
+            (
+                "import logging as lg\nlog = lg.getLogger()\nlg = None",
+                true,
+            ),
+            (
+                "from logging import getLogger as gl\nlog = gl()\ngl = None",
+                true,
+            ),
+            (
+                "import project as lg\nlog = lg.getLogger()\nimport logging as lg",
+                false,
+            ),
+            (
+                "import logging as lg\nlog = lg.getLogger()\nimport project as log",
+                false,
+            ),
+            (
+                "import logging as lg\nlog = lg.getLogger()\nfrom project import api as log",
+                false,
+            ),
+            (
+                "import logging as lg\nlog = lg.getLogger()\nimport project as lg",
+                true,
+            ),
+            (
+                "import logging as lg\nlog = lg.getLogger()\nlog = Project()",
+                false,
+            ),
+        ] {
+            let source =
+                format!("{setup}\ndef f(x: int) -> int:\n    log.info('x')\n    return x\n");
+            let (fns, _) = exports("logger.py", &source);
+            assert_eq!(
+                fns[0]
+                    .warnings
+                    .iter()
+                    .any(|w| w == super::super::effects::LOGS_THROUGH_LOGGING),
+                warns,
+                "{setup}"
+            );
+        }
     }
 
     #[test]
@@ -5971,6 +9281,24 @@ def nested_shadow() -> str:
         assert_eq!(get("a").warnings, [LOGS_THROUGH_LOGGING]);
         assert!(get("b").warnings.is_empty());
         assert_eq!(get("c").warnings, [PYTHON_WARNS, LOGS_THROUGH_LOGGING]);
+    }
+
+    #[test]
+    fn plain_nested_import_does_not_hide_closed_over_logger_use() {
+        use super::super::effects::LOGS_THROUGH_LOGGING;
+        let source = "def f():\n    import logging\n    log = logging.getLogger()\n\
+            \n    def inner():\n        import json\n        log.info('x')\n\
+            \n    inner()\n";
+        let (fns, _) = exports("conf.py", source);
+        assert_eq!(fns[0].warnings, [LOGS_THROUGH_LOGGING]);
+    }
+
+    #[test]
+    fn plain_nested_import_shadows_an_inherited_alias() {
+        let source = "def f():\n    import logging as json\n\
+            \n    def inner():\n        import json\n        json.info('not logging')\n";
+        let (fns, _) = exports("conf.py", source);
+        assert!(fns[0].warnings.is_empty());
     }
 
     #[test]

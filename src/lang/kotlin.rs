@@ -1243,7 +1243,11 @@ fn platform_imports(root: Node, source: &str) -> Vec<(String, String)> {
             .find(|n| n.kind() == "identifier")
             .map_or(member, |alias| text(*alias, source));
         let class = owner.rsplit('.').next().unwrap_or(owner);
-        let resolved = if class.starts_with(char::is_uppercase) {
+        let resolved = if matches!(path.as_str(), "java.util.Arrays" | "java.util.Collections")
+            || matches!(owner, "java.util.Arrays" | "java.util.Collections")
+        {
+            path.clone()
+        } else if class.starts_with(char::is_uppercase) {
             format!("{class}.{member}")
         } else {
             member.to_owned()
@@ -1269,7 +1273,24 @@ struct PlatformImports {
 
 impl PlatformImports {
     fn new(root: Node, source: &str) -> Self {
-        let names: HashMap<_, _> = platform_imports(root, source).into_iter().collect();
+        let mut names: HashMap<_, _> = platform_imports(root, source).into_iter().collect();
+        let mut helpers = super::effects::JdkHelpers::default();
+        for node in named_children(root) {
+            if node.kind() == "import" {
+                let spec = text(node, source)
+                    .trim_start_matches("import")
+                    .trim()
+                    .trim_end_matches(';');
+                if !spec.contains(" as ") {
+                    helpers.import(&spec.split_whitespace().collect::<String>());
+                }
+            } else if matches!(node.kind(), "class_declaration" | "object_declaration")
+                && let Some(name) = declared_name(node, source)
+            {
+                helpers.import(&format!("local.{name}"));
+            }
+        }
+        helpers.add_imports(&mut names);
         let shadows = if names.is_empty() {
             Vec::new()
         } else {
@@ -2152,6 +2173,67 @@ pub fn receiver(f: &ExportedFn) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn helper_aliases_and_receivers_can_share_jdk_class_names() {
+        for owner in ["Arrays", "Collections"] {
+            let src = format!(
+                "import java.util.*\nfun reset({owner}: MutableList<Int>) {{ {owner}.clear() }}"
+            );
+            assert_eq!(exports("M.kt", &src)[0].mutates, [owner]);
+        }
+        let src = "import java.util.Collections as Arrays\nfun run(xs: MutableList<Int>) { Arrays.reverse(xs) }";
+        assert_eq!(exports("M.kt", src)[0].mutates, ["xs"]);
+    }
+
+    #[test]
+    fn array_helpers_respect_imports_aliases_and_local_bindings() {
+        for (imports, call, expected) in [
+            ("import java.util.Arrays", "Arrays.parallelSort(xs!!)", true),
+            (
+                "import java.util.Arrays as Collections",
+                "Collections.parallelSort(xs)",
+                true,
+            ),
+            (
+                "import java.util.Arrays as Collections",
+                "val Collections = Other(); Collections.parallelSort(xs)",
+                false,
+            ),
+            ("import java.util.*", "Arrays.parallelSort(xs)", true),
+            (
+                "import java.util.Arrays as Tools",
+                "Tools.parallelSort(xs)",
+                true,
+            ),
+            (
+                "import java.util.Arrays.parallelSort as order",
+                "order(xs)",
+                true,
+            ),
+            ("import acme.Arrays", "Arrays.parallelSort(xs)", false),
+            (
+                "import acme.Arrays",
+                "java.util.Arrays.parallelSort(xs)",
+                true,
+            ),
+            (
+                "object Arrays { fun parallelSort(xs: IntArray) {} }",
+                "Arrays.parallelSort(xs)",
+                false,
+            ),
+            (
+                "import java.util.Arrays",
+                "val Arrays = Other(); Arrays.parallelSort(xs)",
+                false,
+            ),
+        ] {
+            let src = format!("{imports}\nfun run(xs: IntArray): Int {{ {call}; return xs[0] }}");
+            let methods = exports("M.kt", &src);
+            let method = methods.iter().find(|m| m.name == "run").unwrap();
+            assert_eq!(!method.mutates.is_empty(), expected, "{src}");
+        }
+    }
 
     #[test]
     fn same_file_typealiases_resolve_or_name_the_alias() {
