@@ -29,6 +29,8 @@
   without rewriting existing rules.
 - The profile report keeps separate porting advice for same-named functions
   at different source locations.
+- Recordings keep the matching input source even when a driver skips 256
+  or more calls to the same function.
 - Fixed `bench --batch-sweep` rejecting matching boolean results from generated
   N-API batches. The sweep now reads bytes 0 and 1 as false and true.
 - `coverage` now reads a Python `$int` marker as a number when binary64 holds

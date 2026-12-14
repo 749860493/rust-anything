@@ -6,6 +6,7 @@
 //! with the Rust result it gives and why; any other difference still fails, and so does an entry
 //! that no longer happens, so the list cannot outlive the differences it explains.
 
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -2636,10 +2637,13 @@ pub(crate) fn stamp_sources(
     if !inputs.iter().any(|c| c.get(FROM).is_some()) {
         return None;
     }
-    let ids: Vec<String> = inputs
-        .iter()
-        .map(|case| crate::fuzz::case_id_for_language(case, language))
-        .collect();
+    let mut indices: HashMap<String, VecDeque<usize>> = HashMap::new();
+    for (j, case) in inputs.iter().enumerate() {
+        indices
+            .entry(crate::fuzz::case_id_for_language(case, language))
+            .or_default()
+            .push_back(j);
+    }
     let name = |c: &Value| {
         c["fn"]
             .as_str()
@@ -2652,10 +2656,17 @@ pub(crate) fn stamp_sources(
         let mut stamped = None;
         if let Ok(case) = crate::harness::parse_deep(line) {
             let id = crate::fuzz::case_id_for_language(&case, language);
-            let end = (next + 256).min(inputs.len());
-            let at = (next..end).find(|&j| ids[j] == id).or_else(|| {
-                (next < inputs.len() && name(&inputs[next]) == name(&case)).then_some(next)
-            });
+            let at = indices
+                .get_mut(&id)
+                .and_then(|positions| {
+                    while positions.front().is_some_and(|&j| j < next) {
+                        positions.pop_front();
+                    }
+                    positions.pop_front()
+                })
+                .or_else(|| {
+                    (next < inputs.len() && name(&inputs[next]) == name(&case)).then_some(next)
+                });
             if let Some(j) = at {
                 next = j + 1;
                 stamped = inputs[j].get(FROM).map(|from| with_from(line, from));
@@ -4662,6 +4673,65 @@ mod source_tests {
             stamp_sources(text, &inputs[..1], crate::lang::Lang::Ts),
             None
         );
+    }
+
+    #[test]
+    fn sources_match_after_many_skipped_inputs_in_order() {
+        let mut inputs: Vec<Value> = (1..=257)
+            .map(|n| json!({ "fn": "f", "args": [n], "from": { "source": "inputs", "line": n } }))
+            .collect();
+        inputs.extend([
+            json!({ "fn": "f", "args": [257.0], "from": { "source": "inputs", "line": 258 } }),
+            json!({ "fn": "f", "args": [257], "from": { "source": "inputs", "line": 259 } }),
+            json!({ "fn": "g", "args": [1], "from": { "source": "inputs", "line": 260 } }),
+            json!({ "fn": "f", "args": [400], "from": { "source": "inputs", "line": 261 } }),
+            json!({ "class": "C", "ctor": [1], "calls": [], "from": { "source": "inputs", "line": 262 } }),
+            json!({ "fn": "h", "args": [1] }),
+            json!({ "fn": "i", "args": [1], "from": { "source": "inputs", "line": 264 } }),
+        ]);
+        let text = concat!(
+            "not json\n",
+            "{\"fn\":\"unknown\",\"args\":[]}\n",
+            "{\"fn\":\"f\",\"args\":[257],\"ok\":257}\n",
+            "{\"fn\":\"f\",\"args\":[257],\"ok\":257}\n",
+            "{\"fn\":\"g\",\"args\":[1],\"ok\":1}\n",
+            "{\"fn\":\"f\",\"args\":[257],\"ok\":257}\n",
+            "{\"fn\":\"f\",\"args\":[1],\"ok\":1}\n",
+            "{\"class\":\"C\",\"ctor\":[9],\"calls\":[]}\n",
+            "{\"fn\":\"h\",\"args\":[1],\"ok\":1}\n",
+            "{\"fn\":\"i\",\"args\":[1],\"ok\":1}\n",
+            "{\"fn\":\"f\",\"args\":[257],\"ok\":257}\n",
+        );
+        for (language, second) in [
+            (crate::lang::Lang::Ts, 258),
+            (crate::lang::Lang::Python, 259),
+        ] {
+            let lines = [
+                None,
+                None,
+                Some(257),
+                Some(second),
+                Some(260),
+                Some(261),
+                None,
+                Some(262),
+                None,
+                Some(264),
+                None,
+            ];
+            let expected: String = text
+                .lines()
+                .zip(lines)
+                .map(|(line, source)| {
+                    let stamped = match source {
+                        Some(n) => with_from(line, &json!({ "source": "inputs", "line": n })),
+                        None => line.to_string(),
+                    };
+                    format!("{stamped}\n")
+                })
+                .collect();
+            assert_eq!(stamp_sources(text, &inputs, language).unwrap(), expected);
+        }
     }
 
     #[test]
