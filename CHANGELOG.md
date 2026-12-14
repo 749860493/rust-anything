@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `rules --add` can append to a UTF-16 `RULES.md` with a byte order mark
+  without rewriting existing rules.
 - Fixed `bench --batch-sweep` rejecting matching boolean results from generated
   N-API batches. The sweep now reads bytes 0 and 1 as false and true.
 
