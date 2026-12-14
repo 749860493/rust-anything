@@ -646,13 +646,16 @@ fn original_bytes(file: &Path) -> Option<Vec<u8>> {
 
 /// UTF-8 source of `file` as the original wrote it, without any `enable` block.
 pub(crate) fn original_text(file: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(file).ok()?;
+    // The reader `analyze` and `bridge` give a source: UTF-8, then a UTF-16 byte-order mark,
+    // then lossily. Read as strict UTF-8, a source that `analyze` reads fine gave `None` here,
+    // and both callers take `None` for "the file is not there".
+    let (text, _) = crate::analyze::read_source(file)?;
     Some(strip_enable_blocks(text))
 }
 
 /// Like `original_text`, plus the number of lines removed by stripping `enable` blocks.
 pub(crate) fn original_text_with_shift(file: &Path) -> Option<(String, usize)> {
-    let raw = std::fs::read_to_string(file).ok()?;
+    let (raw, _) = crate::analyze::read_source(file)?;
     let raw_lines = raw.lines().count();
     let orig = strip_enable_blocks(raw);
     let shift = raw_lines.saturating_sub(orig.lines().count());
@@ -3286,6 +3289,51 @@ mod tests {
         let found = known_diffs(&dir).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(found.is_empty());
+    }
+
+    /// The reader the rest of the tool reads a source with: `analyze` finds the unit with
+    /// `read_source`, which decodes UTF-16 (a Windows editor's byte-order mark) and, failing
+    /// that, lossily, and `bridge` types the file it was given with it. `original_text` read the
+    /// same file as strict UTF-8, so a file `analyze` had just typed gave the type cache nothing
+    /// and the port lost the type it imports without a word.
+    #[test]
+    fn a_source_read_source_can_read_is_read_here_too() {
+        let dir = crate::app::temp_dir("recording-original-text").unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let unit = "import { Point } from './types'\nexport function f(p: Point): number {\n  return p.x\n}\n";
+        let types = "export interface Point { x: number }\n";
+        std::fs::write(dir.join("src/f.ts"), unit).unwrap();
+        // `Out-File` in Windows PowerShell 5 writes UTF-16 LE with a byte-order mark.
+        let mut utf16 = vec![0xff, 0xfe];
+        utf16.extend(types.encode_utf16().flat_map(u16::to_le_bytes));
+        std::fs::write(dir.join("src/types.ts"), &utf16).unwrap();
+        let (shared, _) = crate::analyze::read_source(&dir.join("src/types.ts")).unwrap();
+        assert_eq!(
+            shared, types,
+            "the reader the rest of the tool uses reads it"
+        );
+        let text = original_text(&dir.join("src/types.ts"));
+        let shifted = original_text_with_shift(&dir.join("src/types.ts"));
+        let names: Vec<String> = crate::bridge::types_in_scope(&dir, "src/f.ts", unit)
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            text.as_deref(),
+            Some(types),
+            "a source read_source reads must be read here too"
+        );
+        assert_eq!(
+            shifted,
+            Some((types.to_string(), 0)),
+            "and with the same line numbers"
+        );
+        assert_eq!(
+            names,
+            ["Point"],
+            "the type the port takes from an imported file"
+        );
     }
 }
 
