@@ -2,7 +2,7 @@ import { proSkills } from '../../lib/proSkills'
 import Navbar from '../../components/site/Navbar' with { island: 'load' }
 import WaitlistForm from '../../components/pro/WaitlistForm' with { island: 'visible' }
 import Pricing from '../../components/pro/Pricing' with { island: 'load' }
-import { PRO, PORTAL_URL } from '../../lib/pro'
+import { PORTAL_URL } from '../../lib/pro'
 import LookupDemo from '../../components/pro/LookupDemo'
 import CheckoutExample from '../../components/pro/CheckoutExample'
 import SkillCatalog from '../../components/pro/SkillCatalog'
@@ -21,49 +21,31 @@ export default function Pro() {
       <header className="sticky top-0 z-50 border-b border-line bg-bg/85 backdrop-blur-md">
         <Navbar currentPath="/pro" locale={LOCALE} ui={m.ui} nav={localizedNav(LOCALE)} />
       </header>
-      <div className="px-5 pt-10 pb-16 sm:px-8 sm:pt-16">
+      <div className="px-5 pt-7 pb-16 sm:px-8 sm:pt-12">
         <main id="main-content" className="mx-auto max-w-6xl outline-none" tabIndex={-1}>
-          <div className="grid items-start gap-9 lg:grid-cols-[1.05fr_1fr] lg:gap-14">
+          <Pricing />
+          <div className="mt-12 grid items-start gap-7 border-t border-line pt-10 lg:grid-cols-[1fr_1.1fr] lg:gap-14">
             <div>
-              <p className="font-mono text-sm font-medium text-rust">Rust Anything Pro</p>
-              <h1 className="mt-4 max-w-xl font-display text-4xl leading-[1.07] font-semibold tracking-[-0.035em] text-balance sm:text-5xl lg:text-[3.5rem]">
-                Catch behavior changes in a Rust rewrite.
-              </h1>
-              <p className="mt-5 max-w-xl text-lg leading-relaxed text-muted">
-                Give your coding agent {proSkills.length} migration skills, Rust crate recommendations and porting recipes.
+              <h2 className="max-w-md font-display text-3xl leading-tight font-semibold tracking-tight text-balance sm:text-4xl">
+                Catch behavior changes in a Rust rewrite
+              </h2>
+              <p className="mt-4 max-w-xl text-base leading-relaxed text-muted">
+                Give your coding agent crate recommendations, porting recipes and {proSkills.length} migration skills.
                 Find missing test cases, check which backend ran and audit benchmark results before sharing a migration report.
+              </p>
+              <p className="mt-4 max-w-xl leading-relaxed text-muted">
+                For example, Axios and Reqwest handle HTTP errors differently. See which responses change after
+                applying the suggested fix and how to test the result locally.
               </p>
               <div className="mt-5 flex flex-wrap gap-x-6 gap-y-2 text-[15px] font-medium">
                 <a href="#skills" className={link}>Explore all {proSkills.length} skills</a>
                 <a href="#case-study" className={link}>See the checkout case study</a>
               </div>
-              <div className="mt-7 flex flex-wrap items-center gap-x-5 gap-y-4">
-                <a
-                  href="#pricing-title"
-                  className="rounded-md bg-rust px-5 py-3 font-semibold text-white hover:underline dark:text-[#160a04]"
-                >
-                  Compare plans
-                </a>
-                <span className="text-sm text-muted">
-                  Pro costs ${PRO.monthly}/month or ${PRO.yearly}/year.
-                </span>
-              </div>
-              <p className="mt-5 text-sm text-muted">
-                Verification is free with the{' '}
-                <a className={link} href="/docs/introduction/quick-start">
-                  open-source CLI
-                </a>
-                . Already subscribed?{' '}
-                <a href="/pro/setup" className={link}>
-                  Set up Pro
-                </a>
-              </p>
             </div>
             <LookupDemo />
           </div>
           <CheckoutExample />
           <SkillCatalog />
-          <Pricing />
           <div className="mt-12 grid items-start gap-x-16 border-t border-line lg:grid-cols-[1.8fr_1fr]">
             <Faq />
             <div className="mt-12 space-y-8 text-[15px] leading-relaxed text-muted">
