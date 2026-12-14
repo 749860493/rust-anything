@@ -116,11 +116,17 @@ pub fn port_version(crate_dir: &Path) -> String {
     // A path dependency may include a module outside src/ via #[path].
     // Include every extra Rust file the size guard would otherwise exempt.
     // Preserve existing file order for ordinary crates and linked sources.
-    let covered: std::collections::HashSet<_> = files.iter().cloned().collect();
+    let mut extra = crate::gate::source_rs(crate_dir);
+    // Cargo can disable or replace build.rs. Apply the same rule as the
+    // freshness check, including explicit targets and custom entry files.
+    if let Ok(manifest) = crate::gate::cargo_manifest(crate_dir) {
+        let _ = crate::gate::cargo_sources(crate_dir, manifest.as_ref(), &mut extra);
+    }
+    let mut covered: std::collections::HashSet<_> = files.iter().cloned().collect();
     files.extend(
-        crate::gate::source_rs(crate_dir)
+        extra
             .into_iter()
-            .filter(|p| !covered.contains(p)),
+            .filter(|p| covered.insert(p.clone()) && p.is_file()),
     );
     files.extend(
         INPUTS

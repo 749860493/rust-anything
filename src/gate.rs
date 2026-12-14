@@ -5248,7 +5248,9 @@ mod tests {
         }
         manifest("build=false");
         let original = id().unwrap();
+        let stamp = crate::state::port_version(root);
         fs::write(&default, "include!(").unwrap();
+        assert_eq!(crate::state::port_version(root), stamp);
         assert_eq!(id().unwrap(), original);
         assert!(inspect().is_ok());
         fs::write(
@@ -5258,6 +5260,15 @@ mod tests {
         .unwrap();
         fs::write(root.join("table"), "one").unwrap();
         manifest("build='compile.in'");
+        let stamp = crate::state::port_version(root);
+        fs::write(&default, "fn main() {}").unwrap();
+        assert_eq!(crate::state::port_version(root), stamp);
+        fs::write(
+            root.join("compile.in"),
+            r#"fn main(){println!("{}",include_str!("table"));}"#,
+        )
+        .unwrap();
+        assert_ne!(crate::state::port_version(root), stamp);
         let original = id().unwrap();
         fs::write(root.join("table"), "two").unwrap();
         assert_ne!(original, id().unwrap());
