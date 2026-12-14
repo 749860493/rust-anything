@@ -930,12 +930,18 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
             helpers.import(&format!("local.{}", text(name, source)));
         }
     }
+    let mut owners = HashMap::new();
+    helpers.add_imports(&mut owners);
     let mut out = Vec::new();
     for node in named_children(tree.root_node()) {
         visit_type(
             path,
             source,
-            (package.as_deref(), &imports, &helpers),
+            JavaFile {
+                package: package.as_deref(),
+                imports: &imports,
+                helpers: &owners,
+            },
             node,
             &mut Vec::new(),
             false,
@@ -995,16 +1001,27 @@ struct FieldScope {
     stateful: HashSet<String>,
 }
 
+#[derive(Clone, Copy)]
+struct JavaFile<'a> {
+    package: Option<&'a str>,
+    imports: &'a [(String, bool)],
+    helpers: &'a HashMap<String, String>,
+}
+
 fn visit_type(
     path: &str,
     source: &str,
-    file: (Option<&str>, &[(String, bool)], &super::effects::JdkHelpers),
+    file: JavaFile<'_>,
     node: Node<'_>,
     scopes: &mut Vec<FieldScope>,
     implicit_public: bool,
     out: &mut Vec<ExportedFn>,
 ) {
-    let (package, imports, helpers) = file;
+    let JavaFile {
+        package,
+        imports,
+        helpers,
+    } = file;
     if !matches!(
         node.kind(),
         "class_declaration" | "record_declaration" | "interface_declaration" | "enum_declaration"
@@ -1196,13 +1213,13 @@ fn visit_type(
             });
         }
         let code = text(method, source);
-        let mut locals = None;
-        let observed = helpers.for_observation(code, |owner, offset| {
-            scopes
+        let locals = std::cell::OnceCell::new();
+        let observed = super::effects::expand_visible_aliases(code, helpers, |owner, offset| {
+            !scopes
                 .iter()
                 .any(|s| s.declared.contains(owner) || s.nested_types.contains(owner))
-                || locals
-                    .get_or_insert_with(|| java_locals(method, source))
+                && !locals
+                    .get_or_init(|| java_locals(method, source))
                     .iter()
                     .any(|(name, scope)| {
                         *name == owner && scope.contains(&(method.start_byte() + offset))
@@ -2494,6 +2511,16 @@ import com.acme.BigDecimal;
         assert_eq!(artifact.as_deref(), Some("prefixed-app"));
         assert_eq!(deps, ["org.slf4j:slf4j-api"]);
         assert!(dev.is_empty());
+    }
+
+    #[test]
+    fn helper_names_can_also_be_mutable_java_parameters() {
+        for owner in ["Arrays", "Collections"] {
+            let src = format!(
+                "import java.util.*; public class M {{ public static void reset(java.util.List<Integer> {owner}) {{ {owner}.clear(); }} }}"
+            );
+            assert_eq!(exports("M.java", &src)[0].mutates, [owner]);
+        }
     }
 
     #[test]

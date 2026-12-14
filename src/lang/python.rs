@@ -400,6 +400,8 @@ const READ_BY_NAME: &[(&str, &str)] = &[
     ("locale", "getdefaultlocale"),
     ("locale", "localeconv"),
     ("locale", "nl_langinfo"),
+    ("datetime", "datetime"),
+    ("datetime", "date"),
     ("time", "tzname"),
     ("time", "timezone"),
     ("time", "altzone"),
@@ -1136,15 +1138,17 @@ fn module_container<'s>(
         // Nested scopes do not capture the class namespace.
         .filter(|(depth, scope)| *depth == 0 || scope.kind() != "class_definition")
         .find_map(|(_, scope)| {
-            if scope.kind() == "class_definition" {
-                return class_name_is_bound(scope, target, name, source).then_some(false);
-            }
             match bindings
                 .entry((scope.id(), name))
                 .or_insert_with(|| scope_container_binding(scope, name, source))
             {
-                ContainerBinding::Local => Some(false),
+                // A class-level global bypasses its namespace, even after
+                // assignment. Only ordinary class bindings depend on order.
                 ContainerBinding::Global => Some(true),
+                _ if scope.kind() == "class_definition" => {
+                    class_name_is_bound(scope, target, name, source).then_some(false)
+                }
+                ContainerBinding::Local => Some(false),
                 ContainerBinding::Outer => None,
             }
         })
@@ -3004,7 +3008,16 @@ fn definition_effects(root: Node, source: &str) -> (Vec<String>, HashMap<usize, 
         if node.kind() == "call" && matches!(resolved.as_str(), "logging.getLogger" | "getLogger") {
             initializers.insert(node.id());
         }
-        if let Some(reason) = machine_read_reason(node, &resolved) {
+        // A default or class attribute captures the value at definition
+        // time, regardless of how many arguments a later call supplies.
+        let read = machine_read_reason(node, &resolved).or_else(|| {
+            (node.kind() == "call" && super::effects::python_clock_read(&resolved)).then(|| {
+                format!(
+                    "reads the clock or randomness (`{resolved}`) when the definition is evaluated"
+                )
+            })
+        });
+        if let Some(reason) = read {
             let mut initializer = false;
             for parent in std::iter::successors(node.parent(), |n| n.parent()) {
                 match parent.kind() {
@@ -3111,6 +3124,14 @@ fn function_warnings(
     }
     let mut found = [false; 2];
     for &scope in &scopes {
+        if loggers.is_empty()
+            && !text(scope, source).contains("getLogger")
+            && !visible[&scope.id()]
+                .values()
+                .any(|v| v == "logging.getLogger")
+        {
+            continue;
+        }
         let mut code = text(scope, source).as_bytes().to_vec();
         for inner in scopes.iter().filter(|i| i.id() != scope.id()) {
             let (from, to) = (inner.start_byte(), inner.end_byte());
@@ -3123,28 +3144,27 @@ fn function_warnings(
             }
         }
         let code = String::from_utf8(code).unwrap_or_default();
-        for w in super::effects::port_warnings(
+        found[1] |= super::effects::port_warnings(
             super::Lang::Python,
             &code,
             loggers,
             &visible[&scope.id()],
-        ) {
-            found[usize::from(w != super::effects::PYTHON_WARNS)] = true;
+        )
+        .iter()
+        .any(|warning| warning == super::effects::LOGS_THROUGH_LOGGING);
+    }
+    // A logger object may come from getLogger rather than a module import.
+    // Keep that evidence from the text pass. For imported calls check every
+    // path reaching the call, including conditional imports and later resets.
+    visit_imported_uses(definition, source, module_aliases.clone(), |node, name| {
+        if node.kind() != "call" {
+            return;
         }
-    }
-    // A later import must not suppress a warning emitted before it.
-    if text(definition, source).contains("warn")
-        || module_aliases
-            .values()
-            .flatten()
-            .any(|name| name.starts_with("warnings."))
-    {
-        found[0] = false;
-        visit_imported_uses(definition, source, module_aliases.clone(), |node, name| {
-            found[0] |= node.kind() == "call"
-                && matches!(name.as_str(), "warnings.warn" | "warnings.warn_explicit");
-        });
-    }
+        found[0] |= matches!(name.as_str(), "warnings.warn" | "warnings.warn_explicit");
+        found[1] |= name
+            .strip_prefix("logging.")
+            .is_some_and(|method| super::effects::PYTHON_LOG_METHODS.contains(&method));
+    });
     // The order `port_warnings` gives.
     [
         (found[0], super::effects::PYTHON_WARNS),
@@ -3611,7 +3631,9 @@ fn walk_imported_uses(
                     let iterable = node.child_by_field_name("right");
                     let remaining = iterable
                         .map(unwrap_parens)
-                        .filter(|items| matches!(items.kind(), "list" | "tuple"))
+                        .filter(|items| {
+                            matches!(items.kind(), "list" | "tuple" | "expression_list")
+                        })
                         .and_then(|items| {
                             let values = named_children(items);
                             (!values.iter().any(|v| v.kind().contains("splat")))
@@ -6520,6 +6542,39 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
     }
 
     #[test]
+    fn class_global_overrides_an_earlier_container_assignment() {
+        for (declaration, shared) in [
+            ("global _cache", true),
+            ("pass", false),
+            ("global other", false),
+            ("def probe(self): global _cache", false),
+        ] {
+            let source = format!(
+                "_cache = []\nclass Store:\n    {declaration}\n    _cache = []\n    _cache.append(1)\n"
+            );
+            let facts = scan(&source);
+            assert_eq!(facts.parse_errors, 0, "{source}");
+            assert_eq!(
+                facts
+                    .risks
+                    .get(&Risk::SharedState)
+                    .is_some_and(|lines| lines.contains(&5)),
+                shared,
+                "{source}"
+            );
+            let (_, classes) = exports("scope.py", &source);
+            assert_eq!(
+                classes[0]
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|s| s.contains("_cache")),
+                shared,
+                "{classes:?}"
+            );
+        }
+    }
+
+    #[test]
     fn global_augmented_assignments_block_class_exports() {
         for method in ["__init__", "extend"] {
             for (declaration, shared) in [("global CACHE", true), ("CACHE = []", false)] {
@@ -7036,6 +7091,77 @@ class Construct:
                 } else {
                     assert_eq!(reason, None, "{source}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn definition_time_clocks_block_even_when_the_caller_supplies_arguments() {
+        let source = r#"import time as t
+def stamp(x: int, at: float = t.time()) -> float: return at
+class Initializer:
+    _stamp = t.time()
+    def read(self) -> float: return self._stamp
+class Method:
+    def read(self, at: float = t.time()) -> float: return at
+class Constructor:
+    def __init__(self, at: float = t.time()):
+        self._stamp = at
+    def read(self) -> float: return self._stamp
+t = Project()
+"#;
+        let (functions, classes) = exports("stamps.py", source);
+        assert_eq!(classes.len(), 3);
+        for reason in std::iter::once(functions[0].blocker.clone()).chain(
+            classes
+                .iter()
+                .map(|c| crate::bridge::class_reason(c, &[], false)),
+        ) {
+            assert!(
+                reason
+                    .as_deref()
+                    .is_some_and(|r| r.contains("time.time") && !r.contains("takes nothing")),
+                "{reason:?}"
+            );
+        }
+        let own = source.replace("import time as t", "t = Project()");
+        let (functions, classes) = exports("stamps.py", &own);
+        assert_eq!(functions[0].blocker, None);
+        assert!(
+            classes
+                .iter()
+                .all(|c| crate::bridge::class_reason(c, &[], false).is_none())
+        );
+    }
+
+    #[test]
+    fn wildcard_datetime_imports_track_clock_classes_until_rebound() {
+        for (class, call) in [
+            ("datetime", "now"),
+            ("datetime", "today"),
+            ("date", "today"),
+        ] {
+            for (setup, blocked) in [
+                ("from datetime import *\n".to_owned(), true),
+                (
+                    format!("from datetime import *\n{class} = Project()\n"),
+                    false,
+                ),
+            ] {
+                let source =
+                    format!("{setup}def stamp() -> str: return {class}.{call}().isoformat()\n");
+                assert_eq!(
+                    scan(&source).risks.contains_key(&Risk::ClockAndRandom),
+                    blocked,
+                    "{source}"
+                );
+                let (functions, _) = exports("stamps.py", &source);
+                let reason = functions[0].blocker.as_deref();
+                assert_eq!(
+                    reason.is_some_and(|r| r.contains("clock")),
+                    blocked,
+                    "{source}: {reason:?}"
+                );
             }
         }
     }
@@ -7983,6 +8109,10 @@ def control(x: int) -> int:
     fn loop_body_reaches_the_bindings_from_prior_iterations() {
         for (header, expected) in [
             ("for _ in (0, 1)", true),
+            ("for _ in 0, 1", true),
+            ("for _ in 0,", false),
+            ("for _ in (0,)", false),
+            ("for _ in [*values]", true),
             ("for _ in values", true),
             ("while values", true),
             ("for _ in [0]", false),
@@ -8956,6 +9086,59 @@ def nested_shadow() -> str:
                 ("neg_big", "unknown", Some("-99999999999999999999")),
             ]
         );
+    }
+
+    #[test]
+    fn logging_warnings_follow_all_bindings_at_each_call() {
+        use super::super::effects::LOGS_THROUGH_LOGGING;
+        for (imports, call, warns) in [
+            (
+                "import json as api\nif flag: import logging as api",
+                "api.info('x')",
+                true,
+            ),
+            (
+                "import logging as api\nif flag: import json as api",
+                "api.info('x')",
+                true,
+            ),
+            (
+                "import json as api\nif flag: import logging as api\nimport json as api",
+                "api.info('x')",
+                false,
+            ),
+            (
+                "from json import loads as emit\nif flag: from logging import info as emit",
+                "emit('x')",
+                true,
+            ),
+            (
+                "import json as api",
+                "if flag: import logging as api\n    api.info('x')",
+                true,
+            ),
+            (
+                "",
+                "import logging as api\n    api.info('x')\n    import json as api",
+                true,
+            ),
+            (
+                "import logging as api",
+                "import json as api\n    api.info('x')",
+                false,
+            ),
+        ] {
+            let source = format!("{imports}\ndef sample():\n    {call}\n");
+            let (functions, _) = exports("logging.py", &source);
+            assert_eq!(
+                functions[0]
+                    .warnings
+                    .iter()
+                    .any(|w| w == LOGS_THROUGH_LOGGING),
+                warns,
+                "{source}"
+            );
+        }
     }
 
     #[test]

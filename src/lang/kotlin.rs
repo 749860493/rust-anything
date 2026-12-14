@@ -1243,7 +1243,11 @@ fn platform_imports(root: Node, source: &str) -> Vec<(String, String)> {
             .find(|n| n.kind() == "identifier")
             .map_or(member, |alias| text(*alias, source));
         let class = owner.rsplit('.').next().unwrap_or(owner);
-        let resolved = if class.starts_with(char::is_uppercase) {
+        let resolved = if matches!(path.as_str(), "java.util.Arrays" | "java.util.Collections")
+            || matches!(owner, "java.util.Arrays" | "java.util.Collections")
+        {
+            path.clone()
+        } else if class.starts_with(char::is_uppercase) {
             format!("{class}.{member}")
         } else {
             member.to_owned()
@@ -1263,14 +1267,13 @@ pub(super) fn platform_import_aliases(source: &str) -> Vec<(String, String)> {
 /// Resolve aliases at their use site. The same binding check drives file
 /// risks, per-export effects and the qualified dependency graph.
 struct PlatformImports {
-    helpers: super::effects::JdkHelpers,
     names: HashMap<String, String>,
     shadows: Vec<(String, std::ops::Range<usize>)>,
 }
 
 impl PlatformImports {
     fn new(root: Node, source: &str) -> Self {
-        let names: HashMap<_, _> = platform_imports(root, source).into_iter().collect();
+        let mut names: HashMap<_, _> = platform_imports(root, source).into_iter().collect();
         let mut helpers = super::effects::JdkHelpers::default();
         for node in named_children(root) {
             if node.kind() == "import" {
@@ -1287,23 +1290,16 @@ impl PlatformImports {
                 helpers.import(&format!("local.{name}"));
             }
         }
-        let shadows =
-            if names.is_empty() && !source.contains("Arrays") && !source.contains("Collections") {
-                Vec::new()
-            } else {
-                local_bindings(root, source)
-                    .into_iter()
-                    .filter(|(name, _)| {
-                        names.contains_key(name)
-                            || matches!(name.as_str(), "Arrays" | "Collections")
-                    })
-                    .collect()
-            };
-        Self {
-            names,
-            shadows,
-            helpers,
-        }
+        helpers.add_imports(&mut names);
+        let shadows = if names.is_empty() {
+            Vec::new()
+        } else {
+            local_bindings(root, source)
+                .into_iter()
+                .filter(|(name, _)| names.contains_key(name))
+                .collect()
+        };
+        Self { names, shadows }
     }
     fn visible(&self, name: &str, at: usize) -> bool {
         !self
@@ -1842,13 +1838,9 @@ fn collect(
             scope.as_deref(),
         );
         let mut dependencies = calls(function, source, ctx.imports);
-        let raw = ctx
+        let mut code = ctx
             .imports
-            .helpers
-            .for_observation(text(function, source), |name, offset| {
-                !ctx.imports.visible(name, function.start_byte() + offset)
-            });
-        let mut code = ctx.imports.expand(&raw, function.start_byte());
+            .expand(text(function, source), function.start_byte());
         // A getter has its own scope. A mutation of a getter local must never
         // be reported as a write to a same-named argument of its caller.
         let (mutates, mut prints) =
@@ -2183,9 +2175,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn helper_aliases_and_receivers_can_share_jdk_class_names() {
+        for owner in ["Arrays", "Collections"] {
+            let src = format!(
+                "import java.util.*\nfun reset({owner}: MutableList<Int>) {{ {owner}.clear() }}"
+            );
+            assert_eq!(exports("M.kt", &src)[0].mutates, [owner]);
+        }
+        let src = "import java.util.Collections as Arrays\nfun run(xs: MutableList<Int>) { Arrays.reverse(xs) }";
+        assert_eq!(exports("M.kt", src)[0].mutates, ["xs"]);
+    }
+
+    #[test]
     fn array_helpers_respect_imports_aliases_and_local_bindings() {
         for (imports, call, expected) in [
             ("import java.util.Arrays", "Arrays.parallelSort(xs!!)", true),
+            (
+                "import java.util.Arrays as Collections",
+                "Collections.parallelSort(xs)",
+                true,
+            ),
+            (
+                "import java.util.Arrays as Collections",
+                "val Collections = Other(); Collections.parallelSort(xs)",
+                false,
+            ),
             ("import java.util.*", "Arrays.parallelSort(xs)", true),
             (
                 "import java.util.Arrays as Tools",

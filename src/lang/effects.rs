@@ -1662,7 +1662,7 @@ fn after_brackets(s: &str) -> Option<&str> {
 
 /// The parameter whose object `code` changes in place, if any.
 fn mutated_param(lang: Lang, params: &[&str], code: &str) -> Option<String> {
-    mutation(lang, params, code, false)
+    mutation(lang, params, code, false, false)
 }
 
 /// A JS rest binding owns a shallow copy. Only a second access can reach a
@@ -1701,29 +1701,17 @@ impl JdkHelpers {
         }
     }
 
-    // Preserve byte positions for alias resolution. Never mask a qualified
-    // call, which the matcher already checks against the java.util prefix.
-    pub(super) fn for_observation<'a>(
-        &self,
-        code: &'a str,
-        mut shadowed: impl FnMut(&str, usize) -> bool,
-    ) -> std::borrow::Cow<'a, str> {
-        let mut out = std::borrow::Cow::Borrowed(code);
+    // Qualify imported owners only. Receiver mutations such as
+    // Collections.clear() still need the original parameter name, even
+    // when it shadows an imported helper. Explicit aliases take precedence.
+    pub(super) fn add_imports(&self, names: &mut HashMap<String, String>) {
         for owner in ["Arrays", "Collections"] {
-            let imported = self.owners.get(owner).copied().unwrap_or(self.wildcard);
-            for (at, _) in code.match_indices(owner) {
-                if code[..at].trim_end().ends_with('.')
-                    || code[..at].ends_with(is_ident)
-                    || !code[at + owner.len()..].trim_start().starts_with('.')
-                    || (imported && !shadowed(owner, at))
-                {
-                    continue;
-                }
-                out.to_mut()
-                    .replace_range(at..at + owner.len(), &" ".repeat(owner.len()));
+            if self.owners.get(owner).copied().unwrap_or(self.wildcard) {
+                names
+                    .entry(owner.to_owned())
+                    .or_insert_with(|| format!("java.util.{owner}"));
             }
         }
-        out
     }
 }
 
@@ -1765,7 +1753,13 @@ fn jvm_mutation_target(lang: Lang, args: &str) -> Option<&str> {
     }
 }
 
-fn mutation(lang: Lang, params: &[&str], code: &str, rest_copy: bool) -> Option<String> {
+fn mutation(
+    lang: Lang,
+    params: &[&str],
+    code: &str,
+    rest_copy: bool,
+    qualified_helpers: bool,
+) -> Option<String> {
     let sigil = matches!(lang, Lang::Php | Lang::Powershell);
     let fold = lang == Lang::Powershell;
     let hay = if fold {
@@ -1933,6 +1927,9 @@ fn mutation(lang: Lang, params: &[&str], code: &str, rest_copy: bool) -> Option<
                 continue;
             };
             let first = if matches!(lang, Lang::Java | Lang::Kotlin) {
+                if qualified_helpers && !code[..at].ends_with("java.util.") {
+                    continue;
+                }
                 let Some(name) = jvm_mutation_target(lang, args) else {
                     continue;
                 };
@@ -2085,7 +2082,7 @@ fn call_text(code: &str, at: usize) -> &str {
 
 /// What `code` (a top-level function of a language that [`observes`]) changes and prints.
 pub fn observed(lang: Lang, params: &[&str], code: &str) -> Observed {
-    observed_with_rest(lang, params, code, &[])
+    observed_with_rest(lang, params, code, &[], false)
 }
 
 pub(crate) fn observed_with_rest(
@@ -2093,6 +2090,7 @@ pub(crate) fn observed_with_rest(
     params: &[&str],
     code: &str,
     copies: &[String],
+    qualified_helpers: bool,
 ) -> Observed {
     if !observes(lang) {
         return Observed::default();
@@ -2105,7 +2103,14 @@ pub(crate) fn observed_with_rest(
         .iter()
         .filter(|p| {
             !p.is_empty()
-                && mutation(lang, &[**p], &code, copies.iter().any(|name| name == **p)).is_some()
+                && mutation(
+                    lang,
+                    &[**p],
+                    &code,
+                    copies.iter().any(|name| name == **p),
+                    qualified_helpers,
+                )
+                .is_some()
         })
         .map(|p| (*p).to_string())
         .collect();
@@ -2750,7 +2755,7 @@ pub const NODE_EMITS_WARNING: &str = "calls `process.emitWarning`: the port emit
      `process.on('warning')` listeners never see it, and under `--throw-deprecation` a \
      `DeprecationWarning` is thrown as an uncaught exception, so behavior can differ";
 
-const PYTHON_LOG_METHODS: &[&str] = &[
+pub(super) const PYTHON_LOG_METHODS: &[&str] = &[
     "debug",
     "info",
     "warning",
