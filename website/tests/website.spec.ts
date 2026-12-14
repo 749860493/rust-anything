@@ -36,14 +36,25 @@ for (const width of [320, 1360]) {
   })
 }
 
-for (const width of [320, 768, 1360]) {
+for (const width of [320, 390, 768, 1360]) {
   test(`compare free, monthly and yearly plans at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 850 })
     await page.goto('/pro')
-    await page.getByRole('link', { name: 'Compare plans' }).click()
-    await expect(page.getByText('$0', { exact: true })).toBeVisible()
+    const pricing = page.getByRole('region', { name: 'Rust Anything Pro pricing' })
+    await expect(pricing.getByRole('heading', { level: 2 })).toHaveText(['Pro', 'Team', 'Free CLI'])
+    await expect(pricing.getByText(`$${PRO.monthly}`, { exact: true })).toBeInViewport()
+    await expect(pricing.getByRole('link', { name: /Continue to Polar/ })).toBeInViewport()
+    await expect(pricing.getByText('$0', { exact: true })).toBeVisible()
+    expect(await pricing.evaluate((el) => ['lookup', 'case-study', 'skills'].every((id) =>
+      el.getBoundingClientRect().bottom <= document.getElementById(id)!.getBoundingClientRect().top,
+    ))).toBe(true)
+    if (width >= 768) {
+      await expect(pricing.getByText(`$${TEAM_SEAT.monthly}`, { exact: true })).toBeInViewport()
+      await expect(pricing.getByText('$0', { exact: true })).toBeInViewport()
+    }
     const coupon = page.getByText(LAUNCH.code, { exact: true })
     await expect(coupon).toBeVisible()
+    if (width >= 390) await expect(coupon).toBeInViewport()
     const monthly = page.getByRole('radio', { name: 'Monthly' })
     await monthly.press('ArrowRight')
     await expect(page.getByRole('radio', { name: 'Yearly' })).toBeChecked()
@@ -52,6 +63,11 @@ for (const width of [320, 768, 1360]) {
     for (const fee of [PRO, TEAM_SEAT]) {
       await expect(page.getByText(`$${fee.yearly}`, { exact: true })).toBeVisible()
       await expect(page.getByText(`$${fee.monthly}`, { exact: true })).toBeHidden()
+    }
+    if (width >= 768) {
+      const tops = await pricing.locator('section > a').evaluateAll((links) => links.map((link) => link.getBoundingClientRect().top))
+      expect(tops).toHaveLength(3)
+      expect(Math.max(...tops) - Math.min(...tops)).toBeLessThan(1)
     }
     const checkout = page.getByRole('link', { name: /Continue to Polar/ })
     await expect(checkout).toHaveAttribute('href', CHECKOUT_URL)
