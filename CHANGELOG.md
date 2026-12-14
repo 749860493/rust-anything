@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `bench --batch-sweep` now rejects a batch size above the function's recorded calls
+  before it loads the original or the addon, and the CLI and MCP error names the
+  function, the size and the valid range instead of a Node stack trace.
 - Fixed `bench --batch-sweep` rejecting matching boolean results from generated
   N-API batches. The sweep now reads bytes 0 and 1 as false and true.
 

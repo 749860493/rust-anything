@@ -2915,6 +2915,88 @@ fn batch_sweep_reads_boolean_bytes_including_the_partial_batch() {
 }
 
 #[test]
+fn batch_sweep_rejects_an_oversized_batch_before_loading_the_original() {
+    if !common::have("node") {
+        return;
+    }
+    let root = project("oversized-sweep", &[]);
+    let marker = root.join("loaded.txt");
+    let marker_path = marker.display().to_string().replace('\\', "/");
+    // The marker line runs when the module is initialized, so it shows whether Node imported it.
+    std::fs::write(
+        root.join("check.ts"),
+        [
+            "import {appendFileSync} from 'node:fs';".to_string(),
+            format!("appendFileSync('{marker_path}', 'loaded;');"),
+            "export function hasAt(text: string): boolean { return text.includes('@'); }".into(),
+            "export function size(text: string): number { return text.length; }".into(),
+        ]
+        .join("\n"),
+    )
+    .unwrap();
+    let dir = batch_unit(
+        &root,
+        "check.ts",
+        ("sweep-oversized", Some(Kind::Napi)),
+        "hasAt:text",
+        "Ok(text.contains('@'))",
+    );
+    let inputs = root.join("inputs.jsonl");
+    // Two calls to the batched export and a third to another one: the other call does not count.
+    std::fs::write(
+        &inputs,
+        r#"{"fn":"hasAt","args":["a@b"]}
+{"fn":"size","args":["abc"]}
+{"fn":"hasAt","args":["plain"]}"#,
+    )
+    .unwrap();
+    let record = common::cli()
+        .arg("record")
+        .arg(&dir)
+        .args(["--count", "0", "--inputs"])
+        .arg(inputs)
+        .output()
+        .unwrap();
+    assert!(record.status.success(), "{record:?}");
+    // Recording imported the original too. Start counting from here.
+    std::fs::remove_file(&marker).unwrap();
+    let bench = |size: &str| {
+        common::cli()
+            .arg("bench")
+            .arg(&dir)
+            .args(["--batch-sweep", "hasAt", "--batch-sizes", size])
+            .args(["--min-ms", "1", "--json"])
+            .output()
+            .unwrap()
+    };
+    let output = bench("1,3");
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains("batch size 3") && error.contains("hasAt") && error.contains("1 to 2"),
+        "{error}"
+    );
+    assert!(
+        !error.contains("RangeError") && !error.contains("    at "),
+        "{error}"
+    );
+    assert!(
+        !marker.exists(),
+        "the original was imported before the size was checked"
+    );
+
+    let output = bench("1,2");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["cases"], 2);
+    assert!(marker.exists(), "a valid sweep must load the original");
+}
+
+#[test]
 fn batch_sweep_checks_real_calls_and_keeps_scalar_evidence_separate() {
     if !common::have("node") {
         return;
