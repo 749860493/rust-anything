@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- C# discovery recognizes test package IDs and `IsTestProject` values
+  regardless of letter case.
 - Fixed `bench --batch-sweep` rejecting matching boolean results from generated
   N-API batches. The sweep now reads bytes 0 and 1 as false and true.
 

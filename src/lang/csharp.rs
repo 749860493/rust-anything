@@ -148,10 +148,12 @@ fn element(text: &str, tag: &str) -> Option<String> {
 /// A project of tests: it references a test framework or says `IsTestProject`.
 pub fn is_test_project(text: &str) -> bool {
     let text = super::syntax::without_xml_comments(text);
-    all_package_references(&text)
-        .iter()
-        .any(|(d, _)| TEST_PACKAGES.iter().any(|t| d.starts_with(t)))
-        || element(&text, "IsTestProject").as_deref() == Some("true")
+    all_package_references(&text).iter().any(|(d, _)| {
+        TEST_PACKAGES.iter().any(|t| {
+            d.get(..t.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(t))
+        })
+    }) || element(&text, "IsTestProject").is_some_and(|value| value.eq_ignore_ascii_case("true"))
 }
 
 pub fn discover(root: &Path) -> Result<Workspace> {
@@ -3593,6 +3595,55 @@ mod tests {
             <PackageReference Include="Serilog" Version="4.0.0"></PackageReference>
             </ItemGroup></Project>"#;
         assert_eq!(package_references(proj), ["Newtonsoft.Json", "Serilog"]);
+    }
+
+    #[test]
+    fn is_test_project_package_ids_ignore_ascii_case() {
+        for (name, expected) in [
+            ("Newtonsoft.Json", false),
+            ("My.NUnit", false),
+            ("xuni", false),
+            ("xunié", false),
+            ("xunit", true),
+            ("NUnit", true),
+            ("MSTest.TestFramework", true),
+            ("Microsoft.NET.Test.Sdk", true),
+            ("xunit.runner.visualstudio", true),
+            ("nunit", true),
+            ("XuNiT.runner.visualstudio", true),
+            ("NuNiT3TestAdapter", true),
+            ("mstest.testframework", true),
+            ("microsoft.net.test.sdk", true),
+        ] {
+            let project = format!(
+                r#"<Project><ItemGroup><PackageReference Include="{name}" PrivateAssets="all" /></ItemGroup></Project>"#
+            );
+            assert_eq!(is_test_project(&project), expected, "{name}");
+        }
+        assert!(!is_test_project(
+            r#"<Project><!-- <PackageReference Include="NuNiT" /> --></Project>"#
+        ));
+    }
+
+    #[test]
+    fn is_test_project_flag_ignores_ascii_case() {
+        for (value, expected) in [
+            ("false", false),
+            ("False", false),
+            ("", false),
+            ("true-ish", false),
+            ("true", true),
+            ("True", true),
+            ("TRUE", true),
+            (" tRuE ", true),
+        ] {
+            let project = format!("<Project><IsTestProject>{value}</IsTestProject></Project>");
+            assert_eq!(is_test_project(&project), expected, "{value:?}");
+        }
+        assert!(!is_test_project(
+            "<Project><!-- <IsTestProject>True</IsTestProject> --></Project>"
+        ));
+        assert!(!is_test_project("<Project />"));
     }
 
     #[test]
