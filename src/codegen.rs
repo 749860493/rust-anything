@@ -1392,8 +1392,10 @@ fn bind(
 }
 
 /// Whether a generated helper name needs a narrow exception from Rust's snake-case lint.
+/// rustc ignores leading and trailing underscores (`__foo_inner` passes), so only a `__`
+/// between them trips the lint; an `allow` there would clash with a crate's `forbid`.
 pub(crate) fn needs_snake_allow(name: &str) -> bool {
-    name.contains("__")
+    name.trim_matches('_').contains("__")
 }
 
 /// napi: a panic must not unwind into Node (it aborts the process, and in shadow mode the
@@ -2821,6 +2823,21 @@ mod tests {
         let lib = bindings(Kind::Wasm, &["area"]);
         assert!(lib.contains("fn area_inner("), "{lib}");
         assert!(!lib.contains("#[allow(non_snake_case)]"), "{lib}");
+    }
+
+    #[test]
+    fn only_a_double_underscore_inside_a_name_needs_the_lint_allowance() {
+        // rustc's snake-case check ignores leading and trailing underscores.
+        for name in ["__area_inner", "__area_wire", "area__", "area_inner"] {
+            assert!(!needs_snake_allow(name), "{name}");
+        }
+        for name in [
+            "n__inner",
+            "counter__add__inner",
+            "rust_anything_compiled__run",
+        ] {
+            assert!(needs_snake_allow(name), "{name}");
+        }
     }
 
     #[test]
