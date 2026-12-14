@@ -33,6 +33,8 @@ pub(crate) const SKIP_DIRS: &[&str] = &[
 const TEST_PACKAGES: &[&str] = &[
     "xunit",
     "NUnit",
+    "NUnit3TestAdapter",
+    "NUnitLite",
     "MSTest.TestFramework",
     "Microsoft.NET.Test.Sdk",
 ];
@@ -149,11 +151,15 @@ fn element(text: &str, tag: &str) -> Option<String> {
 pub fn is_test_project(text: &str) -> bool {
     let text = super::syntax::without_xml_comments(text);
     all_package_references(&text).iter().any(|(d, _)| {
-        TEST_PACKAGES.iter().any(|t| {
-            d.get(..t.len())
-                .is_some_and(|head| head.eq_ignore_ascii_case(t))
-        })
-    }) || element(&text, "IsTestProject").is_some_and(|value| value.eq_ignore_ascii_case("true"))
+        TEST_PACKAGES.iter().any(|t| d.eq_ignore_ascii_case(t))
+            || ["xunit.", "NUnit."].iter().any(|family| {
+                d.get(..family.len())
+                    .is_some_and(|head| head.eq_ignore_ascii_case(family))
+            })
+    }) || text
+        .rsplit_once("<IsTestProject>")
+        .and_then(|(_, value)| value.split_once("</IsTestProject>"))
+        .is_some_and(|(value, _)| value.trim().eq_ignore_ascii_case("true"))
 }
 
 pub fn discover(root: &Path) -> Result<Workspace> {
@@ -3604,6 +3610,15 @@ mod tests {
             ("My.NUnit", false),
             ("xuni", false),
             ("xunié", false),
+            ("XUnitConverter", false),
+            ("xunitconverter", false),
+            ("XuNiT-runner", false),
+            ("xunité", false),
+            ("NuNiTTools", false),
+            ("NuNiT3TestAdapterExtra", false),
+            ("NuNiTLiteExtra", false),
+            ("MsTeSt.TestFrameworkHelper", false),
+            ("MiCrOsOfT.NeT.Test.SdkExtras", false),
             ("xunit", true),
             ("NUnit", true),
             ("MSTest.TestFramework", true),
@@ -3611,7 +3626,10 @@ mod tests {
             ("xunit.runner.visualstudio", true),
             ("nunit", true),
             ("XuNiT.runner.visualstudio", true),
+            ("XUNIT.V3", true),
+            ("NuNiT.Analyzers", true),
             ("NuNiT3TestAdapter", true),
+            ("NuNiTLite", true),
             ("mstest.testframework", true),
             ("microsoft.net.test.sdk", true),
         ] {
@@ -3622,6 +3640,9 @@ mod tests {
         }
         assert!(!is_test_project(
             r#"<Project><!-- <PackageReference Include="NuNiT" /> --></Project>"#
+        ));
+        assert!(!is_test_project(
+            r#"<Project><!-- <PackageReference Include="XuNiT.runner.visualstudio" /> --><PackageReference Include="XUnitConverter" PrivateAssets="all" /></Project>"#
         ));
     }
 
@@ -3639,6 +3660,35 @@ mod tests {
         ] {
             let project = format!("<Project><IsTestProject>{value}</IsTestProject></Project>");
             assert_eq!(is_test_project(&project), expected, "{value:?}");
+        }
+        for (properties, expected) in [
+            (
+                "<PropertyGroup><IsTestProject>True</IsTestProject></PropertyGroup><PropertyGroup><IsTestProject>false</IsTestProject></PropertyGroup>",
+                false,
+            ),
+            (
+                "<PropertyGroup><IsTestProject>False</IsTestProject></PropertyGroup><PropertyGroup><IsTestProject>tRuE</IsTestProject></PropertyGroup>",
+                true,
+            ),
+            (
+                "<IsTestProject>True</IsTestProject><!-- <IsTestProject>false</IsTestProject> -->",
+                true,
+            ),
+            (
+                "<IsTestProject>false</IsTestProject><!-- <IsTestProject>True</IsTestProject> -->",
+                false,
+            ),
+            (
+                "<IsTestProject>True</IsTestProject><IsTestProject>false</IsTestProject><!-- <IsTestProject>True</IsTestProject> -->",
+                false,
+            ),
+            (
+                "<IsTestProject>false</IsTestProject><IsTestProject>True</IsTestProject><!-- <IsTestProject>false</IsTestProject> -->",
+                true,
+            ),
+        ] {
+            let project = format!("<Project>{properties}</Project>");
+            assert_eq!(is_test_project(&project), expected, "{properties}");
         }
         assert!(!is_test_project(
             "<Project><!-- <IsTestProject>True</IsTestProject> --></Project>"
