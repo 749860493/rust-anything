@@ -31,7 +31,7 @@ export default function Pro() {
               </h1>
               <p className="mt-5 max-w-xl text-lg leading-relaxed text-muted">
                 Give your coding agent {proSkills.length} migration skills, Rust crate recommendations and porting recipes.
-                Check for missing test cases locally and share a migration report with your team.
+                Find missing test cases, check which backend ran and audit benchmark results before sharing a migration report.
               </p>
               <div className="mt-5 flex flex-wrap gap-x-6 gap-y-2 text-[15px] font-medium">
                 <a href="#skills" className={link}>Explore all {proSkills.length} skills</a>
