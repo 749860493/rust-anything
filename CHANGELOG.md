@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The profile report keeps separate porting advice for same-named functions
+  at different source locations.
 - Fixed `bench --batch-sweep` rejecting matching boolean results from generated
   N-API batches. The sweep now reads bytes 0 and 1 as false and true.
 
