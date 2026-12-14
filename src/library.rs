@@ -347,7 +347,12 @@ pub(crate) fn original_references(repo: &Path, state: &State) -> Vec<String> {
         if !path.is_file() || std::fs::metadata(path).is_ok_and(|m| m.len() > 1 << 20) {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(path) else {
+        // The file the rest of the tool reads: a source in another encoding (UTF-16 with a byte
+        // order mark, or bytes `read_source` decodes lossily) is text, and it carries the names
+        // this looks for. Read as strict UTF-8, that file was skipped and its naming of a unit was
+        // counted as naming nothing, so the checklist answered `pass` "nothing in the original
+        // names the units' bindings or shadows" beside a file that names them.
+        let Some((text, _)) = crate::analyze::read_source(path) else {
             continue;
         };
         if needles.iter().any(|n| text.contains(n.as_str())) {
@@ -398,7 +403,7 @@ pub(crate) fn shadow_for(crate_dir: &Path, previous: Option<&str>) -> Result<Opt
 
 #[cfg(test)]
 mod tests {
-    use super::{api_unit, exports_of, pending};
+    use super::{api_unit, exports_of, original_references, pending};
     use crate::front_door::{State, WiredUnit};
     use crate::lang::Lang;
 
@@ -535,6 +540,30 @@ mod tests {
         assert_eq!(exports_of(&root, Lang::Python, &files), ["twice"]);
         // A file that is not there stays no exports: the fallback is not a made-up API.
         assert!(exports_of(&root, Lang::Python, &["gone.py".to_string()]).is_empty());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The list of files that name a unit is read out of the text, whatever wrote the file: a
+    /// legacy-encoded source (Latin-1, bytes no UTF-8 reader takes) is read by `read_source`, which
+    /// decodes it lossily, so the name it carries is found. Read as strict UTF-8 instead, the file
+    /// was skipped and the checklist answered that nothing in the original named the unit.
+    #[test]
+    fn a_legacy_encoded_source_names_the_unit_too() {
+        let root = crate::app::temp_dir("library-references").unwrap();
+        std::fs::create_dir_all(root.join("legacy")).unwrap();
+        // `mylib_rs` as a Latin-1 editor writes it: `é` is one byte no UTF-8 reader takes.
+        let mut source = b"import mylib_rs.Math;\n// caf".to_vec();
+        source.push(0xe9);
+        source.extend_from_slice(b"\n");
+        let port = root.join("legacy/Port.java");
+        std::fs::write(&port, source).unwrap();
+        let wired = state(&[], &[("mylib", None, &[])]);
+        let (_, lossy) = crate::analyze::read_source(&port).unwrap();
+        assert!(lossy, "the shared reader decodes this file lossily");
+        assert_eq!(original_references(&root, &wired), ["legacy/Port.java"]);
+        // A file that names nothing stays out: the list is what the text says, not every file read.
+        std::fs::write(root.join("legacy/Readme.java"), "class Readme {}\n").unwrap();
+        assert_eq!(original_references(&root, &wired), ["legacy/Port.java"]);
         std::fs::remove_dir_all(&root).unwrap();
     }
 }
