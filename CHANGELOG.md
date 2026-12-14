@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fixed `bridge` porting Python functions that read the locale
+  (`locale.getlocale()` and others) or the time zone (`time.tzname`,
+  `time.timezone`). They now stay in Python (#2364 by @cykaan).
 - Fixed `bridge` porting Python functions that read the terminal size, disk
   usage, load average, process times or `shutil.which()`. They now stay in
   Python (#2363 by @cykaan).

@@ -282,6 +282,17 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "platform.node(",
             "os.uname(",
             "platform.uname(",
+            // The locale and time zone this machine is set to.
+            "locale.getlocale(",
+            "locale.getpreferredencoding(",
+            "locale.getencoding(",
+            "locale.getdefaultlocale(",
+            "locale.localeconv(",
+            "locale.nl_langinfo(",
+            "time.tzname",
+            "time.timezone",
+            "time.altzone",
+            "time.daylight",
             // The terminal's size, free disk space, load, process times and the programs on PATH.
             "shutil.get_terminal_size(",
             "os.get_terminal_size(",
@@ -1244,6 +1255,11 @@ const WHOLE_MEMBERS: &[&str] = &[
     "sys.argv",
     "sys.orig_argv",
     "sys.executable",
+    // `time.timezone` is not `time.timezone_name`.
+    "time.tzname",
+    "time.timezone",
+    "time.altzone",
+    "time.daylight",
     "FileHandle.standardOutput",
     "FileHandle.standardError",
     // Ruby standard streams and RNG module: `STDOUT_PATH` or `SecureRandomHelper` is another name.
@@ -3463,6 +3479,10 @@ mod tests {
             "def f(x):\n    return parser.sys.argv[0] + x",
             "def f(x):\n    return parser. sys.argv[0] + x",
             "def f(x):\n    return sys.executable_path + x",
+            // A longer name is another attribute, not the machine's time zone.
+            "def f(x):\n    return time.timezone_name + x",
+            "def f(x):\n    return time.tznames[0] + x",
+            "def f(x):\n    return x.astimezone(datetime.timezone.utc)",
             // Not the module function: a project's own object, or a longer name.
             "def f(x):\n    return self.shutil.which(x)",
             "def f(x):\n    return os.times_table(x)",
@@ -3512,6 +3532,16 @@ mod tests {
                 "def f(x):\n    return platform.uname().node + x",
             ),
             (Lang::Python, "def f(x):\n    return os.cpu_count() * x"),
+            (
+                Lang::Python,
+                "def f(x):\n    return locale.getlocale()[0] + x",
+            ),
+            (
+                Lang::Python,
+                "def f(x):\n    return locale.getpreferredencoding() + x",
+            ),
+            (Lang::Python, "def f(x):\n    return time.tzname[0] + x"),
+            (Lang::Python, "def f(x):\n    return x - time.timezone"),
             (
                 Lang::Python,
                 "def f(x):\n    return shutil.get_terminal_size().columns - x",
