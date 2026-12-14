@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- C# discovery recognizes test package IDs and `IsTestProject` values
+  regardless of letter case.
 - Swift discovery ignores commented-out `.package(...)` declarations in
   `Package.swift`.
 - PHP bridges leave free functions that return by reference in PHP, as they
