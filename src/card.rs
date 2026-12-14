@@ -391,7 +391,7 @@ pub fn markdown(card: &Card) -> String {
         ),
     );
     for note in &card.notes {
-        let _ = writeln!(out, "Note: {}\n", cell(note));
+        let _ = writeln!(out, "Note: {}\n", escape_markdown(note));
     }
     if !card.bench.is_empty() {
         out.push_str(
@@ -476,12 +476,13 @@ pub fn markdown(card: &Card) -> String {
     out
 }
 
+fn escape_markdown(s: &str) -> String {
+    s.replace('`', "'").replace('|', "\\|")
+}
+
 /// Text safe inside a Markdown table cell, in or out of backticks.
 fn cell(s: &str) -> String {
-    s.replace("\r\n", " ")
-        .replace(['\r', '\n'], " ")
-        .replace('`', "'")
-        .replace('|', "\\|")
+    escape_markdown(&s.replace("\r\n", " ").replace(['\r', '\n'], " "))
 }
 
 fn esc(s: &str) -> String {
@@ -819,6 +820,7 @@ mod tests {
             line: 12,
             reason: "reads files".into(),
         }];
+        c.notes = vec!["First warning\n\nSecond warning | `details`".into()];
         let md = markdown(&c);
         assert!(
             md.contains("| End state | replace: delete the original once callers use the Rust |"),
@@ -837,6 +839,10 @@ mod tests {
                 "### Kept in Python\n\n| Export | Where | Reason |\n| --- | --- | --- |\n\
                  | `load` | `app.py:12` | reads files |\n"
             ),
+            "{md}"
+        );
+        assert!(
+            md.contains("Note: First warning\n\nSecond warning \\| 'details'\n\n"),
             "{md}"
         );
 
