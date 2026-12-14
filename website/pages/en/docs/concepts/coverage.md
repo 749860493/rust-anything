@@ -5,19 +5,19 @@ description: How to inspect recorded input variety, source lines reached during 
 
 # Coverage
 
-Passing `diff` means the port matches every recorded case. Coverage tells you what the recording exercised and where its evidence is thin, so you can choose better inputs before relying on the port.
+A passing `diff` can include differences you approved in `known-diffs.jsonl`. Check those exceptions alongside the matches. Use `coverage` to see which inputs the recording exercised and where to add cases.
 
 ## Inspect recorded inputs
 
-The `coverage` command inspects the inputs already in a unit's recording. It reports input shapes, duplicates, class calls and error counts; it does not execute the port or measure source lines.
+The `coverage` command inspects the inputs already in a unit's recording. It reports input shapes, duplicates, class calls and error counts without running the port or measuring source lines.
 
-After completing the [first-port recording walkthrough](https://github.com/erkamyaman/rust-anything/blob/main/docs/examples/first-port.md), inspect its inputs with:
+After completing the [first-port recording walkthrough](https://github.com/erkamyaman/rust-anything/blob/main/docs/examples/first-port.md), run the following command.
 
 ```sh
 rust-anything coverage rust/check-rs
 ```
 
-This helps you see what kinds of calls the recording contains. It does not decide which values matter to your application; choose numeric domains from the behavior you need to preserve.
+This helps you see what kinds of calls the recording contains. Choose numeric domains from the behavior you need to preserve.
 
 ### Inspect numeric gaps
 

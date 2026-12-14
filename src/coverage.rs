@@ -245,21 +245,14 @@ fn number(v: &Value, lang: Lang) -> Option<f64> {
 /// rounded value would make the interval arithmetic wrong, and a count of it
 /// would say the input was covered when the port cannot see that number.
 fn exact_integer(text: &str) -> Option<f64> {
-    if text.contains(['.', 'e', 'E']) {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     let n = text.parse::<f64>().ok().filter(|n| n.is_finite())?;
-    let digits = |s: &str| {
-        let negative = s.starts_with('-');
-        let rest = s.trim_start_matches(['-', '+']).trim_start_matches('0');
-        match (negative, rest.is_empty()) {
-            (_, true) => "0".to_string(),
-            (true, false) => format!("-{rest}"),
-            (false, false) => rest.to_string(),
-        }
-    };
-    // Fixed precision prints the integer binary64 holds, with no exponent.
-    (digits(&format!("{n:.0}")) == digits(text)).then_some(n)
+    // Fixed precision formats the exact integer held by binary64, without
+    // exponent notation. Require the recorder's canonical decimal spelling.
+    (format!("{n:.0}") == text).then_some(n)
 }
 
 // Use a fixed vocabulary. Even an unusual object key or a custom sentinel can

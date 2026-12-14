@@ -430,7 +430,7 @@ fn port_files(crate_dir: &Path) -> Vec<PathBuf> {
 
 /// Where compiled Rust other than tests can live: `src/`, a stray file next to `Cargo.toml`
 /// (`#[path]` can include it) and `build.rs`; not `tests/`, `benches/` and `examples/`.
-fn source_rs(crate_dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn source_rs(crate_dir: &Path) -> Vec<PathBuf> {
     let mut files = walk_rs(crate_dir);
     files.retain(|p| {
         let rel = p.strip_prefix(crate_dir).unwrap_or(p);
@@ -3901,10 +3901,11 @@ fn gated_crate(dir: &Path) -> Option<String> {
     let last: serde_json::Value = crate::state::load(dir, crate::state::LAST_GATE)?;
     // `gate` saves `GateOutcome`, whose stamp is flattened: `port` and `at` beside `passed`. A
     // `stamp` object holding them is read too.
-    let stamp = if last["stamp"].is_object() {
-        &last["stamp"]
-    } else {
-        &last
+    // Never let a legacy nested stamp override a conflicting current record.
+    let stamp = match (last.get("port"), last.get("stamp")) {
+        (Some(_), None) => &last,
+        (None, Some(old)) if old.is_object() => old,
+        _ => return None,
     };
     if last["passed"] != serde_json::Value::Bool(true)
         || stamp["port"].as_str()? != crate::state::port_version(dir)
@@ -7771,6 +7772,8 @@ mod guard_tests {
         // `gate` saves its `GateOutcome`, whose stamp is flattened: `port` and `at` sit at the top
         // of `last-gate.json`, beside `passed`, with no `stamp` object.
         let (repo, krate, lib, m) = bridge_over_library("guard-dep-gated-outcome");
+        let outside = lib.join("implementation.rs");
+        std::fs::write(&outside, "pub fn other() {}").unwrap();
         let body: String = (0..400)
             .map(|i| format!("pub fn f{i}() -> i32 {{\n    {i}\n}}\n"))
             .collect();
@@ -7784,6 +7787,13 @@ mod guard_tests {
         std::fs::write(
             lib.join(crate::bridge::MANIFEST),
             serde_json::to_string(&own).unwrap(),
+        )
+        .unwrap();
+        let entry = lib.join("src/lib.rs");
+        let original = std::fs::read_to_string(&entry).unwrap();
+        std::fs::write(
+            &entry,
+            format!("#[path = \"../implementation.rs\"] mod implementation;\n{original}"),
         )
         .unwrap();
         let outcome = GateOutcome {
@@ -7817,6 +7827,14 @@ mod guard_tests {
             outcome.stamp.at
         );
         assert!(runtime.detail.contains(&named), "{named}\n{runtime:?}");
+        std::fs::write(&outside, "pub fn changed() {}").unwrap();
+        assert!(gated_crate(&lib).is_none());
+        let stale = size_check(&krate, &m, &mut Vec::new()).unwrap();
+        assert!(!stale.detail.contains("not counted"), "{stale:?}");
+        let mut mixed = saved;
+        mixed["stamp"] = serde_json::json!({"port": crate::state::port_version(&lib)});
+        crate::state::save(&lib, crate::state::LAST_GATE, &mixed);
+        assert!(gated_crate(&lib).is_none());
         std::fs::remove_dir_all(repo).unwrap();
     }
 
