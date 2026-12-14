@@ -36,9 +36,15 @@ function loadIndex(locale: string) {
             title: 'Rust Anything Pro',
             description: 'Migration skills, reports, pricing and billing',
             headings: [],
-            body: 'pricing cost billing teams coverage gaps shipping checkout case study migration reports skills ' +
-              proSkills.map((skill) => skill.id).join(' '),
+            body: 'pricing cost billing teams coverage gaps shipping checkout case study migration reports skills',
           },
+          ...proSkills.map((skill) => ({
+            href: '/pro#' + skill.id,
+            title: skill.title,
+            description: skill.description,
+            headings: [],
+            body: skill.id + ' · Rust Anything Pro skill · ' + skill.description,
+          })),
           {
             href: '/pro/setup',
             title: 'Set up Pro',
@@ -174,7 +180,7 @@ export default function SearchDialog({
       cancelled = true
       modal?.close()
       document.body.style.overflow = overflow
-      if (previousFocus instanceof HTMLElement) previousFocus.focus()
+      if (previousFocus instanceof HTMLElement) previousFocus.focus({ preventScroll: true })
     }
   }, [open, locale])
 
@@ -186,7 +192,9 @@ export default function SearchDialog({
   if (!open) return null
 
   const go = (hit: Hit | undefined) => {
-    if (hit) window.location.href = hit.href
+    if (!hit) return
+    onClose()
+    window.location.href = hit.href
   }
 
   return createPortal(
@@ -226,7 +234,10 @@ export default function SearchDialog({
             } else if (e.key === 'ArrowUp') {
               e.preventDefault()
               setActive((a) => Math.max(a - 1, 0))
-            } else if (e.key === 'Enter') go(hits[active])
+            } else if (e.key === 'Enter') {
+              e.preventDefault()
+              go(hits[active])
+            }
           }}
           placeholder={ui.searchPlaceholder}
           className="h-14 min-w-0 flex-1 bg-transparent text-base text-fg placeholder:text-muted focus-visible:outline-offset-[-3px]"
@@ -269,6 +280,7 @@ export default function SearchDialog({
               aria-selected={i === active}
               tabIndex={-1}
               href={hit.href}
+              onClick={onClose}
               onMouseEnter={() => setActive(i)}
               className={`block rounded-lg px-3 py-2.5 ${i === active ? 'bg-brand-soft' : ''}`}
             >

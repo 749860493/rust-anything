@@ -44,7 +44,7 @@ Install Rust Anything (npm i -g rust-anything, or cargo install rust-anything) a
 
 [Pro](https://rustanything.ai/pro) adds a hosted crate index, recipes and [${proSkills.length} migration skills](https://rustanything.ai/pro#skills). The migration-review skill checks for missing inputs around business thresholds and produces a local report. In the [checkout example](https://rustanything.ai/pro#case-study), testing exactly the free shipping threshold caught a delivery charge that two recorded orders and 20 extra comparisons missed. Local verification works without a subscription.
 
-${proSkills.map((skill) => '- ' + skill.id + ' · ' + skill.description).join('\n')}
+${proSkills.map((skill) => '- [' + skill.id + '](https://rustanything.ai/pro#' + skill.id + ') · ' + skill.description).join('\n')}
 
 [Configure the MCP client](https://rustanything.ai/pro/setup) locally and keep the license key out of chat.
 

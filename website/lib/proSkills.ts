@@ -79,7 +79,7 @@ export const skillGroups = [
   },
   {
     id: 'runtime',
-    title: 'Messages and jobs',
+    title: 'Messages and streams',
     skills: [
       {
         id: 'port-protobuf-relay',
@@ -104,6 +104,36 @@ export const skillGroups = [
         example: 'We interrupted a five-byte write at each of four positions. Retrying from the beginning duplicated bytes every time. Sending only the remaining bytes passed all four.',
         reference: 'https://docs.rs/tokio/latest/tokio/io/trait.AsyncWriteExt.html#method.write_all',
         source: 'Tokio cancellation behavior',
+      },
+      {
+        id: 'verify-json-ids',
+        title: 'Keep large JSON IDs distinct',
+        description: 'Follow identifiers from a Rust response through JavaScript parsing. Check for lost digits, type changes and collisions.',
+        example: 'Rust sent three consecutive integers starting at 9,007,199,254,740,991. JavaScript read only two distinct values. When both sides agreed to use decimal strings, all three IDs survived.',
+        reference: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Number/MAX_SAFE_INTEGER',
+        source: 'JavaScript safe integers',
+      },
+    ],
+  },
+  {
+    id: 'recovery',
+    title: 'Jobs and recovery',
+    skills: [
+      {
+        id: 'verify-job-retries',
+        title: 'Catch duplicate job effects',
+        description: 'Replay interrupted jobs in a test environment. Check what a retry did to the recipient, even when the job finished successfully.',
+        example: 'Eight jobs finished successfully, but a simulated notification service recorded ten deliveries. Reusing a stable key for each job let the service discard the two duplicates.',
+        reference: 'https://docs.bullmq.io/patterns/idempotent-jobs',
+        source: 'BullMQ retry guidance',
+      },
+      {
+        id: 'verify-kafka-recovery',
+        title: 'Check Kafka restart safety',
+        description: 'Compare committed offsets with completed work in each partition. Find messages a consumer could skip after a crash.',
+        example: 'Message 11 finished before message 10. Committing offset 12 at that point would skip message 10 on restart. Waiting until both writes were durable closed the gap in the trace.',
+        reference: 'https://docs.rs/rdkafka/latest/rdkafka/consumer/trait.Consumer.html#tymethod.commit',
+        source: 'Rust Kafka consumer commits',
       },
       {
         id: 'port-daily-schedules',

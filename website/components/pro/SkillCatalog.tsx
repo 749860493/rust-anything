@@ -33,10 +33,12 @@ export default function SkillCatalog() {
               </h3>
               <dl className="divide-y divide-line">
                 {group.skills.map(skill => (
-                  <div key={skill.id} className="py-4 last:pb-0">
+                  <div key={skill.id} id={skill.id} className="scroll-mt-24 py-4 last:pb-0 target:border-l-2 target:border-rust target:pl-4">
                     <dt className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
                       <span className="text-[17px] font-semibold">{skill.title}</span>
-                      <code className="font-mono text-[13px] text-rust">{skill.id}</code>
+                      <a href={'#' + skill.id} className="text-rust underline-offset-4 hover:underline">
+                        <code className="font-mono text-[13px]">{skill.id}</code>
+                      </a>
                     </dt>
                     <dd className="mt-1.5 max-w-2xl text-[15px] leading-relaxed text-muted">
                       {skill.description}
