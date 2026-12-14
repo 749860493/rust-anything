@@ -11,6 +11,16 @@
 - `bench --batch-sweep` now rejects a batch size above the function's recorded calls
   before it loads the original or the addon, and the CLI and MCP error names the
   function, the size and the valid range instead of a Node stack trace.
+- Swift bridges preserve optional parameters and returns written with `!`.
+  For example, `UInt64!` now maps to `Option<u64>` instead of `u64`.
+- C# discovery recognizes test package IDs and `IsTestProject` values
+  regardless of letter case.
+- Swift discovery ignores commented-out `.package(...)` declarations in
+  `Package.swift`.
+- PHP bridges leave free functions that return by reference in PHP, as they
+  already do for methods.
+- C# alias collision checks reuse a single parse per file. Global alias discovery
+  skips parsing files without the `global` keyword.
 - Fixed `bench --batch-sweep` rejecting matching boolean results from generated
   N-API batches. The sweep now reads bytes 0 and 1 as false and true.
 - `coverage` now reads a Python `$int` marker as a number when binary64 holds
