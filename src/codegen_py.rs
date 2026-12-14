@@ -360,6 +360,14 @@ fn local(f: &PortFn, want: &str) -> String {
     fresh_local(&mut taken, want)
 }
 
+// Keep the separator distinct for x and x_ without creating x__py or
+// relaxing the lint on the entire crate (including the hand-written port).
+fn binding_helper(name: &str, suffix: &str) -> String {
+    let base = name.trim_start_matches("r#");
+    let separator = if base.ends_with('_') { "0" } else { "_" };
+    format!("{base}{separator}{suffix}")
+}
+
 fn fresh_local(taken: &mut Vec<String>, want: &str) -> String {
     let mut name = want.to_string();
     while taken.iter().any(|n| n == &name) {
@@ -765,10 +773,7 @@ fn effects_binding(m: &Manifest, f: &PortFn) -> String {
     let after_var = fresh_local(&mut taken, "after");
     let exception_var = fresh_local(&mut taken, "exception");
     let items_var = fresh_local(&mut taken, "items");
-    let inner = local(
-        &view,
-        &format!("{}_inner", f.rust_name.trim_start_matches("r#")),
-    );
+    let inner = local(&view, &binding_helper(&f.rust_name, "inner"));
     let mut body = String::new();
     for (n, t, mutable) in &visible {
         body.push_str(&convert(n, t, *mutable));
@@ -831,13 +836,13 @@ fn effects_binding(m: &Manifest, f: &PortFn) -> String {
     format!(
         "\nfn {inner}({token}: Python<'_>, {}) -> Result<Py<PyAny>, String> {{\n{body}}}\n\n\
          /// `{js}`.\n#[pyfunction]\n#[pyo3(name = \"{js}\", signature = ({sig}))]\n\
-         fn {name}_py({token}: Python<'_>, {}) -> PyResult<Py<PyAny>> {{\n    {inner}({token}, {}).map_err(crate::error)\n}}\n",
+         fn {name}({token}: Python<'_>, {}) -> PyResult<Py<PyAny>> {{\n    {inner}({token}, {}).map_err(crate::error)\n}}\n",
         params.join(", "),
         py_params(m, &view, params_of(m, &view, None)).join(", "),
         names.join(", "),
         js = f.js_name,
         sig = signature(&view, params_of(m, &view, None)),
-        name = f.rust_name.trim_start_matches("r#"),
+        name = binding_helper(&f.rust_name, "py"),
     )
 }
 
@@ -916,9 +921,6 @@ pub fn lib_rs(m: &Manifest, api: &PortApi, modules: &Modules) -> Result<String, 
         "//! Python bindings for `{}`: generated from the signatures in `port.rs` by rust-anything.\n\
          //! Regenerate with `rust-anything refresh` after changing them.\n\n\
          #![allow(clippy::too_many_arguments)]\n\
-         // A name that ends in `_` (`N_`, `self_`) gives `n__inner`, `n__py` and PyO3's hidden module\n\
-         // `n__py`; `mod port` below turns the lint back on for the hand-written port.\n\
-         #![allow(non_snake_case)]\n\
          // Without the module (a front door links the crate as a plain library) nothing calls these.\n\
          #![cfg_attr(not(feature = \"python-module\"), allow(dead_code, unused_imports))]\n\n\
          use pyo3::prelude::*;\n\n",
@@ -927,7 +929,7 @@ pub fn lib_rs(m: &Manifest, api: &PortApi, modules: &Modules) -> Result<String, 
     if modules.js {
         out.push_str("pub mod js;\n");
     }
-    out.push_str("#[warn(non_snake_case)]\npub mod port;\n");
+    out.push_str("pub mod port;\n");
     if api.needs_json() {
         out.push_str(
             "pub mod pyconv;\npub mod pynum;\n\n#[allow(unused_imports)]\nuse pynum::Num;\n",
@@ -962,8 +964,8 @@ pub fn lib_rs(m: &Manifest, api: &PortApi, modules: &Modules) -> Result<String, 
         if f.has_effects() {
             out.push_str(&effects_binding(m, f));
             registrations.push(format!(
-                "    m.add_function(wrap_pyfunction!(crate::{}_py, m)?)?;",
-                f.rust_name.trim_start_matches("r#")
+                "    m.add_function(wrap_pyfunction!(crate::{}, m)?)?;",
+                binding_helper(&f.rust_name, "py")
             ));
             continue;
         }
@@ -972,9 +974,8 @@ pub fn lib_rs(m: &Manifest, api: &PortApi, modules: &Modules) -> Result<String, 
             .iter()
             .map(|(n, t)| format!("{n}: {}", binding_type(t)))
             .collect();
-        let base_name = f.rust_name.trim_start_matches("r#");
-        let inner = local(f, &format!("{base_name}_inner"));
-        let wrapper = format!("{}_py", base_name);
+        let inner = local(f, &binding_helper(&f.rust_name, "inner"));
+        let wrapper = binding_helper(&f.rust_name, "py");
         let args: Vec<&str> = f.params.iter().map(|(n, _)| n.as_str()).collect();
         let _ = writeln!(
             out,
@@ -1053,10 +1054,10 @@ pub fn lib_rs(m: &Manifest, api: &PortApi, modules: &Modules) -> Result<String, 
                         .map(|(n, t)| format!("{n}: {}", binding_type(t))),
                 )
                 .collect();
-            let method_base = method.rust_name.trim_start_matches("r#");
+            let method_inner = binding_helper(&method.rust_name, "inner");
             let _ = writeln!(
                 out,
-                "\n    fn {method_base}_inner({}) -> Result<{}, String> {{\n{}    }}",
+                "\n    fn {method_inner}({}) -> Result<{}, String> {{\n{}    }}",
                 params.join(", "),
                 ret(method),
                 indent(&body(
@@ -1097,12 +1098,12 @@ pub fn lib_rs(m: &Manifest, api: &PortApi, modules: &Modules) -> Result<String, 
             } else {
                 sig
             };
-            let method_base = method.rust_name.trim_start_matches("r#");
-            let method_wrapper = format!("{method_base}_py");
+            let method_inner = binding_helper(&method.rust_name, "inner");
+            let method_wrapper = binding_helper(&method.rust_name, "py");
             let _ = writeln!(
                 out,
                 "\n    #[pyo3(name = \"{}\", signature = ({}))]\n    fn {method_wrapper}({sig}) -> PyResult<{}> {{\n        \
-                 Self::{method_base}_inner({}){}\n    }}",
+                 Self::{method_inner}({}){}\n    }}",
                 method.js_name,
                 signature(method, params_of(m, method, Some(js))),
                 py_ret(method),
@@ -2926,10 +2927,8 @@ print('ok')
 
     #[test]
     fn the_bindings_of_a_name_ending_in_an_underscore_pass_the_snake_case_lint() {
-        // gettext's `N_` is `n_` in Rust, so its bindings are `n__inner` and `n__py`, and PyO3
-        // adds a hidden `n__py` module: rustc's `non_snake_case` lint names all three, and `gate`
-        // runs clippy with `-D warnings`. The hand-written port keeps the lint.
-        // `a_bridged_pyo3_crate_passes_clippy` in tests/native.rs runs clippy on such a crate.
+        // The generated name also becomes a hidden PyO3 module. The Python
+        // name stays N_ and its Rust wrapper must stay distinct from N.
         let api = PortApi {
             functions: vec![PortFn {
                 js_name: "N_".into(),
@@ -2946,12 +2945,14 @@ print('ok')
             js: false,
         };
         let lib = lib_rs(&verdict_manifest(), &api, &modules).unwrap();
-        let header = &lib[..lib.find("use pyo3::prelude::*;").unwrap()];
-        assert!(header.contains("\n#![allow(non_snake_case)]\n"), "{lib}");
         assert!(
-            lib.contains("\n#[warn(non_snake_case)]\npub mod port;\n"),
+            lib.contains("fn n_0inner(") && lib.contains("fn n_0py("),
             "{lib}"
         );
+        assert!(lib.contains("wrap_pyfunction!(crate::n_0py, m)"), "{lib}");
+        assert!(lib.contains("name = \"N_\""), "{lib}");
+        assert!(!lib.contains("non_snake_case"), "{lib}");
+        assert_ne!(binding_helper("n", "py"), binding_helper("n_", "py"));
     }
 
     #[test]

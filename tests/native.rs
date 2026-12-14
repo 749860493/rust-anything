@@ -3547,9 +3547,8 @@ fn a_bridged_pyo3_crate_passes_clippy() {
     std::fs::write(dir.join("src/port.rs"), &port).unwrap();
     let lib = std::fs::read_to_string(dir.join("src/lib.rs")).unwrap();
     assert!(lib.contains("pub fn optional_note("), "{lib}");
-    // A name ending in `_` (gettext's `N_`) is `n_` in Rust, so its bindings are `n__inner` and
-    // `n__py`: rustc's `non_snake_case` lint must not fail them.
-    assert!(lib.contains("fn n__py("), "{lib}");
+    // Let clippy check the generated helpers without disabling user lints.
+    assert!(lib.contains("fn n_0py("), "{lib}");
     assert!(
         dir.join("src/pyconv.rs").exists(),
         "a JSON-valued unit uses pyconv"

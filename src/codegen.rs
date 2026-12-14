@@ -1393,7 +1393,7 @@ fn bind(
 
 /// Whether a generated helper name needs a narrow exception from Rust's snake-case lint.
 pub(crate) fn needs_snake_allow(name: &str) -> bool {
-    name.contains("__")
+    name.trim_start_matches('_').contains("__")
 }
 
 /// napi: a panic must not unwind into Node (it aborts the process, and in shadow mode the
@@ -2818,6 +2818,8 @@ mod tests {
 
     #[test]
     fn a_helper_for_a_snake_case_name_has_no_lint_allowance() {
+        assert!(!needs_snake_allow("__private_inner"));
+        assert!(needs_snake_allow("__private__inner"));
         let lib = bindings(Kind::Wasm, &["area"]);
         assert!(lib.contains("fn area_inner("), "{lib}");
         assert!(!lib.contains("#[allow(non_snake_case)]"), "{lib}");

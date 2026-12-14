@@ -350,28 +350,24 @@ fn generated_go_java_python_templates_include_safety_guards() {
         },
     )
     .unwrap();
-    // The two lookups count separately from how they are laid out: one of them keeps its
-    // `py.import` on the arm's own line and the other opens a block for it, so a single string
-    // spanning `=> py.import` matches only one of the two.
-    assert!(
-        py_lib.contains("getattr(\"modules\")"),
-        "no sys.modules lookup: {py_lib}"
-    );
-    // The error lookup imports with `.ok()?` so a missing original module becomes the port's own
-    // error; the value conversion (`codegen_py_value.rs.in`) propagates with `?` and is a
-    // different call. Counting the bare `py.import(module)` swept both together.
-    assert_eq!(
-        py_lib.matches("py.import(module).ok()?").count(),
-        2,
-        "error-lookup import count: {py_lib}"
-    );
-    assert_eq!(
-        py_lib
-            .matches("Err(_) if ORIGINAL_PACKAGES.contains(&top)")
-            .count(),
-        2,
-        "guard count: {py_lib}"
-    );
+    // Match each guard with its own import, regardless of whitespace and
+    // whether the match arm uses a block. Counting the two independently
+    // would allow an inverted guard or a swapped fallback arm to pass.
+    let compact: String = py_lib.split_whitespace().collect();
+    assert_eq!(compact.matches("getattr(\"modules\")").count(), 2);
+    let lookup = "py.import(module).ok()?.into_any()";
+    assert_eq!(compact.matches(lookup).count(), 2);
+    let arms: Vec<_> = compact
+        .split("Err(_)ifORIGINAL_PACKAGES.contains(&top)=>")
+        .skip(1)
+        .collect();
+    assert_eq!(arms.len(), 2);
+    for arm in arms {
+        assert!(
+            arm.strip_prefix('{').unwrap_or(arm).starts_with(lookup),
+            "the allow-list must guard the import itself"
+        );
+    }
 
     let m_java = Manifest {
         kind: Kind::Ffi,
