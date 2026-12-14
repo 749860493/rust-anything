@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fixed `bridge` porting Python functions that read the terminal size, disk
+  usage, load average, process times or `shutil.which()`. They now stay in
+  Python (#2363 by @cykaan).
 - Fixed `bench --batch-sweep` rejecting matching boolean results from generated
   N-API batches. The sweep now reads bytes 0 and 1 as false and true.
 
