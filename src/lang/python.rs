@@ -5481,6 +5481,42 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
     }
 
     #[test]
+    fn pathlib_home_and_cwd_through_the_module_stay_in_python() {
+        let source = r#"import pathlib
+import pathlib as pl
+
+def home() -> str: return str(pathlib.Path.home())
+def cwd() -> str: return str(pathlib.Path.cwd())
+def aliased() -> str: return str(pl.Path.home())
+def local() -> str:
+    import pathlib
+    return str(pathlib.Path.home())
+def joined(name: str) -> str: return str(pathlib.Path(name).parent)
+"#;
+        let (fns, _) = exports("paths.py", source);
+        let blocker = |name: &str| {
+            fns.iter()
+                .find(|f| f.name == name)
+                .unwrap()
+                .blocker
+                .as_deref()
+        };
+        for (name, call) in [
+            ("home", "pathlib.Path.home"),
+            ("cwd", "pathlib.Path.cwd"),
+            ("aliased", "pathlib.Path.home"),
+            ("local", "pathlib.Path.home"),
+        ] {
+            let why = blocker(name).unwrap_or_default();
+            assert!(
+                why.contains(call) && why.contains("reads the environment"),
+                "{name}: {why}"
+            );
+        }
+        assert_eq!(blocker("joined"), None);
+    }
+
+    #[test]
     fn process_value_reads_use_the_binding_at_the_reference() {
         let source = r#"from sys import orig_argv as args
 import time as t

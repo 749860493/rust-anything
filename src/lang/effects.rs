@@ -255,6 +255,10 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "os.getcwdb(",
             "Path.home(",
             "Path.cwd(",
+            // Spelled through the module, `Path.home(` follows a `.` and reads as another
+            // object's method, so the qualified call is named on its own.
+            "pathlib.Path.home(",
+            "pathlib.Path.cwd(",
             "expanduser(",
             "os.path.expanduser(",
             // Substitutes variables from `os.environ` (`$VAR`, `${VAR}`, `%VAR%` on Windows).
@@ -3437,6 +3441,8 @@ mod tests {
             "def f(x):\n    return parser.sys.argv[0] + x",
             "def f(x):\n    return parser. sys.argv[0] + x",
             "def f(x):\n    return sys.executable_path + x",
+            // A project's own `Path` reached through another object is not pathlib's.
+            "def f(x):\n    return config.Path.home() + x",
         ] {
             assert_eq!(reason(Lang::Python, &[], code), None, "{code}");
         }
@@ -3478,6 +3484,14 @@ mod tests {
                 "def f(x):\n    return platform.uname().node + x",
             ),
             (Lang::Python, "def f(x):\n    return os.cpu_count() * x"),
+            (
+                Lang::Python,
+                "def f(x):\n    return str(pathlib.Path.home() / x)",
+            ),
+            (
+                Lang::Python,
+                "def f(x):\n    return str(pathlib.Path.cwd() / x)",
+            ),
             (Lang::Ts, "function f(x){ return process.env.HOME + x }"),
             (Lang::Ts, "function f(x){ return os.tmpdir() + x }"),
             (Lang::Ts, "function f(x){ return process.pid + x }"),
