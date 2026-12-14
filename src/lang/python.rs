@@ -2584,6 +2584,26 @@ pub fn exports_in(
     let aliases = module_bindings(root, source);
     let containers = module_container_names(root, source);
     let mut container_bindings = HashMap::new();
+    // A class crosses as one unit. Its constructor and methods can write the
+    // same module state as a function, even if the instance looks unchanged.
+    let mut shared_state_blocker = |definition: Node| {
+        if containers.is_empty() {
+            return None;
+        }
+        let body = definition.child_by_field_name("body")?;
+        let mut blocker = None;
+        syntax::walk(body, |node| {
+            if blocker.is_none()
+                && let Some(name) =
+                    container_write(node, source, &containers, &mut container_bindings)
+            {
+                blocker = Some(format!(
+                    "writes shared module state `{name}`: a recording cannot reproduce that update for other callers"
+                ));
+            }
+        });
+        blocker
+    };
     let loggers: Vec<String> = named_children(root)
         .into_iter()
         .filter(|n| n.kind() == "expression_statement")
@@ -2622,20 +2642,8 @@ pub fn exports_in(
                 if f.blocker.is_none() {
                     f.blocker = imported_environment_read(definition, source, &aliases, &f.params);
                 }
-                if f.blocker.is_none()
-                    && !containers.is_empty()
-                    && let Some(body) = definition.child_by_field_name("body")
-                {
-                    syntax::walk(body, |node| {
-                        if f.blocker.is_none()
-                            && let Some(name) =
-                                container_write(node, source, &containers, &mut container_bindings)
-                        {
-                            f.blocker = Some(format!(
-                                "writes shared module state `{name}`: a recording cannot reproduce that update for other callers"
-                            ));
-                        }
-                    });
+                if f.blocker.is_none() {
+                    f.blocker = shared_state_blocker(definition);
                 }
                 f.warnings = function_warnings(definition, source, &loggers, &aliases);
                 let parser = definition
@@ -2668,10 +2676,14 @@ pub fn exports_in(
                 }
             }
             "class_definition" => {
-                let Some(c) = class(path, definition, source, &decorators, &type_aliases) else {
+                let Some(mut c) = class(path, definition, source, &decorators, &type_aliases)
+                else {
                     continue;
                 };
                 if public(&c.name) {
+                    if c.blocker.is_none() {
+                        c.blocker = shared_state_blocker(definition);
+                    }
                     classes.push(c);
                 }
             }
@@ -2895,11 +2907,13 @@ fn visit_imported_uses(
     walk_imported_uses(definition, source, aliases, Some(&mut visit));
 }
 
+type ImportObserver<'a> = dyn FnMut(Node, String) + 'a;
+
 fn walk_imported_uses(
     definition: Node,
     source: &str,
     aliases: HashMap<String, String>,
-    mut observer: Option<&mut dyn FnMut(Node, String)>,
+    mut observer: Option<&mut ImportObserver<'_>>,
 ) -> HashMap<String, String> {
     let bindings_only = observer.is_none();
     let mut visit = |node, name| {
@@ -5897,6 +5911,35 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
                 "{action}"
             );
         }
+    }
+
+    #[test]
+    fn module_container_writes_block_the_whole_python_class() {
+        for method in [
+            "def put(self, value: str) -> str:\n        REGISTRY['last'] = value\n        return value",
+            "def __init__(self, value: str):\n        REGISTRY.update(last=value)",
+        ] {
+            let source = format!("REGISTRY = {{}}\nclass Store:\n    {method}\n");
+            let (_, classes) = exports("store.py", &source);
+            assert!(
+                crate::bridge::class_reason(&classes[0], &[], false)
+                    .is_some_and(|reason| reason.contains("REGISTRY")),
+                "{method}"
+            );
+            assert!(scan(&source).risks.contains_key(&Risk::SharedState));
+        }
+        let source = r#"_cache = {}
+class Store:
+    _cache = {}
+    _cache["initial"] = "value"
+    def put(self, value: str) -> str:
+        _cache = {}
+        _cache["last"] = value
+        return _cache["last"]
+"#;
+        let (_, classes) = exports("store.py", source);
+        assert_eq!(crate::bridge::class_reason(&classes[0], &[], false), None);
+        assert!(!scan(source).risks.contains_key(&Risk::SharedState));
     }
 
     #[test]
