@@ -14,8 +14,9 @@
 - Fixed `bridge` porting Python functions that call `pathlib.Path.home()` or
   `pathlib.Path.cwd()` through the module. They now stay in Python, since they
   read the machine's home or working directory (#2361 by @cykaan).
-- Python scans now flag direct assignments such as `registry[key] = value`
-  to module-level dictionary literals as shared state.
+- Python scans now flag direct writes to module dictionaries, lists and sets
+  as shared state. The bridge keeps those functions in Python so the write stays
+  visible to callers (#2375 by @tridev-tej, reported in #2356 by @Nibblex).
 - Fixed `bench --batch-sweep` rejecting matching boolean results from generated
   N-API batches. The sweep now reads bytes 0 and 1 as false and true.
 - `bridge` now reads Python name bindings in the order the file runs them. A plain
@@ -24,7 +25,8 @@
   order still keeps the clock reader in Python. An assignment copies a bound name
   (`p = os`), and a call resolves through parentheses and spaces
   (`(os.getenv)(...)`, `os . getenv(...)`), so these readers stay in Python and
-  are not recorded with one machine's value (#2329, #2330).
+  are not recorded with one machine's value (#2344 by @brixtonpham, #2348 by
+  @leninworld and #2349 by @Bindles, fixes #2329 and #2330).
 
 ## 6.0.0 (2026-12-13)
 

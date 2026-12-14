@@ -627,8 +627,8 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
     };
     let root = tree.root_node();
     facts.parse_errors = usize::from(root.has_error());
-    let dictionaries = module_dictionary_names(root, source);
-    let mut dictionary_bindings = HashMap::new();
+    let containers = module_container_names(root, source);
+    let mut container_bindings = HashMap::new();
     let add = |facts: &mut FileFacts, risk: Risk, node: Node| {
         facts
             .risks
@@ -642,6 +642,10 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
     visit_imported_uses(root, source, HashMap::new(), |node, resolved| {
         uses.entry(node.id()).or_default().insert(resolved);
     });
+    let mut writes_shared = |node| {
+        !containers.is_empty()
+            && container_write(node, source, &containers, &mut container_bindings).is_some()
+    };
     syntax::walk(root, |node| match node.kind() {
         "import_statement" => {
             for child in named_children(node) {
@@ -676,6 +680,9 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
             }
         }
         "call" => {
+            if writes_shared(node) {
+                add(&mut facts, Risk::SharedState, node);
+            }
             let Some(function) = node.child_by_field_name("function") else {
                 return;
             };
@@ -830,13 +837,19 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
                     record(callee);
                 }
             } else {
-                record(text(function, source));
+                let raw = text(function, source);
+                if !is_pathlib_read(raw) {
+                    record(raw);
+                }
             }
         }
         "subscript" if named_children(node).iter().any(|c| c.kind() == "slice") => {
             add(&mut facts, Risk::StringOffsets, node)
         }
         "binary_operator" | "augmented_assignment" => {
+            if node.kind() == "augmented_assignment" && writes_shared(node) {
+                add(&mut facts, Risk::SharedState, node);
+            }
             let op = node
                 .child_by_field_name("operator")
                 .map_or("", |o| text(o, source));
@@ -898,9 +911,21 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
                 add(&mut facts, Risk::DynamicTyping, node);
             }
         }
-        "assignment" => {
-            for risk in assignment_risks(node, source, &dictionaries, &mut dictionary_bindings) {
-                add(&mut facts, risk, node);
+        "assignment" | "delete_statement" => {
+            if writes_shared(node) {
+                add(&mut facts, Risk::SharedState, node);
+            }
+            // Keep the existing monkeypatching diagnostic independent.
+            if node.kind() == "assignment"
+                && let Some(left) = node.child_by_field_name("left")
+            {
+                let written = text(left, source);
+                if written.contains('.')
+                    && !written.starts_with("self.")
+                    && written.chars().next().is_some_and(char::is_uppercase)
+                {
+                    add(&mut facts, Risk::Monkeypatching, node);
+                }
             }
         }
         _ => {}
@@ -908,9 +933,9 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
     facts
 }
 
-/// Direct module bindings initialized with dictionary literals.
-fn module_dictionary_names<'s>(root: Node, source: &'s str) -> BTreeSet<&'s str> {
-    let mut dictionaries = BTreeSet::new();
+/// Direct module bindings initialized with mutable containers.
+fn module_container_names<'s>(root: Node, source: &'s str) -> BTreeSet<&'s str> {
+    let mut containers = BTreeSet::new();
     syntax::walk(root, |node| {
         if node.kind() != "assignment" || !at_module_level(node, root) {
             return;
@@ -928,63 +953,105 @@ fn module_dictionary_names<'s>(root: Node, source: &'s str) -> BTreeSet<&'s str>
             };
             right = unwrap_parens(value);
         }
-        if left.kind() == "identifier" && right.kind() == "dictionary" {
-            dictionaries.insert(text(left, source));
+        if left.kind() == "identifier"
+            && (matches!(
+                right.kind(),
+                "dictionary"
+                    | "list"
+                    | "set"
+                    | "dictionary_comprehension"
+                    | "list_comprehension"
+                    | "set_comprehension"
+            ) || (right.kind() == "call"
+                && right
+                    .child_by_field_name("function")
+                    .is_some_and(|f| matches!(text(f, source), "dict" | "list" | "set"))))
+        {
+            containers.insert(text(left, source));
         }
     });
-    dictionaries
+    containers
 }
 
-fn assignment_risks<'s>(
+/// Resolve direct writes consistently for the risk ledger and the bridge.
+/// The recording can see mutated arguments, but it cannot replay a module cache.
+fn container_write<'s>(
     node: Node,
     source: &'s str,
-    dictionaries: &BTreeSet<&str>,
+    containers: &BTreeSet<&str>,
     bindings: &mut HashMap<(usize, &'s str), Option<usize>>,
-) -> Vec<Risk> {
-    let mut risks = Vec::new();
-    let Some(left) = node.child_by_field_name("left") else {
-        return risks;
+) -> Option<&'s str> {
+    let target = match node.kind() {
+        "call" => {
+            let callee = unwrap_parens(node.child_by_field_name("function")?);
+            if callee.kind() != "attribute"
+                || !matches!(
+                    text(callee.child_by_field_name("attribute")?, source),
+                    "append"
+                        | "extend"
+                        | "insert"
+                        | "clear"
+                        | "remove"
+                        | "pop"
+                        | "popitem"
+                        | "reverse"
+                        | "sort"
+                        | "update"
+                        | "setdefault"
+                        | "add"
+                        | "discard"
+                        | "difference_update"
+                        | "intersection_update"
+                        | "symmetric_difference_update"
+                        | "__setitem__"
+                        | "__delitem__"
+                )
+            {
+                return None;
+            }
+            let value = unwrap_parens(callee.child_by_field_name("object")?);
+            return module_container(value, source, containers, bindings);
+        }
+        "assignment" | "augmented_assignment" if node.child_by_field_name("right").is_some() => {
+            node.child_by_field_name("left")?
+        }
+        "delete_statement" => node,
+        _ => return None,
     };
-    // `Class.method = ...`, `module.attr = ...`: rewriting code at runtime.
-    let written = text(left, source);
-    if written.contains('.')
-        && !written.starts_with("self.")
-        && written.chars().next().is_some_and(char::is_uppercase)
-    {
-        risks.push(Risk::Monkeypatching);
+    let mut targets = vec![target];
+    while let Some(target) = targets.pop() {
+        let target = unwrap_parens(target);
+        if target.kind() == "subscript"
+            && let Some(value) = target.child_by_field_name("value")
+            && let Some(name) = module_container(unwrap_parens(value), source, containers, bindings)
+        {
+            return Some(name);
+        }
+        if matches!(
+            target.kind(),
+            "delete_statement"
+                | "expression_list"
+                | "pattern_list"
+                | "tuple_pattern"
+                | "list_pattern"
+                | "tuple"
+                | "list"
+        ) {
+            targets.extend(named_children(target));
+        }
     }
-    if writes_module_dictionary(left, source, dictionaries, bindings) {
-        risks.push(Risk::SharedState);
-    }
-    risks
+    None
 }
 
-/// A direct subscript write whose base resolves to a module dictionary binding.
-fn writes_module_dictionary<'s>(
+fn module_container<'s>(
     target: Node,
     source: &'s str,
-    dictionaries: &BTreeSet<&str>,
+    containers: &BTreeSet<&str>,
     bindings: &mut HashMap<(usize, &'s str), Option<usize>>,
-) -> bool {
-    let target = unwrap_parens(target);
-    if matches!(
-        target.kind(),
-        "pattern_list" | "tuple_pattern" | "list_pattern"
-    ) {
-        return named_children(target)
-            .into_iter()
-            .any(|target| writes_module_dictionary(target, source, dictionaries, bindings));
-    }
-    if target.kind() != "subscript" {
-        return false;
-    }
-    let Some(value) = target.child_by_field_name("value") else {
-        return false;
-    };
-    let value = unwrap_parens(value);
-    let name = text(value, source);
-    if value.kind() != "identifier" || !dictionaries.contains(name) {
-        return false;
+) -> Option<&'s str> {
+    let name = text(target, source);
+    if target.kind() != "identifier" || !containers.contains(name) {
+        return None;
     }
     std::iter::successors(target.parent(), |node| node.parent())
         .filter(|scope| matches!(scope.kind(), "function_definition" | "class_definition"))
@@ -999,6 +1066,7 @@ fn writes_module_dictionary<'s>(
                 .or_insert_with(|| scope_first_binding(scope, name, source))
                 .is_none()
         })
+        .then_some(name)
 }
 
 fn class_name_is_bound(scope: Node, target: Node, name: &str, source: &str) -> bool {
@@ -2514,6 +2582,8 @@ pub fn exports_in(
     };
     let entry = entry_calls(root, source, path.ends_with("__main__.py"));
     let aliases = module_bindings(root, source);
+    let containers = module_container_names(root, source);
+    let mut container_bindings = HashMap::new();
     let loggers: Vec<String> = named_children(root)
         .into_iter()
         .filter(|n| n.kind() == "expression_statement")
@@ -2551,6 +2621,21 @@ pub fn exports_in(
                 };
                 if f.blocker.is_none() {
                     f.blocker = imported_environment_read(definition, source, &aliases, &f.params);
+                }
+                if f.blocker.is_none()
+                    && !containers.is_empty()
+                    && let Some(body) = definition.child_by_field_name("body")
+                {
+                    syntax::walk(body, |node| {
+                        if f.blocker.is_none()
+                            && let Some(name) =
+                                container_write(node, source, &containers, &mut container_bindings)
+                        {
+                            f.blocker = Some(format!(
+                                "writes shared module state `{name}`: a recording cannot reproduce that update for other callers"
+                            ));
+                        }
+                    });
                 }
                 f.warnings = function_warnings(definition, source, &loggers, &aliases);
                 let parser = definition
@@ -2757,6 +2842,10 @@ pub fn dataclass_types(source: &str) -> Vec<crate::ts::exports::LocalType> {
     out
 }
 
+fn is_pathlib_read(name: &str) -> bool {
+    matches!(name, "pathlib.Path.home" | "pathlib.Path.cwd")
+}
+
 fn imported_environment_read(
     definition: Node,
     source: &str,
@@ -2772,6 +2861,12 @@ fn imported_environment_read(
         |node, mut resolved| {
             if found.is_none() {
                 if node.kind() == "call" {
+                    if is_pathlib_read(&resolved) {
+                        found = Some(format!(
+                            "reads the environment (`{resolved}`): the recording would hold this machine's value"
+                        ));
+                        return;
+                    }
                     // Unaliased calls are checked in the ordinary effect pass.
                     if node
                         .child_by_field_name("function")
@@ -3078,7 +3173,11 @@ fn walk_imported_uses(
                         };
                         scopes.push((*inner, aliases));
                     }
-                    visit(node, resolve_alias(&callee, &aliases));
+                    // A parameter or local object named pathlib may itself contain
+                    // a Path class. Only a real import identifies these calls.
+                    if !is_pathlib_read(&callee) || aliases.contains_key("pathlib") {
+                        visit(node, resolve_alias(&callee, &aliases));
+                    }
                 }
                 _ => {}
             }
@@ -3601,29 +3700,26 @@ fn inside_conditional_from(mut parent: Option<Node>, body: Node) -> bool {
             if p.kind() == "boolean_operator" && p.child_by_field_name("right") == Some(child) {
                 return true;
             }
-            let children: Vec<_> = named_children(p)
-                .into_iter()
-                .filter(|child| !child.is_extra())
-                .collect();
-            if matches!(
-                p.kind(),
+            match p.kind() {
                 "list_comprehension"
-                    | "set_comprehension"
-                    | "dictionary_comprehension"
-                    | "generator_expression"
-            ) && children.first() == Some(&child)
-            {
-                return true;
-            }
-            if p.kind() == "comparison_operator"
-                && children.iter().position(|candidate| *candidate == child) > Some(1)
-            {
-                return true;
-            }
-            if p.kind() == "conditional_expression"
-                && (children.first() == Some(&child) || children.last() == Some(&child))
-            {
-                return true;
+                | "set_comprehension"
+                | "dictionary_comprehension"
+                | "generator_expression"
+                | "comparison_operator"
+                | "conditional_expression" => {
+                    let mut children = named_children(p).into_iter().filter(|n| !n.is_extra());
+                    if p.kind() == "comparison_operator" {
+                        if children.position(|n| n == child) > Some(1) {
+                            return true;
+                        }
+                    } else if children.next() == Some(child)
+                        || (p.kind() == "conditional_expression"
+                            && children.next_back() == Some(child))
+                    {
+                        return true;
+                    }
+                }
+                _ => {}
             }
         }
         child = Some(p);
@@ -5759,6 +5855,107 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
         let source = "import other\n__all__ = ['a']\nnames = other.__all__\n\n\
             def __dir__():\n    return __all__\n";
         assert_eq!(exported(source), ["a"]);
+    }
+
+    #[test]
+    fn direct_writes_to_module_containers_block_the_bridge() {
+        for (init, action) in [
+            ("{}", "REGISTRY[key] = value"),
+            ("dict()", "REGISTRY.update({key: value})"),
+            ("{}", "REGISTRY.setdefault(key, value)"),
+            ("{}", "del REGISTRY[key]"),
+            ("{}", "REGISTRY[key] += value"),
+            ("[]", "REGISTRY.append(value)"),
+            ("set()", "REGISTRY.add(value)"),
+        ] {
+            let source = format!(
+                "REGISTRY = {init}\ndef remember(key: str, value: str) -> str:\n    {action}\n    return value\n"
+            );
+            let (fns, _) = exports("scope.py", &source);
+            assert!(
+                fns[0]
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|s| s.contains("REGISTRY")),
+                "{action}: {fns:?}"
+            );
+            assert_eq!(
+                scan(&source)
+                    .risks
+                    .get(&Risk::SharedState)
+                    .map(Vec::as_slice),
+                Some([3].as_slice()),
+                "{action}"
+            );
+            let local = source.replace(
+                &format!("    {action}"),
+                &format!("    REGISTRY = {init}\n    {action}"),
+            );
+            assert_eq!(exports("scope.py", &local).0[0].blocker, None, "{action}");
+            assert!(
+                !scan(&local).risks.contains_key(&Risk::SharedState),
+                "{action}"
+            );
+        }
+    }
+
+    #[test]
+    fn import_resolution_respects_the_binding_at_each_call() {
+        for (scope, risk) in [
+            (
+                "import time as datetime\n    if False:\n        import datetime\n    return datetime.time()",
+                Risk::ClockAndRandom,
+            ),
+            (
+                "import time as os\n    import os . path\n    return os.urandom(4)",
+                Risk::ClockAndRandom,
+            ),
+            (
+                "import time as t\n    t = t.time()\n    return t",
+                Risk::ClockAndRandom,
+            ),
+            (
+                "import os as o\n    return (o) . environ['HOME']",
+                Risk::SharedState,
+            ),
+            (
+                "import os as p\n    import re as r\n    if False:\n        p = r\n    return p.getenv('HOME')",
+                Risk::SharedState,
+            ),
+            (
+                "import os as o\n    read = o.getenv\n    return read('HOME')",
+                Risk::SharedState,
+            ),
+        ] {
+            let code = format!("def sample():\n    {scope}\n");
+            let (fns, _) = exports("scope.py", &code);
+            assert!(fns[0].blocker.is_some(), "{scope}: {fns:?}");
+            assert!(scan(&code).risks.contains_key(&risk), "{scope}");
+        }
+        let code = "import os as o\np = o\nclass p:\n    pass\ndef f(): return p.getenv('x')\n";
+        assert_eq!(exports("scope.py", code).0[0].blocker, None);
+        assert!(!scan(code).risks.contains_key(&Risk::SharedState));
+        let code = "def f():\n    import warnings as math\n    math.warn('old')\n    import math\n";
+        assert_eq!(
+            exports("scope.py", code).0[0].warnings,
+            [super::super::effects::PYTHON_WARNS]
+        );
+        let after =
+            "def f():\n    import warnings as math\n    import math\n    math.warn('old')\n";
+        assert!(exports("scope.py", after).0[0].warnings.is_empty());
+    }
+
+    #[test]
+    fn project_objects_named_pathlib_are_not_environment_reads() {
+        for code in [
+            "import pathlib\ndef f(pathlib): return pathlib.Path.home()",
+            "import pathlib\ndef f():\n    pathlib = Project()\n    return pathlib.Path.cwd()",
+            "pathlib = Project()\ndef f(): return pathlib.Path.home()",
+        ] {
+            let (fns, _) = exports("scope.py", code);
+            assert_eq!(fns[0].blocker, None, "{code}");
+            assert!(!scan(code).risks.contains_key(&Risk::SharedState), "{code}");
+        }
     }
 
     #[test]

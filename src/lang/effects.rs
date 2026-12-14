@@ -255,10 +255,8 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "os.getcwdb(",
             "Path.home(",
             "Path.cwd(",
-            // Spelled through the module, `Path.home(` follows a `.` and reads as another
-            // object's method, so the qualified call is named on its own.
-            "pathlib.Path.home(",
-            "pathlib.Path.cwd(",
+            // Fully qualified pathlib calls need a resolved import. Python's
+            // syntax pass checks those after handling local shadowing.
             "expanduser(",
             "os.path.expanduser(",
             // Substitutes variables from `os.environ` (`$VAR`, `${VAR}`, `%VAR%` on Windows).
@@ -3558,14 +3556,8 @@ mod tests {
                 Lang::Python,
                 "def f(x):\n    return platform.python_version() + x",
             ),
-            (
-                Lang::Python,
-                "def f(x):\n    return str(pathlib.Path.home() / x)",
-            ),
-            (
-                Lang::Python,
-                "def f(x):\n    return str(pathlib.Path.cwd() / x)",
-            ),
+            (Lang::Python, "def f(x):\n    return str(Path.home() / x)"),
+            (Lang::Python, "def f(x):\n    return str(Path.cwd() / x)"),
             (Lang::Ts, "function f(x){ return process.env.HOME + x }"),
             (Lang::Ts, "function f(x){ return os.tmpdir() + x }"),
             (Lang::Ts, "function f(x){ return process.pid + x }"),
