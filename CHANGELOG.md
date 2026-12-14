@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fixed `bridge` porting Python functions that read `platform.system()`,
+  `platform.machine()`, `platform.python_version()` and the other `platform`
+  calls that describe the machine. They now stay in Python (#2362 by @cykaan).
 - Fixed `bench --batch-sweep` rejecting matching boolean results from generated
   N-API batches. The sweep now reads bytes 0 and 1 as false and true.
 
