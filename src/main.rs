@@ -1755,7 +1755,11 @@ fn main() -> ExitCode {
                     })
                 );
             }
-            eprintln!("error: {e:#}");
+            let message = format!("{e:#}");
+            eprintln!("error: {message}");
+            if let Some(hint) = rust_anything::rust_guide::build_hint(&message) {
+                eprintln!("{hint}");
+            }
             ExitCode::from(2)
         }
         Err(panic) => std::panic::resume_unwind(panic),

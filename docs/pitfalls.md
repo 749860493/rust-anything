@@ -5,6 +5,11 @@ same change whenever a mistake is worth not repeating.
 
 ## Generated code and bridges
 
+**A relative crate path built from the CLI but failed through MCP.** Cargo runs from a scratch
+directory. Resolve the crate directory before taking the build lock and choosing the target so
+both interfaces use the same manifest. When shortening Cargo output, retain the compiler error
+above a long run of warnings and match the header even with color enabled.
+
 **A Python `async def` was bridged into a crate that could not build.** Python recorded
 `is_async` but never gave it a blocker, while the scaffold's async note assumed TypeScript. When
 a language reads a property that cannot cross its bridge, `function()` must turn it into a

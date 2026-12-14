@@ -53,10 +53,11 @@ function unit(id, file, requirements, validate) {
   checks.set(id, { file, check });
 }
 
-unit('cli-explain-topics', skill, { brief: [], explain: [] }, (text) => {
+unit('cli-explain-topics', skill, { brief: [], explain: ['--domain'] }, (text) => {
   assert.ok(text.includes('rust-anything brief') && text.includes('rust-anything explain'));
   const topics = [...help.get('explain').matchAll(/^ +- ([a-z]+):/gm)].map((m) => m[1]);
-  assert.deepEqual(topics, ['inputs', 'messages', 'values', 'types', 'status', 'dev']);
+  assert.deepEqual(topics, ['inputs', 'messages', 'values', 'types', 'status', 'dev', 'rust']);
+  assert.match(text, /`rust-anything explain rust E0382`/);
   for (const topic of topics) assert.ok(text.includes('`' + topic), `missing topic ${topic}`);
 });
 

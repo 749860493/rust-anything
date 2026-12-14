@@ -12,6 +12,26 @@ test.beforeEach(async ({ page, baseURL }) => {
   )
 })
 
+test('HydraLabs links to pricing in both sponsor placements', async ({ page }) => {
+  await page.goto('/')
+  const href = 'https://www.hydralabs.ai/pricing'
+  const card = page.locator('.sponsor-tier').filter({ hasText: 'HydraLabs' })
+  for (const link of [page.locator('.band').getByRole('link', { name: 'HydraLabs' }), card]) {
+    await expect(link).toHaveAttribute('href', href)
+    await expect(link).toHaveAttribute('rel', 'sponsored')
+  }
+  await expect(card).toContainText('Company sponsor')
+  for (const [width, columns] of [[390, 1], [640, 2], [1080, 4]]) {
+    await page.setViewportSize({ width, height: 800 })
+    await card.scrollIntoViewIfNeeded()
+    const grid = page.locator('.sponsor-tiers')
+    const tracks = await grid.evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length)
+    expect(tracks).toBe(columns)
+    expect(await grid.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+  }
+  await expect(card.locator('img')).toHaveJSProperty('naturalWidth', 240)
+})
+
 test('the contributor link uses the same count as the heading', async ({ page }) => {
   await page.goto('/')
   const title = await page.locator('#people-title').innerText()
@@ -323,9 +343,9 @@ test('the install guide links to seven files from one verified release', async (
 
 test('Pro shows all hosted skills and links to installation', async ({ page }) => {
   await page.goto('/pro')
-  await page.getByRole('link', { name: 'Explore all 33 skills' }).click()
+  await page.getByRole('link', { name: 'Explore all 34 skills' }).click()
   await expect(page.locator('#skills dt code')).toHaveText([
-    'migration-review', 'port-pitfalls', 'fix-diff-mismatches',
+    'migration-review', 'port-pitfalls', 'verify-ownership', 'fix-diff-mismatches',
     'verify-backend-execution', 'verify-benchmark-evidence', 'verify-port-coverage', 'verify-upstream-drift',
     'verify-session-restore', 'verify-profile-isolation', 'verify-idle-work', 'verify-child-processes',
     'port-web-server', 'port-partial-updates', 'port-database-layer', 'port-erp-reports',
@@ -335,7 +355,11 @@ test('Pro shows all hosted skills and links to installation', async ({ page }) =
     'verify-file-identity', 'verify-save-outcomes', 'verify-state-upgrades',
     'verify-editor-behavior', 'verify-extension-contracts', 'verify-command-routing', 'verify-stale-results', 'verify-input-units',
   ])
-  await expect(page.locator('#skills details')).toHaveCount(24)
+  await expect(page.locator('#skills details')).toHaveCount(25)
+  const ownership = page.locator('#verify-ownership')
+  await expect(ownership).toContainText('E0382')
+  await ownership.locator('summary').click()
+  await expect(ownership.getByText(/three intermediate reads/)).toBeVisible()
   await page.getByRole('link', { name: /Release evidence/ }).click()
   await expect(page.locator('#skills-evidence')).toBeInViewport()
   const benchmark = page.locator('#verify-benchmark-evidence')
@@ -356,6 +380,8 @@ test('Pro shows all hosted skills and links to installation', async ({ page }) =
   await expect(page.locator('#install-skills')).toBeInViewport()
   await expect(page.locator('#install-skills')).toContainText('skills_list')
   await expect(page.locator('#install-skills')).toContainText('skill_get')
+  await expect(page.locator('#install-skills')).toContainText('{"rust_skill":"m01-ownership"}')
+  await expect(page.locator('#install-skills a[href="/pro#verify-ownership"]')).toBeVisible()
 })
 
 test('a skill search opens the matching entry even on the Pro page', async ({ page }) => {
@@ -365,7 +391,7 @@ test('a skill search opens the matching entry even on the Pro page', async ({ pa
     ['benchmark samples', 'verify-benchmark-evidence'], ['backend fallback', 'verify-backend-execution'],
     ['portable profiles', 'verify-profile-isolation'], ['idle scans', 'verify-idle-work'],
     ['process cleanup', 'verify-child-processes'], ['workspace restart', 'verify-session-restore'],
-    ['stale search', 'verify-stale-results'], ['verify-input-units', 'verify-input-units'],
+    ['E0382', 'verify-ownership'], ['stale search', 'verify-stale-results'], ['verify-input-units', 'verify-input-units'],
   ]) {
     await page.getByRole('button', { name: 'Search the docs' }).first().click()
     await page.getByRole('combobox').fill(query)

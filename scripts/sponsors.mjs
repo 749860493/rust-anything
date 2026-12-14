@@ -6,7 +6,11 @@ import { fileURLToPath } from 'node:url'
 const OUT = join(dirname(fileURLToPath(import.meta.url)), '..', 'docs', 'assets', 'sponsors')
 const MAINTAINER = 'erkamyaman'
 
-const COMPANIES = [{ login: 'coderabbitai', name: 'CodeRabbit', url: 'coderabbit.ai' }]
+const COMPANIES = [
+  { file: 'company', login: 'coderabbitai', name: 'CodeRabbit', url: 'coderabbit.ai' },
+  // Official emblem from https://www.hydralabs.ai/assets/hydralabs-emblem-white-smooth.svg
+  { file: 'hydralabs', logo: 'hydralabs.png', name: 'HydraLabs', url: 'hydralabs.ai' },
+]
 
 const DOMAIN = { name: 'Atak Domain', logo: join(OUT, 'atak-domain.svg'), dark: { '#352e76': '#ffffff', '#404040': '#e6e6e6' } }
 
@@ -119,10 +123,16 @@ ${body}</svg>
 
 mkdirSync(OUT, { recursive: true })
 const people = individuals()
-const companyImgs = await Promise.all(COMPANIES.map((c) => avatar(c.login, 240)))
+const companyImgs = await Promise.all(COMPANIES.map((c) => {
+  if (!c.logo) return avatar(c.login, 240)
+  const png = readFileSync(join(OUT, '../../../website/public/brands', c.logo))
+  return `data:image/png;base64,${png.toString('base64')}`
+}))
 const peopleImgs = await Promise.all(people.map((p) => avatar(p.login, 160)))
 for (const [name, t] of Object.entries(THEMES)) {
-  writeFileSync(join(OUT, `company-${name}.svg`), companySvg(COMPANIES[0], companyImgs[0], t))
+  for (const [i, company] of COMPANIES.entries()) {
+    writeFileSync(join(OUT, `${company.file}-${name}.svg`), companySvg(company, companyImgs[i], t))
+  }
   writeFileSync(join(OUT, `sponsors-${name}.svg`), peopleSvg(people, peopleImgs, t))
   writeFileSync(join(OUT, `domain-${name}.svg`), domainSvg(DOMAIN, name, t))
 }
