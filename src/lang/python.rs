@@ -394,6 +394,20 @@ const READ_BY_NAME: &[(&str, &str)] = &[
     ("multiprocessing", "cpu_count"),
     ("platform", "node"),
     ("platform", "uname"),
+    ("platform", "system"),
+    ("platform", "machine"),
+    ("platform", "processor"),
+    ("platform", "release"),
+    ("platform", "version"),
+    ("platform", "platform"),
+    ("platform", "architecture"),
+    ("platform", "python_version"),
+    ("platform", "python_version_tuple"),
+    ("platform", "python_implementation"),
+    ("platform", "libc_ver"),
+    ("platform", "mac_ver"),
+    ("platform", "win32_ver"),
+    ("platform", "freedesktop_os_release"),
     ("sys", "argv"),
     ("sys", "orig_argv"),
     ("sys", "executable"),
@@ -709,6 +723,20 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
                 | "platform.node"
                 | "os.uname"
                 | "platform.uname"
+                | "platform.system"
+                | "platform.machine"
+                | "platform.processor"
+                | "platform.release"
+                | "platform.version"
+                | "platform.platform"
+                | "platform.architecture"
+                | "platform.python_version"
+                | "platform.python_version_tuple"
+                | "platform.python_implementation"
+                | "platform.libc_ver"
+                | "platform.mac_ver"
+                | "platform.win32_ver"
+                | "platform.freedesktop_os_release"
                 | "pathlib.Path.home"
                 | "pathlib.Path.cwd"
                 | "socket.gethostname" => add(&mut facts, Risk::SharedState, node),
@@ -5161,6 +5189,41 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
         let source = "import other\n__all__ = ['a']\nnames = other.__all__\n\n\
             def __dir__():\n    return __all__\n";
         assert_eq!(exported(source), ["a"]);
+    }
+
+    #[test]
+    fn platform_reads_of_this_machine_stay_in_python() {
+        let source = r#"import platform
+import platform as pf
+from platform import python_version as pyver
+
+def system() -> str: return platform.system()
+def machine() -> str: return pf.machine()
+def version() -> str: return pyver()
+def described() -> str: return platform.platform(terse=True)
+def own(system: str) -> str: return system.lower()
+"#;
+        let (fns, _) = exports("machine.py", source);
+        let blocker = |name: &str| {
+            fns.iter()
+                .find(|f| f.name == name)
+                .unwrap()
+                .blocker
+                .as_deref()
+        };
+        for (name, call) in [
+            ("system", "platform.system"),
+            ("machine", "platform.machine"),
+            ("version", "platform.python_version"),
+            ("described", "platform.platform"),
+        ] {
+            let why = blocker(name).unwrap_or_default();
+            assert!(
+                why.contains(call) && why.contains("reads the environment"),
+                "{name}: {why}"
+            );
+        }
+        assert_eq!(blocker("own"), None);
     }
 
     #[test]

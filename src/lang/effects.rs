@@ -278,6 +278,21 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "platform.node(",
             "os.uname(",
             "platform.uname(",
+            // The operating system, processor and Python build this machine runs.
+            "platform.system(",
+            "platform.machine(",
+            "platform.processor(",
+            "platform.release(",
+            "platform.version(",
+            "platform.platform(",
+            "platform.architecture(",
+            "platform.python_version(",
+            "platform.python_version_tuple(",
+            "platform.python_implementation(",
+            "platform.libc_ver(",
+            "platform.mac_ver(",
+            "platform.win32_ver(",
+            "platform.freedesktop_os_release(",
         ],
         Lang::Go => &[
             "os.Getenv(",
@@ -3437,6 +3452,9 @@ mod tests {
             "def f(x):\n    return parser.sys.argv[0] + x",
             "def f(x):\n    return parser. sys.argv[0] + x",
             "def f(x):\n    return sys.executable_path + x",
+            // A longer name is another function, not the machine's.
+            "def f(x):\n    return platform.systems(x)",
+            "def f(x):\n    return platform.machine_name(x)",
         ] {
             assert_eq!(reason(Lang::Python, &[], code), None, "{code}");
         }
@@ -3478,6 +3496,12 @@ mod tests {
                 "def f(x):\n    return platform.uname().node + x",
             ),
             (Lang::Python, "def f(x):\n    return os.cpu_count() * x"),
+            (Lang::Python, "def f(x):\n    return platform.system() + x"),
+            (Lang::Python, "def f(x):\n    return platform.machine() + x"),
+            (
+                Lang::Python,
+                "def f(x):\n    return platform.python_version() + x",
+            ),
             (Lang::Ts, "function f(x){ return process.env.HOME + x }"),
             (Lang::Ts, "function f(x){ return os.tmpdir() + x }"),
             (Lang::Ts, "function f(x){ return process.pid + x }"),
