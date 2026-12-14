@@ -6,7 +6,7 @@ export default function SkillCatalog() {
   return (
     <section id="skills" aria-labelledby="skills-title" className="mt-14 scroll-mt-24 border-t border-line pt-10">
       <div className="grid items-start gap-x-14 gap-y-9 lg:grid-cols-[1fr_2fr]">
-        <div className="lg:[@media(min-height:700px)]:sticky lg:top-24">
+        <div className="lg:[@media(min-height:760px)]:sticky lg:top-24">
           <h2 id="skills-title" className="font-display text-3xl font-semibold tracking-tight text-balance">
             {proSkills.length} migration skills
           </h2>

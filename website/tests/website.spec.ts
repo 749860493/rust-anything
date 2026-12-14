@@ -302,10 +302,11 @@ test('the install guide links to seven files from one verified release', async (
 
 test('Pro shows all hosted skills and links to installation', async ({ page }) => {
   await page.goto('/pro')
-  await page.getByRole('link', { name: 'Explore all 29 skills' }).click()
+  await page.getByRole('link', { name: 'Explore all 33 skills' }).click()
   await expect(page.locator('#skills dt code')).toHaveText([
     'migration-review', 'port-pitfalls', 'fix-diff-mismatches',
     'verify-backend-execution', 'verify-benchmark-evidence', 'verify-port-coverage', 'verify-upstream-drift',
+    'verify-session-restore', 'verify-profile-isolation', 'verify-idle-work', 'verify-child-processes',
     'port-web-server', 'port-partial-updates', 'port-database-layer', 'port-erp-reports',
     'port-cli', 'verify-native-install', 'port-python-bindings',
     'port-protobuf-relay', 'verify-stream-boundaries', 'port-async-writes', 'verify-json-ids',
@@ -313,12 +314,18 @@ test('Pro shows all hosted skills and links to installation', async ({ page }) =
     'verify-file-identity', 'verify-save-outcomes', 'verify-state-upgrades',
     'verify-editor-behavior', 'verify-extension-contracts', 'verify-command-routing', 'verify-stale-results', 'verify-input-units',
   ])
-  await expect(page.locator('#skills details')).toHaveCount(20)
+  await expect(page.locator('#skills details')).toHaveCount(24)
   await page.getByRole('link', { name: /Release evidence/ }).click()
   await expect(page.locator('#skills-evidence')).toBeInViewport()
   const benchmark = page.locator('#verify-benchmark-evidence')
   await benchmark.locator('summary').click()
   await expect(benchmark.getByText(/Five runs/)).toBeVisible()
+  await page.getByRole('link', { name: /App lifecycle/ }).click()
+  const lifecycle = page.getByRole('region', { name: 'App lifecycle' })
+  await expect(lifecycle).toBeInViewport()
+  await expect(lifecycle.locator('details')).toHaveCount(4)
+  await lifecycle.locator('#verify-idle-work summary').click()
+  await expect(lifecycle.getByText(/320 for 64/)).toBeVisible()
   await page.getByRole('link', { name: /Messages and streams/ }).click()
   await expect(page.locator('#skills-runtime')).toBeInViewport()
   const relay = page.locator('#skills details').filter({ hasText: 'Preserve newer Protobuf fields' })
@@ -335,6 +342,8 @@ test('a skill search opens the matching entry even on the Pro page', async ({ pa
   for (const [query, id] of [
     ['Kafka restart', 'verify-kafka-recovery'], ['verify-json-ids', 'verify-json-ids'], ['job retries', 'verify-job-retries'],
     ['benchmark samples', 'verify-benchmark-evidence'], ['backend fallback', 'verify-backend-execution'],
+    ['portable profiles', 'verify-profile-isolation'], ['idle scans', 'verify-idle-work'],
+    ['process cleanup', 'verify-child-processes'], ['workspace restart', 'verify-session-restore'],
     ['stale search', 'verify-stale-results'], ['verify-input-units', 'verify-input-units'],
   ]) {
     await page.getByRole('button', { name: 'Search the docs' }).first().click()
@@ -365,7 +374,7 @@ test('Pro skill examples work from the keyboard and remain readable on phones', 
     expect(body).toContain('https://rustanything.ai/pro#' + id)
     await expect(catalog.locator('#' + id + ' a[href="#' + id + '"]')).toHaveText(id)
   }
-  await expect(descriptions.locator('a')).toHaveCount(11)
+  await expect(descriptions.locator('a')).toHaveCount(15)
   for (const detail of await descriptions.all()) {
     const toggle = detail.locator('summary')
     await toggle.focus()

@@ -59,6 +59,44 @@ export const skillGroups: { id: string; title: string; skills: ProSkill[] }[] = 
     ],
   },
   {
+    id: 'lifecycle',
+    title: 'App lifecycle',
+    skills: [
+      {
+        id: 'verify-session-restore',
+        title: 'Restore workspaces after a restart',
+        description: 'Compare saved windows with the workspaces that actually reopen after quit, closing a window or launching with a specific folder.',
+        example: 'Both projects were saved correctly. The port reopened a blank window after quit, failing one of eight checks across four restart scenarios.',
+        reference: 'https://code.visualstudio.com/updates/v1_52#_restore-previous-session-windows',
+        source: 'VS Code window restoration',
+      },
+      {
+        id: 'verify-profile-isolation',
+        title: 'Keep portable profiles separate',
+        description: 'Check which installation reads and writes settings and extension state when portable copies and explicit profile paths compete.',
+        example: 'All eight disk snapshots looked right. The access log showed that the second copy briefly read the first copy’s extension settings.',
+        reference: 'https://code.visualstudio.com/docs/setup/portable',
+        source: 'VS Code portable mode',
+      },
+      {
+        id: 'verify-idle-work',
+        title: 'Catch directory scans while idle',
+        description: 'Compare idle directory reads on small and large projects. Check that a quiet cache still responds to changes.',
+        example: 'Over five idle ticks, a full rescan each tick produced 20 reads for four directories and 320 for 64. The cached version needed zero idle reads and detected a later change on refresh.',
+        reference: 'https://docs.rs/notify/9.0.0/notify/struct.Config.html#method.with_poll_interval',
+        source: 'Rust file watcher polling intervals',
+      },
+      {
+        id: 'verify-child-processes',
+        title: 'Check child process cleanup',
+        description: 'Inspect process traces for console flashes, late exits and helpers left running after success, failure or cancellation.',
+        example: 'All three tasks returned the expected reply. One flashed a console and another left a helper running 200 ms after cancellation. Only one passed.',
+        reference: 'https://nodejs.org/api/child_process.html#subprocesskillsignal',
+        source: 'Node.js child process behavior',
+      },
+    ],
+  },
+  {
     id: 'data',
     title: 'Services and data',
     skills: [
