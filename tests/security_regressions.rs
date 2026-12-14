@@ -350,14 +350,27 @@ fn generated_go_java_python_templates_include_safety_guards() {
         },
     )
     .unwrap();
+    // The two lookups count separately from how they are laid out: one of them keeps its
+    // `py.import` on the arm's own line and the other opens a block for it, so a single string
+    // spanning `=> py.import` matches only one of the two.
     assert!(
-        py_lib.contains("getattr(\"modules\")")
-            && py_lib.matches("py.import(module)").count() == 2
-            && py_lib
-                .matches("Err(_) if ORIGINAL_PACKAGES.contains(&top) => py.import(module)")
-                .count()
-                == 2,
-        "Python error lookup must use sys.modules and import only the original's own packages"
+        py_lib.contains("getattr(\"modules\")"),
+        "no sys.modules lookup: {py_lib}"
+    );
+    // The error lookup imports with `.ok()?` so a missing original module becomes the port's own
+    // error; the value conversion (`codegen_py_value.rs.in`) propagates with `?` and is a
+    // different call. Counting the bare `py.import(module)` swept both together.
+    assert_eq!(
+        py_lib.matches("py.import(module).ok()?").count(),
+        2,
+        "error-lookup import count: {py_lib}"
+    );
+    assert_eq!(
+        py_lib
+            .matches("Err(_) if ORIGINAL_PACKAGES.contains(&top)")
+            .count(),
+        2,
+        "guard count: {py_lib}"
     );
 
     let m_java = Manifest {

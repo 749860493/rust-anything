@@ -2650,7 +2650,10 @@ fn python_modules_bridge_record_and_diff() {
     assert_eq!(outcome.kind, Kind::Pyo3);
     let manifest = Manifest::load(&dir).unwrap();
     let kept: Vec<&str> = manifest.js_only.iter().map(|j| j.name.as_str()).collect();
-    assert_eq!(kept, ["walk", "apply", "configure", "Limits"]);
+    // `words.py` holds all four in this order: the `Limits` class at line 48, then `walk`,
+    // `apply` and `configure` at 68, 73 and 77. `js_only` follows the source, so the class
+    // comes first; it is not collected separately and appended.
+    assert_eq!(kept, ["Limits", "walk", "apply", "configure"]);
     let port = std::fs::read_to_string(dir.join("src/port.rs")).unwrap();
     // A literal default stays a plain value; `None` as default is an Option.
     assert!(
