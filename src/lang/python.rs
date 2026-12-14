@@ -394,14 +394,33 @@ const READ_BY_NAME: &[(&str, &str)] = &[
     ("multiprocessing", "cpu_count"),
     ("platform", "node"),
     ("platform", "uname"),
+    ("locale", "getlocale"),
+    ("locale", "getpreferredencoding"),
+    ("locale", "getencoding"),
+    ("locale", "getdefaultlocale"),
+    ("locale", "localeconv"),
+    ("locale", "nl_langinfo"),
+    ("time", "tzname"),
+    ("time", "timezone"),
+    ("time", "altzone"),
+    ("time", "daylight"),
     ("sys", "argv"),
     ("sys", "orig_argv"),
     ("sys", "executable"),
 ];
 
 /// Attributes that read the running process however they are used, not only when called: the
-/// environment, and the command line and interpreter it was started with.
-const READ_AS_VALUE: &[&str] = &["os.environ", "sys.argv", "sys.orig_argv", "sys.executable"];
+/// environment, the command line and interpreter it was started with, and the time zone.
+const READ_AS_VALUE: &[&str] = &[
+    "os.environ",
+    "sys.argv",
+    "sys.orig_argv",
+    "sys.executable",
+    "time.tzname",
+    "time.timezone",
+    "time.altzone",
+    "time.daylight",
+];
 
 /// Local names of imported modules and functions, to the dotted name they have in their module:
 /// `import re as regex` gives `regex` -> `re`; `from re import sub as s` gives `s` -> `re.sub`.
@@ -709,6 +728,12 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
                 | "platform.node"
                 | "os.uname"
                 | "platform.uname"
+                | "locale.getlocale"
+                | "locale.getpreferredencoding"
+                | "locale.getencoding"
+                | "locale.getdefaultlocale"
+                | "locale.localeconv"
+                | "locale.nl_langinfo"
                 | "pathlib.Path.home"
                 | "pathlib.Path.cwd"
                 | "socket.gethostname" => add(&mut facts, Risk::SharedState, node),
@@ -5161,6 +5186,43 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
         let source = "import other\n__all__ = ['a']\nnames = other.__all__\n\n\
             def __dir__():\n    return __all__\n";
         assert_eq!(exported(source), ["a"]);
+    }
+
+    #[test]
+    fn locale_and_time_zone_reads_stay_in_python() {
+        let source = r#"import locale
+import time
+from time import tzname as zones
+
+def language() -> str: return locale.getlocale()[0] or ""
+def encoding() -> str: return locale.getpreferredencoding()
+def zone() -> str: return time.tzname[0]
+def offset() -> int: return time.timezone
+def imported() -> str: return zones[1]
+def own(timezone: int) -> int: return timezone * 60
+"#;
+        let (fns, _) = exports("zone.py", source);
+        let blocker = |name: &str| {
+            fns.iter()
+                .find(|f| f.name == name)
+                .unwrap()
+                .blocker
+                .as_deref()
+        };
+        for (name, read) in [
+            ("language", "locale.getlocale"),
+            ("encoding", "locale.getpreferredencoding"),
+            ("zone", "time.tzname"),
+            ("offset", "time.timezone"),
+            ("imported", "time.tzname"),
+        ] {
+            let why = blocker(name).unwrap_or_default();
+            assert!(
+                why.contains(read) && why.contains("reads the environment"),
+                "{name}: {why}"
+            );
+        }
+        assert_eq!(blocker("own"), None);
     }
 
     #[test]
