@@ -4,6 +4,13 @@
 
 - Fixed `bench --batch-sweep` rejecting matching boolean results from generated
   N-API batches. The sweep now reads bytes 0 and 1 as false and true.
+- `bridge` now reads Python name bindings in the order the file runs them. A plain
+  `import datetime` replaces an earlier `import time as datetime`, so a function
+  that calls `datetime.time().hour` is ported instead of dropped, and the reverse
+  order still keeps the clock reader in Python. An assignment copies a bound name
+  (`p = os`), and a call resolves through parentheses and spaces
+  (`(os.getenv)(...)`, `os . getenv(...)`), so these readers stay in Python and
+  are not recorded with one machine's value (#2329, #2330).
 
 ## 6.0.0 (2026-12-13)
 

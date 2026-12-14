@@ -416,19 +416,28 @@ fn import_aliases(
         "import_statement" | "import_from_statement" if !keep(node) => {}
         "import_statement" => {
             for child in named_children(node) {
-                if child.kind() == "aliased_import"
-                    && let (Some(name), Some(alias)) = (
-                        child.child_by_field_name("name"),
-                        child.child_by_field_name("alias"),
-                    )
-                {
-                    out.insert(
-                        text(alias, source).to_string(),
-                        text(name, source).to_string(),
-                    );
-                } else if matches!(child.kind(), "identifier" | "dotted_name") {
-                    let name = text(child, source).split('.').next().unwrap_or_default();
-                    out.insert(name.to_string(), name.to_string());
+                match child.kind() {
+                    "aliased_import" => {
+                        if let (Some(name), Some(alias)) = (
+                            child.child_by_field_name("name"),
+                            child.child_by_field_name("alias"),
+                        ) {
+                            out.insert(
+                                text(alias, source).to_string(),
+                                text(name, source).to_string(),
+                            );
+                        }
+                    }
+                    // `import datetime` binds `datetime`; `import a.b` binds `a`. A later
+                    // import of the name replaces what an earlier one bound.
+                    "dotted_name" | "identifier" => {
+                        let name = text(child, source);
+                        let first = name.split('.').next().unwrap_or(name).trim();
+                        if !first.is_empty() {
+                            out.insert(first.to_string(), first.to_string());
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -472,13 +481,17 @@ fn import_aliases(
     out
 }
 
-/// Module imports visible to functions, excluding class and function-local imports.
+/// Exported functions use the final module bindings. Replay the same ordered
+/// imports and assignments as the scan, without rechecking nested bodies.
+fn module_bindings(root: Node, source: &str) -> HashMap<String, String> {
+    walk_imported_uses(root, source, HashMap::new(), None)
+}
+
 pub(super) fn module_import_aliases(source: &str) -> HashMap<String, String> {
     let Some(tree) = parse(source) else {
         return HashMap::new();
     };
-    let root = tree.root_node();
-    import_aliases(root, source, &|n| at_module_level(n, root))
+    module_bindings(tree.root_node(), source)
 }
 
 /// The function a node is written inside, if any.
@@ -520,7 +533,9 @@ fn dotted_reference(node: Node, source: &str) -> Option<String> {
 /// it was imported as. The import itself, an attribute that is only called `environ`
 /// (`request.environ`) and a keyword's label, in a call or a `case` pattern, are not uses.
 fn reads_process_value(node: Node, source: &str, aliases: &HashMap<String, String>) -> bool {
-    if !READ_AS_VALUE.contains(&resolve_alias(text(node, source), aliases).as_str()) {
+    if !dotted_reference(node, source)
+        .is_some_and(|name| READ_AS_VALUE.contains(&resolve_alias(&name, aliases).as_str()))
+    {
         return false;
     }
     node.parent().is_none_or(|p| match p.kind() {
@@ -2217,7 +2232,7 @@ pub fn exports_in(
         })
     };
     let entry = entry_calls(root, source, path.ends_with("__main__.py"));
-    let aliases = import_aliases(root, source, &|n| at_module_level(n, root));
+    let aliases = module_bindings(root, source);
     let loggers: Vec<String> = named_children(root)
         .into_iter()
         .filter(|n| n.kind() == "expression_statement")
@@ -2359,6 +2374,18 @@ fn function_warnings(
             found[usize::from(w != super::effects::PYTHON_WARNS)] = true;
         }
     }
+    // A later import must not suppress a warning emitted before it.
+    if text(definition, source).contains("warn")
+        || module_aliases
+            .values()
+            .any(|name| name.starts_with("warnings."))
+    {
+        found[0] = false;
+        visit_imported_uses(definition, source, module_aliases.clone(), |node, name| {
+            found[0] |= node.kind() == "call"
+                && matches!(name.as_str(), "warnings.warn" | "warnings.warn_explicit");
+        });
+    }
     // The order `port_warnings` gives.
     [
         (found[0], super::effects::PYTHON_WARNS),
@@ -2489,6 +2516,21 @@ fn visit_imported_uses(
     aliases: HashMap<String, String>,
     mut visit: impl FnMut(Node, String),
 ) {
+    walk_imported_uses(definition, source, aliases, Some(&mut visit));
+}
+
+fn walk_imported_uses(
+    definition: Node,
+    source: &str,
+    aliases: HashMap<String, String>,
+    mut observer: Option<&mut dyn FnMut(Node, String)>,
+) -> HashMap<String, String> {
+    let bindings_only = observer.is_none();
+    let mut visit = |node, name| {
+        if let Some(f) = &mut observer {
+            f(node, name);
+        }
+    };
     // Each lookup depends only on the first name, and imports and
     // assignments change names independently. Remember each binding (including
     // absence) per scope, not the Cartesian product of enclosing call paths.
@@ -2522,7 +2564,11 @@ fn visit_imported_uses(
         }
         // A method can close over the scope containing its class, but bare
         // names in its body do not resolve through the class namespace.
-        let aliases_outside_class = aliases.clone();
+        let aliases_outside_class = if scope.kind() == "class_definition" {
+            aliases.clone()
+        } else {
+            HashMap::new()
+        };
         let mut nested = Vec::new();
         let mut closures = HashMap::new();
         let mut called = BTreeSet::new();
@@ -2548,6 +2594,14 @@ fn visit_imported_uses(
                     continue;
                 }
             };
+            // Definitions replace copied names, but default arguments and
+            // class bases are evaluated before the new name becomes visible.
+            if matches!(node.kind(), "function_definition" | "class_definition")
+                && let Some(name) = node.child_by_field_name("name")
+                && !inside_conditional(node, scope)
+            {
+                stack.push(ImportedUseWork::Bind(text(name, source).into(), None));
+            }
             match node.kind() {
                 "function_definition" | "lambda" => {
                     if let Some(params) = node.child_by_field_name("parameters") {
@@ -2566,7 +2620,7 @@ fn visit_imported_uses(
                     continue;
                 }
                 "class_definition" => {
-                    if node.child_by_field_name("body").is_some() {
+                    if !bindings_only && node.child_by_field_name("body").is_some() {
                         let aliases = if scope.kind() == "class_definition" {
                             aliases_outside_class.clone()
                         } else {
@@ -2580,7 +2634,14 @@ fn visit_imported_uses(
                     continue;
                 }
                 "import_statement" | "import_from_statement" => {
-                    aliases.extend(import_aliases(node, source, &|_| true));
+                    let imports = import_aliases(node, source, &|_| true);
+                    if inside_conditional(node, scope) {
+                        for (name, target) in imports {
+                            aliases.entry(name).or_insert(target);
+                        }
+                    } else {
+                        aliases.extend(imports);
+                    }
                     revision += 1;
                     continue;
                 }
@@ -2697,21 +2758,25 @@ fn visit_imported_uses(
                     if parent.kind() == "augmented_assignment" {
                         continue;
                     }
-                    let binding = (target.kind() == "identifier" && parent.kind() == "assignment")
-                        .then(|| parent.child_by_field_name("right"))
-                        .flatten()
-                        .and_then(|right| dotted_reference(right, source))
-                        .filter(|right| !right.contains('.'))
-                        .filter(|_| scope.kind() != "module")
-                        .and_then(|right| aliases.get(&right).cloned());
-                    let bind = !inside_conditional_from(conditional_parent, scope);
+                    let binding = (target.kind() == "identifier"
+                        && matches!(parent.kind(), "assignment" | "named_expression"))
+                    .then_some(right)
+                    .flatten()
+                    .and_then(|right| dotted_reference(right, source))
+                    .filter(|right| aliases.contains_key(right.split('.').next().unwrap_or(right)))
+                    .map(|right| resolve_alias(&right, &aliases));
+                    let bind = !inside_conditional_from(conditional_parent, scope)
+                        || (binding.is_some() && !aliases.contains_key(name));
                     let mut work = Vec::new();
                     target_work(target, source, binding.as_deref(), bind, &mut work);
                     stack.extend(work.into_iter().rev());
                     continue;
                 }
                 "attribute" | "identifier" if reads_process_value(node, source, &aliases) => {
-                    visit(node, resolve_alias(text(node, source), &aliases));
+                    visit(
+                        node,
+                        resolve_alias(&dotted_reference(node, source).unwrap(), &aliases),
+                    );
                 }
                 "call"
                     if let Some(f) = node.child_by_field_name("function")
@@ -2719,7 +2784,8 @@ fn visit_imported_uses(
                 {
                     // Evaluate a captured body once per distinct set of
                     // bindings reaching its direct calls.
-                    if let Some((inner, last)) = closures.get_mut(callee.as_str())
+                    if !bindings_only
+                        && let Some((inner, last)) = closures.get_mut(callee.as_str())
                         && *last != Some(revision)
                     {
                         *last = Some(revision);
@@ -2742,6 +2808,9 @@ fn visit_imported_uses(
                     .map(ImportedUseWork::Visit),
             );
         }
+        if bindings_only {
+            return aliases;
+        }
         // Escaping functions (including top-level exports) can see imports
         // made after their definition. Defer bodies until their scope ends.
         for inner in nested {
@@ -2755,6 +2824,7 @@ fn visit_imported_uses(
             }
         }
     }
+    HashMap::new()
 }
 
 pub(crate) fn is_main_guard(statement: Node, source: &str) -> bool {
@@ -5829,8 +5899,8 @@ def clock() -> float: return t.time()
     fn module_copy_bindings_do_not_diverge_between_scan_and_exports() {
         let source = "import os as o\np = o\ndef f():\n    return p.getenv('HOME', '')\n";
         let (fns, _) = exports("scope.py", source);
-        assert_eq!(fns[0].blocker, None);
-        assert!(!scan(source).risks.contains_key(&Risk::SharedState));
+        assert!(fns[0].blocker.as_deref().unwrap().contains("os.getenv"));
+        assert!(scan(source).risks.contains_key(&Risk::SharedState));
     }
 
     #[test]
@@ -6024,6 +6094,90 @@ def control(x: int) -> int:
             "expected clock blocker: {rev_fns:?}"
         );
         assert!(scan(reversed).risks.contains_key(&Risk::ClockAndRandom));
+    }
+
+    #[test]
+    fn process_reads_reach_parentheses_spaces_and_copied_names() {
+        let source = r#"class Box:
+    def getenv(self, name: str, default: str) -> str:
+        return default
+
+def grouped() -> str:
+    import os as o
+    return (o.getenv)("HOME", "")
+
+def spaced() -> str:
+    import os as o
+    return o . getenv("HOME", "")
+
+def copied() -> str:
+    import os as o
+    p = o
+    return p.getenv("HOME", "")
+
+def cleared() -> str:
+    import os as o
+    p = o
+    p = Box()
+    return p.getenv("HOME", "")
+
+def method() -> str:
+    b = Box()
+    return b.getenv("HOME", "")
+
+def control(x: int) -> int:
+    return x
+"#;
+        let (fns, _) = exports("scope.py", source);
+        let blocker = |name: &str| {
+            fns.iter()
+                .find(|f| f.name == name)
+                .unwrap_or_else(|| panic!("{name}: {fns:?}"))
+                .blocker
+                .clone()
+        };
+        for name in ["grouped", "spaced", "copied"] {
+            let blocked = blocker(name).unwrap_or_default();
+            assert!(blocked.contains("os.getenv"), "{name}: {blocked}");
+        }
+        for name in ["cleared", "method", "control"] {
+            assert_eq!(blocker(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_module_level_copy_keeps_the_imported_reader() {
+        let source = r#"import os as o
+p = o
+
+def read() -> str:
+    return p.getenv("HOME", "")
+
+def control(x: int) -> int:
+    return x
+"#;
+        let (fns, _) = exports("scope.py", source);
+        let blocker = |name: &str| fns.iter().find(|f| f.name == name).unwrap().blocker.clone();
+        assert!(blocker("read").unwrap().contains("os.getenv"));
+        assert_eq!(blocker("control"), None);
+    }
+
+    #[test]
+    fn a_copy_inside_a_conditional_still_binds_the_name() {
+        let source = r#"def read(flag: bool) -> str:
+    import os as o
+    if flag:
+        p = o
+    return p.getenv("HOME", "")
+"#;
+        let (fns, _) = exports("scope.py", source);
+        assert!(
+            fns[0]
+                .blocker
+                .as_deref()
+                .is_some_and(|s| s.contains("os.getenv")),
+            "{fns:?}"
+        );
     }
 
     #[test]
