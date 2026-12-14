@@ -1441,6 +1441,26 @@ fn target_work<'tree>(
     }
 }
 
+fn unwrap_grouped_target(mut node: Node) -> Node {
+    loop {
+        if !matches!(node.kind(), "parenthesized_expression" | "tuple_pattern") {
+            return node;
+        }
+        let mut cursor = node.walk();
+        if node.children(&mut cursor).any(|child| child.kind() == ",") {
+            return node;
+        }
+        let children: Vec<_> = named_children(node)
+            .into_iter()
+            .filter(|child| !child.is_extra())
+            .collect();
+        match children.as_slice() {
+            [only] => node = *only,
+            _ => return node,
+        }
+    }
+}
+
 fn bindings(root: Node<'_>, source: &str, out: &mut Vec<String>) {
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
@@ -2306,7 +2326,10 @@ fn function_warnings(
             Some(outer) if f != definition => outer.clone(),
             _ => module_aliases.clone(),
         };
-        let bears = f == definition || !own.is_empty();
+        let bears = f == definition
+            || own.iter().any(|(name, target)| {
+                name != target || aliases.get(name).is_some_and(|outer| outer != target)
+            });
         aliases.extend(own);
         visible.insert(f.id(), aliases);
         if bears {
@@ -2581,7 +2604,17 @@ fn visit_imported_uses(
                     continue;
                 }
                 "augmented_assignment" => {
-                    // The target is read before the right hand expression.
+                    // The target is read before the right hand expression, then
+                    // the in-place result is stored back into the target.
+                    if let Some(left) = node.child_by_field_name("left").map(unwrap_grouped_target)
+                        && left.kind() == "identifier"
+                    {
+                        let name = text(left, source).to_string();
+                        stack.push(ImportedUseWork::Bind(
+                            name.clone(),
+                            aliases.get(&name).cloned(),
+                        ));
+                    }
                     if let Some(right) = node.child_by_field_name("right") {
                         stack.push(ImportedUseWork::Visit(right));
                     }
@@ -2633,6 +2666,7 @@ fn visit_imported_uses(
                     } else {
                         None
                     };
+                    let target = unwrap_grouped_target(node);
                     let conditional_parent = if let Some(with_item) = with_item {
                         std::iter::successors(with_item.parent(), |n| n.parent())
                             .find(|n| n.kind() == "with_statement")
@@ -2640,13 +2674,18 @@ fn visit_imported_uses(
                     } else {
                         node.parent()
                     };
-                    let name = text(node, source);
-                    if parent.kind() == "assignment"
-                        && node.kind() == "identifier"
-                        && parent
-                            .child_by_field_name("right")
-                            .is_some_and(|right| text(unwrap_parens(right), source) == name)
+                    let name = text(target, source);
+                    let right = parent
+                        .child_by_field_name("right")
+                        .or_else(|| parent.child_by_field_name("value"));
+                    if matches!(parent.kind(), "assignment" | "named_expression")
+                        && target.kind() == "identifier"
+                        && right.is_some_and(|right| text(unwrap_parens(right), source) == name)
                     {
+                        continue;
+                    }
+                    if parent.kind() == "augmented_assignment" && target.id() != node.id() {
+                        stack.push(ImportedUseWork::Visit(target));
                         continue;
                     }
                     if parent.kind() == "augmented_assignment"
@@ -2658,7 +2697,7 @@ fn visit_imported_uses(
                     if parent.kind() == "augmented_assignment" {
                         continue;
                     }
-                    let binding = (node.kind() == "identifier" && parent.kind() == "assignment")
+                    let binding = (target.kind() == "identifier" && parent.kind() == "assignment")
                         .then(|| parent.child_by_field_name("right"))
                         .flatten()
                         .and_then(|right| dotted_reference(right, source))
@@ -2667,7 +2706,7 @@ fn visit_imported_uses(
                         .and_then(|right| aliases.get(&right).cloned());
                     let bind = !inside_conditional_from(conditional_parent, scope);
                     let mut work = Vec::new();
-                    target_work(node, source, binding.as_deref(), bind, &mut work);
+                    target_work(target, source, binding.as_deref(), bind, &mut work);
                     stack.extend(work.into_iter().rev());
                     continue;
                 }
@@ -3211,11 +3250,29 @@ fn inside_conditional_from(mut parent: Option<Node>, body: Node) -> bool {
             if p.kind() == "boolean_operator" && p.child_by_field_name("right") == Some(child) {
                 return true;
             }
-            if p.kind() == "conditional_expression" {
-                let children = named_children(p);
-                if children.first() == Some(&child) || children.last() == Some(&child) {
-                    return true;
-                }
+            let children: Vec<_> = named_children(p)
+                .into_iter()
+                .filter(|child| !child.is_extra())
+                .collect();
+            if matches!(
+                p.kind(),
+                "list_comprehension"
+                    | "set_comprehension"
+                    | "dictionary_comprehension"
+                    | "generator_expression"
+            ) && children.first() == Some(&child)
+            {
+                return true;
+            }
+            if p.kind() == "comparison_operator"
+                && children.iter().position(|candidate| *candidate == child) > Some(1)
+            {
+                return true;
+            }
+            if p.kind() == "conditional_expression"
+                && (children.first() == Some(&child) || children.last() == Some(&child))
+            {
+                return true;
             }
         }
         child = Some(p);
@@ -5415,6 +5472,63 @@ def clock() -> float: return t.time()
     }
 
     #[test]
+    fn augmented_assignment_restores_target_binding_after_rhs() {
+        let source = r#"def f():
+    from os import environ as env
+    env |= (env := {})
+    return env["HOME"]
+"#;
+        let (fns, _) = exports("scope.py", source);
+        assert!(
+            fns[0]
+                .blocker
+                .as_deref()
+                .is_some_and(|reason| reason.contains("os.environ")),
+            "{fns:?}"
+        );
+        assert_eq!(scan(source).risks[&Risk::SharedState], [3, 4]);
+
+        let other = r#"def f():
+    from os import environ as env
+    from os import environ as other
+    env |= (env := {}) | (other := {})
+    env["HOME"]
+    return other["HOME"]
+"#;
+        assert_eq!(scan(other).risks[&Risk::SharedState], [4, 5]);
+    }
+
+    #[test]
+    fn grouped_augmented_assignment_reads_and_restores_target_binding() {
+        let source = r#"def f():
+    from os import environ as env
+    (env) |= (env := {})
+    return env["HOME"]
+"#;
+        let (fns, _) = exports("scope.py", source);
+        assert!(
+            fns[0]
+                .blocker
+                .as_deref()
+                .is_some_and(|reason| reason.contains("os.environ")),
+            "{fns:?}"
+        );
+        assert_eq!(scan(source).risks[&Risk::SharedState], [3, 4]);
+
+        let subscript = r#"def f():
+    from os import environ as env
+    (env["A"]) += "x"
+"#;
+        assert_eq!(scan(subscript).risks[&Risk::SharedState], [3]);
+
+        let attribute = r#"def f():
+    import os as o
+    (o.environ) |= {"A": "1"}
+"#;
+        assert_eq!(scan(attribute).risks[&Risk::SharedState], [3]);
+    }
+
+    #[test]
     fn conditional_augmented_assignment_still_reads_target() {
         let source = r#"def f(flag=False):
     from os import environ as env
@@ -5577,6 +5691,75 @@ def clock() -> float: return t.time()
                 "{assignment}"
             );
         }
+    }
+
+    #[test]
+    fn grouped_self_assignment_keeps_only_identity_bindings() {
+        for statement_text in ["(o) = o", "((o)) = o"] {
+            let source = format!(
+                "def f():\n    import os as o\n    {statement_text}\n    return o.getenv('HOME', '')\n"
+            );
+            let tree = parse(&source).unwrap();
+            let definition = named_children(tree.root_node())[0];
+            let body = definition.child_by_field_name("body").unwrap();
+            let statement = named_children(body)[1];
+            let assignment = assignment(statement).unwrap();
+            assert_eq!(
+                assignment.child_by_field_name("left").unwrap().kind(),
+                "tuple_pattern"
+            );
+            let (fns, _) = exports("scope.py", &source);
+            assert!(
+                fns[0]
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|reason| reason.contains("os.getenv")),
+                "{fns:?}"
+            );
+            assert!(scan(&source).risks.contains_key(&Risk::SharedState));
+        }
+
+        for assignment in ["(o,) = (o,)", "o, x = o, 1", "[o] = [o]"] {
+            let source = format!(
+                "def f():\n    import os as o\n    {assignment}\n    return o.getenv('HOME', '')\n"
+            );
+            let (fns, _) = exports("scope.py", &source);
+            assert_eq!(fns[0].blocker, None, "{assignment}: {fns:?}");
+            assert!(!scan(&source).risks.contains_key(&Risk::SharedState));
+        }
+    }
+
+    #[test]
+    fn conditional_expression_bindings_do_not_replace_imports() {
+        for statement in ["[(o := object()) for _ in []]", "0 > 1 < (o := object())"] {
+            let source = format!(
+                "def f():\n    import os as o\n    {statement}\n    return o.getenv('HOME', '')\n"
+            );
+            let (fns, _) = exports("scope.py", &source);
+            assert!(
+                fns[0]
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|reason| reason.contains("os.getenv")),
+                "{statement}: {fns:?}"
+            );
+            assert!(scan(&source).risks.contains_key(&Risk::SharedState));
+        }
+    }
+
+    #[test]
+    fn identity_named_expression_keeps_import_binding() {
+        let source =
+            "def f():\n    import os as o\n    (o := o)\n    return o.getenv('HOME', '')\n";
+        let (fns, _) = exports("scope.py", source);
+        assert!(
+            fns[0]
+                .blocker
+                .as_deref()
+                .is_some_and(|reason| reason.contains("os.getenv")),
+            "{fns:?}"
+        );
+        assert!(scan(source).risks.contains_key(&Risk::SharedState));
     }
 
     #[test]
@@ -6550,6 +6733,24 @@ def nested_shadow() -> str:
         assert_eq!(get("a").warnings, [LOGS_THROUGH_LOGGING]);
         assert!(get("b").warnings.is_empty());
         assert_eq!(get("c").warnings, [PYTHON_WARNS, LOGS_THROUGH_LOGGING]);
+    }
+
+    #[test]
+    fn plain_nested_import_does_not_hide_closed_over_logger_use() {
+        use super::super::effects::LOGS_THROUGH_LOGGING;
+        let source = "def f():\n    import logging\n    log = logging.getLogger()\n\
+            \n    def inner():\n        import json\n        log.info('x')\n\
+            \n    inner()\n";
+        let (fns, _) = exports("conf.py", source);
+        assert_eq!(fns[0].warnings, [LOGS_THROUGH_LOGGING]);
+    }
+
+    #[test]
+    fn plain_nested_import_shadows_an_inherited_alias() {
+        let source = "def f():\n    import logging as json\n\
+            \n    def inner():\n        import json\n        json.info('not logging')\n";
+        let (fns, _) = exports("conf.py", source);
+        assert!(fns[0].warnings.is_empty());
     }
 
     #[test]
