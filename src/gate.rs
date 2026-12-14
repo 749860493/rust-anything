@@ -213,7 +213,10 @@ pub(crate) fn with_local_imports(
         }
     }
     while let Some(file) = todo.pop() {
-        let Ok(text) = std::fs::read_to_string(&file) else {
+        // Node reads a module's bytes as UTF-8 with replacement, so a source it can load is
+        // walked here too: read as strict UTF-8, a Latin-1 module dropped every import it had,
+        // and a file the walk never reached is never in the fingerprint.
+        let Some((text, _)) = crate::analyze::read_source(&file) else {
             continue;
         };
         for import in crate::ts::scan::scan(&file.to_string_lossy(), &text).imports {
@@ -8833,5 +8836,45 @@ mod known_failures_tests {
             "{}",
             text(&outcome)
         );
+    }
+
+    fn walked(dir: &Path, unit: &str) -> Vec<String> {
+        use crate::walk::Canonical;
+        let root = dir.canonical().unwrap();
+        let unit_dir = unit.rsplit_once('/').map_or("", |(d, _)| d);
+        let aliases = crate::ts::tsconfig::PathAliases::nearest(dir, unit_dir);
+        super::with_local_imports(dir, &aliases, vec![dir.join(unit)])
+            .iter()
+            .map(|p| {
+                p.strip_prefix(&root)
+                    .unwrap_or(p)
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_import_walk_reads_a_module_saved_in_another_encoding_as_node_reads_it() {
+        // Node reads a module's bytes as UTF-8 with replacement, so a `.ts` saved by an editor
+        // that writes Latin-1 still runs. `read_to_string` refused that file, and the walk
+        // dropped every import of it: a file only its lazy `import()` reaches never entered the
+        // fingerprint, so changing it left the recording "up to date with the original".
+        let dir = crate::app::temp_dir("gate-walk-encoding").unwrap();
+        std::fs::write(
+            dir.join("lib.ts"),
+            "import { mid } from './mid'\nexport const f = () => mid(1)\n",
+        )
+        .unwrap();
+        // `café` in a comment, the `é` written as the one byte that encoding gives it.
+        std::fs::write(
+            dir.join("mid.ts"),
+            b"// caf\xe9\nexport const mid = (n: number) => n + 1\nexport const other = () => import('./lazy')\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("lazy.ts"), "export const hidden = () => 42\n").unwrap();
+        let files = walked(&dir, "lib.ts");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(files, ["lazy.ts", "lib.ts", "mid.ts"]);
     }
 }
