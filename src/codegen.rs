@@ -1017,9 +1017,15 @@ fn bind_class(out: &mut String, api: &PortApi, kind: Kind, c: &PortClass) {
         }
         // PyO3 bindings come from `codegen_py`.
         Kind::Wasm | Kind::Pyo3 | Kind::CAbi | Kind::Ffi => {
+            let inner = format!("{snake}_new_inner");
+            let allow = if needs_snake_allow(&inner) {
+                "#[allow(non_snake_case)]\n"
+            } else {
+                ""
+            };
             let _ = writeln!(
                 out,
-                "\nfn {snake}_new_inner({ctor_params}) -> Result<port::{name}, String> {{\n{}}}",
+                "\n{allow}fn {inner}({ctor_params}) -> Result<port::{name}, String> {{\n{}}}",
                 dedent(&body(
                     api,
                     &c.constructor,
@@ -1042,10 +1048,15 @@ fn bind_class(out: &mut String, api: &PortApi, kind: Kind, c: &PortClass) {
                     .chain(params)
                     .collect::<Vec<_>>()
                     .join(", ");
+                let inner = format!("{snake}_{}_inner", m.rust_name.trim_start_matches("r#"));
+                let allow = if needs_snake_allow(&inner) {
+                    "#[allow(non_snake_case)]\n"
+                } else {
+                    ""
+                };
                 let _ = writeln!(
                     out,
-                    "\nfn {snake}_{}_inner({sig}) -> Result<{}, String> {{\n{}}}",
-                    m.rust_name.trim_start_matches("r#"),
+                    "\n{allow}fn {inner}({sig}) -> Result<{}, String> {{\n{}}}",
                     binding_ret(m, kind, false),
                     dedent(&body(
                         api,
@@ -1279,9 +1290,14 @@ fn bind_effects(out: &mut String, kind: Kind, f: &PortFn, name: &str, none_is_nu
         }
         Kind::Wasm | Kind::Pyo3 | Kind::CAbi | Kind::Ffi => {
             let inner = format!("{}_inner", f.rust_name.trim_start_matches("r#"));
+            let allow = if needs_snake_allow(&inner) {
+                "#[allow(non_snake_case)]\n"
+            } else {
+                ""
+            };
             let _ = writeln!(
                 out,
-                "{asyncness}fn {inner}({}) -> Result<String, String> {{\n{}}}\n",
+                "{allow}{asyncness}fn {inner}({}) -> Result<String, String> {{\n{}}}\n",
                 params.join(", "),
                 dedent(&body)
             );
@@ -1349,9 +1365,14 @@ fn bind(
         Kind::Wasm | Kind::Pyo3 | Kind::CAbi | Kind::Ffi => {
             // `?` needs a function boundary: the body lives in a private helper.
             let inner = format!("{}_inner", f.rust_name.trim_start_matches("r#"));
+            let allow = if needs_snake_allow(&inner) {
+                "#[allow(non_snake_case)]\n"
+            } else {
+                ""
+            };
             let _ = writeln!(
                 out,
-                "{asyncness}fn {inner}({params}) -> Result<{ret}, String> {{\n{}}}\n",
+                "{allow}{asyncness}fn {inner}({params}) -> Result<{ret}, String> {{\n{}}}\n",
                 dedent(&body)
             );
             let _ = writeln!(out, "#[wasm_bindgen(js_name = \"{}\")]", f.js_name);
@@ -1368,6 +1389,11 @@ fn bind(
             out.push_str("}\n");
         }
     }
+}
+
+/// Whether a generated helper name needs a narrow exception from Rust's snake-case lint.
+pub(crate) fn needs_snake_allow(name: &str) -> bool {
+    name.contains("__")
 }
 
 /// napi: a panic must not unwind into Node (it aborts the process, and in shadow mode the
@@ -1589,6 +1615,12 @@ pub fn compile_once_rs(api: &PortApi, once: &[CompileOnce]) -> String {
         }
         if !compiles.contains(&o.compile.rust_name.as_str()) {
             compiles.push(&o.compile.rust_name);
+            let name = format!("rust_anything_{}", o.compile.rust_name);
+            let allow = if needs_snake_allow(&name) {
+                "#[allow(non_snake_case)]\n"
+            } else {
+                ""
+            };
             let body = body(
                 api,
                 &o.compile,
@@ -1603,8 +1635,7 @@ pub fn compile_once_rs(api: &PortApi, once: &[CompileOnce]) -> String {
             );
             let _ = writeln!(
                 out,
-                "\n#[napi(js_name = \"rustAnything_{}\")]\npub fn rust_anything_{}({}) -> napi::Result<{}> {{\n    run(move || {{\n{body}    }})\n}}",
-                o.compile.rust_name,
+                "\n#[napi(js_name = \"rustAnything_{}\")]\n{allow}pub fn {name}({}) -> napi::Result<{}> {{\n    run(move || {{\n{body}    }})\n}}",
                 o.compile.rust_name,
                 binding_params(&o.compile).join(", "),
                 o.class
@@ -1632,11 +1663,19 @@ pub fn compile_once_rs(api: &PortApi, once: &[CompileOnce]) -> String {
                 }
             })
             .collect();
+        let name = format!(
+            "rust_anything_compiled_{}",
+            o.function.rust_name.trim_start_matches("r#")
+        );
+        let allow = if needs_snake_allow(&name) {
+            "#[allow(non_snake_case)]\n"
+        } else {
+            ""
+        };
         let _ = writeln!(
             out,
-            "\n#[napi(js_name = \"rustAnythingCompiled_{}\")]\npub fn rust_anything_compiled_{}({}) -> napi::Result<{}> {{\n    run(move || {{\n{body}    }})\n}}",
+            "\n#[napi(js_name = \"rustAnythingCompiled_{}\")]\n{allow}pub fn {name}({}) -> napi::Result<{}> {{\n    run(move || {{\n{body}    }})\n}}",
             o.function.js_name,
-            o.function.rust_name.trim_start_matches("r#"),
             params.join(", "),
             binding_ret(&o.function, Kind::Napi, false)
         );
@@ -2716,6 +2755,101 @@ mod tests {
             js: false,
         };
         lib_rs(&m, &api, &modules) + &crate::codegen_tswire::napi_rs(&m, &api)
+    }
+
+    #[test]
+    fn a_helper_for_a_name_ending_in_an_underscore_allows_non_snake_case() {
+        let normal = bindings(Kind::Wasm, &["N_"]);
+        let m = fn_manifest(Kind::Wasm, &["N_"]);
+        let effects = lib_rs(
+            &m,
+            &parse_port(
+                "/// Port of `N_`.\npub fn n_(n: &mut f64) -> Result<(), String> {\n    Ok(())\n}\n",
+            ),
+            &Modules {
+                utf16: false,
+                js: false,
+            },
+        );
+        for lib in [normal, effects] {
+            assert!(
+                lib.contains("#[allow(non_snake_case)]\nfn n__inner("),
+                "{lib}"
+            );
+            assert!(!lib.contains("#![allow(non_snake_case)]"), "{lib}");
+            assert!(!lib.contains("#[warn(non_snake_case)]"), "{lib}");
+        }
+    }
+
+    #[test]
+    fn class_helpers_for_names_ending_in_underscores_allow_non_snake_case() {
+        let class = ExportedClass {
+            name: "N_".into(),
+            file: "a.ts".into(),
+            line: 1,
+            constructor: Vec::new(),
+            methods: vec![ExportedFn {
+                name: "M_".into(),
+                file: "a.ts".into(),
+                line: 2,
+                params: Vec::new(),
+                returns: "number".into(),
+                ..Default::default()
+            }],
+            blocker: None,
+        };
+        let m = manifest(Kind::Wasm, Vec::new(), vec![class]);
+        let api = parse_port(&port_rs(&m));
+        let lib = lib_rs(
+            &m,
+            &api,
+            &Modules {
+                utf16: false,
+                js: false,
+            },
+        );
+        for helper in ["n__new_inner", "n__m__inner"] {
+            assert!(
+                lib.contains(&format!("#[allow(non_snake_case)]\nfn {helper}(")),
+                "{helper}: {lib}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_helper_for_a_snake_case_name_has_no_lint_allowance() {
+        let lib = bindings(Kind::Wasm, &["area"]);
+        assert!(lib.contains("fn area_inner("), "{lib}");
+        assert!(!lib.contains("#[allow(non_snake_case)]"), "{lib}");
+    }
+
+    #[test]
+    fn compile_once_helpers_with_double_underscores_allow_non_snake_case() {
+        let m = fn_manifest(Kind::Napi, &[]);
+        let api = parse_port(
+            "pub struct Spec;\n\
+             pub fn compile__spec(_spec: String) -> Result<Spec, String> { todo!() }\n\
+             /// Port of `_run`.\n\
+             pub fn _run(_spec: &Spec) -> Result<f64, String> { todo!() }\n\
+             pub fn compile_spec(spec: String) -> Result<Spec, String> { todo!() }\n\
+             /// Port of `run`.\n\
+             pub fn run(spec: &Spec) -> Result<f64, String> { todo!() }\n",
+        );
+        let lib = compile_once_rs(&api, &compile_once(&m, &api));
+
+        for helper in ["rust_anything_compile__spec", "rust_anything_compiled__run"] {
+            assert!(
+                lib.contains(&format!(")]\n#[allow(non_snake_case)]\npub fn {helper}(")),
+                "{helper}: {lib}"
+            );
+        }
+        for helper in ["rust_anything_compile_spec", "rust_anything_compiled_run"] {
+            assert!(
+                lib.contains(&format!(")]\npub fn {helper}(")),
+                "{helper}: {lib}"
+            );
+        }
+        assert_eq!(lib.matches("#[allow(non_snake_case)]").count(), 2, "{lib}");
     }
 
     /// Two bindings with one `js_name` overwrite each other in the module.
