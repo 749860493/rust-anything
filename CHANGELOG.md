@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- C# alias collision checks reuse a single parse per file. Global alias discovery
+  skips parsing files without the `global` keyword.
 - Fixed `bench --batch-sweep` rejecting matching boolean results from generated
   N-API batches. The sweep now reads bytes 0 and 1 as false and true.
 

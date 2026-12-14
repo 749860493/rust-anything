@@ -546,8 +546,13 @@ pub fn using_directives(source: &str) -> Vec<String> {
     let Some(tree) = syntax::parse(&language(), source) else {
         return Vec::new();
     };
+    using_directives_in(tree.root_node(), source)
+}
+
+/// [`using_directives`] for a file that is already parsed.
+fn using_directives_in(root: Node<'_>, source: &str) -> Vec<String> {
     let mut out = Vec::new();
-    syntax::walk(tree.root_node(), |node| {
+    syntax::walk(root, |node| {
         if node.kind() == "using_directive" {
             out.push(text(node, source).trim().to_string());
         }
@@ -661,12 +666,9 @@ fn compilation_unit_aliases(root: Node<'_>, source: &str) -> Vec<super::TypeAlia
     aliases
 }
 
-fn compilation_unit_non_global_alias_names(source: &str) -> HashSet<String> {
-    let Some(tree) = syntax::parse(&language(), source) else {
-        return HashSet::new();
-    };
+fn compilation_unit_non_global_alias_names(root: Node<'_>, source: &str) -> HashSet<String> {
     let mut names = HashSet::new();
-    for child in named_children(tree.root_node()) {
+    for child in named_children(root) {
         if matches!(
             child.kind(),
             "namespace_declaration" | "file_scoped_namespace_declaration"
@@ -705,6 +707,10 @@ pub(crate) fn project_global_aliases(root: &Path, workspace: &Workspace) -> Proj
         let Ok(source) = std::fs::read_to_string(root.join(&file.path)) else {
             continue;
         };
+        // Only a `global using` counts here, and it is spelled with the word `global`.
+        if !source.contains("global") {
+            continue;
+        }
         for directive in using_directives(&source) {
             match parse_using_directive(&directive) {
                 Some(parsed) if parsed.global => {
@@ -805,11 +811,16 @@ pub(crate) fn unit_alias_collisions(
         let Ok(source) = std::fs::read_to_string(root.join(file)) else {
             continue;
         };
+        // One parse serves the aliases, the directives and the exports of this file.
+        let Some(tree) = syntax::parse(&language(), &source) else {
+            continue;
+        };
+        let root = tree.root_node();
         // Only compilation-unit aliases govern every exported signature in this file. A
         // namespace-scoped alias elsewhere in the file must not exempt an unrelated signature
         // from cross-file capture detection.
-        let declared = compilation_unit_non_global_alias_names(&source);
-        for directive in using_directives(&source) {
+        let declared = compilation_unit_non_global_alias_names(root, &source);
+        for directive in using_directives_in(root, &source) {
             let Some(parsed) = parse_using_directive(&directive) else {
                 if let Some((_, name)) = potential_using_alias_name(&directive) {
                     collisions.insert_unit_wide(name);
@@ -832,10 +843,14 @@ pub(crate) fn unit_alias_collisions(
                 }
             }
         }
-        let bridgeable = exports(file, &source)
-            .into_iter()
-            .filter(|function| crate::bridge::js_only_reason(function, &[]).is_none())
-            .collect::<Vec<_>>();
+        let bridgeable = if file.ends_with(".cs") {
+            exports_in(file, root, &source, &HashSet::new())
+        } else {
+            Vec::new()
+        }
+        .into_iter()
+        .filter(|function| crate::bridge::js_only_reason(function, &[]).is_none())
+        .collect::<Vec<_>>();
         sources.push((file, declared, bridgeable));
     }
     // Only an alias needed by a bridgeable export in its declaring file would be copied to the
@@ -2095,7 +2110,16 @@ pub fn exports_with_alias_collisions(
     let Some(tree) = syntax::parse(&language(), source) else {
         return Vec::new();
     };
-    let root = tree.root_node();
+    exports_in(path, tree.root_node(), source, unit_alias_collisions)
+}
+
+/// [`exports_with_alias_collisions`] for a file that is already parsed.
+fn exports_in(
+    path: &str,
+    root: Node<'_>,
+    source: &str,
+    unit_alias_collisions: &std::collections::HashSet<String>,
+) -> Vec<ExportedFn> {
     let mut project_type_names = declared_type_names(root, source);
     project_type_names.extend(known_project_type_names());
     let mut declared = project_type_names.clone();
@@ -2919,6 +2943,43 @@ mod tests {
         .unwrap();
         assert_eq!(outcome.exports, ["One"]);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn project_global_aliases_come_only_from_files_that_say_global() {
+        let root = crate::app::temp_dir("csharp-global-alias-scan").unwrap();
+        std::fs::write(
+            root.join("Aliases.csproj"),
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>\n",
+        )
+        .unwrap();
+        // Spaced and broken over lines, an escaped name, a `using static`, and a target that
+        // does not parse: each is a global directive whose alias name still counts.
+        std::fs::write(
+            root.join("Globals.cs"),
+            "global   using Spaced = System.Int32;\n\
+             global\nusing Split = System.String;\n\
+             global using @Escaped = System.Int64;\n\
+             global using static System.Math;\n\
+             global using Broken = ;\n",
+        )
+        .unwrap();
+        // Ordinary aliases and the word inside an identifier or a comment are not global aliases.
+        std::fs::write(
+            root.join("Local.cs"),
+            "using Plain = System.Int32;\n\
+             // a global view\n\
+             namespace Demo { using Inner = System.String; public static class L { public static int globalCount(int x) => x; } }\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("Plain.cs"), "using Other = System.Int32;\n").unwrap();
+
+        let workspace = discover(&root).unwrap();
+        let aliases = project_global_aliases(&root, &workspace);
+        let files: Vec<String> = workspace.files.iter().map(|f| f.path.clone()).collect();
+        let mut names: Vec<String> = unit_global_aliases(&aliases, &files).into_iter().collect();
+        names.sort();
+        assert_eq!(names, ["Broken", "Escaped", "Spaced", "Split"]);
     }
 
     #[test]
