@@ -188,6 +188,21 @@ that shape):
 
 Every tool, its parameters and what it may touch: [docs/tools.md](tools.md). The server also
 offers two prompts, `port_unit` and `port_whole_app`, built from the skill.
+Both accept `rust_issue` and, with it, `domain`. For example, pass
+`{"path":".","rust_issue":"E0382","domain":"web"}` to `port_unit` to include
+checks for a moved value and the caller's HTTP response.
+
+### Optional Rust Skills
+
+Run `rust-anything explain rust` to list the supported diagnostics, topics and domains.
+Try `rust-anything explain rust E0382 --domain web`. It suggests testing what a second
+handle sees after a write. An agent that already has [Actionbook Rust Skills](https://github.com/actionbook/rust-skills)
+can also consult `m01-ownership` and `domain-web` for design choices.
+The links point to the [revision checked for these names](https://github.com/actionbook/rust-skills/tree/5c40d3ad785193231b7d0dbfb8e1eb447e5edd94/skills).
+The command works offline. Neither it nor `setup` fetches the plugin, runs its hooks
+or changes the project toolchain. Compare the original and port again after the fix.
+
+### Skill resources
 
 The server also serves the skill itself through MCP's skills extension
 (`io.modelcontextprotocol/skills`): `skills/list` and `skills/get` describe it at

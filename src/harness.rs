@@ -1746,8 +1746,11 @@ pub fn build_android(
 pub fn build(crate_dir: &Path) -> Result<PathBuf> {
     // Host builds install the very library whose identity diff and gate record.
     // The recording lock is reentrant for builds started by the gate itself.
-    let _lock = crate::fuzz::RecordingLock::take(crate_dir)?;
-    build_unit(crate_dir)
+    // Build commands can run in a scratch directory. Resolve both the manifest and
+    // the crate-local target directory against the caller's cwd, even outside the CLI.
+    let crate_dir = std::path::absolute(crate_dir)?;
+    let _lock = crate::fuzz::RecordingLock::take(&crate_dir)?;
+    build_unit(&crate_dir)
         .map_err(|err| explain_linker(err, crate::doctor::missing_command("cc").as_deref()))
 }
 
@@ -5144,12 +5147,13 @@ fn run(cmd: &mut Command, what: &str) -> Result<()> {
     let output = crate::process::output(cmd, std::time::Duration::MAX)?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let tail: Vec<&str> = stderr.lines().rev().take(25).collect();
-        bail!(
-            "{what} failed ({}):\n{}",
-            output.status,
-            tail.into_iter().rev().collect::<Vec<_>>().join("\n")
-        );
+        let tail = if what.starts_with("cargo build") {
+            crate::rust_guide::cargo_tail(&stderr)
+        } else {
+            let lines: Vec<_> = stderr.lines().rev().take(25).collect();
+            lines.into_iter().rev().collect::<Vec<_>>().join("\n")
+        };
+        bail!("{what} failed ({}):\n{tail}", output.status);
     }
     Ok(())
 }
