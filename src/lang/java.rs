@@ -606,14 +606,18 @@ fn keep_reason(blocker: &mut Option<String>, reason: String) {
 
 /// Whether a non-wildcard import names a class called `name` from a package other than
 /// `java.math` (`import com.acme.BigDecimal;`), so the bare name is the project's class.
-fn imports_own_class(imports: &[String], name: &str) -> bool {
-    imports.iter().any(|path| {
-        path.rsplit_once('.')
-            .is_some_and(|(package, class)| class == name && package != "java.math")
+fn imports_own_class(imports: &[(String, bool)], name: &str) -> bool {
+    let has_single_type_import = imports.iter().any(|(path, is_static)| {
+        !*is_static && path.rsplit('.').next().is_some_and(|class| class == name)
+    });
+    imports.iter().any(|(path, is_static)| {
+        path.rsplit_once('.').is_some_and(|(package, class)| {
+            class == name && package != "java.math" && (!*is_static || !has_single_type_import)
+        })
     })
 }
 
-fn imported_names(root: Node<'_>, source: &str) -> Vec<String> {
+fn imported_names(root: Node<'_>, source: &str) -> Vec<(String, bool)> {
     named_children(root)
         .into_iter()
         .filter(|node| node.kind() == "import_declaration")
@@ -623,18 +627,25 @@ fn imported_names(root: Node<'_>, source: &str) -> Vec<String> {
                 .any(|node| node.kind() == "asterisk")
         })
         .filter_map(|declaration| {
-            named_children(declaration)
+            let is_static = {
+                let mut cursor = declaration.walk();
+                declaration
+                    .children(&mut cursor)
+                    .any(|node| node.kind() == "static")
+            };
+            let name = named_children(declaration)
                 .into_iter()
-                .find(|node| node.kind() == "scoped_identifier")
+                .find(|node| node.kind() == "scoped_identifier")?;
+            Some((name, is_static))
         })
-        .map(|name| {
+        .map(|(name, is_static)| {
             let mut parts = Vec::new();
             syntax::walk(name, |node| {
                 if node.kind() == "identifier" {
                     parts.push(text(node, source));
                 }
             });
-            parts.join(".")
+            (parts.join("."), is_static)
         })
         .collect()
 }
@@ -958,7 +969,7 @@ struct FieldScope {
 fn visit_type(
     path: &str,
     source: &str,
-    file: (Option<&str>, &[String]),
+    file: (Option<&str>, &[(String, bool)]),
     node: Node<'_>,
     scopes: &mut Vec<FieldScope>,
     implicit_public: bool,
@@ -1960,9 +1971,9 @@ public class Ops {
         assert_eq!(
             imported_names(tree.root_node(), source),
             [
-                "java.math.BigDecimal",
-                "com.acme.Invoice",
-                "java.math.BigDecimal.ZERO"
+                ("java.math.BigDecimal".to_string(), false),
+                ("com.acme.Invoice".to_string(), false),
+                ("java.math.BigDecimal.ZERO".to_string(), true)
             ]
         );
         let fns = exports("Fees.java", source);
@@ -1971,6 +1982,35 @@ public class Ops {
             fee.blocker
                 .as_deref()
                 .is_some_and(|reason| reason.starts_with(JDK_VALUE_PREFIX)),
+            "{fns:?}"
+        );
+    }
+
+    #[test]
+    fn a_static_import_does_not_override_a_single_type_import() {
+        let paired = "import java.math.BigDecimal;\n\
+                      import static com.acme.Constants.BigDecimal;\n\
+                      public class Fees {\n\
+                      public static BigDecimal fee(BigDecimal amount) { return amount; }\n\
+                      }\n";
+        let fns = exports("Fees.java", paired);
+        let fee = fns.iter().find(|f| f.name == "fee").unwrap();
+        assert!(
+            fee.blocker
+                .as_deref()
+                .is_some_and(|reason| reason.starts_with(JDK_VALUE_PREFIX)),
+            "{fns:?}"
+        );
+
+        let nested = "import static com.acme.Outer.BigDecimal;\n\
+                      public class Fees {\n\
+                      public static BigDecimal fee(BigDecimal amount) { return amount; }\n\
+                      }\n";
+        let fns = exports("Fees.java", nested);
+        let fee = fns.iter().find(|f| f.name == "fee").unwrap();
+        assert_eq!(
+            fee.blocker.as_deref(),
+            Some("uses the class `BigDecimal`"),
             "{fns:?}"
         );
     }
