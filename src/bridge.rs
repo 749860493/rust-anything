@@ -2918,6 +2918,13 @@ fn bridge_selected(opts: &Options, batch_flag: &str, function: Option<&str>) -> 
                 continue;
             };
             text.clone()
+        } else if lang == crate::lang::Lang::Powershell {
+            // PowerShell reads UTF-16 sources saved by the Windows ISE; Node and Python do not.
+            crate::recording::strip_enable_blocks(
+                crate::analyze::read_source(&root.join(file))
+                    .map(|(text, _)| text)
+                    .with_context(|| format!("reading {file}"))?,
+            )
         } else {
             crate::recording::strip_enable_blocks(
                 std::fs::read_to_string(root.join(file))
@@ -4447,6 +4454,31 @@ mod tests {
         assert_eq!(outcome.exports, vec!["default".to_string()]);
         let lib = std::fs::read_to_string(out.join("src/lib.rs")).unwrap();
         assert!(lib.contains("pub fn default"), "{lib}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn bridge_reads_a_utf16_powershell_unit() {
+        let dir = crate::app::temp_dir("bridge-utf16-powershell").unwrap();
+        let source = "function Get-Double {\n    param([int]$n)\n    $n * 2\n}\n";
+        let mut bytes = vec![0xff, 0xfe];
+        bytes.extend(source.encode_utf16().flat_map(u16::to_le_bytes));
+        std::fs::write(dir.join("Tools.psm1"), bytes).unwrap();
+        let outcome = bridge(&Options {
+            root: &dir,
+            unit: "Tools.psm1",
+            kind: None,
+            out: Some(dir.join("rust/tools")),
+            name: Some("tools-rs".into()),
+            force: false,
+            lang: None,
+            keep: vec![],
+            batch: vec![],
+            allocator: Allocator::default(),
+            as_json: vec![],
+        })
+        .unwrap();
+        assert_eq!(outcome.exports, ["Get-Double"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
