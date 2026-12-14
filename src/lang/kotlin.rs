@@ -1263,6 +1263,7 @@ pub(super) fn platform_import_aliases(source: &str) -> Vec<(String, String)> {
 /// Resolve aliases at their use site. The same binding check drives file
 /// risks, per-export effects and the qualified dependency graph.
 struct PlatformImports {
+    helpers: super::effects::JdkHelpers,
     names: HashMap<String, String>,
     shadows: Vec<(String, std::ops::Range<usize>)>,
 }
@@ -1270,15 +1271,39 @@ struct PlatformImports {
 impl PlatformImports {
     fn new(root: Node, source: &str) -> Self {
         let names: HashMap<_, _> = platform_imports(root, source).into_iter().collect();
-        let shadows = if names.is_empty() {
-            Vec::new()
-        } else {
-            local_bindings(root, source)
-                .into_iter()
-                .filter(|(name, _)| names.contains_key(name))
-                .collect()
-        };
-        Self { names, shadows }
+        let mut helpers = super::effects::JdkHelpers::default();
+        for node in named_children(root) {
+            if node.kind() == "import" {
+                let spec = text(node, source)
+                    .trim_start_matches("import")
+                    .trim()
+                    .trim_end_matches(';');
+                if !spec.contains(" as ") {
+                    helpers.import(&spec.split_whitespace().collect::<String>());
+                }
+            } else if matches!(node.kind(), "class_declaration" | "object_declaration")
+                && let Some(name) = declared_name(node, source)
+            {
+                helpers.import(&format!("local.{name}"));
+            }
+        }
+        let shadows =
+            if names.is_empty() && !source.contains("Arrays") && !source.contains("Collections") {
+                Vec::new()
+            } else {
+                local_bindings(root, source)
+                    .into_iter()
+                    .filter(|(name, _)| {
+                        names.contains_key(name)
+                            || matches!(name.as_str(), "Arrays" | "Collections")
+                    })
+                    .collect()
+            };
+        Self {
+            names,
+            shadows,
+            helpers,
+        }
     }
     fn visible(&self, name: &str, at: usize) -> bool {
         !self
@@ -1817,9 +1842,13 @@ fn collect(
             scope.as_deref(),
         );
         let mut dependencies = calls(function, source, ctx.imports);
-        let mut code = ctx
+        let raw = ctx
             .imports
-            .expand(text(function, source), function.start_byte());
+            .helpers
+            .for_observation(text(function, source), |name, offset| {
+                !ctx.imports.visible(name, function.start_byte() + offset)
+            });
+        let mut code = ctx.imports.expand(&raw, function.start_byte());
         // A getter has its own scope. A mutation of a getter local must never
         // be reported as a write to a same-named argument of its caller.
         let (mutates, mut prints) =
@@ -2152,6 +2181,45 @@ pub fn receiver(f: &ExportedFn) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn array_helpers_respect_imports_aliases_and_local_bindings() {
+        for (imports, call, expected) in [
+            ("import java.util.Arrays", "Arrays.parallelSort(xs!!)", true),
+            ("import java.util.*", "Arrays.parallelSort(xs)", true),
+            (
+                "import java.util.Arrays as Tools",
+                "Tools.parallelSort(xs)",
+                true,
+            ),
+            (
+                "import java.util.Arrays.parallelSort as order",
+                "order(xs)",
+                true,
+            ),
+            ("import acme.Arrays", "Arrays.parallelSort(xs)", false),
+            (
+                "import acme.Arrays",
+                "java.util.Arrays.parallelSort(xs)",
+                true,
+            ),
+            (
+                "object Arrays { fun parallelSort(xs: IntArray) {} }",
+                "Arrays.parallelSort(xs)",
+                false,
+            ),
+            (
+                "import java.util.Arrays",
+                "val Arrays = Other(); Arrays.parallelSort(xs)",
+                false,
+            ),
+        ] {
+            let src = format!("{imports}\nfun run(xs: IntArray): Int {{ {call}; return xs[0] }}");
+            let methods = exports("M.kt", &src);
+            let method = methods.iter().find(|m| m.name == "run").unwrap();
+            assert_eq!(!method.mutates.is_empty(), expected, "{src}");
+        }
+    }
 
     #[test]
     fn same_file_typealiases_resolve_or_name_the_alias() {

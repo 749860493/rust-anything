@@ -1680,22 +1680,89 @@ fn through_rest_copy(after: &str) -> Option<&str> {
     tail.starts_with(['.', '[']).then_some(tail)
 }
 
-// These JVM helpers mutate their first argument. Only a bare parameter
-// (possibly grouped) denotes that parameter itself. A clone or an access
-// through it can be a different object entirely.
-fn jvm_mutation_target(args: &str) -> Option<&str> {
+/// A short name is a JDK helper only when imported. The exporters have the
+/// file scope, while the lower-level effect checks also accept bare snippets.
+#[derive(Default)]
+pub(super) struct JdkHelpers {
+    owners: HashMap<&'static str, bool>,
+    wildcard: bool,
+}
+
+impl JdkHelpers {
+    pub(super) fn import(&mut self, path: &str) {
+        if path == "java.util.*" {
+            self.wildcard = true;
+        } else if let Some((package, name)) = path.rsplit_once('.') {
+            for owner in ["Arrays", "Collections"] {
+                if name == owner {
+                    self.owners.insert(owner, package == "java.util");
+                }
+            }
+        }
+    }
+
+    // Preserve byte positions for alias resolution. Never mask a qualified
+    // call, which the matcher already checks against the java.util prefix.
+    pub(super) fn for_observation<'a>(
+        &self,
+        code: &'a str,
+        mut shadowed: impl FnMut(&str, usize) -> bool,
+    ) -> std::borrow::Cow<'a, str> {
+        let mut out = std::borrow::Cow::Borrowed(code);
+        for owner in ["Arrays", "Collections"] {
+            let imported = self.owners.get(owner).copied().unwrap_or(self.wildcard);
+            for (at, _) in code.match_indices(owner) {
+                if code[..at].trim_end().ends_with('.')
+                    || code[..at].ends_with(is_ident)
+                    || !code[at + owner.len()..].trim_start().starts_with('.')
+                    || (imported && !shadowed(owner, at))
+                {
+                    continue;
+                }
+                out.to_mut()
+                    .replace_range(at..at + owner.len(), &" ".repeat(owner.len()));
+            }
+        }
+        out
+    }
+}
+
+/// Grouping, Java array casts and Kotlin non-null assertions retain the
+/// caller's object. A clone, an index or another expression need not.
+fn jvm_mutation_target(lang: Lang, args: &str) -> Option<&str> {
     let mut arg = args.trim_start();
     let mut depth = 0;
     while let Some(tail) = arg.strip_prefix('(') {
         arg = tail.trim_start();
+        if lang == Lang::Java
+            && !arg.starts_with('(')
+            && let Some((ty, value)) = arg.split_once(')')
+            && ty.trim_end().ends_with(']')
+            && ty
+                .chars()
+                .all(|c| is_ident(c) || c.is_whitespace() || matches!(c, '.' | '[' | ']'))
+            && (value.trim_start().starts_with(is_ident) || value.trim_start().starts_with('('))
+        {
+            arg = value.trim_start();
+            continue;
+        }
         depth += 1;
     }
     let mut tail = arg.trim_start_matches(is_ident);
     let name = &arg[..arg.len() - tail.len()];
-    for _ in 0..depth {
-        tail = tail.trim_start().strip_prefix(')')?;
+    loop {
+        tail = tail.trim_start();
+        if lang == Lang::Kotlin
+            && let Some(rest) = tail.strip_prefix("!!")
+        {
+            tail = rest;
+        } else if depth > 0 {
+            tail = tail.strip_prefix(')')?;
+            depth -= 1;
+        } else {
+            return (!name.is_empty() && tail.starts_with([',', ')'])).then_some(name);
+        }
     }
-    (!name.is_empty() && tail.trim_start().starts_with([',', ')'])).then_some(name)
 }
 
 fn mutation(lang: Lang, params: &[&str], code: &str, rest_copy: bool) -> Option<String> {
@@ -1710,7 +1777,7 @@ fn mutation(lang: Lang, params: &[&str], code: &str, rest_copy: bool) -> Option<
         if p.is_empty() {
             continue;
         }
-        let name = p.trim_start_matches('$');
+        let name = if sigil { p.trim_start_matches('$') } else { p };
         let needle = match (sigil, fold) {
             (true, true) => format!("${}", name.to_ascii_lowercase()),
             (true, false) => format!("${name}"),
@@ -1866,7 +1933,7 @@ fn mutation(lang: Lang, params: &[&str], code: &str, rest_copy: bool) -> Option<
                 continue;
             };
             let first = if matches!(lang, Lang::Java | Lang::Kotlin) {
-                let Some(name) = jvm_mutation_target(args) else {
+                let Some(name) = jvm_mutation_target(lang, args) else {
                     continue;
                 };
                 name
@@ -1875,7 +1942,12 @@ fn mutation(lang: Lang, params: &[&str], code: &str, rest_copy: bool) -> Option<
                 &arg[..arg.len() - arg.trim_start_matches(is_ident).len()]
             };
             if let Some(p) = params.iter().find(|p| {
-                p.trim_start_matches('$') == first.trim_start_matches('$') && !p.is_empty()
+                !p.is_empty()
+                    && if sigil {
+                        p.trim_start_matches('$') == first.trim_start_matches('$')
+                    } else {
+                        **p == first
+                    }
             }) {
                 return Some(format!(
                     "mutates its argument `{p}` in place ({})",
@@ -2297,11 +2369,18 @@ pub fn environment_call_reason(lang: Lang, callee: &str) -> Option<String> {
 
 /// Only resolved clock calls belong here. Running the entire effect checker
 /// on a constructor would also reject printing and argument mutation.
+pub(super) fn python_clock_read(name: &str) -> bool {
+    name.contains('.')
+        && clock_and_random(Lang::Python)
+            .iter()
+            .any(|needle| match needle.strip_suffix('(') {
+                Some(call) => name == call,
+                None => name.starts_with(needle),
+            })
+}
+
 pub(super) fn python_clock_reason(name: &str) -> Option<String> {
-    let call = format!("{name}(");
-    clock_and_random(Lang::Python)
-        .iter()
-        .any(|needle| find_all(Lang::Python, &call, needle).next().is_some())
+    python_clock_read(name)
         .then(|| format!("takes nothing and reads the clock or randomness (`{name}`): one recorded case is one moment"))
 }
 
@@ -3162,6 +3241,41 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn jvm_wrappers_preserve_identity_and_java_dollars_are_part_of_the_name() {
+        for (lang, arg, changes) in [
+            (Lang::Java, "(int[]) xs", true),
+            (Lang::Java, "((java.lang.String []) (xs))", true),
+            (Lang::Java, "(int[]) xs.clone()", false),
+            (Lang::Java, "xs[0]", false),
+            (Lang::Kotlin, "xs!!", true),
+            (Lang::Kotlin, "(xs!!)!!", true),
+            (Lang::Kotlin, "xs!!.clone()", false),
+        ] {
+            let code = format!("java.util.Arrays.parallelSort({arg})");
+            assert_eq!(
+                mutated_param(lang, &["xs"], &code).is_some(),
+                changes,
+                "{code}"
+            );
+        }
+        for call in ["java.util.Arrays.parallelSort(xs)", "xs[0] = 1"] {
+            assert!(
+                mutated_param(Lang::Java, &["$xs"], call).is_none(),
+                "{call}"
+            );
+        }
+        assert_eq!(
+            observed(
+                Lang::Java,
+                &["xs", "$xs"],
+                "java.util.Arrays.parallelSort($xs)"
+            )
+            .mutates,
+            ["$xs"]
+        );
     }
 
     #[test]

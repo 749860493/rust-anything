@@ -746,7 +746,12 @@ fn static_names(root: Node, source: &str) -> Vec<(String, String)> {
             continue;
         }
         if let [.., class, member] = parts.as_slice() {
-            names.push((member.to_string(), format!("{class}.{member}")));
+            let target = if matches!(*class, "Arrays" | "Collections") {
+                parts.join(".")
+            } else {
+                format!("{class}.{member}")
+            };
+            names.push((member.to_string(), target));
         }
     }
     names
@@ -902,12 +907,35 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     }
     let package = package_name_in(tree.root_node(), source);
     let imports = imported_names(tree.root_node(), source);
+    let mut helpers = super::effects::JdkHelpers::default();
+    for (path, is_static) in &imports {
+        if !is_static {
+            helpers.import(path);
+        }
+    }
+    for node in named_children(tree.root_node()) {
+        if node.kind() == "import_declaration"
+            && named_children(node).iter().any(|n| n.kind() == "asterisk")
+        {
+            let mut parts = Vec::new();
+            syntax::walk(node, |n| {
+                if n.kind() == "identifier" {
+                    parts.push(text(n, source));
+                }
+            });
+            if parts == ["java", "util"] {
+                helpers.import("java.util.*");
+            }
+        } else if let Some(name) = node.child_by_field_name("name") {
+            helpers.import(&format!("local.{}", text(name, source)));
+        }
+    }
     let mut out = Vec::new();
     for node in named_children(tree.root_node()) {
         visit_type(
             path,
             source,
-            (package.as_deref(), &imports),
+            (package.as_deref(), &imports, &helpers),
             node,
             &mut Vec::new(),
             false,
@@ -963,19 +991,20 @@ fn type_is_public(node: Node<'_>, source: &str, implicit_public: bool) -> bool {
 struct FieldScope {
     owner: String,
     declared: HashSet<String>,
+    nested_types: HashSet<String>,
     stateful: HashSet<String>,
 }
 
 fn visit_type(
     path: &str,
     source: &str,
-    file: (Option<&str>, &[(String, bool)]),
+    file: (Option<&str>, &[(String, bool)], &super::effects::JdkHelpers),
     node: Node<'_>,
     scopes: &mut Vec<FieldScope>,
     implicit_public: bool,
     out: &mut Vec<ExportedFn>,
 ) {
-    let (package, imports) = file;
+    let (package, imports, helpers) = file;
     if !matches!(
         node.kind(),
         "class_declaration" | "record_declaration" | "interface_declaration" | "enum_declaration"
@@ -1029,6 +1058,20 @@ fn visit_type(
     scopes.push(FieldScope {
         owner: qualified.clone(),
         declared,
+        nested_types: members
+            .iter()
+            .filter(|n| {
+                matches!(
+                    n.kind(),
+                    "class_declaration"
+                        | "interface_declaration"
+                        | "record_declaration"
+                        | "enum_declaration"
+                )
+            })
+            .filter_map(|n| n.child_by_field_name("name"))
+            .map(|n| text(n, source).to_owned())
+            .collect(),
         stateful: static_mutable_fields(&members, source)
             .into_iter()
             .collect(),
@@ -1152,8 +1195,21 @@ fn visit_type(
                 "shadows the generated Java runtime package `rustanything`".to_owned()
             });
         }
+        let code = text(method, source);
+        let mut locals = None;
+        let observed = helpers.for_observation(code, |owner, offset| {
+            scopes
+                .iter()
+                .any(|s| s.declared.contains(owner) || s.nested_types.contains(owner))
+                || locals
+                    .get_or_insert_with(|| java_locals(method, source))
+                    .iter()
+                    .any(|(name, scope)| {
+                        *name == owner && scope.contains(&(method.start_byte() + offset))
+                    })
+        });
         let (mutates, prints) =
-            crate::ts::exports::observed_effects(super::Lang::Java, &params, text(method, source));
+            crate::ts::exports::observed_effects(super::Lang::Java, &params, &observed);
         out.push(ExportedFn {
             mutates,
             prints,
@@ -2438,6 +2494,40 @@ import com.acme.BigDecimal;
         assert_eq!(artifact.as_deref(), Some("prefixed-app"));
         assert_eq!(deps, ["org.slf4j:slf4j-api"]);
         assert!(dev.is_empty());
+    }
+
+    #[test]
+    fn only_imported_or_qualified_jdk_helpers_mark_mutations() {
+        for (imports, call, expected) in [
+            (
+                "import java.util.Arrays;",
+                "Arrays.parallelSort((int[])xs)",
+                true,
+            ),
+            ("import java.util.*;", "Arrays.parallelSort(xs)", true),
+            ("import acme.Arrays;", "Arrays.parallelSort(xs)", false),
+            (
+                "import acme.Arrays;",
+                "java.util.Arrays.parallelSort(xs)",
+                true,
+            ),
+            (
+                "class Arrays { static void parallelSort(int[] xs) {} }",
+                "Arrays.parallelSort(xs)",
+                false,
+            ),
+            (
+                "import java.util.*; class Arrays { static void parallelSort(int[] xs) {} }",
+                "Arrays.parallelSort(xs)",
+                false,
+            ),
+        ] {
+            let src = format!(
+                "{imports} public class M {{ public static void run(int[] xs) {{ {call}; }} }}"
+            );
+            let methods = exports("M.java", &src);
+            assert_eq!(!methods[0].mutates.is_empty(), expected, "{src}");
+        }
     }
 
     #[test]
