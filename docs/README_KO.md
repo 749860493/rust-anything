@@ -53,6 +53,15 @@ Rust Anything은 무료 오픈 소스입니다. 작업에 도움이 된다면, �
 </p>
 
 <p align="center">
+  <a href="https://www.hydralabs.ai/pricing" rel="sponsored">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/hydralabs-dark.svg">
+      <img src="assets/sponsors/hydralabs-light.svg" width="800" alt="기업 후원자: HydraLabs">
+    </picture>
+  </a>
+</p>
+
+<p align="center">
   <a href="https://contextmode.ai">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/partner-dark.svg">

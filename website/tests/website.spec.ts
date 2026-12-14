@@ -12,6 +12,26 @@ test.beforeEach(async ({ page, baseURL }) => {
   )
 })
 
+test('HydraLabs links to pricing in both sponsor placements', async ({ page }) => {
+  await page.goto('/')
+  const href = 'https://www.hydralabs.ai/pricing'
+  const card = page.locator('.sponsor-tier').filter({ hasText: 'HydraLabs' })
+  for (const link of [page.locator('.band').getByRole('link', { name: 'HydraLabs' }), card]) {
+    await expect(link).toHaveAttribute('href', href)
+    await expect(link).toHaveAttribute('rel', 'sponsored')
+  }
+  await expect(card).toContainText('Company sponsor')
+  for (const [width, columns] of [[390, 1], [640, 2], [1080, 4]]) {
+    await page.setViewportSize({ width, height: 800 })
+    await card.scrollIntoViewIfNeeded()
+    const grid = page.locator('.sponsor-tiers')
+    const tracks = await grid.evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length)
+    expect(tracks).toBe(columns)
+    expect(await grid.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+  }
+  await expect(card.locator('img')).toHaveJSProperty('naturalWidth', 240)
+})
+
 test('the contributor link uses the same count as the heading', async ({ page }) => {
   await page.goto('/')
   const title = await page.locator('#people-title').innerText()

@@ -54,6 +54,7 @@ const LANGS = [
 ] as const
 
 const CODERABBIT = 'https://coderabbit.link/er-kam'
+const HYDRALABS = 'https://www.hydralabs.ai/pricing'
 const ATAK_DOMAIN = 'https://www.atakdomain.com/'
 const CONTEXT_MODE = 'https://contextmode.ai'
 
@@ -96,7 +97,8 @@ export default function Home({ hero, install, locale = 'en' }: { hero: React.Rea
       <div className="band">
         <div className="wrap">
           <p>
-            {m.sponsoredBy} <a href={CODERABBIT}>CodeRabbit</a>. {m.partner}: <a href={CONTEXT_MODE}>Context Mode</a>.
+            {m.sponsoredBy} <a href={CODERABBIT}>CodeRabbit</a> · <a href={HYDRALABS} rel="sponsored">HydraLabs</a>.{' '}
+            {m.partner}: <a href={CONTEXT_MODE}>Context Mode</a>.
           </p>
           <p className="band-sub">
             {m.bandText} <a href="https://github.com/sponsors/erkamyaman">{m.bandLink}</a>
@@ -448,6 +450,13 @@ export default function Home({ hero, install, locale = 'en' }: { hero: React.Rea
               <span className="sponsor-co">
                 <img src="/brands/coderabbit.png" width={36} height={36} alt="" loading="lazy" />
                 CodeRabbit
+              </span>
+              <span className="sponsor-role">{m.companySponsor}</span>
+            </a>
+            <a href={HYDRALABS} rel="sponsored" className="sponsor-tier">
+              <span className="sponsor-co">
+                <img src="/brands/hydralabs.png" width={36} height={36} alt="" loading="lazy" />
+                HydraLabs
               </span>
               <span className="sponsor-role">{m.companySponsor}</span>
             </a>

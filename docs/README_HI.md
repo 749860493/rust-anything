@@ -53,6 +53,15 @@ Rust Anything मुफ़्त और ओपन सोर्स है। अ�
 </p>
 
 <p align="center">
+  <a href="https://www.hydralabs.ai/pricing" rel="sponsored">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/hydralabs-dark.svg">
+      <img src="assets/sponsors/hydralabs-light.svg" width="800" alt="कंपनी प्रायोजक: HydraLabs">
+    </picture>
+  </a>
+</p>
+
+<p align="center">
   <a href="https://contextmode.ai">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/partner-dark.svg">
