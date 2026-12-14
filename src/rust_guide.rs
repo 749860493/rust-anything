@@ -200,6 +200,45 @@ fn diagnostic(line: &str) -> Option<(&'static str, &'static str)> {
         .find_map(|r| r.codes.iter().find(|&&c| c == code).map(|&c| (c, r.skill)))
 }
 
+/// Save a bounded header before the process drain discards old output. Each trim
+/// sees the saved header first, so even a very long build keeps just one copy.
+pub(crate) fn trim_cargo_stderr(bytes: &mut Vec<u8>, cap: usize) {
+    if bytes.len() <= cap {
+        return;
+    }
+    let cut = bytes.len() - cap;
+    let mut start = 0;
+    let mut prefix = 0;
+    for line in bytes.split_inclusive(|&b| b == b'\n') {
+        if start >= cut {
+            break;
+        }
+        let sample = &line[..line.len().min(1024)];
+        if (sample.starts_with(b"error[") || sample.starts_with(b"\x1b"))
+            && let Some((code, _)) = diagnostic(&String::from_utf8_lossy(sample))
+        {
+            if sample.len() < cap && sample.ends_with(b"\n") {
+                prefix = sample.len();
+                bytes.copy_within(start..start + prefix, 0);
+            } else {
+                let short = format!("error[{code}]: ...\n");
+                if short.len() < cap {
+                    prefix = short.len();
+                    bytes[..prefix].copy_from_slice(short.as_bytes());
+                }
+            }
+            break;
+        }
+        start += line.len();
+    }
+    // A partial line must not turn an embedded example into a column-zero error.
+    let tail = cut + prefix;
+    if bytes[tail - 1] != b'\n' && matches!(bytes.get(tail), Some(b'e' | b'\x1b')) {
+        bytes[tail] = b' ';
+    }
+    bytes.drain(prefix..tail);
+}
+
 /// Keep the first supported error even if Cargo prints many warnings after it.
 pub(crate) fn cargo_tail(stderr: &str) -> String {
     let mut lines = stderr.lines().rev();
@@ -256,6 +295,20 @@ mod tests {
             let message = format!("cargo build failed:\n{tail}");
             assert!(build_hint(&message).unwrap().contains("explain rust E0382"));
         }
+    }
+
+    #[test]
+    fn cargo_trimming_does_not_promote_a_quoted_error_or_keep_an_unbounded_header() {
+        let mut example = b"example: error[E0382]: example only\n".to_vec();
+        trim_cargo_stderr(&mut example, b"error[E0382]: example only\n".len());
+        let text = String::from_utf8(example).unwrap();
+        assert!(build_hint(&format!("cargo build failed:\n{text}")).is_none());
+
+        let mut log = format!("error[E0382]: {}\nlast line\n", "x".repeat(4096)).into_bytes();
+        trim_cargo_stderr(&mut log, 128);
+        assert!(log.len() <= 128);
+        assert!(log.starts_with(b"error[E0382]: ...\n"));
+        assert!(log.ends_with(b"last line\n"));
     }
 
     #[test]

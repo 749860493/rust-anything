@@ -5142,12 +5142,17 @@ pub(crate) fn watched(cmd: &mut Command, work: &Path, cases: &Path, what: &str) 
     Ok(())
 }
 
-fn run(cmd: &mut Command, what: &str) -> Result<()> {
+pub(crate) fn run(cmd: &mut Command, what: &str) -> Result<()> {
     let _scratch = scratch_cwd(cmd)?;
-    let output = crate::process::output(cmd, std::time::Duration::MAX)?;
+    let cargo = what.starts_with("cargo build");
+    let output = if cargo {
+        crate::process::cargo_build_output(cmd)?
+    } else {
+        crate::process::output(cmd, std::time::Duration::MAX)?
+    };
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let tail = if what.starts_with("cargo build") {
+        let tail = if cargo {
             crate::rust_guide::cargo_tail(&stderr)
         } else {
             let lines: Vec<_> = stderr.lines().rev().take(25).collect();

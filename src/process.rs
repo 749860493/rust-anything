@@ -70,11 +70,20 @@ pub const QUICK: Duration = Duration::from_secs(60);
 
 /// Runs `cmd` and captures its output (the last MiB of each stream).
 pub fn output(cmd: &mut Command, default: Duration) -> Result<Output> {
+    capture(cmd, default, Retention::Tail(KEEP))
+}
+
+/// Reserve space within the stderr limit for the first supported rustc diagnostic.
+pub(crate) fn cargo_build_output(cmd: &mut Command) -> Result<Output> {
+    capture(cmd, Duration::MAX, Retention::CargoStderr)
+}
+
+fn capture(cmd: &mut Command, default: Duration, stderr: Retention) -> Result<Output> {
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     let limit = limit(default);
     let (mut child, _tracked) = spawn(cmd)?;
     let out = Drain::start(child.stdout.take(), KEEP);
-    let err = Drain::start(child.stderr.take(), KEEP);
+    let err = Drain::with_retention(child.stderr.take(), stderr);
     let status = wait(&mut child, cmd, limit)?;
     let grace = Instant::now() + Duration::from_millis(500);
     while !(out.is_finished() && err.is_finished()) && Instant::now() < grace {
@@ -431,13 +440,41 @@ fn spawn_with(cmd: &mut Command, stdin: Stdio) -> Result<(Child, crate::mcp::Tra
     Ok((child, tracked))
 }
 
-/// A stream read to its end on a thread of its own, keeping its last `cap` bytes where they can be
+#[derive(Clone, Copy)]
+enum Retention {
+    Tail(usize),
+    CargoStderr,
+}
+
+impl Retention {
+    fn cap(self) -> usize {
+        match self {
+            Self::Tail(cap) => cap,
+            Self::CargoStderr => KEEP,
+        }
+    }
+
+    // Apply the same policy during streaming and when taking the final buffer.
+    fn trim(self, bytes: &mut Vec<u8>) {
+        if bytes.len() <= self.cap() {
+            return;
+        }
+        match self {
+            Self::Tail(cap) => {
+                bytes.drain(..bytes.len() - cap);
+            }
+            Self::CargoStderr => crate::rust_guide::trim_cargo_stderr(bytes, KEEP),
+        }
+    }
+}
+
+/// A stream read to its end on a thread of its own, keeping a bounded buffer of bytes that can be
 /// taken before the end. Once the `Drain` is taken or dropped, the thread keeps nothing more and
 /// a blocked platform stream read is woken so the thread can let go of the stream.
 pub(crate) struct Drain {
     thread: std::thread::JoinHandle<()>,
     kept: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
-    cap: usize,
+    retention: Retention,
     _stop: StopOnDrop,
 }
 
@@ -466,6 +503,13 @@ impl Drain {
         stream: Option<impl drain_io::DrainRead + Send + 'static>,
         cap: usize,
     ) -> Drain {
+        Self::with_retention(stream, Retention::Tail(cap))
+    }
+
+    fn with_retention(
+        stream: Option<impl drain_io::DrainRead + Send + 'static>,
+        retention: Retention,
+    ) -> Drain {
         let kept = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let shared = kept.clone();
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -483,12 +527,12 @@ impl Drain {
             let Some(stream) = stream else {
                 return;
             };
-            drain_io::drain(stream, wake, stopped, shared, cap);
+            drain_io::drain(stream, wake, stopped, shared, retention);
         });
         Drain {
             thread,
             kept,
-            cap,
+            retention,
             _stop: StopOnDrop { stop, signal },
         }
     }
@@ -500,23 +544,21 @@ impl Drain {
     /// Everything, once the stream ended.
     pub(crate) fn finish(self) -> Vec<u8> {
         let _ = self.thread.join();
-        Self::last(&self.kept, self.cap)
+        Self::last(&self.kept, self.retention)
     }
 
     /// What was read so far: everything, once the stream ended.
     pub(crate) fn take(mut self) -> Vec<u8> {
         self._stop.stop();
-        Self::last(&self.kept, self.cap)
+        Self::last(&self.kept, self.retention)
     }
 
-    fn last(kept: &std::sync::Mutex<Vec<u8>>, cap: usize) -> Vec<u8> {
+    fn last(kept: &std::sync::Mutex<Vec<u8>>, retention: Retention) -> Vec<u8> {
         let mut kept = kept
             .lock()
             .map(|mut k| std::mem::take(&mut *k))
             .unwrap_or_default();
-        if kept.len() > cap {
-            kept.drain(..kept.len() - cap);
-        }
+        retention.trim(&mut kept);
         kept
     }
 }
@@ -859,6 +901,8 @@ mod tests {
     }
 
     use super::*;
+
+    impl drain_io::DrainRead for std::io::Cursor<Vec<u8>> {}
 
     #[test]
     fn a_taken_drain_lets_go_of_a_stream_that_never_ends() {
@@ -1216,6 +1260,34 @@ mod tests {
         let out = output(&mut Command::new("cat"), Duration::from_secs(5)).unwrap();
         assert!(out.success());
         assert!(out.stdout.is_empty());
+    }
+
+    #[test]
+    fn cargo_keeps_one_diagnostic_within_the_stderr_budget() {
+        let header = "\x1b[91merror[E0382]\x1b[0m: borrow of moved value";
+        for len in [KEEP + 500, 3 * KEEP + 500] {
+            // Split the header across reads, then force final and streaming truncation.
+            let input = format!(
+                "{}\n{header}\n{}end\n",
+                "x".repeat(8186),
+                "warning\n".repeat(len / 8)
+            )
+            .into_bytes();
+            let plain = Drain::start(Some(std::io::Cursor::new(input.clone())), KEEP).finish();
+            assert_eq!(plain, input[input.len() - KEEP..]);
+            let stderr =
+                Drain::with_retention(Some(std::io::Cursor::new(input)), Retention::CargoStderr)
+                    .finish();
+            assert!(stderr.len() <= KEEP);
+            let tail = crate::rust_guide::cargo_tail(std::str::from_utf8(&stderr).unwrap());
+            assert_eq!(tail.matches(header).count(), 1);
+            assert!(tail.ends_with("end"));
+            assert!(
+                crate::rust_guide::build_hint(&format!("cargo build failed:\n{tail}"))
+                    .unwrap()
+                    .contains("explain rust E0382")
+            );
+        }
     }
 
     #[cfg(unix)]

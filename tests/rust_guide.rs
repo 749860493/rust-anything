@@ -66,20 +66,30 @@ fn language_topics_still_reject_unknown_languages_and_rust_only_arguments() {
 
 #[test]
 fn mcp_build_preserves_the_real_error_and_hint_from_a_relative_crate() {
+    assert_move_error("ts", "napi", "");
+}
+
+#[test]
+fn c_abi_build_keeps_the_move_error_before_a_long_warning_tail() {
+    let warnings = "let unused = 0;\n".repeat(32);
+    assert_move_error("c", "c-abi", &format!("pub fn noisy() {{\n{warnings}}}"));
+}
+
+fn assert_move_error(language: &str, kind: &str, extra_source: &str) {
     use std::io::Write as _;
     use std::process::Stdio;
 
     // No network or language runtime needed. A compiler error occurs before linking.
     let dir = common::Scratch::new(
-        std::env::temp_dir().join(format!("ra-build-hint-{}", std::process::id())),
+        std::env::temp_dir().join(format!("ra-build-hint-{kind}-{}", std::process::id())),
     );
     let unit = dir.join("relative unit");
     std::fs::create_dir_all(unit.join("src")).unwrap();
     std::fs::write(
         unit.join("rust-anything.json"),
         json!({
-            "schema":"rust-anything/bridge@1", "root":"..", "unit":"example.ts",
-            "language":"ts", "kind":"napi", "crate_name":"ra-move-test",
+            "schema":"rust-anything/bridge@1", "root":"..", "unit":format!("example.{language}"),
+            "language":language, "kind":kind, "crate_name":"ra-move-test",
             "exports":[], "classes":[], "js_only":[]
         })
         .to_string(),
@@ -92,7 +102,7 @@ fn mcp_build_preserves_the_real_error_and_hint_from_a_relative_crate() {
     .unwrap();
     std::fs::write(
         unit.join("src/lib.rs"),
-        "pub fn take(x: String) -> String { let y = x; drop(y); x }",
+        format!("pub fn take(x: String) -> String {{ let y = x; drop(y); x }}\n{extra_source}"),
     )
     .unwrap();
     let mut child = common::cli()
