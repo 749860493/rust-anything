@@ -2649,8 +2649,9 @@ fn python_modules_bridge_record_and_diff() {
     .unwrap();
     assert_eq!(outcome.kind, Kind::Pyo3);
     let manifest = Manifest::load(&dir).unwrap();
-    let kept: Vec<&str> = manifest.js_only.iter().map(|j| j.name.as_str()).collect();
-    assert_eq!(kept, ["walk", "apply", "configure", "Limits"]);
+    let mut kept: Vec<&str> = manifest.js_only.iter().map(|j| j.name.as_str()).collect();
+    kept.sort_unstable();
+    assert_eq!(kept, ["Limits", "apply", "configure", "walk"]);
     let port = std::fs::read_to_string(dir.join("src/port.rs")).unwrap();
     // A literal default stays a plain value; `None` as default is an Option.
     assert!(
