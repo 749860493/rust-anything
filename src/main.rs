@@ -62,6 +62,7 @@ struct EvidenceArgs {
     /// Inspect this numeric input domain. Zero-based argument position, repeatable.
     #[arg(long = "interval", value_name = "FUNCTION:INDEX:LOWER:UPPER")]
     intervals: Vec<coverage::Interval>,
+    /// Print the report or recommended next step as JSON.
     #[arg(long)]
     json: bool,
 }
@@ -165,6 +166,7 @@ enum Cmd {
         /// Whole replacement src/port.rs to test instead of automatic edits. Repeatable.
         #[arg(long = "variant", value_name = "FILE", value_parser = absolute)]
         variants: Vec<PathBuf>,
+        /// Print the mutation test results as JSON.
         #[arg(long)]
         json: bool,
     },
@@ -177,6 +179,7 @@ enum Cmd {
         /// Digest from the original-side check. Requires a built port.
         #[arg(long, value_name = "SHA256")]
         check: Option<String>,
+        /// Print the contract digest and validation results as JSON.
         #[arg(long)]
         json: bool,
     },
@@ -1295,6 +1298,7 @@ enum AppCmd {
         /// Print a saved plaintext fixture and response body for this exchange number.
         #[arg(long, value_name = "N", conflicts_with_all = ["method","status","min_ms","limit"])]
         show_case: Option<usize>,
+        /// Print the capture inspection report as JSON.
         #[arg(long)]
         json: bool,
     },
