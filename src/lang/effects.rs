@@ -278,6 +278,13 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "platform.node(",
             "os.uname(",
             "platform.uname(",
+            // The terminal's size, free disk space, load, process times and the programs on PATH.
+            "shutil.get_terminal_size(",
+            "os.get_terminal_size(",
+            "shutil.disk_usage(",
+            "os.getloadavg(",
+            "os.times(",
+            "shutil.which(",
         ],
         Lang::Go => &[
             "os.Getenv(",
@@ -3437,6 +3444,9 @@ mod tests {
             "def f(x):\n    return parser.sys.argv[0] + x",
             "def f(x):\n    return parser. sys.argv[0] + x",
             "def f(x):\n    return sys.executable_path + x",
+            // Not the module function: a project's own object, or a longer name.
+            "def f(x):\n    return self.shutil.which(x)",
+            "def f(x):\n    return os.times_table(x)",
         ] {
             assert_eq!(reason(Lang::Python, &[], code), None, "{code}");
         }
@@ -3478,6 +3488,16 @@ mod tests {
                 "def f(x):\n    return platform.uname().node + x",
             ),
             (Lang::Python, "def f(x):\n    return os.cpu_count() * x"),
+            (
+                Lang::Python,
+                "def f(x):\n    return shutil.get_terminal_size().columns - x",
+            ),
+            (
+                Lang::Python,
+                "def f(x):\n    return shutil.disk_usage(x).free",
+            ),
+            (Lang::Python, "def f(x):\n    return os.getloadavg()[0] * x"),
+            (Lang::Python, "def f(x):\n    return shutil.which(x)"),
             (Lang::Ts, "function f(x){ return process.env.HOME + x }"),
             (Lang::Ts, "function f(x){ return os.tmpdir() + x }"),
             (Lang::Ts, "function f(x){ return process.pid + x }"),

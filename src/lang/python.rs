@@ -394,6 +394,12 @@ const READ_BY_NAME: &[(&str, &str)] = &[
     ("multiprocessing", "cpu_count"),
     ("platform", "node"),
     ("platform", "uname"),
+    ("shutil", "get_terminal_size"),
+    ("os", "get_terminal_size"),
+    ("shutil", "disk_usage"),
+    ("os", "getloadavg"),
+    ("os", "times"),
+    ("shutil", "which"),
     ("sys", "argv"),
     ("sys", "orig_argv"),
     ("sys", "executable"),
@@ -709,6 +715,12 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
                 | "platform.node"
                 | "os.uname"
                 | "platform.uname"
+                | "shutil.get_terminal_size"
+                | "os.get_terminal_size"
+                | "shutil.disk_usage"
+                | "os.getloadavg"
+                | "os.times"
+                | "shutil.which"
                 | "pathlib.Path.home"
                 | "pathlib.Path.cwd"
                 | "socket.gethostname" => add(&mut facts, Risk::SharedState, node),
@@ -5161,6 +5173,45 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
         let source = "import other\n__all__ = ['a']\nnames = other.__all__\n\n\
             def __dir__():\n    return __all__\n";
         assert_eq!(exported(source), ["a"]);
+    }
+
+    #[test]
+    fn terminal_disk_and_load_reads_stay_in_python() {
+        let source = r#"import os
+import shutil
+from shutil import which as find
+
+def width() -> int: return shutil.get_terminal_size().columns
+def rows() -> int: return os.get_terminal_size().lines
+def free(path: str) -> int: return shutil.disk_usage(path).free
+def load() -> float: return os.getloadavg()[0]
+def cpu() -> float: return os.times().user
+def tool(name: str) -> str: return find(name) or ""
+def own(width: int) -> int: return width * 2
+"#;
+        let (fns, _) = exports("machine.py", source);
+        let blocker = |name: &str| {
+            fns.iter()
+                .find(|f| f.name == name)
+                .unwrap()
+                .blocker
+                .as_deref()
+        };
+        for (name, call) in [
+            ("width", "shutil.get_terminal_size"),
+            ("rows", "os.get_terminal_size"),
+            ("free", "shutil.disk_usage"),
+            ("load", "os.getloadavg"),
+            ("cpu", "os.times"),
+            ("tool", "shutil.which"),
+        ] {
+            let why = blocker(name).unwrap_or_default();
+            assert!(
+                why.contains(call) && why.contains("reads the environment"),
+                "{name}: {why}"
+            );
+        }
+        assert_eq!(blocker("own"), None);
     }
 
     #[test]
