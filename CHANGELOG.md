@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fixed `bridge` porting Python functions that read `platform.system()`,
+  `platform.machine()`, `platform.python_version()` and the other `platform`
+  calls that describe the machine. They now stay in Python (#2362 by @cykaan).
 - Fixed `bridge` porting Python functions that call `pathlib.Path.home()` or
   `pathlib.Path.cwd()` through the module. They now stay in Python, since they
   read the machine's home or working directory (#2361 by @cykaan).
