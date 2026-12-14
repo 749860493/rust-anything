@@ -2295,6 +2295,16 @@ pub fn environment_call_reason(lang: Lang, callee: &str) -> Option<String> {
     })
 }
 
+/// Only resolved clock calls belong here. Running the entire effect checker
+/// on a constructor would also reject printing and argument mutation.
+pub(super) fn python_clock_reason(name: &str) -> Option<String> {
+    let call = format!("{name}(");
+    clock_and_random(Lang::Python)
+        .iter()
+        .any(|needle| find_all(Lang::Python, &call, needle).next().is_some())
+        .then(|| format!("takes nothing and reads the clock or randomness (`{name}`): one recorded case is one moment"))
+}
+
 pub fn function_reason(lang: Lang, params: &[&str], code: &str) -> Option<String> {
     reason_with(lang, params, code, observes(lang))
 }
