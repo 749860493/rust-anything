@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Swift bridges preserve optional parameters and returns written with `!`.
+  For example, `UInt64!` now maps to `Option<u64>` instead of `u64`.
 - C# discovery recognizes test package IDs and `IsTestProject` values
   regardless of letter case.
 - Swift discovery ignores commented-out `.package(...)` declarations in

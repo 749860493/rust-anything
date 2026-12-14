@@ -599,7 +599,7 @@ pub struct SwiftSig {
     pub thrown_type: Option<String>,
     pub is_async: bool,
     pub generic: bool,
-    /// The result type as written; `()` when there is none.
+    /// The result type, with implicitly unwrapped optionals normalized to `?`; `()` when absent.
     pub ret: String,
 }
 
@@ -670,6 +670,20 @@ fn strip_comments(node: Node, source: &str, range: std::ops::Range<usize>) -> St
     out
 }
 
+fn signature_type(node: Node, source: &str) -> String {
+    let mut ty = strip_comments(node, source, node.byte_range())
+        .trim()
+        .to_string();
+    let mut next = node.next_sibling();
+    while let Some(extra) = next.filter(Node::is_extra) {
+        next = extra.next_sibling();
+    }
+    if next.is_some_and(|sibling| sibling.kind() == "!") {
+        ty.push('?');
+    }
+    ty
+}
+
 fn read_signature(function: Node, source: &str) -> Option<(SwiftSig, Vec<SwiftParamSpan>)> {
     let name = text(function.child_by_field_name("name")?, source).to_string();
     let mut params = Vec::new();
@@ -712,8 +726,7 @@ fn read_signature(function: Node, source: &str) -> Option<(SwiftSig, Vec<SwiftPa
                         }
                         (_, "...") => variadic = true,
                         (Some("name"), _) => {
-                            let raw = strip_comments(n, source, n.byte_range());
-                            ty = Some(format!("{modifiers}{}", raw.trim()));
+                            ty = Some(format!("{modifiers}{}", signature_type(n, source)));
                         }
                         _ => {}
                     }
@@ -770,11 +783,7 @@ fn read_signature(function: Node, source: &str) -> Option<(SwiftSig, Vec<SwiftPa
             "->" => after_arrow = true,
             "type_constraints" => generic = true,
             _ if after_arrow && ret.is_none() && field == Some("name") => {
-                ret = Some(
-                    strip_comments(child, source, child.byte_range())
-                        .trim()
-                        .to_string(),
-                );
+                ret = Some(signature_type(child, source));
             }
             _ => {}
         }
@@ -1438,6 +1447,94 @@ func generic(_ value: Pair<Int>) -> Int { 0 }
             ]
         );
         assert_eq!(signature("func f()").unwrap().ret, "()");
+    }
+
+    #[test]
+    fn implicitly_unwrapped_optionals_keep_signature_and_export_optionality() {
+        for (base, dialect) in [
+            ("UInt64", "int"),
+            ("UInt", "int"),
+            ("Int64", "int"),
+            ("Int", "int"),
+            ("Swift.UInt64", "int"),
+            ("Swift.Int", "int"),
+            ("[UInt64]", "int[]"),
+        ] {
+            for (suffix, normalized, optional) in
+                [("!", "?", true), ("?", "?", true), ("", "", false)]
+            {
+                let prototype =
+                    format!("public func echo(_ input: {base}{suffix}) -> {base}{suffix}");
+                let expected = format!("{base}{normalized}");
+                let sig = signature(&prototype).unwrap();
+                assert_eq!(
+                    (sig.params[0].ty.as_str(), sig.ret.as_str()),
+                    (expected.as_str(), expected.as_str()),
+                    "{prototype}"
+                );
+                let source = format!("{prototype} {{ return input }}");
+                let out = exports("Sources/Echo.swift", &source);
+                assert_eq!(out.len(), 1, "{source}");
+                let f = &out[0];
+                assert_eq!(f.blocker, None, "{source}");
+                assert_eq!(f.prototype.as_deref(), Some(prototype.as_str()));
+                assert_eq!(f.params[0].native_type.as_deref(), Some(expected.as_str()));
+                assert_eq!(f.native_return.as_deref(), Some(expected.as_str()));
+                let expected_dialect = if optional {
+                    format!("{dialect} | undefined")
+                } else {
+                    dialect.to_string()
+                };
+                assert_eq!(f.params[0].ts_type, expected_dialect, "{source}");
+                assert_eq!(f.returns, expected_dialect, "{source}");
+            }
+        }
+    }
+
+    #[test]
+    fn implicitly_unwrapped_optionals_generate_optional_driver_bindings() {
+        let source = "public func echo(_ input: UInt64!) -> UInt64! { return input }\n\
+                      public func signed(_ input: Int64!) -> Int64! { return input }";
+        let m: crate::bridge::Manifest = serde_json::from_value(serde_json::json!({
+            "schema": "",
+            "root": "",
+            "unit": "Sources/Echo.swift",
+            "language": super::super::Lang::Swift,
+            "kind": crate::bridge::Kind::Ffi,
+            "crate_name": "echo-rs",
+            "exports": exports("Sources/Echo.swift", source)
+        }))
+        .unwrap();
+        let driver = crate::codegen_swift::driver(&m, false);
+        assert!(
+            driver.contains("let p0: UInt64?"),
+            "missing optional unsigned binding"
+        );
+        assert!(
+            driver.contains("let p0: Int64?"),
+            "missing optional signed binding"
+        );
+        let wrapper = crate::codegen_swift::wrapper(&m).unwrap();
+        for prototype in [
+            "public func echo(_ input: UInt64!) -> UInt64!",
+            "public func signed(_ input: Int64!) -> Int64!",
+        ] {
+            assert!(wrapper.contains(prototype), "{prototype}");
+        }
+        assert_eq!(
+            crate::codegen_swift::unsigned_port_type(
+                m.exports[0].params[0].native_type.as_deref().unwrap()
+            )
+            .as_deref(),
+            Some("Option<u64>")
+        );
+        assert_eq!(
+            crate::codegen_swift::unsigned_port_type(
+                m.exports[0].native_return.as_deref().unwrap()
+            )
+            .as_deref(),
+            Some("Option<u64>")
+        );
     }
 
     #[test]
