@@ -2746,13 +2746,13 @@ pub fn markdown(r: &Report) -> String {
         .take(SHOWN)
         .filter(|h| h.unit.is_some() && !is_top_level(&h.name, h.line))
     {
-        if seen.insert(h.name.clone(), ()).is_some() {
+        if seen.insert((&h.file, h.line, &h.name), ()).is_some() {
             continue;
         }
         let _ = writeln!(
             to_port,
-            "- **`{}`** ({:.0}%): {}",
-            h.name, h.total_pct, h.advice
+            "- **`{}`** (`{}:{}`) ({:.0}%): {}",
+            h.name, h.file, h.line, h.total_pct, h.advice
         );
     }
     if !to_port.is_empty() {
@@ -4531,6 +4531,76 @@ mod tests {
         check_zero(
             &report(root, Lang::Ts, &cmd, HashMap::new(), 0.0, -0.0),
             "0",
+        );
+    }
+
+    #[test]
+    fn markdown_what_to_port_deduplicates_by_function_identity() {
+        let hot = |file: &str, name: &str, line, advice: &str| Hot {
+            name: name.into(),
+            file: file.into(),
+            line,
+            unit: Some("parser".into()),
+            exported: true,
+            self_ms: 20.0,
+            total_ms: 20.0,
+            total_pct: 20.0,
+            calls: None,
+            ns_per_call: None,
+            callers: Vec::new(),
+            advice: advice.into(),
+            portable: true,
+            js_only: None,
+            params: Vec::new(),
+            batch: None,
+            child_pct: None,
+        };
+        let mut unowned = hot("external.ts", "external", 2, "Unowned advice.");
+        unowned.unit = None;
+        let mut functions = vec![
+            hot("a.ts", "parse", 12, "Port parser."),
+            hot("b.ts", "parse", 3, "Port parser."),
+            hot("a.ts", "parse", 13, "Port parser."),
+            hot("b.ts", "parse", 12, "Port parser."),
+            hot("a.ts", "format", 12, "Port formatter."),
+            hot("a.ts", "parse", 12, "Duplicate advice."),
+            hot("app.ts", "<module>", 1, "Module advice."),
+            hot("app.ts", "(anonymous)", 1, "Top-level advice."),
+            unowned,
+        ];
+        functions.resize_with(SHOWN, || hot("a.ts", "parse", 12, "Duplicate advice."));
+        functions.push(hot("late.ts", "beyond_limit", 2, "Beyond limit advice."));
+        let r = Report {
+            schema: SCHEMA,
+            language: Lang::Ts,
+            command: vec!["node".into(), "app.ts".into()],
+            total_ms: 1000.0,
+            repo_pct: 100.0,
+            hot: functions,
+            compiled: Vec::new(),
+            child_pct: 0.0,
+            child_processes: Vec::new(),
+            source_maps: Vec::new(),
+        };
+
+        let md = markdown(&r);
+        assert!(
+            md.contains("| `parse` | `a.ts:12` | 20% (20 ms) | 20 ms | - | `parser` |"),
+            "{md}"
+        );
+        assert!(
+            md.contains("| `parse` | `b.ts:3` | 20% (20 ms) | 20 ms | - | `parser` |"),
+            "{md}"
+        );
+        assert!(!md.contains("beyond_limit"), "{md}");
+        let (_, advice) = md.split_once("\n## What to port\n\n").expect("section");
+        assert_eq!(
+            advice,
+            "- **`parse`** (`a.ts:12`) (20%): Port parser.\n\
+             - **`parse`** (`b.ts:3`) (20%): Port parser.\n\
+             - **`parse`** (`a.ts:13`) (20%): Port parser.\n\
+             - **`parse`** (`b.ts:12`) (20%): Port parser.\n\
+             - **`format`** (`a.ts:12`) (20%): Port formatter.\n"
         );
     }
 
