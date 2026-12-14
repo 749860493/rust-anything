@@ -601,9 +601,25 @@ fn jdk_package(head: &str) -> Option<&'static [&'static str]> {
     }
 }
 
-/// Whether a type is unqualified or belongs to `package`, ignoring spaces around the dots.
+/// Whether a type is unqualified or belongs to `package`. Signature text keeps spaces and
+/// comments between the parts of a name (`java /* x */ . lang.String`), so they are dropped
+/// before the parts are compared.
 fn in_package(qualified: &str, package: &[&str]) -> bool {
-    let segments: Vec<&str> = qualified.split('.').map(str::trim).collect();
+    let mut name = String::with_capacity(qualified.len());
+    let mut rest = qualified;
+    while let Some(c) = rest.chars().next() {
+        if let Some(after) = rest.strip_prefix("/*") {
+            rest = after.split_once("*/").map_or("", |(_, tail)| tail);
+        } else if let Some(after) = rest.strip_prefix("//") {
+            rest = after.split_once('\n').map_or("", |(_, tail)| tail);
+        } else {
+            if !c.is_whitespace() {
+                name.push(c);
+            }
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    let segments: Vec<&str> = name.split('.').collect();
     segments.len() == 1 || segments[..segments.len() - 1] == *package
 }
 
@@ -2343,6 +2359,7 @@ import com.acme.BigDecimal;
             ("com.acme.Iterable<Integer>", "Iterable"),
             ("java.util.String", "String"),
             ("java.lang.List<Integer>", "List"),
+            ("com /* java */ .acme.String", "String"),
         ] {
             assert_eq!(
                 java_to_ts(ty).unwrap_err(),
@@ -2358,6 +2375,8 @@ import com.acme.BigDecimal;
             ("java.lang.Integer", "int"),
             ("java.lang.Iterable<Integer>", "int[]"),
             ("java . lang . String", "string"),
+            ("java /* note */ . lang.String", "string"),
+            ("java // note\n .util.List<Integer>", "int[]"),
         ] {
             assert_eq!(java_to_ts(ty).unwrap(), expected, "{ty}");
         }
