@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Swift bridges preserve optional parameters and returns written with `!`.
+  For example, `UInt64!` now maps to `Option<u64>` instead of `u64`.
 - Fixed `bench --batch-sweep` rejecting matching boolean results from generated
   N-API batches. The sweep now reads bytes 0 and 1 as false and true.
 
