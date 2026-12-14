@@ -8,6 +8,9 @@
 - Fixed `bench --batch-sweep` accepting batch specifications and printing invalid
   refresh guidance. Function names are now trimmed and safely quoted in CLI and
   MCP hints.
+- `bench --batch-sweep` now rejects a batch size above the function's recorded calls
+  before it loads the original or the addon, and the CLI and MCP error names the
+  function, the size and the valid range instead of a Node stack trace.
 - Fixed `bench --batch-sweep` rejecting matching boolean results from generated
   N-API batches. The sweep now reads bytes 0 and 1 as false and true.
 - `coverage` now reads a Python `$int` marker as a number when binary64 holds

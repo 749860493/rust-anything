@@ -5,6 +5,7 @@ use crate::{bench, codegen, codegen_batch, contract, recording};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::path::Path;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Sample {
@@ -122,6 +123,34 @@ fn sizes(list: Option<&str>) -> Result<Vec<usize>> {
     Ok(sizes)
 }
 
+/// Reject a size above the selected function's recorded calls, which the driver
+/// counts the same way: calls to that function, never a class method. Doing it
+/// here keeps Node from loading the original or the addon for a sweep that
+/// cannot start.
+fn check_sizes(recording: Option<&str>, function: &str, sizes: &[usize]) -> Result<()> {
+    let Some(text) = recording else {
+        return Ok(());
+    };
+    let mut calls = 0;
+    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        let row = crate::harness::parse_recorded(Path::new(CASES), 0, line)?;
+        if row.get("fn").and_then(|f| f.as_str()) == Some(function) && row.get("class").is_none() {
+            calls += 1;
+        }
+    }
+    if let Some(size) = sizes.iter().find(|&&size| size > calls) {
+        ensure!(
+            calls > 0,
+            "`{function}` has no recorded calls, so batch size {size} cannot run. Record it first"
+        );
+        anyhow::bail!(
+            "batch size {size} is more than the {calls} recorded call{} of `{function}`. Use sizes from 1 to {calls}",
+            if calls == 1 { "" } else { "s" }
+        );
+    }
+    Ok(())
+}
+
 pub fn run(
     opts: &BenchOptions,
     function: &str,
@@ -181,10 +210,11 @@ pub fn run(
             == expected,
         "batch sweeps require the generated index.cjs. Save any changes, then run `rust-anything refresh` and rebuild"
     );
-    let (_, invalid) = super::check_recorded(&dir.join(CASES))?;
+    let (recording, invalid) = super::check_recorded(&dir.join(CASES))?;
     if let Some(reason) = invalid {
         anyhow::bail!("{reason}");
     }
+    check_sizes(recording.as_deref(), function, &sizes)?;
     let verified = recording::verify(
         &dir,
         &manifest,
@@ -253,6 +283,33 @@ pub fn run(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sizes_are_checked_against_the_functions_own_recorded_calls() {
+        let text = concat!(
+            "{\"fn\":\"a\",\"args\":[1]}
+",
+            "{\"fn\":\"b\",\"args\":[1]}
+",
+            "
+",
+            "{\"fn\":\"a\",\"class\":\"a\",\"args\":[1]}
+",
+            "{\"fn\":\"a\",\"args\":[2]}
+",
+        );
+        assert!(super::check_sizes(Some(text), "a", &[1, 2]).is_ok());
+        assert!(super::check_sizes(None, "a", &[9]).is_ok());
+        let err = super::check_sizes(Some(text), "a", &[1, 3]).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "batch size 3 is more than the 2 recorded calls of `a`. Use sizes from 1 to 2"
+        );
+        let err = super::check_sizes(Some(text), "b", &[2]).unwrap_err();
+        assert!(err.to_string().contains("1 recorded call of `b`"), "{err}");
+        let err = super::check_sizes(Some(text), "c", &[1]).unwrap_err();
+        assert!(err.to_string().contains("no recorded calls"), "{err}");
+    }
+
     #[test]
     fn custom_sizes_are_bounded_and_unique() {
         assert_eq!(super::sizes(Some("1, 5,10")).unwrap(), [1, 5, 10]);
