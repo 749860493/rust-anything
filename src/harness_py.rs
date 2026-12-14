@@ -366,8 +366,8 @@ pub(crate) fn diff_from(
         .env("PYTHONDONTWRITEBYTECODE", "1");
     crate::pin::apply(&mut cmd, crate_dir)?;
     crate::enable::original_only(&mut cmd, &Manifest::load(crate_dir)?);
-    crate::harness::watched(&mut cmd, &crate_dir.join(WORK_DIR), &cases, "python")?;
-    crate::harness::read_result(crate_dir, &out, "python")
+    let output = crate::harness::watched(&mut cmd, &crate_dir.join(WORK_DIR), &cases)?;
+    crate::harness::read_driver_result(crate_dir, &out, "python", &output)
 }
 
 pub fn bench(crate_dir: &Path, manifest: &Manifest, min_ms: u64) -> Result<Vec<BenchRow>> {
