@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- PHP bridges leave free functions that return by reference in PHP, as they
+  already do for methods.
 - C# alias collision checks reuse a single parse per file. Global alias discovery
   skips parsing files without the `global` keyword.
 - Fixed `bench --batch-sweep` rejecting matching boolean results from generated

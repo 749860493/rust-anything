@@ -760,10 +760,9 @@ fn function_fn(
     if name.starts_with("__") {
         blocker = Some(format!("`{name}` is a magic method"));
     }
-    if sep == "::"
-        && named_children(node)
-            .iter()
-            .any(|c| c.kind() == "reference_modifier")
+    if named_children(node)
+        .iter()
+        .any(|c| c.kind() == "reference_modifier")
     {
         blocker.get_or_insert_with(|| {
             "returns by reference (`&`), so the wrapper cannot preserve the reference".into()
@@ -1952,6 +1951,48 @@ namespace B {
         assert_eq!(fns[0].mutates, ["n"]);
         assert!(fns[1].blocker.is_none(), "{:?}", fns[1].blocker);
         assert_eq!(fns[1].mutates, ["xs"]);
+    }
+
+    #[test]
+    fn a_reference_returning_function_stays_in_php() {
+        for prefix in ["<?php", "<?php namespace App;"] {
+            let source = format!(
+                r#"{prefix}
+function & identity(int &$x): int {{ return $x; }}
+function &slot(): int {{ static $v = 1; return $v; }}
+function bump(int &$n): int {{ $n += 1; return $n; }}
+function mask(int $n): int {{ return $n & 1; }}
+function label(string $text = 'function &slot()'): string {{ return $text; }}
+"#
+            );
+            let fns = exports("lib.php", &source);
+            let names: Vec<&str> = fns.iter().map(|f| f.name.as_str()).collect();
+            assert_eq!(names, ["identity", "slot", "bump", "mask", "label"]);
+            for f in &fns[..2] {
+                assert_eq!(
+                    f.blocker.as_deref(),
+                    Some(
+                        "returns by reference (`&`), so the wrapper cannot preserve the reference"
+                    ),
+                    "{prefix}: {f:?}"
+                );
+                assert_eq!(f.returns, "int");
+            }
+            assert_eq!(fns[0].mutates, ["x"]);
+            assert!(fns[1].mutates.is_empty());
+            for f in &fns[2..] {
+                assert!(f.blocker.is_none(), "{prefix}: {f:?}");
+            }
+            assert_eq!(fns[2].mutates, ["n"]);
+            assert!(fns[3].mutates.is_empty());
+            assert_eq!(fns[3].returns, "int");
+            assert!(fns[4].mutates.is_empty());
+            assert_eq!(fns[4].returns, "string");
+            assert_eq!(
+                fns[4].params[0].default.as_deref(),
+                Some("'function &slot()'")
+            );
+        }
     }
 
     #[test]
