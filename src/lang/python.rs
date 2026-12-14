@@ -403,6 +403,25 @@ const READ_BY_NAME: &[(&str, &str)] = &[
 /// environment, and the command line and interpreter it was started with.
 const READ_AS_VALUE: &[&str] = &["os.environ", "sys.argv", "sys.orig_argv", "sys.executable"];
 
+/// Top-level local names bound by plain `import foo` / `import foo.bar` clauses
+/// inside an `import_statement`.
+fn plain_import_names(node: Node, source: &str) -> Vec<String> {
+    if node.kind() != "import_statement" {
+        return Vec::new();
+    }
+    named_children(node)
+        .into_iter()
+        .filter(|c| c.kind() == "dotted_name")
+        .filter_map(|c| {
+            text(c, source)
+                .split('.')
+                .next()
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+        .collect()
+}
+
 /// Local names of imported modules and functions, to the dotted name they have in their module:
 /// `import re as regex` gives `regex` -> `re`; `from re import sub as s` gives `s` -> `re.sub`.
 /// Only the imports `keep` accepts count; a later binding of a name replaces an earlier one.
@@ -426,6 +445,11 @@ fn import_aliases(
                         text(alias, source).to_string(),
                         text(name, source).to_string(),
                     );
+                } else if child.kind() == "dotted_name" {
+                    let full = text(child, source);
+                    if let Some(top) = full.split('.').next().filter(|s| !s.is_empty()) {
+                        out.remove(top);
+                    }
                 }
             }
         }
@@ -2476,6 +2500,9 @@ fn visit_imported_uses(
                     continue;
                 }
                 "import_statement" | "import_from_statement" => {
+                    for name in plain_import_names(node, source) {
+                        aliases.remove(&name);
+                    }
                     aliases.extend(import_aliases(node, source, &|_| true));
                     revision += 1;
                     continue;
@@ -5227,6 +5254,41 @@ def clock() -> float: return t.time()
                 "{assignment}"
             );
         }
+    }
+
+    #[test]
+    fn plain_import_replaces_earlier_alias_in_both_orders() {
+        let cleared = r#"def hour() -> int:
+    import time as datetime
+    import datetime
+    return datetime.time().hour
+
+def control(x: int) -> int:
+    return x
+"#;
+        let (fns, _) = exports("scope.py", cleared);
+        assert_eq!(fns.len(), 2);
+        assert_eq!(fns.iter().find(|f| f.name == "hour").unwrap().blocker, None);
+        assert_eq!(
+            fns.iter().find(|f| f.name == "control").unwrap().blocker,
+            None
+        );
+        assert!(!scan(cleared).risks.contains_key(&Risk::ClockAndRandom));
+
+        let reversed = r#"def now() -> float:
+    import datetime
+    import time as datetime
+    return datetime.time()
+"#;
+        let (rev_fns, _) = exports("scope.py", reversed);
+        assert!(
+            rev_fns[0]
+                .blocker
+                .as_deref()
+                .is_some_and(|s| s.contains("time.time")),
+            "expected clock blocker: {rev_fns:?}"
+        );
+        assert!(scan(reversed).risks.contains_key(&Risk::ClockAndRandom));
     }
 
     #[test]
