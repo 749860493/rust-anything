@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Python scans now flag direct assignments such as `registry[key] = value`
+  to module-level dictionary literals as shared state.
 - Fixed `bench --batch-sweep` rejecting matching boolean results from generated
   N-API batches. The sweep now reads bytes 0 and 1 as false and true.
 
