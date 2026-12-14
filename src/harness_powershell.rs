@@ -46,8 +46,14 @@ fn files(crate_dir: &Path, m: &Manifest, rust: bool) -> Result<Vec<PathBuf>> {
             .canonical()?;
         let (using, types): (Vec<String>, Vec<String>) = files
             .iter()
-            .filter_map(|file| std::fs::read_to_string(file).ok())
-            .map(|source| type_definitions(&source))
+            // A `.ps1` the Windows PowerShell ISE saved is UTF-16 with a byte-order mark, and
+            // `read_source` is the reader this crate gives a source: read as strict UTF-8 it
+            // contributed nothing, `types` came out empty, and the port raised a class no one
+            // had declared.
+            .filter_map(|file| {
+                crate::analyze::read_source(file).map(|(source, _)| (file, source))
+            })
+            .map(|(file, source)| type_definitions(&source, file.parent()))
             .unzip();
         let types = types.concat();
         if types.is_empty() {
@@ -64,7 +70,7 @@ fn files(crate_dir: &Path, m: &Manifest, rust: bool) -> Result<Vec<PathBuf>> {
 /// The `using` lines and the classes and enums of an original file. The port raises a class the
 /// original defines, and in production the wrapper runs after the original has defined it; under
 /// `diff` the wrapper runs alone, so these run first.
-fn type_definitions(source: &str) -> (String, String) {
+fn type_definitions(source: &str, dir: Option<&Path>) -> (String, String) {
     use crate::lang::syntax::{named_children, parse, text};
     let Some(tree) = parse(&tree_sitter_powershell::LANGUAGE.into(), source) else {
         return Default::default();
@@ -87,9 +93,65 @@ fn type_definitions(source: &str) -> (String, String) {
         .map(str::trim)
         .take_while(|l| l.is_empty() || l.starts_with('#') || is_using(l))
         .filter(|l| is_using(l))
-        .map(|l| format!("{l}\n"))
+        .map(|l| absolute_using(l, dir))
         .collect();
     (using, types)
+}
+
+/// A `using module` with a relative path resolves from the file the line is written in. Copied
+/// unchanged into `.rust-anything/types.ps1`, that path names a folder with no such module, and a
+/// `using` that fails to resolve stops the whole combined file from loading, taking every other
+/// source's types with it. So the path is written against the source's own directory.
+///
+/// Left alone: a module *name* (`using module Dep`, found through `PSModulePath` — joining it
+/// would turn a name into a path), an absolute path in either quote style, and `using namespace` /
+/// `using assembly`. A quoted relative path keeps its quotes around the rewritten path.
+fn absolute_using(line: &str, dir: Option<&Path>) -> String {
+    let Some(dir) = dir else {
+        return format!("{line}\n");
+    };
+    let Some(rest) = line.get(6..).map(str::trim_start) else {
+        return format!("{line}\n");
+    };
+    let Some(target) = rest
+        .get(..7)
+        .is_some_and(|w| w.eq_ignore_ascii_case("module "))
+        .then(|| rest[7..].trim())
+    else {
+        return format!("{line}\n");
+    };
+    let (inner, quote) = match target
+        .strip_prefix('\'')
+        .and_then(|t| t.strip_suffix('\''))
+    {
+        Some(inner) => (inner, "'"),
+        None => match target.strip_prefix('"').and_then(|t| t.strip_suffix('"')) {
+            Some(inner) => (inner, "\""),
+            None => (target, ""),
+        },
+    };
+    if inner.is_empty() || Path::new(inner).is_absolute() {
+        return format!("{line}\n");
+    }
+    // A name with no separator, no leading `.` and no module-file extension is a module name,
+    // looked up through PSModulePath; only a path can be resolved against the source's folder.
+    let looks_like_path = inner.starts_with('.')
+        || inner.contains('/')
+        || inner.contains('\\')
+        || inner.ends_with(".psm1")
+        || inner.ends_with(".psd1")
+        || inner.ends_with(".dll");
+    if !looks_like_path {
+        return format!("{line}\n");
+    }
+    // `dir.join("./x")` keeps the `.`, which is harmless to PowerShell but noisy in a file the
+    // reader compares against; drop it here rather than in an assertion.
+    let joined: std::path::PathBuf = dir
+        .join(inner)
+        .components()
+        .filter(|c| !matches!(c, std::path::Component::CurDir))
+        .collect();
+    format!("using module {quote}{}{quote}\n", joined.display())
 }
 
 fn is_using(line: &str) -> bool {
@@ -266,7 +328,7 @@ mod tests {
                       enum Level { Low; High }\n\n\
                       function Test-Age { param([int]$Age) $Age }\n\
                       Write-Output 'loaded'\n";
-        let (using, types) = type_definitions(source);
+        let (using, types) = type_definitions(source, None);
         assert_eq!(using, "using namespace System.Collections.Generic\n");
         assert_eq!(
             types,
@@ -274,7 +336,7 @@ mod tests {
              enum Level { Low; High }\n"
         );
         assert_eq!(
-            type_definitions("function Test-Age { param([int]$Age) $Age }\n"),
+            type_definitions("function Test-Age { param([int]$Age) $Age }\n", None),
             (String::new(), String::new())
         );
     }
@@ -438,4 +500,91 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn a_utf16_source_keeps_its_type_definitions_for_the_port() {
+        // PowerShell ISE saves a script as UTF-16 with a byte-order mark. The port has to read the
+        // classes the original defines out of it too, or the wrapper it runs alone under `diff`
+        // cannot raise the class the original throws.
+        let tmp = TempDir::new("ps-utf16-types");
+        let source = "class ValidationError : Exception {\n}\n\
+                      \n\
+                      function Test-Age {\n    param([int]$Age)\n    $Age\n}\n";
+        let mut bytes = vec![0xff, 0xfe];
+        bytes.extend(source.encode_utf16().flat_map(u16::to_le_bytes));
+        std::fs::write(tmp.0.join("Tools.psm1"), bytes).unwrap();
+        let m = manifest(&tmp.0, vec![export("Test-Age", "Tools.psm1")], Vec::new());
+        let crate_dir = tmp.0.join("rust/tools");
+        let wrapper = crate_dir.join(crate::codegen_powershell::wrapper_path(&m));
+        std::fs::create_dir_all(wrapper.parent().unwrap()).unwrap();
+        std::fs::write(&wrapper, "# wrapper").unwrap();
+        let got = files(&crate_dir, &m, true).unwrap();
+        let types = crate_dir.join(WORK_DIR).join("types.ps1");
+        assert!(
+            types.is_file(),
+            "the port wrote no type definitions, so the wrapper raises a class no one declared"
+        );
+        assert_eq!(
+            got,
+            vec![types.canonical().unwrap(), wrapper.canonical().unwrap()]
+        );
+        assert_eq!(
+            std::fs::read_to_string(&types).unwrap(),
+            "class ValidationError : Exception {\n}\n"
+        );
+    }
+
+    #[test]
+    fn a_relative_using_module_is_written_against_the_source_folder() {
+        // A `using module ./dep.psm1` resolves from the file it is written in. Copied unchanged
+        // into `.rust-anything/types.ps1` it named a folder that has no such module, and a `using`
+        // that fails to resolve stops the whole combined file loading — every other source's types
+        // with it, not just this one's.
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let dep = dir.join("dep.psm1");
+        let source = "using module ./dep.psm1\nusing namespace System.Text\nclass Problem { }\n";
+        let (using, types) = type_definitions(source, Some(&dir));
+        assert_eq!(
+            using,
+            format!("using module {}\nusing namespace System.Text\n", dep.display())
+        );
+        assert_eq!(types, "class Problem { }\n");
+        // A `..` stays, because PowerShell resolves it from the folder it is given and
+        // collapsing it here would be a second resolver.
+        let (using, _) = type_definitions(
+            "using module ../shared/dep.psm1\nclass Q { }\n",
+            Some(&dir),
+        );
+        assert_eq!(
+            using,
+            format!(
+                "using module {}\n",
+                dir.join("../shared/dep.psm1").display()
+            )
+        );
+        // An absolute specifier is already the same file wherever it is read from.
+        let (using, _) = type_definitions(
+            &format!("using module {}\nclass R {{ }}\n", dep.display()),
+            Some(&dir),
+        );
+        assert_eq!(using, format!("using module {}\n", dep.display()));
+        // A quoted absolute path, in either quote style, is kept as written.
+        for quote in ["'", "\""] {
+            let (using, _) = type_definitions(
+                &format!("using module {quote}{}{quote}\nclass R2 {{ }}\n", dep.display()),
+                Some(&dir),
+            );
+            assert_eq!(using, format!("using module {quote}{}{quote}\n", dep.display()));
+        }
+        // A module *name* is not a path: PSModulePath finds it, and joining it would break that.
+        let (using, _) = type_definitions("using module Dep\nclass N { }\n", Some(&dir));
+        assert_eq!(using, "using module Dep\n");
+        // A quoted relative path keeps its quotes around the rewritten path.
+        let (using, _) = type_definitions("using module './dep.psm1'\nclass T { }\n", Some(&dir));
+        assert_eq!(using, format!("using module '{}'\n", dep.display()));
+        // With no folder to resolve against, the line is copied as written.
+        let (using, _) = type_definitions("using module ./dep.psm1\nclass S { }\n", None);
+        assert_eq!(using, "using module ./dep.psm1\n");
+    }
+
 }
