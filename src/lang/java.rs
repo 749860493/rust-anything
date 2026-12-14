@@ -604,16 +604,31 @@ fn keep_reason(blocker: &mut Option<String>, reason: String) {
     }
 }
 
-/// Whether `source` imports a class named `name` from a package other than `java.math`
-/// (`import com.acme.BigDecimal;`), so the bare name is the project's class.
-fn imports_own_class(source: &str, name: &str) -> bool {
-    source.lines().any(|line| {
-        line.trim()
-            .strip_prefix("import ")
-            .and_then(|rest| rest.trim().strip_suffix(';'))
-            .and_then(|path| path.trim().rsplit_once('.'))
+/// Whether a non-wildcard import names a class called `name` from a package other than
+/// `java.math` (`import com.acme.BigDecimal;`), so the bare name is the project's class.
+fn imports_own_class(imports: &[&str], name: &str) -> bool {
+    imports.iter().any(|path| {
+        path.rsplit_once('.')
             .is_some_and(|(package, class)| class == name && package != "java.math")
     })
+}
+
+fn imported_names<'a>(root: Node<'_>, source: &'a str) -> Vec<&'a str> {
+    named_children(root)
+        .into_iter()
+        .filter(|node| node.kind() == "import_declaration")
+        .filter(|declaration| {
+            !named_children(*declaration)
+                .iter()
+                .any(|node| node.kind() == "asterisk")
+        })
+        .filter_map(|declaration| {
+            named_children(declaration)
+                .into_iter()
+                .find(|node| node.kind() == "scoped_identifier")
+        })
+        .map(|name| text(name, source))
+        .collect()
 }
 
 /// Whether a set type is the JDK's: unqualified, or under `java.util`. `com.acme.Set` is the
@@ -849,12 +864,13 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
         tree = updated;
     }
     let package = package_name_in(tree.root_node(), source);
+    let imports = imported_names(tree.root_node(), source);
     let mut out = Vec::new();
     for node in named_children(tree.root_node()) {
         visit_type(
             path,
             source,
-            package.as_deref(),
+            (package.as_deref(), &imports),
             node,
             &mut Vec::new(),
             false,
@@ -916,12 +932,13 @@ struct FieldScope {
 fn visit_type(
     path: &str,
     source: &str,
-    package: Option<&str>,
+    file: (Option<&str>, &[&str]),
     node: Node<'_>,
     scopes: &mut Vec<FieldScope>,
     implicit_public: bool,
     out: &mut Vec<ExportedFn>,
 ) {
+    let (package, imports) = file;
     if !matches!(
         node.kind(),
         "class_declaration" | "record_declaration" | "interface_declaration" | "enum_declaration"
@@ -990,7 +1007,7 @@ fn visit_type(
         ) {
             // A type inside an interface is public implicitly; inside a class, record or enum
             // it needs the keyword.
-            visit_type(path, source, package, method, scopes, is_interface, out);
+            visit_type(path, source, file, method, scopes, is_interface, out);
             continue;
         }
         if method.kind() != "method_declaration" {
@@ -1052,7 +1069,7 @@ fn visit_type(
             && let Some(name) = b
                 .strip_prefix(JDK_VALUE_PREFIX)
                 .and_then(|r| r.split('`').next())
-            && imports_own_class(source, name)
+            && imports_own_class(imports, name)
         {
             blocker = Some(super::uses_class(name));
         }
@@ -1859,6 +1876,94 @@ public class Ops {
         let chained = crate::bridge::state_through_calls(&fns);
         let at = |name: &str| fns.iter().position(|f| f.name == name).unwrap();
         assert!(chained[at("feeText")].is_some(), "{chained:?}");
+    }
+
+    #[test]
+    fn a_line_comment_after_a_project_bigdecimal_import_is_ignored() {
+        let source = "import com.acme.BigDecimal; // project value\n\
+                      public class Fees {\n\
+                      public static BigDecimal fee() { return BigDecimal.current(); }\n\
+                      }\n";
+        let fns = exports("Fees.java", source);
+        let fee = fns.iter().find(|f| f.name == "fee").unwrap();
+        assert_eq!(
+            fee.blocker.as_deref(),
+            Some("uses the class `BigDecimal`"),
+            "{fns:?}"
+        );
+    }
+
+    #[test]
+    fn a_block_comment_after_a_project_bigdecimal_import_is_ignored() {
+        let source = "import com.acme.BigDecimal; /* project value */\n\
+                      public class Fees {\n\
+                      public static BigDecimal fee() { return BigDecimal.current(); }\n\
+                      }\n";
+        let fns = exports("Fees.java", source);
+        let fee = fns.iter().find(|f| f.name == "fee").unwrap();
+        assert_eq!(
+            fee.blocker.as_deref(),
+            Some("uses the class `BigDecimal`"),
+            "{fns:?}"
+        );
+    }
+
+    #[test]
+    fn a_project_import_inside_a_multiline_comment_does_not_count() {
+        let source = r#"/*
+import com.acme.BigDecimal;
+*/
+import java.math.BigDecimal;
+public class Fees {
+    public static BigDecimal fee() { return BigDecimal.ZERO; }
+}
+"#;
+        let fns = exports("Fees.java", source);
+        let fee = fns.iter().find(|f| f.name == "fee").unwrap();
+        assert!(
+            fee.blocker
+                .as_deref()
+                .is_some_and(|reason| reason.starts_with(JDK_VALUE_PREFIX)),
+            "{fns:?}"
+        );
+    }
+
+    #[test]
+    fn a_multiline_comment_between_real_imports_preserves_the_project_class() {
+        let source = r#"import com.acme.BigDecimal; /* note
+ */ import java.util.List;
+public class Fees {
+    public static BigDecimal fee() { return BigDecimal.current(); }
+}
+"#;
+        let fns = exports("Fees.java", source);
+        let fee = fns.iter().find(|f| f.name == "fee").unwrap();
+        assert_eq!(
+            fee.blocker.as_deref(),
+            Some("uses the class `BigDecimal`"),
+            "{fns:?}"
+        );
+    }
+
+    #[test]
+    fn imports_in_string_and_text_block_contents_do_not_count() {
+        let source = r#"import java.math.BigDecimal;
+public class Fees {
+    private static final String LINE = "import com.acme.BigDecimal;";
+    private static final String TEXT = """
+import com.acme.BigDecimal;
+""";
+    public static BigDecimal fee() { return BigDecimal.ZERO; }
+}
+"#;
+        let fns = exports("Fees.java", source);
+        let fee = fns.iter().find(|f| f.name == "fee").unwrap();
+        assert!(
+            fee.blocker
+                .as_deref()
+                .is_some_and(|reason| reason.starts_with(JDK_VALUE_PREFIX)),
+            "{fns:?}"
+        );
     }
 
     #[test]
