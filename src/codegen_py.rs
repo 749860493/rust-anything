@@ -745,7 +745,7 @@ fn to_py_expr(ty: &str, x: &str, token: &str) -> String {
 /// the package's `_effects` wrapper writes the arguments back into the caller's objects, prints,
 /// then returns the result or raises the exception (built here, by the same rules as any other
 /// error).
-fn effects_binding(m: &Manifest, f: &PortFn) -> String {
+fn effects_binding(m: &Manifest, f: &PortFn, inner: &str, wrapper: &str) -> String {
     let visible = f.visible();
     let view = PortFn {
         params: visible
@@ -773,7 +773,6 @@ fn effects_binding(m: &Manifest, f: &PortFn) -> String {
     let after_var = fresh_local(&mut taken, "after");
     let exception_var = fresh_local(&mut taken, "exception");
     let items_var = fresh_local(&mut taken, "items");
-    let inner = local(&view, &binding_helper(&f.rust_name, "inner"));
     let mut body = String::new();
     for (n, t, mutable) in &visible {
         body.push_str(&convert(n, t, *mutable));
@@ -842,7 +841,7 @@ fn effects_binding(m: &Manifest, f: &PortFn) -> String {
         names.join(", "),
         js = f.js_name,
         sig = signature(&view, params_of(m, &view, None)),
-        name = binding_helper(&f.rust_name, "py"),
+        name = wrapper,
     )
 }
 
@@ -960,12 +959,45 @@ pub fn lib_rs(m: &Manifest, api: &PortApi, modules: &Modules) -> Result<String, 
         "    m.add_function(wrap_pyfunction!(crate::unpickled_error, m)?)?;".to_string(),
         "    m.add_function(wrap_pyfunction!(crate::replay_error, m)?)?;".to_string(),
     ];
+    // A pyfunction also emits a module in the type namespace. Allocate
+    // names once for both definitions and registrations, reserving all
+    // classes and functions even if they occur later in the input.
+    let batches = if m.batches.is_empty() {
+        None
+    } else {
+        Some(crate::codegen_batch::py_rs(m, api)?)
+    };
+    let mut reserved: std::collections::HashSet<String> = api
+        .classes
+        .iter()
+        .map(|c| c.rust_name.as_str())
+        .chain(api.functions.iter().map(|f| f.rust_name.as_str()))
+        .chain(
+            batches
+                .iter()
+                .flat_map(|(_, classes)| classes.iter().map(String::as_str)),
+        )
+        .map(|name| name.trim_start_matches("r#").to_owned())
+        .collect();
+    let mut allocate = |f: &PortFn, suffix: &str| {
+        let mut name = binding_helper(&f.rust_name, suffix);
+        while f
+            .params
+            .iter()
+            .any(|(param, _)| param.trim_start_matches("r#") == name)
+            || !reserved.insert(name.clone())
+        {
+            name.push('_');
+        }
+        name
+    };
     for f in &api.functions {
+        let inner = allocate(f, "inner");
+        let wrapper = allocate(f, "py");
         if f.has_effects() {
-            out.push_str(&effects_binding(m, f));
+            out.push_str(&effects_binding(m, f, &inner, &wrapper));
             registrations.push(format!(
-                "    m.add_function(wrap_pyfunction!(crate::{}, m)?)?;",
-                binding_helper(&f.rust_name, "py")
+                "    m.add_function(wrap_pyfunction!(crate::{wrapper}, m)?)?;"
             ));
             continue;
         }
@@ -974,8 +1006,6 @@ pub fn lib_rs(m: &Manifest, api: &PortApi, modules: &Modules) -> Result<String, 
             .iter()
             .map(|(n, t)| format!("{n}: {}", binding_type(t)))
             .collect();
-        let inner = local(f, &binding_helper(&f.rust_name, "inner"));
-        let wrapper = binding_helper(&f.rust_name, "py");
         let args: Vec<&str> = f.params.iter().map(|(n, _)| n.as_str()).collect();
         let _ = writeln!(
             out,
@@ -1114,8 +1144,7 @@ pub fn lib_rs(m: &Manifest, api: &PortApi, modules: &Modules) -> Result<String, 
         out.push_str("}\n");
         registrations.push(format!("    m.add_class::<crate::{name}>()?;"));
     }
-    if !m.batches.is_empty() {
-        let (code, classes) = crate::codegen_batch::py_rs(m, api)?;
+    if let Some((code, classes)) = batches {
         out.push_str(&code);
         for c in classes {
             registrations.push(format!("    m.add_class::<crate::{c}>()?;"));
@@ -3004,6 +3033,8 @@ print('ok')
                 export("square_area", "i64"),
                 export("square_new", "i64"),
                 export("box_area", "i64"),
+                export("n_", "i64"),
+                export("n", "&mut Vec<i64>"),
             ],
             classes: vec![
                 class(
@@ -3013,6 +3044,10 @@ print('ok')
                 class("Grid", &[("cell_count", "cell_count")]),
                 class("GridCell", &[("count", "count")]),
                 class("Box", &[("area", "area")]),
+                class("n_0py", &[]),
+                class("n_0py_", &[]),
+                class("n_py", &[]),
+                class("n_inner", &[]),
             ],
             ..Default::default()
         };
@@ -3036,6 +3071,14 @@ print('ok')
         names.dedup();
         assert_eq!(before, names.len(), "{lib}");
 
+        for wrapper in ["n_0py__", "n_py_"] {
+            assert!(lib.contains(&format!("fn {wrapper}(")), "{lib}");
+            assert!(
+                lib.contains(&format!("wrap_pyfunction!(crate::{wrapper}, m)")),
+                "{lib}"
+            );
+        }
+        assert!(lib.contains("fn n_inner_("), "{lib}");
         let mut by_class: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
         let mut current: Option<&str> = None;
         for line in lib.lines() {

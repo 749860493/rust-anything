@@ -143,7 +143,10 @@ fn absolute_using(line: &str, dir: Option<&Path>) -> String {
         if arg.contains(['$', '`', '@', '{', '}']) {
             return unchanged();
         }
-        arg.trim_matches('"').to_owned()
+        match arg.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+            Some(s) => s.replace("\"\"", "\""),
+            None => arg.to_owned(),
+        }
     };
     if !path.contains(['/', '\\']) || path.starts_with(['/', '\\', '~']) || path.contains(':') {
         return unchanged();
@@ -151,7 +154,14 @@ fn absolute_using(line: &str, dir: Option<&Path>) -> String {
     let relative = path.replace(['/', '\\'], std::path::MAIN_SEPARATOR_STR);
     let joined: PathBuf = dir.join(relative).components().collect();
     // A project directory can contain spaces, apostrophes and dollar signs.
-    let escaped = joined.to_string_lossy().replace('\'', "''");
+    // PowerShell treats smart single quotes as delimiters as well.
+    let mut escaped = String::new();
+    for ch in joined.to_string_lossy().chars() {
+        if matches!(ch, '\'' | '\u{2018}'..='\u{201b}') {
+            escaped.push(ch);
+        }
+        escaped.push(ch);
+    }
     format!("using module '{escaped}'{tail}\n")
 }
 
@@ -580,6 +590,18 @@ mod tests {
             absolute_using("using module ./dep.psm1", None),
             "using module ./dep.psm1\n"
         );
+    }
+
+    #[test]
+    fn static_using_paths_preserve_literal_quotes() {
+        for quote in ['\'', '‘', '’', '‚', '‛'] {
+            let dir = PathBuf::from(format!("O{quote}Brien"));
+            let expected = PathBuf::from(format!("O{quote}{quote}Brien")).join("say\"hi.psm1");
+            assert_eq!(
+                absolute_using(r#"using module "./say""hi.psm1"; # keep"#, Some(&dir)),
+                format!("using module '{}'; # keep\n", expected.display()),
+            );
+        }
     }
 
     #[test]

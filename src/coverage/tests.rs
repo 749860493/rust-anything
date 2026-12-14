@@ -503,8 +503,10 @@ fn interprets_int_markers_only_in_python_recordings() {
         json!({"fn":"score","args":[{"$int":"NaN"}],"ok":1}),
         json!({"fn":"score","args":[{"$int":"abc"}],"ok":1}),
         json!({"fn":"score","args":[{"$int":"+2"}],"ok":1}),
+        json!({"fn":"score","args":[{"$int":"-0"}],"ok":{"$int":"-0"}}),
         json!({"fn":"score","args":[{"$int":"1e2"}],"ok":1}),
     ];
     let bad = report(&m, &malformed, &["score:0:0:36028797018963968"]);
     assert_eq!(bad.functions[0].intervals[0].non_numeric, malformed.len());
+    assert_eq!(shape(&json!({"$num":"-0"}), Lang::Python), "negative_zero");
 }

@@ -246,7 +246,7 @@ fn number(v: &Value, lang: Lang) -> Option<f64> {
 /// would say the input was covered when the port cannot see that number.
 fn exact_integer(text: &str) -> Option<f64> {
     let digits = text.strip_prefix('-').unwrap_or(text);
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+    if text == "-0" || digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     let n = text.parse::<f64>().ok().filter(|n| n.is_finite())?;
