@@ -220,19 +220,15 @@ fn number(v: &Value, lang: Lang) -> Option<f64> {
     if v.as_object()?.len() != 1 {
         return None;
     }
-    // The Python recorder preserves the type of an integral float and encodes
-    // integers outside JS's safe range with these markers. An identically
-    // shaped object in a JS recording is ordinary data.
+    // The Python recorder preserves the type of an integral float with this
+    // marker, and writes an int outside ±2^53 as `$int`. An identically shaped
+    // object in a JS recording is ordinary data.
     if lang == Lang::Python {
         if let Some(text) = v["$float"].as_str() {
             return text.parse::<f64>().ok().filter(|n| n.is_finite());
         }
         if let Some(text) = v["$int"].as_str() {
-            let digits = text.strip_prefix('-').unwrap_or(text);
-            if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
-                return text.parse::<f64>().ok().filter(|n| n.is_finite());
-            }
-            return None;
+            return exact_integer(text);
         }
     }
     match v["$num"].as_str()? {
@@ -242,6 +238,28 @@ fn number(v: &Value, lang: Lang) -> Option<f64> {
         "-Infinity" => Some(f64::NEG_INFINITY),
         _ => None,
     }
+}
+
+/// The `f64` for an integer written as digits, when binary64 holds it exactly:
+/// 2^54 does, 2^54 + 1 does not, and 2^128 does although it is past `i128`. A
+/// rounded value would make the interval arithmetic wrong, and a count of it
+/// would say the input was covered when the port cannot see that number.
+fn exact_integer(text: &str) -> Option<f64> {
+    if text.contains(['.', 'e', 'E']) {
+        return None;
+    }
+    let n = text.parse::<f64>().ok().filter(|n| n.is_finite())?;
+    let digits = |s: &str| {
+        let negative = s.starts_with('-');
+        let rest = s.trim_start_matches(['-', '+']).trim_start_matches('0');
+        match (negative, rest.is_empty()) {
+            (_, true) => "0".to_string(),
+            (true, false) => format!("-{rest}"),
+            (false, false) => rest.to_string(),
+        }
+    };
+    // Fixed precision prints the integer binary64 holds, with no exponent.
+    (digits(&format!("{n:.0}")) == digits(text)).then_some(n)
 }
 
 // Use a fixed vocabulary. Even an unusual object key or a custom sentinel can
