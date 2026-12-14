@@ -70,29 +70,41 @@ const UI_MODULES: &[&str] = &["SwiftUI", "UIKit", "AppKit", "WatchKit"];
 /// Package names from `.package(url: ...)` and `.package(name: ...)` in a `Package.swift`.
 pub fn package_dependencies(manifest: &str) -> Vec<String> {
     let manifest = super::without_bom(manifest);
+    let tree = syntax::parse(&language(), manifest).expect("Swift grammar must load");
     let mut out = Vec::new();
-    for (i, _) in manifest.match_indices(".package(") {
-        let rest = &manifest[i + ".package(".len()..];
-        let call = &rest[..rest.find(')').unwrap_or(rest.len())];
-        let quoted = |key: &str| -> Option<String> {
-            let at = call.find(key)? + key.len();
-            let after = call[at..].trim_start().strip_prefix(':')?.trim_start();
-            let after = after.strip_prefix('"')?;
-            Some(after[..after.find('"')?].to_string())
+    syntax::walk(tree.root_node(), |node| {
+        if node.kind() != "call_expression" {
+            return;
+        }
+        let Some(callee) = node.named_child(0) else {
+            return;
         };
-        let name = quoted("name").or_else(|| {
-            let url = quoted("url")?;
-            let last = url.trim_end_matches('/').rsplit('/').next()?.to_string();
-            Some(last.trim_end_matches(".git").to_string())
-        });
-        if let Some(name) = name
+        if !text(callee, manifest).ends_with(".package") {
+            return;
+        }
+        let call = strip_comments(node, manifest, callee.end_byte()..node.end_byte());
+        if let Some(name) = package_name(&call)
             && !name.is_empty()
             && !out.contains(&name)
         {
             out.push(name);
         }
-    }
+    });
     out
+}
+
+fn package_name(call: &str) -> Option<String> {
+    let quoted = |key: &str| -> Option<String> {
+        let at = call.find(key)? + key.len();
+        let after = call[at..].trim_start().strip_prefix(':')?.trim_start();
+        let after = after.strip_prefix('"')?;
+        Some(after[..after.find('"')?].to_string())
+    };
+    quoted("name").or_else(|| {
+        let url = quoted("url")?;
+        let last = url.trim_end_matches('/').rsplit('/').next()?;
+        Some(last.trim_end_matches(".git").to_string())
+    })
 }
 
 fn is_test(rel: &str, name: &str) -> bool {
@@ -1719,6 +1731,66 @@ func rawGreet(_ name: String, note: String = #"hi \#(defaultWidth)"#) -> String 
         assert_eq!(
             package_dependencies(manifest),
             ["swift-argument-parser", "swift-collections", "Local"]
+        );
+    }
+
+    #[test]
+    fn package_dependencies_ignore_comments_and_preserve_following_declarations() {
+        for manifest in [
+            r#"// .package(url: "https://github.com/example/LineOnly.git", from: "1.0.0")"#,
+            r#"/* .package(name: "BlockOnly", path: "../BlockOnly") */"#,
+        ] {
+            assert!(package_dependencies(manifest).is_empty(), "{manifest}");
+        }
+        for (manifest, expected) in [
+            (
+                r#"let hint = ".package("; /* ) */
+let package = Package(name: "Demo", dependencies: [.package(name: "Foo", path: "../Foo")])"#,
+                "Foo",
+            ),
+            (r#".package(name: "Foo", path: "../Foo")"#, "Foo"),
+            (
+                r#".package(name: "Foo(Bar)", path: "../Foo/*literal*/")"#,
+                "Foo(Bar)",
+            ),
+            (
+                r#".package(url: "https://example.com/Foo(Bar).git", from: "1.0.0")"#,
+                "Foo(Bar)",
+            ),
+            (
+                r#".package(/* name: "Ignored" */ name: "Live", path: "../Live")"#,
+                "Live",
+            ),
+        ] {
+            assert_eq!(package_dependencies(manifest), [expected], "{manifest}");
+        }
+        let manifest = r#"// swift-tools-version: 5.9
+import PackageDescription
+
+let package = Package(
+    name: "Geo",
+    dependencies: [
+        // .package(name: "LineComment", path: "../LineComment"), /*
+        .package(url: "https://github.com/apple/swift-argument-parser", from: "1.2.0"),
+        /*
+        .package(url: "https://github.com/example/BlockComment.git", from: "1.0.0"),
+        /* .package(name: "NestedComment", path: "../NestedComment") */
+        .package(name: "StillCommented", path: "../StillCommented"),
+        */
+        .package(url: "https://github.com/apple/swift-collections.git", from: "1.0.0"),
+        /* .package(name: "InlineComment", path: "../InlineComment") */ .package(name: "Local", path: "../Local/*literal*/"),
+        .package(name: "AfterLocal", path: "../AfterLocal"), // .package(name: "TrailingComment", path: "../TrailingComment")
+        .package(url: "https://github.com/apple/swift-collections.git", from: "1.0.0"),
+    ]
+)"#;
+        assert_eq!(
+            package_dependencies(manifest),
+            [
+                "swift-argument-parser",
+                "swift-collections",
+                "Local",
+                "AfterLocal"
+            ]
         );
     }
 

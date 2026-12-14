@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Swift discovery ignores commented-out `.package(...)` declarations in
+  `Package.swift`.
 - PHP bridges leave free functions that return by reference in PHP, as they
   already do for methods.
 - C# alias collision checks reuse a single parse per file. Global alias discovery
