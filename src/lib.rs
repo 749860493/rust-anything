@@ -97,6 +97,7 @@ pub mod recording;
 pub mod report;
 pub mod risks;
 pub mod rules;
+pub mod rust_guide;
 pub mod selftest;
 pub mod setup;
 pub mod shadow;

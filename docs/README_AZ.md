@@ -53,6 +53,15 @@ Rust Anything pulsuz və açıq mənbəlidir. İşinizə yarayırsa, sponsorluğ
 </p>
 
 <p align="center">
+  <a href="https://www.hydralabs.ai/pricing" rel="sponsored">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/hydralabs-dark.svg">
+      <img src="assets/sponsors/hydralabs-light.svg" width="800" alt="Şirkət sponsoru: HydraLabs">
+    </picture>
+  </a>
+</p>
+
+<p align="center">
   <a href="https://contextmode.ai">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/partner-dark.svg">

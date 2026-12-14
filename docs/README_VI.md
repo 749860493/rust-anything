@@ -53,6 +53,15 @@ Rust Anything miễn phí và mã nguồn mở. Nếu nó giúp ích cho công v
 </p>
 
 <p align="center">
+  <a href="https://www.hydralabs.ai/pricing" rel="sponsored">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/hydralabs-dark.svg">
+      <img src="assets/sponsors/hydralabs-light.svg" width="800" alt="Nhà tài trợ doanh nghiệp: HydraLabs">
+    </picture>
+  </a>
+</p>
+
+<p align="center">
   <a href="https://contextmode.ai">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/partner-dark.svg">

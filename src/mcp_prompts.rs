@@ -13,6 +13,16 @@ pub fn list() -> Value {
     let (last, rest) = languages
         .split_last()
         .expect("the skill ships language files");
+    let issue = json!({
+        "name": "rust_issue",
+        "description": format!("Add a behavior check for a Rust error code (e.g. E0382) or topic ({}).", crate::rust_guide::topics()),
+        "required": false,
+    });
+    let domain = json!({
+        "name": "domain",
+        "description": format!("With rust_issue, also check the caller in one domain ({}).", crate::rust_guide::domains()),
+        "required": false,
+    });
     json!({ "prompts": [
         {
             "name": "port_unit",
@@ -22,6 +32,7 @@ pub fn list() -> Value {
                 { "name": "path", "description": "Repository root.", "required": true },
                 { "name": "unit", "description": "Unit id from analyze; the best first port from `start_here` when omitted.", "required": false },
                 { "name": "language", "description": format!("The unit's language ({} or {last}): adds how its constructs map to Rust and the traps that make cases differ.", rest.join(", ")), "required": false },
+                issue, domain,
             ],
         },
         {
@@ -30,6 +41,7 @@ pub fn list() -> Value {
             "description": "Rewrite a whole app (CLI, server or library) as a pure Rust app: grill the decisions, record the app, front door, port every unit, lift.",
             "arguments": [
                 { "name": "path", "description": "Repository root.", "required": true },
+                issue, domain,
             ],
         },
     ] })
@@ -85,6 +97,20 @@ pub fn get(name: &str, arguments: &Value) -> Result<Value, String> {
                 body(SKILL)
             ),
         ),
+    };
+    let option = |key: &str| match arguments.get(key) {
+        None => Ok(None),
+        Some(_) => arg(key)
+            .map(Some)
+            .ok_or_else(|| format!("prompt `{name}` needs a nonempty string for `{key}`")),
+    };
+    let issue = option("rust_issue")?;
+    let domain = option("domain")?;
+    let text = if issue.is_some() || domain.is_some() {
+        let guide = crate::rust_guide::explain(issue, domain)?;
+        format!("{text}\n\n{guide}")
+    } else {
+        text
     };
     let rules = crate::rules::section(std::path::Path::new(path));
     let text = if rules.is_empty() {

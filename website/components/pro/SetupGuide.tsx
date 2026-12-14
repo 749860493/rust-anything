@@ -127,6 +127,12 @@ export default function SetupGuide() {
           <p className="min-w-[min(100%,16rem)] flex-1 font-mono text-sm leading-relaxed">{SKILLS}</p>
           <CopyButton text={SKILLS} label="Copy skill prompt" />
         </div>
+        <p className="mb-3">
+          Already using <a className="underline underline-offset-4 hover:text-fg" href="https://github.com/actionbook/rust-skills">Actionbook Rust Skills</a>?
+          Ask the Pro server to call <code>skills_list</code> with <code>{'{"rust_skill":"m01-ownership"}'}</code> to find checks for an ownership fix.
+          Try <a className="underline underline-offset-4 hover:text-fg" href="/pro#verify-ownership">verify-ownership</a> to see whether two handles still share writes.
+          The filter only needs the skill name.
+        </p>
         <p>
           Ask your agent to download the listed files using <code>skill_get</code>, follow each{' '}
           <code>next_offset</code> until it is null and verify the file sizes and SHA-256 hashes against the manifest.

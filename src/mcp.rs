@@ -820,11 +820,12 @@ fn failure(text: &str, args: &Value) -> Value {
             // `repo` branch: a crate path that happens to contain `{app}` keeps its text (review
             // of #1552).
             let hint = hint.replace("{path}", &path);
-            if app_dir.is_empty() {
-                hint
-            } else {
-                hint.replace("{app}", &app_dir)
+            let hint = if app_dir.is_empty() { hint } else { hint.replace("{app}", &app_dir) };
+            if kind.is_some_and(|k| k.code == "build_failed")
+                && let Some(check) = crate::rust_guide::build_hint(text) {
+                return format!("{hint}. {check}");
             }
+            hint
         }),
     })
 }
@@ -4631,6 +4632,17 @@ mod tests {
             skill_digest("abc"),
             "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn a_move_diagnostic_keeps_the_original_message_and_build_step() {
+        let message = "cargo build failed (exit status: 101):\nerror[E0382]: borrow of moved value";
+        let failed = failure(message, &json!({ "crate": "unit" }));
+        assert_eq!(failed["code"], "build_failed");
+        assert_eq!(failed["message"], message);
+        let next = failed["next"].as_str().unwrap();
+        assert!(next.contains("rust-anything build unit") && next.contains("explain rust E0382"));
+        assert!(!next.contains("borrow of moved value"));
     }
 
     #[test]

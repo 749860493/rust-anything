@@ -252,6 +252,15 @@ Moving a codebase to Rust? I offer consulting for Rust migrations: [hello@rustan
 </p>
 
 <p align="center">
+  <a href="https://www.hydralabs.ai/pricing" rel="sponsored">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/sponsors/hydralabs-dark.svg">
+      <img src="docs/assets/sponsors/hydralabs-light.svg" width="800" alt="Company sponsor: HydraLabs">
+    </picture>
+  </a>
+</p>
+
+<p align="center">
   <a href="https://contextmode.ai">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/assets/sponsors/partner-dark.svg">

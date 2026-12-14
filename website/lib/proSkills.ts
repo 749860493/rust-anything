@@ -24,6 +24,12 @@ export const skillGroups: { id: string; title: string; skills: ProSkill[] }[] = 
         description: 'Identify differences in rounding, sorting, string length and JSON output before choosing a Rust crate.',
       },
       {
+        id: 'verify-ownership',
+        title: 'Check who sees a write',
+        description: 'After a clone or borrow fix for E0382, E0499 or E0502, check which handles share updates and which keep independent copies.',
+        example: 'Both Rust versions compiled. Copying the value changed three intermediate reads even though the first and last snapshots matched. Sharing the handle matched all six phases of the Python example.',
+      },
+      {
         id: 'fix-diff-mismatches',
         title: 'Investigate failing cases',
         description: 'Group differences by cause, find a relevant porting recipe and rerun the cases that exposed the issue.',

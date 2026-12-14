@@ -19,21 +19,21 @@ Run `rust-anything setup` to apply them, then run `rust-anything doctor` again.
 
 ## Release evidence
 
-[v6.0.0](https://github.com/erkamyaman/rust-anything/releases/tag/v6.0.0) was published on 2026-12-13. All 7 downloads below matched both the GitHub asset digests and [SHA256SUMS](https://github.com/erkamyaman/rust-anything/releases/download/v6.0.0/SHA256SUMS). This checks the files published for that tag. Runtime compatibility requires separate testing.
+[v6.1.0](https://github.com/erkamyaman/rust-anything/releases/tag/v6.1.0) was published on 2026-12-14. All 7 downloads below matched both the GitHub asset digests and [SHA256SUMS](https://github.com/erkamyaman/rust-anything/releases/download/v6.1.0/SHA256SUMS). This checks the files published for that tag. Runtime compatibility requires separate testing.
 
 | Platform | Download | SHA-256 prefix |
 | --- | --- | --- |
-| macOS (Apple silicon) | [tar.gz](https://github.com/erkamyaman/rust-anything/releases/download/v6.0.0/rust-anything-v6.0.0-aarch64-apple-darwin.tar.gz) | `2ad573f09ac1` |
-| macOS (Intel) | [tar.gz](https://github.com/erkamyaman/rust-anything/releases/download/v6.0.0/rust-anything-v6.0.0-x86_64-apple-darwin.tar.gz) | `265ade97ccaf` |
-| Linux (glibc, arm64) | [tar.gz](https://github.com/erkamyaman/rust-anything/releases/download/v6.0.0/rust-anything-v6.0.0-aarch64-unknown-linux-gnu.tar.gz) | `3f2c42460487` |
-| Linux (glibc, x64) | [tar.gz](https://github.com/erkamyaman/rust-anything/releases/download/v6.0.0/rust-anything-v6.0.0-x86_64-unknown-linux-gnu.tar.gz) | `d12e0e079344` |
-| Windows (x64) | [zip](https://github.com/erkamyaman/rust-anything/releases/download/v6.0.0/rust-anything-v6.0.0-x86_64-pc-windows-msvc.zip) | `ca22e5fa731a` |
-| Debian / Ubuntu (amd64) | [deb](https://github.com/erkamyaman/rust-anything/releases/download/v6.0.0/rust-anything_6.0.0-1_amd64.deb) | `378b13c79285` |
-| Debian / Ubuntu (arm64) | [deb](https://github.com/erkamyaman/rust-anything/releases/download/v6.0.0/rust-anything_6.0.0-1_arm64.deb) | `03a4d32ae12f` |
+| macOS (Apple silicon) | [tar.gz](https://github.com/erkamyaman/rust-anything/releases/download/v6.1.0/rust-anything-v6.1.0-aarch64-apple-darwin.tar.gz) | `093a335896b5` |
+| macOS (Intel) | [tar.gz](https://github.com/erkamyaman/rust-anything/releases/download/v6.1.0/rust-anything-v6.1.0-x86_64-apple-darwin.tar.gz) | `6a8e6661d360` |
+| Linux (glibc, arm64) | [tar.gz](https://github.com/erkamyaman/rust-anything/releases/download/v6.1.0/rust-anything-v6.1.0-aarch64-unknown-linux-gnu.tar.gz) | `8cc614d892c6` |
+| Linux (glibc, x64) | [tar.gz](https://github.com/erkamyaman/rust-anything/releases/download/v6.1.0/rust-anything-v6.1.0-x86_64-unknown-linux-gnu.tar.gz) | `c4977e905bc7` |
+| Windows (x64) | [zip](https://github.com/erkamyaman/rust-anything/releases/download/v6.1.0/rust-anything-v6.1.0-x86_64-pc-windows-msvc.zip) | `853d7f429ada` |
+| Debian / Ubuntu (amd64) | [deb](https://github.com/erkamyaman/rust-anything/releases/download/v6.1.0/rust-anything_6.1.0-1_amd64.deb) | `5a68857faee7` |
+| Debian / Ubuntu (arm64) | [deb](https://github.com/erkamyaman/rust-anything/releases/download/v6.1.0/rust-anything_6.1.0-1_arm64.deb) | `0f0a574ab6b0` |
 
 Compare the **full** SHA-256 of your download with the linked checksum file. The prefixes above are for identification only.
 
-Checksum file SHA-256 · `ef1b8fd39d27b218f26a660cf600abe2fa487453b833f930eb29ab349159ac14`
+Checksum file SHA-256 · `e08cc64660690cd439d104387a15c8bd756dbc797c0cfbe66cb94573f02d5b8d`
 
 From a checkout, run `python3 scripts/release-proof.py` with Python 3.11+ and the authenticated GitHub CLI to check the latest stable release against this table. After reviewing a new release, add `--update` to refresh the table.
 
@@ -188,6 +188,21 @@ that shape):
 
 Every tool, its parameters and what it may touch: [docs/tools.md](tools.md). The server also
 offers two prompts, `port_unit` and `port_whole_app`, built from the skill.
+Both accept `rust_issue` and, with it, `domain`. For example, pass
+`{"path":".","rust_issue":"E0382","domain":"web"}` to `port_unit` to include
+checks for a moved value and the caller's HTTP response.
+
+### Optional Rust Skills
+
+Run `rust-anything explain rust` to list the supported diagnostics, topics and domains.
+Try `rust-anything explain rust E0382 --domain web`. It suggests testing what a second
+handle sees after a write. An agent that already has [Actionbook Rust Skills](https://github.com/actionbook/rust-skills)
+can also consult `m01-ownership` and `domain-web` for design choices.
+The links point to the [revision checked for these names](https://github.com/actionbook/rust-skills/tree/5c40d3ad785193231b7d0dbfb8e1eb447e5edd94/skills).
+The command works offline. Neither it nor `setup` fetches the plugin, runs its hooks
+or changes the project toolchain. Compare the original and port again after the fix.
+
+### Skill resources
 
 The server also serves the skill itself through MCP's skills extension
 (`io.modelcontextprotocol/skills`): `skills/list` and `skills/get` describe it at

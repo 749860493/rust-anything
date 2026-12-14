@@ -28,13 +28,15 @@ pub enum Cmd {
     },
     /// Answer from the docs in a few KB, instead of reading rust-anything's source: what each
     /// type draws as input, what `record --messages` costs, how values are encoded, a language's
-    /// type table, what works for one language, the dev loop. With no topic, lists the topics.
+    /// type table, what works for one language, a Rust migration check, the dev loop. With no topic, lists the topics.
     Explain {
         /// What to explain.
         topic: Option<Topic>,
-        /// The language, for `types` and `status`.
-        #[arg(value_enum)]
-        lang: Option<Lang>,
+        /// A source language for `types` or `status`, or a code or topic for `rust` (e.g. E0382).
+        subject: Option<String>,
+        /// Add a domain-specific caller check to a Rust issue. Run `explain rust` for the list.
+        #[arg(long)]
+        domain: Option<String>,
     },
 }
 
@@ -52,18 +54,27 @@ pub enum Topic {
     Status,
     /// The fast loop for changing rust-anything itself: debug build, test areas, environments.
     Dev,
+    /// Look up a Rust diagnostic or topic, a behavior check and optional Rust Skills guidance.
+    Rust,
 }
 
 pub fn run(command: Cmd) -> Result<ExitCode> {
     let text = match command {
-        Cmd::Explain { topic, lang } => explain(topic, lang)?,
+        Cmd::Explain {
+            topic,
+            subject,
+            domain,
+        } => explain(topic, subject.as_deref(), domain.as_deref())?,
         Cmd::Brief { crate_dir } => brief(&std::path::absolute(crate_dir)?)?,
     };
     let _ = std::io::stdout().lock().write_all(text.as_bytes());
     Ok(ExitCode::SUCCESS)
 }
 
-fn explain(topic: Option<Topic>, lang: Option<Lang>) -> Result<String> {
+fn explain(topic: Option<Topic>, subject: Option<&str>, domain: Option<&str>) -> Result<String> {
+    if domain.is_some() && topic != Some(Topic::Rust) {
+        bail!("--domain applies only to `explain rust`");
+    }
     let Some(topic) = topic else {
         let mut out = String::from("Topics (rust-anything explain <topic>):\n");
         for value in Topic::value_variants() {
@@ -86,21 +97,35 @@ fn explain(topic: Option<Topic>, lang: Option<Lang>) -> Result<String> {
         out.push('\n');
         return Ok(out);
     };
-    if lang.is_some() && !matches!(topic, Topic::Types | Topic::Status) {
-        bail!("only `types` and `status` take a language");
+    if subject.is_some() && !matches!(topic, Topic::Types | Topic::Status | Topic::Rust) {
+        bail!("only `types`, `status` and `rust` take another argument");
     }
+    let language = || {
+        subject
+            .map(|s| {
+                Lang::from_str(s, false).map_err(|_| {
+                    anyhow::anyhow!(
+                        "unknown language `{s}`. Run `rust-anything explain` for the list"
+                    )
+                })
+            })
+            .transpose()
+    };
     Ok(match topic {
         Topic::Inputs => section(INPUTS, "## How inputs are generated")?,
         Topic::Messages => section(INPUTS, "## What `record --messages` costs")?,
         Topic::Values => section(INPUTS, "## How values are encoded")?,
         Topic::Dev => section(CONTRIBUTING, "## A fast loop")?,
         Topic::Types => {
-            let Some(lang) = lang else {
+            let Some(lang) = language()? else {
                 bail!("name a language: rust-anything explain types <lang> (ts, python, go, ...)");
             };
             types(lang)?
         }
-        Topic::Status => status(lang)?,
+        Topic::Status => status(language()?)?,
+        Topic::Rust => {
+            rust_anything::rust_guide::explain(subject, domain).map_err(anyhow::Error::msg)?
+        }
     })
 }
 
@@ -486,13 +511,14 @@ mod tests {
     #[test]
     fn every_topic_answers_from_a_section_that_exists() {
         for topic in Topic::value_variants() {
-            let lang = matches!(topic, Topic::Types).then_some(Lang::Ts);
-            let text = explain(Some(*topic), lang).unwrap();
+            let lang = matches!(topic, Topic::Types).then_some("ts");
+            let text = explain(Some(*topic), lang, None).unwrap();
             assert!(text.len() > 200, "{} is nearly empty", text.len());
         }
         for lang in Lang::ALL {
-            explain(Some(Topic::Types), Some(lang)).unwrap();
-            explain(Some(Topic::Status), Some(lang)).unwrap();
+            let value = lang.to_possible_value().unwrap();
+            explain(Some(Topic::Types), Some(value.get_name()), None).unwrap();
+            explain(Some(Topic::Status), Some(value.get_name()), None).unwrap();
         }
     }
 

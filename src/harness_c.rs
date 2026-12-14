@@ -202,7 +202,7 @@ pub fn record(
 pub fn build(crate_dir: &Path, manifest: &Manifest) -> Result<PathBuf> {
     let target = crate::cache::target_for(crate_dir)?;
     let started = std::time::SystemTime::now();
-    run(
+    crate::harness::run(
         Command::new("cargo")
             .args(["build", "--release", "--manifest-path"])
             .arg(crate_dir.join("Cargo.toml"))
