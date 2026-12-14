@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fixed `bridge` porting Python functions that call `pathlib.Path.home()` or
+  `pathlib.Path.cwd()` through the module. They now stay in Python, since they
+  read the machine's home or working directory (#2361 by @cykaan).
 - Fixed `bench --batch-sweep` rejecting matching boolean results from generated
   N-API batches. The sweep now reads bytes 0 and 1 as false and true.
 
