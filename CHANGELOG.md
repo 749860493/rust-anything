@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fixed `bridge` porting Python functions that read the terminal size, disk
+  usage, load average, process times or `shutil.which()`. They now stay in
+  Python (#2363 by @cykaan).
 - Fixed `bridge` porting Python functions that read `platform.system()`,
   `platform.machine()`, `platform.python_version()` and the other `platform`
   calls that describe the machine. They now stay in Python (#2362 by @cykaan).
