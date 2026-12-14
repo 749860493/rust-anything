@@ -2751,8 +2751,8 @@ pub fn markdown(r: &Report) -> String {
         }
         let _ = writeln!(
             to_port,
-            "- **`{}`** ({:.0}%): {}",
-            h.name, h.total_pct, h.advice
+            "- **`{}`** (`{}:{}`) ({:.0}%): {}",
+            h.name, h.file, h.line, h.total_pct, h.advice
         );
     }
     if !to_port.is_empty() {
@@ -4558,10 +4558,10 @@ mod tests {
         let mut unowned = hot("external.ts", "external", 2, "Unowned advice.");
         unowned.unit = None;
         let mut functions = vec![
-            hot("a.ts", "parse", 12, "Port a.ts:12."),
-            hot("b.ts", "parse", 3, "Port b.ts:3."),
-            hot("a.ts", "parse", 13, "Port a.ts:13."),
-            hot("b.ts", "parse", 12, "Port b.ts:12."),
+            hot("a.ts", "parse", 12, "Port parser."),
+            hot("b.ts", "parse", 3, "Port parser."),
+            hot("a.ts", "parse", 13, "Port parser."),
+            hot("b.ts", "parse", 12, "Port parser."),
             hot("a.ts", "format", 12, "Port formatter."),
             hot("a.ts", "parse", 12, "Duplicate advice."),
             hot("app.ts", "<module>", 1, "Module advice."),
@@ -4596,11 +4596,11 @@ mod tests {
         let (_, advice) = md.split_once("\n## What to port\n\n").expect("section");
         assert_eq!(
             advice,
-            "- **`parse`** (20%): Port a.ts:12.\n\
-             - **`parse`** (20%): Port b.ts:3.\n\
-             - **`parse`** (20%): Port a.ts:13.\n\
-             - **`parse`** (20%): Port b.ts:12.\n\
-             - **`format`** (20%): Port formatter.\n"
+            "- **`parse`** (`a.ts:12`) (20%): Port parser.\n\
+             - **`parse`** (`b.ts:3`) (20%): Port parser.\n\
+             - **`parse`** (`a.ts:13`) (20%): Port parser.\n\
+             - **`parse`** (`b.ts:12`) (20%): Port parser.\n\
+             - **`format`** (`a.ts:12`) (20%): Port formatter.\n"
         );
     }
 
