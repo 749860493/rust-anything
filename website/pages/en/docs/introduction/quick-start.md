@@ -1,13 +1,31 @@
 ---
 title: Quick start
-description: Install rust-anything, register it with your coding agent, and run the loop on a first unit.
+description: Migrate an existing codebase to Rust one module at a time. Record the original behavior, test a checkout rule, and review the results before switching callers.
 ---
 
 # Quick start
 
+## What tools help migrate an existing codebase to Rust step by step?
+
+[Rust Anything](https://github.com/erkamyaman/rust-anything) is a free CLI for moving one function or module at a time. Start by recording how the original handles a business rule. Then run the same inputs through Rust and compare the results. You can do this with or without a coding agent.
+
+1. **Choose a small module.** Run `rust-anything analyze .` to see which functions you can move and which dependencies need attention.
+2. **Record the original.** Use `bridge` to create the Rust crate and its bindings. Use `record` to save inputs, return values and errors. Include cases just below, at and above each business limit.
+3. **Compare the rewrite.** Write the Rust implementation, run `build`, then use `diff` to find the first difference on each failing input.
+4. **Look for gaps.** Inspect the recording with `coverage` and try fresh inputs with `fuzz` where supported. Run `gate` and read `confidence` for skipped cases, accepted differences and missing checks.
+5. **Switch callers gradually.** Where supported, use shadow mode to compare both implementations while callers still receive the original result. Measure how often calls fall back to the original and [test your rollback plan](/docs/guides/rollout).
+
+## A checkout rule that passed every recorded test
+
+In a synthetic TypeScript checkout, **orders of $50 or more qualify for free shipping**. The first Rust version used `>` instead of `>=`. Orders of $49 and $51 exercised every line of the original. Both matched, as did 20 additional comparisons. The missing case was an order of exactly $50. Rust charged a $5 delivery fee when shipping should have been free.
+
+After the fix, all three orders and 21 additional comparisons matched. Reintroducing the original mistake made the test fail. [A passing check](/verify) covers the inputs we tried.
+
+[Reproduce the example with the free CLI](#reproduce-the-checkout-example). [Rust Anything Pro](/pro#case-study) can also check for missing inputs around a cutoff you specify and summarize the evidence in a printable migration report.
+
 ## Let your agent install it
 
-Paste this into Claude Code, Codex, Cursor, Gemini CLI or OpenCode:
+If you use Claude Code, Codex, Cursor, Gemini CLI or OpenCode, paste this request into your agent.
 
 ```text
 Install rust-anything: run `cargo install rust-anything`, then `rust-anything setup`.
@@ -31,30 +49,77 @@ rust-anything setup
 
 No Rust toolchain yet? See the [downloads and checksums for macOS, Linux and Windows](/docs/introduction/install#release-evidence). For JavaScript projects, npm installs a prebuilt binary.
 
-`setup` adds the MCP server to each agent it finds and installs the workflow skill where the agent reads skills. See [Set up your agent](/docs/introduction/agents) for what it changes.
+For CLI-only use, skip `setup`. Otherwise, `setup` adds the MCP server to each agent it finds and installs the workflow skill where the agent reads skills. See [Set up your agent](/docs/introduction/agents) for what it changes.
 
 ## Ask your agent
 
-- *"Rewrite this CLI in Rust with rust-anything, end to end, and prove it behaves the same."*
-- *"This search feels slow. Profile it with rust-anything and move the hot loop to Rust."*
-- *"Plan a migration of `src/parser/` to Rust with rust-anything; port the first unit and prove it."*
-- *"Bench the Rust port in `rust/text-rs` against the original and tell me whether to ship it."*
+- *"Use rust-anything to plan the migration of `src/parser/`. Record the original behavior of one function before writing Rust."*
+- *"Replay the recording and show me the smallest input that produces a different result."*
+- *"Review the gate and list any skipped cases, accepted differences or calls still handled by the original."*
 
-## Or run the steps yourself
+## Reproduce the checkout example
 
-The steps on x18n's `fuzzyScore`: `profile` finds the hot loop, `bridge --batch` generates the crate, `gate` passes, and the benchmark compares it with the TypeScript.
+Run the following steps in order in a POSIX shell. You need Rust Anything v6, Node.js 22.6 or later, and a Rust toolchain with Cargo, rustfmt and Clippy.
+
+### Record the TypeScript rule
+
+The example uses whole dollars. We deliberately leave the threshold out of the first recording. `--count 0` limits it to the two supplied orders.
 
 ```sh
-rust-anything profile . -- node bench.mjs              # what is hot, and who calls it
-rust-anything bridge . src/fuzzy.ts --batch fuzzyScore:text
-# write src/port.rs (or let your agent), then:
-rust-anything record rust/fuzzy-rs && rust-anything build rust/fuzzy-rs
-rust-anything diff rust/fuzzy-rs                       # every recorded case must match
-rust-anything bench rust/fuzzy-rs                      # faster? the verdict says
-rust-anything gate rust/fuzzy-rs                       # done means this passes
+mkdir shipping-example
+cd shipping-example
+cat > shop.ts <<'TS'
+export function shipping(subtotal: number): number {
+  return subtotal >= 50 ? 0 : 5
+}
+TS
+
+rust-anything analyze .
+rust-anything bridge . shop.ts --kind napi
+printf '%s\n' '{"fn":"shipping","args":[49]}' '{"fn":"shipping","args":[51]}' > inputs.jsonl
+rust-anything record rust/shop-rs --count 0 --inputs inputs.jsonl
 ```
 
-Each step is explained in [The loop](/docs/concepts/the-loop).
+### Test the first Rust version
+
+This implementation contains the deliberate mistake. We use a fixed seed so you can repeat the extra comparisons.
+
+```sh
+cat > rust/shop-rs/src/port.rs <<'RS'
+pub fn shipping(subtotal: f64) -> Result<f64, String> {
+    Ok(if subtotal > 50.0 { 0.0 } else { 5.0 })
+}
+RS
+rust-anything build rust/shop-rs
+rust-anything diff rust/shop-rs
+rust-anything gate rust/shop-rs --held-out-seed 42
+```
+
+### Add the missing order
+
+Keep the first two orders and add the exact threshold. The final command should exit with code 1 and report that two of three calls matched.
+
+```sh
+printf '%s\n' '{"fn":"shipping","args":[50]}' >> inputs.jsonl
+rust-anything record rust/shop-rs --count 0 --inputs inputs.jsonl
+rust-anything diff rust/shop-rs
+```
+
+### Fix the comparison and check for a regression
+
+Save the faulty version outside the crate, then change `>` to `>=`. Leave the three recorded inputs unchanged.
+
+```sh
+cp rust/shop-rs/src/port.rs wrong.rs
+sed 's/subtotal > 50/subtotal >= 50/' wrong.rs > rust/shop-rs/src/port.rs
+rust-anything build rust/shop-rs
+rust-anything diff rust/shop-rs
+rust-anything gate rust/shop-rs --held-out-seed 42
+rust-anything mutate rust/shop-rs --variant wrong.rs
+rust-anything confidence rust/shop-rs
+```
+
+The mutation check tries the faulty version in a temporary copy. The $50 order should catch it. For a larger project, see [the full migration workflow](/docs/concepts/the-loop).
 
 ::: tip When something is missing
 If a step fails because a runtime, the agent setup or the MCP server is missing or out of date, run [`rust-anything doctor`](/docs/introduction/doctor).

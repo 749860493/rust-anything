@@ -126,7 +126,7 @@ export const en = {
     } as Record<string, string>,
   },
   hero: {
-    announce: 'Crate lookups and porting recipes for your agent',
+    announce: 'Seven migration skills and a printable review report',
     title1: 'Rewrite your app in Rust.',
     title2: 'Check it against the original.',
     sub: 'Record real inputs and outputs, replay them against your Rust port and inspect every difference. Run the free CLI locally, with or without an agent.',

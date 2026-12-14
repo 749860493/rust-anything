@@ -299,3 +299,37 @@ test('the install guide links to seven files from one verified release', async (
   expect(files.filter(url => url.endsWith('/SHA256SUMS'))).toHaveLength(1)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 })
+
+test('Pro shows all seven hosted skills and links to installation', async ({ page }) => {
+  await page.goto('/pro')
+  await page.getByRole('link', { name: 'Explore all seven skills' }).click()
+  await expect(page.locator('#skills dt code')).toHaveText([
+    'migration-review', 'port-pitfalls', 'port-web-server', 'port-database-layer',
+    'port-cli', 'port-erp-reports', 'fix-diff-mismatches',
+  ])
+  await page.getByRole('link', { name: 'How to install a skill' }).click()
+  await expect(page.locator('#install-skills')).toBeInViewport()
+  await expect(page.locator('#install-skills')).toContainText('skills_list')
+  await expect(page.locator('#install-skills')).toContainText('skill_get')
+})
+
+for (const width of [320, 1360]) {
+  test(`checkout evidence and CLI reproduction at ${width}px`, async ({ page, request }) => {
+    await page.setViewportSize({ width, height: 820 })
+    await page.goto('/pro#case-study')
+    const example = page.locator('#case-study')
+    const table = example.getByRole('table', { name: 'Delivery fee by order subtotal' })
+    await expect(table.locator('tbody tr')).toHaveCount(3)
+    await expect(table.getByRole('row', { name: /\$50/ }).locator('td')).toHaveText(['Free', '$5 Error', 'Free'])
+    expect(await example.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+    const report = await example.getByRole('link', { name: /Sample report/ }).getAttribute('href')
+    const pdf = await request.get(report!)
+    expect(pdf.ok()).toBe(true)
+    expect(pdf.headers()['content-type']).toMatch(/^application\/pdf/)
+    expect((await pdf.body()).subarray(0, 5).toString()).toBe('%PDF-')
+    await example.getByRole('link', { name: 'Run it with the free CLI' }).click()
+    await expect(page.locator('#reproduce-the-checkout-example')).toBeInViewport()
+    await expect(page.locator('main')).toContainText('rust-anything gate rust/shop-rs --held-out-seed 42')
+    await expect(page.locator('main')).toContainText('rust-anything mutate rust/shop-rs --variant wrong.rs')
+  })
+}

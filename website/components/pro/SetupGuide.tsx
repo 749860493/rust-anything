@@ -3,6 +3,7 @@ import CopyButton from './CopyButton'
 
 const NAME = 'rust-anything-pro'
 const CHECK = `Use ${NAME} to call crate_lookup for the npm package express. Show the tool result.`
+const SKILLS = `Use ${NAME} to call skills_list. Show the available skills, then fetch the migration-review manifest with skill_get. Do not write files or run commands yet.`
 const ENV = 'RUST_ANYTHING_PRO_KEY'
 const ENV_NOTE = `Set ${ENV} to your key in the environment that starts the client. Restart the client from that environment. Keep the key out of shell history and project files.`
 
@@ -114,6 +115,30 @@ export default function SetupGuide() {
         <p>
           Look for a successful <code>crate_lookup</code> call on <code>{NAME}</code> in the tool history. An answer
           from the model alone doesn’t confirm the connection.
+        </p>
+      </section>
+      <section id="install-skills" className="scroll-mt-24">
+        <h2 className="text-xl font-semibold text-fg">4. Install a migration skill</h2>
+        <p className="mt-2">
+          Choose one of the <a href="/pro#skills" className="underline underline-offset-4 hover:text-fg">seven skills</a>.
+          Start with this prompt to inspect the files for a migration review.
+        </p>
+        <div className="my-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-card p-4 text-fg">
+          <p className="min-w-[min(100%,16rem)] flex-1 font-mono text-sm leading-relaxed">{SKILLS}</p>
+          <CopyButton text={SKILLS} label="Copy skill prompt" />
+        </div>
+        <p>
+          Ask your agent to download the listed files using <code>skill_get</code>, follow each{' '}
+          <code>next_offset</code> until it is null and verify the file sizes and SHA-256 hashes against the manifest.
+          Save the files together in your private skills directory. Review the instructions before running any scripts.
+        </p>
+        <p className="mt-3">
+          Migration review uses Rust Anything v6 and Python 3.11 or newer. Run it locally and keep raw recordings
+          out of chat. You can try the{' '}
+          <a href="/docs/introduction/quick-start#reproduce-the-checkout-example" className="underline underline-offset-4 hover:text-fg">
+            checkout example
+          </a>{' '}
+          with synthetic data first.
         </p>
       </section>
     </div>

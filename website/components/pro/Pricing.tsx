@@ -74,7 +74,7 @@ export default function Pricing() {
           <h3 className="text-lg font-semibold text-rust">Pro</h3>
           <Rate rate={PRO} />
           <div className={details}>
-            <p>One developer gets unlimited crate lookups, porting recipes and private skills through hosted MCP.</p>
+            <p>One developer gets unlimited crate lookups, porting recipes and all seven migration skills through hosted MCP.</p>
             <p>Use Claude Code, Codex, Cursor or VS Code with a license key.</p>
           </div>
           <div className="mt-auto text-sm">

@@ -24,6 +24,7 @@ const STATIC = [
   '/logo-mark.png',
   '/og-home.png',
   '/llms-full.txt',
+  '/reports/checkout-migration-v6.pdf',
 ]
 
 config.assets.run_worker_first = ['/**', ...STATIC.map((p) => `!${p}`)]

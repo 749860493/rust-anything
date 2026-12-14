@@ -1,4 +1,5 @@
 import { defineHandler } from 'void'
+import { proSkills } from '../lib/proSkills'
 
 const BODY = `# Rust Anything
 
@@ -13,6 +14,10 @@ const BODY = `# Rust Anything
 ## Prompt for a coding agent
 
 Install Rust Anything (npm i -g rust-anything, or cargo install rust-anything) and run rust-anything setup. Then run rust-anything go -- <the slow command of this app>, and port the function it picks by following TASK.md. Run diff and gate, report exceptions and review any fallback before rollout. Work on a copy with a test database, since recording runs the real code.
+
+## How to migrate an existing codebase to Rust step by step
+
+[Start with one module](https://rustanything.ai/docs/introduction/quick-start). Analyze dependencies, create a bridge and record the original before writing Rust. Build the port and replay the same inputs. Test business boundaries, run the gate and review confidence, then compare both versions in shadow mode where supported. Measure fallback and test rollback before switching callers.
 
 ## Main commands
 
@@ -37,7 +42,11 @@ Install Rust Anything (npm i -g rust-anything, or cargo install rust-anything) a
 
 ## Optional Pro service
 
-[Pro](https://rustanything.ai/pro) adds a hosted crate index, recipes and private skills. Local verification works without a subscription. [Configure the MCP client](https://rustanything.ai/pro/setup) locally and keep the license key out of chat.
+[Pro](https://rustanything.ai/pro) adds a hosted crate index, recipes and [seven migration skills](https://rustanything.ai/pro#skills). The migration-review skill checks for missing inputs around business thresholds and produces a local report. In the [checkout example](https://rustanything.ai/pro#case-study), testing exactly the free shipping threshold caught a delivery charge that two recorded orders and 20 extra comparisons missed. Local verification works without a subscription.
+
+${proSkills.map((skill) => '- ' + skill.id + ' · ' + skill.description).join('\n')}
+
+[Configure the MCP client](https://rustanything.ai/pro/setup) locally and keep the license key out of chat.
 
 ## Measured results
 

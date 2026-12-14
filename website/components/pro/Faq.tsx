@@ -6,12 +6,22 @@ const FAQ = [
     q: 'Do I need Pro to verify a port?',
     a: (
       <>
-        No. The free CLI records cases, checks output and runs the gate. Pro gives an agent additional guidance on
-        dependencies and porting. You still need to review changes and{' '}
+        No. The free CLI records behavior, compares outputs and runs the gate. You can add any test input yourself.
+        Pro adds specialist workflows for checking business rules and preparing a report. You still need to review changes and{' '}
         <a className={link} href="/verify">
           check the resulting behavior
         </a>
         .
+      </>
+    ),
+  },
+  {
+    q: 'Does a passing report mean the migration is complete?',
+    a: (
+      <>
+        A pass covers the comparisons you ran. The report separates matches from accepted differences, skipped cases
+        and missing evidence. Review the remaining risks, measure how often calls still use the original and{' '}
+        <a className={link} href="/docs/guides/rollout">test your rollback plan</a> before switching traffic.
       </>
     ),
   },
@@ -33,8 +43,8 @@ const FAQ = [
     a: (
       <>
         Your client sends the license key for authentication and tool arguments such as package names and search terms.
-        Lookups don’t require file uploads. Review what your agent sends and keep private code and secrets out of search
-        terms. Your agent provider has its own data policies.
+        The gap detector and report generator run locally. Keep recordings, database snapshots and license keys out
+        of prompts and search terms. Your agent provider has its own data policies.
       </>
     ),
   },

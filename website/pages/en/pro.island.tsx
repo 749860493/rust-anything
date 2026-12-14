@@ -3,6 +3,8 @@ import WaitlistForm from '../../components/pro/WaitlistForm' with { island: 'vis
 import Pricing from '../../components/pro/Pricing' with { island: 'load' }
 import { PRO, PORTAL_URL } from '../../lib/pro'
 import LookupDemo from '../../components/pro/LookupDemo'
+import CheckoutExample from '../../components/pro/CheckoutExample'
+import SkillCatalog from '../../components/pro/SkillCatalog'
 import Faq from '../../components/pro/Faq'
 import Footer from '../../components/site/Footer'
 import { messages } from '../../lib/i18n'
@@ -24,12 +26,16 @@ export default function Pro() {
             <div>
               <p className="font-mono text-sm font-medium text-rust">Rust Anything Pro</p>
               <h1 className="mt-4 max-w-xl font-display text-4xl leading-[1.07] font-semibold tracking-[-0.035em] text-balance sm:text-5xl lg:text-[3.5rem]">
-                Find a Rust crate. See what changes.
+                Catch behavior changes in a Rust rewrite.
               </h1>
               <p className="mt-5 max-w-xl text-lg leading-relaxed text-muted">
-                Your coding agent can look up an npm or PyPI package, compare its behavior with a Rust alternative and
-                get porting recipes through the hosted MCP server.
+                Give your coding agent seven migration skills, Rust crate recommendations and porting recipes.
+                Check for missing test cases locally and share a migration report with your team.
               </p>
+              <div className="mt-5 flex flex-wrap gap-x-6 gap-y-2 text-[15px] font-medium">
+                <a href="#skills" className={link}>Explore all seven skills</a>
+                <a href="#case-study" className={link}>See the checkout case study</a>
+              </div>
               <div className="mt-7 flex flex-wrap items-center gap-x-5 gap-y-4">
                 <a
                   href="#pricing-title"
@@ -54,6 +60,8 @@ export default function Pro() {
             </div>
             <LookupDemo />
           </div>
+          <CheckoutExample />
+          <SkillCatalog />
           <Pricing />
           <div className="mt-12 grid items-start gap-x-16 border-t border-line lg:grid-cols-[1.8fr_1fr]">
             <Faq />

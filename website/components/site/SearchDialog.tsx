@@ -2,6 +2,7 @@ import type { Messages } from '../../lib/messages/en'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { SearchIcon, CloseIcon } from './icons'
+import { proSkills } from '../../lib/proSkills'
 import { withLocale } from '../../lib/locales'
 
 interface Entry {
@@ -33,9 +34,10 @@ function loadIndex(locale: string) {
           {
             href: '/pro',
             title: 'Rust Anything Pro',
-            description: 'Pricing, plans and billing',
+            description: 'Migration skills, reports, pricing and billing',
             headings: [],
-            body: 'pricing cost billing teams',
+            body: 'pricing cost billing teams coverage gaps shipping checkout case study migration reports skills ' +
+              proSkills.map((skill) => skill.id).join(' '),
           },
           {
             href: '/pro/setup',
