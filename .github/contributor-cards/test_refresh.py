@@ -1,4 +1,5 @@
 import json
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -18,15 +19,23 @@ class RefreshTests(unittest.TestCase):
         json.dumps({"author": {"login": "contributor"}}),
         json.dumps({"comments": []}),
         "",
+        json.dumps({"author": {"login": "contributor"}}),
+        json.dumps({"comments": [{"body": refresh.THANKS}]}),
     ])
     def test_refresh_publishes_card_and_posts_thanks(
         self, run, discuss, comments, build, load_with, publish
     ):
-        self.assertTrue(refresh.refresh(42))
+        with tempfile.TemporaryDirectory() as work, patch.object(refresh.make, "WORK", work):
+            self.assertTrue(refresh.refresh(42))
         publish.assert_called_once_with(["contributor"], "Cards for contributor after #42")
         build.assert_called_once()
         discuss.assert_called_once()
         self.assertEqual(run.call_count, 3)
+        # Rebuilding an existing card should not send a second thank-you.
+        with tempfile.TemporaryDirectory() as work, patch.object(refresh.make, "WORK", work):
+            self.assertTrue(refresh.refresh(42))
+        self.assertEqual(run.call_count, 5)
+        self.assertEqual(sum(c.args[:3] == ("gh", "pr", "comment") for c in run.call_args_list), 1)
 
     @patch.object(refresh, "publish")
     @patch.object(refresh.make, "build")

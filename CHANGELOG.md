@@ -4,7 +4,6 @@
 
 - `coverage`, `confidence`, `next`, `mutate`, `contract` and `app inspect` now describe
   their `--json` output in CLI help and the website reference.
-
 - Fixed `bench --batch-sweep` accepting batch specifications and printing invalid
   refresh guidance. Function names are now trimmed and safely quoted in CLI and
   MCP hints.
@@ -31,8 +30,6 @@
   at different source locations.
 - Recordings keep the matching input source even when a driver skips 256
   or more calls to the same function.
-- Fixed `bench --batch-sweep` rejecting matching boolean results from generated
-  N-API batches. The sweep now reads bytes 0 and 1 as false and true.
 - `coverage` now reads a Python `$int` marker as a number when binary64 holds
   the integer exactly, so 2^54 counts as an interior input and its result as
   inside the interval. 2^54 + 1, a malformed marker and a JS object with the
@@ -60,6 +57,8 @@
 - Python scans now flag direct writes to module dictionaries, lists and sets
   as shared state. The bridge keeps those functions in Python so the write stays
   visible to callers (#2375 by @tridev-tej, reported in #2356 by @Nibblex).
+- npm packaging preserves previous output if a platform binary is missing.
+- Contributor cards refresh after grouped merges and ordinary PR merges.
 - Fixed `bench --batch-sweep` rejecting matching boolean results from generated
   N-API batches. The sweep now reads bytes 0 and 1 as false and true.
 - `bridge` now reads Python name bindings in the order the file runs them. A plain

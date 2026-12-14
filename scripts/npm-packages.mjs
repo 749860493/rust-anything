@@ -106,7 +106,11 @@ try {
     }
   }
 
-  // The release workflow captures stdout as the single directory passed to npm pack.
+  // Only print paths after the swap. The release workflow uses --bundle
+  // and captures a single path, while split builds list every package.
+  if (!bundle) {
+    for (const { key } of inputs) console.log(path.join(outDir, `rust-anything-${key}`))
+  }
   console.log(path.join(outDir, 'rust-anything'))
 } finally {
   fs.rmSync(stageRoot, { recursive: true, force: true })
