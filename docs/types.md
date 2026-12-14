@@ -251,6 +251,9 @@ passed to callers: a seam such as `String feeText(String amount)` that returns
 static field, the clock or the default locale keeps that reason, and a project class named
 `BigDecimal` is still a class.
 
+A type written in full maps as the JDK type only under its own package: `java.lang.String` is a
+`String`, while `com.acme.String` or `com.acme.List<Integer>` is a project class.
+
 ## Kotlin
 
 | Source type | Port type | Notes |
