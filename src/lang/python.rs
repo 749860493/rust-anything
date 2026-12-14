@@ -520,9 +520,31 @@ fn import_aliases(
     out
 }
 
+// A conditional import or copy adds a possible target for just that name.
+// Keeping alternative targets on the name avoids branching the whole scope.
+type ImportedBindings = HashMap<String, BTreeSet<String>>;
+
+fn primary_bindings(aliases: &ImportedBindings) -> HashMap<String, String> {
+    aliases
+        .iter()
+        .filter_map(|(name, paths)| paths.first().map(|path| (name.clone(), path.clone())))
+        .collect()
+}
+
+fn resolved_names(name: &str, aliases: &ImportedBindings) -> BTreeSet<String> {
+    let (root, tail) = name
+        .split_once('.')
+        .map_or((name, ""), |(root, _)| (root, &name[root.len()..]));
+    match aliases.get(root) {
+        Some(paths) => paths.iter().map(|path| format!("{path}{tail}")).collect(),
+        None if requires_import(name) => BTreeSet::new(),
+        None => BTreeSet::from([name.to_string()]),
+    }
+}
+
 /// Exported functions use the final module bindings. Replay the same ordered
 /// imports and assignments as the scan, without rechecking nested bodies.
-fn module_bindings(root: Node, source: &str) -> HashMap<String, String> {
+fn module_bindings(root: Node, source: &str) -> ImportedBindings {
     walk_imported_uses(root, source, HashMap::new(), None)
 }
 
@@ -530,7 +552,7 @@ pub(super) fn module_import_aliases(source: &str) -> HashMap<String, String> {
     let Some(tree) = parse(source) else {
         return HashMap::new();
     };
-    module_bindings(tree.root_node(), source)
+    primary_bindings(&module_bindings(tree.root_node(), source))
 }
 
 /// The function a node is written inside, if any.
@@ -571,7 +593,7 @@ fn dotted_reference(node: Node, source: &str) -> Option<String> {
 /// A use of `os.environ`, `sys.argv` or another of [`READ_AS_VALUE`]: written out, or by the name
 /// it was imported as. The import itself, an attribute that is only called `environ`
 /// (`request.environ`) and a keyword's label, in a call or a `case` pattern, are not uses.
-fn reads_process_value(node: Node, source: &str, aliases: &HashMap<String, String>) -> bool {
+fn process_values(node: Node, source: &str, aliases: &ImportedBindings) -> BTreeSet<String> {
     // Each value above is a module and a member. Replacing the first
     // segment with an alias cannot shorten a longer chain. We still visit
     // the object below, so os.environ.get and (sys.argv).copy are covered.
@@ -580,19 +602,24 @@ fn reads_process_value(node: Node, source: &str, aliases: &HashMap<String, Strin
             .child_by_field_name("object")
             .is_some_and(|obj| unwrap_parens(obj).kind() != "identifier")
     {
-        return false;
+        return BTreeSet::new();
     }
-    if !dotted_reference(node, source)
-        .is_some_and(|name| READ_AS_VALUE.contains(&resolve_alias(&name, aliases).as_str()))
+    let Some(name) = dotted_reference(node, source) else {
+        return BTreeSet::new();
+    };
+    let mut values = resolved_names(&name, aliases);
+    values.retain(|name| READ_AS_VALUE.contains(&name.as_str()));
+    if !values.is_empty()
+        && node.parent().is_some_and(|p| match p.kind() {
+            "dotted_name" | "aliased_import" | "keyword_pattern" => true,
+            "attribute" => p.child_by_field_name("attribute") == Some(node),
+            "keyword_argument" => p.child_by_field_name("name") == Some(node),
+            _ => false,
+        })
     {
-        return false;
+        values.clear();
     }
-    node.parent().is_none_or(|p| match p.kind() {
-        "dotted_name" | "aliased_import" | "keyword_pattern" => false,
-        "attribute" => p.child_by_field_name("attribute") != Some(node),
-        "keyword_argument" => p.child_by_field_name("name") != Some(node),
-        _ => true,
-    })
+    values
 }
 
 /// A set written as the last operand of `in` or `not in` is gone once it has answered, so its order
@@ -805,35 +832,8 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
                 | "platform.node"
                 | "os.uname"
                 | "platform.uname"
-                | "locale.getlocale"
-                | "locale.getpreferredencoding"
-                | "locale.getencoding"
-                | "locale.getdefaultlocale"
-                | "locale.localeconv"
-                | "locale.nl_langinfo"
-                | "shutil.get_terminal_size"
-                | "os.get_terminal_size"
-                | "shutil.disk_usage"
-                | "os.getloadavg"
-                | "os.times"
-                | "shutil.which"
-                | "platform.system"
-                | "platform.machine"
-                | "platform.processor"
-                | "platform.release"
-                | "platform.version"
-                | "platform.platform"
-                | "platform.architecture"
-                | "platform.python_version"
-                | "platform.python_version_tuple"
-                | "platform.python_implementation"
-                | "platform.libc_ver"
-                | "platform.mac_ver"
-                | "platform.win32_ver"
-                | "platform.freedesktop_os_release"
-                | "pathlib.Path.home"
-                | "pathlib.Path.cwd"
                 | "socket.gethostname" => add(&mut facts, Risk::SharedState, node),
+                _ if requires_import(callee) => add(&mut facts, Risk::SharedState, node),
                 _ if callee.ends_with(".find")
                     || callee.ends_with(".index")
                     || callee.ends_with(".rfind") =>
@@ -848,7 +848,7 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
                 }
             } else {
                 let raw = text(function, source);
-                if !is_pathlib_read(raw) {
+                if !requires_import(raw) {
                     record(raw);
                 }
             }
@@ -903,7 +903,11 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
         | "dictionary_comprehension"
         | "generator_expression" => {
             facts.loops += 1;
+            if node.kind() == "for_statement" && writes_shared(node) {
+                add(&mut facts, Risk::SharedState, node);
+            }
         }
+        "for_in_clause" if writes_shared(node) => add(&mut facts, Risk::SharedState, node),
         "class_definition" if node.child_by_field_name("superclasses").is_some() => {
             add(&mut facts, Risk::ClassInheritance, node)
         }
@@ -1025,6 +1029,7 @@ fn container_write<'s>(
         "assignment" | "augmented_assignment" if node.child_by_field_name("right").is_some() => {
             node.child_by_field_name("left")?
         }
+        "for_statement" | "for_in_clause" => node.child_by_field_name("left")?,
         "delete_statement" => node,
         _ => return None,
     };
@@ -1064,9 +1069,28 @@ fn module_container<'s>(
         return None;
     }
     std::iter::successors(target.parent(), |node| node.parent())
-        .filter(|scope| matches!(scope.kind(), "function_definition" | "class_definition"))
+        .filter(|scope| match scope.kind() {
+            // Defaults and base expressions execute in the enclosing scope.
+            "function_definition" | "lambda" | "class_definition" => scope
+                .child_by_field_name("body")
+                .is_some_and(|body| body.byte_range().contains(&target.start_byte())),
+            // Only the first iterable is evaluated outside the comprehension.
+            "list_comprehension"
+            | "dictionary_comprehension"
+            | "set_comprehension"
+            | "generator_expression" => named_children(*scope)
+                .into_iter()
+                .find(|child| child.kind() == "for_in_clause")
+                .is_some_and(|first| {
+                    !first
+                        .children_by_field_name("right", &mut first.walk())
+                        .any(|iter| iter.byte_range().contains(&target.start_byte()))
+                }),
+            _ => false,
+        })
         .enumerate()
-        .filter(|(depth, scope)| *depth == 0 || scope.kind() == "function_definition")
+        // Nested scopes do not capture the class namespace.
+        .filter(|(depth, scope)| *depth == 0 || scope.kind() != "class_definition")
         .all(|(_, scope)| {
             if scope.kind() == "class_definition" {
                 return !class_name_is_bound(scope, target, name, source);
@@ -1103,6 +1127,22 @@ fn class_name_is_bound(scope: Node, target: Node, name: &str, source: &str) -> b
 }
 
 fn scope_first_binding(scope: Node, name: &str, source: &str) -> Option<usize> {
+    if matches!(
+        scope.kind(),
+        "list_comprehension"
+            | "dictionary_comprehension"
+            | "set_comprehension"
+            | "generator_expression"
+    ) {
+        // The iteration targets are local even in the element expression,
+        // which precedes them in the source. A walrus binds outside instead.
+        return named_children(scope)
+            .into_iter()
+            .filter(|child| child.kind() == "for_in_clause")
+            .filter_map(|clause| clause.child_by_field_name("left"))
+            .find(|left| binding_target_contains(*left, name, source))
+            .map(|left| left.end_byte());
+    }
     let mut bound = Vec::new();
     if let Some(parameters) = scope.child_by_field_name("parameters") {
         for param in named_children(parameters) {
@@ -1166,7 +1206,20 @@ fn node_binding_position(node: Node, name: &str, source: &str) -> Option<usize> 
     };
     target
         .filter(|target| binding_target_contains(*target, name, source))
-        .map(|target| target.end_byte())
+        .map(|target| match node.kind() {
+            // A class uses its namespace in execution order. The RHS and
+            // default argument values can still read the earlier binding.
+            "assignment"
+            | "augmented_assignment"
+            | "named_expression"
+            | "function_definition"
+            | "class_definition" => node.end_byte(),
+            "for_statement" => node
+                .child_by_field_name("right")
+                .unwrap_or(target)
+                .end_byte(),
+            _ => target.end_byte(),
+        })
 }
 
 fn pattern_binds_name(pattern: Node, name: &str, source: &str) -> bool {
@@ -1782,24 +1835,52 @@ fn target_names(node: Node<'_>, source: &str, out: &mut Vec<String>) {
 
 enum ImportedUseWork<'tree> {
     Visit(Node<'tree>),
-    Bind(String, Option<String>),
+    Bind(String, Option<BTreeSet<String>>),
 }
 
 fn target_work<'tree>(
     node: Node<'tree>,
     source: &str,
-    binding: Option<&str>,
-    bind: bool,
+    right: Option<Node<'tree>>,
+    conditional: bool,
+    aliases: &ImportedBindings,
     out: &mut Vec<ImportedUseWork<'tree>>,
 ) {
+    let node = unwrap_grouped_target(node);
     match node.kind() {
         "identifier" => {
-            if bind {
-                out.push(ImportedUseWork::Bind(
-                    text(node, source).into(),
-                    binding.map(str::to_string),
-                ));
+            let name = text(node, source);
+            let mut paths = right
+                .and_then(|right| dotted_reference(right, source))
+                .filter(|right| aliases.contains_key(right.split('.').next().unwrap_or(right)))
+                .map(|right| resolved_names(&right, aliases));
+            if conditional {
+                // An unexecuted assignment leaves the prior binding intact.
+                let Some(paths) = &mut paths else { return };
+                if let Some(previous) = aliases.get(name) {
+                    paths.extend(previous.iter().cloned());
+                }
+                // Repeated conditional `x = x.member` assignments otherwise
+                // produce every subsequence of members. Exact effect lookups
+                // use at most three segments. For longer paths retain one
+                // representative per prefix and terminal method for the
+                // prefix/suffix checks (random.*, uuid.uuid*, *.find, ...).
+                let mut deep = BTreeSet::new();
+                paths.retain(|path| {
+                    let mut parts = path.splitn(4, '.');
+                    let (Some(root), Some(member), Some(_), Some(tail)) =
+                        (parts.next(), parts.next(), parts.next(), parts.next())
+                    else {
+                        return true;
+                    };
+                    deep.insert((
+                        root.to_owned(),
+                        member.to_owned(),
+                        tail.rsplit('.').next().unwrap().to_owned(),
+                    ))
+                });
             }
+            out.push(ImportedUseWork::Bind(name.into(), paths));
         }
         "attribute" => {
             if let Some(object) = node.child_by_field_name("object") {
@@ -1808,8 +1889,35 @@ fn target_work<'tree>(
         }
         "subscript" => out.extend(named_children(node).into_iter().map(ImportedUseWork::Visit)),
         _ => {
-            for child in named_children(node) {
-                target_work(child, source, None, bind, out);
+            // Evaluate all matching RHS elements against the same pre-store
+            // bindings. Only then execute the queued targets left to right.
+            let elements = |n| {
+                named_children(n)
+                    .into_iter()
+                    .filter(|n| !n.is_extra())
+                    .collect::<Vec<_>>()
+            };
+            let targets = elements(node);
+            let values = right
+                .map(unwrap_parens)
+                .filter(|n| matches!(n.kind(), "tuple" | "list" | "expression_list"))
+                .map(elements)
+                .filter(|items| {
+                    items.len() == targets.len()
+                        && !targets
+                            .iter()
+                            .chain(items)
+                            .any(|n| n.kind().contains("splat"))
+                });
+            for (index, child) in targets.into_iter().enumerate() {
+                target_work(
+                    child,
+                    source,
+                    values.as_ref().map(|v| v[index]),
+                    conditional,
+                    aliases,
+                    out,
+                );
             }
         }
     }
@@ -2614,11 +2722,7 @@ pub fn exports_in(
         });
         blocker
     };
-    let loggers: Vec<String> = named_children(root)
-        .into_iter()
-        .filter(|n| n.kind() == "expression_statement")
-        .flat_map(|n| super::effects::python_logger_names(text(n, source), &aliases))
-        .collect();
+    let loggers = module_logger_names(root, source);
     let mut functions = Vec::new();
     let mut classes = Vec::new();
     let class_names: Vec<String> = named_children(root)
@@ -2686,8 +2790,14 @@ pub fn exports_in(
                 }
             }
             "class_definition" => {
-                let Some(mut c) = class(path, definition, source, &decorators, &type_aliases)
-                else {
+                let Some(mut c) = class(
+                    path,
+                    definition,
+                    source,
+                    &decorators,
+                    &type_aliases,
+                    &aliases,
+                ) else {
                     continue;
                 };
                 if public(&c.name) {
@@ -2703,6 +2813,43 @@ pub fn exports_in(
     (functions, classes)
 }
 
+/// A logger survives rebinding of the import that created it. Match the
+/// initializer against the aliases in effect when that call was evaluated.
+fn module_logger_names(root: Node, source: &str) -> Vec<String> {
+    if !source.contains("getLogger") {
+        return Vec::new();
+    }
+    let mut initializers = BTreeSet::new();
+    visit_imported_uses(root, source, HashMap::new(), |node, resolved| {
+        if node.kind() == "call" && matches!(resolved.as_str(), "logging.getLogger" | "getLogger") {
+            initializers.insert(node.id());
+        }
+    });
+    let mut loggers = BTreeSet::new();
+    for statement in named_children(root)
+        .into_iter()
+        .filter(|s| s.kind() == "expression_statement")
+    {
+        for assignment in named_children(statement)
+            .into_iter()
+            .filter(|a| a.kind() == "assignment")
+        {
+            if let Some(left) = assignment.child_by_field_name("left")
+                && left.kind() == "identifier"
+                && let Some(right) = assignment.child_by_field_name("right")
+            {
+                let name = text(left, source);
+                if initializers.contains(&unwrap_parens(right).id()) {
+                    loggers.insert(name);
+                } else {
+                    loggers.remove(name);
+                }
+            }
+        }
+    }
+    loggers.into_iter().map(str::to_string).collect()
+}
+
 /// Port warnings for an exported function. Imports inside it shadow the module's, and a nested
 /// function's own imports apply to its body, so each scope that has imports gets the enclosing
 /// scope's aliases plus its own. Every call is read once, with the innermost such scope's
@@ -2712,7 +2859,7 @@ fn function_warnings(
     definition: Node,
     source: &str,
     loggers: &[String],
-    module_aliases: &HashMap<String, String>,
+    module_aliases: &ImportedBindings,
 ) -> Vec<String> {
     let mut functions = Vec::new();
     syntax::walk(definition, |n| {
@@ -2727,7 +2874,7 @@ fn function_warnings(
         let own = import_aliases(f, source, &|n| enclosing_function(n) == Some(f));
         let mut aliases = match enclosing_function(f).and_then(|p| visible.get(&p.id())) {
             Some(outer) if f != definition => outer.clone(),
-            _ => module_aliases.clone(),
+            _ => primary_bindings(module_aliases),
         };
         let bears = f == definition
             || own.iter().any(|(name, target)| {
@@ -2766,6 +2913,7 @@ fn function_warnings(
     if text(definition, source).contains("warn")
         || module_aliases
             .values()
+            .flatten()
             .any(|name| name.starts_with("warnings."))
     {
         found[0] = false;
@@ -2864,6 +3012,46 @@ pub fn dataclass_types(source: &str) -> Vec<crate::ts::exports::LocalType> {
     out
 }
 
+/// These machine reads need a real module binding in addition to the
+/// matching spelling. The same rule applies during scanning and bridging.
+pub(super) fn requires_import(name: &str) -> bool {
+    matches!(
+        name,
+        "time.tzname"
+            | "time.timezone"
+            | "time.altzone"
+            | "time.daylight"
+            | "locale.getlocale"
+            | "locale.getpreferredencoding"
+            | "locale.getencoding"
+            | "locale.getdefaultlocale"
+            | "locale.localeconv"
+            | "locale.nl_langinfo"
+            | "shutil.get_terminal_size"
+            | "os.get_terminal_size"
+            | "shutil.disk_usage"
+            | "os.getloadavg"
+            | "os.times"
+            | "shutil.which"
+            | "platform.system"
+            | "platform.machine"
+            | "platform.processor"
+            | "platform.release"
+            | "platform.version"
+            | "platform.platform"
+            | "platform.architecture"
+            | "platform.python_version"
+            | "platform.python_version_tuple"
+            | "platform.python_implementation"
+            | "platform.libc_ver"
+            | "platform.mac_ver"
+            | "platform.win32_ver"
+            | "platform.freedesktop_os_release"
+            | "pathlib.Path.home"
+            | "pathlib.Path.cwd"
+    )
+}
+
 fn is_pathlib_read(name: &str) -> bool {
     matches!(name, "pathlib.Path.home" | "pathlib.Path.cwd")
 }
@@ -2871,7 +3059,7 @@ fn is_pathlib_read(name: &str) -> bool {
 fn imported_environment_read(
     definition: Node,
     source: &str,
-    module_aliases: &HashMap<String, String>,
+    module_aliases: &ImportedBindings,
     params: &[Param],
 ) -> Option<String> {
     let names: Vec<_> = params.iter().map(|p| p.name.as_str()).collect();
@@ -2889,11 +3077,15 @@ fn imported_environment_read(
                         ));
                         return;
                     }
-                    // Unaliased calls are checked in the ordinary effect pass.
+                    // Constructors have no ordinary effect pass. Check direct
+                    // machine reads here too, without classifying a constructor
+                    // as a function that prints or mutates its arguments.
                     if node
                         .child_by_field_name("function")
                         .is_some_and(|f| text(f, source) == resolved)
                     {
+                        found =
+                            super::effects::environment_call_reason(super::Lang::Python, &resolved);
                         return;
                     }
                     resolved.push('(');
@@ -2911,7 +3103,7 @@ fn imported_environment_read(
 fn visit_imported_uses(
     definition: Node,
     source: &str,
-    aliases: HashMap<String, String>,
+    aliases: ImportedBindings,
     mut visit: impl FnMut(Node, String),
 ) {
     walk_imported_uses(definition, source, aliases, Some(&mut visit));
@@ -2922,19 +3114,18 @@ type ImportObserver<'a> = dyn FnMut(Node, String) + 'a;
 fn walk_imported_uses(
     definition: Node,
     source: &str,
-    aliases: HashMap<String, String>,
+    aliases: ImportedBindings,
     mut observer: Option<&mut ImportObserver<'_>>,
-) -> HashMap<String, String> {
+) -> ImportedBindings {
     let bindings_only = observer.is_none();
     let mut visit = |node, name| {
         if let Some(f) = &mut observer {
             f(node, name);
         }
     };
-    // Each lookup depends only on the first name, and imports and
-    // assignments change names independently. Remember each binding (including
-    // absence) per scope, not the Cartesian product of enclosing call paths.
-    let mut seen = HashMap::<usize, HashMap<String, BTreeSet<Option<String>>>>::new();
+    // An assignment can copy between two captured names. Check complete
+    // snapshots together, excluding names never mentioned in this scope.
+    let mut seen = HashMap::<usize, Vec<ImportedBindings>>::new();
     let mut scopes = vec![(definition, aliases)];
     while let Some((scope, mut aliases)) = scopes.pop() {
         if let Some(parameters) = scope.child_by_field_name("parameters") {
@@ -2946,21 +3137,32 @@ fn walk_imported_uses(
                 aliases.remove(text(name, source));
             }
         }
-        let mut changed = !seen.contains_key(&scope.id());
-        let bindings = seen.entry(scope.id()).or_default();
-        for (name, values) in bindings.iter_mut() {
-            if !aliases.contains_key(name) {
-                changed |= values.insert(None);
-            }
+        if scope != definition {
+            let body = text(scope, source);
+            aliases.retain(|name, _| body.contains(name.as_str()));
         }
-        for (name, value) in &aliases {
-            changed |= bindings
-                .entry(name.clone())
-                .or_default()
-                .insert(Some(value.clone()));
-        }
-        if !changed {
+        let snapshots = seen.entry(scope.id()).or_default();
+        if snapshots.contains(&aliases) {
             continue;
+        }
+        // Bound the number of distinct snapshots retained per nested body.
+        // For large call trees widen the final snapshot, visiting it again
+        // only when an additional import can reach the body.
+        if snapshots.len() < 16 {
+            snapshots.push(aliases.clone());
+        } else {
+            let merged = snapshots.last_mut().unwrap();
+            let mut changed = false;
+            for (name, paths) in aliases {
+                let known = merged.entry(name).or_default();
+                let before = known.len();
+                known.extend(paths);
+                changed |= known.len() != before;
+            }
+            if !changed {
+                continue;
+            }
+            aliases = merged.clone();
         }
         // A method can close over the scope containing its class, but bare
         // names in its body do not resolve through the class namespace.
@@ -3035,12 +3237,13 @@ fn walk_imported_uses(
                 }
                 "import_statement" | "import_from_statement" => {
                     let imports = import_aliases(node, source, &|_| true);
-                    if inside_conditional(node, scope) {
-                        for (name, target) in imports {
-                            aliases.entry(name).or_insert(target);
+                    let conditional = inside_conditional(node, scope);
+                    for (name, target) in imports {
+                        if conditional {
+                            aliases.entry(name).or_default().insert(target);
+                        } else {
+                            aliases.insert(name, BTreeSet::from([target]));
                         }
-                    } else {
-                        aliases.extend(imports);
                     }
                     revision += 1;
                     continue;
@@ -3147,36 +3350,32 @@ fn walk_imported_uses(
                         stack.push(ImportedUseWork::Visit(target));
                         continue;
                     }
-                    if parent.kind() == "augmented_assignment"
-                        && node.kind() == "identifier"
-                        && reads_process_value(node, source, &aliases)
-                    {
-                        visit(node, resolve_alias(name, &aliases));
-                    }
                     if parent.kind() == "augmented_assignment" {
+                        if !bindings_only && node.kind() == "identifier" {
+                            for value in process_values(node, source, &aliases) {
+                                visit(node, value);
+                            }
+                        }
                         continue;
                     }
-                    let binding = (target.kind() == "identifier"
-                        && matches!(parent.kind(), "assignment" | "named_expression"))
-                    .then_some(right)
-                    .flatten()
-                    .and_then(|right| dotted_reference(right, source))
-                    .filter(|right| aliases.contains_key(right.split('.').next().unwrap_or(right)))
-                    .map(|right| resolve_alias(&right, &aliases));
-                    let bind = !inside_conditional_from(conditional_parent, scope)
-                        || (binding.is_some() && !aliases.contains_key(name));
+                    let right = right
+                        .filter(|_| matches!(parent.kind(), "assignment" | "named_expression"));
                     let mut work = Vec::new();
-                    target_work(target, source, binding.as_deref(), bind, &mut work);
+                    target_work(
+                        target,
+                        source,
+                        right,
+                        inside_conditional_from(conditional_parent, scope),
+                        &aliases,
+                        &mut work,
+                    );
                     stack.extend(work.into_iter().rev());
                     continue;
                 }
-                "attribute" | "identifier"
-                    if !bindings_only && reads_process_value(node, source, &aliases) =>
-                {
-                    visit(
-                        node,
-                        resolve_alias(&dotted_reference(node, source).unwrap(), &aliases),
-                    );
+                "attribute" | "identifier" if !bindings_only => {
+                    for value in process_values(node, source, &aliases) {
+                        visit(node, value);
+                    }
                 }
                 "call"
                     if let Some(f) = node.child_by_field_name("function")
@@ -3197,10 +3396,8 @@ fn walk_imported_uses(
                         };
                         scopes.push((*inner, aliases));
                     }
-                    // A parameter or local object named pathlib may itself contain
-                    // a Path class. Only a real import identifies these calls.
-                    if !is_pathlib_read(&callee) || aliases.contains_key("pathlib") {
-                        visit(node, resolve_alias(&callee, &aliases));
+                    for resolved in resolved_names(&callee, &aliases) {
+                        visit(node, resolved);
                     }
                 }
                 _ => {}
@@ -3590,12 +3787,7 @@ fn function(
         let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
         // A method's effects stay unseen (the calls after it show the instance, not the
         // arguments); a top-level function's are recorded.
-        blocker = if method {
-            super::effects::reason(super::Lang::Python, &names, text(node, source))
-        } else {
-            // imported_environment_read resolves aliases using this file's existing tree.
-            super::effects::function_reason(super::Lang::Python, &names, text(node, source))
-        };
+        blocker = super::effects::python_text_reason(&names, text(node, source), method);
     }
     let (mutates, prints) = if method {
         (Vec::new(), false)
@@ -3955,6 +4147,7 @@ fn class(
     source: &str,
     decorators: &[String],
     file_aliases: &[super::TypeAlias],
+    module_aliases: &ImportedBindings,
 ) -> Option<ExportedClass> {
     let visible_aliases = without_type_parameter_aliases(node, source, file_aliases);
     let visible_aliases = class_aliases(node, source, &visible_aliases);
@@ -4000,6 +4193,12 @@ fn class(
                     );
                     constructor = params;
                     blockers.extend(blocker);
+                    blockers.extend(imported_environment_read(
+                        definition,
+                        source,
+                        module_aliases,
+                        &constructor,
+                    ));
                     if constructor.iter().any(|p| p.keyword_only) {
                         blockers.push("constructor takes a keyword-only parameter".into());
                     }
@@ -4029,6 +4228,14 @@ fn class(
                         .any(|w| w == name || w == "Self")
                     {
                         blockers.push(format!("method `{}` returns an instance", f.name));
+                    }
+                    if f.blocker.is_none() {
+                        f.blocker = imported_environment_read(
+                            definition,
+                            source,
+                            module_aliases,
+                            &f.params,
+                        );
                     }
                     methods.push(f);
                 }
@@ -5933,6 +6140,67 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
     }
 
     #[test]
+    fn module_container_writes_follow_loop_and_expression_scopes() {
+        for (action, shared) in [
+            ("for CACHE[:] in rows: pass", true),
+            ("for _, CACHE[0] in rows: pass", true),
+            ("for CACHE in rows: CACHE.append(1)", false),
+            ("[1 for CACHE[:] in rows]", true),
+            ("[CACHE.append(1) for CACHE in rows]", false),
+            ("{i: CACHE.append(1) for i, CACHE in rows}", false),
+            ("{CACHE.pop() for CACHE in rows}", false),
+            ("(CACHE.append(1) for row in rows for CACHE in row)", false),
+            ("[CACHE.append(1) for CACHE in CACHE.pop()]", true),
+            ("[item for CACHE in rows for item in CACHE.pop()]", false),
+            ("[CACHE.append(1) for row in rows]", true),
+            ("(lambda CACHE: CACHE.append(1))(rows)", false),
+            ("(lambda row: CACHE.append(row))(rows)", true),
+            ("(lambda CACHE=CACHE.pop(): CACHE.append(1))()", true),
+        ] {
+            let source = format!(
+                "CACHE = []\ndef run(rows: list[list[int]]) -> int:\n    {action}\n    return 0\n"
+            );
+            let facts = scan(&source);
+            assert_eq!(facts.parse_errors, 0, "{action}");
+            assert_eq!(
+                facts.risks.contains_key(&Risk::SharedState),
+                shared,
+                "{action}"
+            );
+            let (functions, _) = exports("scope.py", &source);
+            assert_eq!(
+                functions[0]
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|s| s.contains("CACHE")),
+                shared,
+                "{action}: {functions:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn class_assignment_reads_the_previous_container_binding() {
+        for (earlier, shared) in [("", true), ("    _cache = {}\n", false)] {
+            let source = format!(
+                "_cache = {{}}\nclass Store:\n{earlier}    _cache = _cache.setdefault('key', {{}})\n"
+            );
+            let facts = scan(&source);
+            assert_eq!(facts.parse_errors, 0);
+            assert_eq!(facts.risks.contains_key(&Risk::SharedState), shared);
+            let (_, classes) = exports("scope.py", &source);
+            assert_eq!(
+                classes[0]
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|s| s.contains("_cache")),
+                shared,
+                "{classes:?}"
+            );
+        }
+    }
+
+    #[test]
     fn module_container_writes_block_the_whole_python_class() {
         for method in [
             "def put(self, value: str) -> str:\n        REGISTRY['last'] = value\n        return value",
@@ -5959,6 +6227,122 @@ class Store:
         let (_, classes) = exports("store.py", source);
         assert_eq!(crate::bridge::class_reason(&classes[0], &[], false), None);
         assert!(!scan(source).risks.contains_key(&Risk::SharedState));
+    }
+
+    #[test]
+    fn conditional_imports_and_copies_keep_each_possible_reader() {
+        for bindings in [
+            "import datetime as lib\nif flag:\n    import time as lib",
+            "import time as lib\nif flag:\n    import datetime as lib",
+            "import datetime as lib\nimport time as clock\nif flag:\n    lib = clock",
+        ] {
+            for (reset, blocked) in [("", true), ("import datetime as lib\n", false)] {
+                let source =
+                    format!("{bindings}\n{reset}def now() -> str:\n    return str(lib.time())\n");
+                assert_eq!(
+                    scan(&source).risks.contains_key(&Risk::ClockAndRandom),
+                    blocked,
+                    "{source}"
+                );
+                let (functions, _) = exports("scope.py", &source);
+                assert_eq!(
+                    functions[0]
+                        .blocker
+                        .as_deref()
+                        .is_some_and(|s| s.contains("time.time")),
+                    blocked,
+                    "{source}: {functions:?}"
+                );
+            }
+        }
+        let source =
+            "import math as m\nif flag:\n    import sys as m\ndef read():\n    return m.argv\n";
+        assert!(scan(source).risks.contains_key(&Risk::SharedState));
+        assert!(
+            exports("scope.py", source).0[0]
+                .blocker
+                .as_deref()
+                .is_some_and(|s| s.contains("sys.argv"))
+        );
+    }
+
+    #[test]
+    fn unpacking_resolves_the_right_side_before_any_store() {
+        for statement in [
+            "o, p = object(), o",
+            "o, (p, _) = 0, (o, 1)",
+            "[o, p] = [None, o]",
+        ] {
+            let source = format!(
+                "def read():\n    import os as o\n    {statement}\n    return p.getenv('KEY')\n"
+            );
+            assert!(
+                scan(&source).risks.contains_key(&Risk::SharedState),
+                "{source}"
+            );
+            assert!(
+                exports("scope.py", &source).0[0]
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|s| s.contains("os.getenv")),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn captured_values_are_checked_as_whole_call_snapshots() {
+        let source = r#"def f(flag: bool) -> str:
+    a = str
+    from os import getenv as b
+    def read():
+        nonlocal a
+        if flag:
+            a = b
+        return a("RA_TEST")
+    read()
+    from builtins import str as a
+    read()
+    a = str
+    from builtins import str as b
+    read()
+    from builtins import str as a
+    return read()
+"#;
+        assert!(scan(source).risks.contains_key(&Risk::SharedState));
+        assert!(
+            exports("scope.py", source).0[0]
+                .blocker
+                .as_deref()
+                .is_some_and(|s| s.contains("os.getenv"))
+        );
+
+        // Each name separately has appeared in another snapshot. Even a
+        // change in just their combination must reach the nested reader.
+        let tree = parse(source).unwrap();
+        let mut captures = Vec::new();
+        visit_imported_uses(tree.root_node(), source, HashMap::new(), |node, name| {
+            if node.kind() == "call" && text(node, source).starts_with("a(") {
+                captures.push(name);
+            }
+        });
+        assert_eq!(
+            captures.iter().filter(|name| *name == "os.getenv").count(),
+            2,
+            "{captures:?}"
+        );
+    }
+
+    #[test]
+    fn conditional_member_chains_do_not_enumerate_all_subsequences() {
+        let mut source = String::from("import os as lib\n");
+        for i in 0..30 {
+            source.push_str(&format!("if flag:\n    lib = lib.item{i}\n"));
+        }
+        let tree = parse(&source).unwrap();
+        let aliases = module_bindings(tree.root_node(), &source);
+        assert!(aliases["lib"].contains("os"));
+        assert!(aliases["lib"].len() < 1_000);
     }
 
     #[test]
@@ -6054,6 +6438,80 @@ def joined(name: str) -> str: return str(pathlib.Path(name).parent)
             );
         }
         assert_eq!(blocker("joined"), None);
+    }
+
+    #[test]
+    fn machine_reads_need_the_import_at_the_call() {
+        for (module, expression) in [
+            ("platform", "platform.system()"),
+            ("locale", "locale.getlocale()"),
+            ("time", "time.tzname"),
+            ("os", "os.get_terminal_size()"),
+            ("os", "os.getloadavg()"),
+            ("os", "os.times()"),
+            ("shutil", "shutil.disk_usage('root')"),
+            ("shutil", "shutil.which('git')"),
+        ] {
+            let real =
+                format!("import {module}\ndef inspect() -> str:\n    return str({expression})\n");
+            assert!(scan(&real).risks.contains_key(&Risk::SharedState), "{real}");
+            assert!(
+                exports("example.py", &real).0[0].blocker.is_some(),
+                "{real}"
+            );
+            for local in [
+                format!(
+                    "import {module}\ndef inspect() -> str:\n    {module} = Project()\n    return str({expression})\n"
+                ),
+                format!(
+                    "import project as {module}\ndef inspect() -> str:\n    return str({expression})\n"
+                ),
+                format!(
+                    "import {module}\ndef inspect({module}: str) -> str:\n    return str({expression})\n"
+                ),
+            ] {
+                assert!(
+                    !scan(&local).risks.contains_key(&Risk::SharedState),
+                    "{local}"
+                );
+                assert_eq!(exports("example.py", &local).0[0].blocker, None, "{local}");
+            }
+        }
+    }
+
+    #[test]
+    fn constructors_and_methods_check_the_actual_import() {
+        let direct = "import os\nclass Runtime:\n    def __init__(self):\n        self._host = os.getenv('HOST')\n    def host(self) -> str:\n        return self._host\n";
+        let (_, classes) = exports("runtime.py", direct);
+        assert!(
+            classes[0]
+                .blocker
+                .as_deref()
+                .is_some_and(|why| why.contains("os.getenv"))
+        );
+        for body in [
+            "def home(self) -> str:\n        return str(P.home())",
+            "def __init__(self):\n        self._home = P.home()\n    def home(self) -> str:\n        return str(self._home)",
+        ] {
+            for (origin, blocked) in [("pathlib", true), ("project", false)] {
+                let source = format!("from {origin} import Path as P\nclass Paths:\n    {body}\n");
+                let (_, classes) = exports("paths.py", &source);
+                let reason = crate::bridge::class_reason(&classes[0], &[], false);
+                if blocked {
+                    assert!(
+                        reason.is_some_and(|why| why.contains("pathlib.Path.home")),
+                        "{source}"
+                    );
+                } else {
+                    assert_eq!(reason, None, "{source}");
+                }
+                assert_eq!(
+                    scan(&source).risks.contains_key(&Risk::SharedState),
+                    blocked,
+                    "{source}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -6476,13 +6934,31 @@ def clock() -> float: return t.time()
             assert!(scan(&source).risks.contains_key(&Risk::SharedState));
         }
 
-        for assignment in ["(o,) = (o,)", "o, x = o, 1", "[o] = [o]"] {
+        for (assignment, preserved) in [
+            ("(o,) = (o,)", true),
+            ("o, x = o, 1", true),
+            ("[o] = [o]", true),
+            ("x, o = 1, object()", false),
+            ("[o] = [object()]", false),
+            ("(o,) = (None,)", false),
+        ] {
             let source = format!(
                 "def f():\n    import os as o\n    {assignment}\n    return o.getenv('HOME', '')\n"
             );
             let (fns, _) = exports("scope.py", &source);
-            assert_eq!(fns[0].blocker, None, "{assignment}: {fns:?}");
-            assert!(!scan(&source).risks.contains_key(&Risk::SharedState));
+            assert_eq!(
+                fns[0]
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|reason| reason.contains("os.getenv")),
+                preserved,
+                "{assignment}: {fns:?}"
+            );
+            assert_eq!(
+                scan(&source).risks.contains_key(&Risk::SharedState),
+                preserved,
+                "{assignment}"
+            );
         }
     }
 
@@ -7792,6 +8268,40 @@ def nested_shadow() -> str:
                 .is_some_and(|b| b.starts_with("reads the environment"))
         );
         assert!(get("plain").warnings.is_empty());
+    }
+
+    #[test]
+    fn logger_creation_uses_the_alias_at_initialization() {
+        for (setup, warns) in [
+            (
+                "import logging as lg\nlog = lg.getLogger()\nlg = None",
+                true,
+            ),
+            (
+                "from logging import getLogger as gl\nlog = gl()\ngl = None",
+                true,
+            ),
+            (
+                "import project as lg\nlog = lg.getLogger()\nimport logging as lg",
+                false,
+            ),
+            (
+                "import logging as lg\nlog = lg.getLogger()\nlog = Project()",
+                false,
+            ),
+        ] {
+            let source =
+                format!("{setup}\ndef f(x: int) -> int:\n    log.info('x')\n    return x\n");
+            let (fns, _) = exports("logger.py", &source);
+            assert_eq!(
+                fns[0]
+                    .warnings
+                    .iter()
+                    .any(|w| w == super::super::effects::LOGS_THROUGH_LOGGING),
+                warns,
+                "{setup}"
+            );
+        }
     }
 
     #[test]

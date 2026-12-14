@@ -2441,6 +2441,24 @@ import com.acme.BigDecimal;
     }
 
     #[test]
+    fn static_parallel_sort_resolves_before_observing_mutations() {
+        let source = r#"import static java.util.Arrays.parallelSort;
+public class Demo {
+    public static void update(int[] xs) { parallelSort((xs)); }
+    public static void copy(int[] xs) { parallelSort(xs.clone()); }
+    public static class Local {
+        public static int unchanged(int[] xs) { parallelSort(xs); return xs[0]; }
+        private static void parallelSort(int[] xs) {}
+    }
+}"#;
+        let methods = exports("Demo.java", source);
+        let method = |name: &str| methods.iter().find(|m| m.name == name).unwrap();
+        assert_eq!(method("update").mutates, ["xs"]);
+        assert!(method("copy").mutates.is_empty());
+        assert!(method("unchanged").mutates.is_empty());
+    }
+
+    #[test]
     fn static_imports_follow_declarations_and_preserve_mutation_metadata() {
         let source = r#"import static java.lang.System.getenv; // read the environment
 import static java.util.Arrays.sort;

@@ -1680,6 +1680,24 @@ fn through_rest_copy(after: &str) -> Option<&str> {
     tail.starts_with(['.', '[']).then_some(tail)
 }
 
+// These JVM helpers mutate their first argument. Only a bare parameter
+// (possibly grouped) denotes that parameter itself. A clone or an access
+// through it can be a different object entirely.
+fn jvm_mutation_target(args: &str) -> Option<&str> {
+    let mut arg = args.trim_start();
+    let mut depth = 0;
+    while let Some(tail) = arg.strip_prefix('(') {
+        arg = tail.trim_start();
+        depth += 1;
+    }
+    let mut tail = arg.trim_start_matches(is_ident);
+    let name = &arg[..arg.len() - tail.len()];
+    for _ in 0..depth {
+        tail = tail.trim_start().strip_prefix(')')?;
+    }
+    (!name.is_empty() && tail.trim_start().starts_with([',', ')'])).then_some(name)
+}
+
 fn mutation(lang: Lang, params: &[&str], code: &str, rest_copy: bool) -> Option<String> {
     let sigil = matches!(lang, Lang::Php | Lang::Powershell);
     let fold = lang == Lang::Powershell;
@@ -1847,12 +1865,15 @@ fn mutation(lang: Lang, params: &[&str], code: &str, rest_copy: bool) -> Option<
             let Some(args) = call_args(&code[at + name.len()..]) else {
                 continue;
             };
-            let first: String = args
-                .trim_start()
-                .trim_start_matches('&')
-                .chars()
-                .take_while(|c| is_ident(*c))
-                .collect();
+            let first = if matches!(lang, Lang::Java | Lang::Kotlin) {
+                let Some(name) = jvm_mutation_target(args) else {
+                    continue;
+                };
+                name
+            } else {
+                let arg = args.trim_start().trim_start_matches('&');
+                &arg[..arg.len() - arg.trim_start_matches(is_ident).len()]
+            };
             if let Some(p) = params.iter().find(|p| {
                 p.trim_start_matches('$') == first.trim_start_matches('$') && !p.is_empty()
             }) {
@@ -2380,6 +2401,28 @@ pub fn reason_with_imports(
 }
 
 fn reason_with(lang: Lang, params: &[&str], code: &str, observed: bool) -> Option<String> {
+    check_effects(lang, params, code, observed, false)
+}
+
+/// The Python syntax pass resolves import-dependent reads separately. A
+/// spelling like `platform.system()` alone may refer to a local object.
+pub(super) fn python_text_reason(params: &[&str], code: &str, method: bool) -> Option<String> {
+    check_effects(
+        Lang::Python,
+        params,
+        code,
+        !method && observes(Lang::Python),
+        true,
+    )
+}
+
+fn check_effects(
+    lang: Lang,
+    params: &[&str],
+    code: &str,
+    observed: bool,
+    defer_python_imports: bool,
+) -> Option<String> {
     let raw = code;
     let code = blank(lang, code);
     // C records its arguments back after the call (`out` and `buffer` parameters), so only
@@ -2403,6 +2446,9 @@ fn reason_with(lang: Lang, params: &[&str], code: &str, observed: bool) -> Optio
     };
     let find = |hay: &str, needles: &[&str]| -> Option<String> {
         needles.iter().find_map(|n| {
+            if defer_python_imports && super::python::requires_import(n.trim_end_matches('(')) {
+                return None;
+            }
             if lang == Lang::Ts && params.contains(&"process") && n.starts_with("process.") {
                 return None;
             }
@@ -3083,6 +3129,28 @@ mod tests {
                 why.as_deref().is_some_and(|w| w.contains("mutates")),
                 "{code}: {why:?}"
             );
+        }
+    }
+
+    #[test]
+    fn jvm_helpers_only_mutate_a_complete_parameter_argument() {
+        for lang in [Lang::Java, Lang::Kotlin] {
+            for (arg, changed) in [
+                ("(( xs ))", true),
+                ("(xs), 0, 1", true),
+                ("xs.clone()", false),
+                ("(xs).clone()", false),
+                ("xs[0]", false),
+                ("(xs[0])", false),
+                ("xs + ys", false),
+            ] {
+                let code = format!("Arrays.parallelSort({arg})");
+                assert_eq!(
+                    mutated_param(lang, &["xs"], &code).is_some(),
+                    changed,
+                    "{lang:?}: {code}"
+                );
+            }
         }
     }
 
