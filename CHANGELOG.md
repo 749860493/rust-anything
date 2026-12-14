@@ -11,6 +11,11 @@
   the integer exactly, so 2^54 counts as an interior input and its result as
   inside the interval. 2^54 + 1, a malformed marker and a JS object with the
   same key stay nonnumeric (#2331).
+- Fixed `gate` counting a gated rust-anything path dependency in `size`. It
+  looked for the dependency's port version and time under `stamp` in its
+  `last-gate.json`, but `gate` writes them at the top level, so such a
+  dependency was never recognized and was counted whole, generated bindings
+  included.
 
 ## 6.0.0 (2026-12-13)
 
