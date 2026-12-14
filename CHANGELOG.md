@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `rust-anything explain rust E0382` suggests what to test when fixing a moved value.
+  Run `explain rust` for all supported codes and topics. Both MCP port prompts accept
+  `rust_issue` and an optional `domain`. The checks work offline and name relevant
+  Actionbook Rust Skills for agents that already have them.
+- Host builds now resolve relative crate paths before switching working directories.
+  Long Cargo warning logs keep the first supported compiler diagnostic, including
+  when terminal colors are enabled.
 - `coverage`, `confidence`, `next`, `mutate`, `contract` and `app inspect` now describe
   their `--json` output in CLI help and the website reference.
 - Fixed `bench --batch-sweep` accepting batch specifications and printing invalid

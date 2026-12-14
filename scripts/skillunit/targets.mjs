@@ -19,7 +19,8 @@ const blocks = {
   'cli-explain-topics': `Before reading the whole source, run \`rust-anything brief <crate>\` for a bridged unit's exports,
 signatures, files, recording and last diff. Use \`rust-anything explain <topic>\` for the docs
 on \`inputs\` (what each type draws), \`messages\`, \`values\` (recording markers), \`types <lang>\`,
-\`status <lang>\` (what works for one language) or \`dev\`.`,
+\`status <lang>\` (what works for one language), \`dev\` or \`rust <issue>\` (a migration check).
+For a move error, try \`rust-anything explain rust E0382\`. Add \`--domain web\` for HTTP behavior.`,
 
   'cli-go-flags': `You are the agent. Port only that function. Do not pass \`--agent\`, which hands the port to
 another agent process. In that mode \`--rounds\` sets the turn limit and \`--stop-on-repeat\`

@@ -41,6 +41,25 @@ To add the MCP server to one project by hand instead:
 
 The workflow skill ([`skills/rust-anything/SKILL.md`](https://github.com/erkamyaman/rust-anything/blob/main/skills/rust-anything/SKILL.md)) tells the agent how to run the loop: profile, plan and stop for approval, port one unit, prove it, ship it behind a shadow, and call it done only when `gate` passes. For a whole app it follows [`whole-app.md`](https://github.com/erkamyaman/rust-anything/blob/main/skills/rust-anything/whole-app.md); see [Port a whole app](/docs/whole-apps/overview). For a new app, with nothing to port, it follows [`new-app.md`](https://github.com/erkamyaman/rust-anything/blob/main/skills/rust-anything/new-app.md): `rust-anything new` starts the app with a spec, the user approves its cases with `spec approve`, and `spec check` decides when it is done.
 
+## Check a Rust fix
+
+When the compiler reports a moved value, adding `clone()` can change who sees the next write.
+Try the offline guide with an issue code or a topic.
+
+```sh
+rust-anything explain rust
+rust-anything explain rust E0382 --domain web
+rust-anything explain rust concurrency
+```
+
+The second command suggests a test for shared updates and an HTTP response check. If you already use
+[Actionbook Rust Skills](https://github.com/actionbook/rust-skills), your agent can consult
+`m01-ownership` and `domain-web`. The guide works without that plugin. Nothing is installed by this lookup.
+
+Both MCP prompts accept the same request. For example, send
+`{"path":".","rust_issue":"E0382","domain":"web"}` as the arguments for `port_unit`.
+Compare the original with the fix, including a caller test when the bridge cannot express shared state.
+
 ## Claude Code plugin
 
 ```text

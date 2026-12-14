@@ -1,5 +1,6 @@
 //! Stream reads that can be woken when their `Drain` is dropped.
 
+use super::Retention;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -22,14 +23,13 @@ pub(crate) trait DrainRead: Read {
     }
 }
 
-fn append(kept: &Mutex<Vec<u8>>, bytes: &[u8], cap: usize) -> bool {
+fn append(kept: &Mutex<Vec<u8>>, bytes: &[u8], retention: Retention) -> bool {
     let Ok(mut kept) = kept.lock() else {
         return false;
     };
     kept.extend_from_slice(bytes);
-    if kept.len() > cap.saturating_mul(2) {
-        let extra = kept.len() - cap;
-        kept.drain(..extra);
+    if kept.len() > retention.cap().saturating_mul(2) {
+        retention.trim(&mut kept);
     }
     true
 }
@@ -40,10 +40,10 @@ pub(super) fn drain<R: DrainRead>(
     wake: Option<platform::Waiter>,
     stop: Arc<AtomicBool>,
     kept: Arc<Mutex<Vec<u8>>>,
-    cap: usize,
+    retention: Retention,
 ) {
     if let Some(wake) = wake
-        && platform::drain(&mut stream, wake, &stop, &kept, cap)
+        && platform::drain(&mut stream, wake, &stop, &kept, retention)
     {
         return;
     }
@@ -55,7 +55,7 @@ pub(super) fn drain<R: DrainRead>(
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(_) => break,
         };
-        if stop.load(Ordering::Relaxed) || !append(&kept, &buf[..n], cap) {
+        if stop.load(Ordering::Relaxed) || !append(&kept, &buf[..n], retention) {
             break;
         }
     }
@@ -68,7 +68,7 @@ pub(super) use platform::{Stopper, channel};
 
 #[cfg(unix)]
 pub(crate) mod unix {
-    use super::{DrainRead, append};
+    use super::{DrainRead, Retention, append};
     use rustix::event::{PollFd, PollFlags, poll};
     use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
     use rustix::io::Errno;
@@ -133,7 +133,7 @@ pub(crate) mod unix {
         wake: Waiter,
         stop: &AtomicBool,
         kept: &Mutex<Vec<u8>>,
-        cap: usize,
+        retention: Retention,
     ) -> bool {
         if !stream.make_nonblocking() {
             return false;
@@ -168,7 +168,7 @@ pub(crate) mod unix {
                 }
                 Err(_) => return true,
             };
-            if stop.load(Ordering::Relaxed) || !append(kept, &buf[..n], cap) {
+            if stop.load(Ordering::Relaxed) || !append(kept, &buf[..n], retention) {
                 return true;
             }
         }
@@ -230,7 +230,7 @@ impl DrainRead for std::io::PipeReader {
 
 #[cfg(not(unix))]
 mod platform {
-    use super::DrainRead;
+    use super::{DrainRead, Retention};
     use std::sync::Mutex;
     use std::sync::atomic::AtomicBool;
 
@@ -253,7 +253,7 @@ mod platform {
         wake: Waiter,
         _stop: &AtomicBool,
         _kept: &Mutex<Vec<u8>>,
-        _cap: usize,
+        _retention: Retention,
     ) -> bool {
         match wake {}
     }
