@@ -23,19 +23,23 @@ export default function Pro() {
       </header>
       <div className="px-5 pt-7 pb-16 sm:px-8 sm:pt-12">
         <main id="main-content" className="mx-auto max-w-6xl outline-none" tabIndex={-1}>
+          <h1 className="max-w-5xl font-display text-[clamp(1.875rem,4vw,3.25rem)] leading-[1.08] font-semibold tracking-tight text-balance">
+            Catch behavior changes in a Rust rewrite
+          </h1>
+          <p className="mt-3 mb-6 max-w-3xl text-base leading-relaxed text-muted sm:mb-8 sm:text-lg">
+            Rust Anything Pro gives your coding agent {proSkills.length} migration skills to find missing tests, verify which code ran and check benchmarks.
+          </p>
           <Pricing />
           <div className="mt-12 grid items-start gap-7 border-t border-line pt-10 lg:grid-cols-[1fr_1.1fr] lg:gap-14">
             <div>
               <h2 className="max-w-md font-display text-3xl leading-tight font-semibold tracking-tight text-balance sm:text-4xl">
-                Catch behavior changes in a Rust rewrite
+                What changes when you switch HTTP clients?
               </h2>
               <p className="mt-4 max-w-xl text-base leading-relaxed text-muted">
-                Give your coding agent crate recommendations, porting recipes and {proSkills.length} migration skills.
-                Find missing test cases, check which backend ran and audit benchmark results before sharing a migration report.
+                Ask Pro for a Rust replacement for Axios. It recommends Reqwest and flags a difference that can change how your app handles a failed request.
               </p>
               <p className="mt-4 max-w-xl leading-relaxed text-muted">
-                For example, Axios and Reqwest handle HTTP errors differently. See which responses change after
-                applying the suggested fix and how to test the result locally.
+                Compare the responses before and after the suggested fix, then run the same check locally.
               </p>
               <div className="mt-5 flex flex-wrap gap-x-6 gap-y-2 text-[15px] font-medium">
                 <a href="#skills" className={link}>Explore all {proSkills.length} skills</a>
