@@ -478,7 +478,10 @@ pub fn markdown(card: &Card) -> String {
 
 /// Text safe inside a Markdown table cell, in or out of backticks.
 fn cell(s: &str) -> String {
-    s.replace('`', "'").replace('|', "\\|")
+    s.replace("\r\n", " ")
+        .replace(['\r', '\n'], " ")
+        .replace('`', "'")
+        .replace('|', "\\|")
 }
 
 fn esc(s: &str) -> String {
@@ -836,6 +839,31 @@ mod tests {
             ),
             "{md}"
         );
+
+        for (reason, escaped) in [
+            ("first\r\nsecond | `third`", "first second \\| 'third'"),
+            ("first\nsecond | `third`", "first second \\| 'third'"),
+            ("first\rsecond | `third`", "first second \\| 'third'"),
+            ("first\r\n\nsecond", "first  second"),
+            (
+                "  first  \tsecond | `third`  ",
+                "  first  \tsecond \\| 'third'  ",
+            ),
+            ("", ""),
+        ] {
+            c.intended[0].reason = reason.into();
+            let md = markdown(&c);
+            let expected = format!("| `dedupe` | `[\"a\\|b\"]` | {escaped} |");
+            assert_eq!(
+                md.lines().find(|line| line.starts_with("| `dedupe` | `[")),
+                Some(expected.as_str()),
+                "{reason:?}"
+            );
+            assert_eq!(
+                serde_json::to_value(&c).unwrap()["intended"][0]["reason"],
+                reason
+            );
+        }
     }
 
     #[test]
