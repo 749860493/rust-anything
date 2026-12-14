@@ -189,7 +189,7 @@ def refresh(pr):
     else:
         tmp = os.path.join(make.WORK, ".c.md")
         with open(tmp, "w", encoding="utf-8") as file:
-            file.write(thanks(login, s, url) + "\\n")
+            file.write(thanks(login, s, url) + "\n")
         run("gh", "pr", "comment", str(pr), "-R", REPO, "-F", tmp)
         os.remove(tmp)
 
