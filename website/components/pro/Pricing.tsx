@@ -44,12 +44,12 @@ function Benefits({ items }: { items: string[] }) {
 export default function Pricing() {
   return (
     <section aria-labelledby="pricing-title" className="group">
-      <div className="flex flex-wrap items-end justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 id="pricing-title" className="font-display text-[clamp(1.5rem,7.8vw,1.875rem)] font-semibold tracking-tight sm:text-5xl">
+          <h2 id="pricing-title" className="font-display text-xl font-semibold tracking-tight sm:text-2xl">
             Rust Anything Pro pricing
-          </h1>
-          <p className="mt-2 text-sm leading-relaxed text-muted">
+          </h2>
+          <p className="mt-1 text-sm leading-relaxed text-muted">
             USD. Paid plans renew until you cancel.
           </p>
         </div>
@@ -73,10 +73,10 @@ export default function Pricing() {
           ))}
         </fieldset>
       </div>
-      <div className="mt-5 overflow-hidden rounded-xl border border-line bg-card sm:mt-7">
+      <div className="mt-4 overflow-hidden rounded-xl border border-line bg-card">
         <div className="grid gap-px bg-line md:grid-cols-3">
           <section aria-labelledby="plan-pro" className={`${plan} shadow-[inset_0_3px_var(--rust)]`}>
-            <h2 id="plan-pro" className="text-xl font-semibold text-rust">Pro</h2>
+            <h3 id="plan-pro" className="text-xl font-semibold text-rust">Pro</h3>
             <Rate rate={PRO} />
             <Benefits items={[
               'One developer license for hosted MCP',
@@ -113,7 +113,7 @@ export default function Pricing() {
             </div>
           </div>
           <section aria-labelledby="plan-team" className={plan}>
-            <h2 id="plan-team" className="text-xl font-semibold">Team</h2>
+            <h3 id="plan-team" className="text-xl font-semibold">Team</h3>
             <Rate rate={TEAM_SEAT} team />
             <Benefits items={[
               'Pro access for each developer',
@@ -129,7 +129,7 @@ export default function Pricing() {
             </a>
           </section>
           <section aria-labelledby="plan-free" className={plan}>
-            <h2 id="plan-free" className="text-xl font-semibold">Free CLI</h2>
+            <h3 id="plan-free" className="text-xl font-semibold">Free CLI</h3>
             <p className="text-sm text-muted">
               <span className={amount}>$0</span> <span className="ms-1">MIT license</span>
             </p>
