@@ -391,18 +391,33 @@ pub(crate) fn spawn_error(cmd: &Command, what: &str, err: std::io::Error) -> any
 }
 
 fn spawn_with(cmd: &mut Command, stdin: Stdio) -> Result<(Child, crate::mcp::Tracked)> {
-    if crate::mcp::cancelled() {
-        bail!("`{}` was not started: the call was cancelled", shown(cmd));
-    }
     cmd.stdin(stdin);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt as _;
         cmd.process_group(0);
     }
-    let child = cmd
-        .spawn()
-        .map_err(|e| spawn_error(cmd, &format!("`{}`", shown(cmd)), e))?;
+    let mut attempt = 0;
+    let child = loop {
+        // Checked before each attempt, not only before the loop: a retry sleeps, and a
+        // cancellation that arrives in that sleep must not be followed by starting the program.
+        if crate::mcp::cancelled() {
+            bail!("`{}` was not started: the call was cancelled", shown(cmd));
+        }
+        match cmd.spawn() {
+            Ok(child) => break child,
+            // `ExecutableFileBusy` is ETXTBSY: the program was written moments ago and a child
+            // forked by some other thread still holds it open for writing — a tool the user has
+            // just installed, or a stand-in script a test wrote and runs at once. That handle
+            // goes when the fork execs or the writer closes it, so a short retry settles it
+            // rather than reporting "Text file busy" for a program that is ready to run.
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempt < 3 => {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) => return Err(spawn_error(cmd, &format!("`{}`", shown(cmd)), e)),
+        }
+    };
     let tracked = crate::mcp::track(child.id());
     Ok((child, tracked))
 }
@@ -1408,5 +1423,40 @@ mod tests {
         assert!(!perm.downcast_ref::<SpawnError>().unwrap().missing);
         let perm_msg = format!("{perm:#}");
         assert!(perm_msg.starts_with("running cargo build"), "{perm_msg}");
+    }
+
+    /// A program written and run at once — a tool the user has just installed, or a stand-in a
+    /// test wrote — answers `execve` with ETXTBSY while any child forked by another thread still
+    /// holds it open for writing. That clears by itself, so the launch is retried instead of
+    /// reporting "Text file busy" for a program that is ready to run.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_held_open_for_writing_is_retried_once() {
+        use std::io::Write as _;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::app::temp_dir("spawn-busy").unwrap();
+        let script = dir.join("just-written");
+        let mut held = std::fs::File::create(&script).unwrap();
+        write!(held, "#!/bin/sh\nprintf 'ran'\n").unwrap();
+        held.flush().unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Released from another thread while the launch is waiting, which is what the fork that
+        // holds the handle does.
+        // Released well inside the first retry's sleep (50 ms), so the second attempt finds the
+        // handle gone even if this thread's own start is late.
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            drop(held);
+        });
+        let mut cmd = std::process::Command::new(&script);
+        let out = output(&mut cmd, std::time::Duration::from_secs(5)).unwrap();
+        release.join().unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "ran",
+            "the program was not run: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
