@@ -2133,6 +2133,7 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                     &options.bench,
                     &function,
                     sizes.as_deref(),
+                    harness::sweep::Input::Mcp,
                 )?)?);
             }
             anyhow::ensure!(sizes.is_none(), "batch_sizes requires batch_sweep");
@@ -2933,6 +2934,92 @@ mod tests {
                 "{tool}: {result}"
             );
         }
+    }
+
+    #[test]
+    fn batch_sweep_rejects_batch_specs_and_blank_names_as_invalid_arguments() {
+        let dir =
+            std::env::temp_dir().join(format!("ra-mcp-batch-sweep-name-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let manifest = r#"{"schema":"rust-anything/bridge@1","root":".","unit":"check.ts","kind":"napi","crate_name":"check-rs","exports":[]}"#;
+        std::fs::write(dir.join(bridge::MANIFEST), manifest).unwrap();
+        let bench = |function: &str| {
+            tool_call(
+                "bench",
+                json!({ "crate": &dir, "batch_sweep": function }),
+            )["structuredContent"]
+                .clone()
+        };
+
+        let copied = bench("hasAt:text");
+        assert_eq!(copied["code"], "invalid_arguments", "{copied}");
+        assert_eq!(copied["retryable"], false, "{copied}");
+        let message = copied["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains(
+                r#"`batch_sweep` must be the function name alone; use "batch_sweep": "hasAt""#
+            ),
+            "{copied}"
+        );
+        assert!(!message.contains("--batch"), "{copied}");
+
+        let escaped_name = "has\n\"At";
+        let escaped = bench(&format!("{escaped_name}:text"));
+        assert_eq!(escaped["code"], "invalid_arguments", "{escaped}");
+        assert_eq!(escaped["retryable"], false, "{escaped}");
+        let message = escaped["message"].as_str().unwrap_or_default();
+        assert!(!message.contains('\n'), "{escaped}");
+        assert!(
+            message.contains(&format!(
+                r#"use "batch_sweep": {}"#,
+                serde_json::to_string(escaped_name).unwrap()
+            )),
+            "{escaped}"
+        );
+
+        for blank in [":text", "", " \t "] {
+            let refused = bench(blank);
+            assert_eq!(refused["code"], "invalid_arguments", "{blank:?}: {refused}");
+            assert_eq!(refused["retryable"], false, "{blank:?}: {refused}");
+            assert_eq!(
+                refused["message"], "`batch_sweep` must be a non-empty function name",
+                "{blank:?}: {refused}"
+            );
+            assert!(
+                !refused["message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("--batch"),
+                "{blank:?}: {refused}"
+            );
+        }
+
+        let missing = bench("hasAt");
+        assert_eq!(missing["code"], "failed", "{missing}");
+        let message = missing["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains("no generated batch for `hasAt`. Add one with `rust-anything refresh"),
+            "{missing}"
+        );
+        assert!(
+            message.contains("--batch hasAt:<parameter>` and rebuild"),
+            "{missing}"
+        );
+
+        let padded = bench(" hasAt ");
+        assert_eq!(padded["code"], "failed", "{padded}");
+        let message = padded["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains("no generated batch for `hasAt`. Add one with `rust-anything refresh"),
+            "{padded}"
+        );
+        assert!(
+            message.contains("--batch hasAt:<parameter>` and rebuild"),
+            "{padded}"
+        );
+        assert!(!message.contains("` hasAt `"), "{padded}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

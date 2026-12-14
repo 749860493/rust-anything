@@ -43,6 +43,38 @@ pub struct Report {
     pub timings: Timings,
 }
 
+#[derive(Clone, Copy)]
+pub enum Input {
+    Cli,
+    Mcp,
+}
+
+pub fn validate_function(function: &str, input: Input) -> Result<()> {
+    let name = function
+        .split_once(':')
+        .map_or(function, |(name, _)| name)
+        .trim();
+    if name.is_empty() {
+        anyhow::bail!(match input {
+            Input::Cli => "--batch-sweep needs a non-empty function name",
+            Input::Mcp => "`batch_sweep` must be a non-empty function name",
+        });
+    }
+    if function.contains(':') {
+        anyhow::bail!(match input {
+            Input::Cli => format!(
+                "batch sweep takes the function name alone; use --batch-sweep {}",
+                crate::app::cli_arg(name)
+            ),
+            Input::Mcp => format!(
+                "`batch_sweep` must be the function name alone; use \"batch_sweep\": {}",
+                serde_json::to_string(name)?
+            ),
+        });
+    }
+    Ok(())
+}
+
 impl Report {
     pub fn lines(&self) -> Vec<String> {
         let t = &self.timings;
@@ -90,7 +122,14 @@ fn sizes(list: Option<&str>) -> Result<Vec<usize>> {
     Ok(sizes)
 }
 
-pub fn run(opts: &BenchOptions, function: &str, list: Option<&str>) -> Result<Report> {
+pub fn run(
+    opts: &BenchOptions,
+    function: &str,
+    list: Option<&str>,
+    input: Input,
+) -> Result<Report> {
+    validate_function(function, input)?;
+    let function = function.trim();
     let sizes = sizes(list)?;
     ensure!(
         (1..=10000).contains(&opts.min_ms),
