@@ -1758,9 +1758,22 @@ fn mutation(lang: Lang, params: &[&str], code: &str, rest_copy: bool) -> Option<
         (Lang::Java, "Arrays.sort("),
         (Lang::Java, "Arrays.fill("),
         (Lang::Java, "Arrays.setAll("),
+        (Lang::Java, "Arrays.parallelSort("),
+        (Lang::Java, "Arrays.parallelSetAll("),
+        (Lang::Java, "Arrays.parallelPrefix("),
+        (Lang::Java, "Collections.rotate("),
         (Lang::Kotlin, "Collections.sort("),
         (Lang::Kotlin, "Collections.reverse("),
         (Lang::Kotlin, "Collections.shuffle("),
+        (Lang::Kotlin, "Collections.swap("),
+        (Lang::Kotlin, "Collections.fill("),
+        (Lang::Kotlin, "Arrays.sort("),
+        (Lang::Kotlin, "Arrays.fill("),
+        (Lang::Kotlin, "Arrays.setAll("),
+        (Lang::Kotlin, "Arrays.parallelSort("),
+        (Lang::Kotlin, "Arrays.parallelSetAll("),
+        (Lang::Kotlin, "Arrays.parallelPrefix("),
+        (Lang::Kotlin, "Collections.rotate("),
         (Lang::Go, "sort.Ints("),
         (Lang::Go, "sort.Strings("),
         (Lang::Go, "sort.Float64s("),
@@ -2988,6 +3001,47 @@ mod tests {
             assert!(
                 why.as_deref().is_some_and(|w| w.contains("mutates")),
                 "{lang:?} {code}: {why:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn kotlin_java_util_array_and_collection_helpers_mutate_parameters() {
+        // Kotlin calls the same java.util helpers as Java, and they sort or fill in place.
+        for code in [
+            "fun f(xs: IntArray): Int { Arrays.sort(xs); return 1 }",
+            "fun f(xs: IntArray): Int { java.util.Arrays.sort(xs); return 1 }",
+            "fun f(xs: IntArray): Int { Arrays.fill(xs, 0); return 1 }",
+            "fun f(xs: IntArray): Int { Arrays.setAll(xs) { it }; return 1 }",
+            "fun f(xs: IntArray): Int { Arrays.parallelSort(xs); return 1 }",
+            "fun f(xs: IntArray): Int { Arrays.parallelSetAll(xs) { it }; return 1 }",
+            "fun f(xs: IntArray): Int { Arrays.parallelPrefix(xs) { a, b -> a + b }; return 1 }",
+            "fun f(xs: MutableList<Int>): Int { Collections.swap(xs, 0, 1); return 1 }",
+            "fun f(xs: MutableList<Int>): Int { Collections.fill(xs, 0); return 1 }",
+            "fun f(xs: MutableList<Int>): Int { Collections.rotate(xs, 1); return 1 }",
+        ] {
+            let why = reason(Lang::Kotlin, &["xs"], code);
+            assert!(
+                why.as_deref().is_some_and(|w| w.contains("mutates")),
+                "{code}: {why:?}"
+            );
+        }
+        let code = "fun f(xs: IntArray): Int { com.acme.Arrays.sort(xs); return 1 }";
+        assert_eq!(reason(Lang::Kotlin, &["xs"], code), None, "{code}");
+    }
+
+    #[test]
+    fn java_parallel_array_helpers_and_rotate_mutate_parameters() {
+        for code in [
+            "int f(int[] xs) { Arrays.parallelSort(xs); return 1; }",
+            "int f(int[] xs) { Arrays.parallelSetAll(xs, i -> i); return 1; }",
+            "int f(int[] xs) { Arrays.parallelPrefix(xs, Integer::sum); return 1; }",
+            "int f(List<Integer> xs) { Collections.rotate(xs, 1); return 1; }",
+        ] {
+            let why = reason(Lang::Java, &["xs"], code);
+            assert!(
+                why.as_deref().is_some_and(|w| w.contains("mutates")),
+                "{code}: {why:?}"
             );
         }
     }
