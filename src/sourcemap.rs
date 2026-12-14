@@ -172,8 +172,15 @@ impl SourceMap {
     pub fn changed(&self, index: usize) -> Option<bool> {
         let embedded = self.contents.get(index)?.as_deref()?;
         let file = self.sources.get(index)?.as_ref()?;
-        let now = std::fs::read_to_string(file).ok()?;
-        Some(now != embedded)
+        // Read as strict UTF-8, a source a Windows editor saved as UTF-16 gave `None` —
+        // "cannot tell" — so a file edited since the build was never named; and a UTF-8 source
+        // that carries a byte-order mark read as changed against text the compiler stored
+        // without it. `read_source` decodes the first and `without_bom` settles the second.
+        let (now, lossy) = crate::analyze::read_source(file)?;
+        if lossy {
+            return None;
+        }
+        Some(crate::lang::without_bom(&now) != crate::lang::without_bom(embedded))
     }
 }
 
@@ -581,5 +588,49 @@ mod tests {
             PathBuf::from("../../a.ts")
         );
         assert_eq!(normalize(Path::new("/../a.ts")), PathBuf::from("/a.ts"));
+    }
+    /// A source a Windows editor saved as UTF-16 with a byte-order mark, edited after the build.
+    /// Read as strict UTF-8 it gave `None` — no answer — so the file was never named as changed
+    /// and `profile` printed the lines of the version that ran as if they were the source's.
+    #[test]
+    fn an_edited_source_saved_as_utf16_is_reported_as_changed() {
+        let dir = crate::app::temp_dir("sourcemap-utf16").unwrap();
+        std::fs::create_dir_all(dir.join("dist")).unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("dist/a.js"),
+            "exports.a = 1;\n//# sourceMappingURL=a.js.map\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("dist/a.js.map"),
+            r#"{"version":3,"sources":["../src/a.ts"],"sourcesContent":["export const a = 1;\n"],"mappings":"AAAA"}"#,
+        )
+        .unwrap();
+        let utf16 = |text: &str| {
+            let mut bytes = vec![0xff, 0xfe];
+            for unit in text.encode_utf16() {
+                bytes.extend_from_slice(&unit.to_le_bytes());
+            }
+            bytes
+        };
+        std::fs::write(dir.join("src/a.ts"), utf16("export const a = 1;\n")).unwrap();
+        let map = SourceMap::for_script(&dir.join("dist/a.js"))
+            .unwrap()
+            .unwrap();
+        let unchanged = map.changed(0);
+        std::fs::write(dir.join("src/a.ts"), utf16("export const a = 2;\n")).unwrap();
+        let changed = map.changed(0);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            unchanged,
+            Some(false),
+            "the text the map embeds, saved as UTF-16"
+        );
+        assert_eq!(
+            changed,
+            Some(true),
+            "the source is no longer what was built"
+        );
     }
 }
