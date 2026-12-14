@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Java and Kotlin clock/random scans no longer mistake a project class written with its
+  package in full, such as `com.acme.Random` or `com.acme.Collections.shuffle(xs)`, for the
+  JDK helper of the same name.
 - `coverage`, `confidence`, `next`, `mutate`, `contract` and `app inspect` now describe
   their `--json` output in CLI help and the website reference.
 - Fixed `bench --batch-sweep` accepting batch specifications and printing invalid
