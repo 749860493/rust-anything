@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fixed `bridge` porting Python functions that read the locale
+  (`locale.getlocale()` and others) or the time zone (`time.tzname`,
+  `time.timezone`). They now stay in Python (#2364 by @cykaan).
 - Fixed `bench --batch-sweep` rejecting matching boolean results from generated
   N-API batches. The sweep now reads bytes 0 and 1 as false and true.
 
