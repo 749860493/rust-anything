@@ -623,3 +623,48 @@ fn a_workload_that_is_not_node_names_the_lang_flag() {
         "{stderr}"
     );
 }
+
+#[test]
+fn profile_python_thread_pool_marks_stdlib_subpackage_blocking_and_handoff() {
+    let py = python_bin().expect("Python 3 is required for profiling integration tests");
+    let tmp = TempDir::new("profile-py-threadpool");
+    std::fs::write(
+        tmp.path().join("app.py"),
+        r#"from concurrent.futures import ThreadPoolExecutor
+import time
+
+def worker(x: int) -> int:
+    time.sleep(0.06)
+    return x * 2
+
+def dispatch() -> int:
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futs = [pool.submit(worker, i) for i in range(4)]
+        total = 0
+        for f in futs:
+            total += f.result()
+        return total
+
+assert dispatch() == 12
+"#,
+    )
+    .unwrap();
+
+    let _guard = PROFILE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let cmd = vec![py.to_string(), "app.py".to_string()];
+    let report = profile::profile(tmp.path(), &cmd, None).unwrap();
+    let dispatch = report
+        .hot
+        .iter()
+        .find(|h| h.name == "dispatch" && h.file == "app.py")
+        .unwrap_or_else(|| panic!("expected dispatch in hot list: {:#?}", report.hot));
+    assert!(
+        dispatch.mostly_waits()
+            || dispatch
+                .advice
+                .contains("handing work to threads or a pool"),
+        "expected dispatch using ThreadPoolExecutor to be marked waiting or handing off work (child_pct={:?}, advice={:?})",
+        dispatch.child_pct,
+        dispatch.advice
+    );
+}
