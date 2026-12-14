@@ -572,6 +572,16 @@ fn dotted_reference(node: Node, source: &str) -> Option<String> {
 /// it was imported as. The import itself, an attribute that is only called `environ`
 /// (`request.environ`) and a keyword's label, in a call or a `case` pattern, are not uses.
 fn reads_process_value(node: Node, source: &str, aliases: &HashMap<String, String>) -> bool {
+    // Each value above is a module and a member. Replacing the first
+    // segment with an alias cannot shorten a longer chain. We still visit
+    // the object below, so os.environ.get and (sys.argv).copy are covered.
+    if node.kind() == "attribute"
+        && node
+            .child_by_field_name("object")
+            .is_some_and(|obj| unwrap_parens(obj).kind() != "identifier")
+    {
+        return false;
+    }
     if !dotted_reference(node, source)
         .is_some_and(|name| READ_AS_VALUE.contains(&resolve_alias(&name, aliases).as_str()))
     {
@@ -3090,19 +3100,17 @@ fn walk_imported_uses(
                     }
                     continue;
                 }
-                _ if node.parent().is_some_and(|parent| {
-                    !matches!(node.kind(), "attribute" | "subscript")
-                        && match parent.kind() {
-                            "assignment" | "augmented_assignment" | "for_statement" => {
-                                parent.child_by_field_name("left") == Some(node)
-                            }
-                            "named_expression" => parent.child_by_field_name("name") == Some(node),
-                            "as_pattern" | "with_item" => {
-                                parent.child_by_field_name("alias") == Some(node)
-                            }
-                            _ => false,
+                _ if !matches!(node.kind(), "attribute" | "subscript")
+                    && node.parent().is_some_and(|parent| match parent.kind() {
+                        "assignment" | "augmented_assignment" | "for_statement" => {
+                            parent.child_by_field_name("left") == Some(node)
                         }
-                }) =>
+                        "named_expression" => parent.child_by_field_name("name") == Some(node),
+                        "as_pattern" | "with_item" => {
+                            parent.child_by_field_name("alias") == Some(node)
+                        }
+                        _ => false,
+                    }) =>
                 {
                     let parent = node.parent().unwrap();
                     let with_item = if parent.kind() == "with_item" {
@@ -3162,7 +3170,9 @@ fn walk_imported_uses(
                     stack.extend(work.into_iter().rev());
                     continue;
                 }
-                "attribute" | "identifier" if reads_process_value(node, source, &aliases) => {
+                "attribute" | "identifier"
+                    if !bindings_only && reads_process_value(node, source, &aliases) =>
+                {
                     visit(
                         node,
                         resolve_alias(&dotted_reference(node, source).unwrap(), &aliases),
@@ -3194,6 +3204,15 @@ fn walk_imported_uses(
                     }
                 }
                 _ => {}
+            }
+            // Only the object is evaluated. A member label cannot bind a
+            // name or read a separate process value. Avoid a parent lookup
+            // for every label in a long attribute chain.
+            if node.kind() == "attribute"
+                && let Some(obj) = node.child_by_field_name("object")
+            {
+                stack.push(ImportedUseWork::Visit(obj));
+                continue;
             }
             stack.extend(
                 named_children(node)
