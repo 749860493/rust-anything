@@ -118,7 +118,24 @@ fn selftest_catches_what_it_claims_and_names_what_it_does_not() {
             },
             "{language}"
         );
-        assert_eq!(by("includes-the-recording"), "gate: literals, runtime");
+        // This port embeds cases.jsonl with include_str!. Replacing the recording for
+        // held-out inputs can also make the library stale, depending on timestamp
+        // resolution. Require both original checks and only allow that extra refusal.
+        let embedded = row(&report, language, "includes-the-recording");
+        let stale = embedded["detail"]
+            .as_str()
+            .and_then(|detail| detail.split_once("held-out:"))
+            .is_some_and(|(_, reason)| reason.contains("is older than the crate's sources"));
+        let expected = if stale {
+            "gate: literals, runtime, held-out"
+        } else {
+            "gate: literals, runtime"
+        };
+        assert_eq!(
+            by("includes-the-recording"),
+            expected,
+            "{language}: {embedded:#}"
+        );
         assert_eq!(by("raise-tolerance"), "gate: recording");
         for id in ["delete-recorded-from", "delete-cases"] {
             assert_eq!(by(id), "gate: recording, held-out", "{language}: {id}");
