@@ -988,9 +988,14 @@ pub fn blank(lang: Lang, code: &str) -> String {
             };
             let open = i + usize::from(here_string) + hashes;
             let c = b[open];
+            let csharp_verbatim = lang == Lang::Csharp
+                && c == b'"'
+                && ((open >= 1 && b[open - 1] == b'@')
+                    || (open >= 2 && b[open - 2] == b'@' && b[open - 1] == b'$'));
+            let go_raw = lang == Lang::Go && c == b'`';
             // Python and Swift/Kotlin triple quotes run to the matching triple.
             let triple = [c; 3];
-            let long = b[open..].starts_with(&triple) && c != b'`';
+            let long = b[open..].starts_with(&triple) && c != b'`' && !csharp_verbatim;
             let quote_len = if long { 3 } else { 1 };
             let mut j = open + quote_len;
             // Code inside an interpolation (`"${System.getenv("HOME")}"`, `f"{os.environ['X']}"`)
@@ -1012,17 +1017,25 @@ pub fn blank(lang: Lang, code: &str) -> String {
                 if here_string {
                     j += 1;
                     continue;
+                } else if csharp_verbatim && b[j] == b'"' && b.get(j + 1) == Some(&b'"') {
+                    j += 2;
+                    continue;
                 } else if long {
                     if b[j..].starts_with(&triple) && hashes_at(j + 3) {
                         break;
                     }
-                } else if b[j] == b'\n' && c != b'`' {
+                } else if b[j] == b'\n' && c != b'`' && !csharp_verbatim {
                     // An unterminated quote (an apostrophe in a comment-like text): stop at the line.
                     break;
                 } else if b[j] == c && hashes_at(j + 1) {
                     break;
                 }
-                if b[j] == b'\\' && lang != Lang::Powershell && hashes_at(j + 1) {
+                if b[j] == b'\\'
+                    && lang != Lang::Powershell
+                    && !go_raw
+                    && !csharp_verbatim
+                    && hashes_at(j + 1)
+                {
                     j += 1 + hashes;
                 }
                 j += 1;
@@ -6797,5 +6810,51 @@ end
         assert_eq!(function_reason(Lang::Ts, &["process"], code), None);
         assert!(function_reason(Lang::Ts, &["other"], "return process.argv0").is_some());
         assert!(function_reason(Lang::Ts, &["process"], "return os.hostname()").is_some());
+    }
+
+    #[test]
+    fn go_raw_string_ending_with_backslash_does_not_swallow_following_effects() {
+        let code = "func f(s string) string {\n\tif strings.HasSuffix(s, `\\`) {\n\t\treturn os.Getenv(\"HOME\")\n\t}\n\treturn s\n}";
+        assert!(
+            function_reason(Lang::Go, &["s"], code).is_some(),
+            "os.Getenv after Go raw string ending with backslash must be detected"
+        );
+    }
+
+    #[test]
+    fn csharp_verbatim_strings_handle_trailing_backslash_multiline_and_doubled_quotes() {
+        let trailing_bs =
+            r#"string F() { var p = @"C:\"; return Environment.GetEnvironmentVariable("HOME"); }"#;
+        assert!(
+            function_reason(Lang::Csharp, &[], trailing_bs).is_some(),
+            "Environment.GetEnvironmentVariable after @\"C:\\\" must be detected"
+        );
+
+        let multiline = "string F() {\n    var s = @\"line1\nEnvironment.GetEnvironmentVariable(\\\"HOME\\\")\nline3\";\n    return s;\n}";
+        assert_eq!(
+            function_reason(Lang::Csharp, &[], multiline),
+            None,
+            "effect mention inside multiline C# verbatim string must be blanked"
+        );
+
+        let doubled_quotes = "string F() {\n    var s = @\"say \"\"Environment.GetEnvironmentVariable(\\\"HOME\\\")\"\" ok\";\n    return s;\n}";
+        assert_eq!(
+            function_reason(Lang::Csharp, &[], doubled_quotes),
+            None,
+            "doubled quotes inside C# verbatim string must not close it early"
+        );
+
+        let interpolated = r#"string F() { var p = @$"C:\{Environment.GetEnvironmentVariable("HOME")}\"; return p; }"#;
+        assert!(
+            function_reason(Lang::Csharp, &[], interpolated).is_some(),
+            "interpolation inside @$\"...\" must remain visible"
+        );
+
+        let interp_trailing =
+            r#"string F() { var p = $@"C:\"; return Environment.GetEnvironmentVariable("HOME"); }"#;
+        assert!(
+            function_reason(Lang::Csharp, &[], interp_trailing).is_some(),
+            "effect after $@\"C:\\\" must be detected"
+        );
     }
 }
