@@ -627,6 +627,8 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
     };
     let root = tree.root_node();
     facts.parse_errors = usize::from(root.has_error());
+    let dictionaries = module_dictionary_names(root, source);
+    let mut dictionary_bindings = HashMap::new();
     let add = |facts: &mut FileFacts, risk: Risk, node: Node| {
         facts
             .risks
@@ -897,20 +899,234 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
             }
         }
         "assignment" => {
-            // `Class.method = ...`, `module.attr = ...`: rewriting code at runtime.
-            let left = node
-                .child_by_field_name("left")
-                .map_or("", |l| text(l, source));
-            if left.contains('.')
-                && !left.starts_with("self.")
-                && left.chars().next().is_some_and(char::is_uppercase)
-            {
-                add(&mut facts, Risk::Monkeypatching, node);
+            for risk in assignment_risks(node, source, &dictionaries, &mut dictionary_bindings) {
+                add(&mut facts, risk, node);
             }
         }
         _ => {}
     });
     facts
+}
+
+/// Direct module bindings initialized with dictionary literals.
+fn module_dictionary_names<'s>(root: Node, source: &'s str) -> BTreeSet<&'s str> {
+    let mut dictionaries = BTreeSet::new();
+    syntax::walk(root, |node| {
+        if node.kind() != "assignment" || !at_module_level(node, root) {
+            return;
+        }
+        let (Some(left), Some(mut right)) = (
+            node.child_by_field_name("left"),
+            node.child_by_field_name("right"),
+        ) else {
+            return;
+        };
+        right = unwrap_parens(right);
+        while right.kind() == "assignment" {
+            let Some(value) = right.child_by_field_name("right") else {
+                return;
+            };
+            right = unwrap_parens(value);
+        }
+        if left.kind() == "identifier" && right.kind() == "dictionary" {
+            dictionaries.insert(text(left, source));
+        }
+    });
+    dictionaries
+}
+
+fn assignment_risks<'s>(
+    node: Node,
+    source: &'s str,
+    dictionaries: &BTreeSet<&str>,
+    bindings: &mut HashMap<(usize, &'s str), Option<usize>>,
+) -> Vec<Risk> {
+    let mut risks = Vec::new();
+    let Some(left) = node.child_by_field_name("left") else {
+        return risks;
+    };
+    // `Class.method = ...`, `module.attr = ...`: rewriting code at runtime.
+    let written = text(left, source);
+    if written.contains('.')
+        && !written.starts_with("self.")
+        && written.chars().next().is_some_and(char::is_uppercase)
+    {
+        risks.push(Risk::Monkeypatching);
+    }
+    if writes_module_dictionary(left, source, dictionaries, bindings) {
+        risks.push(Risk::SharedState);
+    }
+    risks
+}
+
+/// A direct subscript write whose base resolves to a module dictionary binding.
+fn writes_module_dictionary<'s>(
+    target: Node,
+    source: &'s str,
+    dictionaries: &BTreeSet<&str>,
+    bindings: &mut HashMap<(usize, &'s str), Option<usize>>,
+) -> bool {
+    let target = unwrap_parens(target);
+    if matches!(
+        target.kind(),
+        "pattern_list" | "tuple_pattern" | "list_pattern"
+    ) {
+        return named_children(target)
+            .into_iter()
+            .any(|target| writes_module_dictionary(target, source, dictionaries, bindings));
+    }
+    if target.kind() != "subscript" {
+        return false;
+    }
+    let Some(value) = target.child_by_field_name("value") else {
+        return false;
+    };
+    let value = unwrap_parens(value);
+    let name = text(value, source);
+    if value.kind() != "identifier" || !dictionaries.contains(name) {
+        return false;
+    }
+    std::iter::successors(target.parent(), |node| node.parent())
+        .filter(|scope| matches!(scope.kind(), "function_definition" | "class_definition"))
+        .enumerate()
+        .filter(|(depth, scope)| *depth == 0 || scope.kind() == "function_definition")
+        .all(|(_, scope)| {
+            if scope.kind() == "class_definition" {
+                return !class_name_is_bound(scope, target, name, source);
+            }
+            bindings
+                .entry((scope.id(), name))
+                .or_insert_with(|| scope_first_binding(scope, name, source))
+                .is_none()
+        })
+}
+
+fn class_name_is_bound(scope: Node, target: Node, name: &str, source: &str) -> bool {
+    let Some(body) = scope.child_by_field_name("body") else {
+        return false;
+    };
+    let mut bound = false;
+    let mut stack = vec![body];
+    while let Some(node) = stack.pop() {
+        if node.start_byte() >= target.start_byte() {
+            continue;
+        }
+        if node.kind() == "assignment" && node.child_by_field_name("right").is_none() {
+            continue;
+        }
+        if node_binding_position(node, name, source)
+            .is_some_and(|position| position <= target.start_byte())
+        {
+            bound = node.kind() != "delete_statement";
+        }
+        stack.extend(scope_binding_children(node).into_iter().rev());
+    }
+    bound
+}
+
+fn scope_first_binding(scope: Node, name: &str, source: &str) -> Option<usize> {
+    let mut bound = Vec::new();
+    if let Some(parameters) = scope.child_by_field_name("parameters") {
+        for param in named_children(parameters) {
+            let target = param
+                .child_by_field_name("name")
+                .or_else(|| param.named_child(0))
+                .unwrap_or(param);
+            target_names(target, source, &mut bound);
+        }
+    }
+    if bound.iter().any(|bound| bound == name) {
+        return Some(0);
+    }
+    let body = scope.child_by_field_name("body")?;
+    let mut first = None;
+    let mut stack = vec![body];
+    while let Some(node) = stack.pop() {
+        if let Some(position) = node_binding_position(node, name, source) {
+            first = Some(first.map_or(position, |first: usize| first.min(position)));
+        }
+        stack.extend(scope_binding_children(node));
+    }
+    first
+}
+
+fn scope_binding_children(node: Node) -> Vec<Node> {
+    match node.kind() {
+        "function_definition" | "lambda" => node
+            .child_by_field_name("parameters")
+            .into_iter()
+            .flat_map(named_children)
+            .filter_map(|param| param.child_by_field_name("value"))
+            .collect(),
+        "class_definition" | "case_pattern" => Vec::new(),
+        _ => named_children(node),
+    }
+}
+
+fn node_binding_position(node: Node, name: &str, source: &str) -> Option<usize> {
+    let target = match node.kind() {
+        "assignment" | "augmented_assignment" | "for_statement" => node.child_by_field_name("left"),
+        "named_expression" | "function_definition" | "class_definition" => {
+            node.child_by_field_name("name")
+        }
+        "as_pattern" | "with_item" => node.child_by_field_name("alias"),
+        "import_statement" | "import_from_statement" => {
+            let mut cursor = node.walk();
+            return node
+                .children_by_field_name("name", &mut cursor)
+                .any(|target| {
+                    let local = target.child_by_field_name("alias").unwrap_or(target);
+                    text(local, source).split('.').next() == Some(name)
+                })
+                .then(|| node.end_byte());
+        }
+        "case_pattern" => {
+            return pattern_binds_name(node, name, source).then(|| node.end_byte());
+        }
+        "delete_statement" => Some(node),
+        _ => None,
+    };
+    target
+        .filter(|target| binding_target_contains(*target, name, source))
+        .map(|target| target.end_byte())
+}
+
+fn pattern_binds_name(pattern: Node, name: &str, source: &str) -> bool {
+    let children = named_children(pattern);
+    match pattern.kind() {
+        "identifier" => text(pattern, source) == name,
+        "dotted_name" => children.len() == 1 && text(pattern, source) == name,
+        "class_pattern" | "keyword_pattern" => children
+            .into_iter()
+            .skip(1)
+            .any(|child| pattern_binds_name(child, name, source)),
+        "dict_pattern" => {
+            let mut cursor = pattern.walk();
+            pattern
+                .children_by_field_name("value", &mut cursor)
+                .chain(
+                    children
+                        .into_iter()
+                        .filter(|child| child.kind() == "splat_pattern"),
+                )
+                .any(|child| pattern_binds_name(child, name, source))
+        }
+        "case_pattern" | "as_pattern" | "list_pattern" | "tuple_pattern" | "union_pattern"
+        | "splat_pattern" => children
+            .into_iter()
+            .any(|child| pattern_binds_name(child, name, source)),
+        _ => false,
+    }
+}
+
+fn binding_target_contains(target: Node, name: &str, source: &str) -> bool {
+    match target.kind() {
+        "identifier" => text(target, source) == name,
+        "attribute" | "subscript" => false,
+        _ => named_children(target)
+            .into_iter()
+            .any(|child| binding_target_contains(child, name, source)),
+    }
 }
 
 /// Where a Python import points.
@@ -6479,6 +6695,251 @@ def nested_shadow() -> str:
         assert_eq!(shared, [6, 8, 13, 18]);
         let shadow = "from sys import argv\ndef f(argv: list[str]) -> str: return argv[0]\n";
         assert!(!scan(shadow).risks.contains_key(&Risk::SharedState));
+    }
+
+    #[test]
+    fn module_dictionary_subscript_writes_are_shared_state() {
+        for (source, expected) in [
+            ("REGISTRY: dict[str, str] = {}\n", &[][..]),
+            (
+                "REGISTRY: dict[str, str] = {}\ndef lookup(key: str) -> str:\n    return REGISTRY[key]\n",
+                &[][..],
+            ),
+            (
+                "REGISTRY: dict[str, str] = {}\ndef remember(REGISTRY: dict[str, str], key: str, value: str) -> str:\n    REGISTRY[key] = value\n    return key.upper()\n",
+                &[][..],
+            ),
+            (
+                "REGISTRY: dict[str, str] = {}\ndef remember(key: str, value: str) -> str:\n    REGISTRY: dict[str, str] = {}\n    REGISTRY[key] = value\n    return key.upper()\n",
+                &[][..],
+            ),
+            (
+                "REGISTRY: dict[str, str] = {}\ndef remember(key: str, value: str) -> str:\n    REGISTRY[key] = value\n    REGISTRY = {}\n    return key.upper()\n",
+                &[][..],
+            ),
+            (
+                "REGISTRY: dict[str, str] = {}\ndef outer(REGISTRY: dict[str, str]):\n    def remember(key: str, value: str) -> str:\n        REGISTRY[key] = value\n        return key.upper()\n    return remember\n",
+                &[][..],
+            ),
+            (
+                "REGISTRY: dict[str, str] = {}\ndef outer():\n    REGISTRY = {}\n    def remember(key: str, value: str) -> str:\n        REGISTRY[key] = value\n        return key.upper()\n    return remember\n",
+                &[][..],
+            ),
+            (
+                "REGISTRY = {}\ndef remember(key: str, value: str) -> str:\n    REGISTRY, other = {}, {}\n    REGISTRY[key] = value\n    return key.upper()\n",
+                &[][..],
+            ),
+            (
+                "REGISTRY = {}\ndef remember(key: str, value: str) -> str:\n    for REGISTRY in [{}]:\n        REGISTRY[key] = value\n    return key.upper()\n",
+                &[][..],
+            ),
+            (
+                "REGISTRY = {}\ndef remember(key: str, value: str) -> str:\n    from elsewhere import registry as REGISTRY\n    REGISTRY[key] = value\n    return key.upper()\n",
+                &[][..],
+            ),
+            (
+                "REGISTRY = {}\nclass Local:\n    REGISTRY = {}\n    REGISTRY['key'] = 'value'\n",
+                &[][..],
+            ),
+            (
+                "def remember(key: str, value: str) -> str:\n    REGISTRY = {}\n    REGISTRY[key] = value\n    return key.upper()\n",
+                &[][..],
+            ),
+            (
+                "COUNT = 0\ndef increment() -> int:\n    global COUNT\n    COUNT += 1\n    return COUNT\n",
+                &[3][..],
+            ),
+            (
+                "REGISTRY: dict[str, str] = {}\ndef remember(key: str, value: str) -> str:\n    REGISTRY[key] = value\n    return key.upper()\n",
+                &[3][..],
+            ),
+            (
+                "REGISTRY = {}\ndef remember(key: str, value: str) -> str:\n    REGISTRY[key] = value\n    REGISTRY[value] = key\n    return key.upper()\n",
+                &[3, 4][..],
+            ),
+            (
+                "REGISTRY: dict[str, str] = {}\ndef outer():\n    def remember(key: str, value: str) -> str:\n        REGISTRY[key] = value\n        return key.upper()\n    return remember\n",
+                &[4][..],
+            ),
+            (
+                "REGISTRY = {}\nclass Local:\n    REGISTRY = {}\n    def remember(self, key: str, value: str) -> str:\n        REGISTRY[key] = value\n        return key.upper()\n",
+                &[5][..],
+            ),
+        ] {
+            let facts = scan(source);
+            assert_eq!(facts.parse_errors, 0, "{source}");
+            assert_eq!(
+                facts
+                    .risks
+                    .get(&Risk::SharedState)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default(),
+                expected,
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn module_dictionary_match_captures_are_function_local() {
+        for (pattern, shared) in [
+            ("REGISTRY", false),
+            ("[REGISTRY]", false),
+            ("{'key': REGISTRY}", false),
+            ("{} as REGISTRY", false),
+            ("Box(REGISTRY)", false),
+            ("Kind.REGISTRY", true),
+            ("REGISTRY()", true),
+            ("Box(REGISTRY=other)", true),
+        ] {
+            let source = format!(
+                "REGISTRY = {{}}\ndef remember(value):\n    match value:\n        case {pattern}:\n            REGISTRY['key'] = 1\n"
+            );
+            let facts = scan(&source);
+            assert_eq!(facts.parse_errors, 0, "{source}");
+            assert_eq!(
+                facts.risks.get(&Risk::SharedState).map(Vec::as_slice),
+                shared.then_some(&[5][..]),
+                "{source}"
+            );
+        }
+        let source = "REGISTRY = {}\ndef remember(value):\n    REGISTRY['key'] = 1\n    match value:\n        case REGISTRY:\n            pass\n";
+        assert!(!scan(source).risks.contains_key(&Risk::SharedState));
+    }
+
+    #[test]
+    fn module_dictionary_class_bindings_follow_statement_order() {
+        let source = "REGISTRY = {}\nclass Local:\n    REGISTRY['before'] = 1\n    REGISTRY = {}\n    REGISTRY['after'] = 2\n    def remember(self):\n        REGISTRY['method'] = 3\n";
+        let facts = scan(source);
+        assert_eq!(facts.parse_errors, 0);
+        assert_eq!(
+            facts.risks.get(&Risk::SharedState).map(Vec::as_slice),
+            Some(&[3, 7][..])
+        );
+    }
+
+    #[test]
+    fn module_dictionary_direct_binding_regressions() {
+        let mut failures = Vec::new();
+        for (name, source, expected) in [
+            (
+                "relative import",
+                "REGISTRY = {}\ndef remember():\n    from .other import REGISTRY\n    REGISTRY['key'] = 1\n",
+                &[][..],
+            ),
+            (
+                "aliased relative import",
+                "REGISTRY = {}\ndef remember():\n    from .other import registry as REGISTRY\n    REGISTRY['key'] = 1\n",
+                &[][..],
+            ),
+            (
+                "import module is not a target",
+                "REGISTRY = {}\ndef remember():\n    from .REGISTRY import other\n    REGISTRY['key'] = 1\n",
+                &[4][..],
+            ),
+            (
+                "import original is not a target",
+                "REGISTRY = {}\ndef remember():\n    from .other import REGISTRY as other\n    REGISTRY['key'] = 1\n",
+                &[4][..],
+            ),
+            (
+                "parenthesized dictionary",
+                "REGISTRY = {}\ndef remember():\n    ((REGISTRY))['key'] = 1\n",
+                &[3][..],
+            ),
+            (
+                "tuple target",
+                "REGISTRY = {}\ndef remember():\n    REGISTRY['key'], other = 1, 2\n",
+                &[3][..],
+            ),
+            (
+                "nested unpacking target",
+                "REGISTRY = {}\ndef remember():\n    [other, ((REGISTRY)['key'], last)] = [1, (2, 3)]\n",
+                &[3][..],
+            ),
+            (
+                "nested subscript is not direct",
+                "REGISTRY = {}\ndef remember():\n    (REGISTRY['nested'])['key'] = 1\n",
+                &[][..],
+            ),
+            (
+                "conditional declaration",
+                "if True:\n    REGISTRY = {}\ndef remember():\n    REGISTRY['key'] = 1\n",
+                &[4][..],
+            ),
+            (
+                "try declaration",
+                "try:\n    REGISTRY = {}\nexcept Exception:\n    pass\ndef remember():\n    REGISTRY['key'] = 1\n",
+                &[6][..],
+            ),
+            (
+                "chained declaration",
+                "FIRST = REGISTRY = {}\ndef remember():\n    FIRST['key'] = 1\n    REGISTRY['key'] = 2\n",
+                &[3, 4][..],
+            ),
+            (
+                "non-module declarations",
+                "class Local:\n    REGISTRY = {}\ndef local():\n    OTHER = {}\ndef remember():\n    REGISTRY['key'] = 1\n    OTHER['key'] = 2\n",
+                &[][..],
+            ),
+            (
+                "nested class skips outer class",
+                "REGISTRY = {}\nclass Outer:\n    REGISTRY = {}\n    class Inner:\n        REGISTRY['key'] = 1\n",
+                &[5][..],
+            ),
+            (
+                "nested class keeps enclosing function",
+                "REGISTRY = {}\ndef outer():\n    REGISTRY = {}\n    class Outer:\n        class Inner:\n            REGISTRY['key'] = 1\n",
+                &[][..],
+            ),
+            (
+                "class annotation has no value",
+                "REGISTRY = {}\nclass Local:\n    REGISTRY: dict\n    REGISTRY['key'] = 1\n",
+                &[4][..],
+            ),
+            (
+                "function annotation is local",
+                "REGISTRY = {}\ndef remember():\n    REGISTRY: dict\n    REGISTRY['key'] = 1\n",
+                &[][..],
+            ),
+            (
+                "class deletion ends binding",
+                "REGISTRY = {}\nclass Local:\n    REGISTRY = {}\n    REGISTRY['local'] = 1\n    del REGISTRY\n    REGISTRY['module'] = 2\n    REGISTRY = {}\n    REGISTRY['local_again'] = 3\n",
+                &[6][..],
+            ),
+            (
+                "nested default walrus binds enclosing function",
+                "REGISTRY = {}\ndef remember():\n    def inner(value=(REGISTRY := {})):\n        pass\n    REGISTRY['key'] = 1\n",
+                &[][..],
+            ),
+            (
+                "lambda default walrus binds enclosing function",
+                "REGISTRY = {}\ndef remember():\n    inner = lambda value=(REGISTRY := {}): value\n    REGISTRY['key'] = 1\n",
+                &[][..],
+            ),
+            (
+                "nested default walrus binds class",
+                "REGISTRY = {}\nclass Local:\n    def inner(value=(REGISTRY := {})):\n        pass\n    REGISTRY['key'] = 1\n",
+                &[][..],
+            ),
+            (
+                "nested body walrus stays nested",
+                "REGISTRY = {}\ndef remember():\n    def inner():\n        return (REGISTRY := {})\n    REGISTRY['key'] = 1\n",
+                &[5][..],
+            ),
+        ] {
+            let facts = scan(source);
+            assert_eq!(facts.parse_errors, 0, "{name}: {source}");
+            let actual = facts
+                .risks
+                .get(&Risk::SharedState)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            if actual != expected {
+                failures.push(format!("{name}: expected {expected:?}, got {actual:?}"));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     #[test]

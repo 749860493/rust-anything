@@ -14,6 +14,8 @@
 - Fixed `bridge` porting Python functions that call `pathlib.Path.home()` or
   `pathlib.Path.cwd()` through the module. They now stay in Python, since they
   read the machine's home or working directory (#2361 by @cykaan).
+- Python scans now flag direct assignments such as `registry[key] = value`
+  to module-level dictionary literals as shared state.
 - Fixed `bench --batch-sweep` rejecting matching boolean results from generated
   N-API batches. The sweep now reads bytes 0 and 1 as false and true.
 - `bridge` now reads Python name bindings in the order the file runs them. A plain
