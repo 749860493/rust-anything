@@ -1111,6 +1111,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.to_string().contains("is not in the result"), "{err}");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

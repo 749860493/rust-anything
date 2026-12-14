@@ -213,12 +213,12 @@ pub(crate) fn with_local_imports(
         }
     }
     while let Some(file) = todo.pop() {
-        // Node reads a module's bytes as UTF-8 with replacement, so a source it can load is
-        // walked here too: read as strict UTF-8, a Latin-1 module dropped every import it had,
-        // and a file the walk never reached is never in the fingerprint.
-        let Some((text, _)) = crate::analyze::read_source(&file) else {
+        // Match Node's UTF-8 replacement decoding. The general source reader would
+        // also follow imports in UTF-16 modules that Node cannot load.
+        let Ok(bytes) = std::fs::read(&file) else {
             continue;
         };
+        let text = String::from_utf8_lossy(&bytes);
         for import in crate::ts::scan::scan(&file.to_string_lossy(), &text).imports {
             if import.type_only {
                 continue;
@@ -8955,5 +8955,25 @@ mod known_failures_tests {
         let files = walked(&dir, "lib.ts");
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(files, ["lazy.ts", "lib.ts", "mid.ts"]);
+    }
+
+    #[test]
+    fn the_import_walk_does_not_decode_utf16_as_a_node_module() {
+        let dir = crate::app::temp_dir("gate-walk-utf16").unwrap();
+        std::fs::write(
+            dir.join("lib.mjs"),
+            "export const later = () => import('./mid.mjs')",
+        )
+        .unwrap();
+        std::fs::write(dir.join("ghost.mjs"), "export const value = 42").unwrap();
+        for encode in [u16::to_le_bytes, u16::to_be_bytes] {
+            let bytes: Vec<_> = "\u{feff}import './ghost.mjs'"
+                .encode_utf16()
+                .flat_map(encode)
+                .collect();
+            std::fs::write(dir.join("mid.mjs"), bytes).unwrap();
+            assert_eq!(walked(&dir, "lib.mjs"), ["lib.mjs", "mid.mjs"]);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

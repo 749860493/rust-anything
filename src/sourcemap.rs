@@ -621,6 +621,18 @@ mod tests {
         let unchanged = map.changed(0);
         std::fs::write(dir.join("src/a.ts"), utf16("export const a = 2;\n")).unwrap();
         let changed = map.changed(0);
+        std::fs::write(dir.join("src/a.ts"), "\u{feff}export const a = 1;\n").unwrap();
+        assert_eq!(
+            map.changed(0),
+            Some(false),
+            "a UTF-8 BOM alone is immaterial"
+        );
+        std::fs::write(dir.join("src/a.ts"), b"// caf\xe9\n").unwrap();
+        assert_eq!(
+            map.changed(0),
+            None,
+            "lossy decoding cannot establish equality"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(
             unchanged,
