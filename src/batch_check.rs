@@ -601,6 +601,37 @@ pub(crate) struct CaseArg<'a> {
     pub(crate) port: &'a Value,
 }
 
+/// The recorder can describe more objects than pyconv::from_py can read.
+/// Never feed their descriptions to a batch or benchmark as ordinary JSON.
+fn python_snapshot_supported(value: &Value) -> bool {
+    match value {
+        Value::Array(items) => items.iter().all(python_snapshot_supported),
+        Value::Object(fields) => {
+            if fields.len() == 1
+                && let Some((key, inner)) = fields.iter().next()
+            {
+                match (key.as_str(), inner) {
+                    // A literal marker-shaped dict escapes only its own keys.
+                    ("$object", Value::Object(dict)) => {
+                        return dict.values().all(python_snapshot_supported);
+                    }
+                    (
+                        "$decimal" | "$date" | "$datetime" | "$time" | "$timedelta" | "$fraction"
+                        | "$uuid" | "$complex" | "$range" | "$numpy" | "$repr" | "$cycle",
+                        _,
+                    ) => return false,
+                    _ => {}
+                }
+            }
+            if fields.len() == 2 && fields.contains_key("$repr") && fields.contains_key("text") {
+                return false;
+            }
+            fields.values().all(python_snapshot_supported)
+        }
+        _ => true,
+    }
+}
+
 pub(crate) fn extract_case_args<'a>(
     case: &'a Value,
     f: &PortFn,
@@ -619,9 +650,16 @@ pub(crate) fn extract_case_args<'a>(
         crate::recording::validate_python_initialized(case).ok()?;
         if let Some(values) = snapshot.get("args") {
             port_args = values.as_array()?;
+            if !port_args.iter().all(python_snapshot_supported) {
+                return None;
+            }
         }
         if let Some(values) = snapshot.get("kwargs") {
-            port_kwargs = Some(values.as_object()?);
+            let values = values.as_object()?;
+            if !values.values().all(python_snapshot_supported) {
+                return None;
+            }
+            port_kwargs = Some(values);
         }
     }
     let mut out = Vec::with_capacity(f.params.len());
@@ -4901,6 +4939,53 @@ fn main() {{\n\
             assert!(extract_case_args(&case, &f, None, Lang::Python).is_none());
             assert!(extract_case_args(&case, &f, None, Lang::Ts).is_some());
         }
+    }
+
+    #[test]
+    fn batch_and_bench_reject_unrepresentable_python_snapshot_attributes() {
+        let f = PortFn {
+            js_name: "score".into(),
+            rust_name: "score".into(),
+            params: vec![("row".into(), "Value".into())],
+            ret: "bool".into(),
+            fallible: false,
+            is_async: false,
+        };
+        let row =
+            |price| json!({"$object":{"$module":"pkg","name":"Row"},"attrs":{"prices":[price]}});
+        let raw = row(json!(5));
+        let decimal = json!({"$decimal":"5.00"});
+        let saved = row(decimal.clone());
+        for case in [
+            json!({"fn":"score","args":[raw],"python_initialized":{"args":[saved]}}),
+            json!({"fn":"score","args":[],"kwargs":{"row":raw},"python_initialized":{"kwargs":{"row":saved}}}),
+        ] {
+            assert!(crate::recording::validate_python_initialized(&case).is_ok());
+            assert!(extract_case_args(&case, &f, None, Lang::Python).is_none());
+            assert!(extract_case_args(&case, &f, None, Lang::Ts).is_some());
+        }
+        for marker in [
+            decimal,
+            json!({"$date":"2026-01-01"}),
+            json!({"$complex":[1,2]}),
+            json!({"$repr":"object"}),
+            json!({"$repr":"Token","text":"Token(1)"}),
+            json!({"$cycle":true}),
+        ] {
+            let literal = json!({"$object":marker});
+            let escaped = row(literal.clone());
+            let case = json!({"fn":"score","args":[raw],"python_initialized":{"args":[escaped]}});
+            let args = extract_case_args(&case, &f, None, Lang::Python).unwrap();
+            assert_eq!(args[0].port["attrs"]["prices"][0], literal);
+            assert!(!python_snapshot_supported(&row(marker.clone())));
+            assert!(!python_snapshot_supported(
+                &json!({"$object":{"$tuple":[marker]}})
+            ));
+        }
+        assert!(python_snapshot_supported(&json!([
+            {"$bytes":[0,255]}, {"$path":"data"}, {"$tuple":[{"$float":"2.0"}]},
+            {"$decimal":"ordinary field","other":true}
+        ])));
     }
 
     #[test]

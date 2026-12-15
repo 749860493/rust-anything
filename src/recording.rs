@@ -1821,7 +1821,7 @@ pub(crate) fn validate_python_initialized(case: &Value) -> Result<(), &'static s
         if !valid {
             return Err(
                 "python_initialized must match the original arguments and preserve each imported \
-                 class and module (requires a loaded dataclass with __dict__)",
+                 class and module (requires a loaded dataclass)",
             );
         }
     }

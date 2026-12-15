@@ -1128,6 +1128,49 @@ def label(item: Order) -> str:
 }
 
 #[test]
+fn pyo3_slotted_dataclass_records_constructor_effects_once() {
+    let Some(python) = common::python() else {
+        return;
+    };
+    if !Command::new(python)
+        .args(["-c", "import sys; sys.exit(sys.version_info < (3, 10))"])
+        .status()
+        .unwrap()
+        .success()
+    {
+        return;
+    }
+    let root = project(
+        "pyo3-slotted-dataclass",
+        &[(
+            "packed/__init__.py",
+            r#"from dataclasses import dataclass
+@dataclass(slots=True)
+class Row:
+    x: int
+    def __post_init__(self):
+        self.x += 1
+
+def label(item: Row) -> str:
+    return str(item.x) if type(item) is Row else 'other'
+"#,
+        )],
+    );
+    round_trip(
+        &root,
+        "packed/",
+        "packed-pyo3-rs",
+        Kind::Pyo3,
+        "label",
+        r#"if item["$object"] != "Row" {
+               return Ok("other".into());
+           }
+           let x = &item["attrs"]["x"];
+           Ok(x["$int"].as_str().map_or_else(|| x.to_string(), str::to_owned))"#,
+    );
+}
+
+#[test]
 fn pyo3_dataclass_argument_crosses_as_its_fields() {
     let Some(python) = common::python() else {
         return;
@@ -1190,7 +1233,16 @@ fn pyo3_dataclass_argument_crosses_as_its_fields() {
              loop = Item('nut', 3)\nloop.name = loop  # a field that refers back to its object\n\
              out = m.label(loop)\nassert out == '3 x ', out\n\
              shared = Item('nut', 3)\npair = Item(shared, 3)\npair.count = shared  # twice, no cycle\n\
-             assert m.label(pair).endswith(' x '), m.label(pair)\n",
+             assert m.label(pair).endswith(' x '), m.label(pair)\n\
+             from dataclasses import dataclass\n\
+             @dataclass\nclass Slotted:\n    __slots__ = ('name', 'count', 'unset')\n    name: str\n    count: int\n\
+             assert m.label(Slotted('nut', 4)) == '4 x nut'\n\
+             @dataclass\nclass Mixed(Slotted):\n    extra: int\n\
+             mixed = Mixed('nut', 5, 23)\nassert m.label(mixed) == '5 x nut'\n\
+             assert vars(mixed) == {'extra': 23}\n\
+             from decimal import Decimal\n\
+             try:\n    m.label(Slotted('nut', Decimal('2.0')))\n\
+             except TypeError:\n    pass\nelse:\n    raise AssertionError('unrepresentable argument reached the port')\n",
         ])
         .output()
         .unwrap();
