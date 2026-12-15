@@ -810,7 +810,7 @@ fn function_list(arguments: &str) -> Vec<String> {
                 let start = i + 1;
                 i = start;
                 while i < bytes.len() {
-                    if q == b'\'' && bytes[i] == b'\'' && bytes.get(i + 1) == Some(&b'\'') {
+                    if bytes[i] == q && bytes.get(i + 1) == Some(&q) {
                         i += 2;
                         continue;
                     }
@@ -827,7 +827,7 @@ fn function_list(arguments: &str) -> Vec<String> {
                 let word = if q == b'\'' {
                     raw.replace("''", "'")
                 } else {
-                    raw.to_string()
+                    raw.replace("\"\"", "\"")
                 };
                 if param.starts_with("-f") && !word.is_empty() {
                     list.push(word);
@@ -1506,6 +1506,7 @@ A "quote" and # inside.
             vec!["Get-Public"]
         );
         assert_eq!(function_list("-Function 'Get-*''*'"), vec!["Get-*'*"]);
+        assert_eq!(function_list(r#"-Function "Get-*""*""#), vec![r#"Get-*"*"#]);
         assert_eq!(function_list("-Function Get#Foo"), vec!["Get#Foo"]);
     }
 }
