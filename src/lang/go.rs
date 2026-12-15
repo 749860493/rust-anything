@@ -1422,6 +1422,7 @@ enum StorageId {
 struct Site {
     id: StorageId,
     spare: Option<usize>,
+    shortened: bool,
 }
 
 #[derive(Clone)]
@@ -1439,6 +1440,7 @@ impl Binding {
             storage: HashSet::from([Site {
                 id: StorageId::Node(site),
                 spare: None,
+                shortened: false,
             }]),
         }
     }
@@ -1474,6 +1476,8 @@ struct GoWrites<'a> {
     imports: &'a HashMap<String, String>,
     context: &'a Declarations,
     scopes: Bindings<'a>,
+    // Lexical type name, declaration position and whether its value copies array slots.
+    local_types: Vec<(&'a str, usize, bool)>,
     splits: HashMap<(usize, StorageId), StorageId>,
     jumps: HashMap<(usize, bool), Bindings<'a>>,
     deferred_exits: Option<Bindings<'a>>,
@@ -1502,12 +1506,34 @@ fn go_args(call: Node) -> Vec<Node> {
         .unwrap_or_default()
 }
 
-fn array_type(ty: Node, source: &str, context: &Declarations) -> bool {
+fn array_type(
+    mut ty: Node,
+    source: &str,
+    context: &Declarations,
+    local: &[(&str, usize, bool)],
+) -> bool {
+    while ty.kind() == "parenthesized_type" {
+        let Some(inner) = go_items(ty).first().copied() else {
+            return false;
+        };
+        ty = inner;
+    }
     match ty.kind() {
         "array_type" | "implicit_length_array_type" => true,
-        "type_identifier" | "identifier" if context.names.contains(text(ty, source)) => {
-            super::resolve_type_aliases(text(ty, source), &context.wire)
-                .is_ok_and(|v| crate::codegen_go::fixed_array(&v.text).is_some())
+        "type_identifier" | "identifier" => {
+            let name = text(ty, source);
+            // Deferred closures are visited at return but see only types
+            // already in scope where the closure was declared.
+            if let Some((_, _, array)) = local
+                .iter()
+                .rev()
+                .find(|(id, at, _)| *id == name && *at < ty.start_byte())
+            {
+                return *array;
+            }
+            context.names.contains(name)
+                && super::resolve_type_aliases(name, &context.wire)
+                    .is_ok_and(|v| crate::codegen_go::fixed_array(&v.text).is_some())
         }
         _ => false,
     }
@@ -1614,10 +1640,10 @@ impl<'a> GoWrites<'a> {
                 .is_some_and(|slot| slot.array),
             "composite_literal" | "type_conversion_expression" => expr
                 .child_by_field_name("type")
-                .is_some_and(|ty| array_type(ty, self.source, self.context)),
+                .is_some_and(|ty| array_type(ty, self.source, self.context, &self.local_types)),
             "call_expression" => expr.child_by_field_name("function").is_some_and(|ty| {
                 self.binding(text(ty, self.source)).is_none()
-                    && array_type(ty, self.source, self.context)
+                    && array_type(ty, self.source, self.context, &self.local_types)
             }),
             _ => false,
         }
@@ -1661,6 +1687,14 @@ impl<'a> GoWrites<'a> {
                         .try_fold(0usize, |n, s| Some(n.max(s.spare?)));
                 }
                 "nil" | "composite_literal" => return Some(0),
+                "call_expression" if self.call(expr).as_deref() == Some("append") => {
+                    let args = go_args(expr);
+                    // Reuse consumes spare slots. Growth gives a new slice
+                    // whose capacity is chosen by the Go runtime.
+                    return self
+                        .spare(*args.first()?)?
+                        .checked_sub(self.append_count(&args)?);
+                }
                 "call_expression" if self.call(expr).as_deref() == Some("make") => {
                     return match go_args(expr).as_slice() {
                         [_, _] => Some(0),
@@ -1670,6 +1704,15 @@ impl<'a> GoWrites<'a> {
                 }
                 "slice_expression" => {
                     if let Some(end) = expr.child_by_field_name("end") {
+                        if self.call(end).as_deref() == Some("cap")
+                            && let Some(base) = expr.child_by_field_name("operand")
+                            && base.kind() == "identifier"
+                            && go_args(end)
+                                .first()
+                                .is_some_and(|a| text(*a, self.source) == text(base, self.source))
+                        {
+                            return Some(0);
+                        }
                         let cap = expr.child_by_field_name("capacity")?;
                         if matches!(self.call(end).as_deref(), Some("len" | "cap"))
                             && text(end, self.source) == text(cap, self.source)
@@ -1694,18 +1737,32 @@ impl<'a> GoWrites<'a> {
         }
     }
 
+    fn append_count(&self, args: &[Node]) -> Option<usize> {
+        match args.get(1..)? {
+            [spread] if spread.kind() == "variadic_argument" => {
+                let value = spread.named_child(0)?;
+                if value.kind() == "nil"
+                    || (value.kind() == "slice_expression"
+                        && value
+                            .child_by_field_name("end")
+                            .is_some_and(|v| text(v, self.source) == "0"))
+                {
+                    return Some(0);
+                }
+                if value.kind() != "composite_literal" {
+                    return None;
+                }
+                let items = go_items(value.child_by_field_name("body")?);
+                // Keyed entries can leave gaps in a literal.
+                (!items.iter().any(|item| item.kind() == "keyed_element")).then_some(items.len())
+            }
+            items => Some(items.len()),
+        }
+    }
+
     fn append_allocates(&self, args: &[Node]) -> bool {
-        let Some((dst, items)) = args.split_first() else {
-            return false;
-        };
-        let count = match items {
-            [spread] if spread.kind() == "variadic_argument" => spread
-                .named_child(0)
-                .and_then(|v| v.child_by_field_name("body"))
-                .map_or(0, |b| go_items(b).len()),
-            _ => items.len(),
-        };
-        self.spare(*dst).is_some_and(|space| count > space)
+        self.append_count(args)
+            .is_some_and(|count| self.spare(args[0]).is_some_and(|space| count > space))
     }
 
     fn appended_rows(&self, args: &[Node], depth: usize) -> bool {
@@ -1725,6 +1782,7 @@ impl<'a> GoWrites<'a> {
     // assigning another name keep the same storage.
     fn storage(&mut self, mut expr: Node) -> HashSet<Site> {
         let spare = self.spare(expr);
+        let mut shortened = false;
         loop {
             let base = match expr.kind() {
                 "identifier" => {
@@ -1734,17 +1792,37 @@ impl<'a> GoWrites<'a> {
                             slot.storage.insert(Site {
                                 id: StorageId::Node(expr.id()),
                                 spare,
+                                shortened: false,
                             });
                         }
                         return slot
                             .storage
                             .iter()
-                            .map(|s| Site { id: s.id, spare })
+                            .map(|s| Site {
+                                id: s.id,
+                                spare,
+                                shortened: shortened || s.shortened,
+                            })
                             .collect();
                     }
                     None
                 }
-                "slice_expression" => expr.child_by_field_name("operand"),
+                "slice_expression" => {
+                    let base = expr.child_by_field_name("operand");
+                    if let Some(end) = expr.child_by_field_name("end")
+                        && let Some(base) = base
+                        && self.value(base, 0) == Some(Alias::Direct)
+                    {
+                        // Only shortening the right edge can put the next
+                        // append inside the caller's original length.
+                        let full = matches!(self.call(end).as_deref(), Some("len" | "cap"))
+                            && go_args(end).first().is_some_and(|arg| {
+                                text(*arg, self.source) == text(base, self.source)
+                            });
+                        shortened |= !full;
+                    }
+                    base
+                }
                 "type_conversion_expression"
                     if expr.child_by_field_name("type").is_some_and(|ty| {
                         matches!(ty.kind(), "map_type" | "slice_type" | "interface_type")
@@ -1770,6 +1848,7 @@ impl<'a> GoWrites<'a> {
                 return HashSet::from([Site {
                     id: StorageId::Node(expr.id()),
                     spare,
+                    shortened,
                 }]);
             };
             expr = next;
@@ -1935,10 +2014,15 @@ impl<'a> GoWrites<'a> {
             if let Some(&dst) = args.first()
                 && self.spare(dst) != Some(0)
                 && !self.append_allocates(&args)
-                && self.appended_rows(&args, 0)
+                && self.append_count(&args) != Some(0)
             {
                 let sites = self.storage(dst);
-                self.store_rows(&sites);
+                if sites.iter().any(|s| s.shortened) {
+                    return true;
+                }
+                if self.appended_rows(&args, 0) {
+                    self.store_rows(&sites);
+                }
             }
             return false;
         }
@@ -2004,7 +2088,7 @@ impl<'a> GoWrites<'a> {
         }
         let declared_array = n
             .child_by_field_name("type")
-            .is_some_and(|ty| array_type(ty, self.source, self.context));
+            .is_some_and(|ty| array_type(ty, self.source, self.context, &self.local_types));
         let mut sources = right
             .filter(|_| !range && !receive)
             .map(go_items)
@@ -2043,6 +2127,7 @@ impl<'a> GoWrites<'a> {
                         slot.storage.insert(Site {
                             id: StorageId::Node(id.id()),
                             spare: Some(0),
+                            shortened: false,
                         });
                     } else if slot.alias == Alias::Elements {
                         transfers.extend(&slot.storage);
@@ -2168,6 +2253,7 @@ impl<'a> GoWrites<'a> {
                         .is_some_and(|p| matches!(p.kind(), "defer_statement" | "go_statement"))
             });
         let before = (closure && !immediate && !executing_defer).then(|| self.scopes.clone());
+        let type_count = self.local_types.len();
         if scope {
             self.scopes.push(HashMap::new());
         }
@@ -2206,6 +2292,7 @@ impl<'a> GoWrites<'a> {
         }
         if scope {
             self.scopes.pop();
+            self.local_types.truncate(type_count);
         }
         if let Some(incoming) = before {
             join_aliases(&mut self.scopes, &incoming);
@@ -2500,6 +2587,16 @@ impl<'a> GoWrites<'a> {
             }
         }
         match n.kind() {
+            "type_spec" | "type_alias" => {
+                if let (Some(name), Some(ty)) =
+                    (n.child_by_field_name("name"), n.child_by_field_name("type"))
+                {
+                    let array = array_type(ty, self.source, self.context, &self.local_types);
+                    self.local_types
+                        .push((text(name, self.source), name.start_byte(), array));
+                }
+                Next
+            }
             "return_statement" => {
                 self.return_values(n);
                 if let Some(ref mut exits) = self.deferred_exits {
@@ -2551,7 +2648,7 @@ fn container_write(
         for decl in named_children(list) {
             let array = decl
                 .child_by_field_name("type")
-                .is_some_and(|ty| array_type(ty, source, context));
+                .is_some_and(|ty| array_type(ty, source, context, &[]));
             for id in decl.children_by_field_name("name", &mut decl.walk()) {
                 params
                     .entry(text(id, source))
@@ -2566,6 +2663,7 @@ fn container_write(
         context,
         nested,
         scopes: vec![HashMap::new(), params],
+        local_types: Vec::new(),
         splits: HashMap::new(),
         jumps: HashMap::new(),
         deferred_exits: None,
@@ -3590,6 +3688,50 @@ func Exit(m []int, b bool) { q := m; defer func(){ clear(q) }(); if b { return }
     }
 
     #[test]
+    fn nested_append_consumes_capacity_before_the_next_write() {
+        let src = r#"package demo
+func Grows(m [][]int) { b:=make([][]int,3); a:=b[:1:2]; _=append(append(a,[]int{1}),m[0]); clear(b[2]) }
+func Named(m [][]int) { b:=make([][]int,3); a:=b[:1:2]; c:=append(a,[]int{1}); _=append(c,m[0]); clear(b[2]) }
+func Reuses(m [][]int) { b:=make([][]int,3); a:=b[:1:3]; _=append(append(a,[]int{1}),m[0]); clear(b[2]) }
+"#;
+        let out = exports("x.go", src);
+        assert_eq!(out.len(), 3);
+        assert!(out[0].mutates.is_empty());
+        assert!(out[1].mutates.is_empty());
+        assert_eq!(out[2].mutates, ["m"]);
+        assert!(
+            out[2]
+                .blocker
+                .as_deref()
+                .is_some_and(|b| b.contains("nested container"))
+        );
+    }
+
+    #[test]
+    fn append_reports_only_writes_that_can_reach_visible_slots() {
+        let src = r#"package demo
+func Truncate(m []int) { _=append(m[:0],7) }
+func Alias(m []int) { q:=m[:1]; _=append(q,7) }
+func Rebind(m []int) { m=m[:0]; _=append(m,7) }
+func Full(m []int) { _=append(m,7) }
+func Capped(m []int) { _=append(m[:0:0],7) }
+func Tail(m []int) { _=append(m[1:],7) }
+func Len(m []int) { _=append(m[:len(m)],7) }
+func Empty(m []int) { _=append(m[:0], []int{}...) }
+func EmptyView(m []int) { _=append(m[:0], m[:0]...) }
+func Restored(m []int) { q:=m[:0]; _=append(q[:cap(q)],7) }
+"#;
+        let out = exports("x.go", src);
+        assert_eq!(out.len(), 10);
+        for f in &out[..3] {
+            assert_eq!(f.mutates, ["m"], "{}", f.name);
+        }
+        for f in &out[3..] {
+            assert!(f.mutates.is_empty(), "{}", f.name);
+        }
+    }
+
+    #[test]
     fn append_transfers_rows_to_existing_views_only_when_capacity_permits() {
         let src = r#"package demo
 func Reused(m [][]int) { a:=make([][]int,1,2); b:=a[:2]; _=append(a,m[0]); clear(b[1]) }
@@ -3614,6 +3756,49 @@ func Shadow(m [][]int) { append:=func(a [][]int,b []int) [][]int { return nil };
             );
         }
         for f in &out[3..] {
+            assert!(f.mutates.is_empty(), "{}", f.name);
+        }
+    }
+
+    #[test]
+    fn range_resolves_local_types_before_package_namesakes() {
+        let src = r#"package demo
+type Rows = [2][]int
+type List = [][]int
+func Local(m [][]int) {
+    type Rows [][]int
+    q := Rows{{1},{2}}
+    for i,row := range q { clear(row); if i == 0 { q[1] = m[0] } }
+}
+func Alias(m [][]int) {
+    type (Rows = [][]int; View = Rows)
+    var q View = View{{1},{2}}
+    for _,row := range q { clear(row); q[1] = m[0] }
+}
+func Array(m [][]int) {
+    type List [2][]int
+    q := List{{1},{2}}
+    for _,row := range q { clear(row); q[1] = m[0] }
+}
+func Outer(m [][]int) {
+    { type Rows [][]int; _ = Rows{} }
+    q := Rows{{1},{2}}
+    for _,row := range q { clear(row); q[1] = m[0] }
+}
+"#;
+        let out = exports("x.go", src);
+        assert_eq!(out.len(), 4);
+        for f in &out[..2] {
+            assert_eq!(f.mutates, ["m"], "{}", f.name);
+            assert!(
+                f.blocker
+                    .as_deref()
+                    .is_some_and(|b| b.contains("nested container")),
+                "{}",
+                f.name
+            );
+        }
+        for f in &out[2..] {
             assert!(f.mutates.is_empty(), "{}", f.name);
         }
     }
