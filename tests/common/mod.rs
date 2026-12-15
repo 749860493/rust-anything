@@ -123,6 +123,20 @@ pub fn mark_built(crate_dir: &std::path::Path) {
 pub struct Scratch(pub std::path::PathBuf);
 
 impl Scratch {
+    /// Claim a new directory before registering it for cleanup. Another
+    /// test or an earlier process with this PID may already own a candidate.
+    pub fn unique(tag: &str) -> Self {
+        for id in 0.. {
+            let dir = std::env::temp_dir().join(format!("{tag}-{}-{id}", std::process::id()));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => return Self(dir),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("creating test directory: {e}"),
+            }
+        }
+        unreachable!()
+    }
+
     pub fn new(dir: std::path::PathBuf) -> Self {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();

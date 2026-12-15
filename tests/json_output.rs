@@ -536,8 +536,7 @@ fn analyze_json_warns_about_a_ported_function_that_logs_or_warns() {
 
 #[test]
 fn bench_compare_joins_saved_reports_without_a_crate() {
-    let dir = std::env::temp_dir().join(format!("bench-compare-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = common::Scratch::unique("bench-compare");
     let compare = |args: &[&str]| {
         common::cli()
             .current_dir(&dir)
@@ -604,16 +603,19 @@ fn bench_compare_joins_saved_reports_without_a_crate() {
     }
     // A benchmark can skip every function if the port exports none of them.
     std::fs::write(&after, "[]").unwrap();
-    let empty_after = compare(&["--json"]);
-    assert!(
-        String::from_utf8_lossy(&empty_after.stderr)
-            .contains("after report contains no benchmark rows")
-    );
-    let removed = json(&empty_after);
+    let one_empty = compare(&["--json"]);
+    let warning = String::from_utf8_lossy(&one_empty.stderr);
+    assert!(warning.contains("after benchmark report contains no functions"));
+    assert!(!warning.contains("before benchmark report"));
+    let removed = json(&one_empty);
     assert_eq!(removed[0]["status"], "removed");
     assert_eq!(removed[1]["status"], "removed");
     std::fs::write(dir.join("old.json"), "[]").unwrap();
-    assert_eq!(json(&compare(&["--json"])), serde_json::json!([]));
+    let both_empty = compare(&["--json"]);
+    assert_eq!(json(&both_empty), serde_json::json!([]));
+    let warnings = String::from_utf8_lossy(&both_empty.stderr);
+    assert!(warnings.contains("before benchmark report"));
+    assert!(warnings.contains("after benchmark report"));
 
     let named = old.replace("gone", r"load\nextra\u001b[0m");
     std::fs::write(&after, named).unwrap();
@@ -640,5 +642,4 @@ fn bench_compare_joins_saved_reports_without_a_crate() {
                 .contains("new.json")
         );
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }
