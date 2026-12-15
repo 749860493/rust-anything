@@ -36,6 +36,16 @@ struct Progress {
     known_failing: usize,
     failing: usize,
     total: usize,
+    #[serde(default)]
+    listed: usize,
+    #[serde(default)]
+    fixed: Vec<Fixed>,
+}
+
+#[derive(Deserialize)]
+struct Fixed {
+    line: usize,
+    entry: String,
 }
 
 #[derive(Deserialize)]
@@ -149,7 +159,13 @@ fn checks(input: &str) -> Result<Vec<Check>> {
                 && total == Some(p.total)
                 && p.total > 0
                 && (p.failing > 0) == failed("behavior")
-                && (p.known_failing == 0 || report.held_out.is_none()),
+                && (p.known_failing == 0 || report.held_out.is_none())
+                && p.listed >= p.fixed.len()
+                && (p.listed == 0 || names.contains("known failures"))
+                && (p.fixed.is_empty() || failed("known failures"))
+                && p.fixed
+                    .iter()
+                    .all(|f| f.line > 0 && !f.entry.trim().is_empty()),
             "gate progress disagrees with replay"
         );
         if let Some(raw) = report.behavior {
@@ -231,4 +247,77 @@ pub(crate) fn write(path: &Path) -> Result<()> {
     writeln!(out, "</testsuite>")?;
     out.flush()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn report(progress: Value) -> String {
+        let check_rows: Vec<Value> = [
+            "fmt",
+            "clippy",
+            "cargo test",
+            "unsafe",
+            "ported",
+            "runtime",
+            "spawns",
+            "tests",
+            "error cases",
+            "panics",
+            "build",
+            "coverage",
+            "recording",
+            "api",
+            "behavior",
+            "held-out",
+            "known failures",
+        ]
+        .into_iter()
+        .map(|name| json!({ "name": name, "passed": true, "detail": "x", "fix": null }))
+        .collect();
+        json!({
+            "schema": rust_anything::state::schema("gate"),
+            "at": "2026-12-15T00:00:00Z",
+            "port": "1",
+            "passed": true,
+            "failed": [],
+            "notes": [],
+            "comparison": {},
+            "checks": check_rows,
+            "progress": progress,
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn gate_junit_rejects_a_fixed_known_failure_with_a_passing_check() {
+        let progress = json!({
+            "passing": 2,
+            "known_failing": 0,
+            "failing": 0,
+            "total": 2,
+            "listed": 1,
+            "fixed": [{ "line": 1, "entry": "f 0123456789abcdef" }],
+        });
+        assert!(checks(&report(progress)).is_err());
+    }
+
+    #[test]
+    fn gate_junit_rejects_listed_failures_without_the_known_failures_check() {
+        let progress = json!({
+            "passing": 1,
+            "known_failing": 1,
+            "failing": 0,
+            "total": 2,
+            "listed": 1,
+        });
+        let mut value: Value = serde_json::from_str(&report(progress)).unwrap();
+        value["checks"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|check| check["name"] != "known failures");
+        assert!(checks(&value.to_string()).is_err());
+    }
 }

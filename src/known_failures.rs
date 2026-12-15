@@ -525,7 +525,10 @@ pub fn history_text(h: &History) -> String {
         "at", "commit", "passing", "known-failing", "failing", "total"
     );
     for r in &h.runs {
-        let commit = r.commit.as_deref().map_or("-", |c| &c[..c.len().min(7)]);
+        let commit = r
+            .commit
+            .as_deref()
+            .map_or_else(|| "-".to_string(), |c| c.chars().take(7).collect());
         let _ = writeln!(
             out,
             "{:<20}  {:<7}  {:>7}  {:>13}  {:>7}  {:>5}  {}",
@@ -799,6 +802,17 @@ mod tests {
         }
         assert_eq!(history(&dir).len(), HISTORY_RUNS);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn history_text_truncates_a_commit_by_characters() {
+        let h = History {
+            schema: "rust-anything/gate-history@1".into(),
+            file: HISTORY.into(),
+            runs: vec![run(1, "éééé")],
+        };
+        let text = history_text(&h);
+        assert!(text.contains("éééé"), "{text}");
     }
 
     #[test]
