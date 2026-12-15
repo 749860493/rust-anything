@@ -1061,6 +1061,38 @@ fn pyo3_marker_shaped_dicts_stay_dicts() {
 }
 
 #[test]
+fn pyo3_replay_of_an_imported_dataclass_matches_the_live_binding() {
+    if common::python().is_none() {
+        return;
+    }
+    let root = project(
+        "pyo3-imported-dataclass",
+        &[
+            (
+                "limits.py",
+                "from dataclasses import dataclass\n@dataclass\nclass Limits:\n    low: int\n",
+            ),
+            (
+                "ops.py",
+                "from limits import Limits as Amount\ndef label(item: Amount) -> str:\n    return str(item.low) if type(item) is Amount else 'other'\n",
+            ),
+        ],
+    );
+    round_trip(
+        &root,
+        "ops.py",
+        "ops-pyo3-rs",
+        Kind::Pyo3,
+        "label",
+        r#"if item["$object"] == "Limits" && item.get("$module").is_none() {
+            Ok(item["attrs"]["low"].to_string())
+        } else {
+            Ok("other".into())
+        }"#,
+    );
+}
+
+#[test]
 fn pyo3_dataclass_argument_crosses_as_its_fields() {
     let Some(python) = common::python() else {
         return;

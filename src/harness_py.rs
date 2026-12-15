@@ -563,6 +563,11 @@ def standard_value(v, stack):
     return None
 
 
+# Set only in the isolated native diff process. Never substitute stand-ins
+# while recording the original or calling it in a benchmark.
+NATIVE_REPLAY = False
+
+
 def dec(v, hashable=False):
     if isinstance(v, list):
         return [dec(x) for x in v]
@@ -618,9 +623,16 @@ def dec(v, hashable=False):
                     if field.hash is True or field.hash is None and field.compare
                 }
             return cls(**{k: dec(x, k in hashed) for k, x in v["attrs"].items()})
-        # A native replay can run without loading the original Python package.
-        # Keep the original marker shape for the binding in that case.
-        return {"$object": v["$object"], "attrs": dec(v["attrs"])}
+        if NATIVE_REPLAY and "$module" in v:
+            # The original package may be absent. Pass a plain instance so
+            # PyO3 reads the same class name and fields it sees in a live
+            # call. A dict here would be escaped as a literal marker.
+            carrier = type(v["$object"], (), {"__module__": v["$module"]})
+            instance = object.__new__(carrier)
+            vars(instance).update({k: dec(x) for k, x in v["attrs"].items()})
+            return instance
+        # An unresolved marker retains its identity without importing a module.
+        return {**v, "attrs": {k: dec(x) for k, x in v["attrs"].items()}}
     return {k: dec(x) for k, x in v.items()}
 
 
@@ -1312,6 +1324,7 @@ if __name__ == "__main__":
     if mode == "record":
         record(*rest)
     elif mode == "diff":
+        NATIVE_REPLAY = True
         diff(*rest)
     elif mode == "batch-errors":
         batch_errors()
@@ -1534,7 +1547,12 @@ out["old_marker"] = type(m.dec(legacy)) is Counted
 out["qualified_marker"] = type(m.dec(qualified)) is Counted
 out["qualified_literal_dict"] = m.dec(m.enc(qualified)) == qualified
 unloaded = {"$module": "not_loaded", **legacy}
-out["no_unrelated_fallback"] = m.dec(unloaded) == {"$object": "Counted", "attrs": {"tags": {"x"}}}
+out["no_unrelated_fallback"] = m.dec(unloaded) == {**unloaded, "attrs": {"tags": {"x"}}}
+m.NATIVE_REPLAY = True
+carrier = m.dec(unloaded)
+out["native_keeps_module"] = type(carrier).__module__ == "not_loaded" and m.enc(carrier) == legacy
+out["native_literal_dict"] = m.dec(m.enc(qualified)) == qualified
+m.NATIVE_REPLAY = False
 stdout, _ = m.post_state([], {}, {"args_after": [], "kwargs_after": {}}, m.Capture(chr(0xDFFF)))
 out["surrogate_stdout_well_formed"] = stdout["stdout"] == "\ufffd"
 literal_stdout, _ = m.post_state([], {}, {"args_after": [], "kwargs_after": {}}, m.Capture(r"\udfff"))

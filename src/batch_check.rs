@@ -346,6 +346,33 @@ fn hashmap_value(ty: &str) -> Option<&str> {
         .map(str::trim)
 }
 
+/// `$module` selects a Python dataclass in the recorder. The binding passes
+/// only its class name and attributes to Rust. Do this before unescaping
+/// dictionaries so a literal with those same three keys stays a literal.
+fn strip_python_modules(value: &mut Value) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(strip_python_modules),
+        Value::Object(o) => {
+            if o.len() == 1
+                && let Some(Value::Object(literal)) = o.get_mut("$object")
+            {
+                // dec() interprets the dictionary's values, but not the dictionary itself.
+                literal.values_mut().for_each(strip_python_modules);
+                return;
+            }
+            if o.len() == 3
+                && matches!(o.get("$module"), Some(Value::String(_)))
+                && matches!(o.get("$object"), Some(Value::String(_)))
+                && matches!(o.get("attrs"), Some(Value::Object(_)))
+            {
+                o.shift_remove("$module");
+            }
+            o.values_mut().for_each(strip_python_modules);
+        }
+        _ => {}
+    }
+}
+
 /// `value` as `FromPy` for `ty` reads it: each `HashMap` level drops the escape around its dict.
 fn unwrap_python_direct(value: Value, ty: &str) -> Value {
     if let Some(inner) = option_inner(ty) {
@@ -504,36 +531,38 @@ pub(crate) fn rust_expr_with(
             ))
         }
         _ => {
-            if matches!(ty, "serde_json::Value" | "Value") {
-                let json = serde_json::to_string(v).ok()?;
-                *uses_serde = true;
-                Some((
-                    format!("parse_deep_json::<serde_json::Value>({json:?})"),
-                    format!("J:{json}"),
-                ))
-            } else if wire(ty) == Wire::Json {
-                let plain;
-                let target = match escapes {
-                    Escapes::Keep => v,
-                    Escapes::Ts => {
-                        plain = unwrap_object_markers(v.clone());
-                        &plain
-                    }
-                    Escapes::Python => {
-                        plain = unwrap_python_escapes(v.clone());
-                        &plain
-                    }
-                    Escapes::PythonDirect => {
-                        plain = unwrap_python_direct(v.clone(), ty);
-                        &plain
-                    }
-                };
-                let json = serde_json::to_string(target).ok()?;
-                *uses_serde = true;
-                Some((format!("from_json({json:?})"), format!("J:{json}")))
-            } else {
-                None
+            let is_value = matches!(ty, "serde_json::Value" | "Value");
+            if !is_value && wire(ty) != Wire::Json {
+                return None;
             }
+            let plain;
+            let target = match escapes {
+                Escapes::Python | Escapes::PythonDirect => {
+                    let mut value = v.clone();
+                    strip_python_modules(&mut value);
+                    plain = if is_value {
+                        value
+                    } else if matches!(escapes, Escapes::PythonDirect) {
+                        unwrap_python_direct(value, ty)
+                    } else {
+                        unwrap_python_escapes(value)
+                    };
+                    &plain
+                }
+                Escapes::Ts if !is_value => {
+                    plain = unwrap_object_markers(v.clone());
+                    &plain
+                }
+                _ => v,
+            };
+            let json = serde_json::to_string(target).ok()?;
+            *uses_serde = true;
+            let expr = if is_value {
+                format!("parse_deep_json::<serde_json::Value>({json:?})")
+            } else {
+                format!("from_json({json:?})")
+            };
+            Some((expr, format!("J:{json}")))
         }
     }
 }
@@ -4745,6 +4774,76 @@ fn main() {{\n\
             value_expr.contains("$object"),
             "crate mentioning serde_json::Value must preserve $object marker: {value_expr}"
         );
+    }
+
+    #[test]
+    fn python_dataclass_modules_do_not_reach_typed_or_value_parameters() {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Limits {
+            #[serde(rename = "$object")]
+            name: String,
+            attrs: BTreeMap<String, i64>,
+        }
+        let qualified = json!({"$module":"pkg.model","$object":"Limits","attrs":{"low":4}});
+        let legacy = json!({"$object":"Limits","attrs":{"low":4}});
+        let emit = |v: &Value, lang, ty| {
+            rust_expr_with(v, ty, escapes_for(lang, false, ty), &mut false).unwrap()
+        };
+        let (expr, key) = emit(&qualified, Lang::Python, "Limits");
+        let json = key.strip_prefix("J:").unwrap();
+        assert_eq!(expr, format!("from_json({json:?})"));
+        let input: Limits = serde_json::from_str(json).unwrap();
+        assert_eq!(input.name, "Limits");
+        assert_eq!(input.attrs["low"], 4);
+        for ty in ["Limits", "serde_json::Value", "Option<Value>"] {
+            assert_eq!(
+                emit(&qualified, Lang::Python, ty),
+                emit(&legacy, Lang::Python, ty)
+            );
+            assert_ne!(emit(&qualified, Lang::Ts, ty), emit(&legacy, Lang::Ts, ty));
+        }
+        let nested = json!({"rows": [qualified]});
+        let expected = json!({"rows": [legacy]});
+        for ty in [
+            "Payload",
+            "Value",
+            "HashMap<String, Vec<serde_json::Value>>",
+        ] {
+            assert_eq!(
+                emit(&nested, Lang::Python, ty),
+                emit(&expected, Lang::Python, ty)
+            );
+        }
+    }
+
+    #[test]
+    fn python_module_keys_in_literal_dicts_survive_batch_conversion() {
+        let nested = json!({"$module":"pkg","$object":"Row","attrs":{"x":1}});
+        let literal = json!({"$module":"literal","$object":"Literal","attrs":{"item":nested}});
+        let escaped = json!({"$object": literal});
+        let expected = json!({"$module":"literal","$object":"Literal","attrs":{
+            "item":{"$object":"Row","attrs":{"x":1}}
+        }});
+        for ty in ["Payload", "HashMap<String, Value>", "Value"] {
+            let mode = escapes_for(Lang::Python, false, ty);
+            let (_, key) = rust_expr_with(&escaped, ty, mode, &mut false).unwrap();
+            let want = if ty == "Value" {
+                json!({"$object": expected})
+            } else {
+                expected.clone()
+            };
+            assert_eq!(key, format!("J:{want}"), "{ty}");
+        }
+        let ordinary = json!([
+            {"$module":"pkg","$object":"Name","attrs":4},
+            {"$module":false,"$object":"Name","attrs":{}},
+            {"$module":"pkg","$object":1,"attrs":{}},
+            {"$module":"pkg","$object":"Name","attrs":{},"extra":true}
+        ]);
+        let (_, key) =
+            rust_expr_with(&ordinary, "Value", Escapes::PythonDirect, &mut false).unwrap();
+        assert_eq!(key, format!("J:{ordinary}"));
     }
 
     /// A typed Python batch parameter gets the dict the bridge's `pyconv::arg` gives the port: a
