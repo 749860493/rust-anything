@@ -9,6 +9,18 @@ pub mod scan;
 pub mod shape;
 pub mod tsconfig;
 
+#[cfg(test)]
+thread_local! {
+    // oxc parses run on this thread, for the test that a file is parsed once.
+    pub(crate) static TS_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Count a parse run under `cfg(test)`, so callers can share one parse; no-op otherwise.
+pub(crate) fn note_parse() {
+    #[cfg(test)]
+    TS_PARSES.with(|c| c.set(c.get() + 1));
+}
+
 /// The code of a file as TS: the file itself, or only the `<script>` blocks of a
 /// `.vue`/`.svelte`/`.astro` component. Text outside scripts becomes blank lines so
 /// reported line numbers stay right.

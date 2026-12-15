@@ -14,8 +14,10 @@ use serde::{Deserialize, Serialize};
 use crate::analyze::{self, Bridge, Status};
 use crate::codegen;
 use crate::risks::Risk;
+#[cfg(test)]
+use crate::ts::exports::local_types;
 use crate::ts::exports::{
-    ExportedClass, ExportedFn, LocalType, Param, exported_classes, exported_functions, local_types,
+    ExportedClass, ExportedFn, LocalType, Param, exported_classes, exported_functions,
 };
 
 pub const MANIFEST: &str = "rust-anything.json";
@@ -1531,6 +1533,12 @@ struct ScopedFile {
     imports: Vec<String>,
 }
 
+#[cfg(test)]
+thread_local! {
+    // Files parsed on this thread, for the tests that check a cache was shared.
+    pub(crate) static TYPES_PARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The parsed files of one run of [`types_in_scope_cached`] calls. A file's import closure is
 /// the same for every file that reaches it, so a run over many files (`analyze` over a package
 /// that imports a barrel or another workspace package) parses each file once, not once per
@@ -1564,13 +1572,15 @@ impl TypeCache {
                 &read
             }
         };
+        let (facts, types) = crate::ts::scan::scan_with_types(file, text);
         let scoped = std::rc::Rc::new(ScopedFile {
-            types: local_types(file, text),
-            imports: imported_files(root, file, text, &mut self.packages),
+            types,
+            imports: imported_files(root, file, facts.imports, &mut self.packages),
         });
         #[cfg(test)]
         {
             self.parses += 1;
+            TYPES_PARSED.with(|c| c.set(c.get() + 1));
         }
         self.files.insert(file.to_string(), scoped.clone());
         Some(scoped)
@@ -1617,12 +1627,12 @@ fn collect_types(
 fn imported_files(
     root: &Path,
     file: &str,
-    text: &str,
+    imports: Vec<crate::ts::scan::Import>,
     packages: &mut Option<std::collections::HashMap<String, String>>,
 ) -> Vec<String> {
     let dir = file.rsplit_once('/').map_or("", |(d, _)| d);
     let mut found_files = Vec::new();
-    for import in crate::ts::scan::scan(file, text).imports {
+    for import in imports {
         let spec = import.specifier;
         // Workspace packages (`@x18n/core`) are followed to their source entry.
         let base = if spec.starts_with('.') {

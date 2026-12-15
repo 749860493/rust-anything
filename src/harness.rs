@@ -576,6 +576,9 @@ pub(crate) fn generate_cases_salted(
     let mut regex_functions = Vec::new();
     let mut decoded_files: BTreeMap<String, Vec<crate::ts::scan::Decoded>> = BTreeMap::new();
     let mut decoded = Vec::new();
+    // One parse per file for the whole run: a file's import closure is the same for every
+    // export and class that reaches it, and a class list can hold many classes per file.
+    let mut type_cache = crate::bridge::TypeCache::default();
     let mut traps = 0;
     manifest.domain.check(manifest)?;
     let from_command = match &manifest.domain.generator {
@@ -587,7 +590,8 @@ pub(crate) fn generate_cases_salted(
     for f in &manifest.exports {
         let module = module_for(&f.file)?;
         if !scopes.contains_key(&f.file) {
-            let text = std::fs::read_to_string(manifest.root.join(&f.file)).unwrap_or_default();
+            let text =
+                crate::recording::original_text(&manifest.root.join(&f.file)).unwrap_or_default();
             regex_files.insert(
                 f.file.clone(),
                 crate::risks::uses_regex(manifest.language, &text),
@@ -602,7 +606,12 @@ pub(crate) fn generate_cases_salted(
             let types = if manifest.language == crate::lang::Lang::Python {
                 python_types(&manifest.root, &f.file)
             } else {
-                crate::bridge::types_in_scope(&manifest.root, &f.file, &text)
+                crate::bridge::types_in_scope_cached(
+                    &manifest.root,
+                    &f.file,
+                    &text,
+                    &mut type_cache,
+                )
             };
             scopes.insert(f.file.clone(), types);
         }
@@ -667,11 +676,22 @@ pub(crate) fn generate_cases_salted(
             cases.push(case);
         }
     }
+    let mut class_scopes: BTreeMap<String, Vec<LocalType>> = BTreeMap::new();
     for class in manifest.classes.iter().filter(|_| from_command.is_none()) {
         let module = module_for(&class.file)?;
-        let text = std::fs::read_to_string(manifest.root.join(&class.file)).unwrap_or_default();
-        let types = crate::bridge::types_in_scope(&manifest.root, &class.file, &text);
-        for mut scenario in scenarios_salted(class, opts.count.max(20), &types, salt) {
+        if !class_scopes.contains_key(&class.file) {
+            let text = crate::recording::original_text(&manifest.root.join(&class.file))
+                .unwrap_or_default();
+            let types = crate::bridge::types_in_scope_cached(
+                &manifest.root,
+                &class.file,
+                &text,
+                &mut type_cache,
+            );
+            class_scopes.insert(class.file.clone(), types);
+        }
+        let types = &class_scopes[&class.file];
+        for mut scenario in scenarios_salted(class, opts.count.max(20), types, salt) {
             scenario["module"] = Value::String(module.clone());
             cases.push(scenario);
         }
@@ -7457,6 +7477,7 @@ for (const T of [Float64Array, Float32Array, Int32Array, Uint8ClampedArray, BigI
   const v = T === BigInt64Array ? new T([1n, -2n]) : new T([1, 2])
   const back = round(v)
   assert(back instanceof T && back.length === 2 && back[1] === v[1], 'typed ' + T.name)
+
 }
 assert(JSON.stringify(enc(new Float64Array([1, 2]))) !== JSON.stringify(enc(new Int32Array([1, 2]))), 'kinds differ')
 assert(round(new Uint8Array([1])) instanceof Uint8Array, 'bytes stay bytes')
@@ -8204,6 +8225,61 @@ assert(enc(o).count === 1 && reads === 4, 'answers still read getters')
         )
         .unwrap();
         assert_eq!(super::python_types(&dir, "model.py").len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn generating_cases_parses_each_class_file_once() {
+        // Three classes in one file: their import closure is the same, so the run should parse
+        // the file once between them, not once per class.
+        let dir = crate::app::temp_dir("harness-class-types").unwrap();
+        std::fs::write(
+            dir.join("a.ts"),
+            "export class A { constructor(public x: number) {} }\n\
+             export class B { constructor(public y: string) {} }\n\
+             export class C { constructor(public z: number) {} }\n",
+        )
+        .unwrap();
+        let class = |name: &str| {
+            serde_json::json!({ "name": name, "file": "a.ts", "line": 1, "constructor": [],
+                "methods": [], "blocker": null })
+        };
+        let m: Manifest = serde_json::from_value(serde_json::json!({
+            "schema": crate::bridge::SCHEMA,
+            "root": dir.to_string_lossy(),
+            "unit": "a.ts",
+            "kind": "napi",
+            "crate_name": "a-rs",
+            "exports": [],
+            "classes": [class("A"), class("B"), class("C")],
+            "js_only": [],
+        }))
+        .unwrap();
+        let opts = RecordOptions {
+            crate_dir: &dir,
+            count: 1,
+            inputs: None,
+            module: None,
+            resolve_from: None,
+            node_args: &[],
+            sandbox: false,
+        };
+        let before = crate::bridge::TYPES_PARSED.with(|c| c.get());
+        let parses_before = crate::ts::TS_PARSES.with(|c| c.get());
+        let generated = generate_cases_salted(&opts, &m, 1, &[]).unwrap();
+        let after = crate::bridge::TYPES_PARSED.with(|c| c.get());
+        let parses_after = crate::ts::TS_PARSES.with(|c| c.get());
+        assert!(!generated.cases.is_empty());
+        assert_eq!(
+            after - before,
+            1,
+            "one file, three classes: one cache entry"
+        );
+        assert_eq!(
+            parses_after - parses_before,
+            1,
+            "the file is parsed once for both its facts and its types"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

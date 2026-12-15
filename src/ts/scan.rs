@@ -208,10 +208,31 @@ pub(crate) fn test_imports(path: &str, source: &str) -> FileFacts {
 fn collect(path: &str, source: &str, test_credit: bool) -> FileFacts {
     let source_type = SourceType::from_path(path).unwrap_or_else(|_| SourceType::ts());
     let allocator = Allocator::default();
+    crate::ts::note_parse();
     let ret = Parser::new(&allocator, source, source_type).parse();
+    facts_of(source, &ret.program, ret.diagnostics.len(), test_credit)
+}
+
+/// The file's facts and its local types from **one** parse of `source`: the scan and
+/// `bridge::types_in_scope` would each parse the same text otherwise.
+pub fn scan_with_types(
+    path: &str,
+    source: &str,
+) -> (FileFacts, Vec<crate::ts::exports::LocalType>) {
+    let source_type = SourceType::from_path(path).unwrap_or_else(|_| SourceType::ts());
+    let allocator = Allocator::default();
+    crate::ts::note_parse();
+    let ret = Parser::new(&allocator, source, source_type).parse();
+    (
+        facts_of(source, &ret.program, ret.diagnostics.len(), false),
+        crate::ts::exports::types_of_program(source, &ret.program),
+    )
+}
+
+fn facts_of(source: &str, program: &Program, errors: usize, test_credit: bool) -> FileFacts {
     // Module-level `let` and `var`: a function that assigns to one has state of its own.
     let mut module_state = BTreeSet::new();
-    for statement in &ret.program.body {
+    for statement in &program.body {
         let vars = match statement {
             Statement::VariableDeclaration(vars) => Some(vars),
             Statement::ExportDeclaration(export) => match &export.declaration {
@@ -246,12 +267,12 @@ fn collect(path: &str, source: &str, test_credit: bool) -> FileFacts {
             .collect(),
         facts: FileFacts {
             loc: crate::lang::syntax::loc(source, crate::lang::Lang::Ts),
-            parse_errors: ret.diagnostics.len(),
+            parse_errors: errors,
             ..FileFacts::default()
         },
     };
-    collector.visit_program(&ret.program);
-    collector.facts.decoded = decoded_params(&ret.program, source, &collector.line_starts);
+    collector.visit_program(program);
+    collector.facts.decoded = decoded_params(program, source, &collector.line_starts);
     for import in collector.facts.imports.iter().filter(|i| !i.type_only) {
         if let Some(platform) = platform_of(&import.specifier) {
             collector.facts.platforms.insert(platform);
