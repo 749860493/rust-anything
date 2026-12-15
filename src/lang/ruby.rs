@@ -1137,7 +1137,7 @@ fn namespace(
     let extend_self = is_module
         && body
             .iter()
-            .any(|i| i.kind() == "call" && is_extend_self(text(*i, source)));
+            .any(|i| i.kind() == "call" && is_extend_self(*i, source));
     let mut module_function = false;
     let mut private = false;
     let mut hidden = HashSet::new();
@@ -1219,11 +1219,7 @@ fn namespace(
                     }
                 }
             }
-            "singleton_method"
-                if item
-                    .child_by_field_name("object")
-                    .is_some_and(|o| text(o, source) == "self") =>
-            {
+            "singleton_method" if item.child_by_field_name("object").is_some_and(is_self) => {
                 define_singleton(
                     &mut found,
                     &mut hidden,
@@ -1240,11 +1236,7 @@ fn namespace(
                 }
             }
             "method" if !private => instance.push(item),
-            "singleton_class"
-                if item
-                    .child_by_field_name("value")
-                    .is_some_and(|v| text(v, source) == "self") =>
-            {
+            "singleton_class" if item.child_by_field_name("value").is_some_and(is_self) => {
                 let mut private_here = false;
                 for m in item
                     .child_by_field_name("body")
@@ -1350,10 +1342,37 @@ fn symbols(call: &str) -> Vec<String> {
     out
 }
 
-/// `extend self` or `extend(self)`, not `extend OtherModule`.
-fn is_extend_self(call: &str) -> bool {
-    let call: String = call.split_whitespace().collect::<Vec<_>>().join(" ");
-    matches!(call.as_str(), "extend self" | "extend(self)")
+/// A grouping or argument list must contain just one expression. For
+/// example, `(self; helper)` evaluates to the helper, not the module.
+fn single_expression(node: Node<'_>) -> Option<Node<'_>> {
+    let mut expressions = named_children(node)
+        .into_iter()
+        .filter(|n| !matches!(n.kind(), "comment" | "empty_statement"));
+    let first = expressions.next()?;
+    expressions.next().is_none().then_some(first)
+}
+
+fn is_self(mut node: Node<'_>) -> bool {
+    while node.kind() == "parenthesized_statements" {
+        let Some(inner) = single_expression(node) else {
+            return false;
+        };
+        node = inner;
+    }
+    node.kind() == "self"
+}
+
+/// A bare `extend` call with `self` as its only argument.
+fn is_extend_self(call: Node<'_>, source: &str) -> bool {
+    call.child_by_field_name("receiver").is_none()
+        && call.child_by_field_name("block").is_none()
+        && call
+            .child_by_field_name("method")
+            .is_some_and(|m| text(m, source) == "extend")
+        && call
+            .child_by_field_name("arguments")
+            .and_then(single_expression)
+            .is_some_and(is_self)
 }
 
 /// The receiver and method name of an export: `("Textkit::Words", "slugify")`.
@@ -1805,6 +1824,45 @@ group :test {
         let (deps, dev) = gem_names("\u{feff}group :test do\n  gem \"rspec\"\nend\ngem \"rack\"\n");
         assert_eq!(deps, ["rack"]);
         assert_eq!(dev, ["rspec"]);
+    }
+
+    #[test]
+    fn grouped_self_is_the_same_receiver_but_other_objects_are_not() {
+        let src = r#"
+module Demo
+  helper = Object.new
+  class << self
+    def bare(x) = x
+  end
+  class << (self)
+    def grouped(x) = x
+  end
+  class << ( # a comment is not a second receiver
+    ((self))
+  )
+    def nested(x) = x
+  end
+  class << (helper)
+    def other(x) = x
+  end
+  class << (self; helper)
+    def sequence(x) = x
+  end
+  def ((self)).direct(x) = x
+  def ((helper)).excluded(x) = x
+end
+module Extra
+  extend((self))
+  def inherited(x) = x
+end
+module Other
+  Object.new.extend((self))
+  def unrelated(x) = x
+end
+"#;
+        let fns = exports("lib/demo.rb", src);
+        let names: Vec<_> = fns.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["bare", "grouped", "nested", "direct", "inherited"]);
     }
 
     #[test]

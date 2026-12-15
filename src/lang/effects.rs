@@ -1897,7 +1897,10 @@ fn mutation(
                 {
                     return found("assigns an element".into());
                 }
-            } else if after.starts_with('[')
+            // The Go exporter also resolves indexed writes on its tree:
+            // the parameter may already refer to a clone at this point.
+            } else if helpers != HelperMode::ParsedGo
+                && after.starts_with('[')
                 && let Some(rest) = after_brackets(after)
                 && assigns(rest, lang)
             {

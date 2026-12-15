@@ -1429,18 +1429,21 @@ fn container_write(
             .into_iter()
             .find(|v| v.kind() != "comment")
     }
-    let mut names = HashMap::from([(param, vec![(0, body.end_byte(), Direct)])]);
+    // The validity of a particular value can be narrower than the lifetime
+    // of its binding, e.g. a reassignment inside an if body.
+    let mut names = HashMap::from([(param, vec![(body.byte_range(), body.end_byte(), Direct)])]);
     // Parameters and named results can also shadow a built-in or an import.
     for list in ["parameters", "result"]
         .into_iter()
         .filter_map(|k| node.child_by_field_name(k))
+        .filter(|list| list.kind() == "parameter_list")
     {
         for decl in named_children(list) {
             for id in decl.children_by_field_name("name", &mut decl.walk()) {
                 let key = text(id, source);
                 names
                     .entry(key)
-                    .or_insert_with(|| vec![(0, body.end_byte(), Detached)]);
+                    .or_insert_with(|| vec![(body.byte_range(), body.end_byte(), Detached)]);
             }
         }
     }
@@ -1454,7 +1457,7 @@ fn container_write(
                 bindings
                     .iter()
                     .rev()
-                    .find(|(start, end, _)| *start <= n.start_byte() && n.start_byte() < *end)
+                    .find(|(active, _, _)| active.contains(&n.start_byte()))
             })
         };
         let origin = |mut expr: Node| {
@@ -1478,6 +1481,21 @@ fn container_write(
             } else {
                 *alias
             })
+        };
+        // A slot belongs to the container holding it. In cp[0][1] that
+        // container is cp[0], which can still be shared after cloning cp.
+        let writes_slot = |mut target: Node| {
+            while matches!(
+                target.kind(),
+                "parenthesized_expression" | "selector_expression"
+            ) {
+                let Some(base) = target.named_child(0) else {
+                    return false;
+                };
+                target = base;
+            }
+            target.kind() == "index_expression"
+                && target.child_by_field_name("operand").and_then(origin) == Some(Direct)
         };
         let scope = || {
             std::iter::successors(n.parent(), |p| p.parent())
@@ -1542,6 +1560,9 @@ fn container_write(
                 _ => origin(r),
             }
         };
+        // Resolve all RHS values before applying any of this statement's
+        // bindings, including the two variables of a range assignment.
+        let mut bindings = Vec::new();
         match n.kind() {
             "range_clause" => {
                 let Some(left) = n.child_by_field_name("left") else {
@@ -1564,10 +1585,9 @@ fn container_write(
                     // assignment may not execute at all on an empty range.
                     let value = i == 1 && alias;
                     if declare || value {
-                        let end = if declare { scope() } else { body.end_byte() };
-                        names.entry(text(id, source)).or_default().push((
-                            n.end_byte(),
-                            end,
+                        bindings.push((
+                            text(id, source),
+                            declare,
                             if value { Direct } else { Detached },
                         ));
                     }
@@ -1593,11 +1613,8 @@ fn container_write(
                     .or_else(|| n.child_by_field_name("value"))
                     .map(list)
                     .unwrap_or_default();
-                let mut bindings = Vec::new();
                 for (i, id) in lhs.into_iter().enumerate() {
-                    if id.kind() == "index_expression"
-                        && id.named_child(0).and_then(origin) == Some(Direct)
-                    {
+                    if writes_slot(id) {
                         changed = true;
                     } else if id.kind() == "identifier" && text(id, source) != "_" {
                         let name = text(id, source);
@@ -1612,29 +1629,13 @@ fn container_write(
                         };
                         let value = rhs.get(i).copied().and_then(assigned);
                         if declaration || value.is_some() {
-                            let alias = value.unwrap_or(Detached);
-                            let end = if alias == Direct && !declaration {
-                                body.end_byte()
-                            } else {
-                                scope()
-                            };
-                            bindings.push((name, end, alias));
+                            bindings.push((name, declaration, value.unwrap_or(Detached)));
                         }
                     }
                 }
-                for (name, end, alias) in bindings {
-                    names
-                        .entry(name)
-                        .or_default()
-                        .push((n.end_byte(), end, alias));
-                }
             }
             "inc_statement" | "dec_statement" => {
-                changed = n
-                    .named_child(0)
-                    .filter(|v| v.kind() != "identifier")
-                    .and_then(origin)
-                    == Some(Direct);
+                changed = n.named_child(0).is_some_and(writes_slot);
             }
             "call_expression" => {
                 if first_argument(n).and_then(origin) == Some(Direct)
@@ -1646,6 +1647,25 @@ fn container_write(
                 }
             }
             _ => {}
+        }
+        for (name, declaration, alias) in bindings {
+            let entries = names.entry(name).or_default();
+            let mut end = scope();
+            let mut declared_until = end;
+            if !declaration
+                && let Some((_, lifetime, old)) = entries
+                    .iter()
+                    .rev()
+                    .find(|(active, _, _)| active.contains(&n.start_byte()))
+            {
+                declared_until = *lifetime;
+                // An assignment to an outer variable may outlive the block,
+                // but never the particular declaration it resolved to.
+                if alias == Direct || (alias == Elements && *old == Detached) {
+                    end = declared_until;
+                }
+            }
+            entries.push((n.end_byte()..end, declared_until, alias));
         }
     });
     changed
@@ -1794,19 +1814,19 @@ fn exports_in(path: &str, source: &str, root: Node, context: &Declarations) -> V
             let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
             blocker = super::effects::function_reason(super::Lang::Go, &names, text(node, source));
         }
-        // Slice elements and maps can change for the caller, unlike a Go
-        // array passed by value. Include named slice and map types.
-        let is_container = |p: &Param| {
-            p.native_type.as_deref().is_some_and(|t| {
-                t.starts_with("[]")
-                    || t.starts_with("map[")
-                    || (!t.starts_with('[')
-                        && (p.ts_type.ends_with("[]") || p.ts_type.starts_with("Record<")))
-            })
-        };
+        // The wire type T[] represents both slices and fixed arrays.
+        // Only the Go underlying type tells us if an outer write is shared.
+        let shared = |ty: &str| ty.starts_with("[]") || ty.starts_with("map[");
         let containers: Vec<_> = params
             .iter()
-            .filter(|p| is_container(p))
+            .filter(|p| {
+                p.native_type.as_deref().is_some_and(|ty| {
+                    shared(ty)
+                        || ((p.ts_type.ends_with("[]") || p.ts_type.starts_with("Record<"))
+                            && super::resolve_type_aliases(ty, &context.wire)
+                                .is_ok_and(|r| shared(&r.text)))
+                })
+            })
             .map(|p| p.name.as_str())
             .collect();
         let observed = super::effects::observed_go_export(&containers, text(node, source));
@@ -1815,7 +1835,7 @@ fn exports_in(path: &str, source: &str, root: Node, context: &Declarations) -> V
         for p in &params {
             let nested = p.ts_type.matches("[]").count() + p.ts_type.matches("Record<").count() > 1;
             if observed.mutates.contains(&p.name)
-                || ((nested || is_container(p))
+                || ((nested || containers.contains(&p.name.as_str()))
                     && container_write(node, source, &p.name, &imports, &context.names))
             {
                 mutates.push(p.name.clone());
@@ -2511,6 +2531,69 @@ func NewScope(m []int) { { m, n := slices.Clone(m), len(m); clear(m[:n]) } }
         assert!(out[3].mutates.is_empty());
         assert_eq!(out[4].mutates, ["m"]);
         assert!(out[5].mutates.is_empty());
+    }
+
+    #[test]
+    fn cloned_outer_slots_are_private_but_inner_slot_writes_still_escape() {
+        let source = r#"package demo
+import "slices"
+func Copy(m []int) { cp := slices.Clone(m); cp[0]++; cp[1]--; cp[2] += 1 }
+func Rebound(m []int) { m = slices.Clone(m); m[0]++; m[1]-- }
+func Nested(m [][]int) { cp := slices.Clone(m); cp[0][1]++ }
+func Actual(m []int) { m[0]-- }
+"#;
+        let out = exports("x.go", source);
+        assert_eq!(out.len(), 4);
+        assert!(out[0].mutates.is_empty());
+        assert!(out[1].mutates.is_empty());
+        assert_eq!(out[2].mutates, ["m"]);
+        assert!(
+            out[2]
+                .blocker
+                .as_deref()
+                .is_some_and(|b| b.contains("nested container"))
+        );
+        assert_eq!(out[3].mutates, ["m"]);
+    }
+
+    #[test]
+    fn assignments_follow_the_lifetime_of_the_shadowed_name() {
+        let source = r#"package demo
+func Local(m []int) { a := []int{}; { a := m; a = m; _ = a }; clear(a) }
+func Inner(m []int) { a := []int{}; { a := m; a = m; clear(a) }; _ = a }
+func Outer(m []int) { a := []int{}; { a = m }; clear(a) }
+func Range(m [][]int) { a := []int{}; { var a []int; for _, a = range m {}; _ = a }; clear(a) }
+"#;
+        let out = exports("x.go", source);
+        assert_eq!(out.len(), 4);
+        assert!(out[0].mutates.is_empty());
+        assert_eq!(out[1].mutates, ["m"]);
+        assert_eq!(out[2].mutates, ["m"]);
+        assert!(out[3].mutates.is_empty());
+    }
+
+    #[test]
+    fn result_types_do_not_declare_bindings_but_named_results_do() {
+        let source = r#"package demo
+import ("math/big"; Int "maps")
+func Result(m map[string]int) []big.Int { Int.Copy(m, map[string]int{"a": 1}); return nil }
+func Named(m map[string]int) (clear func(map[string]int)) { clear = func(map[string]int) {}; clear(m); return }
+"#;
+        let out = exports("x.go", source);
+        assert_eq!(out[0].mutates, ["m"]);
+        assert!(out[1].mutates.is_empty());
+    }
+
+    #[test]
+    fn named_arrays_are_values_but_named_slices_and_maps_are_shared() {
+        let source = r#"package demo
+type Grid [3]int
+type Fixed = [3]int
+type Rows []int
+type Table map[string]int
+func Edit(g Grid, a Fixed, r Rows, t Table) { g[0] = 1; a[0] = 2; r[0] = 3; clear(t) }
+"#;
+        assert_eq!(exports("x.go", source)[0].mutates, ["r", "t"]);
     }
 
     #[test]
