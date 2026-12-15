@@ -31,7 +31,7 @@ const BYTES_PER_TOKEN: usize = 3;
 const KEEP_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// Kept results take at most this much: the least recently used go first.
 const CACHE_CAP: u64 = 256 << 20;
-/// Room an answer of `result` keeps for its own fields around what it lists.
+/// Minimum room a page of `result` keeps for the fields around what it lists.
 const ENVELOPE: usize = 1024;
 /// How many items each list of a summary keeps, tried in order until the summary fits.
 const ROWS: [usize; 6] = [50, 20, 10, 5, 2, 0];
@@ -631,63 +631,61 @@ fn select_in(dir: &Path, sel: &Select, budget: &Budget) -> Result<Value> {
             nearest(&whole, pointer)
         );
     };
-    let room = budget.bytes.map(|b| b.saturating_sub(ENVELOPE));
     let mut answer = json!({ "id": id, "pointer": pointer });
     match part {
         Value::Array(items) => {
-            let mut chosen: Vec<(usize, &Value)> = items
-                .iter()
-                .enumerate()
-                .filter(|(_, item)| {
-                    sel.matches
-                        .iter()
-                        .all(|(key, value)| item.get(key) == Some(value))
-                })
-                .collect();
-            let total = chosen.len();
+            let chosen = items.iter().enumerate().filter(|(_, item)| {
+                sel.matches
+                    .iter()
+                    .all(|(key, value)| item.get(key) == Some(value))
+            });
+            let total = if sel.matches.is_empty() {
+                items.len()
+            } else {
+                chosen.clone().count()
+            };
             if sel.offset > total {
                 anyhow::bail!(
                     "`offset` must be at most {total} (the items that match), not {}",
                     sel.offset
                 );
             }
-            chosen.drain(..sel.offset);
-            let cap = sel.limit.unwrap_or(usize::MAX);
-            let mut used = 0;
+            let cap = sel.limit.unwrap_or(usize::MAX).min(total - sel.offset);
+            if !sel.matches.is_empty() {
+                answer["match"] = Value::Object(sel.matches.iter().cloned().collect());
+            }
+            answer["total"] = json!(total);
+            answer["offset"] = json!(sel.offset);
+            // Long pointers and filters are echoed on every page. Count their encoded
+            // bytes, allowing the widest counters before choosing any rows.
+            answer["listed"] = json!(cap);
+            answer["next_offset"] = json!(usize::MAX);
+            answer["items"] = json!([]);
+            let mut used = if budget.bytes.is_some() {
+                ENVELOPE.max(serde_json::to_vec(&answer)?.len())
+            } else {
+                0
+            };
             let mut listed = Vec::new();
             let mut first_over = None;
-            for (i, item) in chosen {
-                if listed.len() >= cap {
-                    break;
-                }
+            for (i, item) in chosen.skip(sel.offset).take(cap) {
                 let at = format!("{pointer}/{i}");
                 let entry = ListedItem {
                     at: &at,
                     value: item,
                 };
-                let size = serde_json::to_string(&entry)?.len();
-                let over = budget
-                    .bytes
-                    .filter(|_| room.is_some_and(|room| used + size + 1 > room));
-                if let Some(bytes) = over {
-                    first_over = listed.is_empty().then_some((at, item, size, bytes));
-                    break;
+                if let Some(bytes) = budget.bytes {
+                    let size = serde_json::to_vec(&entry)?.len();
+                    used += size + usize::from(!listed.is_empty());
+                    if used > bytes {
+                        first_over = listed.is_empty().then_some((at, item, size, bytes));
+                        break;
+                    }
                 }
                 listed.push(serde_json::to_value(entry)?);
-                used += size + 1;
             }
             let count = listed.len() + usize::from(first_over.is_some());
             let next = sel.offset + count;
-            if !sel.matches.is_empty() {
-                answer["match"] = Value::Object(
-                    sel.matches
-                        .iter()
-                        .map(|(k, v)| (k.clone(), v.clone()))
-                        .collect(),
-                );
-            }
-            answer["total"] = json!(total);
-            answer["offset"] = json!(sel.offset);
             answer["listed"] = json!(count);
             answer["next_offset"] = if next < total {
                 json!(next)
@@ -701,7 +699,7 @@ fn select_in(dir: &Path, sel: &Select, budget: &Budget) -> Result<Value> {
                 };
                 listed.push(first_item_with_budget(&answer, entry, size, bytes)?);
             }
-            answer["items"] = json!(listed);
+            answer["items"] = Value::Array(listed);
         }
         _ if !sel.matches.is_empty() || sel.offset > 0 || sel.limit.is_some() => {
             anyhow::bail!(
@@ -716,7 +714,10 @@ fn select_in(dir: &Path, sel: &Select, budget: &Budget) -> Result<Value> {
         }
         Value::Object(_) => {
             let size = serde_json::to_string(part).map_or(usize::MAX, |t| t.len());
-            if room.is_some_and(|room| size > room) {
+            if budget
+                .bytes
+                .is_some_and(|bytes| size > bytes.saturating_sub(ENVELOPE))
+            {
                 answer["bytes"] = json!(size);
                 answer["outline"] = outline(part, pointer);
                 answer["note"] = json!(
@@ -742,9 +743,7 @@ fn first_item_with_budget(
     size: usize,
     budget: usize,
 ) -> Result<Value> {
-    let mut envelope = metadata.clone();
-    envelope["items"] = json!([]);
-    let envelope = serde_json::to_string(&envelope)?.len();
+    let envelope = serde_json::to_vec(metadata)?.len();
     if envelope.saturating_add(size) <= budget {
         return Ok(serde_json::to_value(item)?);
     }
@@ -1146,6 +1145,62 @@ mod tests {
         }
         assert!(calls > 1);
         assert_eq!(&Value::Array(joined), &complete["obligations"]);
+    }
+
+    #[test]
+    fn result_counts_escaped_pointers_and_filters_in_the_page_budget() {
+        let dir = scratch("long-page-metadata");
+        for wide_key in [false, true] {
+            // Both the pointer and the filter are repeated outside the items.
+            // JSON escaping and JSON Pointer escaping have different costs.
+            let key = if wide_key {
+                "~/\"".repeat(230)
+            } else {
+                "rows".into()
+            };
+            let tag = if wide_key {
+                "yes".into()
+            } else {
+                "é\n".repeat(350)
+            };
+            let original = json!({
+                (key.clone()): [
+                    {"tag": "skip"}, {"tag": tag, "i": 1}, {"tag": "skip"},
+                    {"tag": tag, "i": 3}, {"tag": tag, "i": 4}
+                ]
+            });
+            let mut sel = Select {
+                id: kept(&dir, &original),
+                pointer: format!("/{}", escape(&key)),
+                matches: vec![("tag".into(), json!(tag))],
+                ..Default::default()
+            };
+            for (offset, index) in [1, 3, 4].into_iter().enumerate() {
+                sel.offset = offset;
+                let page = select_in(&dir, &sel, &budget(4096)).unwrap();
+                let bytes = serde_json::to_vec(&page).unwrap().len();
+                assert!(bytes <= 4096, "{bytes} bytes at offset {offset}");
+                assert_eq!(page["total"], 3);
+                assert_eq!(page["listed"], 1);
+                assert_eq!(page["items"][0]["value"]["i"], index);
+                assert_eq!(page["items"][0]["at"], format!("{}/{index}", sel.pointer));
+                assert_eq!(
+                    page["next_offset"],
+                    json!((offset < 2).then_some(offset + 1))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn retaining_again_repairs_same_length_cache_corruption() {
+        let dir = scratch("retain-corruption");
+        let text = r#"{"count":1}"#;
+        let retained = retain_in(&dir, text).unwrap();
+        std::fs::write(&retained.path, r#"{"count":2}"#).unwrap();
+        let again = retain_in(&dir, text).unwrap();
+        assert_eq!(again.id, retained.id);
+        assert_eq!(std::fs::read_to_string(again.path).unwrap(), text);
     }
 
     #[test]

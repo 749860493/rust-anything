@@ -1411,31 +1411,46 @@ pub fn summary_line(s: &Summary, flags: Flags) -> String {
     text
 }
 
-fn scenario_key(case: &Value) -> String {
-    json!([
-        case["class"],
-        crate::fuzz::norm(&case["ctor"]),
-        crate::fuzz::norm(&case["calls"])
-    ])
-    .to_string()
+// Python repeats the exact input in its recording. In particular, an int, a
+// float and two dicts with different insertion orders can drive different code.
+// JavaScript writes 1.0 back as 1, so it needs its usual number normalization.
+fn scenario_key(case: &Value, language: Lang) -> String {
+    if language == Lang::Python {
+        serde_json::to_string(&(&case["class"], &case["ctor"], &case["calls"]))
+            .expect("a tuple of JSON values serializes")
+    } else {
+        crate::fuzz::case_id_for_language(case, language)
+    }
+}
+
+fn complete_scenario(case: &Value) -> bool {
+    // A thrown constructor is valid evidence for a constructor-only scenario.
+    // Its scheduled method calls, if any, were never reached.
+    case.get("class").is_some()
+        && crate::recording::outcome_problem(case).is_none()
+        && matches!((case["calls"].as_array(), case["results"].as_array()),
+            (Some(calls), Some(results)) if results.len() == calls.len() + 1)
 }
 
 pub fn recorded_summaries(graphs: &[Graph], recorded: &str) -> Vec<Summary> {
-    let held: std::collections::HashSet<String> = recorded
-        .lines()
-        .filter(|line| line.contains("\"class\""))
-        .filter_map(|line| harness::parse_deep(line).ok())
-        .filter(|case| case.get("class").is_some())
-        .map(|case| scenario_key(&case))
-        .collect();
+    let mut by_language = HashMap::new();
     graphs
         .iter()
         .map(|graph| {
+            let held = by_language.entry(graph.language).or_insert_with(|| {
+                recorded
+                    .lines()
+                    .filter(|line| line.contains("\"class\""))
+                    .filter_map(|line| harness::parse_deep(line).ok())
+                    .filter(complete_scenario)
+                    .map(|case| scenario_key(&case, graph.language))
+                    .collect::<std::collections::HashSet<_>>()
+            });
             let mut summary = graph.summary();
             summary.missing = graph
                 .scenarios()
                 .iter()
-                .filter(|case| !held.contains(&scenario_key(case)))
+                .filter(|case| !held.contains(&scenario_key(case, graph.language)))
                 .count();
             summary
         })
@@ -1665,13 +1680,6 @@ fn same_case(asked: &Value, recorded: &Value) -> bool {
         && crate::fuzz::norm(&asked["calls"]) == crate::fuzz::norm(&recorded["calls"])
 }
 
-fn same_text(asked: &Value, recorded: &Value) -> bool {
-    let text = |case: &Value, key: &str| serde_json::to_string(&case[key]).ok();
-    asked["class"] == recorded["class"]
-        && text(asked, "ctor") == text(recorded, "ctor")
-        && text(asked, "calls") == text(recorded, "calls")
-}
-
 fn read_back(cases: &[Value], text: &str, exact: bool) -> Vec<Option<Value>> {
     let mut found: Vec<Option<Value>> = vec![None; cases.len()];
     let mut at = 0;
@@ -1679,9 +1687,10 @@ fn read_back(cases: &[Value], text: &str, exact: bool) -> Vec<Option<Value>> {
         let Ok(recorded) = harness::parse_deep(line) else {
             continue;
         };
+        let python_key = exact.then(|| scenario_key(&recorded, Lang::Python));
         let matches = |c: &Value| {
-            if exact {
-                same_text(c, &recorded)
+            if let Some(key) = &python_key {
+                scenario_key(c, Lang::Python) == *key
             } else {
                 same_case(c, &recorded)
             }
@@ -2368,6 +2377,65 @@ mod tests {
             line.contains("1 of the scenarios is not in the recording"),
             "{line}"
         );
+    }
+
+    #[test]
+    fn summary_uses_the_same_python_input_identity_as_read_back() {
+        let mut graph = explore_lru(
+            &[1],
+            &["a"],
+            Bounds {
+                states: 1,
+                depth: 0,
+            },
+        );
+        let cases = graph.scenarios();
+        assert_eq!(cases.len(), 2);
+        let mut lines: Vec<_> = simulate(&cases).into_iter().flatten().collect();
+        let missing = |graph: &Graph, lines: &[Value]| {
+            let text = lines
+                .iter()
+                .map(Value::to_string)
+                .collect::<Vec<_>>()
+                .join("\n");
+            recorded_summaries(std::slice::from_ref(graph), &text)[0].missing
+        };
+        lines[0]["ctor"][0] = json!(1.0);
+        lines[1]["calls"][0]["args"][1] = json!(1.0);
+        assert_eq!(missing(&graph, &lines), 0, "JS numbers compare by value");
+        graph.language = Lang::Python;
+        assert_eq!(missing(&graph, &lines), 2);
+        lines[1]["calls"][0]["args"][1] = json!(1);
+        graph.domain.ctors[0] = vec![json!({"a":1,"b":2})];
+        lines[1]["ctor"][0] = json!({"a":1,"b":2});
+        lines[0]["ctor"][0] = json!({"b":2,"a":1});
+        assert_eq!(missing(&graph, &lines), 1);
+        lines[0]["ctor"][0] = json!({"a":1,"b":2});
+        assert_eq!(missing(&graph, &lines), 0);
+    }
+
+    #[test]
+    fn summary_credits_only_the_steps_that_ran() {
+        let graph = explore_lru(
+            &[-1, 1],
+            &["a"],
+            Bounds {
+                states: 2,
+                depth: 0,
+            },
+        );
+        let mut lines: Vec<_> = simulate(&graph.scenarios()).into_iter().flatten().collect();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0]["calls"], json!([]));
+        assert!(lines[0]["results"][0].get("error").is_some());
+        lines[1]["results"] = json!([{"error":"constructor failed"}]);
+        lines[2]["results"] = json!([{"ok":true}, {}]);
+        let text = lines
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(recorded_summaries(&[graph], &text)[0].missing, 2);
     }
 
     #[test]

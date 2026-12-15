@@ -20,6 +20,26 @@ toolkit a coding agent drives, with the checks the agent cannot do reliably buil
   the gaps the studies suggested were real (sections 1 and 7). Sizes are bytes of compact JSON
   unless said otherwise. Machine: Linux x86_64 container, 4 cores.
 
+## Retained results, 2026-12-15
+
+For [#2393](https://github.com/erkamyaman/rust-anything/issues/2393) we screened all
+1,681 commit subjects from `35f5e102` through `8484551f` and inspected the changes to
+page sizing, oversized rows and cache reuse. The source-map and runtime identity entries
+were refactors or tests. We found no new recording or profiling rule in those entries.
+
+- [REA's API-surface page](https://github.com/morluto/rea/commit/4acbc17e9058441e635265adefe10b968f2d8fe8)
+  counts the fields surrounding a page before admitting rows. A long filter reproduced a
+  4,452-byte `result` page on a 4,096-byte budget here. The old 1,024-byte allowance missed
+  the cost of echoing the filter. We now count the encoded pointer, filter and counters,
+  keep only the selected rows in memory alongside the original result, and page by matching
+  row while `at` still identifies the original row. `tests/delivery.rs` compares CLI and MCP.
+- [REA's single-row fallback](https://github.com/morluto/rea/commit/57d6259b1af9126b0ba2f3041d5d8c6c3a7f8e00)
+  has a local counterpart. If even one row exceeds the budget, `result` gives its outline
+  when smaller or the row itself. This can exceed a tiny budget and still advances the page.
+- [REA's digest check before cache reuse](https://github.com/morluto/rea/commit/db1761055abe40ce2383eaba6582e8a6ae7d0e1b)
+  was already present here. A new test in `src/delivery.rs` verifies that saving the same
+  result again repairs a corrupt file even when its length stayed the same.
+
 ## The two projects
 
 | | rust-anything | REA |
