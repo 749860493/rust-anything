@@ -302,6 +302,30 @@ its printed text cannot come back through the C ABI), so `bridge` keeps in the o
 export of those that returns nothing, prints or changes an argument. A language moves to the list above only with a test that plants a no-op port
 of a mutator and a printer and expects `diff` to fail (`src/lang/effects.rs`, `observes`).
 
+## Import an existing CPU profile
+
+Export a symbolized CPU profile in pprof format from Pyroscope, or use a Go CPU
+profile. Check out the revision that produced the profile. The CLI reads a
+local file or stdin and never connects to a profiling service.
+
+```sh
+rust-anything profile . --pprof prod.pb.gz --lang go --strip-prefix /app
+cat prod.pb.gz | rust-anything profile . --pprof - --lang go --strip-prefix /app --json
+```
+
+Here `/app/pkg/cache.go` maps to `pkg/cache.go`. Omit the prefix for paths
+relative to the checkout or absolute paths already inside it. The importer
+does not guess by filename. Use a single source language per import. If no
+sampled function maps to local source, the command fails.
+
+Profiles must contain a `cpu/nanoseconds` column and fit within 16 MiB both
+on disk and after decompression. Allocation profiles, negative CPU samples
+and ambiguous CPU columns are rejected. Totals are sampled CPU time, which can
+exceed elapsed time on multiple cores. The JSON keeps elapsed time separately
+in `pprof.duration_ms` when available. Unresolved frames count toward the
+denominator. A missing symbol on a leaf does not turn its caller into the leaf.
+A CPU sample cannot tell you how many times the function was called.
+
 ## Hot paths: keep the data in Rust
 
 A port called once per item pays the bridge once per item, and loses to a JIT. What wins is

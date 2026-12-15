@@ -15,6 +15,8 @@ use serde_json::Value;
 
 use crate::lang::Lang;
 
+pub mod pprof;
+
 pub const SCHEMA: &str = "rust-anything/profile@1";
 
 #[derive(Debug, Serialize)]
@@ -88,8 +90,17 @@ pub struct ChildProcess {
     pub share: f64,
 }
 
+/// Wall duration, when present, differs from the sum of CPU samples on multiple cores.
+#[derive(Debug, Serialize)]
+pub struct PprofInfo {
+    pub duration_ms: Option<f64>,
+    pub sample_type: &'static str,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Report {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pprof: Option<PprofInfo>,
     pub schema: &'static str,
     pub language: Lang,
     pub command: Vec<String>,
@@ -160,14 +171,16 @@ impl Report {
     /// time that is spent waiting.
     pub fn notes(&self) -> Vec<String> {
         let mut notes = Vec::new();
-        if self.total_ms < SHORT_RUN_MS {
+        if self.pprof.is_some() {
+            notes.push("Imported CPU samples. Percentages use sampled CPU time. Wall duration, wait time and call counts cannot be inferred from those samples.".into());
+        } else if self.total_ms < SHORT_RUN_MS {
             notes.push(format!(
                 "The run took {:.0} ms, start-up included: shares of a run this short move by tens of points \
                  between runs. Loop the workload or give it a bigger input before acting on a share.",
                 self.total_ms
             ));
         }
-        if self.language == Lang::Python {
+        if self.pprof.is_none() && self.language == Lang::Python {
             notes.push(
                 "Python is profiled with cProfile, which traces every call and slows call-heavy code several \
                  times: the times are of the profiled run, and a function with many small calls looks hotter \
@@ -1178,6 +1191,24 @@ fn blocked_waits(root: &Path, entries: &[Value], functions: &mut HashMap<Key, Ac
         if !blocking && !hands_off {
             continue;
         }
+        // Pool.map materializes a lazy iterable synchronously, then waits in
+        // ApplyResult.get(). Only the latter edge is evidence of waiting. cProfile
+        // aggregates callers, so deduct all non-wait time for a conservative lower
+        // bound per caller rather than attributing another caller's wait to it.
+        let preparation = if blocking && name == "map" {
+            let waited: f64 = entries
+                .iter()
+                .filter(|callee| callee["file"] == file && callee["name"] == "get")
+                .flat_map(|callee| callee["callers"].as_array().into_iter().flatten())
+                .filter(|caller| {
+                    caller["file"] == file && caller["line"] == e["line"] && caller["name"] == name
+                })
+                .filter_map(|caller| caller["total"].as_f64())
+                .sum();
+            (e["total"].as_f64().unwrap_or(0.0) - waited).max(0.0)
+        } else {
+            0.0
+        };
         for c in e["callers"].as_array().into_iter().flatten() {
             let Some(cfile) = relative(root, c["file"].as_str().unwrap_or("")) else {
                 continue;
@@ -1189,7 +1220,7 @@ fn blocked_waits(root: &Path, entries: &[Value], functions: &mut HashMap<Key, Ac
             );
             if let Some(acc) = functions.get_mut(&ckey) {
                 if blocking {
-                    acc.blocked_ms += c["total"].as_f64().unwrap_or(0.0);
+                    acc.blocked_ms += (c["total"].as_f64().unwrap_or(0.0) - preparation).max(0.0);
                 }
                 acc.hands_off |= hands_off;
             }
@@ -2164,7 +2195,10 @@ fn report(
             }
         })
         .collect();
-    child_processes.sort_by(|a, b| b.ms.total_cmp(&a.ms));
+    child_processes.sort_by(|a, b| {
+        b.ms.total_cmp(&a.ms)
+            .then_with(|| (&a.file, a.line, &a.function).cmp(&(&b.file, b.line, &b.function)))
+    });
     // Every wait counts once, at the frame that starts it, so the parts add up to the whole.
     let child_pct = if total_ms > 0.0 {
         (100.0 * (unowned_ms + functions.values().map(|a| a.spawn_ms).sum::<f64>()) / total_ms)
@@ -2187,12 +2221,13 @@ fn report(
                 .iter()
                 .map(|((f, n, l), (ms, calls))| Caller { name: n.clone(), file: f.clone(), line: *l, ms: *ms, calls: *calls })
                 .collect();
-            callers.sort_by(|x, y| y.ms.total_cmp(&x.ms));
+            callers.sort_by(|x, y| y.ms.total_cmp(&x.ms)
+                .then_with(|| (&x.file, x.line, &x.name).cmp(&(&y.file, y.line, &y.name))));
             callers.truncate(5);
             let ns_per_call = a.calls.filter(|c| *c > 0).map(|c| a.total_ms * 1e6 / c as f64);
             let total_pct = 100.0 * a.total_ms / total_ms;
             let top = callers.first();
-            let small_per_call = ns_per_call.is_some_and(|ns| ns < 20_000.0) || (a.calls.is_none() && top.is_some_and(|c| c.ms >= 0.5 * a.total_ms));
+            let small_per_call = ns_per_call.is_some_and(|ns| ns < 20_000.0) || (!command.is_empty() && a.calls.is_none() && top.is_some_and(|c| c.ms >= 0.5 * a.total_ms));
             let params: Vec<String> = export.as_ref().map(|e| e.params.iter().map(|p| p.name.clone()).collect()).unwrap_or_default();
             let blocked_pct = if a.total_ms > 0.0 {
                 (100.0 * a.blocked_ms / a.total_ms).min(100.0)
@@ -2304,7 +2339,12 @@ fn report(
             }
         })
         .collect();
-    hot.sort_by(|a, b| b.total_ms.total_cmp(&a.total_ms));
+    hot.sort_by(|a, b| {
+        b.total_ms
+            .total_cmp(&a.total_ms)
+            .then_with(|| b.self_ms.total_cmp(&a.self_ms))
+            .then_with(|| (&a.file, a.line, &a.name).cmp(&(&b.file, b.line, &b.name)))
+    });
     let compiled = compiled_in(root, lang);
     for h in &mut hot {
         if let Some(advice) = compiled_advice(root, h, &compiled) {
@@ -2313,6 +2353,7 @@ fn report(
     }
     Report {
         schema: SCHEMA,
+        pprof: None,
         language: lang,
         command: command.to_vec(),
         total_ms,
@@ -2680,10 +2721,17 @@ pub fn markdown(r: &Report) -> String {
     use std::fmt::Write as _;
     let mut out = format!(
         "# Profile: `{}`\n\n{:.0} ms in all; {:.0}% of it in the repository's own code.\n\n",
-        r.command.join(" "),
+        if r.pprof.is_some() {
+            "pprof (sampled CPU time)".to_owned()
+        } else {
+            r.command.join(" ")
+        },
         r.total_ms,
         r.repo_pct
     );
+    if let Some(ms) = r.pprof.as_ref().and_then(|p| p.duration_ms) {
+        let _ = writeln!(out, "Recorded wall duration {ms:.1} ms.\n");
+    }
     if r.hot.is_empty() {
         out.push_str(
             "No hot function to port: the profile found no significant time in the \
@@ -3724,6 +3772,31 @@ mod tests {
     }
 
     #[test]
+    fn python_pool_map_counts_only_the_wait_for_results() {
+        let pool = "/usr/lib/python3.12/multiprocessing/pool.py";
+        let user = "/repo/app.py";
+        for waited in [0.0, 2.0, 96.0] {
+            let entries = [
+                json!({"file": user, "line": 1, "name": "dispatch", "total": 101.0}),
+                json!({"file": pool, "line": 15, "name": "map", "total": 100.0,
+                "stdlib": true, "callers": [
+                    {"file": user, "line": 1, "name": "dispatch", "total": 100.0}
+                ]}),
+                json!({"file": pool, "line": 30, "name": "get", "total": waited + 50.0,
+                "stdlib": true, "callers": [
+                    {"file": pool, "line": 15, "name": "map", "total": waited},
+                    {"file": pool, "line": 22, "name": "starmap", "total": 50.0}
+                ]}),
+            ];
+            let (functions, _) = ingest_entries(Path::new("/repo"), &entries);
+            assert_eq!(
+                functions[&("app.py".into(), "dispatch".into(), 1)].blocked_ms,
+                waited
+            );
+        }
+    }
+
+    #[test]
     fn python_waits_come_from_the_standard_library_only() {
         let root = Path::new("/repo");
         let sp = "/usr/lib/python3.12/subprocess.py";
@@ -4581,6 +4654,7 @@ mod tests {
         functions.push(hot("late.ts", "beyond_limit", 2, "Beyond limit advice."));
         let r = Report {
             schema: SCHEMA,
+            pprof: None,
             language: Lang::Ts,
             command: vec!["node".into(), "app.ts".into()],
             total_ms: 1000.0,

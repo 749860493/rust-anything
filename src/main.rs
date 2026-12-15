@@ -556,8 +556,14 @@ enum Cmd {
         /// `target/hotpath`; the crate itself is not changed.
         #[arg(long, conflicts_with_all = ["lang", "command"])]
         hotpath: bool,
+        /// Import a symbolized pprof CPU profile from Pyroscope or Go (protobuf, optionally gzip). Use - for stdin.
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["hotpath", "command"])]
+        pprof: Option<PathBuf>,
+        /// Map a profile source directory such as /app to this repository root.
+        #[arg(long, requires = "pprof", value_name = "DIR")]
+        strip_prefix: Option<PathBuf>,
         /// The workload, after `--`.
-        #[arg(last = true, required_unless_present = "hotpath")]
+        #[arg(last = true, required_unless_present_any = ["hotpath", "pprof"])]
         command: Vec<String>,
     },
     /// The hot-path loop in one command: profile the workload, bridge the top portable function,
@@ -2927,10 +2933,20 @@ fn run() -> Result<ExitCode> {
             root,
             json,
             lang,
+            pprof,
+            strip_prefix,
             command,
             ..
         } => {
-            let report = rust_anything::profile::profile(&root, &command, lang)?;
+            let report = match pprof {
+                Some(path) => rust_anything::profile::pprof::import(
+                    &root,
+                    &path,
+                    lang,
+                    strip_prefix.as_deref(),
+                )?,
+                None => rust_anything::profile::profile(&root, &command, lang)?,
+            };
             if json {
                 say!("{}", serde_json::to_string_pretty(&report)?);
             } else {

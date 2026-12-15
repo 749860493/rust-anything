@@ -1711,6 +1711,7 @@ mod tests {
     fn report(hot: Vec<Hot>) -> Report {
         Report {
             schema: crate::profile::SCHEMA,
+            pprof: None,
             language: Lang::Python,
             command: vec!["python3".into(), "app.py".into()],
             total_ms: 100.0,
