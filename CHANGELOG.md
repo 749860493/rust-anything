@@ -21,6 +21,8 @@
   per-call capture, including Rust `println!` and module startup output.
 - On Windows, the Python `selftest` subprocess examples now use UTF-8 and LF so
   both reach the intended `runtime` and `spawns` checks.
+- Go functions that change an argument with `delete`, `clear`, `maps.Copy`, `slices.Delete` or
+  a stable sort now get a `&mut` parameter, so the caller sees the change.
 
 ## 6.1.0 (2026-12-14)
 

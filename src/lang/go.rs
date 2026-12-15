@@ -2220,6 +2220,38 @@ mod tests {
     }
 
     #[test]
+    fn builtin_and_library_calls_that_change_a_parameter_mutate_it() {
+        for (param, call) in [
+            ("m map[string]int", "delete(m, \"a\")"),
+            ("m map[string]int", "clear(m)"),
+            ("m map[string]int", "maps.Copy(m, defaults)"),
+            ("m map[string]int", "maps.Insert(m, maps.All(defaults))"),
+            ("m map[string]int", "maps.DeleteFunc(m, odd)"),
+            ("m []int", "clear(m)"),
+            ("m Rows", "sort.Stable(m)"),
+            ("m []int", "slices.SortStableFunc(m, cmp.Compare)"),
+            ("m []int", "m = slices.Delete(m, 0, 1)"),
+            ("m []int", "m = slices.DeleteFunc(m, odd)"),
+            ("m []int", "m = slices.Compact(m)"),
+            ("m []int", "m = slices.CompactFunc(m, equal)"),
+        ] {
+            let source = format!(
+                "package demo\ntype Rows []int\nfunc F({param}) int {{ {call}; return len(m) }}"
+            );
+            assert_eq!(exports("x.go", &source)[0].mutates, ["m"], "{call}");
+        }
+        for body in [
+            "kept := maps.Clone(m); delete(kept, \"a\"); return len(kept)",
+            "kept := map[string]int{}; maps.Copy(kept, m); return len(kept)",
+            "return cache.delete(m, \"a\")",
+            "return undelete(m)",
+        ] {
+            let source = format!("package demo\nfunc F(m map[string]int) int {{ {body} }}");
+            assert!(exports("x.go", &source)[0].mutates.is_empty(), "{body}");
+        }
+    }
+
+    #[test]
     fn range_values_keep_nested_mutations_in_go_but_allow_reads() {
         let source = r#"package demo
 type Rows [][]int
