@@ -587,8 +587,25 @@ fn bench_compare_joins_saved_reports_without_a_crate() {
     ] {
         assert!(!compare(&[arg]).status.success(), "{arg}");
     }
+    // A benchmark can skip every function if the port exports none of them.
+    std::fs::write(&after, "[]").unwrap();
+    let removed = json(&compare(&["--json"]));
+    assert_eq!(removed[0]["status"], "removed");
+    assert_eq!(removed[1]["status"], "removed");
+    std::fs::write(dir.join("old.json"), "[]").unwrap();
+    assert_eq!(json(&compare(&["--json"])), serde_json::json!([]));
+
+    let named = old.replace("gone", r"load\nextra\u001b[0m");
+    std::fs::write(&after, named).unwrap();
+    let added = json(&compare(&["--json"]));
+    assert_eq!(added[0]["status"], "added");
+    assert_eq!(added[0]["fn"], "load\nextra\u{1b}[0m");
+    assert_eq!(added[1]["status"], "added");
+    let text = String::from_utf8(compare(&[]).stdout).unwrap();
+    assert!(text.contains(r"load\nextra"));
+    assert!(!text.contains('\u{1b}'));
+
     for bad in [
-        "[]",
         "broken",
         r#"[{"fn":"x","cases":1,"original_ns":42}]"#,
         &old.replace("gone", "parse"),

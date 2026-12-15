@@ -21,7 +21,6 @@ pub fn load(path: &Path) -> Result<BTreeMap<String, BenchRow>> {
     let read = || -> Result<_> {
         let rows: Vec<BenchRow> = serde_json::from_slice(&std::fs::read(path)?)
             .context("expected the array from bench --json (without --baseline)")?;
-        ensure!(!rows.is_empty(), "empty bench report");
         let mut by_name = BTreeMap::new();
         for row in rows {
             ensure!(!row.name.trim().is_empty(), "missing function name");
@@ -87,7 +86,7 @@ impl Comparison<'_> {
         };
         format!(
             "{}  {change}  {} -> {}",
-            self.name,
+            self.name.escape_debug(),
             side(self.before),
             side(self.after)
         )
