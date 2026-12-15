@@ -47,7 +47,7 @@ Install Rust Anything (npm i -g rust-anything, or cargo install rust-anything) a
 
 Before reporting a speedup, check the backend calls and their effects, then compare the raw samples against the baseline.
 
-[Pro Security](https://rustanything.ai/pro#security) provides ${securityChecks.length} separate local checks covering access, sessions, browser policy, private data, event handling and release files. Use security_list to choose a check and security_get for its manifest and files. [Run Security locally](https://rustanything.ai/pro/setup#security-checks) with synthetic fixtures. Keep captures and credentials out of prompts.
+[Pro Security](https://rustanything.ai/pro#security) provides ${securityChecks.length} separate local checks covering access, sessions, browser policy, private data, event handling and release files. Each example includes a suggested fix and the expected outcome after you apply it. Use security_list to choose a check and security_get for its manifest and files. [Run Security locally](https://rustanything.ai/pro/setup#security-checks) with synthetic fixtures. Keep captures and credentials out of prompts.
 
 ${securityChecks.map(c => '- ' + c.id + ' · ' + c.name).join('\n')}
 

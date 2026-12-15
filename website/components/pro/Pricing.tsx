@@ -81,7 +81,7 @@ export default function Pricing() {
             <Rate rate={PRO} />
             <Benefits items={[
               'One developer license for hosted MCP',
-              `${securityChecks.length} local security checks`,
+              `${securityChecks.length} security checks with suggested fixes`,
               `All ${proSkills.length} migration skills`,
               'Unlimited crate lookups and porting recipes',
               'Claude Code, Codex, Cursor and VS Code',

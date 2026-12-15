@@ -464,7 +464,7 @@ for (const width of [320, 1280]) {
     try {
       await page.goto('/pro')
       await page.getByRole('link', { name: '11 local security checks' }).click()
-      const section = page.getByRole('region', { name: '11 security checks' })
+      const section = page.getByRole('region', { name: '11 security fixes you can verify' })
       await expect(section).toBeInViewport()
       await expect(section.locator('article:visible')).toHaveCount(1)
       await expect(section.locator('tbody tr:visible').last().locator('td')).toHaveText(['0', '1', '0'])
@@ -472,14 +472,18 @@ for (const width of [320, 1280]) {
       const choices = section.getByRole('radio')
       await expect(choices).toHaveCount(11)
       await choices.first().focus()
+      const fixes = new Set<string>()
       for (const { id: name } of [...securityChecks.slice(1), securityChecks[0]]) {
         await page.keyboard.press('ArrowRight')
         const result = section.locator('#result-' + name)
         await expect(result).toBeVisible()
+        await expect(result.getByRole('heading', { name: 'How to fix it' })).toBeVisible()
+        fixes.add(await result.locator('h4 + p').innerText())
         await expect(section.locator('article:visible')).toHaveCount(1)
         expect(await page.locator('body').evaluate(el => el.scrollWidth)).toBeLessThanOrEqual(width)
         expect(await result.locator('td').evaluateAll(cells => cells.every(cell => cell.scrollWidth <= cell.clientWidth))).toBe(true)
       }
+      expect(fixes.size).toBe(11)
       await section.getByRole('link', { name: 'Set up Security' }).click()
       await expect(page.locator('#security-checks')).toBeInViewport()
       await expect(page.locator('#security-checks')).toContainText('security_list')

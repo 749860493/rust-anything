@@ -41,7 +41,7 @@ function loadIndex(locale: string) {
           },
           {
             href: '/pro#security',
-            title: 'Pro Security checks',
+            title: 'Pro Security checks and fixes',
             description: 'Local checks for permissions, private data, request handling and release files',
             headings: [],
             body: 'permissions revocation duplicate event sensitive logs security_list security_get ' +

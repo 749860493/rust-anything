@@ -29,7 +29,7 @@ export default function Pro() {
             Catch behavior changes in a Rust rewrite
           </h1>
           <p className="mt-3 mb-6 max-w-3xl text-base leading-relaxed text-muted sm:mb-8 sm:text-lg">
-            Rust Anything Pro includes <a href="#security" className={link}>{securityChecks.length} local security checks</a> and{' '}
+            Rust Anything Pro includes <a href="#security" className={link}>{securityChecks.length} local security checks</a> with suggested fixes and{' '}
             <a href="#skills" className={link}>{proSkills.length} migration skills</a>.
           </p>
           <Pricing />
