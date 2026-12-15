@@ -243,9 +243,16 @@ pub fn sdk_tools() -> Result<(PathBuf, PathBuf)> {
         versions.sort_by(|a, b| a.0.cmp(&b.0));
         versions.pop().map(|(_, p)| p)
     };
-    let d8 = newest(sdk.join("build-tools"), "d8")
-        .context("no d8 in the SDK's build-tools; install build-tools with sdkmanager")?
-        .join("d8");
+    // Windows build-tools ship `d8.bat`, not an executable `d8`.
+    let d8_name = if cfg!(windows) { "d8.bat" } else { "d8" };
+    let d8_dir = newest(sdk.join("build-tools"), d8_name)
+        .or_else(|| newest(sdk.join("build-tools"), "d8"))
+        .context("no d8 in the SDK's build-tools; install build-tools with sdkmanager")?;
+    let d8 = d8_dir.join(if d8_dir.join(d8_name).is_file() {
+        d8_name
+    } else {
+        "d8"
+    });
     let jar = newest(sdk.join("platforms"), "android.jar")
         .context("no android.jar in the SDK's platforms; install a platform with sdkmanager")?
         .join("android.jar");
@@ -261,7 +268,14 @@ fn package(classes: &[PathBuf], work: &Path) -> Result<PathBuf> {
         std::fs::remove_dir_all(&dex)?;
     }
     std::fs::create_dir_all(&dex)?;
-    let mut cmd = Command::new(&d8);
+    // A `.bat` cannot be spawned directly on Windows; run it through cmd.
+    let mut cmd = if d8.extension().is_some_and(|e| e == "bat") {
+        let mut c = Command::new("cmd");
+        c.arg("/c").arg(&d8);
+        c
+    } else {
+        Command::new(&d8)
+    };
     cmd.arg("--min-api")
         .arg(crate::android::DEFAULT_API.to_string())
         .arg("--lib")

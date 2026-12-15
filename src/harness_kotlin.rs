@@ -151,14 +151,39 @@ fn compile(crate_dir: &Path, m: &Manifest, rust: bool) -> Result<Classpath> {
             .collect();
         let sources = if sources.is_empty() { all } else { sources };
         let mut cmd = Command::new("kotlinc");
-        cmd.arg("-include-runtime").arg("-d").arg(&jar);
+        let mut kotlinc_args: Vec<OsString> = vec![
+            OsString::from("-include-runtime"),
+            OsString::from("-d"),
+            jar.clone().into_os_string(),
+        ];
         // The classes the unit imports from outside its tree, as a Gradle module compiles
         // against its dependencies.
         if !user.is_empty() {
-            cmd.arg("-cp")
-                .arg(std::env::join_paths(&user).context("building Java classpath")?);
+            kotlinc_args.push(OsString::from("-cp"));
+            kotlinc_args.push(
+                std::env::join_paths(&user)
+                    .context("building Java classpath")?
+                    .into(),
+            );
         }
-        cmd.args(&sources);
+        kotlinc_args.extend(sources.iter().map(|p| p.clone().into_os_string()));
+        // Windows caps a command line at 32,767 chars; a large repo's source list overflows
+        // it. kotlinc reads `@file` argument files, where `\` is an escape, so paths are
+        // written with `/`.
+        let arg_len: usize = kotlinc_args.iter().map(|a| a.len() + 3).sum();
+        if arg_len > 28000 {
+            let argfile = work.join("kotlinc-args.txt");
+            let mut text = String::new();
+            for arg in &kotlinc_args {
+                text.push('"');
+                text.push_str(&arg.to_string_lossy().replace('\\', "/"));
+                text.push_str("\"\n");
+            }
+            std::fs::write(&argfile, text).context("writing kotlinc argument file")?;
+            cmd.arg(format!("@{}", argfile.display()));
+        } else {
+            cmd.args(&kotlinc_args);
+        }
         run(&mut cmd, "kotlinc (original sources)").map_err(|e| {
             let text = format!("{e:#}");
             if missing_classes(&text) {
