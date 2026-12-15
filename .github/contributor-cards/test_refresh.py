@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import refresh
@@ -57,6 +58,25 @@ class RefreshTests(unittest.TestCase):
 
 
 class StaleRankTests(unittest.TestCase):
+    def test_retry_repairs_existing_discussion_even_when_publication_is_current(self):
+        with tempfile.TemporaryDirectory() as branch, patch.object(refresh, "BRANCH", branch), \
+                patch.object(refresh.make, "WORK", branch), patch.object(refresh, "gql") as gql:
+            data = {"people": [{"login": "alice"}, {"login": "bob"}, {"login": "carol"}]}
+            for rank, person in enumerate(data["people"], 1):
+                folder = Path(branch, person["login"])
+                folder.mkdir()
+                stats = dict(person, rank=rank, total=3, tier="Contributor", prs=1)
+                (folder / "stats.json").write_text(json.dumps(stats))
+            self.assertEqual(refresh.stale_rank_logins(data), [])
+            comment = {"id": "old", "url": "link", "body": "stale", "viewerCanUpdate": True}
+            found = {"bob": comment}
+            refresh.reconcile_ranks(data, "alice", "thread", found)
+            gql.assert_called_once()
+            self.assertEqual(gql.call_args.kwargs["c"], "old")
+            comment["body"] = refresh.body("bob", branch)
+            refresh.reconcile_ranks(data, "alice", "thread", found)
+            gql.assert_called_once()
+
     def test_detects_changed_rank_and_total_only(self):
         with tempfile.TemporaryDirectory() as branch:
             people = [{"login": "alice"}, {"login": "bob"}, {"login": "carol"}]

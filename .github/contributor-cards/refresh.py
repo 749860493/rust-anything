@@ -80,15 +80,16 @@ def comments():
         after = d["comments"]["pageInfo"]["endCursor"]
 
 
-def discuss(login, d_id, c):
-    text = body(login)
+def discuss(login, d_id, c, *, root=None):
+    text = body(login) if root is None else body(login, root)
     if c and c["body"].strip() == text.strip():
         return c["url"]
     if c and not c["viewerCanUpdate"]:
         print(f"warning: no permission to edit {c['url']}, left as is")
         return c["url"]
     tmp = os.path.join(make.WORK, ".c.md")
-    open(tmp, "w").write(text)
+    with open(tmp, "w", encoding="utf-8") as file:
+        file.write(text)
     try:
         if c:
             gql('mutation($c:ID!,$b:String!){updateDiscussionComment(input:{commentId:$c,body:$b}){comment{url}}}', c=c["id"], b="@" + tmp)
@@ -142,6 +143,19 @@ def stale_rank_logins(data, exclude=()):
     return stale
 
 
+def reconcile_ranks(data, author, d_id, found):
+    # The published stats remain the source of truth even if a previous run
+    # stopped between git push and the last Discussion update. Compare locally
+    # on every retry. Only the PR author should get a new comment.
+    for person in data["people"]:
+        login = person["login"]
+        if login.lower() == author.lower() or skipped(login, owner_ok=True):
+            continue
+        comment = found.get(login.lower())
+        if comment:
+            discuss(login, d_id, comment, root=BRANCH)
+
+
 def refresh(pr):
     login = json.loads(run("gh", "pr", "view", str(pr), "-R", REPO, "--json", "author"))["author"]["login"]
     if skipped(login):
@@ -180,8 +194,7 @@ def refresh(pr):
         return True
 
     url = discuss(login, d_id, author_comment)
-    for other in affected:
-        discuss(other, d_id, found.get(other.lower()))
+    reconcile_ranks(data, login, d_id, found)
 
     posted = json.loads(run("gh", "pr", "view", str(pr), "-R", REPO, "--json", "comments"))["comments"]
     if any(THANKS in p["body"] for p in posted):

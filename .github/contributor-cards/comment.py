@@ -11,8 +11,9 @@ EXTRA = {
 }
 
 
-def body(login):
-    s = json.load(open(os.path.join(OUT, login, "stats.json")))
+def body(login, root=OUT):
+    with open(os.path.join(root, login, "stats.json"), encoding="utf-8") as file:
+        s = json.load(file)
     l = s["login"]
     work = f"{s['prs']} merged pull request{'s' if s['prs'] != 1 else ''}" if s["prs"] else f"{s['commits']} commit{'s' if s['commits'] != 1 else ''}"
     badge = f"[![Rust Anything: {s['tier']}]({RAW}/{l}/badge.svg)]({HOME}/commits?author={l})"
