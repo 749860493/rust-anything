@@ -2389,7 +2389,17 @@ impl<'a> GoWrites<'a> {
                     let earlier = self
                         .deferred_exits
                         .replace(vec![HashMap::new(); self.scopes.len()]);
-                    deferred.push((literal, earlier));
+                    // Capture the set of declarations here, but read their
+                    // final values at exit. A later local cannot shadow a
+                    // builtin or import inside an earlier closure.
+                    let visible: HashSet<_> = self
+                        .scopes
+                        .last()
+                        .expect("function scope")
+                        .keys()
+                        .copied()
+                        .collect();
+                    deferred.push((literal, earlier, visible));
                     continue;
                 }
                 if child.kind() == "labeled_statement" {
@@ -2410,7 +2420,13 @@ impl<'a> GoWrites<'a> {
                 }
                 self.deferred_exits = outer;
             }
-            for (literal, earlier) in deferred.into_iter().rev() {
+            for (literal, earlier, visible) in deferred.into_iter().rev() {
+                // The remaining defers were registered even earlier, and
+                // the function scope is discarded once they finish.
+                self.scopes
+                    .last_mut()
+                    .expect("function scope")
+                    .retain(|name, _| visible.contains(name));
                 if flow == Write || self.visit_node(literal, depth, true) == Write {
                     return Write;
                 }
@@ -3828,6 +3844,28 @@ func Array(m [][]int){ var a [1][]int; b:=a; a[0]=m[0]; clear(b[0]) }
         for f in &out[3..] {
             assert!(f.mutates.is_empty(), "{}", f.name);
         }
+    }
+
+    #[test]
+    fn deferred_captures_use_lexical_names_and_their_exit_values() {
+        let src = r#"package demo
+import "sort"
+func Late(m [][]int) { defer func(){copy(m, [][]int{{7}})}(); copy:=func([][]int,[][]int){}; _=copy }
+func Before(m [][]int) { copy:=func([][]int,[][]int){}; defer func(){copy(m, [][]int{{7}})}() }
+func Import(m []int) { defer func(){sort.Ints(m)}(); sort:=0; _=sort }
+func Bound(m []int) { v:=[]int{0}; defer func(){clear(v)}(); v=m; clear:=func([]int){}; _=clear }
+"#;
+        let out = exports("x.go", src);
+        assert_eq!(out.len(), 4);
+        for (i, f) in out.iter().enumerate() {
+            assert_eq!(!f.mutates.is_empty(), i != 1, "{}", f.name);
+        }
+        assert!(
+            out[0]
+                .blocker
+                .as_deref()
+                .is_some_and(|s| s.contains("nested container"))
+        );
     }
 
     #[test]
