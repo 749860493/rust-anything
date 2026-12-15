@@ -1682,23 +1682,38 @@ fn same_case(asked: &Value, recorded: &Value) -> bool {
 
 fn read_back(cases: &[Value], text: &str, exact: bool) -> Vec<Option<Value>> {
     let mut found: Vec<Option<Value>> = vec![None; cases.len()];
+    // Python echoes each input exactly. Index its positions once so a missing
+    // or unrelated report cannot force repeated serialization of every later case.
+    let mut positions = exact.then(|| {
+        let mut by_key = HashMap::<String, Vec<usize>>::new();
+        for (index, case) in cases.iter().enumerate().rev() {
+            by_key
+                .entry(scenario_key(case, Lang::Python))
+                .or_default()
+                .push(index);
+        }
+        by_key
+    });
     let mut at = 0;
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
         let Ok(recorded) = harness::parse_deep(line) else {
             continue;
         };
-        let python_key = exact.then(|| scenario_key(&recorded, Lang::Python));
-        let matches = |c: &Value| {
-            if let Some(key) = &python_key {
-                scenario_key(c, Lang::Python) == *key
-            } else {
-                same_case(c, &recorded)
-            }
-        };
-        let Some(offset) = cases[at..].iter().position(matches) else {
-            continue;
-        };
-        at += offset;
+        if let Some(positions) = &mut positions {
+            let Some(indices) = positions.get_mut(&scenario_key(&recorded, Lang::Python)) else {
+                continue;
+            };
+            // A late duplicate cannot fill a hole before the last matched line.
+            let Some(index) = std::iter::from_fn(|| indices.pop()).find(|i| *i >= at) else {
+                continue;
+            };
+            at = index;
+        } else {
+            let Some(offset) = cases[at..].iter().position(|c| same_case(c, &recorded)) else {
+                continue;
+            };
+            at += offset;
+        }
         found[at] = Some(recorded);
         at += 1;
         if at == cases.len() {
@@ -1783,11 +1798,26 @@ fn explore_classes(
     let given = given_inputs(opts, manifest)?;
     let _leftovers = crate::fuzz::Leftovers::of(opts.crate_dir);
     let mut graphs = Vec::new();
+    let mut scopes = HashMap::new();
+    let mut python_cache = BTreeMap::new();
+    let mut type_cache = crate::bridge::TypeCache::default();
     for class in classes {
         let s = settings.get(&class.name);
-        let text = class_source(&manifest.root, &class.file)?;
-        let types = crate::bridge::types_in_scope(&manifest.root, &class.file, &text);
-        let domain = domain(class, &types, s, &given, values);
+        if !scopes.contains_key(&class.file) {
+            let types = if manifest.language == Lang::Python {
+                harness::python_types_cached(&manifest.root, &class.file, &mut python_cache)?
+            } else {
+                let text = class_source(&manifest.root, &class.file)?;
+                crate::bridge::types_in_scope_cached(
+                    &manifest.root,
+                    &class.file,
+                    &text,
+                    &mut type_cache,
+                )
+            };
+            scopes.insert(class.file.clone(), types);
+        }
+        let domain = domain(class, &scopes[&class.file], s, &given, values);
         let bounds = Bounds {
             states: s.and_then(|s| s.states).unwrap_or(bounds.states),
             depth: s.and_then(|s| s.depth).unwrap_or(bounds.depth),
@@ -3073,6 +3103,15 @@ mod tests {
                     {\"class\":\"A\",\"ctor\":[3],\"calls\":[],\"results\":[{\"ok\":true}]}\n";
         let found = read_back(&cases, text, false);
         assert!(found[0].is_some() && found[1].is_none() && found[2].is_some());
+    }
+
+    #[test]
+    fn python_lines_consume_duplicate_cases_in_order_without_filling_earlier_holes() {
+        let case = |n| json!({ "class": "A", "ctor": [n], "calls": [] });
+        let cases = [case(1), case(2), case(1), case(3)];
+        let text = [9, 1, 1, 2, 3].map(|n| case(n).to_string()).join("\n");
+        let found = read_back(&cases, &text, true);
+        assert_eq!(found, [Some(case(1)), None, Some(case(1)), Some(case(3))]);
     }
 
     #[test]

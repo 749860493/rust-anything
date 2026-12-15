@@ -9,6 +9,34 @@ import refresh
 
 
 class RefreshTests(unittest.TestCase):
+    def test_unrelated_render_failure_does_not_delay_thanks_or_drop_later_cards(self):
+        data = {"people": [{"login": n} for n in ["alice", "bob", "carol"]]}
+        events = []
+        def build(login, data):
+            events.append(login)
+            if login == "bob":
+                raise OSError("no image")
+            return dict(login=login, tier="Contributor", rank=1, total=3, lang="en", prs=1)
+        def run(*args):
+            if "comment" in args:
+                events.append("thanks")
+                return ""
+            return json.dumps({"author": {"login": "alice"}, "comments": []})
+        with tempfile.TemporaryDirectory() as work, patch.object(refresh, "BRANCH", work), \
+                patch.object(refresh.make, "WORK", work), patch.object(refresh, "run", side_effect=run), \
+                patch.object(refresh, "load_with", return_value=data), patch.object(refresh.make, "build", side_effect=build), \
+                patch.object(refresh, "comments", return_value=("d", {})), patch.object(refresh, "discuss", return_value="url"), \
+                patch.object(refresh, "publish") as publish:
+            self.assertFalse(refresh.refresh(42))
+        self.assertEqual(events, ["alice", "thanks", "bob", "carol"])
+        self.assertEqual([c.args[0] for c in publish.call_args_list], [["alice"], ["carol"]])
+
+    @patch.object(refresh, "discuss", side_effect=[OSError(), "ok"])
+    def test_retry_still_reaches_later_discussions_after_one_failure(self, discuss):
+        data = {"people": [{"login": n} for n in ["alice", "bob", "carol"]]}
+        self.assertFalse(refresh.reconcile_ranks(data, "alice", "d", {"bob": True, "carol": True}))
+        self.assertEqual([c.args[0] for c in discuss.call_args_list], ["bob", "carol"])
+
     @patch.object(refresh, "publish")
     @patch.object(refresh, "load_with", return_value={"people": []})
     @patch.object(refresh.make, "build", return_value={

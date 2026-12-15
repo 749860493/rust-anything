@@ -315,8 +315,10 @@ cat prod.pb.gz | rust-anything profile . --pprof - --lang go --strip-prefix /app
 
 Here `/app/pkg/cache.go` maps to `pkg/cache.go`. Omit the prefix for paths
 relative to the checkout or absolute paths already inside it. The importer
-does not guess by filename. Use a single source language per import. If no
-sampled function maps to local source, the command fails.
+does not guess by filename. The import path matches source files for any
+supported language, including languages without a live profiler. Use
+`--lang` in a mixed repository. If no sampled function maps to local
+source, the command fails.
 
 Profiles must contain a `cpu/nanoseconds` column and fit within 16 MiB both
 on disk and after decompression. Allocation profiles, negative CPU samples
@@ -324,7 +326,15 @@ and ambiguous CPU columns are rejected. Totals are sampled CPU time, which can
 exceed elapsed time on multiple cores. The JSON keeps elapsed time separately
 in `pprof.duration_ms` when available. Unresolved frames count toward the
 denominator. A missing symbol on a leaf does not turn its caller into the leaf.
-A CPU sample cannot tell you how many times the function was called.
+CPU samples cannot measure waiting time or call counts. The text report and
+`pprof.warnings` spell out these limits and flag a missing wall duration or
+a recording shorter than 300 ms. Subtracting sampled CPU time from elapsed
+time would give misleading results on concurrent workloads.
+
+For very large captures, export a shorter interval. The importer caps stacks
+at 1,024 frames, top-level rows and inline lines at 500,000 each, sample
+values plus location references at 8,388,608 and expanded frame visits at
+16,777,216. It also limits retained symbol and caller data to 128 MiB.
 
 ## Hot paths: keep the data in Rust
 

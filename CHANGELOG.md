@@ -5,7 +5,7 @@
 - Import symbolized CPU samples from Pyroscope or Go with `profile . --pprof file.pb.gz`.
   Use `--pprof -` for stdin and `--strip-prefix /app` to map container paths.
 - Generated print-only bindings pass Clippy without an unused mutable map.
-- Java type mapping distinguishes qualified project types from JDK names. Kotlin
+- Java type mapping distinguishes qualified project types from JDK names. Large Kotlin
   source lists use an argument file on Windows. Android packaging sends a single
   class archive to the SDK's D8 launcher.
 - PowerShell understands multiline export lists and preserves UTF-16LE on cutover.

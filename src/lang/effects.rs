@@ -661,7 +661,8 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             ".shuffled(",
             ".random(",
             "Collections.shuffle(",
-            // `Random.` and `new Random(` do not match inside a longer name or a full one.
+            // These are separate classes. A name boundary keeps `Random.` from matching
+            // the tail of `ThreadLocalRandom.`. JVM_PACKAGES handles qualified names.
             "ThreadLocalRandom.",
             "SecureRandom(",
             // A full name is matched under its own package only (see `JVM_PACKAGES`): an entry
@@ -2376,17 +2377,26 @@ fn squeeze_static_members(s: &str) -> String {
     out
 }
 
-/// Match qualified JVM names even when spaces or a blanked comment surround a dot.
-/// Keep newlines so the file scan still reports the original physical line.
-fn squeeze_jvm_dots(mut s: &str) -> String {
+/// Match a qualified JVM name across whitespace and blanked comments. Record
+/// where each physical line starts in the joined text, even for blank lines.
+fn squeeze_jvm_dots(mut s: &str) -> (String, Vec<usize>) {
     let mut out = String::with_capacity(s.len());
-    while let Some((head, tail)) = s.split_once('.') {
-        out.push_str(head.trim_end_matches([' ', '\t']));
-        out.push('.');
-        s = tail.trim_start_matches([' ', '\t']);
+    let mut starts = vec![0];
+    while let Some(at) = s.find(char::is_whitespace) {
+        out.push_str(&s[..at]);
+        let tail = s[at..].trim_start();
+        let gap = &s[at..s.len() - tail.len()];
+        let join = out.ends_with('.') || tail.starts_with('.');
+        for (i, _) in gap.match_indices('\n') {
+            starts.push(out.len() + if join { 0 } else { i + 1 });
+        }
+        if !join {
+            out.push_str(gap);
+        }
+        s = tail;
     }
     out.push_str(s);
-    out
+    (out, starts)
 }
 
 /// The reason [`function_reason`] gives for a call of `callee`, a qualified name a plugin resolved
@@ -2563,7 +2573,7 @@ fn check_effects(
         squeezed = squeeze_static_members(&lower_hay);
         &squeezed
     } else if matches!(lang, Lang::Java | Lang::Kotlin) {
-        squeezed = squeeze_jvm_dots(&code);
+        squeezed = squeeze_jvm_dots(&code).0;
         &squeezed
     } else {
         &code
@@ -2704,11 +2714,6 @@ pub fn scan_risks(lang: Lang, source: &str, facts: &mut crate::ts::scan::FileFac
     // as R`); put the qualified spelling back so the scan counts the same call the function
     // text would show when it is written in full.
     let code = expand_imports(lang, source, &code, &[]);
-    let code = if matches!(lang, Lang::Java | Lang::Kotlin) {
-        squeeze_jvm_dots(&code)
-    } else {
-        code
-    };
     // A Ruby `@name` is the instance state of a class, ordinary in a file: only an export of a
     // module (a `def self.`) reading one is shared state, which `reason` judges.
     let state: &[&str] = if lang == Lang::Ruby {
@@ -2721,6 +2726,33 @@ pub fn scan_risks(lang: Lang, source: &str, facts: &mut crate::ts::scan::FileFac
         (state, Risk::SharedState),
         (clock_and_random(lang), Risk::ClockAndRandom),
     ];
+    if matches!(lang, Lang::Java | Lang::Kotlin) {
+        let (code, starts) = squeeze_jvm_dots(&code);
+        for (needles, risk) in lists {
+            for needle in needles {
+                // A full name and its short form denote one call. Attribute
+                // both to the class line even when the package spans lines.
+                let class = if needle.starts_with("java.") || needle.starts_with("kotlin.") {
+                    needle.find(char::is_uppercase).unwrap_or(0)
+                } else {
+                    0
+                };
+                for at in find_all(lang, &code, needle) {
+                    let line = starts.partition_point(|&start| start <= at + class);
+                    facts
+                        .risks
+                        .entry(risk)
+                        .or_default()
+                        .push(u32::try_from(line).unwrap_or(u32::MAX));
+                }
+            }
+            if let Some(lines) = facts.risks.get_mut(&risk) {
+                lines.sort_unstable();
+                lines.dedup();
+            }
+        }
+        return;
+    }
     let raw_lines: Vec<&str> = source.lines().collect();
     // Keep the following lines available for PowerShell's backtick continuations. Only
     // report matches starting on the current physical line.
@@ -6323,18 +6355,67 @@ end
     }
 
     #[test]
+    fn multiline_jvm_randomness_preserves_package_boundaries_and_source_lines() {
+        use crate::risks::Risk;
+
+        for (lang, code, line) in [
+            (
+                Lang::Java,
+                "return new java\n    .util.Random().nextInt(6);",
+                2,
+            ),
+            (
+                Lang::Java,
+                "new java.\n  security /* note */ .\nSecureRandom()",
+                3,
+            ),
+            (
+                Lang::Kotlin,
+                "java\r\n.util.\nconcurrent\n .ThreadLocalRandom\n .current()",
+                4,
+            ),
+            (Lang::Kotlin, "kotlin\n  .random.\n Random(42)", 3),
+            (Lang::Java, "java.time.\nClock.systemUTC()", 2),
+        ] {
+            assert!(
+                reason(lang, &[], code).is_some_and(|why| why.contains("clock or randomness")),
+                "{lang:?} {code}"
+            );
+            let source = format!("\n{code}\n\njava.lang.System.nanoTime()");
+            let mut facts = crate::ts::scan::FileFacts::default();
+            scan_risks(lang, &source, &mut facts);
+            assert_eq!(
+                facts.risks.get(&Risk::ClockAndRandom),
+                Some(&vec![line + 1, source.lines().count() as u32]),
+                "{lang:?} {code}"
+            );
+        }
+    }
+
+    #[test]
     fn project_packages_named_like_jdk_helpers_are_not_randomness() {
         use crate::risks::Risk;
 
         for (lang, code) in [
             (Lang::Java, "com.acme.Collections.shuffle(xs)"),
+            // A wildcard imports classes, not child packages. These prefixes may
+            // be project classes or packages. Neither identifies a JDK class.
+            (Lang::Java, "concurrent.ThreadLocalRandom.current()"),
+            (Lang::Kotlin, "util.Collections.shuffle(xs)"),
             (Lang::Java, "new com.acme.Random()"),
             (Lang::Java, "com.acme.ThreadLocalRandom.next()"),
             (Lang::Java, "new com.acme.SecureRandom()"),
             (Lang::Java, "new com.acme.java.util.Random()"),
             (Lang::Java, "new com.acme. java.util .Random()"),
+            (Lang::Java, "new com.acme.\n java.util.Random()"),
+            (
+                Lang::Java,
+                "new com.acme\n .java.security.\n SecureRandom()",
+            ),
             (Lang::Java, "com.acme . /* note */ Collections.shuffle(xs)"),
             (Lang::Kotlin, "com.acme. ThreadLocalRandom.current()"),
+            (Lang::Kotlin, "com.acme.\n ThreadLocalRandom.current()"),
+            (Lang::Kotlin, "com.acme.\n kotlin.random.Random(42)"),
             (Lang::Kotlin, "com.acme.kotlin.random.Random(42)"),
             (Lang::Kotlin, "com.acme.java.util.Random()"),
         ] {
@@ -6345,6 +6426,8 @@ end
         }
 
         for (lang, code) in [
+            (Lang::Java, "ThreadLocalRandom.current()"),
+            (Lang::Kotlin, "Collections.shuffle(xs)"),
             (Lang::Java, "java.util.Collections.shuffle(xs)"),
             (Lang::Java, "new java.util.Random()"),
             (

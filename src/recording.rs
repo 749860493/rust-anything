@@ -664,6 +664,15 @@ fn legacy_verdict(saved: &Value, m: &Manifest, dir: &str) -> Option<Option<Strin
 /// in the reverse order of `enable` does.
 fn original_bytes(file: &Path) -> Option<Vec<u8>> {
     let bytes = std::fs::read(file).ok()?;
+    if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
+        // Match PowerShell's in-place switch, including its BOM and byte order.
+        // An invalid sequence must stay visible in the digest, even inside a block.
+        let Ok(text) = crate::lang::powershell::decode_source(&bytes) else {
+            return Some(bytes);
+        };
+        let original = strip_enable_blocks(text.into_owned());
+        return Some(crate::lang::powershell::encode_source(&bytes, &original));
+    }
     match String::from_utf8(bytes) {
         Ok(text) => Some(strip_enable_blocks(text).into_bytes()),
         Err(err) => Some(err.into_bytes()),
@@ -4448,6 +4457,52 @@ mod verify_tests {
         std::fs::write(dir.join("lib.ts"), format!("{block}{text}")).unwrap();
         assert_eq!(stale(&dir, &m), None);
         assert!(verify(&dir, &m, per_export()).ok());
+    }
+
+    #[test]
+    fn powershell_switches_preserve_utf16_fingerprints_but_real_edits_still_fail() {
+        let (dir, mut m) = recorded("verify-utf16-enabled");
+        m.language = crate::lang::Lang::Powershell;
+        m.kind = crate::bridge::Kind::Ffi;
+        m.unit = "lib.ps1".into();
+        m.exports[0].file = m.unit.clone();
+        let path = dir.join(&m.unit);
+        let source = "function f($x) { $x }\r\n# café 🦀";
+        let block = "\n# >>> rust-anything: demo is on. `rust-anything disable x` removes this block. (newline added)\n. ./demo.ps1\n# <<< rust-anything: demo\n";
+        for bytes in [u16::to_le_bytes, u16::to_be_bytes] {
+            let encode = |text: &str| -> Vec<u8> {
+                std::iter::once(0xfeff)
+                    .chain(text.encode_utf16())
+                    .flat_map(bytes)
+                    .collect()
+            };
+            let original = encode(source);
+            std::fs::write(&path, &original).unwrap();
+            save_fingerprint(&dir, &m, None).unwrap();
+            let before = snapshot(&m).unwrap();
+
+            let enabled = encode(&format!("{source}{block}"));
+            std::fs::write(&path, &enabled).unwrap();
+            assert_eq!(original_bytes(&path).unwrap(), original);
+            assert_eq!(snapshot(&m).unwrap(), before);
+            assert!(verify(&dir, &m, per_export()).ok());
+
+            std::fs::write(&path, encode(&format!("{source}!{block}"))).unwrap();
+            assert!(stale(&dir, &m).is_some());
+            std::fs::write(&path, &enabled[2..]).unwrap();
+            assert!(stale(&dir, &m).is_some(), "removing the BOM is an edit");
+
+            // A lossy decoder could hide corruption by stripping the block.
+            let mut bad = enabled.clone();
+            let inside = original.len() + 2 * block.find(". ./demo").unwrap();
+            bad[inside..inside + 2].copy_from_slice(&bytes(0xd800));
+            for malformed in [&bad[..], &enabled[..enabled.len() - 1]] {
+                std::fs::write(&path, malformed).unwrap();
+                assert_eq!(original_bytes(&path).unwrap(), malformed);
+                assert!(stale(&dir, &m).is_some());
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

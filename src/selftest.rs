@@ -759,7 +759,7 @@ fn setup(scratch: &Path, spec: &Spec) -> Result<Crate> {
 /// What `diff` and `gate` said about the crate as it stands.
 struct Verdict {
     /// `diff` refused it: how.
-    diff: Option<String>,
+    diff: Option<anyhow::Error>,
     /// The gate, run only when `diff` passed.
     gate: Option<crate::gate::GateOutcome>,
 }
@@ -785,7 +785,7 @@ impl Verdict {
 
     fn detail(&self) -> String {
         if let Some(d) = &self.diff {
-            return d.clone();
+            return format!("{d:#}");
         }
         self.gate
             .as_ref()
@@ -812,7 +812,7 @@ fn judge(c: &Crate) -> Result<Verdict> {
         float_tolerance: None,
         node_args: &[],
     }) {
-        Err(e) => Some(format!("{e:#}")),
+        Err(e) => Some(e),
         Ok(d) => {
             let stale = Manifest::load(&c.dir)
                 .ok()
@@ -841,9 +841,11 @@ fn judge(c: &Crate) -> Result<Verdict> {
                     },
                 );
                 if d.failed + d.missing.len() == 0 && !first.is_empty() {
-                    Some(first.trim_start_matches("; ").to_string())
+                    Some(anyhow::Error::msg(
+                        first.trim_start_matches("; ").to_string(),
+                    ))
                 } else {
-                    Some(format!(
+                    Some(anyhow::anyhow!(
                         "{} of {} recorded cases differ{first}",
                         d.failed + d.missing.len(),
                         d.total
@@ -982,7 +984,12 @@ fn run_row(c: &Crate, spec: &Spec, kind: Plant) -> Result<Row> {
         Expect::Fail(by) => {
             if refused.is_empty() {
                 make(Status::NotCaught, label, String::new())
-            } else if kind == Plant::Prints && !detail.contains("unexpected stdout") {
+            } else if kind == Plant::Prints
+                && !verdict
+                    .diff
+                    .as_ref()
+                    .is_some_and(|e| e.is::<harness::UnexpectedDriverStdout>())
+            {
                 make(
                     Status::Unexpected,
                     label,

@@ -143,17 +143,23 @@ def stale_rank_logins(data, exclude=()):
     return stale
 
 
-def reconcile_ranks(data, author, d_id, found):
+def reconcile_ranks(data, author, d_id, found, failed=()):
     # The published stats remain the source of truth even if a previous run
     # stopped between git push and the last Discussion update. Compare locally
     # on every retry. Only the PR author should get a new comment.
+    ok = True
     for person in data["people"]:
         login = person["login"]
-        if login.lower() == author.lower() or skipped(login, owner_ok=True):
+        if login in failed or login.lower() == author.lower() or skipped(login, owner_ok=True):
             continue
         comment = found.get(login.lower())
         if comment:
-            discuss(login, d_id, comment, root=BRANCH)
+            try:
+                discuss(login, d_id, comment, root=BRANCH)
+            except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+                print(f"{login}: could not synchronize discussion ({type(error).__name__})")
+                ok = False
+    return ok
 
 
 def refresh(pr):
@@ -170,31 +176,20 @@ def refresh(pr):
     s = make.build(login, data)
     login = s["login"]
 
-    affected = []
-    for other in stale_rank_logins(data, exclude={login}):
-        rebuilt = make.build(other, data)
-        affected.append(rebuilt["login"])
-
-    targets = [login, *affected]
-    message = f"Cards for {login} after #{pr}"
-    if affected:
-        message += ", including changed contributor ranks"
-    publish(targets, message)
-
+    # Deliver the author's card before unrelated rendering or API calls.
+    publish([login], f"Cards for {login} after #{pr}")
     d_id, found = comments()
     author_comment = found.get(login.lower())
 
     if DRY:
         print(f"DRY {login}: {s['tier']} #{s['rank']} lang={s['lang']} comment={author_comment['url'] if author_comment else 'new'}")
         print(body(login))
-        for other in affected:
-            comment = found.get(other.lower())
-            print(f"DRY {other}: rank changed; comment={'existing' if comment else 'new'}")
+        for other in stale_rank_logins(data, exclude={login}):
+            print(f"DRY {other}: would refresh rank")
         print(thanks(login, s, author_comment["url"] if author_comment else "<new comment url>"))
         return True
 
     url = discuss(login, d_id, author_comment)
-    reconcile_ranks(data, login, d_id, found)
 
     posted = json.loads(run("gh", "pr", "view", str(pr), "-R", REPO, "--json", "comments"))["comments"]
     if any(THANKS in p["body"] for p in posted):
@@ -207,9 +202,17 @@ def refresh(pr):
         os.remove(tmp)
 
     print(f"{login}: {s['tier']} #{s['rank']} lang={s['lang']} {url}")
+    affected, failed = [], set()
+    for other in stale_rank_logins(data, exclude={login}):
+        try:
+            affected.append(make.build(other, data)["login"])
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+            print(f"{other}: could not rebuild card ({type(error).__name__})")
+            failed.add(other)
     if affected:
-        print(f"Updated ranks for: {', '.join(affected)}")
-    return True
+        publish(affected, f"Refresh changed contributor ranks after #{pr}")
+        print(f"Updated ranks for {', '.join(affected)}")
+    return reconcile_ranks(data, login, d_id, found, failed) and not failed
 
 
 def rebuild_all():

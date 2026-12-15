@@ -564,11 +564,12 @@ pub fn disable(crate_dir: &Path) -> Result<Switched> {
     let mut edits = Vec::new();
     for file in files(&manifest) {
         let path = manifest.root.join(file);
-        let Ok(bytes) = std::fs::read(&path) else {
-            continue;
-        };
+        // A failed read or decode cannot establish that this file is already off.
+        // Check every file before committing any of the restorations.
+        let bytes = std::fs::read(&path)
+            .with_context(|| format!("reading {} before disable", path.display()))?;
         let text = source_text(&bytes, manifest.language)
-            .with_context(|| format!("reading {}", path.display()))?;
+            .with_context(|| format!("decoding {} before disable", path.display()))?;
         if let Some(restored) = remove(&text, &manifest.crate_name) {
             for name in switched_in(&text, &manifest, file) {
                 if !out.functions.contains(&name) {
@@ -941,6 +942,43 @@ mod tests {
     use super::*;
 
     const BLOCK: &str = "# >>> rust-anything: fuzzy-rs is on. `rust-anything disable x` removes this block.\nx = 1\n# <<< rust-anything: fuzzy-rs\n";
+
+    #[test]
+    fn disable_restores_nothing_until_every_file_can_be_read_and_decoded() {
+        let dir = crate::app::temp_dir("disable-broken").unwrap();
+        let export = |file: &str, name: &str| crate::ts::exports::ExportedFn {
+            file: file.into(),
+            name: name.into(),
+            line: 1,
+            ..Default::default()
+        };
+        let manifest = serde_json::json!({
+            "schema": crate::bridge::SCHEMA, "root": ".", "unit": ".",
+            "language": Lang::Powershell, "kind": Kind::Ffi, "crate_name": "fuzzy-rs",
+            "exports": [export("a.ps1", "A"), export("b.ps1", "B")]
+        });
+        std::fs::write(dir.join(crate::bridge::MANIFEST), manifest.to_string()).unwrap();
+        let first = dir.join("a.ps1");
+        let second = dir.join("b.ps1");
+        let original = "function A {}\n";
+        let enabled = format!("{original}{BLOCK}");
+        std::fs::write(&first, &enabled).unwrap();
+        let err = disable(&dir).unwrap_err();
+        assert!(err.to_string().contains("b.ps1"), "{err:#}");
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), enabled);
+
+        let truncated_utf16 = [0xff, 0xfe, 0x42];
+        std::fs::write(&second, truncated_utf16).unwrap();
+        let err = disable(&dir).unwrap_err();
+        assert!(err.to_string().contains("b.ps1"), "{err:#}");
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), enabled);
+        assert_eq!(std::fs::read(&second).unwrap(), truncated_utf16);
+
+        std::fs::write(&second, "function B {}\n").unwrap();
+        assert_eq!(disable(&dir).unwrap().functions, ["A"]);
+        assert_eq!(std::fs::read_to_string(first).unwrap(), original);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn the_accepted_cases_note_says_one_known_difference_for_one_case() {

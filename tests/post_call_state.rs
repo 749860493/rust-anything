@@ -129,7 +129,9 @@ fn try_diff(p: &Project) -> anyhow::Result<DiffOutcome> {
 }
 
 fn assert_unexpected_stdout(p: &Project) {
-    let err = format!("{:#}", try_diff(p).unwrap_err());
+    let error = try_diff(p).unwrap_err();
+    assert!(error.is::<harness::UnexpectedDriverStdout>(), "{error:#}");
+    let err = format!("{error:#}");
     assert!(err.contains("unexpected stdout"), "{err}");
     assert!(!err.contains("private-text"), "{err}");
     for entry in std::fs::read_dir(p.crate_dir.join(".rust-anything")).unwrap() {
@@ -258,6 +260,26 @@ fn node_rejects_direct_output_alongside_faithful_output() {
     );
     ts_stand_in(&p.crate_dir, &port);
     assert_unexpected_stdout(&p);
+}
+
+#[test]
+fn node_original_startup_output_is_outside_the_recorded_calls() {
+    if !common::have("node") {
+        return;
+    }
+    let p = project(
+        "ts-original-init",
+        "m.ts",
+        &format!("console.log('private-text');\n{TS_SOURCE}"),
+        Some(Kind::Napi),
+        Lang::Ts,
+    );
+    let cases = record(&p, TS_INPUTS);
+    assert!(!cases.contains("private-text"));
+    ts_stand_in(&p.crate_dir, TS_FAITHFUL);
+    let outcome = diff(&p);
+    assert_eq!(outcome.failed, 0, "{:?}", outcome.mismatches);
+    assert_eq!(outcome.passed, 5);
 }
 
 #[test]
@@ -451,6 +473,26 @@ fn python_rejects_direct_output_alongside_faithful_output() {
     );
     py_stand_in(&p, &port);
     assert_unexpected_stdout(&p);
+}
+
+#[test]
+fn python_original_startup_output_is_outside_the_recorded_calls() {
+    if common::python().is_none() {
+        return;
+    }
+    let p = project(
+        "py-original-init",
+        "m.py",
+        &format!("print('private-text')\n{PY_SOURCE}"),
+        None,
+        Lang::Python,
+    );
+    let cases = record(&p, PY_INPUTS);
+    assert!(!cases.contains("private-text"));
+    py_stand_in(&p, PY_FAITHFUL);
+    let outcome = diff(&p);
+    assert_eq!(outcome.failed, 0, "{:?}", outcome.mismatches);
+    assert_eq!(outcome.passed, 5);
 }
 
 #[test]

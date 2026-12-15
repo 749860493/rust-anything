@@ -668,3 +668,27 @@ assert dispatch() == 12
         dispatch.advice
     );
 }
+
+#[test]
+fn pprof_import_refuses_a_workload_and_never_executes_its_arguments() {
+    let temp = TempDir::new("pprof-options");
+    let bin = env!("CARGO_BIN_EXE_rust-anything");
+    for args in [
+        &["--pprof", "-", "--", "not-a-workload"][..],
+        &["--pprof", "-", "--hotpath"],
+        &["--strip-prefix", "/app", "--hotpath"],
+        &["--strip-prefix", "/app", "--", "not-a-workload"],
+    ] {
+        let out = Command::new(bin)
+            .arg("profile")
+            .arg(temp.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("cannot be used"),
+            "{args:?}: {out:?}"
+        );
+    }
+}

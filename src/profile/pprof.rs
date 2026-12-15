@@ -1,7 +1,7 @@
 //! Offline CPU profiles exported by Pyroscope or another pprof producer.
 //! Wire numbers follow https://github.com/google/pprof/blob/main/proto/profile.proto.
 //! Decode only the tables needed for symbolized stacks. No remote symbol lookup.
-use super::{Lang, Report, go_name, merge_samples, report};
+use super::{Acc, Key, Lang, Report, go_name, report, sampled_callers};
 use crate::walk::Canonical;
 use anyhow::{Context, Result, bail, ensure};
 use prost::Message;
@@ -11,6 +11,9 @@ use std::path::{Component, Path};
 
 const LIMIT: u64 = 16 * 1024 * 1024;
 const MAX_STACK: usize = 1024;
+const MAX_ROWS: usize = 500_000;
+const MAX_NUMBERS: usize = 8 * 1024 * 1024;
+const MAX_FRAMES: usize = 16 * 1024 * 1024;
 
 #[derive(Message)]
 struct Profile {
@@ -72,6 +75,72 @@ struct Function {
     start: i64,
 }
 
+fn delimited<'a>(buf: &mut &'a [u8]) -> Result<&'a [u8]> {
+    let len = prost::decode_length_delimiter(&mut *buf)?;
+    buf.split_off(..len).context("truncated pprof field")
+}
+
+// A repeated empty message costs two wire bytes, and a packed integer
+// can cost just one. Bound both before prost allocates any repeated fields.
+fn preflight(mut buf: &[u8]) -> Result<()> {
+    use prost::encoding::{WireType, decode_key, decode_varint, skip_field};
+    let (mut rows, mut lines, mut numbers) = (0, 0, 0);
+    while !buf.is_empty() {
+        let (table, wire) = decode_key(&mut buf)?;
+        rows += 1;
+        ensure!(rows <= MAX_ROWS, "too many pprof rows");
+        if !matches!(table, 2 | 4) || wire != WireType::LengthDelimited {
+            skip_field(wire, table, &mut buf, Default::default())?;
+            continue;
+        }
+        let mut row = delimited(&mut buf)?;
+        let (mut depth, mut values) = (0, 0);
+        while !row.is_empty() {
+            let (tag, wire) = decode_key(&mut row)?;
+            match (table, tag) {
+                (2, 1 | 2) => {
+                    // Sample.location_id and Sample.value can mix packed
+                    // and unpacked runs, including several runs of one field.
+                    let count = match wire {
+                        WireType::Varint => {
+                            decode_varint(&mut row)?;
+                            1
+                        }
+                        WireType::LengthDelimited => {
+                            let mut packed = delimited(&mut row)?;
+                            let mut n = 0;
+                            while !packed.is_empty() {
+                                decode_varint(&mut packed)?;
+                                n += 1;
+                            }
+                            n
+                        }
+                        _ => bail!("invalid pprof sample field"),
+                    };
+                    numbers += count;
+                    ensure!(numbers <= MAX_NUMBERS, "too many pprof sample entries");
+                    if tag == 1 {
+                        depth += count;
+                    } else {
+                        values += count;
+                        // Each value must have its own top-level ValueType.
+                        ensure!(values <= MAX_ROWS, "too many pprof sample values");
+                    }
+                }
+                (4, 4) => {
+                    lines += 1;
+                    ensure!(lines <= MAX_ROWS, "too many pprof lines");
+                    depth += 1;
+                    skip_field(wire, tag, &mut row, Default::default())?;
+                }
+                _ => skip_field(wire, tag, &mut row, Default::default())?,
+            }
+            ensure!(depth <= MAX_STACK, "pprof stack exceeds {MAX_STACK} frames");
+        }
+    }
+    Ok(())
+}
+
 fn read(reader: impl Read) -> Result<Profile> {
     let mut bytes = Vec::new();
     reader.take(LIMIT + 1).read_to_end(&mut bytes)?;
@@ -87,56 +156,64 @@ fn read(reader: impl Read) -> Result<Profile> {
         );
         bytes = decoded;
     }
-    // A repeated empty message takes just two bytes on the wire but allocates
-    // an entire struct in the decoded table. Count rows before allocating.
-    let mut buf = bytes.as_slice();
-    let mut rows = 0;
-    while !buf.is_empty() {
-        let (tag, wire) = prost::encoding::decode_key(&mut buf)?;
-        rows += 1;
-        ensure!(rows <= 500_000, "too many pprof rows");
-        prost::encoding::skip_field(wire, tag, &mut buf, Default::default())?;
-    }
+    preflight(&bytes)?;
     Profile::decode(&bytes[..]).context("decoding pprof protobuf")
+}
+
+fn safe_label(label: &str) -> bool {
+    !label.contains(['`', '|']) && !label.chars().any(char::is_control)
 }
 
 // Do not guess by basename. Mapping /app/src/a.go to a checkout requires an
 // explicit /app prefix. Unmatched frames still contribute to total sample time.
 fn local(root: &Path, file: &str, prefix: Option<&Path>, lang: Lang) -> Option<String> {
-    let clean = file.replace('\\', "/");
+    // Accept only local file URLs. A remote authority must not become a
+    // relative directory, or trigger an outbound network filesystem lookup.
+    if file.starts_with("file://") && !file.starts_with("file:///") {
+        return None;
+    }
+    let decoded = crate::walk::file_url_path(file, prefix.unwrap_or(root));
+    let clean = decoded.as_deref().unwrap_or(file).replace('\\', "/");
+    if clean.starts_with("//") || !safe_label(&clean) {
+        return None;
+    }
     let path = Path::new(&clean);
     let normalized = prefix.map(|base| base.to_string_lossy().replace('\\', "/"));
     let relative = match normalized.as_deref() {
         Some(base) => path.strip_prefix(base).ok()?,
-        None => path.strip_prefix(root).unwrap_or(path),
+        None => path,
     };
     if relative
         .components()
-        .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
+        .any(|part| part == Component::ParentDir)
         || !lang.extensions().contains(&relative.extension()?.to_str()?)
     {
         return None;
     }
+    // Canonicalize before testing containment, including absolute paths
+    // through an alias of the checkout (e.g. /tmp vs /private/tmp).
     let target = root.join(relative).canonical().ok()?;
-    if !target.is_file()
-        || !target.starts_with(root)
+    if !target.starts_with(root)
+        || !target.is_file()
         || !lang.extensions().contains(&target.extension()?.to_str()?)
     {
         return None;
     }
     let key = target.strip_prefix(root).ok()?.to_str()?.replace('\\', "/");
-    if key.split('/').any(|p| {
-        matches!(
-            p,
-            "node_modules"
-                | "site-packages"
-                | "dist-packages"
-                | ".venv"
-                | "venv"
-                | "vendor"
-                | "gems"
-        )
-    }) {
+    if !safe_label(&key)
+        || key.split('/').any(|p| {
+            matches!(
+                p,
+                "node_modules"
+                    | "site-packages"
+                    | "dist-packages"
+                    | ".venv"
+                    | "venv"
+                    | "vendor"
+                    | "gems"
+            )
+        })
+    {
         return None;
     }
     super::relative(root, &key)
@@ -160,42 +237,6 @@ fn imported(root: &Path, p: Profile, lang: Lang, prefix: Option<&Path>) -> Resul
         }
     }
     let cpu = cpu.context("expected a pprof CPU profile with cpu/nanoseconds samples")?;
-    // Byte limits alone do not bound the expansion of repeated references to
-    // long symbols or inlined stacks in a compact profile.
-    let mut remaining = 128 * 1024 * 1024usize;
-    let mut symbols = HashMap::new();
-    let mut files = HashMap::new();
-    for func in &p.functions {
-        ensure!(
-            func.id != 0 && !symbols.contains_key(&func.id),
-            "invalid or duplicate pprof function id"
-        );
-        let name = string(func.name)?;
-        let filename = string(func.filename)?;
-        remaining = remaining
-            .checked_sub(name.len() + filename.len() + 64)
-            .context("pprof symbol table too large")?;
-        ensure!(
-            name.len() <= 16384 && filename.len() <= 4096 && !name.contains(['\r', '\n', '\0']),
-            "invalid pprof symbol or path"
-        );
-        let file = files
-            .entry(func.filename)
-            .or_insert_with(|| local(root, filename, prefix, lang));
-        let frame = file.as_ref().filter(|_| !name.is_empty()).map(|file| {
-            let name = if lang == Lang::Go {
-                go_name(name)
-            } else {
-                name.to_owned()
-            };
-            (
-                file.clone(),
-                name,
-                u32::try_from(func.start).unwrap_or_default(),
-            )
-        });
-        symbols.insert(func.id, frame);
-    }
     // One sampled PC is not a function definition. If the producer omits
     // start_line, group the function's PCs at its earliest known line.
     let mut first = HashMap::<u64, u32>::new();
@@ -216,9 +257,59 @@ fn imported(root: &Path, p: Profile, lang: Lang, prefix: Option<&Path>) -> Resul
             "invalid or duplicate pprof location id"
         );
     }
-    let mut functions = HashMap::new();
+    // Distinct function IDs can name the same source location. Intern that
+    // key once, so even a long name costs one integer per frame in a stack.
+    let mut remaining = 128 * 1024 * 1024usize;
+    let mut symbols = HashMap::new();
+    let mut files = HashMap::new();
+    let mut intern = HashMap::new();
+    for func in &p.functions {
+        ensure!(
+            func.id != 0 && !symbols.contains_key(&func.id),
+            "invalid or duplicate pprof function id"
+        );
+        let name = string(func.name)?;
+        let filename = string(func.filename)?;
+        ensure!(
+            name.len() <= 16384
+                && filename.len() <= 4096
+                && safe_label(name)
+                && safe_label(filename),
+            "invalid pprof symbol or path"
+        );
+        let file = files
+            .entry(func.filename)
+            .or_insert_with(|| local(root, filename, prefix, lang));
+        // A short symlink may resolve to a much longer repository key.
+        let path_len = filename.len().max(file.as_ref().map_or(0, String::len));
+        remaining = remaining
+            .checked_sub(name.len() + path_len + 64)
+            .context("pprof symbol table too large")?;
+        let frame = file.as_ref().filter(|_| !name.is_empty()).map(|file| {
+            let name = if lang == Lang::Go {
+                go_name(name)
+            } else {
+                name.to_owned()
+            };
+            let at = u32::try_from(func.start)
+                .ok()
+                .filter(|n| *n != 0)
+                .or_else(|| first.get(&func.id).copied())
+                .unwrap_or_default();
+            let next = intern.len();
+            *intern.entry((file.clone(), name, at)).or_insert(next)
+        });
+        symbols.insert(func.id, frame);
+    }
+    let mut keys = vec![Key::default(); intern.len()];
+    for (key, index) in intern {
+        keys[index] = key;
+    }
+    let mut functions = HashMap::<usize, Acc>::new();
+    let mut callers = HashMap::<(usize, usize), f64>::new();
+    let mut frames_left = MAX_FRAMES;
+    let mut stack = Vec::new();
     let mut total = 0.0;
-    let mut matched = false;
     for sample in p.samples {
         ensure!(
             sample.values.len() == p.types.len(),
@@ -226,56 +317,86 @@ fn imported(root: &Path, p: Profile, lang: Lang, prefix: Option<&Path>) -> Resul
         );
         let ns = sample.values[cpu];
         ensure!(ns >= 0, "negative CPU samples cannot be ranked");
+        stack.clear();
+        // pprof puts the leaf and the innermost inlined frame first. Keep
+        // unresolved leaves so callers don't inherit time spent in libraries.
+        for id in sample.locations {
+            let lines = locations.get(&id).context("unknown pprof location")?;
+            let depth = lines.len().max(1);
+            ensure!(
+                stack.len() + depth <= MAX_STACK,
+                "pprof stack exceeds {MAX_STACK} frames"
+            );
+            frames_left = frames_left
+                .checked_sub(depth)
+                .context("too many expanded pprof frames")?;
+            if lines.is_empty() {
+                stack.push(None);
+            }
+            for line in *lines {
+                stack.push(
+                    *symbols
+                        .get(&line.function)
+                        .context("unknown pprof function")?,
+                );
+            }
+        }
         if ns == 0 {
             continue;
         }
         let ms = ns as f64 / 1_000_000.0;
         total += ms;
-        let mut stack = Vec::new();
-        // pprof puts the leaf and the innermost inlined frame first. Keep
-        // unresolved leaves so callers don't inherit time spent in libraries.
-        for id in sample.locations {
-            let lines = locations.get(&id).context("unknown pprof location")?;
-            ensure!(
-                stack.len() + lines.len().max(1) <= MAX_STACK,
-                "pprof stack exceeds {MAX_STACK} frames"
-            );
-            if lines.is_empty() {
-                stack.push(None);
-            }
-            for line in *lines {
-                let symbol = symbols
-                    .get(&line.function)
-                    .context("unknown pprof function")?;
-                let size = symbol
-                    .as_ref()
-                    .map_or(0, |(file, name, _)| file.len() + name.len());
-                remaining = remaining
-                    .checked_sub(64 + size)
-                    .context("expanded pprof stacks too large")?;
-                let mut frame = symbol.clone();
-                if let Some((_, _, at)) = &mut frame {
-                    matched = true;
-                    if *at == 0 {
-                        *at = first.get(&line.function).copied().unwrap_or_default();
-                    }
+        let frames = stack.iter().rev().flatten().copied();
+        for (id, caller) in sampled_callers(frames, |id| keys[id].1.starts_with("(anonymous)")) {
+            functions.entry(id).or_default().total_ms += ms;
+            if let Some(caller) = caller {
+                // Charge for the retained edge only once, even when millions
+                // of samples have exactly the same pair of functions.
+                let edge = callers.entry((id, caller));
+                if matches!(edge, std::collections::hash_map::Entry::Vacant(_)) {
+                    let (file, name, _) = &keys[caller];
+                    remaining = remaining
+                        .checked_sub(file.len() + name.len() + 128)
+                        .context("pprof caller table too large")?;
                 }
-                stack.push(frame);
+                *edge.or_default() += ms;
             }
         }
-        stack.reverse();
-        merge_samples(&[(stack, ms)], &mut functions);
+        if let Some(&Some(leaf)) = stack.first() {
+            functions.entry(leaf).or_default().self_ms += ms;
+        }
     }
     ensure!(total > 0.0, "pprof contains no positive CPU samples");
-    if !matched {
+    if functions.is_empty() {
         bail!(
             "no sampled functions matched files in this repository. Check --lang and --strip-prefix and export a symbolized CPU profile"
         );
     }
+    for ((id, caller), ms) in callers {
+        functions
+            .entry(id)
+            .or_default()
+            .callers
+            .insert(keys[caller].clone(), (ms, None));
+    }
+    let functions = functions
+        .into_iter()
+        .map(|(id, acc)| (std::mem::take(&mut keys[id]), acc))
+        .collect();
     let mut result = report(root, lang, &[], functions, 0.0, total);
+    let duration_ms = (p.duration_nanos > 0).then_some(p.duration_nanos as f64 / 1_000_000.0);
+    let mut warnings = vec![
+        "Percentages use sampled CPU time. Wait time and call counts are unavailable in CPU samples.",
+    ];
+    match duration_ms {
+        None => warnings.push("The export has no wall duration. Check the recording interval before trusting the ranking."),
+        Some(ms) if ms < super::SHORT_RUN_MS => warnings.push("The wall duration is short. Profile a longer workload before trusting the ranking."),
+        Some(_) => (),
+    }
     result.pprof = Some(super::PprofInfo {
-        duration_ms: (p.duration_nanos > 0).then_some(p.duration_nanos as f64 / 1_000_000.0),
+        duration_ms,
         sample_type: "cpu/nanoseconds",
+        warnings,
     });
     Ok(result)
 }
@@ -288,7 +409,9 @@ pub fn import(
     prefix: Option<&Path>,
 ) -> Result<Report> {
     let root = crate::walk::resolve_workload_root(root, "profile")?;
-    let lang = lang.unwrap_or_else(|| Lang::detect(&root));
+    let lang = lang
+        .or_else(|| Lang::detect_optional(&root))
+        .context("could not detect project language for pprof. Specify --lang")?;
     let profile = if path == Path::new("-") {
         read(std::io::stdin().lock())?
     } else {
@@ -417,6 +540,29 @@ mod tests {
     }
 
     #[test]
+    fn warn_about_missing_waits_and_use_only_recorded_wall_duration_for_short_runs() {
+        for (duration, missing, short) in [
+            (0, true, false),
+            (9_000_000, false, true),
+            (1_000_000_000, false, false),
+        ] {
+            let mut p = fixture();
+            p.duration_nanos = duration;
+            let result = analyze(p, "/app").unwrap();
+            let json = serde_json::to_value(&result).unwrap();
+            let warnings = json["pprof"]["warnings"].to_string();
+            let text = super::super::markdown(&result);
+            for output in [&warnings, &text] {
+                assert!(output.contains("Wait time and call counts are unavailable"));
+                assert_eq!(output.contains("no wall duration"), missing);
+                assert_eq!(output.contains("wall duration is short"), short);
+            }
+            assert_eq!(json["pprof"]["duration_ms"].is_null(), missing);
+            assert_eq!(text.contains("Recorded wall duration"), !missing);
+        }
+    }
+
+    #[test]
     fn map_windows_paths_and_merge_pcs_without_start_line() {
         let mut p = fixture();
         p.strings[7] = r"C:\app\calc.py".into();
@@ -436,6 +582,106 @@ mod tests {
         let rows: Vec<_> = result.hot.iter().filter(|row| row.name == "step").collect();
         assert_eq!(rows.len(), 1);
         assert_eq!((rows[0].line, rows[0].total_ms), (4, 6.));
+    }
+
+    #[test]
+    fn repeated_recursive_stacks_charge_each_retained_caller_once() {
+        let mut p = fixture();
+        // Charging the full symbol on every visit used to exhaust 128 MiB.
+        p.strings[5] = "f".repeat(16_384);
+        p.samples = (0..5_000)
+            .map(|_| Sample {
+                locations: vec![1, 1],
+                values: vec![1, 1_000_000],
+            })
+            .collect();
+        let report = analyze(read(&p.encode_to_vec()[..]).unwrap(), "/app").unwrap();
+        let step = report.hot.iter().find(|row| row.name == "step").unwrap();
+        assert_eq!(
+            (report.total_ms, step.total_ms, step.self_ms),
+            (5_000., 5_000., 5_000.)
+        );
+        assert_eq!(step.callers.len(), 1);
+        assert_eq!(step.callers[0].ms, 5_000.);
+        assert_eq!(step.callers[0].name.len(), 16_384);
+    }
+
+    #[test]
+    fn reject_unsafe_report_fields_and_unknown_project_language() {
+        for bad in ["bad|cell", "bad`span", "bad\u{1b}[31m", "bad\nline"] {
+            let mut p = fixture();
+            p.strings[6] = bad.into();
+            assert!(
+                analyze(p, "/app")
+                    .unwrap_err()
+                    .to_string()
+                    .contains("symbol")
+            );
+        }
+        let temp = super::super::work_dir().unwrap();
+        let error = import(temp.path(), Path::new("missing.pb"), None, None).unwrap_err();
+        assert!(error.to_string().contains("Specify --lang"));
+    }
+
+    #[test]
+    fn resolve_local_file_urls_and_check_the_canonical_target() {
+        let mut p = fixture();
+        p.strings[7] = "file:///app/calc%2Epy".into();
+        assert_eq!(analyze(p, "/app").unwrap().repo_pct, 60.);
+        let temp = super::super::work_dir().unwrap();
+        let root = temp.path().canonical().unwrap();
+        std::fs::write(root.join("calc.py"), "").unwrap();
+        assert!(local(&root, "file://host/calc.py", None, Lang::Python).is_none());
+        #[cfg(unix)]
+        {
+            let other = super::super::work_dir().unwrap();
+            let alias = other.path().join("alias");
+            std::os::unix::fs::symlink(&root, &alias).unwrap();
+            let url = format!("file://{}/calc.py", alias.display());
+            assert_eq!(
+                local(&root, &url, None, Lang::Python).as_deref(),
+                Some("calc.py")
+            );
+            let outside = other.path().join("outside.py");
+            std::fs::write(&outside, "").unwrap();
+            std::os::unix::fs::symlink(&outside, root.join("escape.py")).unwrap();
+            assert!(local(&root, "escape.py", None, Lang::Python).is_none());
+        }
+    }
+
+    #[test]
+    fn preflight_bounds_nested_fields_including_split_and_unpacked_runs() {
+        fn field(tag: u32, payload: &[u8]) -> Vec<u8> {
+            let mut b = Vec::new();
+            prost::encoding::encode_key(tag, prost::encoding::WireType::LengthDelimited, &mut b);
+            prost::encode_length_delimiter(payload.len(), &mut b).unwrap();
+            b.extend_from_slice(payload);
+            b
+        }
+        let mut row = field(1, &[0xac, 2].repeat(MAX_STACK - 1));
+        row.extend([0x08, 1, 0x10, 1]);
+        row.extend(field(2, &[42]));
+        let p = read(&field(2, &row)[..]).unwrap();
+        assert_eq!(p.samples[0].locations.len(), MAX_STACK);
+        assert_eq!(p.samples[0].values, [1, 42]);
+        row.extend(field(1, &[1]));
+        assert!(preflight(&field(2, &row)).is_err());
+        assert!(preflight(&field(2, &field(2, &vec![0; MAX_ROWS + 1]))).is_err());
+        let lines = [0x22, 0].repeat(MAX_STACK);
+        assert!(preflight(&field(4, &lines).repeat(MAX_ROWS / MAX_STACK + 1)).is_err());
+        assert!(preflight(&field(2, &field(1, &[0x80]))).is_err());
+        assert!(preflight(&[0x12, 0x7f]).is_err());
+
+        // Each location fits, but the combined inlined stack does not.
+        // A partial import would silently change both time and attribution.
+        let mut p = fixture();
+        p.samples[1].locations = vec![1; MAX_STACK / 2 + 1];
+        assert!(
+            analyze(p, "/app")
+                .unwrap_err()
+                .to_string()
+                .contains("stack exceeds")
+        );
     }
 
     #[test]

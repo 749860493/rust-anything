@@ -466,6 +466,67 @@ fn explore_lists_the_states_as_text_json_and_dot_and_leaves_the_recording() {
 }
 
 #[test]
+fn python_explores_real_dataclasses_in_constructors_and_methods() {
+    if common::python().is_none() {
+        return;
+    }
+    let source = "\
+from limits import Limits
+
+
+class Counter:
+    def __init__(self, initial: Limits) -> None:
+        self._value = initial.low
+
+    def add(self, amount: Limits) -> int:
+        self._value += amount.low
+        return self._value
+";
+    let p = project("py-dataclass", "counter.py", source, None, Lang::Python);
+    std::fs::write(
+        p.root.join("limits.py"),
+        b"# coding: latin-1\n# Caf\xe9\nfrom dataclasses import dataclass\n@dataclass\nclass Limits:\n    low: int\n",
+    )
+    .unwrap();
+    let manifest = bridge::Manifest::load(&p.crate_dir).unwrap();
+    let graphs = explore::run_original(
+        &RecordOptions {
+            crate_dir: &p.crate_dir,
+            count: 0,
+            inputs: None,
+            module: None,
+            resolve_from: None,
+            node_args: &[],
+            sandbox: false,
+        },
+        &manifest,
+        Bounds {
+            states: 3,
+            depth: 1,
+        },
+        None,
+    )
+    .unwrap();
+    let graph = &graphs[0];
+    let domain = &graph.domain;
+    assert!(!domain.ctors.is_empty() && !domain.calls.is_empty());
+    for args in domain
+        .ctors
+        .iter()
+        .chain(domain.calls.iter().map(|c| &c.args))
+    {
+        assert_eq!(args[0]["$object"], "Limits");
+        assert!(args[0]["attrs"]["low"].is_i64(), "{args:?}");
+    }
+    assert!(!graph.states.is_empty());
+    assert_eq!(graph.unrecorded, 0);
+    for state in &graph.states {
+        assert!(state.failed.is_none(), "{state:?}");
+        assert!(state.answers.iter().all(|v| v["ok"].is_i64()), "{state:?}");
+    }
+}
+
+#[test]
 fn explore_python_class_writes_python_call_sequences_and_dot_labels() {
     let toggle = "\
 from typing import Optional

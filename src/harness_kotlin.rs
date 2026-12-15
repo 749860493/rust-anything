@@ -106,7 +106,10 @@ fn needs_android_sdk(path: &Path) -> bool {
 // kotlinc.bat reaches cmd.exe's 8191-character limit well before the
 // Win32 process limit. Avoid passing source lists through the batch file.
 fn compiler_args(cmd: &mut Command, work: &Path, args: &[OsString]) -> Result<()> {
-    if !cfg!(windows) && args.iter().map(|a| a.len() + 3).sum::<usize>() <= 28_000 {
+    // Reserve room for the batch wrapper and its own JVM arguments. A
+    // short invocation can pass native OS paths straight to the compiler.
+    let threshold = if cfg!(windows) { 4_000 } else { 28_000 };
+    if args.iter().map(|a| a.len() + 3).sum::<usize>() <= threshold {
         cmd.args(args);
         return Ok(());
     }
@@ -377,6 +380,14 @@ pub fn bench(crate_dir: &Path, m: &Manifest, min_ms: u64) -> Result<Vec<BenchRow
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_kotlin_source_lists_keep_native_path_arguments() {
+        let mut cmd = Command::new("kotlinc");
+        let args = [OsString::from("src/one with spaces.kt")];
+        compiler_args(&mut cmd, Path::new("."), &args).unwrap();
+        assert!(cmd.get_args().eq(&args));
+    }
 
     #[test]
     fn long_kotlin_source_lists_use_one_quoted_argfile() {

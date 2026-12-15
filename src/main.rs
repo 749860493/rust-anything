@@ -546,8 +546,8 @@ enum Cmd {
         /// Print the machine-readable report as JSON.
         #[arg(long)]
         json: bool,
-        /// Source language: ts, python, go, java or ruby; detected from the repository when
-        /// omitted. Any other language stops with the profiler to use instead.
+        /// Source language. Live profiling runs ts, python, go, java or ruby. Offline pprof imports
+        /// can match source files for any supported language. Set this explicitly in a mixed repo.
         #[arg(long, value_enum, hide_possible_values = true)]
         lang: Option<rust_anything::lang::Lang>,
         /// Replay the recorded cases through the port in Rust with hotpath
@@ -560,7 +560,7 @@ enum Cmd {
         #[arg(long, value_name = "FILE", conflicts_with_all = ["hotpath", "command"])]
         pprof: Option<PathBuf>,
         /// Map a profile source directory such as /app to this repository root.
-        #[arg(long, requires = "pprof", value_name = "DIR")]
+        #[arg(long, requires = "pprof", conflicts_with_all = ["command", "hotpath"], value_name = "DIR")]
         strip_prefix: Option<PathBuf>,
         /// The workload, after `--`.
         #[arg(last = true, required_unless_present_any = ["hotpath", "pprof"])]

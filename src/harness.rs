@@ -336,7 +336,11 @@ pub struct RecordOptions<'a> {
 
 /// The dataclasses a Python file can take: its own and its package's, so a type imported from
 /// a sibling module (`from .models import Limits`) is found too.
-fn python_types(root: &Path, file: &str) -> Vec<LocalType> {
+pub(crate) fn python_types_cached(
+    root: &Path,
+    file: &str,
+    cache: &mut BTreeMap<PathBuf, Vec<LocalType>>,
+) -> Result<Vec<LocalType>> {
     /// The encoding a PEP 263 cookie names on one line, if it names one.
     fn cookie(line: &[u8]) -> Option<&str> {
         let mut start = 0;
@@ -470,7 +474,9 @@ fn python_types(root: &Path, file: &str) -> Vec<LocalType> {
             // A sequence valid as UTF-8 can also name a different Python class.
             (
                 "ascii" | "ansi_x3.4_1986" | "iso_646.irv_1991" | "shift_jis" | "cp932" | "cp950"
-                | "big5" | "big5hkscs" | "cp1252" | "gbk",
+                | "big5" | "big5hkscs" | "gbk" | "gb18030" | "gb2312" | "euc_jp" | "euc_kr"
+                | "koi8_r" | "koi8_u" | "iso8859_2" | "iso8859_15" | "cp1250" | "cp1251" | "cp1252"
+                | "cp1253" | "cp1254" | "cp1255" | "cp1256" | "cp1257" | "cp1258",
                 _,
             )
             | (
@@ -479,8 +485,12 @@ fn python_types(root: &Path, file: &str) -> Vec<LocalType> {
                 | "iso_ir_6" | "ansi_x3_4_1968" | "csshiftjis" | "shiftjis" | "sjis" | "s_jis"
                 | "x_mac_japanese" | "932" | "cswindows31j" | "ms932" | "mskanji" | "ms_kanji"
                 | "windows_31j" | "950" | "ms950" | "big5_tw" | "csbig5" | "x_mac_trad_chinese"
-                | "big5_hkscs" | "csbig5hkscs" | "hkscs" | "1252" | "cswindows1252"
-                | "windows_1252" | "936" | "cp936" | "csgbk" | "ms936" | "windows_936",
+                | "big5_hkscs" | "csbig5hkscs" | "hkscs" | "936" | "cp936" | "csgbk" | "ms936"
+                | "windows_936" | "eucjp" | "euckr" | "iso_8859_2" | "iso_8859_15" | "latin2"
+                | "latin9" | "1250" | "1251" | "1252" | "1253" | "1254" | "1255" | "1256" | "1257"
+                | "1258" | "cswindows1252" | "windows_1250" | "windows_1251" | "windows_1252"
+                | "windows_1253" | "windows_1254" | "windows_1255" | "windows_1256"
+                | "windows_1257" | "windows_1258",
             ) if body.is_ascii() => String::from_utf8(body.to_vec()).ok()?,
             _ => return None,
         };
@@ -506,21 +516,41 @@ fn python_types(root: &Path, file: &str) -> Vec<LocalType> {
         siblings.sort();
         files.extend(siblings);
     }
-    files
-        .iter()
-        .filter_map(|p| {
-            let bytes = std::fs::read(p).ok()?;
-            source(&bytes).or_else(|| {
-                eprintln!(
-                    "warning: skipped Python dataclasses in {}: invalid or unsupported source encoding. \
-                     Check the coding cookie or provide a UTF-8 source.",
-                    p.strip_prefix(root).unwrap_or(p).display()
-                );
-                None
-            })
-        })
-        .flat_map(|text| crate::lang::python::dataclass_types(&text))
-        .collect()
+    // Files in the same package share siblings. Decode and parse each path once per
+    // pass (including invalid encodings), keeping the current file first for each scope.
+    let mut types = Vec::new();
+    for (index, path) in files.into_iter().enumerate() {
+        let local = match cache.entry(path) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                let path = entry.key();
+                let bytes = match std::fs::read(path) {
+                    Ok(bytes) => bytes,
+                    Err(e) if index > 0 || e.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+                };
+                let parsed = match source(&bytes) {
+                    Some(text) => crate::lang::python::dataclass_types(&text),
+                    None => {
+                        eprintln!(
+                            "warning: skipped Python dataclasses in {}: invalid or unsupported source encoding. \
+                             Check the coding cookie or provide a UTF-8 source.",
+                            path.strip_prefix(root).unwrap_or(path).display()
+                        );
+                        Vec::new()
+                    }
+                };
+                entry.insert(parsed)
+            }
+        };
+        types.extend_from_slice(local);
+    }
+    Ok(types)
+}
+
+#[cfg(test)]
+fn python_types(root: &Path, file: &str) -> Vec<LocalType> {
+    python_types_cached(root, file, &mut BTreeMap::new()).unwrap()
 }
 
 /// Generates the cases a recording runs, shared by the host and on-device drivers.
@@ -554,6 +584,7 @@ pub(crate) fn generate_cases_salted(
     // One parse per file for the whole run: a file's import closure is the same for every
     // export and class that reaches it, and a class list can hold many classes per file.
     let mut type_cache = crate::bridge::TypeCache::default();
+    let mut python_cache = BTreeMap::new();
     let mut traps = 0;
     manifest.domain.check(manifest)?;
     let from_command = match &manifest.domain.generator {
@@ -572,7 +603,7 @@ pub(crate) fn generate_cases_salted(
                 crate::risks::uses_regex(manifest.language, &text),
             );
             let types = if manifest.language == crate::lang::Lang::Python {
-                python_types(&manifest.root, &f.file)
+                python_types_cached(&manifest.root, &f.file, &mut python_cache)?
             } else {
                 crate::bridge::types_in_scope_cached(
                     &manifest.root,
@@ -647,7 +678,7 @@ pub(crate) fn generate_cases_salted(
         let module = module_for(&class.file)?;
         if !scopes.contains_key(&class.file) {
             let types = if manifest.language == crate::lang::Lang::Python {
-                python_types(&manifest.root, &class.file)
+                python_types_cached(&manifest.root, &class.file, &mut python_cache)?
             } else {
                 let text = crate::recording::original_text(&manifest.root.join(&class.file))
                     .unwrap_or_default();
@@ -5308,13 +5339,34 @@ pub(crate) fn watched(
     Ok(output)
 }
 
+/// A successful driver wrote bytes outside per-call capture. Keep the bytes
+/// out of the error so the self-test can identify this rejection without exposing data.
+#[derive(Debug)]
+pub struct UnexpectedDriverStdout(&'static str);
+
+impl std::fmt::Display for UnexpectedDriverStdout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} diff driver produced unexpected stdout outside the per-call capture. \
+             Check module initialization and direct writes such as `println!`. \
+             Use the binding's `stdout` argument for recorded output.",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for UnexpectedDriverStdout {}
+
 /// The Node and Python drivers return results through files. They capture per-call output
 /// inside the runtime, so bytes on the process pipe bypassed the recording comparison.
+/// Recording imports the original in a separate process with stdout discarded. Replay
+/// loads the port, so startup output here is also an unverified effect of the candidate.
 /// Never echo those bytes here: they may contain private input.
 pub(crate) fn read_driver_result(
     crate_dir: &Path,
     out: &Path,
-    what: &str,
+    what: &'static str,
     output: Result<crate::process::Output>,
 ) -> Result<DiffOutcome> {
     if output
@@ -5336,11 +5388,7 @@ pub(crate) fn read_driver_result(
             tail.into_iter().rev().collect::<Vec<_>>().join("\n")
         );
     }
-    bail!(
-        "{what} diff driver produced unexpected stdout outside the per-call capture. \
-         Check module initialization and direct writes such as `println!`. \
-         Use the binding's `stdout` argument for recorded output."
-    )
+    Err(UnexpectedDriverStdout(what).into())
 }
 
 pub(crate) fn run(cmd: &mut Command, what: &str) -> Result<()> {
@@ -8118,6 +8166,44 @@ assert(enc(o).count === 1 && reads === 4, 'answers still read getters')
     }
 
     #[test]
+    fn python_types_cache_keeps_local_priority_and_skips_bad_sources_once_per_pass() {
+        let dir = Scratch(crate::app::temp_dir("python-types-cache").unwrap());
+        let root = dir.path();
+        let model = |name| format!("@dataclass\nclass {name}:\n    value: int\n");
+        std::fs::write(root.join("a.py"), model("First")).unwrap();
+        std::fs::write(root.join("b.py"), model("Second")).unwrap();
+        std::fs::write(root.join("z.py"), [0xff]).unwrap();
+        let mut cache = BTreeMap::new();
+        let a = python_types_cached(root, "a.py", &mut cache).unwrap();
+        assert_eq!(a[0].name, "First");
+        assert_eq!(a[1].name, "Second");
+        assert_eq!(a.len(), 2);
+
+        // A skipped sibling stays skipped until the next run, then gets re-read.
+        std::fs::write(root.join("z.py"), model("Last")).unwrap();
+        let b = python_types_cached(root, "b.py", &mut cache).unwrap();
+        assert_eq!(b[0].name, "Second");
+        assert_eq!(b[1].name, "First");
+        assert_eq!(b.len(), 2);
+        assert_eq!(python_types(root, "b.py")[2].name, "Last");
+    }
+
+    #[test]
+    fn python_types_preserves_read_errors_for_the_class_source() {
+        let dir = Scratch(crate::app::temp_dir("python-types-unreadable").unwrap());
+        let root = dir.path();
+        std::fs::create_dir(root.join("blocked.py")).unwrap();
+        let mut cache = BTreeMap::new();
+        assert!(
+            python_types_cached(root, "gone.py", &mut cache)
+                .unwrap()
+                .is_empty()
+        );
+        let err = python_types_cached(root, "blocked.py", &mut cache).unwrap_err();
+        assert!(err.to_string().contains("blocked.py"));
+    }
+
+    #[test]
     fn python_types_reads_non_utf8_sources_python_can_run() {
         let dir = crate::app::temp_dir("python-types-encoding").unwrap();
         let path = dir.join("model.py");
@@ -8227,6 +8313,55 @@ assert(enc(o).count === 1 && reads === 4, 'answers still read getters')
         .unwrap();
         assert_eq!(super::python_types(&dir, "model.py").len(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn python_types_keeps_ascii_dataclasses_for_known_ascii_compatible_codecs() {
+        let dir = Scratch(crate::app::temp_dir("python-types-ascii-codecs").unwrap());
+        let path = dir.path().join("model.py");
+        let model = "from dataclasses import dataclass\n@dataclass\nclass Row:\n    x: int\n";
+        for label in [
+            "cp1251",
+            "Windows-1251",
+            "1251",
+            "cp1250",
+            "cp1258",
+            "koi8-r",
+            "koi8-u",
+            "iso-8859-2",
+            "latin9",
+            "gb18030",
+            "gb2312",
+            "euc-jp",
+            "euc-kr",
+        ] {
+            std::fs::write(&path, format!("# coding: {label}\n{model}")).unwrap();
+            let types = python_types(dir.path(), "model.py");
+            let cases = generate(&f(&[("row", "Row")]), 4, &types);
+            assert!(
+                cases
+                    .iter()
+                    .any(|case| case[0]["$object"] == "Row" && case[0]["attrs"]["x"].is_number()),
+                "{label}: {cases:?}"
+            );
+        }
+
+        // No prefix matching or speculative UTF-8 fallback. 0x98 is undefined in cp1251.
+        for label in ["cp1259", "cp-1251", "windows1251", "utf-7", "utf-16"] {
+            std::fs::write(&path, format!("# coding: {label}\n{model}")).unwrap();
+            assert!(python_types(dir.path(), "model.py").is_empty(), "{label}");
+        }
+        for prefix in [
+            b"# coding: cp1251\n# \x98\n".as_slice(),
+            b"# coding: cp1251\n# \xc3\xa9\n",
+            b"\xef\xbb\xbf# coding: cp1251\n",
+        ] {
+            std::fs::write(&path, [prefix, model.as_bytes()].concat()).unwrap();
+            assert!(
+                python_types(dir.path(), "model.py").is_empty(),
+                "{prefix:?}"
+            );
+        }
     }
 
     #[test]

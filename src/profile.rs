@@ -95,6 +95,7 @@ pub struct ChildProcess {
 pub struct PprofInfo {
     pub duration_ms: Option<f64>,
     pub sample_type: &'static str,
+    pub warnings: Vec<&'static str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -171,8 +172,8 @@ impl Report {
     /// time that is spent waiting.
     pub fn notes(&self) -> Vec<String> {
         let mut notes = Vec::new();
-        if self.pprof.is_some() {
-            notes.push("Imported CPU samples. Percentages use sampled CPU time. Wall duration, wait time and call counts cannot be inferred from those samples.".into());
+        if let Some(profile) = &self.pprof {
+            notes.extend(profile.warnings.iter().map(|s| (*s).to_owned()));
         } else if self.total_ms < SHORT_RUN_MS {
             notes.push(format!(
                 "The run took {:.0} ms, start-up included: shares of a run this short move by tens of points \
@@ -431,6 +432,8 @@ struct Acc {
     /// Time in blocking calls it makes itself (`time.sleep`, a socket read, a lock, a queue,
     /// a future): the same work in Rust still waits.
     blocked_ms: f64,
+    /// Additional time that could be either input preparation or a wait in a shared Pool.map.
+    uncertain_pool_ms: f64,
     /// It starts threads or hands work to a pool: the work runs where the profile does not look.
     hands_off: bool,
 }
@@ -1027,11 +1030,11 @@ else:
 const PSTATS_PY: &str = r#"
 import json, os, pstats, sys, sysconfig
 stats = pstats.Stats(sys.argv[1]).stats
-stdlib = os.path.realpath(sysconfig.get_paths()["stdlib"])
+stdlib = os.path.normcase(os.path.realpath(sysconfig.get_paths()["stdlib"]))
 def in_stdlib(file):
     if file[:1] in ("", "<", "~"):
         return False
-    real = os.path.realpath(file)
+    real = os.path.normcase(os.path.realpath(file))
     try:
         if os.path.commonpath([real, stdlib]) != stdlib:
             return False
@@ -1195,7 +1198,7 @@ fn blocked_waits(root: &Path, entries: &[Value], functions: &mut HashMap<Key, Ac
         // ApplyResult.get(). Only the latter edge is evidence of waiting. cProfile
         // aggregates callers, so deduct all non-wait time for a conservative lower
         // bound per caller rather than attributing another caller's wait to it.
-        let preparation = if blocking && name == "map" {
+        let pool_times = if blocking && name == "map" {
             let waited: f64 = entries
                 .iter()
                 .filter(|callee| callee["file"] == file && callee["name"] == "get")
@@ -1205,9 +1208,10 @@ fn blocked_waits(root: &Path, entries: &[Value], functions: &mut HashMap<Key, Ac
                 })
                 .filter_map(|caller| caller["total"].as_f64())
                 .sum();
-            (e["total"].as_f64().unwrap_or(0.0) - waited).max(0.0)
+            let preparation = (e["total"].as_f64().unwrap_or(0.0) - waited).max(0.0);
+            Some((waited, preparation))
         } else {
-            0.0
+            None
         };
         for c in e["callers"].as_array().into_iter().flatten() {
             let Some(cfile) = relative(root, c["file"].as_str().unwrap_or("")) else {
@@ -1220,7 +1224,16 @@ fn blocked_waits(root: &Path, entries: &[Value], functions: &mut HashMap<Key, Ac
             );
             if let Some(acc) = functions.get_mut(&ckey) {
                 if blocking {
-                    acc.blocked_ms += (c["total"].as_f64().unwrap_or(0.0) - preparation).max(0.0);
+                    let edge = c["total"].as_f64().unwrap_or(0.0);
+                    if let Some((waited, preparation)) = pool_times {
+                        let confirmed = (edge - preparation).max(0.0);
+                        acc.blocked_ms += confirmed;
+                        // A proportional split would invent waits for a caller that only
+                        // prepared inputs. Keep the upper bound for advice, not the score.
+                        acc.uncertain_pool_ms += (edge.min(waited) - confirmed).max(0.0);
+                    } else {
+                        acc.blocked_ms += edge;
+                    }
                 }
                 acc.hands_off |= hands_off;
             }
@@ -1503,25 +1516,34 @@ fn sccs(edges: &[Vec<(usize, f64)>], relevant: &[bool]) -> Vec<Vec<usize>> {
 
 // ---- stack samples (Go pprof, Java JFR) -----------------------------------------------------
 
-/// Adds sampled stacks, each root first with `None` for frames outside user code, and the time
-/// it stands for. A function's total counts once per sample (recursion); its caller is the
-/// nearest named user frame above it (lambdas and closures are skipped).
+/// Walk root first. Count each function once per sample (recursion), with
+/// the nearest named caller above it. The offline reader uses interned IDs
+/// to avoid hashing and copying a long function name for every stack frame.
+fn sampled_callers<K: Copy + Eq + std::hash::Hash>(
+    frames: impl Iterator<Item = K>,
+    anonymous: impl Fn(K) -> bool,
+) -> impl Iterator<Item = (K, Option<K>)> {
+    let mut seen = HashSet::new();
+    let mut named = None;
+    frames.filter_map(move |k| {
+        let caller = named.filter(|c| *c != k);
+        if !anonymous(k) {
+            named = Some(k);
+        }
+        seen.insert(k).then_some((k, caller))
+    })
+}
+
+/// Adds root-first stacks, with `None` for frames outside user code.
 fn merge_samples(samples: &[(Vec<Option<Key>>, f64)], functions: &mut HashMap<Key, Acc>) {
     for (stack, ms) in samples {
-        let mut seen: Vec<&Key> = Vec::new();
-        let mut named: Option<&Key> = None;
-        for frame in stack {
-            let Some(k) = frame else { continue };
-            if !seen.contains(&k) {
-                seen.push(k);
-                let acc = functions.entry(k.clone()).or_default();
-                acc.total_ms += ms;
-                if let Some(caller) = named.filter(|c| *c != k) {
-                    acc.callers.entry(caller.clone()).or_default().0 += ms;
-                }
-            }
-            if !k.1.starts_with("(anonymous)") {
-                named = Some(k);
+        for (k, caller) in
+            sampled_callers(stack.iter().flatten(), |k| k.1.starts_with("(anonymous)"))
+        {
+            let acc = functions.entry(k.clone()).or_default();
+            acc.total_ms += ms;
+            if let Some(caller) = caller {
+                acc.callers.entry(caller.clone()).or_default().0 += ms;
             }
         }
         if let Some(Some(leaf)) = stack.last() {
@@ -2246,6 +2268,11 @@ fn report(
                     crate::app::cli_path(root),
                     crate::app::cli_arg(u)
                 );
+                if command.is_empty() {
+                    return format!(
+                        "`{name}` accounts for {total_pct:.0}% of sampled CPU time. Check that the export represents your workload before trying `{bridge}`."
+                    );
+                }
                 // A run of 31 ms, or a function under 5% of the run, is noise: the shares of a
                 // run this short move by tens of points between runs.
                 if total_ms < MIN_RUN_MS || total_pct < MIN_SHARE_PCT {
@@ -2268,6 +2295,12 @@ fn report(
                     "Hot, but {:.0}% of its time waits on child processes. {CHILD_ADVICE}",
                     child_pct.unwrap_or_default()
                 ),
+                _ if a.uncertain_pool_ms > 0.0
+                    && a.waits_ms + a.blocked_ms + a.uncertain_pool_ms >= 0.5 * a.total_ms =>
+                {
+                    "Several callers share Pool.map. cProfile combines their input preparation and worker waits. \
+                     Profile this caller separately before deciding what to port.".into()
+                }
                 _ if handed_off => {
                     "Hot, but most of its time is spent handing work to threads or a pool, and what runs there is not in \
                      this profile: profile the workers (a run of the function they call), or port what they call."
@@ -3772,6 +3805,42 @@ mod tests {
     }
 
     #[test]
+    fn python_stdlib_paths_respect_windows_case_and_package_boundaries() {
+        if !Command::new("python3")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return;
+        }
+        // Exercise the embedded converter with Windows path rules on every host.
+        let probe = r#"
+import json, ntpath, os, pstats, sys, sysconfig, types
+converter = sys.argv[1]
+sys.argv = ["converter", "", os.devnull]
+pstats.Stats = lambda _: types.SimpleNamespace(stats={})
+sysconfig.get_paths = lambda: {"stdlib": r"C:\Python\Lib"}
+os.path, os.sep = ntpath, ntpath.sep
+ntpath.realpath = lambda path: path
+exec(converter)
+assert in_stdlib(r"c:\python\LIB\subprocess.py")
+assert not in_stdlib(r"C:\Python\Lib\SITE-PACKAGES\queue.py")
+assert not in_stdlib(r"C:\Python\Lib\Dist-Packages\threading.py")
+assert not in_stdlib(r"C:\Python\Library\pool.py")
+assert not in_stdlib(r"D:\Python\Lib\subprocess.py")
+"#;
+        let output = Command::new("python3")
+            .args(["-c", probe, PSTATS_PY])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
     fn python_pool_map_counts_only_the_wait_for_results() {
         let pool = "/usr/lib/python3.12/multiprocessing/pool.py";
         let user = "/repo/app.py";
@@ -3794,6 +3863,44 @@ mod tests {
                 waited
             );
         }
+    }
+
+    #[test]
+    fn shared_python_pool_waits_do_not_guess_which_caller_prepared_inputs() {
+        let pool = "/usr/lib/python3.12/multiprocessing/pool.py";
+        let user = "/repo/app.py";
+        let entries = [
+            json!({"file": user, "line": 1, "name": "small", "total": 40.0}),
+            json!({"file": user, "line": 2, "name": "large", "total": 120.0}),
+            json!({"file": pool, "line": 15, "name": "map", "total": 160.0,
+            "stdlib": true, "callers": [
+                {"file": user, "line": 1, "name": "small", "total": 40.0},
+                {"file": user, "line": 2, "name": "large", "total": 120.0}
+            ]}),
+            json!({"file": pool, "line": 30, "name": "get", "total": 120.0,
+            "stdlib": true, "callers": [
+                {"file": pool, "line": 15, "name": "map", "total": 120.0}
+            ]}),
+        ];
+        let (functions, _) = ingest_entries(Path::new("/repo"), &entries);
+        // The 40 ms of preparation might all belong to either caller. Only
+        // the larger caller must have waited, for at least 80 ms.
+        let small = &functions[&("app.py".into(), "small".into(), 1)];
+        let large = &functions[&("app.py".into(), "large".into(), 2)];
+        assert_eq!((small.blocked_ms, small.uncertain_pool_ms), (0., 40.));
+        assert_eq!((large.blocked_ms, large.uncertain_pool_ms), (80., 40.));
+        let r = report(
+            Path::new("/nonexistent-rust-anything"),
+            Lang::Python,
+            &["python3".into()],
+            functions,
+            0.,
+            160.,
+        );
+        assert_eq!(r.hot[0].name, "large");
+        assert!(r.hot[0].mostly_waits());
+        assert_eq!(r.hot[1].child_pct, None);
+        assert!(r.hot[1].advice.contains("Profile this caller separately"));
     }
 
     #[test]
