@@ -961,6 +961,47 @@ the plugins, the Angular, React and Vue bindings), and `locale` params, which co
 data and which the adapter refuses. The regex engine's differences from V8 (above) apply to
 patterns a user passes in a pattern mask; Maskito's own patterns are among the generated cases.
 
+## jsc-rs
+
+[jsc-rs](https://github.com/project-oxreact/jsc-rs) is a standalone Rust port of JavaScriptCore
+(JSC), WebKit's JavaScript and WebAssembly engine. The project
+[adapted rust-anything's methodology](https://github.com/project-oxreact/jsc-rs#testing)
+to C++. It used custom probes and a test harness built around a clean JSCOnly build of WebKit
+`6468bf53e0a3`. The project ran its own checks without invoking the rust-anything CLI gate.
+
+The port started with [numeric conversions](https://github.com/project-oxreact/jsc-rs/commit/5f8385369a4737537669ad733f5c267446077297).
+That gave the project a way to test Rust before it could run a single line of JavaScript.
+
+| Step | What ran | Result |
+| --- | --- | --- |
+| Record and diff | A C++ probe called JSC's inline `toInt32` twice over the same inputs, covering both signs, all 2,048 exponent fields and six mantissas per sign and exponent. | Rust matched all 24,576 outputs bit for bit. Removing sign handling from the pilot made the comparison fail on `-1`. |
+| Shadow | A second build of JSC called Rust alongside C++ for `toInt32`, aborted on disagreement and returned the C++ result. | All 13 selected WebKit stress scripts gave the same exit status, stdout and stderr as the clean build. |
+| [Decimal scanner](https://github.com/project-oxreact/jsc-rs/commit/0fa45c2357c28795fca606a0673d2d6c36ae6de4) | Separate C++ and Rust programs scanned 8-bit and 16-bit inputs under both JavaScript and JSON rules. JavaScript allows `1.` where JSON requires another digit. | 602,144/602,144 matched, including where scanning stopped, the mantissa, exponent, digit count and when to fall back to the full parser. |
+
+Several agents worked in parallel on separate branches. Once the
+[compiler and interpreter](https://github.com/project-oxreact/jsc-rs/commit/97b84a987e8a7cd6ff3bb4d30a7ccdd18824d06c)
+could run scripts, the project compared the standalone Rust shell with the original in separate
+processes. At `ec68fa6`, Rust compiled 2,304 of 6,504 WebKit stress scripts. Of those, 1,696
+ran successfully with identical output, 580 differed, 27 were excluded and one ran separately.
+These runs skipped the WebKit test runner's directives.
+
+One difference the checks caught later was easy to miss by eye. JSC matches `/µ/i` (the micro
+sign, U+00B5) against `"μ"` (Greek small mu, U+03BC). Rust's regex prefilter skipped the Greek
+letter before the matcher saw it. The [fix](https://github.com/project-oxreact/jsc-rs/commit/9a70f04f9941222538a44269e24d88ce34fe854a)
+folds both sides to the same case before ruling out a match and adds three regression cases.
+
+Two later measurements on Linux x86-64 cover different builds.
+
+- In the [Test262 comparison](https://github.com/project-oxreact/jsc-rs/blob/main/tools/parity/results/port3/README.md)
+  at `65c52396`, both engines met the expected outcome on 94,328 of 103,360 variants, up from
+  90,352 at `49ab9317` with no previously passing variant lost. On 5,931 variants only Rust
+  failed, and on another 755 Rust reported an unsupported feature that JSC handled.
+- At `172001eb`, all 35 selected shell, Rust API and C API workloads met the project's
+  [performance limit](https://github.com/project-oxreact/jsc-rs/blob/main/tools/parity/results/port4/wasm-review.md#performance).
+  The upper end of the 95% confidence interval for the median Rust/C++ time ratio had to be
+  at most 1.05. In a separate WebAssembly memory loop, Rust took 358 ms with automatic tiering
+  and 242 ms with Wasm compilation disabled.
+
 ## Fixtures written to stress the tool
 
 | Fixture | Exercises | Result |
