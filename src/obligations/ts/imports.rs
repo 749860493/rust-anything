@@ -25,6 +25,9 @@ pub(super) struct Import {
     pub package: String,
     pub line: u32,
     pub locals: Vec<Local>,
+    /// Every specifier is a type (`import { type A } from "x"`): TypeScript erases the import,
+    /// so the package is not loaded at runtime, but the local type names still resolve to it.
+    type_only: bool,
 }
 
 /// A specifier that brings a value into the file (not a type-only import).
@@ -58,8 +61,9 @@ impl Imports {
         reader.imports
     }
 
-    pub(super) fn all(&self) -> &[Import] {
-        &self.list
+    /// The imports that load their package at runtime.
+    pub(super) fn runtime(&self) -> impl Iterator<Item = &Import> {
+        self.list.iter().filter(|import| !import.type_only)
     }
 
     pub(super) fn values(&self) -> &[Specifier] {
@@ -67,8 +71,7 @@ impl Imports {
     }
 
     pub(super) fn has(&self, packages: &[&str]) -> bool {
-        self.list
-            .iter()
+        self.runtime()
             .any(|i| packages.contains(&i.package.as_str()))
     }
 
@@ -129,11 +132,12 @@ struct Reader<'l> {
 }
 
 impl Reader<'_> {
-    fn push(&mut self, specifier: &str, span: oxc_span::Span, locals: Vec<Local>) {
+    fn push(&mut self, specifier: &str, span: oxc_span::Span, locals: Vec<Local>, type_only: bool) {
         self.imports.list.push(Import {
             package: package_of(specifier),
             line: self.lines.of(span),
             locals,
+            type_only,
         });
     }
 
@@ -202,7 +206,7 @@ impl<'a> Visit<'a> for Reader<'_> {
                 })
         });
         if !it.import_kind.is_type() && !all_types {
-            let bare = specifiers.is_none();
+            let bare = specifiers.is_none_or(|list| list.is_empty());
             self.value(&it.source.value.display().to_string(), it.span, bare);
         }
         if !it.import_kind.is_type() {
@@ -229,6 +233,7 @@ impl<'a> Visit<'a> for Reader<'_> {
                 it.source.value.display().to_string().as_str(),
                 it.span,
                 locals,
+                all_types,
             );
         }
         walk::walk_import_declaration(self, it);
@@ -236,21 +241,19 @@ impl<'a> Visit<'a> for Reader<'_> {
 
     fn visit_ts_import_equals_declaration(&mut self, it: &TSImportEqualsDeclaration<'a>) {
         if let TSModuleReference::ExternalModuleReference(reference) = &it.module_reference {
-            let local = Local {
-                name: it.id.name.as_str().to_string(),
-                imported: None,
-            };
-            if !it.import_kind.is_type() {
-                self.value(
-                    &reference.expression.value.display().to_string(),
-                    it.span,
-                    false,
-                );
+            let specifier = reference.expression.value.display().to_string();
+            let type_only = it.import_kind.is_type();
+            if !type_only {
+                self.value(&specifier, it.span, false);
             }
             self.push(
-                reference.expression.value.display().to_string().as_str(),
+                specifier.as_str(),
                 it.span,
-                vec![local],
+                vec![Local {
+                    name: it.id.name.as_str().to_string(),
+                    imported: None,
+                }],
+                type_only,
             );
         }
         walk::walk_ts_import_equals_declaration(self, it);
@@ -264,7 +267,7 @@ impl<'a> Visit<'a> for Reader<'_> {
             self.handled.insert(call.span.start);
             let locals = pattern_locals(&it.id, member.as_deref());
             self.value(&specifier, call.span, false);
-            self.push(&specifier, call.span, locals);
+            self.push(&specifier, call.span, locals, false);
         }
         walk::walk_variable_declarator(self, it);
     }
@@ -275,7 +278,7 @@ impl<'a> Visit<'a> for Reader<'_> {
         {
             let specifier = lit.value.display().to_string();
             self.value(&specifier, it.span, true);
-            self.push(&specifier, it.span, Vec::new());
+            self.push(&specifier, it.span, Vec::new(), false);
         }
         walk::walk_call_expression(self, it);
     }
@@ -283,7 +286,7 @@ impl<'a> Visit<'a> for Reader<'_> {
     fn visit_import_expression(&mut self, it: &ImportExpression<'a>) {
         if let Some(specifier) = text(&it.source) {
             self.value(&specifier, it.span, true);
-            self.push(&specifier, it.span, Vec::new());
+            self.push(&specifier, it.span, Vec::new(), false);
         }
         walk::walk_import_expression(self, it);
     }

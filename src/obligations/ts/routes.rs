@@ -313,8 +313,7 @@ impl Collector {
     /// file imports.
     fn external_import(&self) -> Option<String> {
         self.imports
-            .all()
-            .iter()
+            .runtime()
             .map(|i| i.package.as_str())
             .find(|p| !super::imports::is_relative_package(p) && !NODE_BUILTINS.contains(p))
             .map(str::to_string)

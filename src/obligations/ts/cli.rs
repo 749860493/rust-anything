@@ -2021,8 +2021,7 @@ impl Collector {
         let mut seen = HashSet::new();
         let sites: Vec<(u32, String)> = self
             .imports
-            .all()
-            .iter()
+            .runtime()
             .filter(|i| UNSUPPORTED_PARSERS.contains(&i.package.as_str()))
             .filter(|i| seen.insert(i.package.clone()))
             .map(|i| (i.line, i.package.clone()))

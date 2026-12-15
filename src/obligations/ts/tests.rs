@@ -2729,3 +2729,34 @@ fn routes_on_an_unknown_receiver_are_marked_with_one_site_per_file() {
         ["2 route(s) declared on an object whose origin is not known; they may not be routes"]
     );
 }
+
+#[test]
+fn inline_type_only_imports_do_not_make_a_runtime_framework() {
+    let s = run(
+        "import { type Request } from 'express';\nexport function isHealth(req: Request) { return req.url === '/health'; }",
+    );
+    assert!(s.unresolved.is_empty(), "{:?}", s.unresolved);
+    let s = run(
+        "import { type Request, json } from 'express';\nexport function isHealth(req: Request) { return req.url === '/health'; }",
+    );
+    assert_eq!(reasons(&s, Family::Route), ["the path is matched by hand"]);
+    let s = super::surface(
+        "pages/about.ts",
+        "import { type Metadata } from 'next';\nexport const metadata: Metadata = { title: 'About' };",
+    );
+    assert!(s.unresolved.is_empty(), "{:?}", s.unresolved);
+    let s = run(
+        "import type express = require('express');\nexport function isHealth(req: { url: string }) { return req.url === '/health'; }",
+    );
+    assert!(s.unresolved.is_empty(), "{:?}", s.unresolved);
+    let s = run("import {} from 'envalid';");
+    assert_eq!(
+        reasons(&s, Family::Env),
+        ["environment is read through envalid, which has no detector"]
+    );
+    let s = run("import {} from '@nestjs/common';");
+    assert_eq!(
+        reasons(&s, Family::Route),
+        ["routes are declared by @nestjs/common, which has no detector"]
+    );
+}
