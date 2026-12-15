@@ -164,12 +164,26 @@ pub fn build(crate_dir: &Path, manifest: &Manifest, opts: &Options) -> Result<Re
     let target_dir = crate::cache::target_for(crate_dir)?.dir;
     let mut libraries = Vec::new();
     for abi in abis {
-        let linker = bin.join(format!("{}{}-clang", abi.clang_prefix(), opts.api));
+        // The NDK names its clang driver `<target><api>-clang`; on Windows that file is a
+        // bash wrapper (CreateProcess cannot exec it) and the real compiler is `clang.exe`,
+        // which then needs the target spelled out — exactly what the wrapper's `.cmd` does.
+        let clang_target = format!("{}{}", abi.clang_prefix(), opts.api);
+        let driver = bin.join(format!("{clang_target}-clang"));
+        let (linker, target_arg) = if is_text_wrapper(&driver) {
+            let clang = bin.join("clang.exe");
+            if clang.is_file() {
+                (clang, Some(clang_target.clone()))
+            } else {
+                (driver.clone(), None)
+            }
+        } else {
+            (driver.clone(), None)
+        };
         if !linker.is_file() {
             bail!(
                 "no NDK linker for API {} at {}; this NDK does not ship that API level, lower `--api` (minimum {})",
                 opts.api,
-                linker.display(),
+                driver.display(),
                 MIN_API
             );
         }
@@ -192,13 +206,18 @@ pub fn build(crate_dir: &Path, manifest: &Manifest, opts: &Options) -> Result<Re
         .env(format!("CC_{}", abi.triple().replace('-', "_")), &linker)
         .env(
             format!("AR_{}", abi.triple().replace('-', "_")),
-            bin.join("llvm-ar"),
+            ndk_tool(&bin, "llvm-ar"),
         )
         // Android requires 16 KB ELF alignment on 64-bit devices (Play enforces it for new
         // apps since 2025). NDK r28+ does this by default; the flags are harmless on newer NDKs.
         .env(
             rustflags_var(abi.triple()),
-            "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384",
+            format!(
+                "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384{}",
+                target_arg
+                    .map(|t| format!(" -C link-arg=--target={t}"))
+                    .unwrap_or_default()
+            ),
         );
         let messages = run(&mut cmd, &format!("cargo build --target {}", abi.triple()))?;
         let built = target_dir
@@ -209,8 +228,14 @@ pub fn build(crate_dir: &Path, manifest: &Manifest, opts: &Options) -> Result<Re
             bail!("no library at {}", built.display());
         }
         let features = artifact_features(&messages, &built)?;
-        let entry_points = check_symbols(crate_dir, abi, &bin.join("llvm-nm"), &built, &features)?;
-        check_page_size(abi, &bin.join("llvm-readelf"), &built)?;
+        let entry_points = check_symbols(
+            crate_dir,
+            abi,
+            &ndk_tool(&bin, "llvm-nm"),
+            &built,
+            &features,
+        )?;
+        check_page_size(abi, &ndk_tool(&bin, "llvm-readelf"), &built)?;
         let dest = out.join(abi.name()).join(format!("lib{lib}.so"));
         if let Some(dir) = dest.parent() {
             std::fs::create_dir_all(dir)?;
@@ -355,6 +380,25 @@ fn linker_var(triple: &str) -> String {
         "CARGO_TARGET_{}_LINKER",
         triple.replace('-', "_").to_uppercase()
     )
+}
+
+/// An NDK tool that CreateProcess can exec: the `.exe` when the NDK ships one (Windows),
+/// the bare name otherwise (a real binary on Linux and macOS).
+fn ndk_tool(bin: &Path, name: &str) -> PathBuf {
+    let exe = bin.join(format!("{name}.exe"));
+    if exe.is_file() { exe } else { bin.join(name) }
+}
+
+/// True when the file is a text wrapper rather than a binary: the Windows NDK ships the
+/// per-ABI clang drivers and some llvm tools as bash scripts (plus `.cmd` files), which
+/// `Command` cannot exec (`os error 193`). ELF/Mach-O/PE binaries never start with `#!`.
+fn is_text_wrapper(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut buf = [0u8; 2];
+    matches!(file.read(&mut buf), Ok(2) if &buf == b"#!")
 }
 
 fn rustflags_var(triple: &str) -> String {
