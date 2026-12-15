@@ -1649,6 +1649,12 @@ impl<'a> GoWrites<'a> {
         }
     }
 
+    fn predeclared_nil(&self) -> bool {
+        self.binding("nil").is_none()
+            && !self.context.names.contains("nil")
+            && !self.imports.contains_key("nil")
+    }
+
     // Space *after* the end of this particular view. Different slices
     // over the same site can have different limits. Unknown permits reuse.
     fn spare(&self, mut expr: Node) -> Option<usize> {
@@ -1686,7 +1692,16 @@ impl<'a> GoWrites<'a> {
                         .iter()
                         .try_fold(0usize, |n, s| Some(n.max(s.spare?)));
                 }
-                "nil" | "composite_literal" => return Some(0),
+                "nil" if self.predeclared_nil() => return Some(0),
+                "composite_literal" => return Some(0),
+                "call_expression"
+                    if matches!(
+                        self.call(expr).as_deref(),
+                        Some("sort.IntSlice" | "sort.StringSlice" | "sort.Float64Slice")
+                    ) =>
+                {
+                    expr = *go_args(expr).first()?
+                }
                 "call_expression" if self.call(expr).as_deref() == Some("append") => {
                     let args = go_args(expr);
                     // Reuse consumes spare slots. Growth gives a new slice
@@ -1741,7 +1756,7 @@ impl<'a> GoWrites<'a> {
         match args.get(1..)? {
             [spread] if spread.kind() == "variadic_argument" => {
                 let value = spread.named_child(0)?;
-                if value.kind() == "nil"
+                if (value.kind() == "nil" && self.predeclared_nil())
                     || (value.kind() == "slice_expression"
                         && value
                             .child_by_field_name("end")
@@ -1781,29 +1796,19 @@ impl<'a> GoWrites<'a> {
     // denote. Rebinding a name drops the old site, but subslicing and
     // assigning another name keep the same storage.
     fn storage(&mut self, mut expr: Node) -> HashSet<Site> {
-        let spare = self.spare(expr);
-        let mut shortened = false;
         loop {
             let base = match expr.kind() {
-                "identifier" => {
+                "identifier" | "nil" if expr.kind() != "nil" || !self.predeclared_nil() => {
                     // A package binding can be declared in another file.
                     if let Some(slot) = self.bind(text(expr, self.source), false, None) {
                         if slot.storage.is_empty() {
                             slot.storage.insert(Site {
                                 id: StorageId::Node(expr.id()),
-                                spare,
+                                spare: None,
                                 shortened: false,
                             });
                         }
-                        return slot
-                            .storage
-                            .iter()
-                            .map(|s| Site {
-                                id: s.id,
-                                spare,
-                                shortened: shortened || s.shortened,
-                            })
-                            .collect();
+                        return slot.storage.clone();
                     }
                     None
                 }
@@ -1811,15 +1816,30 @@ impl<'a> GoWrites<'a> {
                     let base = expr.child_by_field_name("operand");
                     if let Some(end) = expr.child_by_field_name("end")
                         && let Some(base) = base
-                        && self.value(base, 0) == Some(Alias::Direct)
                     {
-                        // Only shortening the right edge can put the next
-                        // append inside the caller's original length.
-                        let full = matches!(self.call(end).as_deref(), Some("len" | "cap"))
+                        // A full-length view with the same capacity preserves
+                        // each branch's capacity, including a prior cap of zero.
+                        let bound = self.call(end);
+                        let full = matches!(bound.as_deref(), Some("len" | "cap"))
                             && go_args(end).first().is_some_and(|arg| {
                                 text(*arg, self.source) == text(base, self.source)
                             });
-                        shortened |= !full;
+                        if !full
+                            || bound.as_deref() != Some("len")
+                            || expr.child_by_field_name("capacity").is_some()
+                        {
+                            let shortened = !full && self.value(base, 0) == Some(Alias::Direct);
+                            let spare = self.spare(expr);
+                            return self
+                                .storage(base)
+                                .into_iter()
+                                .map(|s| Site {
+                                    id: s.id,
+                                    spare,
+                                    shortened: shortened || s.shortened,
+                                })
+                                .collect();
+                        }
                     }
                     base
                 }
@@ -1831,24 +1851,50 @@ impl<'a> GoWrites<'a> {
                     expr.child_by_field_name("operand")
                 }
                 "parenthesized_expression" => expr.named_child(0),
-                "call_expression"
-                    if matches!(self.call(expr).as_deref(), Some("append" | "any")) =>
-                {
-                    let args = go_args(expr);
-                    if self.call(expr).as_deref() == Some("append") && self.append_allocates(&args)
-                    {
-                        None
-                    } else {
-                        args.first().copied()
+                "call_expression" => match self.call(expr).as_deref() {
+                    Some("any" | "sort.IntSlice" | "sort.StringSlice" | "sort.Float64Slice") => {
+                        go_args(expr).first().copied()
                     }
-                }
+                    Some("append") => {
+                        let args = go_args(expr);
+                        if let Some(&dst) = args.first() {
+                            let mut sites = self.storage(dst);
+                            let fresh = Site {
+                                id: StorageId::Node(expr.id()),
+                                spare: None,
+                                shortened: false,
+                            };
+                            let Some(count) = self.append_count(&args) else {
+                                // A spread of unknown size can be empty or
+                                // force growth. Keep capped views capped.
+                                sites.insert(fresh);
+                                return sites;
+                            };
+                            // Keep the capacity and right edge paired even
+                            // when the same backing array has multiple views.
+                            return sites
+                                .into_iter()
+                                .map(|s| match s.spare {
+                                    Some(room) if count > room => fresh,
+                                    Some(room) => Site {
+                                        spare: Some(room - count),
+                                        ..s
+                                    },
+                                    None => s,
+                                })
+                                .collect();
+                        }
+                        None
+                    }
+                    _ => None,
+                },
                 _ => None,
             };
             let Some(next) = base else {
                 return HashSet::from([Site {
                     id: StorageId::Node(expr.id()),
-                    spare,
-                    shortened,
+                    spare: self.spare(expr),
+                    shortened: false,
                 }]);
             };
             expr = next;
@@ -2011,12 +2057,13 @@ impl<'a> GoWrites<'a> {
         };
         if name == "append" {
             let args = go_args(n);
+            // An unknown spread must add at least one item to write.
+            let required = self.append_count(&args).unwrap_or(1);
             if let Some(&dst) = args.first()
-                && self.spare(dst) != Some(0)
-                && !self.append_allocates(&args)
-                && self.append_count(&args) != Some(0)
+                && required > 0
             {
-                let sites = self.storage(dst);
+                let mut sites = self.storage(dst);
+                sites.retain(|s| s.spare.is_none_or(|room| room >= required));
                 if sites.iter().any(|s| s.shortened) {
                     return true;
                 }
@@ -2112,7 +2159,7 @@ impl<'a> GoWrites<'a> {
             }
         }
         for (i, id) in lhs.into_iter().enumerate() {
-            if id.kind() == "identifier"
+            if matches!(id.kind(), "identifier" | "nil")
                 && let Some(slot) = self.bind(
                     text(id, self.source),
                     declaration,
@@ -2361,6 +2408,61 @@ impl<'a> GoWrites<'a> {
         self.store_rows(&transfers);
     }
 
+    // Evaluate each argument exactly once, before any formal can shadow
+    // a caller name. Copies of arrays get fresh slots; slices retain theirs.
+    fn invoke_literal(&mut self, call: Node, literal: Node, params: Node, depth: usize) -> Flow {
+        let mut actuals = Vec::new();
+        for arg in go_args(call) {
+            if self.visit(arg, depth) == Flow::Write {
+                return Flow::Write;
+            }
+            let spread = arg.kind() == "variadic_argument";
+            let value = if spread {
+                arg.named_child(0).unwrap_or(arg)
+            } else {
+                arg
+            };
+            let alias = self.value(value, 0).unwrap_or(Alias::Detached);
+            let mut binding = Binding::new(alias, arg.id());
+            binding.array = self.array_value(value);
+            if !binding.array {
+                binding.storage = self.storage(value);
+            }
+            actuals.push((binding, spread));
+        }
+        let mut actuals = actuals.into_iter();
+        let mut formals = HashMap::new();
+        for decl in go_items(params) {
+            for name in decl.children_by_field_name("name", &mut decl.walk()) {
+                let Some((mut slot, spread)) = actuals.next() else {
+                    break;
+                };
+                // Explicit variadic arguments populate a fresh slice. A
+                // spread instead hands the existing slice to the callee.
+                if decl.kind() == "variadic_parameter_declaration" && !spread {
+                    let shared = slot.alias != Alias::Detached
+                        || actuals.any(|(b, _)| b.alias != Alias::Detached);
+                    let alias = if shared {
+                        Alias::Elements
+                    } else {
+                        Alias::Detached
+                    };
+                    slot = Binding::new(alias, name.id());
+                }
+                let id = text(name, self.source);
+                if id != "_" {
+                    formals.insert(id, slot);
+                }
+            }
+        }
+        let type_count = self.local_types.len();
+        self.scopes.push(formals);
+        let result = self.step(literal, depth + 1);
+        self.scopes.pop();
+        self.local_types.truncate(type_count);
+        result
+    }
+
     fn step(&mut self, n: Node, depth: usize) -> Flow {
         use Flow::*;
         if n.kind() == "statement_list" {
@@ -2590,6 +2692,22 @@ impl<'a> GoWrites<'a> {
                 }
             }
             return Next;
+        }
+        if n.kind() == "call_expression"
+            && !n
+                .parent()
+                .is_some_and(|p| matches!(p.kind(), "defer_statement" | "go_statement"))
+            && let Some(mut f) = n.child_by_field_name("function")
+        {
+            while f.kind() == "parenthesized_expression" {
+                let Some(inner) = f.named_child(0) else { break };
+                f = inner;
+            }
+            if f.kind() == "func_literal"
+                && let Some(params) = f.child_by_field_name("parameters")
+            {
+                return self.invoke_literal(n, f, params, depth);
+            }
         }
         // Visit call arguments and assignment RHSs before applying their
         // effects. In m = slices.Delete(m, 0, 1), the old m is mutated.
@@ -3671,6 +3789,30 @@ func Local(m []int, b bool) { q := []int{0}; for i:=0; i<2; i++ { if b { q=[]int
     }
 
     #[test]
+    fn invoked_literals_bind_arguments_in_the_callers_scope() {
+        let src = r#"package demo
+func Same(m []int) { func(m []int) { m[0] = 7 }(m) }
+func Group(m []int) { func(m, x []int) { clear(x) }(nil, m) }
+func Rename(m []int) { (func(q []int) { q[0]++ })(m[:]) }
+func Argument(m []int) { func(x int) { m=nil }(copy(m, []int{7})) }
+func Spread(m []int) { func(xs ...int) { clear(xs) }(m...) }
+func Rows(m [][]int) { q:=make([][]int,1); func(x [][]int){ x[0]=m[0] }(q); clear(q[0]) }
+func Private(m []int) { func(m []int) { m[0] = 7 }([]int{0}) }
+func First(m []int) { func(m, x []int) { clear(m) }(nil, m) }
+func Variadic(m []int) { func(xs ...[]int) { clear(xs) }(m) }
+func Array(m [][]int) { q:=[1][]int{}; func(x [1][]int){ x[0]=m[0] }(q); clear(q[0]) }
+"#;
+        let out = exports("x.go", src);
+        assert_eq!(out.len(), 10);
+        for f in &out[..6] {
+            assert_eq!(f.mutates, ["m"], "{}", f.name);
+        }
+        for f in &out[6..] {
+            assert!(f.mutates.is_empty(), "{}", f.name);
+        }
+    }
+
+    #[test]
     fn creating_a_closure_does_not_execute_its_rebindings() {
         let source = r#"package demo
 func Discard(m []int) { _ = func() { m = []int{0} }; m[0]++ }
@@ -3744,6 +3886,63 @@ func Restored(m []int) { q:=m[:0]; _=append(q[:cap(q)],7) }
         }
         for f in &out[3..] {
             assert!(f.mutates.is_empty(), "{}", f.name);
+        }
+    }
+
+    #[test]
+    fn spread_nil_is_empty_only_when_predeclared() {
+        let src = r#"package demo
+func Spread(m []int) { _=append(m[:0],nil...) }
+func Local(m []int) { var nil=[]int{7}; _=append(m[:0],nil...) }
+func Other(m []int,x []int) { _=append(m[:0],x...) }
+"#;
+        let out = exports("x.go", src);
+        assert_eq!(out.len(), 3);
+        assert!(out[0].mutates.is_empty());
+        assert_eq!(out[1].mutates, ["m"]);
+        assert_eq!(out[2].mutates, ["m"]);
+        let out = exports_with_sources("x.go", src, &["package demo\nvar nil = []int{7}\n"]);
+        assert_eq!(out[0].mutates, ["m"]);
+    }
+
+    #[test]
+    fn sort_conversions_keep_the_slice_view_and_capacity() {
+        let src = r#"package demo
+import ("sort"; "slices")
+func Int(m []int) { q:=m[:0]; r:=sort.IntSlice(q); _=append(r,7) }
+func String(m []string) { _=append(sort.StringSlice(m[:0]),"a") }
+func Float(m []float64) { r:=sort.Float64Slice(m[:0]); _=append(r,1.5) }
+func Capped(m []int) { r:=sort.IntSlice(m[:0:0]); _=append(r,7) }
+func Clone(m []int) { r:=slices.Clone(m[:0]); _=append(r,7) }
+"#;
+        let out = exports("x.go", src);
+        assert_eq!(out.len(), 5);
+        for f in &out[..3] {
+            assert_eq!(f.mutates, ["m"], "{}", f.name);
+        }
+        for f in &out[3..] {
+            assert!(f.mutates.is_empty(), "{}", f.name);
+        }
+    }
+
+    #[test]
+    fn append_must_reuse_the_same_site_that_can_expose_the_write() {
+        let src = r#"package demo
+func Capped(m [][]int,b bool) { q:=m[:0:0]; if b { q=m }; _=append(q,[]int{7}) }
+func Alias(m [][]int,b bool) { q:=m[:0:0]; if b { q=m }; saved:=q[:]; _=append(saved,[]int{7}) }
+func Separate(m [][]int,b bool) { a:=make([][]int,1); q:=a[:0:0]; if b { q=make([][]int,0,1) }; _=append(q,m[0]); clear(a[0]) }
+func Spread(m [][]int,x [][]int) { q:=append(m[:0:0],x...); _=append(q,[]int{7}) }
+func Uncapped(m [][]int,b bool) { q:=m[:0]; if b { q=m }; _=append(q,[]int{7}) }
+func Shared(m [][]int,b bool) { a:=make([][]int,1); q:=a[:0:1]; if b { q=make([][]int,0,1) }; _=append(q,m[0]); clear(a[0]) }
+"#;
+        let out = exports("x.go", src);
+        assert_eq!(out.len(), 6);
+        for f in &out[..4] {
+            assert!(f.mutates.is_empty(), "{}", f.name);
+            assert_eq!(f.blocker, None, "{}", f.name);
+        }
+        for f in &out[4..] {
+            assert_eq!(f.mutates, ["m"], "{}", f.name);
         }
     }
 
