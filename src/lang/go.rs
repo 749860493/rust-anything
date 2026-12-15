@@ -1651,19 +1651,24 @@ fn container_write(
         for (name, declaration, alias) in bindings {
             let entries = names.entry(name).or_default();
             let mut end = scope();
-            let mut declared_until = end;
-            if !declaration
-                && let Some((_, lifetime, old)) = entries
+            // An assignment can refer to a package variable (possibly
+            // declared in another file). In the absence of a local binding
+            // its lifetime covers the function, even after a loop exits.
+            let (declared_until, old) = if declaration {
+                (end, Detached)
+            } else {
+                entries
                     .iter()
                     .rev()
                     .find(|(active, _, _)| active.contains(&n.start_byte()))
-            {
-                declared_until = *lifetime;
-                // An assignment to an outer variable may outlive the block,
-                // but never the particular declaration it resolved to.
-                if alias == Direct || (alias == Elements && *old == Detached) {
-                    end = declared_until;
-                }
+                    .map_or((body.end_byte(), Detached), |(_, lifetime, old)| {
+                        (*lifetime, *old)
+                    })
+            };
+            // A new alias may escape the block, but never its declaration.
+            // Detaching on one path cannot rule out an earlier alias on another.
+            if alias == Direct || (alias == Elements && old == Detached) {
+                end = declared_until;
             }
             entries.push((n.end_byte()..end, declared_until, alias));
         }
@@ -2570,6 +2575,29 @@ func Range(m [][]int) { a := []int{}; { var a []int; for _, a = range m {}; _ = 
         assert_eq!(out[1].mutates, ["m"]);
         assert_eq!(out[2].mutates, ["m"]);
         assert!(out[3].mutates.is_empty());
+    }
+
+    #[test]
+    fn package_assignments_outlive_the_loop_but_range_declarations_do_not() {
+        let source = r#"package demo
+var row []int
+func Range(m [][]int) { for _, row = range m {}; clear(row) }
+func Block(m [][]int) { if len(m) > 0 { row = m[0] }; clear(row) }
+func Shadow(m [][]int) { for _, row := range m { _ = row }; clear(row) }
+func Direct(m []int) { { row = m }; clear(row) }
+"#;
+        let out = exports("x.go", source);
+        assert_eq!(out.len(), 4);
+        for f in &out[..2] {
+            assert_eq!(f.mutates, ["m"], "{}", f.name);
+            assert!(
+                f.blocker
+                    .as_deref()
+                    .is_some_and(|msg| msg.contains("nested container"))
+            );
+        }
+        assert!(out[2].mutates.is_empty());
+        assert_eq!(out[3].mutates, ["m"]);
     }
 
     #[test]
