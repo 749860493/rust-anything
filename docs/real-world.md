@@ -999,8 +999,9 @@ Two later measurements on Linux x86-64 cover different builds.
 - At `172001eb`, all 35 selected shell, Rust API and C API workloads met the project's
   [performance limit](https://github.com/project-oxreact/jsc-rs/blob/main/tools/parity/results/port4/wasm-review.md#performance).
   The upper end of the 95% confidence interval for the median Rust/C++ time ratio had to be
-  at most 1.05. In a separate WebAssembly memory loop, Rust took 358 ms with automatic tiering
-  and 242 ms with Wasm compilation disabled.
+  at most 1.05. For a separate WebAssembly loop of five million stores and loads, the median
+  across seven samples was 358 ms with automatic tiering and 242 ms with Wasm compilation
+  disabled. Both figures include process startup.
 
 ## Fixtures written to stress the tool
 

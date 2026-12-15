@@ -1295,6 +1295,7 @@ pub fn exports_with_sources(path: &str, source: &str, others: &[&str]) -> Vec<Ex
 
 #[derive(Default)]
 struct Declarations {
+    names: HashSet<String>,
     structs: Structs,
     defined: Defined,
     aliases: Vec<super::TypeAlias>,
@@ -1319,6 +1320,27 @@ pub(crate) fn package_exports<'a>(
             package_clause(root, source),
         );
         let context = packages.entry(key.clone()).or_default();
+        // Package declarations can hide predeclared functions in other files.
+        for declaration in named_children(root) {
+            let mut collect = |n: Node| {
+                for name in n.children_by_field_name("name", &mut n.walk()) {
+                    context.names.insert(text(name, source).to_owned());
+                }
+            };
+            match declaration.kind() {
+                "function_declaration" => collect(declaration),
+                "var_declaration" | "const_declaration" | "type_declaration" => {
+                    for spec in named_children(declaration) {
+                        if spec.kind() == "var_spec_list" {
+                            named_children(spec).into_iter().for_each(&mut collect);
+                        } else {
+                            collect(spec);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
         collect_structs(&mut context.structs, &mut context.defined, root, source);
         context.aliases.extend(type_aliases(root, source));
         trees.push((path, source, selected, tree, key));
@@ -1380,89 +1402,231 @@ impl Declarations {
     }
 }
 
-// Copy-back can replace outer elements, but it cannot tell whether a
-// nested slice/map was replaced or mutated through a caller-held alias.
-fn nested_write(node: Node, source: &str, param: &str) -> bool {
+// Track a parameter and its aliases. Assignments take effect *after* their
+// RHS, so m = slices.Delete(m, 0, 1) still writes the caller's slice. Only
+// drop a binding on a proven fresh value, and only inside the current scope.
+fn container_write(
+    node: Node,
+    source: &str,
+    param: &str,
+    imports: &HashMap<String, String>,
+    package_names: &HashSet<String>,
+) -> bool {
     let Some(body) = node.child_by_field_name("body") else {
         return false;
     };
-    // A range declaration can temporarily hide an alias of the same name.
-    // Keep both bindings and look up the innermost one still in scope.
-    let mut names = HashMap::from([(param, vec![(body.end_byte(), true)])]);
-    let origin = |mut expr: Node| {
-        while matches!(
-            expr.kind(),
-            "index_expression"
-                | "slice_expression"
-                | "selector_expression"
-                | "parenthesized_expression"
-        ) {
-            expr = expr.named_child(0)?;
+    // A shallow clone owns its outer container, but its elements can
+    // still alias caller-owned slices or maps.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Alias {
+        Detached,
+        Elements,
+        Direct,
+    }
+    use Alias::{Detached, Direct, Elements};
+    fn first_argument(call: Node) -> Option<Node> {
+        named_children(call.child_by_field_name("arguments")?)
+            .into_iter()
+            .find(|v| v.kind() != "comment")
+    }
+    let mut names = HashMap::from([(param, vec![(0, body.end_byte(), Direct)])]);
+    // Parameters and named results can also shadow a built-in or an import.
+    for list in ["parameters", "result"]
+        .into_iter()
+        .filter_map(|k| node.child_by_field_name(k))
+    {
+        for decl in named_children(list) {
+            for id in decl.children_by_field_name("name", &mut decl.walk()) {
+                let key = text(id, source);
+                names
+                    .entry(key)
+                    .or_insert_with(|| vec![(0, body.end_byte(), Detached)]);
+            }
         }
-        (expr.kind() == "identifier").then(|| text(expr, source))
-    };
+    }
     let mut changed = false;
     syntax::walk(body, |n| {
         if changed {
             return;
         }
-        let tracked = |name: &str| {
-            names
-                .get(name)
-                .and_then(|bindings| bindings.iter().rev().find(|(end, _)| *end > n.start_byte()))
-                .is_some_and(|(_, alias)| *alias)
+        let binding = |name: &str| {
+            names.get(name).and_then(|bindings| {
+                bindings
+                    .iter()
+                    .rev()
+                    .find(|(start, end, _)| *start <= n.start_byte() && n.start_byte() < *end)
+            })
+        };
+        let origin = |mut expr: Node| {
+            let mut indexed = false;
+            while matches!(
+                expr.kind(),
+                "index_expression"
+                    | "slice_expression"
+                    | "selector_expression"
+                    | "parenthesized_expression"
+            ) {
+                indexed |= expr.kind() == "index_expression";
+                expr = expr.named_child(0)?;
+            }
+            if expr.kind() != "identifier" {
+                return None;
+            }
+            let (_, _, alias) = binding(text(expr, source))?;
+            Some(if indexed && *alias == Elements {
+                Direct
+            } else {
+                *alias
+            })
+        };
+        let scope = || {
+            std::iter::successors(n.parent(), |p| p.parent())
+                .find(|p| {
+                    matches!(
+                        p.kind(),
+                        "block"
+                            | "if_statement"
+                            | "for_statement"
+                            | "expression_switch_statement"
+                            | "type_switch_statement"
+                            | "func_literal"
+                            | "expression_case"
+                            | "type_case"
+                            | "default_case"
+                            | "communication_case"
+                    )
+                })
+                .unwrap_or(body)
+                .end_byte()
+        };
+        let call = |expr: Node| -> Option<String> {
+            if expr.kind() != "call_expression" {
+                return None;
+            }
+            let function = expr.child_by_field_name("function")?;
+            match function.kind() {
+                "identifier" => {
+                    let name = text(function, source);
+                    (binding(name).is_none()
+                        && !package_names.contains(name)
+                        && !imports.contains_key(name))
+                    .then(|| name.to_owned())
+                }
+                "selector_expression" => {
+                    let local = text(function.child_by_field_name("operand")?, source);
+                    if binding(local).is_some() || package_names.contains(local) {
+                        return None;
+                    }
+                    let package = imports.get(local).map_or(local, String::as_str);
+                    let member = text(function.child_by_field_name("field")?, source);
+                    Some(format!("{package}.{member}"))
+                }
+                _ => None,
+            }
+        };
+        let assigned = |mut r: Node| {
+            while r.kind() == "parenthesized_expression" {
+                r = r.named_child(0)?;
+            }
+            if r.kind() == "composite_literal" {
+                return Some(Detached);
+            }
+            match call(r).as_deref() {
+                Some("make") => Some(Detached),
+                Some("maps.Clone" | "slices.Clone") => {
+                    let shared = first_argument(r)
+                        .and_then(origin)
+                        .is_some_and(|a| a != Detached);
+                    Some(if shared { Elements } else { Detached })
+                }
+                _ => origin(r),
+            }
         };
         match n.kind() {
             "range_clause" => {
-                // Only the second binding is a value. A declared variable
-                // ends with the loop, while an assigned one may escape it.
-                if let Some(left) = n.child_by_field_name("left")
-                    && let Some(value) = named_children(left)
-                        .into_iter()
-                        .filter(|v| v.kind() != "comment")
-                        .nth(1)
-                    && value.kind() == "identifier"
-                    && text(value, source) != "_"
-                {
-                    let alias = n
-                        .child_by_field_name("right")
-                        .and_then(origin)
-                        .is_some_and(tracked);
-                    let end = if n.children(&mut n.walk()).any(|op| op.kind() == ":=") {
-                        n.parent()
-                            .map_or(body.end_byte(), |parent| parent.end_byte())
-                    } else if alias {
-                        body.end_byte()
-                    } else {
-                        // An assignment may not run if the range is empty.
-                        return;
-                    };
-                    names
-                        .entry(text(value, source))
-                        .or_default()
-                        .push((end, alias));
-                }
-            }
-            "short_var_declaration" | "assignment_statement" => {
-                let (Some(left), Some(right)) = (
-                    n.child_by_field_name("left"),
-                    n.child_by_field_name("right"),
-                ) else {
+                let Some(left) = n.child_by_field_name("left") else {
                     return;
                 };
-                let rhs = named_children(right);
-                let mut aliases = Vec::new();
-                for (i, lhs) in named_children(left).into_iter().enumerate() {
-                    if lhs.kind() == "index_expression" && origin(lhs).is_some_and(tracked) {
-                        changed = true;
-                    } else if lhs.kind() == "identifier"
-                        && rhs.get(i).and_then(|r| origin(*r)).is_some_and(tracked)
-                    {
-                        aliases.push(text(lhs, source));
+                let alias = n
+                    .child_by_field_name("right")
+                    .and_then(assigned)
+                    .is_some_and(|a| a != Detached);
+                let declare = n.children(&mut n.walk()).any(|op| op.kind() == ":=");
+                for (i, id) in named_children(left)
+                    .into_iter()
+                    .filter(|v| v.kind() != "comment")
+                    .enumerate()
+                {
+                    if id.kind() != "identifier" || text(id, source) == "_" {
+                        continue;
+                    }
+                    // Only the second binding can carry a nested value. An
+                    // assignment may not execute at all on an empty range.
+                    let value = i == 1 && alias;
+                    if declare || value {
+                        let end = if declare { scope() } else { body.end_byte() };
+                        names.entry(text(id, source)).or_default().push((
+                            n.end_byte(),
+                            end,
+                            if value { Direct } else { Detached },
+                        ));
                     }
                 }
-                for name in aliases {
-                    names.entry(name).or_default().push((body.end_byte(), true));
+            }
+            "short_var_declaration"
+            | "assignment_statement"
+            | "var_spec"
+            | "parameter_declaration"
+            | "variadic_parameter_declaration" => {
+                let list = |node| {
+                    named_children(node)
+                        .into_iter()
+                        .filter(|c| c.kind() != "comment")
+                        .collect::<Vec<_>>()
+                };
+                let lhs = n
+                    .child_by_field_name("left")
+                    .map(list)
+                    .unwrap_or_else(|| n.children_by_field_name("name", &mut n.walk()).collect());
+                let rhs = n
+                    .child_by_field_name("right")
+                    .or_else(|| n.child_by_field_name("value"))
+                    .map(list)
+                    .unwrap_or_default();
+                let mut bindings = Vec::new();
+                for (i, id) in lhs.into_iter().enumerate() {
+                    if id.kind() == "index_expression"
+                        && id.named_child(0).and_then(origin) == Some(Direct)
+                    {
+                        changed = true;
+                    } else if id.kind() == "identifier" && text(id, source) != "_" {
+                        let name = text(id, source);
+                        let declaration = match n.kind() {
+                            "assignment_statement" => false,
+                            // A short declaration with another new name may
+                            // reassign a parameter in the function block.
+                            "short_var_declaration" => {
+                                binding(name).is_none_or(|(_, end, _)| *end != scope())
+                            }
+                            _ => true,
+                        };
+                        let value = rhs.get(i).copied().and_then(assigned);
+                        if declaration || value.is_some() {
+                            let alias = value.unwrap_or(Detached);
+                            let end = if alias == Direct && !declaration {
+                                body.end_byte()
+                            } else {
+                                scope()
+                            };
+                            bindings.push((name, end, alias));
+                        }
+                    }
+                }
+                for (name, end, alias) in bindings {
+                    names
+                        .entry(name)
+                        .or_default()
+                        .push((n.end_byte(), end, alias));
                 }
             }
             "inc_statement" | "dec_statement" => {
@@ -1470,17 +1634,16 @@ fn nested_write(node: Node, source: &str, param: &str) -> bool {
                     .named_child(0)
                     .filter(|v| v.kind() != "identifier")
                     .and_then(origin)
-                    .is_some_and(tracked);
+                    == Some(Direct);
             }
-            "call_expression"
-                if n.child_by_field_name("function")
-                    .is_some_and(|f| matches!(text(f, source), "copy" | "delete" | "clear")) =>
-            {
-                changed = n
-                    .child_by_field_name("arguments")
-                    .and_then(|args| args.named_child(0))
-                    .and_then(origin)
-                    .is_some_and(tracked);
+            "call_expression" => {
+                if first_argument(n).and_then(origin) == Some(Direct)
+                    && let Some(name) = call(n)
+                {
+                    changed = super::effects::GO_MUTATING_CALLS
+                        .iter()
+                        .any(|(_, f)| f.strip_suffix('(') == Some(name.as_str()));
+                }
             }
             _ => {}
         }
@@ -1490,6 +1653,7 @@ fn nested_write(node: Node, source: &str, param: &str) -> bool {
 
 fn exports_in(path: &str, source: &str, root: Node, context: &Declarations) -> Vec<ExportedFn> {
     let aliases = &context.aliases;
+    let imports = go_import_bindings(root, source);
     let mut out = Vec::new();
     for node in named_children(root) {
         if node.kind() != "function_declaration" {
@@ -1630,17 +1794,36 @@ fn exports_in(path: &str, source: &str, root: Node, context: &Declarations) -> V
             let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
             blocker = super::effects::function_reason(super::Lang::Go, &names, text(node, source));
         }
-        let (mut mutates, prints) =
-            crate::ts::exports::observed_effects(super::Lang::Go, &params, text(node, source));
+        // Slice elements and maps can change for the caller, unlike a Go
+        // array passed by value. Include named slice and map types.
+        let is_container = |p: &Param| {
+            p.native_type.as_deref().is_some_and(|t| {
+                t.starts_with("[]")
+                    || t.starts_with("map[")
+                    || (!t.starts_with('[')
+                        && (p.ts_type.ends_with("[]") || p.ts_type.starts_with("Record<")))
+            })
+        };
+        let containers: Vec<_> = params
+            .iter()
+            .filter(|p| is_container(p))
+            .map(|p| p.name.as_str())
+            .collect();
+        let observed = super::effects::observed_go_export(&containers, text(node, source));
+        let prints = observed.prints;
+        let mut mutates = Vec::new();
         for p in &params {
-            if p.ts_type.matches("[]").count() + p.ts_type.matches("Record<").count() > 1
-                && (mutates.contains(&p.name) || nested_write(node, source, &p.name))
+            let nested = p.ts_type.matches("[]").count() + p.ts_type.matches("Record<").count() > 1;
+            if observed.mutates.contains(&p.name)
+                || ((nested || is_container(p))
+                    && container_write(node, source, &p.name, &imports, &context.names))
             {
-                if !mutates.contains(&p.name) {
-                    mutates.push(p.name.clone());
+                mutates.push(p.name.clone());
+                // Copy-back cannot preserve aliases of nested containers.
+                if nested {
+                    blocker.get_or_insert_with(|| format!(
+                        "mutates nested container `{}`, whose aliases cannot be preserved by copy-back", p.name));
                 }
-                blocker.get_or_insert_with(|| format!(
-                    "mutates nested container `{}`, whose aliases cannot be preserved by copy-back", p.name));
             }
         }
         out.push(ExportedFn {
@@ -2249,6 +2432,110 @@ mod tests {
             let source = format!("package demo\nfunc F(m map[string]int) int {{ {body} }}");
             assert!(exports("x.go", &source)[0].mutates.is_empty(), "{body}");
         }
+    }
+
+    #[test]
+    fn standalone_snippet_scanners_keep_recognizing_go_helpers() {
+        let params = [Param {
+            name: "m".into(),
+            native_type: Some("[]int".into()),
+            ts_type: "int[]".into(),
+            ..Default::default()
+        }];
+        let go = crate::lang::Lang::Go;
+        for code in ["sort.Ints(m)", "clear(m)"] {
+            assert_eq!(
+                crate::ts::exports::observed_effects(go, &params, code).0,
+                ["m"]
+            );
+            assert_eq!(
+                crate::lang::effects::observed(go, &["m"], code).mutates,
+                ["m"]
+            );
+        }
+    }
+
+    #[test]
+    fn mutating_calls_follow_rebindings_after_the_rhs_only() {
+        let source = r#"package demo
+import (
+    "maps"
+    s "slices"
+)
+func Cloned(m map[string][]int) int {
+    m = maps.Clone(m)
+    maps.Copy(m, map[string][]int{"a": {1}})
+    clear(m)
+    return len(m)
+}
+func Local(m map[string]int) { m = make(map[string]int); delete(m, "key") }
+func Shadow(m []int) { if len(m)>0 { m := s.Clone(m); s.Reverse(m) } }
+func AfterShadow(m []int) { if len(m)>0 { m := s.Clone(m); clear(m) }; clear(m) }
+func Before(m map[string]int) { delete(m, "key"); m = maps.Clone(m) }
+func Original(m []int) { m = s.Delete(m, 0, 1) }
+func Alias(m map[string]int) { saved := m; m = maps.Clone(m); clear(saved) }
+func Maybe(m []int) { if len(m)>2 { m = s.Clone(m) }; clear(m) }
+"#;
+        let out = exports("x.go", source);
+        assert_eq!(out.len(), 8);
+        for f in &out[..3] {
+            assert!(f.mutates.is_empty(), "{}", f.name);
+            assert_eq!(f.blocker, None, "{}", f.name);
+        }
+        for f in &out[3..] {
+            assert_eq!(f.mutates, ["m"], "{}", f.name);
+        }
+    }
+
+    #[test]
+    fn a_clone_still_shares_its_nested_values_and_a_short_declaration_can_reassign() {
+        let source = r#"package demo
+import ("maps"; "slices")
+func Nested(m map[string][]int) { m = maps.Clone(m); clear(m["row"]) }
+func NestedAlias(m [][]int) { cp := slices.Clone(m); item := cp[0]; slices.Reverse(item) }
+func NestedRange(m [][]int) { for _, row := range slices.Clone(m) { clear(row) } }
+func Outer(m [][]int) { m = slices.Clone(m); clear(m) }
+func SameScope(m []int) { m, n := append(m, 1), len(m); clear(m[:n]) }
+func NewScope(m []int) { { m, n := slices.Clone(m), len(m); clear(m[:n]) } }
+"#;
+        let out = exports("x.go", source);
+        assert_eq!(out.len(), 6);
+        for f in &out[..3] {
+            assert_eq!(f.mutates, ["m"], "{}", f.name);
+            assert!(
+                f.blocker
+                    .as_deref()
+                    .is_some_and(|b| b.contains("nested container"))
+            );
+        }
+        assert!(out[3].mutates.is_empty());
+        assert_eq!(out[4].mutates, ["m"]);
+        assert!(out[5].mutates.is_empty());
+    }
+
+    #[test]
+    fn go_builtin_and_import_names_can_be_shadowed() {
+        let source = r#"package demo
+import maps "example.org/maps"
+func Local(m map[string]int) int { clear := func(x map[string]int) int { return len(x) }; return clear(m) }
+func Library(m map[string]int) { maps.Copy(m) }
+func Before(m map[string]int) { clear(m); clear := len(m); _ = clear }
+func After(m map[string]int) { { clear := func(x map[string]int) {}; clear(m) }; clear(m) }
+func Declared(m map[string]int) { delete(m, "x") }
+"#;
+        let helper = r#"package demo
+func delete(m map[string]int, key string) int { return len(m) }
+"#;
+        let out = exports_with_sources("x.go", source, &[helper]);
+        assert_eq!(out.len(), 5);
+        for f in [&out[0], &out[1], &out[4]] {
+            assert!(f.mutates.is_empty(), "{}", f.name);
+        }
+        for f in &out[2..4] {
+            assert_eq!(f.mutates, ["m"], "{}", f.name);
+        }
+        let source = "package demo\nfunc clear(m map[string]int) int { return len(m) }\nfunc F(m map[string]int) int { return clear(m) }";
+        assert!(exports("x.go", source)[0].mutates.is_empty());
     }
 
     #[test]

@@ -34,6 +34,14 @@ fn plain(v: &serde_json::Value) -> serde_json::Value {
         serde_json::Value::Array(items) => items.iter().map(plain).collect(),
         serde_json::Value::Object(map) => {
             if map.len() == 1 {
+                // The live Python Value binding keeps this escape. Its contents
+                // are literal dictionary entries, even if the sole key is
+                // "$float". Only the individual values can be markers.
+                if let Some(serde_json::Value::Object(entries)) = map.get("$object") {
+                    let fields: serde_json::Value =
+                        entries.iter().map(|(k, v)| (k.clone(), plain(v))).collect();
+                    return serde_json::json!({"$object": fields});
+                }
                 if let Some(serde_json::Value::Array(items)) = map.get("$tuple") {
                     return items.iter().map(plain).collect();
                 }

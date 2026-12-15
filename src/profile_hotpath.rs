@@ -1293,4 +1293,25 @@ mod tests {
         let user_dict = serde_json::json!({"$float": "2.0", "extra": 1});
         assert_eq!(plain(&user_dict), user_dict);
     }
+
+    #[test]
+    fn python_escaped_dict_is_preserved_when_the_tuple_needs_decoding() {
+        use serde_json::{Value, json};
+
+        // A tuple forces arg() through plain(). Its Value element follows
+        // pyconv::FromPy for Value, including the dictionary escape.
+        let literal = json!({"$object": {"$float": "2.0"}});
+        let tuple = json!({"$tuple": [2.5, literal]});
+        assert_eq!(arg::<(f64, Value)>(&[tuple], 0), Some((2.5, literal)));
+
+        // A float stored under a literal marker key is still a real float.
+        let tuple = json!({"$tuple": [
+            {"$float": "2.0"},
+            {"$object": {"$float": {"$float": "-3.0"}}}
+        ]});
+        assert_eq!(
+            arg::<(f64, Value)>(&[tuple], 0),
+            Some((2.0, json!({"$object": {"$float": -3.0}})))
+        );
+    }
 }
