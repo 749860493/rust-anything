@@ -2009,6 +2009,61 @@ impl<'a> GoWrites<'a> {
         result
     }
 
+    // An explicit Go return assigns all named results before defers run.
+    // The result lives in the function block even when a local shadows it.
+    fn return_values(&mut self, n: Node) {
+        let Some(scope) = self
+            .deferred_exits
+            .as_ref()
+            .and_then(|s| s.len().checked_sub(1))
+        else {
+            return;
+        };
+        let Some(list) = go_items(n).first().copied() else {
+            return; // A bare return uses the current named bindings.
+        };
+        let Some(result) = std::iter::successors(n.parent(), |p| p.parent())
+            .find(|p| matches!(p.kind(), "func_literal" | "function_declaration"))
+            .and_then(|f| f.child_by_field_name("result"))
+            .filter(|r| r.kind() == "parameter_list")
+        else {
+            return;
+        };
+        let names: Vec<_> = go_items(result)
+            .into_iter()
+            .flat_map(|d| {
+                d.children_by_field_name("name", &mut d.walk())
+                    .map(|v| text(v, self.source))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let exprs = go_items(list);
+        if exprs.len() != names.len() {
+            return;
+        }
+        let values: Vec<_> = exprs
+            .into_iter()
+            .map(|expr| {
+                let alias = if expr.kind() == "nil" {
+                    Some(Alias::Detached)
+                } else {
+                    self.value(expr, 0)
+                };
+                (alias, self.storage(expr))
+            })
+            .collect();
+        for (name, (alias, storage)) in names.into_iter().zip(values) {
+            if let Some(slot) = self.scopes[scope].get_mut(name) {
+                if let Some(alias) = alias {
+                    slot.alias = alias;
+                }
+                if !slot.array {
+                    slot.storage = storage;
+                }
+            }
+        }
+    }
+
     fn step(&mut self, n: Node, depth: usize) -> Flow {
         use Flow::*;
         if n.kind() == "statement_list" {
@@ -2224,6 +2279,7 @@ impl<'a> GoWrites<'a> {
         }
         match n.kind() {
             "return_statement" => {
+                self.return_values(n);
                 if let Some(ref mut exits) = self.deferred_exits {
                     join_aliases(exits, &self.scopes);
                 }
@@ -3309,6 +3365,23 @@ func Before(m [][]int) { a := Grid{}; b := a[:]; a = Grid{m[0]}; clear(b[0]) }
         }
         for f in &out[3..] {
             assert_eq!(f.mutates, ["m"], "{}", f.name);
+        }
+    }
+
+    #[test]
+    fn explicit_return_assigns_named_results_before_running_defers() {
+        let source = r#"package demo
+func Result(m []int) (q []int) { defer func(){ clear(q); q=[]int{9} }(); return m }
+func Swap(m []int) (p,q []int) { defer func(){clear(q)}(); p = m; return q,p }
+func Block(m []int, b bool) (q []int) { defer func(){clear(q)}(); if b { q := m; return q }; return nil }
+func Bare(m []int) (q []int) { defer func(){clear(q)}(); q = m; return }
+func Local(m []int) (q []int) { defer func(){clear(q)}(); q=m; return []int{7} }
+func Nil(m []int) (q []int) { defer func(){clear(q)}(); q=m; return nil }
+"#;
+        let out = exports("x.go", source);
+        assert_eq!(out.len(), 6);
+        for (i, f) in out.iter().enumerate() {
+            assert_eq!(!f.mutates.is_empty(), i < 4, "{}", f.name);
         }
     }
 
