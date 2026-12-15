@@ -179,6 +179,15 @@ fn local(root: &Path, file: &str, prefix: Option<&Path>, lang: Lang) -> Option<S
     if raw.starts_with("//") || raw.starts_with(r"\\") || !safe_label(raw) {
         return None;
     }
+    // Reject other URL schemes before the filesystem can collapse "://"
+    // into ":/". A colon elsewhere is a valid Unix filename character.
+    if raw
+        .split_once("://")
+        .is_some_and(|(scheme, _)| !scheme.contains('/'))
+        && !crate::walk::has_drive(raw)
+    {
+        return None;
+    }
     let normalize = |s: &str| {
         if cfg!(windows) || crate::walk::has_drive(s) {
             s.replace('\\', "/")
@@ -216,7 +225,8 @@ fn local(root: &Path, file: &str, prefix: Option<&Path>, lang: Lang) -> Option<S
     let key = key.as_str();
     if !safe_label(key)
         || key.starts_with(['<', '~'])
-        || key.contains(':')
+        || (cfg!(windows) && key.contains(':'))
+        || crate::walk::has_drive(key)
         || key.split('/').any(|p| {
             matches!(
                 p,
@@ -575,6 +585,39 @@ mod tests {
             }
             assert_eq!(json["pprof"]["duration_ms"].is_null(), missing);
             assert_eq!(text.contains("Recorded wall duration"), !missing);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_colons_are_valid_without_accepting_foreign_locations() {
+        let temp = super::super::work_dir().unwrap();
+        let root = temp.path().canonical().unwrap();
+        let file = "src/a:b.py";
+        std::fs::create_dir(root.join("src")).unwrap();
+        std::fs::write(root.join(file), "def step(x): return x").unwrap();
+        let mut p = fixture();
+        p.strings[7] = file.into();
+        let result = imported(&root, p, Lang::Python, None).unwrap();
+        assert_eq!(result.hot[0].file, file);
+        assert_eq!(result.repo_pct, 60.);
+        assert_eq!(
+            local(
+                &root,
+                "file:///app/src/a%3Ab.py",
+                Some(Path::new("/app")),
+                Lang::Python
+            )
+            .as_deref(),
+            Some(file)
+        );
+        // Canonicalization collapses duplicate slashes. Even if a matching
+        // directory exists, a foreign URL or drive must not count as local.
+        for other in ["https://host/a.py", "C:/a.py"] {
+            let path = root.join(other);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+            assert_eq!(local(&root, other, None, Lang::Python), None);
         }
     }
 
