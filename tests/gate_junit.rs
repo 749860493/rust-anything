@@ -44,7 +44,13 @@ fn convert(label: &str, input: &str) -> Output {
     );
     let path = dir.join("gate.json");
     std::fs::write(&path, input).unwrap();
-    common::cli().arg("gate-junit").arg(path).output().unwrap()
+    let out = common::cli()
+        .current_dir(&dir)
+        .args(["gate", "--junit-from", "gate.json"])
+        .output()
+        .unwrap();
+    assert!(!dir.join(".rust-anything").exists());
+    out
 }
 
 #[test]
@@ -129,4 +135,32 @@ fn rejects_partial_or_contradictory_results_before_writing_xml() {
         assert!(out.stdout.is_empty(), "partial XML for report {i}");
         assert!(!String::from_utf8_lossy(&out.stderr).contains("PRIVATE"));
     }
+}
+
+#[test]
+fn conversion_cannot_be_combined_with_running_a_gate() {
+    let dir = common::Scratch::new(
+        std::env::temp_dir().join(format!("ra-gate-junit-flags-{}", std::process::id())),
+    );
+    let input = report(&[PORT, &["api", "behavior", "held-out"]].concat(), &[]);
+    std::fs::write(dir.join("gate.json"), input.to_string()).unwrap();
+    for flag in [
+        "--history",
+        "--json",
+        "--json-events",
+        "--held-out-cases=0",
+        ".",
+    ] {
+        let out = common::cli()
+            .current_dir(&dir)
+            .args(["gate", "--junit-from", "gate.json", flag])
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{flag}");
+        assert!(
+            !String::from_utf8_lossy(&out.stdout).contains("<testsuite"),
+            "{flag}"
+        );
+    }
+    assert!(!dir.join(".rust-anything").exists());
 }

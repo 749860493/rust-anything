@@ -33,29 +33,27 @@ Done means `gate` passes. It checks:
 
 Each failed check carries a `fix`: run that first.
 
-## Show gate checks in a CI test report
+## Publish check results in CI
 
-Save the JSON from this job and convert it even when a check fails. Publish
-`gate.xml` as a JUnit artifact on both success and failure.
+Keep the gate exit status so a failed check still fails the job. Configure
+your CI runner to collect `gate.xml` as a JUnit report even on failure.
 
 ```sh
 status=0
-rust-anything gate ./my-port --json > gate.json || status=$?
-rust-anything gate-junit gate.json > gate.xml || exit 2
+rust-anything gate ./port --json > gate.json || status=$?
+rust-anything gate --junit-from gate.json > gate.xml || exit 1
 exit "$status"
 ```
 
-A valid report converts successfully even when the gate failed. Each check
-becomes one test case with the check's name and pass flag. The XML omits
-arguments, recorded values, notes and raw diagnostics. Keep the JSON private
-for troubleshooting.
+Each check becomes one test case. Only the check name and verdict appear
+in the XML. Details and suggested fixes can contain recorded inputs, so keep
+the JSON private. The converter reads the saved file without loading the port.
+It succeeds for a valid report even if checks failed. A missing, malformed
+or inconsistent report fails conversion before any XML is written.
 
-For local review, `rust-anything gate-junit ./my-port/.rust-anything/last-gate.json`
-reads the last saved result. It does not rerun the gate or check whether the
-port has changed since then.
-
-Use a single gate result of at most 8 MiB. Truncated reports, inconsistent
-verdicts and event streams fail conversion before any XML is written.
+Use a single report of at most 8 MiB. You can also convert the saved
+`./port/.rust-anything/last-gate.json`. That file describes the last run.
+It does not establish whether the port has changed since then.
 
 ## Reviewing known differences
 

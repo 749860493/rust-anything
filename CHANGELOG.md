@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Convert a saved check report to JUnit XML with `gate-junit gate.json`.
+- Convert a saved check report to JUnit XML with `gate --junit-from gate.json`.
   The export includes check names and outcomes and keeps raw inputs and diagnostics private.
 - The gate shares one recording parse between its literal and runtime checks.
 - Track changes from Go map and slice helpers, respect Ruby singleton visibility,

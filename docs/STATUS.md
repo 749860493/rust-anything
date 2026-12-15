@@ -4,7 +4,7 @@ What works, and how each part was last checked. Updated 2026-12-15.
 
 ## Summary
 
-- **Saved reports** can be used in CI. `gate-junit gate.json` emits a JUnit test case
+- **Saved reports** can be used in CI. `gate --junit-from gate.json` emits a JUnit test case
   per check. The original gate decides the job outcome. `bench --compare before.json
   after.json` compares per-function Rust time and shows both original timings.
   CLI tests exercise missing and inconsistent gate checks, empty benchmarks and
