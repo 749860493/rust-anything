@@ -2256,6 +2256,7 @@ impl<'a> GoWrites<'a> {
                 (alias, self.storage(expr))
             })
             .collect();
+        let mut transfers = HashSet::new();
         for (name, (alias, storage)) in names.into_iter().zip(values) {
             if let Some(slot) = self.scopes[scope].get_mut(name) {
                 if let Some(alias) = alias {
@@ -2263,9 +2264,14 @@ impl<'a> GoWrites<'a> {
                 }
                 if !slot.array {
                     slot.storage = storage;
+                } else if slot.alias == Alias::Elements {
+                    // Returning an array fills the named result's existing
+                    // slots. Slices of that result observe the new rows.
+                    transfers.extend(&slot.storage);
                 }
             }
         }
+        self.store_rows(&transfers);
     }
 
     fn step(&mut self, n: Node, depth: usize) -> Flow {
@@ -3690,6 +3696,21 @@ func Local(m []int) int { func() (q []int) { defer func(){clear(q)}(); return []
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].mutates, ["m"]);
         assert!(out[1].mutates.is_empty());
+    }
+
+    #[test]
+    fn explicit_array_returns_update_existing_views_but_leave_copies_alone() {
+        let src = r#"package demo
+func View(m [][]int) (q [1][]int) { b := q[:]; defer func(){ clear(b[0]) }(); return [1][]int{m[0]} }
+func Copy(m [][]int) (q [1][]int) { a := q; b := a[:]; defer func(){ clear(b[0]) }(); return [1][]int{m[0]} }
+func Private(m [][]int) (q [1][]int) { b := q[:]; defer func(){ clear(b[0]) }(); return [1][]int{{1}} }
+"#;
+        let out = exports("x.go", src);
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0].mutates, ["m"]);
+        for f in &out[1..] {
+            assert!(f.mutates.is_empty(), "{}", f.name);
+        }
     }
 
     #[test]
