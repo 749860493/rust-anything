@@ -191,6 +191,25 @@ fn java_argfile(cmd: &mut Command, args: &[OsString]) -> Result<Scratch> {
     Ok(dir)
 }
 
+// kotlinc can succeed without writing the requested output, for example
+// with -help or a second -d. Never put the previous original on the classpath.
+fn fresh_jar(jar: &Path, compile: impl FnOnce() -> Result<()>) -> Result<()> {
+    match std::fs::remove_file(jar) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).with_context(|| format!("removing stale {}", jar.display())),
+    }
+    compile()?;
+    let output = std::fs::symlink_metadata(jar)
+        .with_context(|| format!("kotlinc did not produce {}", jar.display()))?;
+    anyhow::ensure!(
+        output.is_file() && output.len() > 0,
+        "kotlinc did not produce a nonempty regular file at {}",
+        jar.display()
+    );
+    Ok(())
+}
+
 /// Compiles the support driver and either the original Kotlin sources (`rust: false`) or
 /// the generated Java JNI wrappers (`rust: true`).
 fn compile(crate_dir: &Path, m: &Manifest, rust: bool) -> Result<Classpath> {
@@ -254,7 +273,7 @@ fn compile(crate_dir: &Path, m: &Manifest, rust: bool) -> Result<Classpath> {
         kotlinc_args.extend(sources.iter().map(|p| p.clone().into_os_string()));
         let extra = extra_kotlinc_args(std::env::var_os("RUST_ANYTHING_KOTLINC_ARGS"))?;
         compiler_args(&mut cmd, &work, &kotlinc_args, &extra)?;
-        run(&mut cmd, "kotlinc (original sources)").map_err(|e| {
+        fresh_jar(&jar, || run(&mut cmd, "kotlinc (original sources)")).map_err(|e| {
             let text = format!("{e:#}");
             if missing_classes(&text) {
                 anyhow::anyhow!(
@@ -448,6 +467,49 @@ pub fn bench(crate_dir: &Path, m: &Manifest, min_ms: u64) -> Result<Vec<BenchRow
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn successful_compiler_must_replace_the_original_jar() {
+        let dir = Scratch(crate::app::temp_dir("kotlin-jar").unwrap());
+        let jar = dir.path().join("kotlin-original.jar");
+        std::fs::write(&jar, b"old").unwrap();
+        let error = fresh_jar(&jar, || Ok(())).unwrap_err();
+        assert!(error.to_string().contains("kotlinc did not produce"));
+        assert!(!jar.exists());
+        assert!(fresh_jar(&jar, || std::fs::write(&jar, b"").map_err(Into::into)).is_err());
+        fresh_jar(&jar, || {
+            assert!(!jar.exists());
+            std::fs::write(&jar, b"new")?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(jar).unwrap(), b"new");
+    }
+
+    #[test]
+    fn uncleared_stale_jar_stops_compilation() {
+        let dir = Scratch(crate::app::temp_dir("kotlin-jar-blocked").unwrap());
+        let jar = dir.path().join("kotlin-original.jar");
+        std::fs::create_dir(&jar).unwrap();
+        assert!(fresh_jar(&jar, || panic!("compiler must not run")).is_err());
+        assert!(jar.is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn compiler_cannot_substitute_a_link_to_an_old_jar() {
+        let dir = Scratch(crate::app::temp_dir("kotlin-jar-link").unwrap());
+        let jar = dir.path().join("kotlin-original.jar");
+        let old = dir.path().join("old.jar");
+        std::fs::write(&old, b"stale").unwrap();
+        assert!(
+            fresh_jar(&jar, || {
+                std::os::unix::fs::symlink(&old, &jar)?;
+                Ok(())
+            })
+            .is_err()
+        );
+    }
 
     #[test]
     fn short_kotlin_source_lists_keep_native_path_arguments() {
