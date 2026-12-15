@@ -80,15 +80,16 @@ def comments():
         after = d["comments"]["pageInfo"]["endCursor"]
 
 
-def discuss(login, d_id, c):
-    text = body(login)
+def discuss(login, d_id, c, *, root=None):
+    text = body(login) if root is None else body(login, root)
     if c and c["body"].strip() == text.strip():
         return c["url"]
     if c and not c["viewerCanUpdate"]:
         print(f"warning: no permission to edit {c['url']}, left as is")
         return c["url"]
     tmp = os.path.join(make.WORK, ".c.md")
-    open(tmp, "w").write(text)
+    with open(tmp, "w", encoding="utf-8") as file:
+        file.write(text)
     try:
         if c:
             gql('mutation($c:ID!,$b:String!){updateDiscussionComment(input:{commentId:$c,body:$b}){comment{url}}}', c=c["id"], b="@" + tmp)
@@ -117,37 +118,101 @@ def load_with(login):
         time.sleep(60)
 
 
+def stale_rank_logins(data, exclude=()):
+    excluded = {login.lower() for login in exclude}
+    people = data["people"]
+    total = len(people)
+    stale = []
+
+    for rank, person in enumerate(people, start=1):
+        login = person["login"]
+        if login.lower() in excluded or skipped(login, owner_ok=True):
+            continue
+
+        path = os.path.join(BRANCH, login, "stats.json")
+        try:
+            with open(path, encoding="utf-8") as file:
+                previous = json.load(file)
+        except (OSError, ValueError):
+            stale.append(login)
+            continue
+
+        if not isinstance(previous, dict) or previous.get("rank") != rank or previous.get("total") != total:
+            stale.append(login)
+
+    return stale
+
+
+def reconcile_ranks(data, author, d_id, found, failed=()):
+    # The published stats remain the source of truth even if a previous run
+    # stopped between git push and the last Discussion update. Compare locally
+    # on every retry. Only the PR author should get a new comment.
+    ok = True
+    for person in data["people"]:
+        login = person["login"]
+        if login in failed or login.lower() == author.lower() or skipped(login, owner_ok=True):
+            continue
+        comment = found.get(login.lower())
+        if comment:
+            try:
+                discuss(login, d_id, comment, root=BRANCH)
+            except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+                print(f"{login}: could not synchronize discussion ({type(error).__name__})")
+                ok = False
+    return ok
+
+
 def refresh(pr):
     login = json.loads(run("gh", "pr", "view", str(pr), "-R", REPO, "--json", "author"))["author"]["login"]
     if skipped(login):
         print(f"skip {login}")
         return True
+
     data = load_with(login)
     if data is None:
         print(f"{login} not in the contributors list yet; GitHub can lag, rerun later")
         return False
+
     s = make.build(login, data)
     login = s["login"]
+
+    # Deliver the author's card before unrelated rendering or API calls.
     publish([login], f"Cards for {login} after #{pr}")
     d_id, found = comments()
-    c = found.get(login.lower())
+    author_comment = found.get(login.lower())
+
     if DRY:
-        print(f"DRY {login}: {s['tier']} #{s['rank']} lang={s['lang']} comment={c['url'] if c else 'new'}")
+        print(f"DRY {login}: {s['tier']} #{s['rank']} lang={s['lang']} comment={author_comment['url'] if author_comment else 'new'}")
         print(body(login))
-        print(thanks(login, s, c["url"] if c else "<new comment url>"))
+        for other in stale_rank_logins(data, exclude={login}):
+            print(f"DRY {other}: would refresh rank")
+        print(thanks(login, s, author_comment["url"] if author_comment else "<new comment url>"))
         return True
-    url = discuss(login, d_id, c)
+
+    url = discuss(login, d_id, author_comment)
+
     posted = json.loads(run("gh", "pr", "view", str(pr), "-R", REPO, "--json", "comments"))["comments"]
     if any(THANKS in p["body"] for p in posted):
         print(f"#{pr} already has a thank-you comment")
     else:
         tmp = os.path.join(make.WORK, ".c.md")
-        with open(tmp, "w", encoding="UTF-8") as file:
+        with open(tmp, "w", encoding="utf-8") as file:
             file.write(thanks(login, s, url) + "\n")
         run("gh", "pr", "comment", str(pr), "-R", REPO, "-F", tmp)
         os.remove(tmp)
+
     print(f"{login}: {s['tier']} #{s['rank']} lang={s['lang']} {url}")
-    return True
+    affected, failed = [], set()
+    for other in stale_rank_logins(data, exclude={login}):
+        try:
+            affected.append(make.build(other, data)["login"])
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+            print(f"{other}: could not rebuild card ({type(error).__name__})")
+            failed.add(other)
+    if affected:
+        publish(affected, f"Refresh changed contributor ranks after #{pr}")
+        print(f"Updated ranks for {', '.join(affected)}")
+    return reconcile_ranks(data, login, d_id, found, failed) and not failed
 
 
 def rebuild_all():

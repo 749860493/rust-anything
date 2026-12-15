@@ -154,18 +154,43 @@ pub fn ran_files(crate_dir: &Path, m: &Manifest) -> Option<Vec<std::path::PathBu
 /// under the repository root, not under `node_modules` or in a Rust crate (the driver `record`
 /// writes, another unit's bindings), in the unit's language. Real paths, sorted.
 pub fn node_ran(dir: &Path, m: &Manifest) -> Vec<std::path::PathBuf> {
+    ran_in_reports(node_reports(dir), m)
+}
+
+#[cfg(test)]
+thread_local! {
+    // Coverage report files parsed on this thread, for the test that checks each is read once.
+    pub(crate) static REPORT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// One V8 coverage report file, parsed. Counted under `cfg(test)` so a test can see that a run
+/// read each report once.
+fn read_report(path: &Path) -> Option<Value> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let report: Value = serde_json::from_str(&text).ok()?;
+    #[cfg(test)]
+    REPORT_READS.with(|c| c.set(c.get() + 1));
+    Some(report)
+}
+
+/// Standalone ran-file discovery can release each report before reading the next.
+fn node_reports(dir: &Path) -> impl Iterator<Item = Value> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| read_report(&e.path()))
+}
+
+/// Accept either streamed reports or a borrowed slice retained for line coverage.
+fn ran_in_reports<R: std::borrow::Borrow<Value>>(
+    reports: impl IntoIterator<Item = R>,
+    m: &Manifest,
+) -> Vec<std::path::PathBuf> {
     let root = m.root.canonical().unwrap_or_else(|_| m.root.clone());
     let mut out = std::collections::BTreeSet::new();
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    for entry in entries.flatten() {
-        let Some(report) = std::fs::read_to_string(entry.path())
-            .ok()
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        else {
-            continue;
-        };
+    for report in reports {
+        let report = report.borrow();
         for script in report["result"].as_array().into_iter().flatten() {
             let ran = script["functions"]
                 .as_array()
@@ -639,6 +664,15 @@ fn legacy_verdict(saved: &Value, m: &Manifest, dir: &str) -> Option<Option<Strin
 /// in the reverse order of `enable` does.
 fn original_bytes(file: &Path) -> Option<Vec<u8>> {
     let bytes = std::fs::read(file).ok()?;
+    if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
+        // Match PowerShell's in-place switch, including its BOM and byte order.
+        // An invalid sequence must stay visible in the digest, even inside a block.
+        let Ok(text) = crate::lang::powershell::decode_source(&bytes) else {
+            return Some(bytes);
+        };
+        let original = strip_enable_blocks(text.into_owned());
+        return Some(crate::lang::powershell::encode_source(&bytes, &original));
+    }
     match String::from_utf8(bytes) {
         Ok(text) => Some(strip_enable_blocks(text).into_bytes()),
         Err(err) => Some(err.into_bytes()),
@@ -1283,22 +1317,19 @@ pub fn node_coverage(dir: &Path, m: &Manifest) -> Option<Value> {
     // `file:///C:/...` URL in the report would match.
     let root = m.root.canonical().unwrap_or_else(|_| m.root.clone());
     let aliases = crate::harness::unit_aliases(m);
+    // Read every report once; `node_ran` would read and parse them all a second time.
+    let reports: Vec<_> = node_reports(dir).collect();
+    if reports.is_empty() {
+        return None;
+    }
     let mut files: Vec<std::path::PathBuf> =
         crate::gate::with_local_imports(&m.root, &aliases, unit)
             .into_iter()
             .filter_map(|p| p.canonical().ok())
-            .chain(node_ran(dir, m))
+            .chain(ran_in_reports(&reports, m))
             .collect();
     files.sort();
     files.dedup();
-    let reports: Vec<Value> = std::fs::read_dir(dir)
-        .ok()?
-        .flatten()
-        .filter_map(|e| serde_json::from_str(&std::fs::read_to_string(e.path()).ok()?).ok())
-        .collect();
-    if reports.is_empty() {
-        return None;
-    }
     let mut out = Vec::new();
     let (mut total, mut total_reached) = (0u64, 0u64);
     for path in files {
@@ -1307,9 +1338,13 @@ pub fn node_coverage(dir: &Path, m: &Manifest) -> Option<Value> {
             .unwrap_or(&path)
             .to_string_lossy()
             .replace('\\', "/");
-        let Ok(text) = std::fs::read_to_string(&path) else {
+        let Ok(bytes) = std::fs::read(&path) else {
             continue;
         };
+        // V8 decodes every module as UTF-8, replacing bytes that are not valid UTF-8.
+        // `read_to_string` would drop the whole file, lowering `total` and reporting the
+        // remaining files as better covered than they are.
+        let text = String::from_utf8_lossy(&bytes);
         let real = &path;
         let units: usize = text.encode_utf16().count();
         let mut ran = vec![false; units];
@@ -1326,7 +1361,17 @@ pub fn node_coverage(dir: &Path, m: &Manifest) -> Option<Value> {
                     continue;
                 }
                 seen = true;
-                let mut counts = vec![0u64; units];
+                // Node strips a leading BOM when loading ESM, but keeps it for
+                // CommonJS. The top-level range reveals which source V8 saw,
+                // even for a .js file whose mode is set by package.json.
+                let top = &script["functions"][0]["ranges"][0];
+                let shift = usize::from(
+                    text.starts_with('\u{feff}')
+                        && top["startOffset"].as_u64() == Some(0)
+                        && top["endOffset"].as_u64() == Some((units - 1) as u64),
+                );
+                let offset = |n: u64| n.min((units - shift) as u64) as usize + shift;
+                let mut counts = vec![false; units];
                 for f in script["functions"].as_array().into_iter().flatten() {
                     for r in f["ranges"].as_array().into_iter().flatten() {
                         let (Some(s), Some(e), Some(n)) = (
@@ -1336,14 +1381,14 @@ pub fn node_coverage(dir: &Path, m: &Manifest) -> Option<Value> {
                         ) else {
                             continue;
                         };
-                        let (s, e) = (s as usize, (e as usize).min(units));
+                        let (s, e) = (offset(s), offset(e));
                         if s < e {
-                            counts[s..e].fill(n);
+                            counts[s..e].fill(n > 0);
                         }
                     }
                 }
                 for (r, c) in ran.iter_mut().zip(&counts) {
-                    *r |= *c > 0;
+                    *r |= *c;
                 }
             }
         }
@@ -1357,7 +1402,7 @@ pub fn node_coverage(dir: &Path, m: &Manifest) -> Option<Value> {
             if ch == '\n' {
                 lines.push((line, code, hit));
                 (line, code, hit) = (line + 1, false, false);
-            } else if !ch.is_whitespace() {
+            } else if !(ch.is_whitespace() || at == 0 && ch == '\u{feff}') {
                 code = true;
                 hit |= ran.get(at).copied().unwrap_or(false);
             }
@@ -1594,14 +1639,16 @@ pub struct VerifyOptions {
 
 /// Every top-level field a recorder writes on a line of `cases.jsonl`, in any language and any
 /// version: a function case (`fn`, `args`, `kwargs`), a class scenario (`class`, `ctor`, `calls`,
-/// `results`, `state`), the outcome (`ok`, `error`, `error_type`, Go's `panic`, `sentinel` and
+/// `results`, `state`), Python's pre-call snapshot (`python_initialized`), the outcome
+/// (`ok`, `error`, `error_type`, Go's `panic`, `sentinel` and
 /// `missing`) and what the call did besides (`post`, `args_after`, `kwargs_after`, `stdout`,
 /// `stdout_empty`, and `output` from PHP, C# and PowerShell), and [`FROM`], where the case came
 /// from.
-pub const CASE_FIELDS: [&str; 23] = [
+pub const CASE_FIELDS: [&str; 24] = [
     "fn",
     "args",
     "kwargs",
+    "python_initialized",
     "class",
     "ctor",
     "calls",
@@ -1687,7 +1734,104 @@ fn class_schedule(case: &Value) -> bool {
             .is_some_and(|calls| calls.iter().all(valid_method_call))
 }
 
+pub(crate) fn python_descriptor(value: &Value) -> Option<&Value> {
+    let descriptor = value.get("$object")?;
+    (value.as_object()?.len() == 2
+        && value["attrs"].is_object()
+        && descriptor.as_object()?.len() == 2
+        && descriptor["$module"].is_string()
+        && descriptor["name"].is_string())
+    .then_some(descriptor)
+}
+
+/// Only arguments containing an imported dataclass are re-encoded. Defaults
+/// and __post_init__ can change its attributes, never its class or module.
+fn initialized_slot(raw: &Value, saved: &Value) -> bool {
+    if let Some(descriptor) = python_descriptor(raw) {
+        return python_descriptor(saved) == Some(descriptor);
+    }
+    match raw {
+        Value::Array(_) => initialized_array(raw, saved),
+        Value::Object(fields) if fields.len() == 1 && raw["$object"].is_object() => {
+            // A one-key $object escapes a literal dictionary. Only its
+            // values, not the dictionary itself, can denote instances.
+            saved.as_object().is_some_and(|m| m.len() == 1)
+                && initialized_map(&raw["$object"], &saved["$object"])
+        }
+        Value::Object(_) => initialized_map(raw, saved),
+        _ => raw == saved,
+    }
+}
+
+fn initialized_map(raw: &Value, saved: &Value) -> bool {
+    // Both ordinary dictionaries and **kwargs have observable key order.
+    raw.as_object()
+        .zip(saved.as_object())
+        .is_some_and(|(a, b)| {
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b)
+                    .all(|((k, x), (l, y))| k == l && initialized_slot(x, y))
+        })
+}
+
+fn initialized_array(raw: &Value, saved: &Value) -> bool {
+    raw.as_array().zip(saved.as_array()).is_some_and(|(a, b)| {
+        a.len() == b.len() && a.iter().zip(b).all(|(x, y)| initialized_slot(x, y))
+    })
+}
+
+fn initialized_args(raw: &Value, saved: &Value) -> bool {
+    // Compare identical lists once, outside recursive validation.
+    raw.is_array() && (same_listed_value(raw, saved) || initialized_array(raw, saved))
+}
+
+/// Snapshots supplement a raw scenario, never replace its identity. Enforce
+/// the same correspondence before crediting a recording or emitting port calls.
+pub(crate) fn validate_python_initialized(case: &Value) -> Result<(), &'static str> {
+    let Some(snapshot) = case.get("python_initialized") else {
+        return Ok(());
+    };
+    let fields = snapshot
+        .as_object()
+        .filter(|m| !m.is_empty())
+        .ok_or("python_initialized must be a nonempty object")?;
+    let function = case["fn"].is_string() && case.get("class").is_none();
+    let class = case["class"].is_string() && case.get("fn").is_none();
+    for (key, saved) in fields {
+        let valid = match key.as_str() {
+            "args" if function => initialized_args(&case["args"], saved),
+            "kwargs" if function => initialized_map(&case["kwargs"], saved),
+            "ctor" if class => initialized_args(&case["ctor"], saved),
+            "calls" if class && case["results"][0].get("error").is_none() => {
+                saved.as_object().is_some_and(|calls| {
+                    !calls.is_empty()
+                        && calls.iter().all(|(index, args)| {
+                            index
+                                .parse::<usize>()
+                                .ok()
+                                .filter(|i| i.to_string() == *index)
+                                .and_then(|i| case["calls"].get(i))
+                                .is_some_and(|call| initialized_args(&call["args"], args))
+                        })
+                })
+            }
+            _ => return Err("unexpected field for this scenario in python_initialized"),
+        };
+        if !valid {
+            return Err(
+                "python_initialized must match the original arguments and preserve each imported \
+                 class and module (requires a loaded dataclass)",
+            );
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn outcome_problem(case: &Value) -> Option<&'static str> {
+    if let Err(problem) = validate_python_initialized(case) {
+        return Some(problem);
+    }
     if let Some(flag) = case.get("sentinel_placeholder")
         && (flag != true
             || !case["error"].is_string()
@@ -1745,7 +1889,14 @@ pub(crate) fn c_not_rerun(case: &Value) -> bool {
 /// Inspect every line, even those appended after record saved its fingerprint.
 /// Only valid results count towards per-export coverage. Limit the diagnostics,
 /// but keep reading the remaining cases for the counts and coverage.
-fn inspect_cases(text: &str, v: &mut Verification, per_export: Option<&Manifest>, dir: &str) {
+fn inspect_cases(
+    text: &str,
+    v: &mut Verification,
+    manifest: &Manifest,
+    per_export: bool,
+    dir: &str,
+) {
+    let per_export = per_export.then_some(manifest);
     let mut have_fn = std::collections::BTreeSet::new();
     let mut have_class = std::collections::BTreeSet::new();
     for (i, line) in text
@@ -1763,6 +1914,10 @@ fn inspect_cases(text: &str, v: &mut Verification, per_export: Option<&Manifest>
             Ok(case) => {
                 if let Some(field) = unknown_case_field(&case) {
                     unknown_field_message(&field)
+                } else if case.get("python_initialized").is_some()
+                    && manifest.language != crate::lang::Lang::Python
+                {
+                    "python_initialized requires a Python recording".into()
                 } else if let Some(problem) = outcome_problem(&case) {
                     problem.to_string()
                 } else {
@@ -1869,7 +2024,7 @@ pub fn verify(crate_dir: &Path, m: &Manifest, opts: VerifyOptions) -> Verificati
     };
     let dir = crate::app::cli_path(crate_dir);
     if let Err(error) = crate::coverage::inspect_rows(&text, || {
-        inspect_cases(&text, &mut v, opts.per_export.then_some(m), &dir);
+        inspect_cases(&text, &mut v, m, opts.per_export, &dir);
     }) {
         v.problems.push(error.to_string());
         return v;
@@ -2835,6 +2990,81 @@ mod tests {
             unknown_case_field(&json!({"class": "C", "ctor": [], "calls": [], "results": [{"ok": 1}, {"eror": "e"}]})).as_deref(),
             Some("`results[1].eror`")
         );
+    }
+
+    #[test]
+    fn python_initialized_preserves_function_inputs_outside_imported_attributes() {
+        let item = |x| json!({"$object":{"$module":"pkg","name":"Item"},"attrs":{"x":x}});
+        let (raw, saved) = (item(1), item(2));
+        let omitted = json!({"$undefined": true});
+        let escaped = json!({"$object": raw});
+        let mut case = json!({"fn":"f","args":[[raw,7], omitted],
+            "kwargs":{"v":raw,"literal":escaped},"ok":true});
+        assert_eq!(outcome_problem(&case), None);
+        for valid in [
+            json!({"args":[[saved,7],omitted]}),
+            json!({"kwargs":{"v":saved,"literal":escaped}}),
+            json!({"args":[[saved,7],omitted],"kwargs":{"v":saved,"literal":escaped}}),
+        ] {
+            case["python_initialized"] = valid;
+            assert_eq!(unknown_case_field(&case), None);
+            assert_eq!(outcome_problem(&case), None, "{case}");
+        }
+        let mut other = saved.clone();
+        other["$object"]["$module"] = json!("other");
+        for bad in [
+            json!(null),
+            json!({}),
+            json!({"ctor":[]}),
+            json!({"arg":[]}),
+            json!({"args":[[saved,7]]}),
+            json!({"args":[[saved,7],null]}),
+            json!({"args":[[saved,8],omitted]}),
+            json!({"args":[[saved],omitted]}),
+            json!({"args":[[other,7],omitted]}),
+            json!({"kwargs":{"v":saved,"extra":escaped}}),
+            json!({"kwargs":{"literal":escaped,"v":saved}}),
+            json!({"kwargs":{"v":saved,"literal":{"$object":saved}}}),
+            json!({"kwargs":{"v":{"$repr":"Item"},"literal":escaped}}),
+        ] {
+            case["python_initialized"] = bad;
+            assert!(outcome_problem(&case).is_some(), "{case}");
+        }
+    }
+
+    #[test]
+    fn python_initialized_uses_canonical_method_indices_and_raw_call_lengths() {
+        let raw = json!({"$object":{"$module":"pkg","name":"Item"},"attrs":{}});
+        let mut saved = raw.clone();
+        saved["attrs"]["x"] = json!(5);
+        let mut case = json!({"class":"Reader","ctor":[raw],
+            "calls":[{"method":"first","args":[]},{"method":"second","args":[raw]}],
+            "results":[{"ok":true},{"ok":1},{"ok":2}]});
+        for valid in [
+            json!({"ctor":[saved]}),
+            json!({"calls":{"1":[saved]}}),
+            json!({"ctor":[saved],"calls":{"1":[saved]}}),
+        ] {
+            case["python_initialized"] = valid;
+            assert_eq!(outcome_problem(&case), None, "{case}");
+        }
+        for bad in [
+            json!({"ctor":[]}),
+            json!({"args":[saved]}),
+            json!({"calls":{}}),
+            json!({"calls":[[saved]]}),
+            json!({"calls":{"01":[saved]}}),
+            json!({"calls":{"+1":[saved]}}),
+            json!({"calls":{"2":[saved]}}),
+            json!({"calls":{"0":[saved]}}),
+            json!({"calls":{"1":[]}}),
+        ] {
+            case["python_initialized"] = bad;
+            assert!(outcome_problem(&case).is_some(), "{case}");
+        }
+        case["results"] = json!([{"error":"constructor failed"}]);
+        case["python_initialized"] = json!({"calls":{"1":[saved]}});
+        assert!(outcome_problem(&case).is_some());
     }
 
     #[test]
@@ -4125,6 +4355,21 @@ mod verify_tests {
     }
 
     #[test]
+    fn python_initialized_requires_python_even_without_per_export_coverage() {
+        let (dir, mut m) = recorded("verify-initialized");
+        let line =
+            json!({"fn":"f","args":[1],"ok":1,"python_initialized":{"args":[1]}}).to_string();
+        let mut v = Verification::default();
+        inspect_cases(&line, &mut v, &m, false, "demo");
+        assert!(v.problems[0].contains("Python"), "{:?}", v.problems);
+        m.language = crate::lang::Lang::Python;
+        let mut v = Verification::default();
+        inspect_cases(&line, &mut v, &m, false, "demo");
+        assert!(v.ok(), "{:?}", v.problems);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_c_export_needs_a_case_the_port_can_run() {
         let (dir, mut m) = recorded("verify-c-skipped");
         let skipped = concat!(
@@ -4134,7 +4379,7 @@ mod verify_tests {
         );
         let check = |text: &str, manifest: &Manifest| {
             let mut v = Verification::default();
-            inspect_cases(text, &mut v, Some(manifest), "demo");
+            inspect_cases(text, &mut v, manifest, true, "demo");
             v
         };
         // Other drivers can compare an ordinary error with exactly this message.
@@ -4412,6 +4657,52 @@ mod verify_tests {
         std::fs::write(dir.join("lib.ts"), format!("{block}{text}")).unwrap();
         assert_eq!(stale(&dir, &m), None);
         assert!(verify(&dir, &m, per_export()).ok());
+    }
+
+    #[test]
+    fn powershell_switches_preserve_utf16_fingerprints_but_real_edits_still_fail() {
+        let (dir, mut m) = recorded("verify-utf16-enabled");
+        m.language = crate::lang::Lang::Powershell;
+        m.kind = crate::bridge::Kind::Ffi;
+        m.unit = "lib.ps1".into();
+        m.exports[0].file = m.unit.clone();
+        let path = dir.join(&m.unit);
+        let source = "function f($x) { $x }\r\n# café 🦀";
+        let block = "\n# >>> rust-anything: demo is on. `rust-anything disable x` removes this block. (newline added)\n. ./demo.ps1\n# <<< rust-anything: demo\n";
+        for bytes in [u16::to_le_bytes, u16::to_be_bytes] {
+            let encode = |text: &str| -> Vec<u8> {
+                std::iter::once(0xfeff)
+                    .chain(text.encode_utf16())
+                    .flat_map(bytes)
+                    .collect()
+            };
+            let original = encode(source);
+            std::fs::write(&path, &original).unwrap();
+            save_fingerprint(&dir, &m, None).unwrap();
+            let before = snapshot(&m).unwrap();
+
+            let enabled = encode(&format!("{source}{block}"));
+            std::fs::write(&path, &enabled).unwrap();
+            assert_eq!(original_bytes(&path).unwrap(), original);
+            assert_eq!(snapshot(&m).unwrap(), before);
+            assert!(verify(&dir, &m, per_export()).ok());
+
+            std::fs::write(&path, encode(&format!("{source}!{block}"))).unwrap();
+            assert!(stale(&dir, &m).is_some());
+            std::fs::write(&path, &enabled[2..]).unwrap();
+            assert!(stale(&dir, &m).is_some(), "removing the BOM is an edit");
+
+            // A lossy decoder could hide corruption by stripping the block.
+            let mut bad = enabled.clone();
+            let inside = original.len() + 2 * block.find(". ./demo").unwrap();
+            bad[inside..inside + 2].copy_from_slice(&bytes(0xd800));
+            for malformed in [&bad[..], &enabled[..enabled.len() - 1]] {
+                std::fs::write(&path, malformed).unwrap();
+                assert_eq!(original_bytes(&path).unwrap(), malformed);
+                assert!(stale(&dir, &m).is_some());
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -4811,5 +5102,100 @@ mod source_tests {
             (json!(1), json!(1))
         );
         assert_eq!(saved["sources"], json!(true));
+    }
+
+    fn coverage_fixture(source: &[u8], ranges: Value, reports: usize) -> Value {
+        let root = crate::harness::Scratch(crate::app::temp_dir("coverage-bytes").unwrap());
+        let reports_dir = crate::harness::Scratch(crate::app::temp_dir("coverage-report").unwrap());
+        let root = root.path();
+        std::fs::write(root.join("mod.js"), source).unwrap();
+        let path = root.join("mod.js").canonical().unwrap();
+        // A literal "%20" in a temp folder must survive URL decoding.
+        let url = format!(
+            "file://{}",
+            percent_encoding::percent_encode(
+                path.as_os_str().as_encoded_bytes(),
+                percent_encoding::NON_ALPHANUMERIC
+            )
+        );
+        let report = json!({
+            "result": [{ "url": url, "functions": [{ "ranges": ranges }] }]
+        })
+        .to_string();
+        for n in 0..reports {
+            std::fs::write(reports_dir.path().join(format!("{n}.json")), &report).unwrap();
+        }
+        let m = Manifest {
+            schema: crate::bridge::SCHEMA.into(),
+            root: root.to_path_buf(),
+            root_written: None,
+            unit: "mod.js".into(),
+            language: crate::lang::Lang::Ts,
+            kind: crate::bridge::Kind::Napi,
+            crate_name: "mod-rs".into(),
+            exports: vec![crate::ts::exports::ExportedFn {
+                name: "f".into(),
+                file: "mod.js".into(),
+                ..Default::default()
+            }],
+            classes: Vec::new(),
+            js_only: Vec::new(),
+            batches: Vec::new(),
+            allocator: Default::default(),
+            float_tolerance: None,
+            ignore_key_order: false,
+            messages: false,
+            no_messages: false,
+            end_state: None,
+            domain: Default::default(),
+        };
+        let before = REPORT_READS.with(|c| c.get());
+        let coverage =
+            node_coverage(reports_dir.path(), &m).expect("a file Node ran must be counted");
+        let after = REPORT_READS.with(|c| c.get());
+        assert_eq!(after - before, reports, "each report is parsed once");
+        assert_eq!(node_ran(reports_dir.path(), &m), [path]);
+        coverage
+    }
+
+    #[test]
+    fn node_coverage_counts_a_module_with_a_byte_utf8_cannot_decode() {
+        let coverage = coverage_fixture(
+            b"// caf\xe9\nexport const f = (n) => n + 1\n",
+            json!([{ "startOffset": 0, "endOffset": 1000, "count": 1 }]),
+            1,
+        );
+        assert_eq!(coverage["files"][0]["file"], "mod.js");
+        assert_eq!(coverage["lines"], 2);
+        assert_eq!(coverage["reached"], 2);
+    }
+
+    #[test]
+    fn node_coverage_reads_each_report_once() {
+        let coverage = coverage_fixture(
+            b"export const f = (n) => n + 1\n",
+            json!([{ "startOffset": 0, "endOffset": 1000, "count": 1 }]),
+            3,
+        );
+        assert_eq!(coverage["lines"], 1);
+    }
+
+    #[test]
+    fn node_coverage_aligns_bom_offsets_in_both_module_modes() {
+        // Node 24 reports these ranges for the same .js path under package
+        // type module or commonjs. The unexecuted closing brace is one code
+        // unit wide, so an off-by-one marks it covered.
+        for (source, end, start_miss, end_miss) in [
+            (&b"\xef\xbb\xbf// caf\xe9\nexport const f = ()=>{\n  if (false) {\n   return 0;\n  }\n  return 1;\n};\nf();\n"[..], 83, 44, 62),
+            (&b"\xef\xbb\xbf// caf\xe9\nconst f = ()=>{\n  if (false) {\n   return 0;\n  }\n  return 1;\n};\nf();\n"[..], 77, 38, 56),
+        ] {
+            let coverage = coverage_fixture(source, json!([
+                { "startOffset": 0, "endOffset": end, "count": 1 },
+                { "startOffset": start_miss, "endOffset": end_miss, "count": 0 },
+            ]), 1);
+            assert_eq!(coverage["files"][0]["missed"], "4-5", "{coverage}");
+            assert_eq!(coverage["lines"], 8);
+            assert_eq!(coverage["reached"], 6);
+        }
     }
 }

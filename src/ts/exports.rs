@@ -3,7 +3,7 @@
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     BindingPattern, Declaration, ExportDefaultDeclarationKind, Expression, FormalParameters,
-    Statement, TSTypeAnnotation, UnaryOperator,
+    Program, Statement, TSTypeAnnotation, UnaryOperator,
 };
 use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType};
@@ -1028,14 +1028,12 @@ pub struct LocalType {
     pub alias: bool,
 }
 
-/// Interfaces and type aliases declared at the top level of a file.
-pub fn local_types(path: &str, source: &str) -> Vec<LocalType> {
-    let source_type = SourceType::from_path(path).unwrap_or_else(|_| SourceType::ts());
-    let allocator = Allocator::default();
-    let ret = Parser::new(&allocator, source, source_type).parse();
+/// Interfaces and type aliases declared at the top level of a parsed file: the caller can share
+/// one parse with its own walk of the AST.
+pub fn types_of_program(source: &str, program: &Program) -> Vec<LocalType> {
     let text = |span: oxc_span::Span| source[span.start as usize..span.end as usize].to_string();
     let mut out = Vec::new();
-    for statement in &ret.program.body {
+    for statement in &program.body {
         let declaration = match statement {
             Statement::ExportDeclaration(export) => &export.declaration,
             Statement::TSInterfaceDeclaration(_) | Statement::TSTypeAliasDeclaration(_) => {
@@ -1061,6 +1059,15 @@ pub fn local_types(path: &str, source: &str) -> Vec<LocalType> {
         }
     }
     out
+}
+
+/// Interfaces and type aliases declared at the top level of a file.
+pub fn local_types(path: &str, source: &str) -> Vec<LocalType> {
+    let source_type = SourceType::from_path(path).unwrap_or_else(|_| SourceType::ts());
+    let allocator = Allocator::default();
+    crate::ts::note_parse();
+    let ret = Parser::new(&allocator, source, source_type).parse();
+    types_of_program(source, &ret.program)
 }
 
 /// The module's names for Node's `process` and its `emitWarning`: `import proc from 'process'`,

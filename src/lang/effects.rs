@@ -661,14 +661,14 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             ".shuffled(",
             ".random(",
             "Collections.shuffle(",
-            // `java.util.Collections.shuffle(`: a name after `.` is skipped unless the entry starts with one.
-            ".Collections.shuffle(",
-            // `Random.` and `new Random(` do not match inside a longer name or a full one.
+            // These are separate classes. A name boundary keeps `Random.` from matching
+            // the tail of `ThreadLocalRandom.`. JVM_PACKAGES handles qualified names.
             "ThreadLocalRandom.",
             "SecureRandom(",
-            ".Random(",
-            ".ThreadLocalRandom.",
-            ".SecureRandom(",
+            // A full name is matched under its own package only (see `JVM_PACKAGES`): an entry
+            // starting with `.` would also match a project's `com.acme.Random` (#1339, #2300).
+            "java.util.Random(",
+            "kotlin.random.Random(",
         ],
         Lang::Ruby => &[
             "Time.now",
@@ -988,9 +988,14 @@ pub fn blank(lang: Lang, code: &str) -> String {
             };
             let open = i + usize::from(here_string) + hashes;
             let c = b[open];
+            let csharp_verbatim = lang == Lang::Csharp
+                && c == b'"'
+                && ((open >= 1 && b[open - 1] == b'@')
+                    || (open >= 2 && b[open - 2] == b'@' && b[open - 1] == b'$'));
+            let go_raw = lang == Lang::Go && c == b'`';
             // Python and Swift/Kotlin triple quotes run to the matching triple.
             let triple = [c; 3];
-            let long = b[open..].starts_with(&triple) && c != b'`';
+            let long = b[open..].starts_with(&triple) && c != b'`' && !csharp_verbatim;
             let quote_len = if long { 3 } else { 1 };
             let mut j = open + quote_len;
             // Code inside an interpolation (`"${System.getenv("HOME")}"`, `f"{os.environ['X']}"`)
@@ -1012,17 +1017,25 @@ pub fn blank(lang: Lang, code: &str) -> String {
                 if here_string {
                     j += 1;
                     continue;
+                } else if csharp_verbatim && b[j] == b'"' && b.get(j + 1) == Some(&b'"') {
+                    j += 2;
+                    continue;
                 } else if long {
                     if b[j..].starts_with(&triple) && hashes_at(j + 3) {
                         break;
                     }
-                } else if b[j] == b'\n' && c != b'`' {
+                } else if b[j] == b'\n' && c != b'`' && !csharp_verbatim {
                     // An unterminated quote (an apostrophe in a comment-like text): stop at the line.
                     break;
                 } else if b[j] == c && hashes_at(j + 1) {
                     break;
                 }
-                if b[j] == b'\\' && lang != Lang::Powershell && hashes_at(j + 1) {
+                if b[j] == b'\\'
+                    && lang != Lang::Powershell
+                    && !go_raw
+                    && !csharp_verbatim
+                    && hashes_at(j + 1)
+                {
                     j += 1 + hashes;
                 }
                 j += 1;
@@ -1377,6 +1390,12 @@ fn call_args(rest: &str) -> Option<&str> {
     rest.trim_start_matches([' ', '\t']).strip_prefix('(')
 }
 
+/// Kotlin's range operator starts a new expression even without a space
+/// before the upper bound (`0..Random.nextInt(6)`).
+fn ends_with_member_dot(lang: Lang, before: &str) -> bool {
+    before.ends_with('.') && !(lang == Lang::Kotlin && before.ends_with(".."))
+}
+
 /// Positions of `needle` in `hay` that do not continue a longer name before them, nor, for a
 /// method name such as `.sample` or a Ruby member call (`Time.current`), after them
 /// (`.sample_rate`, `Time.current_offset`). A needle ending in `(` also matches spaces or tabs
@@ -1441,7 +1460,7 @@ fn find_all_in_prefix<'a>(
             let powershell_cmdlet_for_match = powershell_cmdlet && !is_inside_braced_var;
             let continues = (before.is_some_and(|c| {
                 (is_ident(first) && (is_ident(c) || (powershell_cmdlet_for_match && c == '-')))
-                    || c == '.'
+                    || ends_with_member_dot(lang, &hay[..i])
             }) && !spread
                 && !kernel
                 || after_member_operator(lang, &hay[..i]))
@@ -1599,6 +1618,8 @@ const JVM_PACKAGES: &[(&str, &str)] = &[
     ("TimeZone.", "java.util."),
     ("UUID.", "java.util."),
     ("Collections.", "java.util."),
+    ("ThreadLocalRandom.", "java.util.concurrent."),
+    ("SecureRandom(", "java.security."),
     ("Arrays.", "java.util."),
     ("Random.", "kotlin.random."),
     ("Random.", "java.util."),
@@ -1613,10 +1634,7 @@ fn after_jvm_package(lang: Lang, before: &str, needle: &str) -> bool {
         && JVM_PACKAGES.iter().any(|(class, package)| {
             needle.starts_with(class)
                 && before.strip_suffix(package).is_some_and(|head| {
-                    !head
-                        .chars()
-                        .next_back()
-                        .is_some_and(|c| is_ident(c) || c == '.')
+                    !head.ends_with(is_ident) && !ends_with_member_dot(lang, head)
                 })
         })
 }
@@ -2362,6 +2380,29 @@ fn squeeze_static_members(s: &str) -> String {
     out
 }
 
+/// Match a qualified JVM name across whitespace and blanked comments. Record
+/// where each physical line starts in the joined text, even for blank lines.
+fn squeeze_jvm_dots(lang: Lang, mut s: &str) -> (String, Vec<usize>) {
+    let mut out = String::with_capacity(s.len());
+    let mut starts = vec![0];
+    while let Some(at) = s.find(char::is_whitespace) {
+        out.push_str(&s[..at]);
+        let tail = s[at..].trim_start();
+        let gap = &s[at..s.len() - tail.len()];
+        let join = ends_with_member_dot(lang, &out)
+            || (tail.starts_with('.') && !(lang == Lang::Kotlin && tail.starts_with("..")));
+        for (i, _) in gap.match_indices('\n') {
+            starts.push(out.len() + if join { 0 } else { i + 1 });
+        }
+        if !join {
+            out.push_str(gap);
+        }
+        s = tail;
+    }
+    out.push_str(s);
+    (out, starts)
+}
+
 /// The reason [`function_reason`] gives for a call of `callee`, a qualified name a plugin resolved
 /// through the file's imports (`from os.path import realpath` makes `realpath(p)` a call of
 /// `os.path.realpath`): the function's own text holds only the local name.
@@ -2535,6 +2576,9 @@ fn check_effects(
     let state_hay = if lang == Lang::Powershell {
         squeezed = squeeze_static_members(&lower_hay);
         &squeezed
+    } else if matches!(lang, Lang::Java | Lang::Kotlin) {
+        squeezed = squeeze_jvm_dots(lang, &code).0;
+        &squeezed
     } else {
         &code
     };
@@ -2686,6 +2730,33 @@ pub fn scan_risks(lang: Lang, source: &str, facts: &mut crate::ts::scan::FileFac
         (state, Risk::SharedState),
         (clock_and_random(lang), Risk::ClockAndRandom),
     ];
+    if matches!(lang, Lang::Java | Lang::Kotlin) {
+        let (code, starts) = squeeze_jvm_dots(lang, &code);
+        for (needles, risk) in lists {
+            for needle in needles {
+                // A full name and its short form denote one call. Attribute
+                // both to the class line even when the package spans lines.
+                let class = if needle.starts_with("java.") || needle.starts_with("kotlin.") {
+                    needle.find(char::is_uppercase).unwrap_or(0)
+                } else {
+                    0
+                };
+                for at in find_all(lang, &code, needle) {
+                    let line = starts.partition_point(|&start| start <= at + class);
+                    facts
+                        .risks
+                        .entry(risk)
+                        .or_default()
+                        .push(u32::try_from(line).unwrap_or(u32::MAX));
+                }
+            }
+            if let Some(lines) = facts.risks.get_mut(&risk) {
+                lines.sort_unstable();
+                lines.dedup();
+            }
+        }
+        return;
+    }
     let raw_lines: Vec<&str> = source.lines().collect();
     // Keep the following lines available for PowerShell's backtick continuations. Only
     // report matches starting on the current physical line.
@@ -6288,6 +6359,156 @@ end
     }
 
     #[test]
+    fn kotlin_range_bounds_preserve_randomness_and_class_lines() {
+        use crate::risks::Risk;
+
+        for (bound, line) in [
+            ("0 ..\n    kotlin.random.Random.nextInt(6)", 2),
+            ("0..kotlin.random.Random.nextInt(6)", 1),
+            ("0..<kotlin.random.Random.nextInt(6)", 1),
+            ("0..Random.nextInt(6)", 1),
+            ("0..kotlin.random.Random(42).nextInt(6)", 1),
+            (
+                "0 ..<\n kotlin\n .random. /* note */\n Random.nextInt(6)",
+                4,
+            ),
+            ("0..kotlin\r\n.random.\n\n Random.nextInt(6)", 4),
+        ] {
+            let code = format!("fun roll(): IntRange = {bound}");
+            assert!(
+                reason(Lang::Kotlin, &[], &code)
+                    .is_some_and(|why| why.contains("clock or randomness")),
+                "{code}"
+            );
+            let mut facts = crate::ts::scan::FileFacts::default();
+            scan_risks(Lang::Kotlin, &code, &mut facts);
+            assert_eq!(
+                facts.risks.get(&Risk::ClockAndRandom),
+                Some(&vec![line]),
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn multiline_jvm_randomness_preserves_package_boundaries_and_source_lines() {
+        use crate::risks::Risk;
+
+        for (lang, code, line) in [
+            (
+                Lang::Java,
+                "return new java\n    .util.Random().nextInt(6);",
+                2,
+            ),
+            (
+                Lang::Java,
+                "new java.\n  security /* note */ .\nSecureRandom()",
+                3,
+            ),
+            (
+                Lang::Kotlin,
+                "java\r\n.util.\nconcurrent\n .ThreadLocalRandom\n .current()",
+                4,
+            ),
+            (Lang::Kotlin, "kotlin\n  .random.\n Random(42)", 3),
+            (Lang::Java, "java.time.\nClock.systemUTC()", 2),
+        ] {
+            assert!(
+                reason(lang, &[], code).is_some_and(|why| why.contains("clock or randomness")),
+                "{lang:?} {code}"
+            );
+            let source = format!("\n{code}\n\njava.lang.System.nanoTime()");
+            let mut facts = crate::ts::scan::FileFacts::default();
+            scan_risks(lang, &source, &mut facts);
+            assert_eq!(
+                facts.risks.get(&Risk::ClockAndRandom),
+                Some(&vec![line + 1, source.lines().count() as u32]),
+                "{lang:?} {code}"
+            );
+        }
+    }
+
+    #[test]
+    fn project_packages_named_like_jdk_helpers_are_not_randomness() {
+        use crate::risks::Risk;
+
+        for (lang, code) in [
+            (Lang::Java, "com.acme.Collections.shuffle(xs)"),
+            // A wildcard imports classes, not child packages. These prefixes may
+            // be project classes or packages. Neither identifies a JDK class.
+            (Lang::Java, "concurrent.ThreadLocalRandom.current()"),
+            (Lang::Kotlin, "util.Collections.shuffle(xs)"),
+            (Lang::Java, "new com.acme.Random()"),
+            (Lang::Java, "com.acme.ThreadLocalRandom.next()"),
+            (Lang::Java, "new com.acme.SecureRandom()"),
+            (Lang::Java, "new com.acme.java.util.Random()"),
+            (Lang::Java, "new com.acme. java.util .Random()"),
+            (Lang::Java, "new com.acme.\n java.util.Random()"),
+            (
+                Lang::Java,
+                "new com.acme\n .java.security.\n SecureRandom()",
+            ),
+            (Lang::Java, "com.acme . /* note */ Collections.shuffle(xs)"),
+            (Lang::Kotlin, "com.acme. ThreadLocalRandom.current()"),
+            (Lang::Kotlin, "com.acme.\n ThreadLocalRandom.current()"),
+            (Lang::Kotlin, "com.acme.\n kotlin.random.Random(42)"),
+            (Lang::Kotlin, "com.acme.kotlin.random.Random(42)"),
+            (
+                Lang::Kotlin,
+                "0..com.acme.\n kotlin.random.Random.nextInt(6)",
+            ),
+            (Lang::Kotlin, "0..<com.acme.Random.nextInt(6)"),
+            (Lang::Kotlin, "com.acme.java.util.Random()"),
+        ] {
+            assert_eq!(reason(lang, &[], code), None, "{lang:?}: {code}");
+            let mut facts = crate::ts::scan::FileFacts::default();
+            scan_risks(lang, code, &mut facts);
+            assert!(facts.risks.is_empty(), "{lang:?} {code}: {:?}", facts.risks);
+        }
+
+        for (lang, code) in [
+            (Lang::Java, "ThreadLocalRandom.current()"),
+            (Lang::Kotlin, "Collections.shuffle(xs)"),
+            (Lang::Java, "java.util.Collections.shuffle(xs)"),
+            (Lang::Java, "new java.util.Random()"),
+            (
+                Lang::Java,
+                "java.util.concurrent.ThreadLocalRandom.current()",
+            ),
+            (Lang::Java, "new java.security.SecureRandom()"),
+            (Lang::Java, "new java.util .Random().nextInt(6)"),
+            (Lang::Java, "java.util .Collections.shuffle(xs)"),
+            (
+                Lang::Java,
+                "java.util.concurrent .ThreadLocalRandom.current()",
+            ),
+            (Lang::Java, "new java.security .SecureRandom()"),
+            (Lang::Kotlin, "kotlin /* note */ .random. Random(42)"),
+            (Lang::Kotlin, "kotlin.random.Random(42)"),
+            (Lang::Kotlin, "java.util.Random()"),
+            (
+                Lang::Kotlin,
+                "java.util.concurrent.ThreadLocalRandom.current()",
+            ),
+            (Lang::Kotlin, "java.security.SecureRandom()"),
+        ] {
+            let why = reason(lang, &[], code);
+            assert!(
+                why.as_deref()
+                    .is_some_and(|w| w.contains("clock or randomness")),
+                "{lang:?} {code}: {why:?}"
+            );
+            let mut facts = crate::ts::scan::FileFacts::default();
+            scan_risks(lang, code, &mut facts);
+            assert!(
+                facts.risks.contains_key(&Risk::ClockAndRandom),
+                "{lang:?} {code}: {:?}",
+                facts.risks
+            );
+        }
+    }
+
+    #[test]
     fn library_class_names_do_not_count_as_mutated_parameters() {
         for (lang, class, call) in [
             (Lang::Java, "Arrays", "java.util.Arrays.sort"),
@@ -6797,5 +7018,60 @@ end
         assert_eq!(function_reason(Lang::Ts, &["process"], code), None);
         assert!(function_reason(Lang::Ts, &["other"], "return process.argv0").is_some());
         assert!(function_reason(Lang::Ts, &["process"], "return os.hostname()").is_some());
+    }
+
+    #[test]
+    fn go_raw_string_ending_with_backslash_does_not_swallow_following_effects() {
+        let code = "func f(s string) string {\n\tif strings.HasSuffix(s, `\\`) {\n\t\treturn os.Getenv(\"HOME\")\n\t}\n\treturn s\n}";
+        assert!(
+            function_reason(Lang::Go, &["s"], code).is_some(),
+            "os.Getenv after Go raw string ending with backslash must be detected"
+        );
+    }
+
+    #[test]
+    fn csharp_verbatim_strings_handle_trailing_backslash_multiline_and_doubled_quotes() {
+        let trailing_bs =
+            r#"string F() { var p = @"C:\"; return Environment.GetEnvironmentVariable("HOME"); }"#;
+        assert!(
+            function_reason(Lang::Csharp, &[], trailing_bs).is_some(),
+            "Environment.GetEnvironmentVariable after @\"C:\\\" must be detected"
+        );
+
+        let multiline = r#"string F() {
+    var s = @"line1
+Environment.GetEnvironmentVariable(""HOME"")
+line3";
+    return s;
+}"#;
+        assert_eq!(
+            function_reason(Lang::Csharp, &[], multiline),
+            None,
+            "effect mention inside multiline C# verbatim string must be blanked"
+        );
+
+        let doubled_quotes = r#"string F() {
+    var s = @"say ""Environment.GetEnvironmentVariable(""HOME"")"" ok";
+    return s;
+}"#;
+        assert_eq!(blank(Lang::Csharp, r#"@"a ""b"" c""#), r#"@"         ""#);
+        assert_eq!(
+            function_reason(Lang::Csharp, &[], doubled_quotes),
+            None,
+            "doubled quotes inside C# verbatim string must not close it early"
+        );
+
+        let interpolated = r#"string F() { var p = @$"C:\{Environment.GetEnvironmentVariable("HOME")}\"; return p; }"#;
+        assert!(
+            function_reason(Lang::Csharp, &[], interpolated).is_some(),
+            "interpolation inside @$\"...\" must remain visible"
+        );
+
+        let interp_trailing =
+            r#"string F() { var p = $@"C:\"; return Environment.GetEnvironmentVariable("HOME"); }"#;
+        assert!(
+            function_reason(Lang::Csharp, &[], interp_trailing).is_some(),
+            "effect after $@\"C:\\\" must be detected"
+        );
     }
 }

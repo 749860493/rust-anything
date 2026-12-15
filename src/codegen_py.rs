@@ -1706,6 +1706,55 @@ fn py_string_value(obj: &Bound<'_, PyAny>) -> Result<Value, String> {
     Ok(json!({"$utf16": units}))
 }
 
+/// Read the same initialized attributes as the recorder. Slotted dataclasses
+/// can inherit both a dictionary and slots from different levels of the MRO.
+fn instance_fields<'py>(obj: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyDict>>> {
+    use pyo3::exceptions::PyAttributeError;
+
+    let class = obj.get_type();
+    if !class.hasattr("__slots__")? || !class.hasattr("__dataclass_fields__")? {
+        return Ok(obj.getattr("__dict__").ok().and_then(|v| v.cast_into::<PyDict>().ok()));
+    }
+    let py = obj.py();
+    // Bypass user attribute hooks. Never add the slots to the caller's own dict.
+    let fields = match py.get_type::<PyAny>().call_method1("__getattribute__", (obj, "__dict__")) {
+        Ok(dict) => dict.cast::<PyDict>()?.copy()?,
+        Err(e) if e.is_instance_of::<PyAttributeError>(py) => PyDict::new(py),
+        Err(e) => return Err(e),
+    };
+    let member = py.import("types")?.getattr("MemberDescriptorType")?;
+    for owner in class.mro().iter() {
+        let own = owner.getattr("__dict__")?;
+        let mut slots = own.call_method1("get", ("__slots__",))?;
+        if slots.is_none() {
+            continue;
+        }
+        if slots.is_instance_of::<PyString>() {
+            slots = PyTuple::new(py, [slots])?.into_any();
+        }
+        for slot in slots.try_iter()? {
+            let mut name = slot?.extract::<String>()?;
+            if name.starts_with("__") && !name.ends_with("__") {
+                let prefix = owner.getattr("__name__")?.extract::<String>()?;
+                let prefix = prefix.trim_start_matches('_');
+                if !prefix.is_empty() {
+                    name = format!("_{prefix}{name}");
+                }
+            }
+            let descriptor = own.call_method1("get", (name.as_str(),))?;
+            if fields.contains(name.as_str())? || !descriptor.is_instance(&member)? {
+                continue;
+            }
+            match descriptor.call_method1("__get__", (obj, &owner)) {
+                Ok(value) => fields.set_item(name, value)?,
+                Err(e) if e.is_instance_of::<PyAttributeError>(py) => (),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Ok(Some(fields))
+}
+
 /// A Python object as a JSON value.
 pub fn from_py(obj: &Bound<'_, PyAny>) -> Result<Value, String> {
     if obj.is_none() {
@@ -1792,11 +1841,7 @@ pub fn from_py(obj: &Bound<'_, PyAny>) -> Result<Value, String> {
             Err(not_utf8) => json!({"$path": {"$bytes": not_utf8.into_bytes()}}),
         });
     }
-    // An instance that keeps its fields in `__dict__` (a dataclass, a plain class): its class
-    // name and fields, the shape the recorder writes for it.
-    if let Ok(fields) = obj.getattr("__dict__")
-        && fields.is_instance_of::<PyDict>()
-    {
+    if let Some(fields) = instance_fields(obj).map_err(|e| e.to_string())? {
         // An instance reached again through its own fields is written as the recorder writes
         // it; without this the conversion would never end.
         let Some(_guard) = enter_cycle(obj.as_ptr() as usize) else {

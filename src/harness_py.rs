@@ -366,8 +366,8 @@ pub(crate) fn diff_from(
         .env("PYTHONDONTWRITEBYTECODE", "1");
     crate::pin::apply(&mut cmd, crate_dir)?;
     crate::enable::original_only(&mut cmd, &Manifest::load(crate_dir)?);
-    crate::harness::watched(&mut cmd, &crate_dir.join(WORK_DIR), &cases, "python")?;
-    crate::harness::read_result(crate_dir, &out, "python")
+    let output = crate::harness::watched(&mut cmd, &crate_dir.join(WORK_DIR), &cases);
+    crate::harness::read_driver_result(crate_dir, &out, "python", output)
 }
 
 pub fn bench(crate_dir: &Path, manifest: &Manifest, min_ms: u64) -> Result<Vec<BenchRow>> {
@@ -441,7 +441,7 @@ import time
 
 BIG = 2 ** 53
 
-# The keys `enc` writes as markers, and the two-key shapes it writes for objects. A dict that reads
+# The keys `enc` writes as markers, and the object shapes the driver accepts. A dict that reads
 # like one of them is written under `{"$object": ...}`, so `dec` and the bridge do not take it for
 # the value the marker stands for (a MongoDB `{"$set": {...}}` update is not a set).
 MARKERS = frozenset((
@@ -456,7 +456,14 @@ def marker_shaped(keys):
     return (len(keys) == 1 and keys[0] in MARKERS) or frozenset(keys) in MARKER_PAIRS
 
 
-def enc(v, stack=()):
+def object_descriptor(v, qualify):
+    # Module identity belongs inside the existing object marker only.
+    # A dict whose only key is "$module" is always an ordinary value.
+    cls = type(v)
+    return {"$module": cls.__module__, "name": cls.__name__} if qualify else cls.__name__
+
+
+def enc(v, stack=(), qualify=False):
     if v is None or isinstance(v, bool):
         return v
     if isinstance(v, str):
@@ -488,24 +495,26 @@ def enc(v, stack=()):
         return {"$cycle": True}
     stack = stack + (v,)
     if isinstance(v, list):
-        return [enc(x, stack) for x in v]
+        return [enc(x, stack, qualify) for x in v]
     if isinstance(v, tuple):
-        return {"$tuple": [enc(x, stack) for x in v]}
+        return {"$tuple": [enc(x, stack, qualify) for x in v]}
     if isinstance(v, (set, frozenset)):
-        return {"$set": sorted((enc(x, stack) for x in v), key=json.dumps)}
+        return {"$set": sorted((enc(x, stack, qualify) for x in v), key=json.dumps)}
     if isinstance(v, (bytes, bytearray, memoryview)):
         return {"$bytes": list(bytes(v))}
     if isinstance(v, dict):
-        keys = [enc(k, stack) for k in v]
+        keys = [enc(k, stack, qualify) for k in v]
         if all(isinstance(k, str) for k in keys):
-            plain = {k: enc(x, stack) for k, x in zip(keys, v.values())}
+            plain = {k: enc(x, stack, qualify) for k, x in zip(keys, v.values())}
             return {"$object": plain} if marker_shaped(keys) else plain
-        return {"$dict": [[k, enc(x, stack)] for k, x in zip(keys, v.values())]}
+        return {"$dict": [[k, enc(x, stack, qualify)] for k, x in zip(keys, v.values())]}
     by_value = standard_value(v, stack)
     if by_value is not None:
         return by_value
+    if not isinstance(v, type) and dataclasses.is_dataclass(v):
+        return {"$object": object_descriptor(v, qualify), "attrs": enc(instance_fields(v), stack, qualify)}
     if hasattr(v, "__dict__"):
-        return {"$object": type(v).__name__, "attrs": enc(vars(v), stack)}
+        return {"$object": object_descriptor(v, qualify), "attrs": enc(vars(v), stack, qualify)}
     # Anything else by its `repr`, unless that holds an address (it would differ on every run).
     try:
         text = repr(v)
@@ -562,11 +571,48 @@ def standard_value(v, stack):
     return None
 
 
-def dec(v, hashable=False):
+# Set only in the isolated native diff process. Never substitute stand-ins
+# while recording the original or calling it in a benchmark.
+NATIVE_REPLAY = False
+
+
+class SnapshotError(Exception):
+    """The recording cannot represent an argument. Never count this as a user exception."""
+
+
+def check_membership(members, count, instances):
+    # Only called if the live container collapsed keys. An isolated carrier
+    # has no way to reproduce the original class's equality or hash rules.
+    def captured(key):
+        if isinstance(key, list):
+            return any(captured(v) for v in key)
+        if isinstance(key, dict):
+            return id(key) in instances or any(captured(v) for v in key.values())
+        return False
+
+    # Keys without a snapshot still deduplicate on replay. Each isolated
+    # dataclass instead has its own identity. Compare the expected size
+    # without constructing or hashing those user objects a second time.
+    ordinary = [key for raw, key in members if not captured(raw)]
+    carriers = len(members) - len(ordinary)
+    if carriers and carriers + len(set(ordinary)) != count:
+        raise SnapshotError("cannot replay collapsed Python dataclass keys or set elements; "
+                            "supply the final distinct keys and values in --inputs")
+
+
+def dec(v, hashable=False, initialized=False, instances=None, snapshot_field=False):
+    def child(value, key=False):
+        return dec(value, key, initialized, instances, snapshot_field)
+
     if isinstance(v, list):
-        return [dec(x) for x in v]
+        return [child(x) for x in v]
     if not isinstance(v, dict):
         return v
+    # A repr, array summary or cycle marker does not carry enough
+    # information to rebuild its object graph. Passing a dict to PyO3
+    # here would fabricate a successful input the live call never saw.
+    if snapshot_field and (set(v) in ({"$repr"}, {"$repr", "text"}, {"$numpy"}, {"$cycle"})):
+        raise SnapshotError("cannot replay a lossy Python attribute snapshot")
     if len(v) == 1:
         (key, inner), = v.items()
         if key == "$undefined":
@@ -577,27 +623,71 @@ def dec(v, hashable=False):
             return float(inner)
         if key == "$int":
             return int(inner)
+        # These are output markers written by enc, not additional input
+        # syntax. Only recover them inside an initialized instance. A live
+        # PyO3 call must see the same value, even when conversion fails.
+        if snapshot_field:
+            if key == "$decimal":
+                import decimal
+                return decimal.Decimal(inner)
+            if key in ("$date", "$datetime", "$time", "$timedelta"):
+                import datetime
+                if key == "$timedelta":
+                    return datetime.timedelta(*inner)
+                return getattr(datetime, key[1:]).fromisoformat(inner)
+            if key == "$fraction":
+                import fractions
+                return fractions.Fraction(*map(int, inner))
+            if key == "$uuid":
+                import uuid
+                return uuid.UUID(inner)
+            if key == "$complex":
+                return complex(*map(child, inner))
+            if key == "$range":
+                return range(*map(int, inner))
         if key == "$tuple":
-            return tuple(dec(x, hashable) for x in inner)
-        if key == "$set":
-            items = (dec(x, True) for x in inner)
-            return frozenset(items) if hashable else set(items)
+            return tuple(child(x, hashable) for x in inner)
+        if key in ("$set", "$dict"):
+            members = [] if instances is not None else None
+
+            def member(raw):
+                item = child(raw, True)
+                if members is not None:
+                    members.append((raw, item))
+                return item
+
+            if key == "$dict":
+                values = {member(k): child(x) for k, x in inner}
+            else:
+                items = (member(x) for x in inner)
+                values = frozenset(items) if hashable else set(items)
+            if instances and len(values) != len(inner):
+                check_membership(members, len(values), instances)
+            return values
         if key == "$bytes":
             return bytes(inner)
         if key == "$path":
             if isinstance(inner, dict):
                 return pathlib.Path(os.fsdecode(bytes(inner["$bytes"])))
             return pathlib.Path(inner)
-        if key == "$dict":
-            return {dec(k, True): dec(x) for k, x in inner}
         if key == "$object" and isinstance(inner, dict):
-            return {k: dec(x) for k, x in inner.items()}
+            return {k: child(x) for k, x in inner.items()}
         if key == "$utf16" and isinstance(inner, list) and all(isinstance(u, int) and not isinstance(u, bool) and 0 <= u <= 0xFFFF for u in inner):
             return b"".join(u.to_bytes(2, "little") for u in inner).decode("utf-16-le", "surrogatepass")
         if key == "$codepoints" and isinstance(inner, list) and all(isinstance(c, int) and not isinstance(c, bool) and 0 <= c <= 0x10FFFF for c in inner):
             return "".join(chr(c) for c in inner)
     if set(v) == {"$object", "attrs"} and isinstance(v["attrs"], dict):
-        cls = dataclass_named(v["$object"])
+        # Only this two-key shape was reserved in older recordings. A third
+        # key, even "$module", belongs to a literal dictionary.
+        name, module = v["$object"], None
+        if (isinstance(name, dict) and set(name) == {"$module", "name"}
+                and isinstance(name["$module"], str)):
+            name, module = name["name"], name["$module"]
+        if not isinstance(name, str):
+            return {k: child(x) for k, x in v.items()}
+        # A saved instance has already run defaults and __post_init__.
+        # Never run user initialization twice, even with the module loaded.
+        cls = None if initialized and module is not None else dataclass_named(name, module)
         if cls is not None:
             hashed = set()
             hash_owner = next(owner for owner in cls.__mro__ if "__hash__" in owner.__dict__)
@@ -615,12 +705,42 @@ def dec(v, hashable=False):
                     for field in dataclasses.fields(hash_owner)
                     if field.hash is True or field.hash is None and field.compare
                 }
-            return cls(**{k: dec(x, k in hashed) for k, x in v["attrs"].items()})
-    return {k: dec(x) for k, x in v.items()}
+            instance = cls(**{k: child(x, k in hashed) for k, x in v["attrs"].items()})
+            if instances is not None and module is not None:
+                instances[id(v)] = instance
+            return instance
+        if (initialized or NATIVE_REPLAY) and module is not None:
+            # The original package may be absent. Pass a plain instance so
+            # PyO3 reads the same class name and fields it sees in a live
+            # call. A dict here would be escaped as a literal marker.
+            carrier = type(name, (), {"__module__": module})
+            instance = object.__new__(carrier)
+            if initialized:
+                # enc escaped a marker-shaped attribute dictionary as a
+                # whole. Decode that layer exactly once, including literals.
+                attrs = dec(v["attrs"], initialized=True, snapshot_field=True)
+            else:
+                attrs = {k: child(x) for k, x in v["attrs"].items()}
+            vars(instance).update(attrs)
+            return instance
+        # An unresolved marker stays a dictionary. Snapshotting it as such
+        # lets validation reject it rather than certify an uninitialized class.
+        unresolved = {**v, "attrs": {k: child(x) for k, x in v["attrs"].items()}}
+        if instances is not None and module is not None:
+            instances[id(v)] = unresolved
+        return unresolved
+    return {k: child(x) for k, x in v.items()}
 
 
-def dataclass_named(name):
+def dataclass_named(name, module_name=None):
     """A dataclass the loaded modules define, for building a recorded `$object` argument."""
+    if module_name is not None:
+        # Never import code on the authority of a recording or substitute
+        # an unrelated class when the selected module isn't loaded.
+        module = sys.modules.get(module_name)
+        cls = vars(module).get(name) if module is not None else None
+        return cls if isinstance(cls, type) and dataclasses.is_dataclass(cls) else None
+    # Older recordings carry only the class name.
     for module in list(sys.modules.values()):
         cls = getattr(module, name, None)
         if isinstance(cls, type) and dataclasses.is_dataclass(cls):
@@ -786,7 +906,7 @@ def required_count(fn):
     return count
 
 
-def call_args(args, fn=None):
+def call_args(args, fn=None, initialized=False, instances=None):
     """Trailing `undefined` arguments are omitted, so Python defaults apply. A parameter of `fn`
     without a default always gets its argument: `undefined` there is `None`, as in
     `def find(start, stop: Path | None)`, which cannot be called without `stop`."""
@@ -794,7 +914,7 @@ def call_args(args, fn=None):
     keep = required_count(fn) if fn is not None else 0
     while len(args) > keep and args[-1] == {"$undefined": True}:
         args.pop()
-    return [dec(a) for a in args]
+    return [dec(a, initialized=initialized, instances=instances) for a in args]
 
 
 def binding_name(name):
@@ -812,8 +932,39 @@ def binding_name(name):
     return "".join(out)
 
 
-def case_kwargs(c):
-    return {k: dec(v) for k, v in c.get("kwargs", {}).items()}
+def initialized_values(raw, instances):
+    """Replace only slots dec actually interpreted as qualified instances.
+
+    The raw JSON tree stays live during decoding. Its object identities let
+    us preserve even escaped dictionaries, set order and non-string keys
+    without guessing how the decoded container corresponds to its input.
+    """
+    if isinstance(raw, list):
+        return [initialized_values(v, instances) for v in raw]
+    if isinstance(raw, dict):
+        if id(raw) in instances:
+            return enc(instances[id(raw)], qualify=True)
+        return {k: initialized_values(v, instances) for k, v in raw.items()}
+    return raw
+
+
+def positional(raw, fn, key, replay, capture):
+    """Keep the scenario intact. Freeze initialized fields before the function can mutate them."""
+    instances = {} if capture is not None else None
+    args = call_args(replay.get(key, raw), fn, key in replay, instances)
+    if instances:
+        capture[key] = initialized_values(raw, instances)
+    return args
+
+
+def case_kwargs(c, replay, capture=None):
+    raw = c.get("kwargs", {})
+    instances = {} if capture is not None else None
+    kwargs = {k: dec(v, initialized="kwargs" in replay, instances=instances)
+              for k, v in replay.get("kwargs", raw).items()}
+    if instances:
+        capture["kwargs"] = initialized_values(raw, instances)
+    return kwargs
 
 
 def call_kwargs(kwargs, rename):
@@ -827,26 +978,32 @@ def shown_args(c):
     return c["args"] + [c["kwargs"]] if c.get("kwargs") else c["args"]
 
 
+def instance_fields(instance):
+    """Include inherited and private slots, preserving existing dictionary entries."""
+    try:
+        fields = dict(object.__getattribute__(instance, "__dict__"))
+    except AttributeError:
+        fields = {}
+    for klass in type(instance).__mro__:
+        own = klass.__dict__
+        slots = own.get("__slots__", ())
+        for name in (slots,) if isinstance(slots, str) else slots:
+            prefix = klass.__name__.lstrip("_")
+            if name.startswith("__") and not name.endswith("__") and prefix:
+                name = f"_{prefix}{name}"
+            slot = own.get(name)
+            if name in fields or not inspect.ismemberdescriptor(slot):
+                continue
+            try:
+                fields[name] = slot.__get__(instance, klass)
+            except AttributeError:
+                pass
+    return fields
+
+
 def fields_of(instance, ignore=()):
     try:
-        try:
-            fields = dict(object.__getattribute__(instance, "__dict__"))
-        except AttributeError:
-            fields = {}
-        for klass in type(instance).__mro__:
-            own = klass.__dict__
-            slots = own.get("__slots__", ())
-            for name in (slots,) if isinstance(slots, str) else slots:
-                prefix = klass.__name__.lstrip("_")
-                if name.startswith("__") and not name.endswith("__") and prefix:
-                    name = f"_{prefix}{name}"
-                slot = own.get(name)
-                if name in fields or not inspect.ismemberdescriptor(slot):
-                    continue
-                try:
-                    fields[name] = slot.__get__(instance, klass)
-                except AttributeError:
-                    pass
+        fields = instance_fields(instance)
         for name in ignore:
             fields.pop(name, None)
         text = json.dumps(enc(fields), ensure_ascii=False)
@@ -873,43 +1030,50 @@ class Capture(io.StringIO):
         return super().write(text)
 
 
-def run_case(mod, c, rename=None):
+def run_case(mod, c, rename=None, capture=None):
+    # Only the native side consumes snapshots. Re-record the original
+    # from the raw scenario even if the input is a previous cases file.
+    replay = c.get("python_initialized", {}) if rename else {}
     if c.get("class"):
         cls = getattr(mod, c["class"])
         results = []
         snapshot = c.get("snapshot")
         state = {}
         try:
-            instance = cls(*call_args(c["ctor"], cls))
+            instance = cls(*positional(c["ctor"], cls, "ctor", replay, capture))
             results.append({"ok": True})
-        except (KeyboardInterrupt, SystemExit):
+        except (KeyboardInterrupt, SystemExit, SnapshotError):
             raise
         except BaseException as e:  # noqa: BLE001
             results.append({"error": error_text(e)})
             return {"results": results}
+        calls = {} if capture is not None else None
         for i, call in enumerate(c["calls"]):
             if snapshot == i:
                 state["state"] = fields_of(instance, c.get("ignore", ()))
             try:
                 method = getattr(instance, call["method"])
-                results.append({"ok": enc(method(*call_args(call["args"], method)))})
-            except (KeyboardInterrupt, SystemExit):
+                args = positional(call["args"], method, str(i), replay.get("calls", {}), calls)
+                results.append({"ok": enc(method(*args))})
+            except (KeyboardInterrupt, SystemExit, SnapshotError):
                 raise
             except BaseException as e:  # noqa: BLE001
                 results.append({"error": error_text(e)})
+        if calls:
+            capture["calls"] = calls
         if snapshot == len(c["calls"]):
             state["state"] = fields_of(instance, c.get("ignore", ()))
         return {"results": results, **state}
-    kwargs = case_kwargs(c)
     args = before = buffer = None
     try:
+        kwargs = case_kwargs(c, replay, capture)
         fn = getattr(mod, c["fn"])
-        args = call_args(c["args"], fn)
+        args = positional(c["args"], fn, "args", replay, capture)
         before = argument_state(args, kwargs)
         buffer = Capture()
         with contextlib.redirect_stdout(buffer):
             result = {"ok": enc(fn(*args, **call_kwargs(kwargs, rename)))}
-    except (KeyboardInterrupt, SystemExit):
+    except (KeyboardInterrupt, SystemExit, SnapshotError):
         raise
     except BaseException as e:  # noqa: BLE001
         result = {"error": error_text(e)}
@@ -1084,7 +1248,10 @@ def record(inputs_path, out_path):
                 modules[c["module"]] = load(c["module"])
             if PIN_CASE:
                 PIN_CASE(index)
-            result = run_case(modules[c["module"]], c)
+            initialized = {}
+            result = run_case(modules[c["module"]], c, capture=initialized)
+            if initialized:
+                result["python_initialized"] = initialized
             line = {k: c[k] for k in ("fn", "class", "ctor", "calls", "args", "kwargs") if k in c}
             fx = result.pop("fx", None)
             result.pop("before", None)
@@ -1270,13 +1437,17 @@ def bench(cases_path, out_path, package_dir, name, modules_path, min_ms):
             else:
                 # Arguments are decoded once: only the calls are timed.
                 fn = getattr(mod, key)
-                prepared = [(call_args(c["args"], fn), call_kwargs(case_kwargs(c), rename)) for c in cases]
+                prepared = []
+                for c in cases:
+                    replay = c.get("python_initialized", {}) if rename else {}
+                    args = positional(c["args"], fn, "args", replay, None)
+                    prepared.append((args, call_kwargs(case_kwargs(c, replay), rename)))
 
                 def once():
                     for args, kwargs in prepared:
                         try:
                             fn(*args, **kwargs)
-                        except (KeyboardInterrupt, SystemExit):
+                        except (KeyboardInterrupt, SystemExit, SnapshotError):
                             raise
                         except BaseException:  # noqa: BLE001
                             pass
@@ -1300,6 +1471,7 @@ if __name__ == "__main__":
     if mode == "record":
         record(*rest)
     elif mode == "diff":
+        NATIVE_REPLAY = True
         diff(*rest)
     elif mode == "batch-errors":
         batch_errors()
@@ -1413,6 +1585,44 @@ pairs = {
 }
 out = {k: m.enc(a) != m.enc(b) for k, (a, b) in pairs.items()}
 out["same_value_same_encoding"] = m.enc(decimal.Decimal("1.10")) == m.enc(decimal.Decimal("1.10"))
+@dataclass
+class Meter:
+    __slots__ = ("reading",)
+    reading: object
+for value in [a for a, _ in pairs.values()] + [datetime.time(11, 25), datetime.timedelta(days=-1)]:
+    marker = m.enc(Meter({"pair": [value, m.enc(value)]}), qualify=True)
+    replayed = m.dec(marker, initialized=True).reading["pair"]
+    assert type(replayed[0]) is type(value) and replayed == [value, m.enc(value)], replayed
+assert m.dec({"$decimal": "9"}, initialized=True) == {"$decimal": "9"}
+@dataclass
+class WithDict(Meter):
+    label: str
+mixed = WithDict(4, "four")
+before = dict(vars(mixed))
+assert m.enc(mixed, qualify=True)["attrs"] == {"reading": 4, "label": "four"}
+assert vars(mixed) == before
+@dataclass
+class Priced:
+    x: int
+    def __post_init__(self):
+        self.amount = decimal.Decimal("2.00")
+        self.literal = {"$decimal": "2.00"}
+price_input = {"$object": {"$module": "__main__", "name": "Priced"}, "attrs": {"x": 1}}
+price_saved = {}
+price = m.positional([price_input], lambda p: None, "args", {}, price_saved)[0]
+replay_price = m.positional([price_input], lambda p: None, "args", price_saved, None)[0]
+assert type(replay_price.amount) is decimal.Decimal and str(replay_price.amount) == "2.00"
+assert replay_price.literal == price.literal == {"$decimal": "2.00"}
+for opaque in [{"$repr": "Token"}, {"$repr": "Token", "text": "value"}, {"$numpy": {}}, {"$cycle": True}]:
+    unsupported = {**price_input, "attrs": {"value": opaque}}
+    try:
+        m.dec(unsupported, initialized=True)
+    except m.SnapshotError as e:
+        assert "lossy" in str(e)
+    else:
+        raise AssertionError("a lossy snapshot turned into a dictionary")
+    escaped = {**price_input, "attrs": {"value": {"$object": opaque}}}
+    assert m.dec(escaped, initialized=True).value == opaque
 out["wrong_type_rejected"] = not m.same({"error": "ValueError: x"}, {"error": "TypeError: whatever"}, False)
 out["same_type_accepted"] = m.same({"error": "ValueError: x"}, {"error": "ValueError: y"}, False)
 def failure(value):
@@ -1516,6 +1726,153 @@ counted_objects = {Counted(frozenset({"a"}))}
 counted_constructions = 0
 m.dec(m.enc(counted_objects))
 out["dataclass_constructed_once"] = counted_constructions == 1
+legacy = {"$object": "Counted", "attrs": {"tags": {"$set": ["x"]}}}
+qualified = {**legacy, "$object": {"$module": "__main__", "name": "Counted"}}
+out["module_key_is_literal"] = m.enc({"$module": "wire"}) == {"$module": "wire"}
+out["old_marker"] = type(m.dec(legacy)) is Counted
+out["qualified_marker"] = type(m.dec(qualified)) is Counted
+out["qualified_literal_dict"] = m.dec(m.enc(qualified)) == qualified
+unloaded = {**legacy, "$object": {"$module": "not_loaded", "name": "Counted"}}
+out["no_unrelated_fallback"] = m.dec(unloaded) == {**unloaded, "attrs": {"tags": {"x"}}}
+m.NATIVE_REPLAY = True
+carrier = m.dec(unloaded)
+out["native_keeps_module"] = type(carrier).__module__ == "not_loaded" and m.enc(carrier) == legacy
+out["native_literal_dict"] = m.dec(m.enc(qualified)) == qualified
+m.NATIVE_REPLAY = False
+# The same raw class, nested args and kwargs may have been initialized
+# differently from their wire inputs. Capture before in-place mutations.
+initializations = 0
+@dataclass
+class Adjusted:
+    x: int
+    step: int = 1
+    def __post_init__(self):
+        global initializations
+        initializations += 1
+        self.x += self.step
+raw = {"$object": {"$module": "__main__", "name": "Adjusted"}, "attrs": {"x": 1}}
+ready = {**raw, "attrs": {"x": 2, "step": 1}}
+def update(items, scale=1, *, amount):
+    x = items[0].x
+    items[0].x = 9
+    return [x * scale, amount.x, type(amount).__module__]
+class Reader:
+    def __init__(self, start):
+        self.x = start.x
+    def total(self, item):
+        return self.x + item.x
+sample = types.SimpleNamespace(update=update, Reader=Reader)
+scenario = {"fn": "update", "args": [[raw], {"$undefined": True}], "kwargs": {"amount": raw}}
+steps = {"class": "Reader", "ctor": [raw], "calls": [{"method": "total", "args": [raw]}]}
+captured, methods = {}, {}
+first = m.run_case(sample, scenario, capture=captured)
+second = m.run_case(sample, steps, capture=methods)
+out["initialized_before_mutation"] = captured == {
+    "args": [[ready], {"$undefined": True}], "kwargs": {"amount": ready}}
+out["class_snapshots"] = methods == {"ctor": [ready], "calls": {"0": [ready]}}
+out["raw_scenario_unchanged"] = raw["attrs"] == {"x": 1}
+m.NATIVE_REPLAY = True
+# A rejected argument must never match a genuine ValueError by exception type.
+cycle = {**ready, "attrs": {"x": {"$cycle": True}}}
+for case, saved in (
+    (scenario, {**captured, "args": [[cycle], {"$undefined": True}]}),
+    (scenario, {**captured, "kwargs": {"amount": cycle}}),
+    (steps, {**methods, "ctor": [cycle]}),
+    (steps, {**methods, "calls": {"0": [cycle]}}),
+):
+    try:
+        m.run_case(sample, {**case, "python_initialized": saved}, m.binding_name)
+    except m.SnapshotError as e:
+        assert "lossy" in str(e)
+    else:
+        raise AssertionError("a refused snapshot became a comparable outcome")
+def port_error():
+    raise ValueError("bad value")
+actual = m.run_case(types.SimpleNamespace(f=port_error), {"fn": "f", "args": []}, m.binding_name)
+assert m.same({"error": "ValueError: different message"}, actual, False), actual
+for loaded in (True, False):
+    if not loaded:
+        del Adjusted
+    replayed = m.run_case(sample, {**scenario, "python_initialized": captured}, m.binding_name)
+    replayed_steps = m.run_case(sample, {**steps, "python_initialized": methods}, m.binding_name)
+    out["initialized_once_" + str(loaded)] = (
+        replayed == first and first["ok"] == [2, 2, "__main__"] and initializations == 4
+        and replayed_steps == second and second["results"][1] == {"ok": 4})
+m.NATIVE_REPLAY = False
+# A snapshot preserves the original JSON spelling of siblings, including
+# values enc() would turn into $int, $float or a different container.
+@dataclass(frozen=True)
+class FrozenRow:
+    x: int
+    def __post_init__(self):
+        object.__setattr__(self, "x", self.x + 1)
+marker = {"$module": "__main__", "name": "FrozenRow"}
+def mixed(x):
+    row = {"$object": marker, "attrs": {"x": x}}
+    return [row, 9007199254740993, 1.0, {"$tuple": [row, {"$int": "7"}]},
+            {"$dict": [[row, 9.0], [3, row]]}, {"$set": [99, row, 1]},
+            {"$object": {"$object": marker, "attrs": {"nested": row}}}]
+for key in ("args", "ctor", "0"):
+    saved = {}
+    original = json.loads(json.dumps(mixed(1)))
+    decoded, = m.positional([original], None, key, {}, saved)
+    assert decoded[0].x == 2 and decoded[1] == 9007199254740993
+    assert saved == {key: [mixed(2)]} and original == mixed(1)
+saved = {}
+m.case_kwargs({"kwargs": {"data": mixed(1)}}, {}, saved)
+out["mixed_snapshot_values"] = saved == {"kwargs": {"data": mixed(2)}}
+# Equal but independently constructed keys collapse before the original
+# receives the argument. The native carriers cannot repeat that equality.
+one = {"$object": marker, "attrs": {"x": 1}}
+two = {"$object": marker, "attrs": {"x": 2}}
+for keys in ([one, dict(one)], [{"$tuple": [one]}, {"$tuple": [dict(one)]}]):
+    duplicate = {"$dict": [[keys[0], "old"], [keys[1], "new"]]}
+    assert list(m.dec(duplicate).values()) == ["new"]
+    for container in (duplicate, {"$set": keys}):
+        for case in ({"args": [container]}, {"args": [], "kwargs": {"items": container}}):
+            try:
+                m.run_case(sample, {"fn": "update", **case}, capture={})
+            except m.SnapshotError as e:
+                assert "distinct keys" in str(e)
+            else:
+                raise AssertionError("collapsed keys cannot be replayed by identity")
+unique = {"$dict": [[one, "a"], [two, "b"]]}
+saved = {}
+assert len(m.positional([unique], None, "args", {}, saved)[0]) == 2
+assert list(m.positional([unique], None, "args", saved, None)[0].values()) == ["a", "b"]
+assert m.positional([one, {"$set": [1, 1]}], None, "args", {}, {})[1] == {1}
+
+# Scalar duplicates collapse the same way even beside a captured key.
+def sizes(keys, mapping):
+    return [len(keys), len(mapping), mapping[1]]
+mix = {"fn": "sizes", "args": [{"$set": [one, 1, 1]},
+    {"$dict": [[one, "other"], [1, "old"], [1, "new"]]}]}
+saved = {}
+port = types.SimpleNamespace(sizes=sizes)
+assert m.run_case(port, mix, capture=saved)["ok"] == [2, 2, "new"]
+assert m.run_case(port, {**mix, "python_initialized": saved}, m.binding_name)["ok"] == [2, 2, "new"]
+
+# A scalar may also collide with a dataclass that defines custom equality.
+@dataclass(frozen=True, eq=False)
+class NumberKey:
+    x: int
+    def __eq__(self, other):
+        return self.x == other
+    def __hash__(self):
+        return hash(self.x)
+number = {"$object": {"$module": "__main__", "name": "NumberKey"}, "attrs": {"x": 1}}
+for items in ([number, 1, 1], [1, 1, number]):
+    try:
+        m.dec({"$set": items}, instances={})
+    except m.SnapshotError:
+        pass
+    else:
+        raise AssertionError("a user-defined collision was mistaken for a scalar duplicate")
+
+missing = {"$object": {"$module": "never_import_this", "name": "Missing"}, "attrs": {}}
+saved = {}
+m.positional([[missing, 9007199254740993]], None, "args", {}, saved)
+out["unresolved_is_not_initialized"] = saved["args"] == [[{"$object": missing}, 9007199254740993]]
 stdout, _ = m.post_state([], {}, {"args_after": [], "kwargs_after": {}}, m.Capture(chr(0xDFFF)))
 out["surrogate_stdout_well_formed"] = stdout["stdout"] == "\ufffd"
 literal_stdout, _ = m.post_state([], {}, {"args_after": [], "kwargs_after": {}}, m.Capture(r"\udfff"))
@@ -1554,6 +1911,16 @@ m.native = lambda *_: types.SimpleNamespace(f=lambda *args, **kw: int(bool(kw)))
 m.diff(cases, report, None, "sample", "keep")
 verdict = json.loads(report.read_text(encoding="utf-8"))
 out["keyword_position"] = verdict["failed"] == 1 and verdict["mismatches"][0]["case_number"] == 2
+# Both the argument and the result were plain dictionaries in earlier recordings.
+literal = {"$module": "wire", "$object": "Row", "attrs": {"x": 1}}
+calls = [{"fn": "ret", "args": [], "ok": literal},
+         {"fn": "echo", "args": [literal], "ok": literal}]
+cases.write_text("\n".join(map(json.dumps, calls)), encoding="utf-8")
+m.native = lambda *_: types.SimpleNamespace(
+    ret=lambda: literal, echo=lambda arg: arg if isinstance(arg, dict) else "other")
+m.NATIVE_REPLAY = True
+m.diff(cases, report, None, "sample", "keep")
+out["legacy_literal_replay"] = json.loads(report.read_text(encoding="utf-8"))["passed"] == 2
 print(json.dumps(out))
 "#;
         let output = Command::new(python().unwrap())

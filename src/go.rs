@@ -119,7 +119,7 @@ pub fn pick(report: &Report, function: Option<&str>) -> Result<Pick> {
     let crosses = |h: &&Hot| {
         h.unit.is_some() && h.portable && h.js_only.is_none() && h.exported && !h.params.is_empty()
     };
-    let eligible = |h: &&Hot| crosses(h) && !h.mostly_waits();
+    let eligible = |h: &&Hot| crosses(h) && !h.defer_port();
     if function.is_none()
         && report.child_pct >= 50.0
         && let Some(summary) = report.child_summary()
@@ -147,6 +147,9 @@ pub fn pick(report: &Report, function: Option<&str>) -> Result<Pick> {
                         repository's own code. Try a workload that spends more time in that code."
                     .into();
             }
+            if let Some(h) = report.hot.iter().find(|h| crosses(h) && h.profile_separately) {
+                return format!("no hot function to port: defer `{}`. {}", h.name, h.advice);
+            }
             if report.hot.iter().any(|h| crosses(&h) && h.mostly_waits()) {
                 let summary = report
                     .child_summary()
@@ -171,6 +174,9 @@ pub fn pick(report: &Report, function: Option<&str>) -> Result<Pick> {
                 hot.name,
                 report.language.name()
             );
+        }
+        if hot.profile_separately {
+            bail!("defer porting `{}`. {}", hot.name, hot.advice);
         }
         if hot.mostly_waits() {
             bail!(
@@ -1222,7 +1228,7 @@ fn in_entry_script(
                 && h.unit.is_some()
                 && h.exported
                 && !h.params.is_empty()
-                && !h.mostly_waits()
+                && !h.defer_port()
                 && h.js_only
                     .as_deref()
                     .is_none_or(|r| r.starts_with("a command-line entry point"))
@@ -1705,12 +1711,14 @@ mod tests {
             params: params.iter().map(|p| p.to_string()).collect(),
             batch: batch.map(str::to_string),
             child_pct: None,
+            profile_separately: false,
         }
     }
 
     fn report(hot: Vec<Hot>) -> Report {
         Report {
             schema: crate::profile::SCHEMA,
+            pprof: None,
             language: Lang::Python,
             command: vec!["python3".into(), "app.py".into()],
             total_ms: 100.0,
@@ -1813,6 +1821,27 @@ mod tests {
         assert!(pick(&r, Some("load")).is_err());
         assert!(pick(&r, Some("missing")).is_err());
         assert!(pick(&r, None).is_err());
+    }
+
+    #[test]
+    fn shared_pool_waits_defer_selection_without_inflating_measured_waits() {
+        let mut dispatch = hot("dispatch", 60.0, true, &["items"], None);
+        dispatch.file = "lib.py".into();
+        dispatch.child_pct = Some(40.0);
+        dispatch.profile_separately = true;
+        dispatch.advice = "Profile this caller separately before deciding what to port.".into();
+        let mut r = report(vec![dispatch]);
+        assert!(!r.hot[0].mostly_waits());
+        for name in [None, Some("dispatch")] {
+            let reason = pick(&r, name).unwrap_err().to_string();
+            assert!(
+                reason.contains("Profile this caller separately"),
+                "{reason}"
+            );
+            assert!(in_entry_script(&r, "lib.py", name, None).is_none());
+        }
+        r.hot.push(hot("compute", 30.0, true, &["x"], None));
+        assert_eq!(pick(&r, None).unwrap().function, "compute");
     }
 
     #[test]

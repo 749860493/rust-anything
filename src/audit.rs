@@ -392,6 +392,10 @@ pub fn summary(e: &Entry) -> String {
             }
             s
         }
+        "off" if e.files.is_empty() && !e.notes.is_empty() => {
+            "disable incomplete (no files changed)".to_string()
+        }
+        "off" if !e.notes.is_empty() => "disable changed files (see warnings)".to_string(),
         "off" if e.files.is_empty() => "switched off (it was not on)".to_string(),
         "off" => "switched off".to_string(),
         "gate" => match &e.gate {
@@ -730,6 +734,20 @@ mod tests {
             ..on.clone()
         };
         assert_eq!(summary(&some), "switched on, 1/2 cases match");
+    }
+
+    #[test]
+    fn disable_with_missing_exports_does_not_claim_an_already_disabled_unit() {
+        let mut entry = Entry {
+            change: "off".into(),
+            notes: vec!["export file is missing".into()],
+            ..Entry::default()
+        };
+        assert_eq!(summary(&entry), "disable incomplete (no files changed)");
+        entry.files.push("kept.py".into());
+        assert!(summary(&entry).starts_with("disable changed files"));
+        entry.notes.clear();
+        assert_eq!(summary(&entry), "switched off");
     }
 
     #[test]

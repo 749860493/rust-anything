@@ -623,3 +623,130 @@ fn a_workload_that_is_not_node_names_the_lang_flag() {
         "{stderr}"
     );
 }
+
+#[test]
+fn profile_python_thread_pool_marks_stdlib_subpackage_blocking_and_handoff() {
+    let py = python_bin().expect("Python 3 is required for profiling integration tests");
+    let tmp = TempDir::new("profile-py-threadpool");
+    std::fs::write(
+        tmp.path().join("app.py"),
+        r#"from concurrent.futures import ThreadPoolExecutor
+import time
+
+def worker(x: int) -> int:
+    time.sleep(0.06)
+    return x * 2
+
+def dispatch() -> int:
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futs = [pool.submit(worker, i) for i in range(4)]
+        total = 0
+        for f in futs:
+            total += f.result()
+        return total
+
+assert dispatch() == 12
+"#,
+    )
+    .unwrap();
+
+    let _guard = PROFILE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let cmd = vec![py.to_string(), "app.py".to_string()];
+    let report = profile::profile(tmp.path(), &cmd, None).unwrap();
+    let dispatch = report
+        .hot
+        .iter()
+        .find(|h| h.name == "dispatch" && h.file == "app.py")
+        .unwrap_or_else(|| panic!("expected dispatch in hot list: {:#?}", report.hot));
+    assert!(
+        dispatch.mostly_waits()
+            || dispatch
+                .advice
+                .contains("handing work to threads or a pool"),
+        "expected dispatch using ThreadPoolExecutor to be marked waiting or handing off work (child_pct={:?}, advice={:?})",
+        dispatch.child_pct,
+        dispatch.advice
+    );
+}
+
+#[test]
+fn pprof_import_refuses_a_workload_and_never_executes_its_arguments() {
+    let temp = TempDir::new("pprof-options");
+    let bin = env!("CARGO_BIN_EXE_rust-anything");
+    for args in [
+        &["--pprof", "-", "--", "not-a-workload"][..],
+        &["--pprof", "-", "--hotpath"],
+        &["--strip-prefix", "/app", "--hotpath"],
+        &["--strip-prefix", "/app", "--", "not-a-workload"],
+    ] {
+        let out = Command::new(bin)
+            .arg("profile")
+            .arg(temp.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("cannot be used"),
+            "{args:?}: {out:?}"
+        );
+    }
+}
+
+#[test]
+fn pprof_import_matches_gzip_file_and_raw_stdin() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let temp = TempDir::new("pprof-import");
+    std::fs::write(temp.path().join("calc.py"), "def run(): return 1\n").unwrap();
+    // Minimal pprof wire fixture independent of the importer's Rust schema.
+    // One cpu/nanoseconds sample, 1,000,000 ns at location 1, function 1.
+    let raw = [
+        &b"\x0a\x04\x08\x01\x10\x02"[..],
+        b"\x12\x08\x0a\x01\x01\x12\x03\xc0\x84\x3d",
+        b"\x22\x08\x08\x01\x22\x04\x08\x01\x10\x01",
+        b"\x2a\x08\x08\x01\x10\x03\x20\x04\x28\x01",
+        b"\x32\x00\x32\x03cpu\x32\x0bnanoseconds\x32\x03run\x32\x0c/app/calc.py",
+    ]
+    .concat();
+    let path = temp.path().join("capture.pb.gz");
+    let mut gz = flate2::write::GzEncoder::new(
+        std::fs::File::create(&path).unwrap(),
+        flate2::Compression::fast(),
+    );
+    gz.write_all(&raw).unwrap();
+    gz.finish().unwrap();
+
+    let import = |input: &Path| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_rust-anything"))
+            .arg("profile")
+            .arg(temp.path())
+            .args([
+                "--lang",
+                "python",
+                "--json",
+                "--strip-prefix",
+                "/app",
+                "--pprof",
+            ])
+            .arg(input)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        if input == Path::new("-") {
+            child.stdin.take().unwrap().write_all(&raw).unwrap();
+        }
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let report = import(&path);
+    assert_eq!(report, import(Path::new("-")));
+    assert_eq!(report["hot"][0]["file"], "calc.py");
+    assert_eq!(report["hot"][0]["name"], "run");
+    assert_eq!(report["total_ms"], 1.0);
+    assert_eq!(report["repo_pct"], 100.0);
+}

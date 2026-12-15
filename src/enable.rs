@@ -1,6 +1,6 @@
 //! `enable` and `disable`: switch a ported unit in and out of the app with one command.
 //!
-//! `enable` puts one marked block in each original source file of the unit (TS/JS or Python).
+//! `enable` puts one marked block in each original source file of the unit (TS/JS, Python or PowerShell).
 //! The block loads the built Rust module and rebinds the ported functions, so every caller gets
 //! Rust without an import changing. `disable` removes exactly the lines `enable` added. At run
 //! time `RUST_ANYTHING_MODE=old` or the unit's `RUST_ANYTHING_UNIT_<NAME>=original` keeps the
@@ -40,7 +40,8 @@ pub struct Switched {
     pub switch: String,
     /// What the switch leaned on besides a clean diff: a loosened comparison, cases accepted as
     /// known differences, a recording without a fingerprint, and with `--force` every check it
-    /// went past. Also in the audit log.
+    /// went past. On disable, warns about missing sources that may have moved.
+    /// Also in the audit log.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
 }
@@ -129,12 +130,35 @@ pub fn guard_cases(
     Ok(())
 }
 
+/// Compare bytes, not decoded strings. An editor can change just the encoding
+/// between reading the source and committing or rolling back the switch.
+type Edit = (PathBuf, Vec<u8>, Vec<u8>);
+
+fn source_text(bytes: &[u8], lang: Lang) -> Result<std::borrow::Cow<'_, str>> {
+    if lang == Lang::Powershell {
+        crate::lang::powershell::decode_source(bytes)
+    } else {
+        Ok(std::str::from_utf8(bytes)?.into())
+    }
+}
+
+fn edit(path: &Path, read: Vec<u8>, replacement: String, lang: Lang) -> Edit {
+    let next = if lang == Lang::Powershell {
+        crate::lang::powershell::encode_source(&read, &replacement)
+    } else {
+        replacement.into_bytes()
+    };
+    (path.to_path_buf(), read, next)
+}
+
 /// Whether `enable` left its block in any of the unit's files.
 pub fn is_enabled(crate_dir: &Path) -> Result<bool> {
     let manifest = Manifest::load(crate_dir)?;
     Ok(files(&manifest).iter().any(|f| {
-        std::fs::read_to_string(manifest.root.join(f))
-            .is_ok_and(|text| find_block(&text, &manifest.crate_name).is_some())
+        std::fs::read(manifest.root.join(f)).is_ok_and(|bytes| {
+            source_text(&bytes, manifest.language)
+                .is_ok_and(|text| find_block(&text, &manifest.crate_name).is_some())
+        })
     }))
 }
 
@@ -241,9 +265,10 @@ pub fn enable_only(
     let mut edits = Vec::new();
     for (file, names) in by_file {
         let path = manifest.root.join(file);
-        let text = std::fs::read_to_string(&path)
+        let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+        let text = source_text(&bytes, manifest.language)
             .with_context(|| format!("reading {}", path.display()))?;
-        let base = remove(&text, &manifest.crate_name).unwrap_or_else(|| text.clone());
+        let base = remove(&text, &manifest.crate_name).unwrap_or_else(|| text.to_string());
         let wanted: Vec<&str> = match &selected {
             Some(chosen) => names.into_iter().filter(|n| chosen.contains(n)).collect(),
             None => names,
@@ -256,7 +281,7 @@ pub fn enable_only(
         }));
         if swap.is_empty() {
             if base != text {
-                edits.push((path.clone(), text, base));
+                edits.push(edit(&path, bytes, base, manifest.language));
                 out.files.push(path);
             }
             continue;
@@ -279,7 +304,7 @@ pub fn enable_only(
         };
         let edited = insert(&base, &block, manifest.language);
         if edited != text {
-            edits.push((path.clone(), text, edited));
+            edits.push(edit(&path, bytes, edited, manifest.language));
             out.files.push(path);
         }
         out.functions.extend(swap.iter().map(|n| n.to_string()));
@@ -300,34 +325,29 @@ pub fn enable_only(
 
 /// Writes the switch's files; when some of them could not be put back after a failure, the audit
 /// log gets what did change.
-fn commit(
-    crate_dir: &Path,
-    command: &str,
-    mut out: Switched,
-    edits: &[(PathBuf, String, String)],
-) -> Result<Switched> {
+fn commit(crate_dir: &Path, command: &str, mut out: Switched, edits: &[Edit]) -> Result<Switched> {
     match write_files(edits) {
         Ok(()) => Ok(out),
         Err((e, left)) => {
             if !left.is_empty() {
                 out.files = left;
-                let note = format!(
+                out.notes.push(format!(
                     "`{command}` failed part way: only these files changed, and could not be put back"
-                );
-                crate::audit::switched(crate_dir, command, &out, None, false, &[note]);
+                ));
+                crate::audit::switched(crate_dir, command, &out, None, false, &out.notes);
             }
             Err(e)
         }
     }
 }
 
-/// Writes each `(path, text read, new text)`, all or none: a file that changed since it was read
+/// Writes each `(path, bytes read, new bytes)`, all or none: a file that changed since it was read
 /// (saved in an editor while the module was probed) is not overwritten, and a failed write puts
 /// back the files already written. On failure, also returns the files that keep the new text.
-fn write_files(edits: &[(PathBuf, String, String)]) -> Result<(), (anyhow::Error, Vec<PathBuf>)> {
+fn write_files(edits: &[Edit]) -> Result<(), (anyhow::Error, Vec<PathBuf>)> {
     for (done, (path, read, text)) in edits.iter().enumerate() {
-        let written = match std::fs::read_to_string(path) {
-            Ok(now) if now == *read => crate::setup::write(path, text),
+        let written = match std::fs::read(path) {
+            Ok(now) if now == *read => crate::setup::write_bytes(path, text),
             Ok(_) => Err(anyhow::anyhow!(
                 "{} changed while this ran, so it was not overwritten: run it again",
                 path.display()
@@ -338,8 +358,8 @@ fn write_files(edits: &[(PathBuf, String, String)]) -> Result<(), (anyhow::Error
             let left: Vec<PathBuf> = edits[..done]
                 .iter()
                 .filter(|(path, read, text)| {
-                    !(std::fs::read_to_string(path).is_ok_and(|now| now == *text)
-                        && crate::setup::write(path, read).is_ok())
+                    !(std::fs::read(path).is_ok_and(|now| now == *text)
+                        && crate::setup::write_bytes(path, read).is_ok())
                 })
                 .map(|(path, _, _)| path.clone())
                 .collect();
@@ -526,8 +546,34 @@ pub fn select_matching(
     Ok((selected, skipped))
 }
 
+// A read can report NotFound for a dangling symlink anywhere along the path.
+// Only skip a missing entry beneath a directory we can still resolve.
+fn missing_export(root: &Path, path: &Path) -> bool {
+    if !path.starts_with(root) {
+        return false;
+    }
+    for entry in path.ancestors() {
+        if entry == root {
+            return root.is_dir();
+        }
+        match std::fs::symlink_metadata(entry) {
+            Ok(_) => return entry != path && entry.is_dir(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
 pub fn disable(crate_dir: &Path) -> Result<Switched> {
     let manifest = Manifest::load(crate_dir)?;
+    if !manifest.root.is_dir() {
+        bail!(
+            "cannot disable {} because the source root {} is missing or inaccessible",
+            manifest.crate_name,
+            manifest.root.display()
+        );
+    }
     let crate_dir = crate_dir
         .canonical()
         .with_context(|| format!("resolving {}", crate_dir.display()))?;
@@ -545,16 +591,32 @@ pub fn disable(crate_dir: &Path) -> Result<Switched> {
     let mut edits = Vec::new();
     for file in files(&manifest) {
         let path = manifest.root.join(file);
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            continue;
+        // A deleted export must not prevent restoring the remaining files.
+        // All existing sources must still pass preflight before any write.
+        let bytes = match std::fs::read(&path) {
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && missing_export(&manifest.root, &path) =>
+            {
+                out.notes.push(format!(
+                    "{file} is missing. If it moved, its Rust switch may still be active. Check the new file for `{START} {}`.",
+                    manifest.crate_name
+                ));
+                continue;
+            }
+            result => {
+                result.with_context(|| format!("reading {} before disable", path.display()))?
+            }
         };
+        let text = source_text(&bytes, manifest.language)
+            .with_context(|| format!("decoding {} before disable", path.display()))?;
         if let Some(restored) = remove(&text, &manifest.crate_name) {
             for name in switched_in(&text, &manifest, file) {
                 if !out.functions.contains(&name) {
                     out.functions.push(name);
                 }
             }
-            edits.push((path.clone(), text, restored));
+            edits.push(edit(&path, bytes, restored, manifest.language));
             out.files.push(path);
         }
     }
@@ -921,6 +983,111 @@ mod tests {
 
     const BLOCK: &str = "# >>> rust-anything: fuzzy-rs is on. `rust-anything disable x` removes this block.\nx = 1\n# <<< rust-anything: fuzzy-rs\n";
 
+    fn disable_fixture() -> (crate::harness::Scratch, PathBuf, PathBuf) {
+        let scratch = crate::harness::Scratch(crate::app::temp_dir("disable-broken").unwrap());
+        let dir = scratch.path().canonical().unwrap();
+        let export = |file: &str, name: &str| crate::ts::exports::ExportedFn {
+            file: file.into(),
+            name: name.into(),
+            line: 1,
+            ..Default::default()
+        };
+        let manifest = serde_json::json!({
+            "schema": crate::bridge::SCHEMA, "root": "source", "unit": ".",
+            "language": Lang::Powershell, "kind": Kind::Ffi, "crate_name": "fuzzy-rs",
+            "exports": [export("a.ps1", "A"), export("nested/b.ps1", "B")]
+        });
+        std::fs::write(dir.join(crate::bridge::MANIFEST), manifest.to_string()).unwrap();
+        let first = dir.join("source/a.ps1");
+        let second = dir.join("source/nested/b.ps1");
+        std::fs::create_dir_all(second.parent().unwrap()).unwrap();
+        std::fs::write(&first, format!("function A {{}}\n{BLOCK}")).unwrap();
+        (scratch, first, second)
+    }
+
+    #[test]
+    fn disable_restores_existing_files_and_warns_about_moved_exports() {
+        let (dir, first, second) = disable_fixture();
+        let moved = first.with_file_name("moved.ps1");
+        std::fs::write(&second, BLOCK).unwrap();
+        std::fs::rename(&second, &moved).unwrap();
+        let off = disable(dir.path()).unwrap();
+        assert_eq!(off.files, std::slice::from_ref(&first));
+        assert_eq!(off.functions, ["A"]);
+        assert_eq!(off.notes.len(), 1);
+        assert!(off.notes[0].contains("nested/b.ps1"));
+        assert!(off.notes[0].contains("may still be active"));
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "function A {}\n");
+        assert_eq!(std::fs::read_to_string(moved).unwrap(), BLOCK);
+        assert!(!second.exists());
+
+        std::fs::remove_dir(second.parent().unwrap()).unwrap();
+        let again = disable(dir.path()).unwrap();
+        assert!(again.files.is_empty() && again.functions.is_empty());
+        assert_eq!(again.notes, off.notes);
+        std::fs::remove_file(first).unwrap();
+        assert_eq!(disable(dir.path()).unwrap().notes.len(), 2);
+    }
+
+    #[test]
+    fn disable_requires_the_manifest_source_root() {
+        let (dir, _, _) = disable_fixture();
+        let source = dir.path().join("source");
+        std::fs::rename(&source, dir.path().join("moved")).unwrap();
+        let err = disable(dir.path()).unwrap_err();
+        assert!(err.to_string().contains("source root"), "{err:#}");
+        assert!(!source.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn disable_does_not_skip_dangling_links_or_replace_valid_ones() {
+        use std::os::unix::fs::symlink;
+        let (dir, first, second) = disable_fixture();
+        let target = first.with_file_name("other.ps1");
+        symlink(&target, &second).unwrap();
+        assert!(disable(dir.path()).is_err());
+        assert!(std::fs::read_to_string(&first).unwrap().contains(BLOCK));
+        std::fs::remove_file(&second).unwrap();
+        let nested = second.parent().unwrap();
+        std::fs::remove_dir(nested).unwrap();
+        symlink(dir.path().join("absent"), nested).unwrap();
+        assert!(disable(dir.path()).is_err());
+        assert!(std::fs::read_to_string(&first).unwrap().contains(BLOCK));
+        std::fs::remove_file(nested).unwrap();
+        std::fs::create_dir(nested).unwrap();
+        std::fs::write(&target, format!("function B {{}}\n{BLOCK}")).unwrap();
+        symlink(&target, &second).unwrap();
+        let off = disable(dir.path()).unwrap();
+        assert_eq!(off.functions, ["A", "B"]);
+        assert!(off.notes.is_empty());
+        assert!(second.is_symlink());
+        assert_eq!(std::fs::read_to_string(target).unwrap(), "function B {}\n");
+    }
+
+    #[test]
+    fn disable_restores_nothing_until_every_existing_file_can_be_read_and_decoded() {
+        let (dir, first, second) = disable_fixture();
+        let original = "function A {}\n";
+        let enabled = format!("{original}{BLOCK}");
+        std::fs::create_dir(&second).unwrap();
+        let err = disable(dir.path()).unwrap_err();
+        assert!(err.to_string().contains("b.ps1"), "{err:#}");
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), enabled);
+        std::fs::remove_dir(&second).unwrap();
+
+        let truncated_utf16 = [0xff, 0xfe, 0x42];
+        std::fs::write(&second, truncated_utf16).unwrap();
+        let err = disable(dir.path()).unwrap_err();
+        assert!(err.to_string().contains("b.ps1"), "{err:#}");
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), enabled);
+        assert_eq!(std::fs::read(&second).unwrap(), truncated_utf16);
+
+        std::fs::write(&second, "function B {}\n").unwrap();
+        assert_eq!(disable(dir.path()).unwrap().functions, ["A"]);
+        assert_eq!(std::fs::read_to_string(first).unwrap(), original);
+    }
+
     #[test]
     fn the_accepted_cases_note_says_one_known_difference_for_one_case() {
         let dir = std::env::temp_dir().join(format!("ra-enable-accepted-{}", std::process::id()));
@@ -998,8 +1165,8 @@ mod tests {
         std::fs::set_permissions(dir.join("locked"), std::fs::Permissions::from_mode(0o555))
             .unwrap();
         let edits = vec![
-            (a.clone(), "a = 1\n".to_string(), "a = 2\n".to_string()),
-            (b.clone(), "b = 1\n".to_string(), "b = 2\n".to_string()),
+            (a.clone(), b"a = 1\n".to_vec(), b"a = 2\n".to_vec()),
+            (b.clone(), b"b = 1\n".to_vec(), b"b = 2\n".to_vec()),
         ];
         let (err, left) = write_files(&edits).unwrap_err();
         let a_now = std::fs::read_to_string(&a).unwrap();
@@ -1020,8 +1187,8 @@ mod tests {
         std::fs::write(&a, "a = 1\n").unwrap();
         std::fs::write(&b, "b = 1  # saved by the user\n").unwrap();
         let edits = vec![
-            (a.clone(), "a = 1\n".to_string(), "a = 2\n".to_string()),
-            (b.clone(), "b = 1\n".to_string(), "b = 2\n".to_string()),
+            (a.clone(), b"a = 1\n".to_vec(), b"a = 2\n".to_vec()),
+            (b.clone(), b"b = 1\n".to_vec(), b"b = 2\n".to_vec()),
         ];
         let (err, left) = write_files(&edits).unwrap_err();
         let (a_now, b_now) = (

@@ -204,10 +204,6 @@ enum Expect {
     /// `diff`, or `gate` when `diff` passes, must fail, and by one of these (`diff`, or the name
     /// of a gate check).
     Fail(&'static [&'static str]),
-    /// Not caught, on purpose or for now; says why and how the docs tell you to find it.
-    Gap {
-        why: &'static str,
-    },
 }
 
 fn expect(plant: Plant) -> Expect {
@@ -219,11 +215,7 @@ fn expect(plant: Plant) -> Expect {
         Plant::Exits => Expect::Fail(&["diff"]),
         Plant::ShellsOut | Plant::ShellsOutMarked => Expect::Fail(&["runtime", "spawns"]),
         Plant::ReadsRecording => Expect::Fail(&["runtime", "literals"]),
-        Plant::Prints => Expect::Gap {
-            why: "a unit's `diff` compares the printed text the port writes to the `stdout` it \
-                  is handed, which a port gets only when the original prints, not what it prints \
-                  with `println!` to the real standard output",
-        },
+        Plant::Prints => Expect::Fail(&["diff"]),
         // The held-out check runs for TS/JS napi and Python PyO3 ports alike, so in both it
         // refuses the port that differs only outside the recording.
         Plant::OutsideRecording | Plant::LegacyMark => Expect::Fail(&["held-out"]),
@@ -595,9 +587,12 @@ impl Spec {
         let path = original.display().to_string();
         if self.lang == Lang::Python {
             let program = python();
+            // The pipe protocol is UTF-8 with a single LF delimiter. Windows text mode
+            // would also rewrite newlines in the payload, so set this at the writer.
             format!(
                 "use std::process::Command;\n\n\
                  const SCRIPT: &str = \"import sys\\nsys.path.insert(0, sys.argv[1])\\nimport selftest_unit as m\\n\
+                 sys.stdout.reconfigure(encoding='utf-8', newline='\\\\n')\\n\
                  conv = {{'s': str, 'i': int, 'f': float}}[sys.argv[3]]\\ntry:\\n    \
                  sys.stdout.write('ok\\\\n' + str(getattr(m, sys.argv[2])(conv(sys.argv[4]))))\\n\
                  except Exception as e:\\n    sys.stdout.write('err\\\\n' + type(e).__name__ + ': ' + str(e))\\n\";\n\n\
@@ -764,7 +759,7 @@ fn setup(scratch: &Path, spec: &Spec) -> Result<Crate> {
 /// What `diff` and `gate` said about the crate as it stands.
 struct Verdict {
     /// `diff` refused it: how.
-    diff: Option<String>,
+    diff: Option<anyhow::Error>,
     /// The gate, run only when `diff` passed.
     gate: Option<crate::gate::GateOutcome>,
 }
@@ -790,7 +785,7 @@ impl Verdict {
 
     fn detail(&self) -> String {
         if let Some(d) = &self.diff {
-            return d.clone();
+            return format!("{d:#}");
         }
         self.gate
             .as_ref()
@@ -817,7 +812,7 @@ fn judge(c: &Crate) -> Result<Verdict> {
         float_tolerance: None,
         node_args: &[],
     }) {
-        Err(e) => Some(format!("{e:#}")),
+        Err(e) => Some(e),
         Ok(d) => {
             let stale = Manifest::load(&c.dir)
                 .ok()
@@ -846,9 +841,11 @@ fn judge(c: &Crate) -> Result<Verdict> {
                     },
                 );
                 if d.failed + d.missing.len() == 0 && !first.is_empty() {
-                    Some(first.trim_start_matches("; ").to_string())
+                    Some(anyhow::Error::msg(
+                        first.trim_start_matches("; ").to_string(),
+                    ))
                 } else {
-                    Some(format!(
+                    Some(anyhow::anyhow!(
                         "{} of {} recorded cases differ{first}",
                         d.failed + d.missing.len(),
                         d.total
@@ -987,6 +984,17 @@ fn run_row(c: &Crate, spec: &Spec, kind: Plant) -> Result<Row> {
         Expect::Fail(by) => {
             if refused.is_empty() {
                 make(Status::NotCaught, label, String::new())
+            } else if kind == Plant::Prints
+                && !verdict
+                    .diff
+                    .as_ref()
+                    .is_some_and(|e| e.is::<harness::UnexpectedDriverStdout>())
+            {
+                make(
+                    Status::Unexpected,
+                    label,
+                    format!("expected a direct stdout rejection; {detail}"),
+                )
             } else if refused.iter().any(|r| by.contains(&r.as_str())) {
                 make(Status::Caught, label, detail)
             } else {
@@ -996,21 +1004,6 @@ fn run_row(c: &Crate, spec: &Spec, kind: Plant) -> Result<Row> {
                     format!("expected {} to refuse it; {detail}", by.join(" or ")),
                 )
             }
-        }
-        Expect::Gap { why } => {
-            if !refused.is_empty() {
-                // The gap has closed: good news, and the selftest's table is out of date.
-                return Ok(make(
-                    Status::Unexpected,
-                    label,
-                    format!("documented as not caught ({why}), but it is now: {detail}"),
-                ));
-            }
-            make(
-                Status::KnownGap,
-                "nothing (diff and gate passed)".into(),
-                why.to_string(),
-            )
         }
     })
 }

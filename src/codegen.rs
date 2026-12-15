@@ -1247,9 +1247,11 @@ fn bind_effects(out: &mut String, kind: Kind, f: &PortFn, name: &str, none_is_nu
             "        let ({ret_var}, {error_var}): (serde_json::Value, Option<String>) = ({ok}, None);"
         );
     }
+    let any_mutable = visible.iter().any(|(_, _, mutable)| *mutable);
+    let after_keyword = if any_mutable { "mut " } else { "" };
     let _ = writeln!(
         body,
-        "        let mut {after_var} = serde_json::Map::new();"
+        "        let {after_keyword}{after_var} = serde_json::Map::new();"
     );
     for (i, (n, t, mutable)) in visible.iter().enumerate() {
         if *mutable {
@@ -3796,6 +3798,45 @@ impl Holder {
             let mut m = manifest(Kind::Napi, Vec::new(), Vec::new());
             m.language = lang;
             assert_eq!(port_param_type(&m, &param).rust(), "i64", "{lang:?}");
+        }
+    }
+
+    #[test]
+    fn print_only_effects_binding_does_not_declare_unused_mut() {
+        // `gate` runs clippy `-D warnings` on the port's bindings, so a function that only
+        // prints (`stdout: &mut String`, no `&mut` argument) must not declare the `after`
+        // map `mut`: nothing is ever inserted into it (#2403).
+        let port_src = "\
+/// Port of `greet`.
+pub fn greet(name: String, stdout: &mut String) -> i32 {
+    stdout.push_str(\"hi \");
+    stdout.push_str(&name);
+    1
+}
+";
+        let api = parse_port(port_src);
+        assert!(
+            api.functions[0].has_effects(),
+            "greet is an effects binding"
+        );
+        let modules = Modules {
+            utf16: false,
+            js: true,
+        };
+        for kind in [Kind::Napi, Kind::Wasm] {
+            let m = manifest(kind, Vec::new(), Vec::new());
+            let lib = lib_rs(&m, &api, &modules);
+            let block = lib.split("/// `greet`.").nth(1).expect("greet in lib");
+            assert!(
+                !block.contains("let mut after = serde_json::Map::new();"),
+                "{block}"
+            );
+            assert!(
+                block.contains("let after = serde_json::Map::new();"),
+                "{block}"
+            );
+            // The envelope keeps `after`, so the driver's unpack of changed arguments is unchanged.
+            assert!(block.contains("\"after\": after,"), "{block}");
         }
     }
 }

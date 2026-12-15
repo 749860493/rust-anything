@@ -334,9 +334,281 @@ pub struct RecordOptions<'a> {
     pub sandbox: bool,
 }
 
+#[derive(Default)]
+pub(crate) struct PythonTypeFile {
+    types: Vec<LocalType>,
+    // Local spelling -> (sibling source, runtime module, original class).
+    imports: BTreeMap<String, (PathBuf, String, String)>,
+}
+
+/// Match the driver's import_root for both a module and its package initializer.
+fn python_runtime_module(path: &Path) -> String {
+    let mut parts = Vec::new();
+    if let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+        && stem != "__init__"
+    {
+        parts.push(stem);
+    }
+    for dir in path.ancestors().skip(1) {
+        if !dir.join("__init__.py").is_file() {
+            break;
+        }
+        let Some(package) = dir.file_name().and_then(|s| s.to_str()) else {
+            break;
+        };
+        parts.push(package);
+    }
+    parts.reverse();
+    parts.join(".")
+}
+
+/// Keep the existing two-key marker. Earlier recordings used a third
+/// top-level $module key for ordinary dictionaries.
+fn qualified_dataclass(ty: &LocalType, module: &str) -> LocalType {
+    let mut instance = ty.clone();
+    let name = &ty.name;
+    instance.text = ty.text.replacen(
+        &format!("$object: {name:?}"),
+        &format!("$object: {{ $module: {module:?}; name: {name:?} }}"),
+        1,
+    );
+    instance
+}
+
+/// Resolve explicit module-level imports against the sibling files already
+/// considered for discovery. A local function import or a string containing
+/// an import must not change the module's annotations.
+fn python_dataclass_imports(
+    path: &Path,
+    source: &str,
+) -> BTreeMap<String, (PathBuf, String, String)> {
+    use crate::lang::syntax::{named_children, parse, text};
+
+    let mut imports = BTreeMap::new();
+    if !source.contains("from") {
+        return imports;
+    }
+    let Some(tree) = parse(&tree_sitter_python::LANGUAGE.into(), source) else {
+        return imports;
+    };
+    for statement in named_children(tree.root_node()) {
+        if statement.kind() != "import_from_statement" {
+            continue;
+        }
+        let Some(module) = statement.child_by_field_name("module_name") else {
+            continue;
+        };
+        let module = text(module, source);
+        let sibling = match module.rsplit_once('.') {
+            None => module,
+            Some(("", name)) => name,
+            // An absolute package import must point at this same directory.
+            Some((package, name))
+                if !package.starts_with('.')
+                    && path
+                        .parent()
+                        .is_some_and(|dir| dir.ends_with(package.replace('.', "/"))) =>
+            {
+                name
+            }
+            _ => continue,
+        };
+        if sibling.is_empty() {
+            continue;
+        }
+        let sibling = path.with_file_name(format!("{sibling}.py"));
+        // Keep an absolute import exactly as written, even inside a package.
+        let runtime = if module.starts_with('.') {
+            python_runtime_module(&sibling)
+        } else {
+            module.to_owned()
+        };
+        let mut cursor = statement.walk();
+        for binding in statement.children_by_field_name("name", &mut cursor) {
+            let name = binding.child_by_field_name("name").unwrap_or(binding);
+            let local = binding.child_by_field_name("alias").unwrap_or(name);
+            imports.insert(
+                text(local, source).to_owned(),
+                (
+                    sibling.clone(),
+                    runtime.clone(),
+                    text(name, source).to_owned(),
+                ),
+            );
+        }
+    }
+    imports
+}
+
 /// The dataclasses a Python file can take: its own and its package's, so a type imported from
 /// a sibling module (`from .models import Limits`) is found too.
-fn python_types(root: &Path, file: &str) -> Vec<LocalType> {
+pub(crate) fn python_types_cached(
+    root: &Path,
+    file: &str,
+    cache: &mut BTreeMap<PathBuf, PythonTypeFile>,
+) -> Result<Vec<LocalType>> {
+    /// The encoding a PEP 263 cookie names on one line, if it names one.
+    fn cookie(line: &[u8]) -> Option<&str> {
+        let mut start = 0;
+        while matches!(line.get(start).copied(), Some(b' ' | b'\t' | b'\x0c')) {
+            start += 1;
+        }
+        if line.get(start) != Some(&b'#') {
+            return None;
+        }
+        let comment = &line[start + 1..];
+        let mut at = 0;
+        while let Some(found) = comment[at..].windows(6).position(|w| w == b"coding") {
+            let after = &comment[at + found + 6..];
+            if matches!(after.first().copied(), Some(b':' | b'=')) {
+                let mut i = 1;
+                while matches!(after.get(i).copied(), Some(b' ' | b'\t')) {
+                    i += 1;
+                }
+                let label = i;
+                while after
+                    .get(i)
+                    .is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+                {
+                    i += 1;
+                }
+                if i > label {
+                    return std::str::from_utf8(&after[label..i]).ok();
+                }
+            }
+            at += found + 1;
+        }
+        None
+    }
+
+    /// Read Python source as its tokenizer does: UTF-8 unless a coding cookie on the
+    /// first two lines declares another encoding, and nothing for files Python rejects.
+    fn source(bytes: &[u8]) -> Option<String> {
+        let bom = bytes.starts_with(&[0xef, 0xbb, 0xbf]);
+        if !bom && (bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff])) {
+            return None;
+        }
+        let body = if bom { &bytes[3..] } else { bytes };
+        if body.contains(&0) {
+            return None;
+        }
+        // Python's tokenizer ends a physical line at LF, CRLF or a bare CR.
+        let mut lines: Vec<&[u8]> = Vec::new();
+        let mut at = 0;
+        while at <= body.len() && lines.len() < 2 {
+            let mut end = at;
+            while end < body.len() && body[end] != b'\n' && body[end] != b'\r' {
+                end += 1;
+            }
+            lines.push(&body[at..end]);
+            if end >= body.len() {
+                break;
+            }
+            at = end
+                + if body[end] == b'\r' && body.get(end + 1) == Some(&b'\n') {
+                    2
+                } else {
+                    1
+                };
+        }
+        let first = lines.first().copied().unwrap_or_default();
+        let mut i = 0;
+        while matches!(first.get(i).copied(), Some(b' ' | b'\t' | b'\x0c')) {
+            i += 1;
+        }
+        let blank = matches!(first.get(i).copied(), None | Some(b'#' | b'\r'));
+        let label = cookie(first)
+            .or_else(|| {
+                if blank {
+                    lines.get(1).and_then(|line| cookie(line))
+                } else {
+                    None
+                }
+            })
+            .unwrap_or("utf-8");
+        let lower = label.to_ascii_lowercase();
+        // Python's `get_normal_name`: the first 12 characters, `_` as `-`; `utf-8-*` is utf-8
+        // and `latin-1-*` / `iso-8859-1-*` / `iso-latin-1-*` is iso-8859-1.
+        let short: String = lower.chars().take(12).collect::<String>().replace('_', "-");
+        let lower = if short == "utf-8" || short.starts_with("utf-8-") {
+            "utf-8".to_string()
+        } else if matches!(short.as_str(), "latin-1" | "iso-8859-1" | "iso-latin-1")
+            || short.starts_with("latin-1-")
+            || short.starts_with("iso-8859-1-")
+            || short.starts_with("iso-latin-1-")
+        {
+            "iso-8859-1".to_string()
+        } else {
+            lower
+        };
+        if bom && lower != "utf-8" {
+            return None;
+        }
+        // Python's `codecs.normalize_encoding`: collapse each run of non-alphanumeric
+        // characters (a dot stays) into one `_`, dropping characters outside ASCII.
+        let mut folded = String::new();
+        let mut punct = false;
+        for c in lower.chars() {
+            if c.is_alphanumeric() || c == '.' {
+                if punct && !folded.is_empty() {
+                    folded.push('_');
+                }
+                if c.is_ascii() {
+                    folded.push(c);
+                }
+                punct = false;
+            } else {
+                punct = true;
+            }
+        }
+        // Python tries dotted labels as alias keys as well. Canonical module
+        // names do not get this second lookup: iso8859.1 works, latin.1 does not.
+        let alias = folded.replace('.', "_");
+        let text = match (folded.as_str(), alias.as_str()) {
+            ("utf_8", _)
+            | (_, "utf8" | "u8" | "utf" | "csutf8" | "cp65001" | "utf8_ucs2" | "utf8_ucs4") => {
+                String::from_utf8(body.to_vec()).ok()?
+            }
+            ("latin_1", _)
+            | (
+                _,
+                "latin1" | "latin" | "l1" | "8859" | "cp819" | "csisolatin1" | "ibm819" | "iso8859"
+                | "iso8859_1" | "iso_8859_1" | "iso_8859_1_1987" | "iso_ir_100",
+            ) => body.iter().map(|&b| char::from(b)).collect(),
+            // Only the ASCII subset is unambiguous for these other encodings.
+            // WHATWG and Python decode some multibyte sequences differently.
+            // A sequence valid as UTF-8 can also name a different Python class.
+            (
+                "ascii" | "ansi_x3.4_1986" | "iso_646.irv_1991" | "shift_jis" | "cp932" | "cp950"
+                | "big5" | "big5hkscs" | "gbk" | "gb18030" | "gb2312" | "euc_jp" | "euc_kr"
+                | "koi8_r" | "koi8_u" | "iso8859_2" | "iso8859_15" | "cp1250" | "cp1251" | "cp1252"
+                | "cp1253" | "cp1254" | "cp1255" | "cp1256" | "cp1257" | "cp1258",
+                _,
+            )
+            | (
+                _,
+                "us_ascii" | "us" | "646" | "csascii" | "cp367" | "ibm367" | "iso646_us"
+                | "iso_ir_6" | "ansi_x3_4_1968" | "csshiftjis" | "shiftjis" | "sjis" | "s_jis"
+                | "x_mac_japanese" | "932" | "cswindows31j" | "ms932" | "mskanji" | "ms_kanji"
+                | "windows_31j" | "950" | "ms950" | "big5_tw" | "csbig5" | "x_mac_trad_chinese"
+                | "big5_hkscs" | "csbig5hkscs" | "hkscs" | "936" | "cp936" | "csgbk" | "ms936"
+                | "windows_936" | "eucjp" | "euckr" | "iso_8859_2" | "iso_8859_15" | "latin2"
+                | "latin9" | "1250" | "1251" | "1252" | "1253" | "1254" | "1255" | "1256" | "1257"
+                | "1258" | "cswindows1252" | "windows_1250" | "windows_1251" | "windows_1252"
+                | "windows_1253" | "windows_1254" | "windows_1255" | "windows_1256"
+                | "windows_1257" | "windows_1258",
+            ) if body.is_ascii() => String::from_utf8(body.to_vec()).ok()?,
+            _ => return None,
+        };
+        // tree-sitter's Python grammar ends a line at LF only: a CR-only source parses as one
+        // comment line after its first line. Python itself treats CR as a line end, so normalize
+        // before the dataclass parser sees the text.
+        Some(if text.contains('\r') {
+            text.replace("\r\n", "\n").replace('\r', "\n")
+        } else {
+            text
+        })
+    }
     let dir = root.join(file).parent().map(Path::to_path_buf);
     let mut files = vec![root.join(file)];
     if let Some(dir) = dir
@@ -350,11 +622,70 @@ fn python_types(root: &Path, file: &str) -> Vec<LocalType> {
         siblings.sort();
         files.extend(siblings);
     }
-    files
-        .iter()
-        .filter_map(|p| std::fs::read_to_string(p).ok())
-        .flat_map(|text| crate::lang::python::dataclass_types(&text))
-        .collect()
+    // Cache the declarations and bindings separately. A file first encountered
+    // as a sibling may itself be a later export's primary file.
+    for (index, path) in files.iter().enumerate() {
+        if cache.contains_key(path) {
+            continue;
+        }
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(e) if index > 0 || e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+        };
+        let parsed = match source(&bytes) {
+            Some(text) => PythonTypeFile {
+                types: crate::lang::python::dataclass_types(&text),
+                imports: python_dataclass_imports(path, &text),
+            },
+            None => {
+                eprintln!(
+                    "warning: skipped Python dataclasses in {}: invalid or unsupported source encoding. \
+                     Check the coding cookie or provide a UTF-8 source.",
+                    path.strip_prefix(root).unwrap_or(path).display()
+                );
+                PythonTypeFile::default()
+            }
+        };
+        cache.insert(path.clone(), parsed);
+    }
+
+    // shape::resolve uses the first matching name. Prefer local declarations,
+    // then the precise imported class, then the existing sorted sibling fallback.
+    let mut types = Vec::new();
+    if let Some(primary) = cache.get(&files[0]) {
+        if !primary.types.is_empty() {
+            let module = python_runtime_module(&files[0]);
+            types.extend(
+                primary
+                    .types
+                    .iter()
+                    .map(|ty| qualified_dataclass(ty, &module)),
+            );
+        }
+        for (local, (path, runtime, original)) in &primary.imports {
+            if let Some(module) = cache.get(path)
+                && let Some(ty) = module.types.iter().find(|ty| &ty.name == original)
+            {
+                // An alias changes the hint. Preserve the declaring module as
+                // well as the original class name when constructing inputs.
+                let mut imported = qualified_dataclass(ty, runtime);
+                imported.name.clone_from(local);
+                types.push(imported);
+            }
+        }
+    }
+    for path in &files[1..] {
+        if let Some(module) = cache.get(path) {
+            types.extend_from_slice(&module.types);
+        }
+    }
+    Ok(types)
+}
+
+#[cfg(test)]
+fn python_types(root: &Path, file: &str) -> Vec<LocalType> {
+    python_types_cached(root, file, &mut BTreeMap::new()).unwrap()
 }
 
 /// Generates the cases a recording runs, shared by the host and on-device drivers.
@@ -384,8 +715,11 @@ pub(crate) fn generate_cases_salted(
     let mut scopes: BTreeMap<String, Vec<LocalType>> = BTreeMap::new();
     let mut regex_files: BTreeMap<String, bool> = BTreeMap::new();
     let mut regex_functions = Vec::new();
-    let mut decoded_files: BTreeMap<String, Vec<crate::ts::scan::Decoded>> = BTreeMap::new();
     let mut decoded = Vec::new();
+    // One parse per file for the whole run: a file's import closure is the same for every
+    // export and class that reaches it, and a class list can hold many classes per file.
+    let mut type_cache = crate::bridge::TypeCache::default();
+    let mut python_cache = BTreeMap::new();
     let mut traps = 0;
     manifest.domain.check(manifest)?;
     let from_command = match &manifest.domain.generator {
@@ -397,22 +731,21 @@ pub(crate) fn generate_cases_salted(
     for f in &manifest.exports {
         let module = module_for(&f.file)?;
         if !scopes.contains_key(&f.file) {
-            let text = std::fs::read_to_string(manifest.root.join(&f.file)).unwrap_or_default();
+            let text =
+                crate::recording::original_text(&manifest.root.join(&f.file)).unwrap_or_default();
             regex_files.insert(
                 f.file.clone(),
                 crate::risks::uses_regex(manifest.language, &text),
             );
-            if manifest.language == crate::lang::Lang::Ts {
-                let code = crate::ts::script_of(&f.file, &text);
-                decoded_files.insert(
-                    f.file.clone(),
-                    crate::ts::scan::scan(&f.file, &code).decoded,
-                );
-            }
             let types = if manifest.language == crate::lang::Lang::Python {
-                python_types(&manifest.root, &f.file)
+                python_types_cached(&manifest.root, &f.file, &mut python_cache)?
             } else {
-                crate::bridge::types_in_scope(&manifest.root, &f.file, &text)
+                crate::bridge::types_in_scope_cached(
+                    &manifest.root,
+                    &f.file,
+                    &text,
+                    &mut type_cache,
+                )
             };
             scopes.insert(f.file.clone(), types);
         }
@@ -420,11 +753,10 @@ pub(crate) fn generate_cases_salted(
         if regex && f.params.iter().any(|p| param_type(p) == RType::Str) {
             regex_functions.push(f.name.clone());
         }
-        let params: Vec<String> = decoded_files
-            .get(&f.file)
-            .into_iter()
-            .flatten()
-            .filter(|d| d.function == f.name)
+        let params: Vec<String> = type_cache
+            .decoded(&f.file)
+            .iter()
+            .filter(|d| manifest.language == crate::lang::Lang::Ts && d.function == f.name)
             .map(|d| format!("`{}`", d.param))
             .collect();
         if !params.is_empty() {
@@ -479,9 +811,23 @@ pub(crate) fn generate_cases_salted(
     }
     for class in manifest.classes.iter().filter(|_| from_command.is_none()) {
         let module = module_for(&class.file)?;
-        let text = std::fs::read_to_string(manifest.root.join(&class.file)).unwrap_or_default();
-        let types = crate::bridge::types_in_scope(&manifest.root, &class.file, &text);
-        for mut scenario in scenarios_salted(class, opts.count.max(20), &types, salt) {
+        if !scopes.contains_key(&class.file) {
+            let types = if manifest.language == crate::lang::Lang::Python {
+                python_types_cached(&manifest.root, &class.file, &mut python_cache)?
+            } else {
+                let text = crate::recording::original_text(&manifest.root.join(&class.file))
+                    .unwrap_or_default();
+                crate::bridge::types_in_scope_cached(
+                    &manifest.root,
+                    &class.file,
+                    &text,
+                    &mut type_cache,
+                )
+            };
+            scopes.insert(class.file.clone(), types);
+        }
+        let types = &scopes[&class.file];
+        for mut scenario in scenarios_salted(class, opts.count.max(20), types, salt) {
             scenario["module"] = Value::String(module.clone());
             cases.push(scenario);
         }
@@ -624,6 +970,9 @@ pub(crate) fn parse_inputs(
             for field in JOURNAL_FIELDS {
                 map.remove(field);
             }
+            // Re-record constructor inputs against the current source. Only
+            // the recording driver can supply initialized argument fields.
+            map.remove("python_initialized");
         }
         if let Some(class) = case["class"].as_str() {
             let Some(c) = manifest.classes.iter().find(|c| c.name == class) else {
@@ -3258,23 +3607,14 @@ fn run_diff_driver(
         // original's side: an enabled unit there is switched off by its own `UNIT` variable.
         cmd.env("RUST_ANYTHING_MODE", "new");
     }
-    match limit {
-        None => watched(&mut cmd, &work, &cases, "node")?,
+    let output = match limit {
+        None => watched(&mut cmd, &work, &cases),
         Some(limit) => {
             let _scratch = scratch_cwd(&mut cmd)?;
-            let output = crate::process::output(&mut cmd, limit)?;
-            if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                let tail: Vec<&str> = stderr.lines().rev().take(25).collect();
-                bail!(
-                    "node failed ({}):\n{}",
-                    output.status,
-                    tail.into_iter().rev().collect::<Vec<_>>().join("\n")
-                );
-            }
+            crate::process::output(&mut cmd, limit)
         }
-    }
-    read_result(opts.crate_dir, &out, "node")
+    };
+    read_driver_result(opts.crate_dir, &out, "node", output)
 }
 
 /// The unit's files and the repository files they import, directly or not: what a recording
@@ -5104,7 +5444,11 @@ pub(crate) fn case_stopped(
 /// Runs the diff driver with a watchdog: a case still running after [`case_timeout`] (a port that
 /// loops on an input, or is far slower on it than the original) stops the run, and the error names
 /// the case instead of leaving `diff` waiting for ever.
-pub(crate) fn watched(cmd: &mut Command, work: &Path, cases: &Path, what: &str) -> Result<()> {
+pub(crate) fn watched(
+    cmd: &mut Command,
+    work: &Path,
+    cases: &Path,
+) -> Result<crate::process::Output> {
     let _scratch = scratch_cwd(cmd)?;
     let progress = work.join("diff-progress");
     cmd.env("RUST_ANYTHING_PROGRESS", &progress);
@@ -5130,6 +5474,49 @@ pub(crate) fn watched(cmd: &mut Command, work: &Path, cases: &Path, what: &str) 
             bail!(case_stopped(index, name, &shown, timeout));
         }
     };
+    Ok(output)
+}
+
+/// A successful driver wrote bytes outside per-call capture. Keep the bytes
+/// out of the error so the self-test can identify this rejection without exposing data.
+#[derive(Debug)]
+pub struct UnexpectedDriverStdout(&'static str);
+
+impl std::fmt::Display for UnexpectedDriverStdout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} diff driver produced unexpected stdout outside the per-call capture. \
+             Check module initialization and direct writes such as `println!`. \
+             Use the binding's `stdout` argument for recorded output.",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for UnexpectedDriverStdout {}
+
+/// The Node and Python drivers return results through files. They capture per-call output
+/// inside the runtime, so bytes on the process pipe bypassed the recording comparison.
+/// Recording imports the original in a separate process with stdout discarded. Replay
+/// loads the port, so startup output here is also an unverified effect of the candidate.
+/// Never echo those bytes here: they may contain private input.
+pub(crate) fn read_driver_result(
+    crate_dir: &Path,
+    out: &Path,
+    what: &'static str,
+    output: Result<crate::process::Output>,
+) -> Result<DiffOutcome> {
+    if output
+        .as_ref()
+        .is_ok_and(|out| out.status.success() && out.stdout.is_empty())
+    {
+        return read_result(crate_dir, out, what);
+    }
+    // A driver can write its report and then time out or fail while exiting.
+    // Discard even a complete-looking report with unredacted mismatches.
+    let _ = std::fs::remove_file(out);
+    let output = output?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let tail: Vec<&str> = stderr.lines().rev().take(25).collect();
@@ -5139,7 +5526,7 @@ pub(crate) fn watched(cmd: &mut Command, work: &Path, cases: &Path, what: &str) 
             tail.into_iter().rev().collect::<Vec<_>>().join("\n")
         );
     }
-    Ok(())
+    Err(UnexpectedDriverStdout(what).into())
 }
 
 pub(crate) fn run(cmd: &mut Command, what: &str) -> Result<()> {
@@ -7903,6 +8290,379 @@ assert(enc(o).count === 1 && reads === 4, 'answers still read getters')
             "[{\"fn\":\"f\",\"args\":[1]}]"
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn failed_driver_discards_an_already_written_result() {
+        let dir = Scratch(crate::app::temp_dir("driver-partial").unwrap());
+        let out = fresh_result(dir.path(), "diff").unwrap();
+        std::fs::write(&out, "private-text").unwrap();
+        let error = read_driver_result(dir.path(), &out, "node", Err(anyhow::anyhow!("timeout")))
+            .unwrap_err();
+        assert_eq!(error.to_string(), "timeout");
+        assert!(!out.exists());
+    }
+
+    #[test]
+    fn python_types_cache_keeps_local_priority_and_skips_bad_sources_once_per_pass() {
+        let dir = Scratch(crate::app::temp_dir("python-types-cache").unwrap());
+        let root = dir.path();
+        let model = |name| format!("@dataclass\nclass {name}:\n    value: int\n");
+        std::fs::write(root.join("a.py"), model("First")).unwrap();
+        std::fs::write(root.join("b.py"), model("Second")).unwrap();
+        std::fs::write(root.join("z.py"), [0xff]).unwrap();
+        let mut cache = BTreeMap::new();
+        let a = python_types_cached(root, "a.py", &mut cache).unwrap();
+        assert_eq!(a[0].name, "First");
+        assert_eq!(a[1].name, "Second");
+        assert_eq!(a.len(), 2);
+
+        // A skipped sibling stays skipped until the next run, then gets re-read.
+        std::fs::write(root.join("z.py"), model("Last")).unwrap();
+        let b = python_types_cached(root, "b.py", &mut cache).unwrap();
+        assert_eq!(b[0].name, "Second");
+        assert_eq!(b[1].name, "First");
+        assert_eq!(b.len(), 2);
+        assert_eq!(python_types(root, "b.py")[2].name, "Last");
+    }
+
+    #[test]
+    fn python_types_bind_the_imported_class_with_its_local_spelling() {
+        let dir = Scratch(crate::app::temp_dir("python-types-imports").unwrap());
+        let pkg = dir.path().join("pkg");
+        std::fs::create_dir(&pkg).unwrap();
+        std::fs::write(pkg.join("__init__.py"), "").unwrap();
+        std::fs::write(
+            pkg.join("a_other.py"),
+            "@dataclass\nclass Limits:\n    label: str\n@dataclass\nclass Extra:\n    label: str\n",
+        )
+        .unwrap();
+        std::fs::write(
+            pkg.join("z_limits.py"),
+            "@dataclass\nclass Limits:\n    low: int\n",
+        )
+        .unwrap();
+        std::fs::write(
+            pkg.join("counter.py"),
+            r#"from .z_limits import (
+    Limits,
+    Limits as Amount,
+)
+from pkg.z_limits import Limits as Bound
+@dataclass
+class Limits:
+    active: bool
+def unrelated():
+    from .a_other import Limits as Amount
+"#,
+        )
+        .unwrap();
+        let mut cache = BTreeMap::new();
+        // Resolve counter.py after the cache was populated from a different file.
+        python_types_cached(dir.path(), "pkg/a_other.py", &mut cache).unwrap();
+        let types = python_types_cached(dir.path(), "pkg/counter.py", &mut cache).unwrap();
+        let sample = |name| shaped(&shape::parse(name), &types, &mut Rng::new(7), 0);
+        assert!(sample("Limits")["attrs"]["active"].is_boolean());
+        assert!(sample("Extra")["attrs"]["label"].is_string());
+        for alias in ["Amount", "Bound"] {
+            let arg = sample(alias);
+            assert_eq!(arg["$object"]["name"], "Limits");
+            assert_eq!(arg["$object"]["$module"], "pkg.z_limits");
+            assert!(arg["attrs"]["low"].is_i64(), "{arg}");
+            assert!(arg["attrs"].get("label").is_none());
+        }
+    }
+
+    #[test]
+    fn python_types_preserves_read_errors_for_the_class_source() {
+        let dir = Scratch(crate::app::temp_dir("python-types-unreadable").unwrap());
+        let root = dir.path();
+        std::fs::create_dir(root.join("blocked.py")).unwrap();
+        let mut cache = BTreeMap::new();
+        assert!(
+            python_types_cached(root, "gone.py", &mut cache)
+                .unwrap()
+                .is_empty()
+        );
+        let err = python_types_cached(root, "blocked.py", &mut cache).unwrap_err();
+        assert!(err.to_string().contains("blocked.py"));
+    }
+
+    #[test]
+    fn python_types_reads_non_utf8_sources_python_can_run() {
+        let dir = crate::app::temp_dir("python-types-encoding").unwrap();
+        let path = dir.join("model.py");
+        std::fs::write(
+            &path,
+            b"# -*- coding: latin-1 -*-\nfrom dataclasses import dataclass\n\n@dataclass\nclass Caf\xe9:\n    name: str\n    price: float\n",
+        )
+        .unwrap();
+        let types = super::python_types(&dir, "model.py");
+        assert_eq!(types.len(), 1);
+        assert_eq!(types[0].name, "Café");
+        assert!(types[0].text.contains("name: string"), "{}", types[0].text);
+        assert!(types[0].text.contains("price: number"), "{}", types[0].text);
+        let cases = generate(&f(&[("row", "Café")]), 4, &types);
+        assert!(
+            cases
+                .iter()
+                .any(|case| case[0]["attrs"]["name"].is_string()),
+            "{cases:?}"
+        );
+
+        // Python rejects non-UTF-8 source without a cookie, so there is no type to read.
+        std::fs::write(
+            &path,
+            b"from dataclasses import dataclass\n\n@dataclass\nclass Caf\xe9:\n    name: str\n",
+        )
+        .unwrap();
+        assert!(super::python_types(&dir, "model.py").is_empty());
+
+        // A UTF-8 BOM and a conflicting cookie are a SyntaxError in Python.
+        std::fs::write(
+            &path,
+            b"\xef\xbb\xbf# coding: latin-1\nfrom dataclasses import dataclass\n\n@dataclass\nclass Caf\xe9:\n    name: str\n",
+        )
+        .unwrap();
+        assert!(super::python_types(&dir, "model.py").is_empty());
+
+        // A bare CR ends the first physical line too, so the cookie on the next line counts.
+        std::fs::write(
+            &path,
+            b"\r# coding: latin-1\nfrom dataclasses import dataclass\n\n@dataclass\nclass Caf\xe9:\n    name: str\n",
+        )
+        .unwrap();
+        assert_eq!(super::python_types(&dir, "model.py")[0].name, "Café");
+
+        // Python normalizes `utf-8-*` and `iso-8859-1-*` to their base encoding.
+        std::fs::write(
+            &path,
+            b"# coding: utf-8-unknown\nfrom dataclasses import dataclass\n\n@dataclass\nclass A:\n    x: int\n",
+        )
+        .unwrap();
+        assert_eq!(super::python_types(&dir, "model.py").len(), 1);
+
+        // Python accepts a CR-only file; the parser needs LF line ends to see the class.
+        std::fs::write(
+            &path,
+            b"# coding: latin-1\rfrom dataclasses import dataclass\r\r@dataclass\rclass Caf\xe9:\r    name: str\r",
+        )
+        .unwrap();
+        assert_eq!(super::python_types(&dir, "model.py")[0].name, "Café");
+
+        // WHATWG Big5 is not Python's cp950/big5 (C6 BF is せ in Python and 丶 in encoding_rs),
+        // so those bytes are not read through encoding_rs's table.
+        std::fs::write(
+            &path,
+            b"# coding: cp950\n# \xc6\xbf\nfrom dataclasses import dataclass\n\n@dataclass\nclass A:\n    x: int\n",
+        )
+        .unwrap();
+        assert!(super::python_types(&dir, "model.py").is_empty());
+
+        // Python also checks alias keys with dots as underscores: `iso8859.1` is `iso8859_1`.
+        std::fs::write(
+            &path,
+            b"# coding: iso8859.1\nfrom dataclasses import dataclass\n\n@dataclass\nclass Caf\xe9:\n    name: str\n",
+        )
+        .unwrap();
+        assert_eq!(super::python_types(&dir, "model.py")[0].name, "Café");
+
+        // Python's codec lookup accepts repeated separators: `latin--1` collapses to `latin_1`.
+        std::fs::write(
+            &path,
+            b"# coding: latin--1\nfrom dataclasses import dataclass\n\n@dataclass\nclass Caf\xe9:\n    name: str\n",
+        )
+        .unwrap();
+        assert_eq!(super::python_types(&dir, "model.py")[0].name, "Café");
+
+        // Python's codec lookup rejects `latin.1`; the label must not be squeezed into `latin1`.
+        std::fs::write(
+            &path,
+            b"# coding: latin.1\nfrom dataclasses import dataclass\n\n@dataclass\nclass Caf\xe9:\n    name: str\n",
+        )
+        .unwrap();
+        assert!(super::python_types(&dir, "model.py").is_empty());
+
+        // A codec Python rejects the bytes of (`ED40` in shift_jis) is not read through
+        // encoding_rs's WHATWG table; an ASCII file with the same cookie still reads as before.
+        std::fs::write(
+            &path,
+            b"# coding: shift_jis\n# \xed\x40\nfrom dataclasses import dataclass\n\n@dataclass\nclass A:\n    x: int\n",
+        )
+        .unwrap();
+        assert!(super::python_types(&dir, "model.py").is_empty());
+        std::fs::write(
+            &path,
+            b"# coding: shift_jis\nfrom dataclasses import dataclass\n\n@dataclass\nclass A:\n    x: int\n",
+        )
+        .unwrap();
+        assert_eq!(super::python_types(&dir, "model.py").len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn python_types_keeps_ascii_dataclasses_for_known_ascii_compatible_codecs() {
+        let dir = Scratch(crate::app::temp_dir("python-types-ascii-codecs").unwrap());
+        let path = dir.path().join("model.py");
+        let model = "from dataclasses import dataclass\n@dataclass\nclass Row:\n    x: int\n";
+        for label in [
+            "cp1251",
+            "Windows-1251",
+            "1251",
+            "cp1250",
+            "cp1258",
+            "koi8-r",
+            "koi8-u",
+            "iso-8859-2",
+            "latin9",
+            "gb18030",
+            "gb2312",
+            "euc-jp",
+            "euc-kr",
+        ] {
+            std::fs::write(&path, format!("# coding: {label}\n{model}")).unwrap();
+            let types = python_types(dir.path(), "model.py");
+            let cases = generate(&f(&[("row", "Row")]), 4, &types);
+            assert!(
+                cases.iter().any(|case| case[0]["$object"]["name"] == "Row"
+                    && case[0]["$object"]["$module"] == "model"
+                    && case[0]["attrs"]["x"].is_number()),
+                "{label}: {cases:?}"
+            );
+        }
+
+        // No prefix matching or speculative UTF-8 fallback. 0x98 is undefined in cp1251.
+        for label in ["cp1259", "cp-1251", "windows1251", "utf-7", "utf-16"] {
+            std::fs::write(&path, format!("# coding: {label}\n{model}")).unwrap();
+            assert!(python_types(dir.path(), "model.py").is_empty(), "{label}");
+        }
+        for prefix in [
+            b"# coding: cp1251\n# \x98\n".as_slice(),
+            b"# coding: cp1251\n# \xc3\xa9\n",
+            b"\xef\xbb\xbf# coding: cp1251\n",
+        ] {
+            std::fs::write(&path, [prefix, model.as_bytes()].concat()).unwrap();
+            assert!(
+                python_types(dir.path(), "model.py").is_empty(),
+                "{prefix:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn python_types_does_not_guess_utf8_for_an_explicit_codec() {
+        let dir = Scratch(crate::app::temp_dir("python-types-wrong-codec").unwrap());
+        let path = dir.path().join("model.py");
+        // The first two labels make even ASCII source invalid in CPython.
+        // In Shift-JIS the two bytes C3 AA spell テェ, not UTF-8 ê.
+        for (label, identifier) in [
+            ("unknown-codec", "A"),
+            ("latin.1", "A"),
+            ("shift_jis", "Bê"),
+            ("cp1252", "Cafê"),
+        ] {
+            std::fs::write(&path, format!("# coding: {label}\nfrom dataclasses import dataclass\n@dataclass\nclass {identifier}:\n    x: int\n")).unwrap();
+            assert!(python_types(dir.path(), "model.py").is_empty(), "{label}");
+        }
+        std::fs::write(&path, "# coding: cp950\nfrom dataclasses import dataclass\n@dataclass\nclass A:\n    x: int\n").unwrap();
+        assert_eq!(python_types(dir.path(), "model.py")[0].name, "A");
+    }
+
+    #[test]
+    fn generating_cases_parses_each_class_file_once() {
+        // An exported function and three classes in one file: their import closure is the same, so the run should parse
+        // the file once between them, not once per class.
+        let dir = crate::app::temp_dir("harness-class-types").unwrap();
+        std::fs::write(
+            dir.join("a.ts"),
+            "export class A { constructor(public x: number) {} }\n\
+             export class B { constructor(public y: string) {} }\n\
+             export class C { constructor(public z: number) {} }\n\
+             export function f(payload: string): number { return JSON.parse(payload).a }\n",
+        )
+        .unwrap();
+        let class = |name: &str| {
+            serde_json::json!({ "name": name, "file": "a.ts", "line": 1, "constructor": [],
+                "methods": [], "blocker": null })
+        };
+        let m: Manifest = serde_json::from_value(serde_json::json!({
+            "schema": crate::bridge::SCHEMA,
+            "root": dir.to_string_lossy(),
+            "unit": "a.ts",
+            "kind": "napi",
+            "crate_name": "a-rs",
+            "exports": [f(&[("payload", "string")])],
+            "classes": [class("A"), class("B"), class("C")],
+            "js_only": [],
+        }))
+        .unwrap();
+        let opts = RecordOptions {
+            crate_dir: &dir,
+            count: 1,
+            inputs: None,
+            module: None,
+            resolve_from: None,
+            node_args: &[],
+            sandbox: false,
+        };
+        let before = crate::bridge::TYPES_PARSED.with(|c| c.get());
+        let parses_before = crate::ts::TS_PARSES.with(|c| c.get());
+        let generated = generate_cases_salted(&opts, &m, 1, &[]).unwrap();
+        let after = crate::bridge::TYPES_PARSED.with(|c| c.get());
+        let parses_after = crate::ts::TS_PARSES.with(|c| c.get());
+        assert!(!generated.cases.is_empty());
+        assert_eq!(generated.decoded, ["f (`payload`)"]);
+        assert_eq!(
+            after - before,
+            1,
+            "one file, three classes: one cache entry"
+        );
+        assert_eq!(
+            parses_after - parses_before,
+            1,
+            "the file is parsed once for both its facts and its types"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn generating_cases_keeps_regex_traps_for_utf16_powershell() {
+        let scratch = Scratch(crate::app::temp_dir("powershell-utf16-traps").unwrap());
+        let dir = scratch.path();
+        let source = "function Get-Match { param([string]$s) $s -match 'a' }";
+        let mut bytes = vec![0xff, 0xfe];
+        bytes.extend(source.encode_utf16().flat_map(u16::to_le_bytes));
+        std::fs::write(dir.join("Tools.psm1"), bytes).unwrap();
+        let mut function = f(&[("s", "string")]);
+        function.name = "Get-Match".into();
+        function.file = "Tools.psm1".into();
+        let manifest: Manifest = serde_json::from_value(serde_json::json!({
+            "schema": crate::bridge::SCHEMA,
+            "root": dir.to_string_lossy(),
+            "unit": "Tools.psm1",
+            "language": crate::lang::Lang::Powershell,
+            "kind": crate::bridge::Kind::Ffi,
+            "crate_name": "tools-rs",
+            "exports": [function],
+        }))
+        .unwrap();
+        let opts = RecordOptions {
+            crate_dir: dir,
+            count: 1,
+            inputs: None,
+            module: None,
+            resolve_from: None,
+            node_args: &[],
+            sandbox: false,
+        };
+        let generated = generate_cases(&opts, &manifest).unwrap();
+        assert_eq!(generated.regex_functions, ["Get-Match"]);
+        for trap in crate::risks::REGEX_TRAPS {
+            assert!(
+                generated.cases.iter().any(|case| case["args"][0] == trap),
+                "{trap}"
+            );
+        }
     }
 }
 

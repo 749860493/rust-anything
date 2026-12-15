@@ -104,9 +104,21 @@ fn files_under(
     true
 }
 
+#[cfg(test)]
+pub(crate) fn note_file_read() {
+    probe::note_read();
+}
+
 /// 16 hex digits of a SHA-256 over the port's inputs, their paths relative to the crate
 /// included, so a renamed file is another version.
 pub fn port_version(crate_dir: &Path) -> String {
+    port_version_with(crate_dir, None)
+}
+
+fn port_version_with(
+    crate_dir: &Path,
+    mut digests: Option<&mut crate::contract::FileDigests>,
+) -> String {
     let mut files = Vec::new();
     let _ = files_under(
         &crate_dir.join("src"),
@@ -139,7 +151,16 @@ pub fn port_version(crate_dir: &Path) -> String {
         let rel = f.strip_prefix(crate_dir).unwrap_or(&f);
         h.update(rel.to_string_lossy().replace('\\', "/").as_bytes());
         h.update([0]);
-        h.update(std::fs::read(&f).unwrap_or_default());
+        // The legacy port stamp gives an unreadable path empty contents. Roll
+        // back partial reads, and never cache such a digest for the stricter check.
+        let mut next = h.clone();
+        let mut digest = digests.as_ref().map(|_| Sha256::new());
+        if crate::contract::hash_file(&f, &mut next, digest.as_mut()).is_ok() {
+            h = next;
+            if let (Some(cache), Some(digest)) = (digests.as_deref_mut(), digest) {
+                cache.insert(f, digest.finalize().into());
+            }
+        }
         h.update([0]);
     }
     let digest = h.finalize();
@@ -231,11 +252,16 @@ fn source_id(dir: &Path, mut sources: Vec<PathBuf>) -> anyhow::Result<String> {
                 .ok_or_else(|| anyhow::anyhow!("cannot fingerprint a non-UTF-8 source path"))
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
+    let mut digests = crate::contract::FileDigests::new();
     let mut hash = Sha256::new();
     hash.update(b"rust-anything/evidence@1\0");
-    hash.update(port_version(dir));
-    hash.update(crate::contract::agent_inputs(dir)?);
-    hash.update(crate::contract::fingerprint(dir, &files)?);
+    hash.update(port_version_with(dir, Some(&mut digests)));
+    hash.update(crate::contract::agent_inputs_with(dir, &mut digests)?);
+    hash.update(crate::contract::fingerprint_with(
+        dir,
+        &files,
+        &mut digests,
+    )?);
     Ok(hash
         .finalize()
         .iter()
@@ -409,6 +435,27 @@ pub fn relative_to_repo(text: &str, repo: &Path) -> String {
 }
 
 #[cfg(test)]
+mod probe {
+    use std::cell::Cell;
+
+    thread_local! {
+        static FILE_READS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn note_read() {
+        FILE_READS.with(|reads| reads.set(reads.get() + 1));
+    }
+
+    pub(crate) fn reads() -> usize {
+        FILE_READS.with(Cell::get)
+    }
+
+    pub(crate) fn reset() {
+        FILE_READS.with(|reads| reads.set(0));
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
@@ -432,6 +479,63 @@ mod tests {
         });
         fs::write(dir.join(crate::bridge::MANIFEST), manifest.to_string()).unwrap();
         scratch
+    }
+
+    #[test]
+    fn source_id_reads_each_input_once() {
+        let scratch = fixture("napi", "ts");
+        let dir = scratch.path();
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(dir.join("src/lib.rs"), "pub fn add() {}\n").unwrap();
+        fs::write(dir.join("cases.jsonl"), "{}\n").unwrap();
+        probe::reset();
+        let id = gate_source_id(dir, true).unwrap();
+        assert_eq!(id.len(), 64);
+        assert_eq!(
+            probe::reads(),
+            4,
+            "the source, manifest, Cargo.toml and cases are each read once"
+        );
+    }
+
+    #[test]
+    fn shared_digests_preserve_streaming_hashes_and_expire_between_snapshots() {
+        let scratch = fixture("napi", "ts");
+        let dir = scratch.path();
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(dir.join("src/lib.rs"), "pub fn add() {}\n").unwrap();
+        let mut cases = vec![b'x'; 65537];
+        fs::write(dir.join("cases.jsonl"), &cases).unwrap();
+        let mut legacy = Sha256::new();
+        for path in [
+            "src/lib.rs",
+            "Cargo.toml",
+            "cases.jsonl",
+            crate::bridge::MANIFEST,
+        ] {
+            legacy.update(path.as_bytes());
+            legacy.update([0]);
+            legacy.update(fs::read(dir.join(path)).unwrap());
+            legacy.update([0]);
+        }
+        let expected = legacy.finalize()[..8]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let mut digests = crate::contract::FileDigests::new();
+        assert_eq!(port_version_with(dir, Some(&mut digests)), expected);
+        assert_eq!(port_version(dir), expected);
+        assert_eq!(digests.len(), 4);
+        let expected_file: [u8; 32] = Sha256::digest(&cases).into();
+        assert_eq!(digests[&dir.join("cases.jsonl")], expected_file);
+        assert_eq!(
+            crate::contract::agent_inputs_with(dir, &mut digests).unwrap(),
+            crate::contract::agent_inputs(dir).unwrap()
+        );
+        let before = gate_source_id(dir, true).unwrap();
+        cases[65536] = b'y';
+        fs::write(dir.join("cases.jsonl"), &cases).unwrap();
+        assert_ne!(gate_source_id(dir, true).unwrap(), before);
     }
 
     #[test]

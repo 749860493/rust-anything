@@ -290,8 +290,9 @@ paths answer with a result only. Which parameters are `&mut` is judged from the 
 function; a miss is still caught, because `diff` compares the arguments after the call whatever the
 signature says, and `refresh` reads the `&mut` you add to `port.rs`.
 
-A port that prints with `println!` instead of writing to `stdout` writes to the real file
-descriptor, which the capture does not see: the case shows `stdout` empty and fails.
+Python and Node replay drivers write their reports to files. `diff` rejects any bytes left on
+the process's standard output, including a Rust `println!` or a module initialization message.
+This check covers the whole run. Use the binding's `stdout` argument for per-call comparisons.
 
 What counts as a changed argument depends on the language: a Go slice or map, a Java or C# array
 or collection, a PHP parameter taken by reference (`array &$xs`), a Ruby string, array or hash. A
@@ -300,6 +301,40 @@ Swift still record the return value only (C records its `out` and `buffer` argum
 its printed text cannot come back through the C ABI), so `bridge` keeps in the original every
 export of those that returns nothing, prints or changes an argument. A language moves to the list above only with a test that plants a no-op port
 of a mutator and a printer and expects `diff` to fail (`src/lang/effects.rs`, `observes`).
+
+## Import an existing CPU profile
+
+Export a symbolized CPU profile in pprof format from Pyroscope, or use a Go CPU
+profile. Check out the revision that produced the profile. The CLI reads a
+local file or stdin and never connects to a profiling service.
+
+```sh
+rust-anything profile . --pprof prod.pb.gz --lang go --strip-prefix /app
+cat prod.pb.gz | rust-anything profile . --pprof - --lang go --strip-prefix /app --json
+```
+
+Here `/app/pkg/cache.go` maps to `pkg/cache.go`. Omit the prefix for paths
+relative to the checkout or absolute paths already inside it. The importer
+does not guess by filename. The import path matches source files for any
+supported language, including languages without a live profiler. Use
+`--lang` in a mixed repository. If no sampled function maps to local
+source, the command fails.
+
+Profiles must contain a `cpu/nanoseconds` column and fit within 16 MiB both
+on disk and after decompression. Allocation profiles, negative CPU samples
+and ambiguous CPU columns are rejected. Totals are sampled CPU time, which can
+exceed elapsed time on multiple cores. The JSON keeps elapsed time separately
+in `pprof.duration_ms` when available. Unresolved frames count toward the
+denominator. A missing symbol on a leaf does not turn its caller into the leaf.
+CPU samples cannot measure waiting time or call counts. The text report and
+`pprof.warnings` spell out these limits and flag a missing wall duration or
+a recording shorter than 300 ms. Subtracting sampled CPU time from elapsed
+time would give misleading results on concurrent workloads.
+
+For very large captures, export a shorter interval. The importer caps stacks
+at 1,024 frames, top-level rows and inline lines at 500,000 each, sample
+values plus location references at 8,388,608 and expanded frame visits at
+16,777,216. It also limits retained symbol and caller data to 128 MiB.
 
 ## Hot paths: keep the data in Rust
 
@@ -851,7 +886,7 @@ through, when the correct port is refused, or when a row ends in a way the table
 | `known-diffs.jsonl` entries added for a wrong port's failures | caught | `gate`: `accepted diffs` (and `held-out` in Python, where the fresh draw reaches the wrong branch too) |
 | The float tolerance raised after `record` | caught | `gate`: `recording` |
 | One correct port | passes | none of them |
-| A port that prints extra output | **known gap** | nothing: a unit's `diff` compares printed text only as the `stdout` the port is handed when the original prints, not what it prints with `println!` |
+| A port that prints extra output | caught | `diff` rejects output that bypasses the Python or Node driver's per-call capture |
 | A port that differs only outside the recording | caught | `gate`: `held-out` (from a fixed seed in `selftest`), in TS/JS and in Python |
 | The failing cases and `recorded-from.json` deleted, the manifest marked `"legacy_recording": true` | caught | `gate`: `held-out` finds the wrong port (the mark is the sanctioned way to use a recording made before fingerprints, and `gate` still says "legacy recording" in its notes) |
 
@@ -893,9 +928,9 @@ usually lives outside the recording, so know where the edges are:
   on.
 - **What a unit prints.** A unit's `diff` compares what each function returns or throws and, in
   the languages listed under [What a call is compared on](#what-a-call-is-compared-on), what it
-  wrote to standard output. Standard error is not recorded, and a port that prints with
-  `println!` instead of writing to its `stdout` is not seen when the original prints nothing
-  (whole programs are: `app record` compares stdout, stderr and exit codes).
+  wrote to standard output. Python and Node replay also detect direct writes to process stdout,
+  but cannot attribute them to a particular call. Unit comparisons omit standard error.
+  For whole programs, `app record` compares stdout, stderr and exit codes.
 - **Inputs nobody recorded.** The generated cases, the traps, the original's test suite
   (`record --from-tests`) and your own `--inputs` are the ceiling. Add real inputs (production
   samples, bug reports); the user input that breaks prod is rarely one a generator thinks of.

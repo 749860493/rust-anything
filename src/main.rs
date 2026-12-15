@@ -546,8 +546,8 @@ enum Cmd {
         /// Print the machine-readable report as JSON.
         #[arg(long)]
         json: bool,
-        /// Source language: ts, python, go, java or ruby; detected from the repository when
-        /// omitted. Any other language stops with the profiler to use instead.
+        /// Source language. Live profiling runs ts, python, go, java or ruby. Offline pprof imports
+        /// can match source files for any supported language. Set this explicitly in a mixed repo.
         #[arg(long, value_enum, hide_possible_values = true)]
         lang: Option<rust_anything::lang::Lang>,
         /// Replay the recorded cases through the port in Rust with hotpath
@@ -556,8 +556,14 @@ enum Cmd {
         /// `target/hotpath`; the crate itself is not changed.
         #[arg(long, conflicts_with_all = ["lang", "command"])]
         hotpath: bool,
+        /// Import a symbolized pprof CPU profile from Pyroscope or Go (protobuf, optionally gzip). Use - for stdin.
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["hotpath", "command"])]
+        pprof: Option<PathBuf>,
+        /// Map a profile source directory such as /app to this repository root.
+        #[arg(long, requires = "pprof", conflicts_with_all = ["command", "hotpath"], value_name = "DIR")]
+        strip_prefix: Option<PathBuf>,
         /// The workload, after `--`.
-        #[arg(last = true, required_unless_present = "hotpath")]
+        #[arg(last = true, required_unless_present_any = ["hotpath", "pprof"])]
         command: Vec<String>,
     },
     /// The hot-path loop in one command: profile the workload, bridge the top portable function,
@@ -2927,10 +2933,20 @@ fn run() -> Result<ExitCode> {
             root,
             json,
             lang,
+            pprof,
+            strip_prefix,
             command,
             ..
         } => {
-            let report = rust_anything::profile::profile(&root, &command, lang)?;
+            let report = match pprof {
+                Some(path) => rust_anything::profile::pprof::import(
+                    &root,
+                    &path,
+                    lang,
+                    strip_prefix.as_deref(),
+                )?,
+                None => rust_anything::profile::profile(&root, &command, lang)?,
+            };
             if json {
                 say!("{}", serde_json::to_string_pretty(&report)?);
             } else {
@@ -3091,11 +3107,13 @@ fn run() -> Result<ExitCode> {
         }
         Cmd::Disable { crate_dir, json } => {
             let off = rust_anything::enable::disable(&crate_dir)?;
-            rust_anything::audit::switched(&crate_dir, "disable", &off, None, false, &[]);
+            rust_anything::audit::switched(&crate_dir, "disable", &off, None, false, &off.notes);
             if json {
                 say!("{}", serde_json::to_string_pretty(&off)?);
-            } else if off.files.is_empty() {
+            } else if off.files.is_empty() && off.notes.is_empty() {
                 say!("{} was not on; nothing changed", off.crate_name);
+            } else if off.files.is_empty() {
+                say!("No switch blocks removed for {}", off.crate_name);
             } else {
                 say!(
                     "Off: {} {} in the original again",
@@ -3108,6 +3126,11 @@ fn run() -> Result<ExitCode> {
                 );
                 for f in &off.files {
                     say!("  {}", f.display());
+                }
+            }
+            if !json {
+                for note in &off.notes {
+                    say!("warning: {note}");
                 }
             }
         }

@@ -243,9 +243,16 @@ pub fn sdk_tools() -> Result<(PathBuf, PathBuf)> {
         versions.sort_by(|a, b| a.0.cmp(&b.0));
         versions.pop().map(|(_, p)| p)
     };
-    let d8 = newest(sdk.join("build-tools"), "d8")
-        .context("no d8 in the SDK's build-tools; install build-tools with sdkmanager")?
-        .join("d8");
+    // Windows build-tools ship `d8.bat`, not an executable `d8`.
+    let d8_name = if cfg!(windows) { "d8.bat" } else { "d8" };
+    let d8_dir = newest(sdk.join("build-tools"), d8_name)
+        .or_else(|| newest(sdk.join("build-tools"), "d8"))
+        .context("no d8 in the SDK's build-tools; install build-tools with sdkmanager")?;
+    let d8 = d8_dir.join(if d8_dir.join(d8_name).is_file() {
+        d8_name
+    } else {
+        "d8"
+    });
     let jar = newest(sdk.join("platforms"), "android.jar")
         .context("no android.jar in the SDK's platforms; install a platform with sdkmanager")?
         .join("android.jar");
@@ -254,13 +261,26 @@ pub fn sdk_tools() -> Result<(PathBuf, PathBuf)> {
 
 /// Compiles Java classes (and optionally the original Kotlin fat jar) into one dexed jar ART can
 /// put on its classpath.
-fn package(classes: &[PathBuf], work: &Path) -> Result<PathBuf> {
+fn package(classes_dir: &Path, input_jars: &[PathBuf], work: &Path) -> Result<PathBuf> {
     let (d8, android_jar) = sdk_tools()?;
     let dex = work.join("dex");
     if dex.exists() {
         std::fs::remove_dir_all(&dex)?;
     }
     std::fs::create_dir_all(&dex)?;
+    // Bundle the compiled class tree into one input JAR. Passing every .class path to
+    // d8 can exceed cmd.exe's command-line limit on large Windows projects.
+    let input_jar = work.join("driver-classes.jar");
+    let mut jar = Command::new("jar");
+    jar.arg("cf")
+        .arg(&input_jar)
+        .arg("-C")
+        .arg(classes_dir)
+        .arg(".");
+    tool(&mut jar, "jar (bundle driver classes)")?;
+
+    // Rust's batch-aware command encoding handles .bat paths on Windows, including
+    // paths containing spaces and shell metacharacters.
     let mut cmd = Command::new(&d8);
     cmd.arg("--min-api")
         .arg(crate::android::DEFAULT_API.to_string())
@@ -268,7 +288,8 @@ fn package(classes: &[PathBuf], work: &Path) -> Result<PathBuf> {
         .arg(&android_jar)
         .arg("--output")
         .arg(&dex)
-        .args(classes);
+        .arg(&input_jar)
+        .args(input_jars);
     tool(&mut cmd, "d8 (dex driver)")?;
     let jar = work.join("driver.jar");
     let mut cmd = Command::new("jar");
@@ -348,12 +369,12 @@ pub(crate) fn record_allowing(
     let work = work_dir(crate_dir, "record")?;
     let jar = {
         let _lock = crate::harness_c::driver_lock(crate_dir)?;
-        let classes = if m.language == Lang::Java {
+        let (classes_dir, input_jars) = if m.language == Lang::Java {
             crate::harness_java::android_classes(crate_dir, m, false)?
         } else {
             crate::harness_kotlin::android_classes(crate_dir, m, false)?
         };
-        package(&classes, &work)?
+        package(&classes_dir, &input_jars, &work)?
     };
     let targets = targets(m, &work)?;
     let inputs = work.join("cases.json");
@@ -450,12 +471,12 @@ pub(crate) fn diff_from(
     let work = work_dir(crate_dir, "diff")?;
     let jar = {
         let _lock = crate::harness_c::driver_lock(crate_dir)?;
-        let classes = if m.language == Lang::Java {
+        let (classes_dir, input_jars) = if m.language == Lang::Java {
             crate::harness_java::android_classes(crate_dir, m, true)?
         } else {
             crate::harness_kotlin::android_classes(crate_dir, m, true)?
         };
-        package(&classes, &work)?
+        package(&classes_dir, &input_jars, &work)?
     };
     let targets = targets(m, &work)?;
     let remote_jar = device.push(&jar, "driver.jar")?;

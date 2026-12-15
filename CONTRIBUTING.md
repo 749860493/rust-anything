@@ -157,6 +157,7 @@ container. While you work, and when a port you are making needs a fix in rust-an
     root without an npm install. `cargo test --test cli_help` checks the CLI snapshot itself.
   - `tests/skill.rs`: every command the skill names exists in the CLI, and this guide names every
     file in `tests/`.
+  - `tests/rust_guide.rs`: the Rust error-code explanation works in the CLI and MCP prompts, including caller-domain context, project rules, and invalid arguments.
   - `tests/rules.rs`: `rules --add` appends to `rust/RULES.md` once per rule, a crate folder stands
     for its original's repository, and the agent prompt `go` writes carries the rules.
   - `tests/recording.rs`, `tests/record_cwd.rs` and `tests/record_timeout.rs`: `record` flags a
@@ -238,6 +239,7 @@ container. While you work, and when a port you are making needs a fix in rust-an
   - `tests/unobserved_effects.rs`: exports kept in the original when record cannot observe an
     effect.
   - Unit tests live next to the code.
+  - `tests/rust_guide.rs`: `explain` with a compiler code and a caller domain answers the same on the terminal and in both MCP prompts, and a Rust build keeps the original error.
 - **Fixtures** are small apps under `tests/fixtures/`. The CLI and HTTP fixtures implement the same
   commands and routes in every language (`tcli upper|len|div|words|copy|now`, `/hello`, `/upper`,
   `/div/{a}/{b}`, `/now`), so keep a new one identical in behavior to the others.

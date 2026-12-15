@@ -220,14 +220,11 @@ fn obligations_summaries_list_each_family_and_result_filters_one() {
     let _ = std::fs::remove_dir_all(root);
 }
 
-#[test]
-fn result_pages_a_long_numeric_list_within_the_default_budget() {
+/// Put a known result in the same private cache used by the CLI and MCP.
+fn keep(home: &Path, value: &Value) -> String {
     use sha2::{Digest, Sha256};
-    let home = std::env::temp_dir().join(format!("ra-delivery-numbers-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&home);
-    let numbers: Vec<u64> = (0..2_000).collect();
-    let text = serde_json::to_string(&json!({ "values": numbers })).unwrap();
-    let id: String = Sha256::digest(text.as_bytes())
+    let bytes = serde_json::to_vec(value).unwrap();
+    let id: String = Sha256::digest(&bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
@@ -238,7 +235,16 @@ fn result_pages_a_long_numeric_list_within_the_default_budget() {
     };
     let results = cache.join("rust-anything").join("results");
     std::fs::create_dir_all(&results).unwrap();
-    std::fs::write(results.join(format!("{id}.json")), text).unwrap();
+    std::fs::write(results.join(format!("{id}.json")), bytes).unwrap();
+    id
+}
+
+#[test]
+fn result_pages_a_long_numeric_list_within_the_default_budget() {
+    let home = std::env::temp_dir().join(format!("ra-delivery-numbers-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let numbers: Vec<u64> = (0..2_000).collect();
+    let id = keep(&home, &json!({ "values": numbers }));
     let budget = rust_anything::delivery::DEFAULT_BUDGET_BYTES;
     let mut values = Vec::new();
     let mut offset = 0_u64;
@@ -276,27 +282,13 @@ fn result_pages_a_long_numeric_list_within_the_default_budget() {
 
 #[test]
 fn result_uses_actual_budget_before_outlining_the_first_list_item() {
-    use sha2::{Digest, Sha256};
-
     let home = std::env::temp_dir().join(format!("ra-delivery-row-budget-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
-    let cache = if cfg!(target_os = "macos") {
-        home.join("Library").join("Caches")
-    } else {
-        home.join("cache")
-    };
-    let results = cache.join("rust-anything").join("results");
-    std::fs::create_dir_all(&results).unwrap();
 
     let first = Value::Object((0..100).map(|i| (format!("k{i}"), json!(0))).collect());
     let second = json!({"k": 1});
     let large = json!({"a": "a".repeat(4096), "b": "b".repeat(4096)});
-    let bytes = serde_json::to_vec(&json!({"values": [&first, &second, &large]})).unwrap();
-    let id: String = Sha256::digest(&bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    std::fs::write(results.join(format!("{id}.json")), bytes).unwrap();
+    let id = keep(&home, &json!({"values": [&first, &second, &large]}));
 
     let page = |budget: usize, offset: &str| {
         json_of(
@@ -323,6 +315,40 @@ fn result_uses_actual_budget_before_outlining_the_first_list_item() {
     assert_eq!(outlined["items"][0]["outline"][0]["at"], "/values/2/a");
     assert!(outlined["next_offset"].is_null());
 
+    std::fs::remove_dir_all(&home).unwrap();
+}
+
+#[test]
+fn cli_and_mcp_count_the_filter_when_paging_result() {
+    let home = std::env::temp_dir().join(format!("ra-delivery-filter-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let tag = "é\"".repeat(500);
+    let id = keep(&home, &json!([{"tag": tag}, {}, {"tag": tag}]));
+    let filter = format!("tag={}", serde_json::to_string(&tag).unwrap());
+    for (offset, at) in ["/0", "/2"].into_iter().enumerate() {
+        let page = json_of(cli(&home).args([
+            "result",
+            &id,
+            "--match",
+            &filter,
+            "--offset",
+            &offset.to_string(),
+        ]));
+        let calls = mcp(
+            &home,
+            &[json!({
+                "name": "result",
+                "arguments": { "id": id, "match": {"tag": tag}, "offset": offset }
+            })],
+        );
+        let result = &calls[0]["result"];
+        assert_eq!(result["structuredContent"], page);
+        assert!(result["content"][0]["text"].as_str().unwrap().len() <= BUDGET);
+        assert!(compact(&page) <= BUDGET);
+        assert_eq!(page["items"][0]["at"], at);
+        assert_eq!(page["items"][0]["value"]["tag"], tag);
+        assert_eq!(page["next_offset"], json!((offset == 0).then_some(1)));
+    }
     std::fs::remove_dir_all(&home).unwrap();
 }
 

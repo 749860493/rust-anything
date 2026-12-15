@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- Import symbolized CPU samples from Pyroscope or Go with `profile . --pprof file.pb.gz`.
+  Use `--pprof -` for stdin and `--strip-prefix /app` to map container paths.
+- Generated print-only bindings pass Clippy without an unused mutable map.
+- Java type mapping distinguishes qualified project types from JDK names. Large Kotlin
+  source lists use an argument file on Windows. Android packaging sends a single
+  class archive to the SDK's D8 launcher.
+- PowerShell understands multiline export lists and preserves UTF-16LE on cutover.
+  Go raw strings and C# verbatim strings no longer trigger spurious effects.
+- Class coverage keeps distinct Python input types and dictionary orders, and
+  stops crediting calls that a failed constructor prevented.
+- Coverage accounts for JavaScript BOMs. Python dataclass discovery respects
+  supported source encodings. Filtered `result` pages budget for escaped metadata.
+- Java and Kotlin clock/random scans no longer mistake a project class written with its
+  package in full, such as `com.acme.Random` or `com.acme.Collections.shuffle(xs)`, for the
+  JDK helper of the same name.
+- Python and Node replay now reject direct writes to process stdout that bypass
+  per-call capture, including Rust `println!` and module startup output.
+- On Windows, the Python `selftest` subprocess examples now use UTF-8 and LF so
+  both reach the intended `runtime` and `spawns` checks.
+
 ## 6.1.0 (2026-12-14)
 
 - `rust-anything explain rust E0382` suggests what to test when fixing a moved value.
