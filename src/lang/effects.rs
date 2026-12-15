@@ -1390,6 +1390,12 @@ fn call_args(rest: &str) -> Option<&str> {
     rest.trim_start_matches([' ', '\t']).strip_prefix('(')
 }
 
+/// Kotlin's range operator starts a new expression even without a space
+/// before the upper bound (`0..Random.nextInt(6)`).
+fn ends_with_member_dot(lang: Lang, before: &str) -> bool {
+    before.ends_with('.') && !(lang == Lang::Kotlin && before.ends_with(".."))
+}
+
 /// Positions of `needle` in `hay` that do not continue a longer name before them, nor, for a
 /// method name such as `.sample` or a Ruby member call (`Time.current`), after them
 /// (`.sample_rate`, `Time.current_offset`). A needle ending in `(` also matches spaces or tabs
@@ -1454,7 +1460,7 @@ fn find_all_in_prefix<'a>(
             let powershell_cmdlet_for_match = powershell_cmdlet && !is_inside_braced_var;
             let continues = (before.is_some_and(|c| {
                 (is_ident(first) && (is_ident(c) || (powershell_cmdlet_for_match && c == '-')))
-                    || c == '.'
+                    || ends_with_member_dot(lang, &hay[..i])
             }) && !spread
                 && !kernel
                 || after_member_operator(lang, &hay[..i]))
@@ -1628,10 +1634,7 @@ fn after_jvm_package(lang: Lang, before: &str, needle: &str) -> bool {
         && JVM_PACKAGES.iter().any(|(class, package)| {
             needle.starts_with(class)
                 && before.strip_suffix(package).is_some_and(|head| {
-                    !head
-                        .chars()
-                        .next_back()
-                        .is_some_and(|c| is_ident(c) || c == '.')
+                    !head.ends_with(is_ident) && !ends_with_member_dot(lang, head)
                 })
         })
 }
@@ -2379,14 +2382,15 @@ fn squeeze_static_members(s: &str) -> String {
 
 /// Match a qualified JVM name across whitespace and blanked comments. Record
 /// where each physical line starts in the joined text, even for blank lines.
-fn squeeze_jvm_dots(mut s: &str) -> (String, Vec<usize>) {
+fn squeeze_jvm_dots(lang: Lang, mut s: &str) -> (String, Vec<usize>) {
     let mut out = String::with_capacity(s.len());
     let mut starts = vec![0];
     while let Some(at) = s.find(char::is_whitespace) {
         out.push_str(&s[..at]);
         let tail = s[at..].trim_start();
         let gap = &s[at..s.len() - tail.len()];
-        let join = out.ends_with('.') || tail.starts_with('.');
+        let join = ends_with_member_dot(lang, &out)
+            || (tail.starts_with('.') && !(lang == Lang::Kotlin && tail.starts_with("..")));
         for (i, _) in gap.match_indices('\n') {
             starts.push(out.len() + if join { 0 } else { i + 1 });
         }
@@ -2573,7 +2577,7 @@ fn check_effects(
         squeezed = squeeze_static_members(&lower_hay);
         &squeezed
     } else if matches!(lang, Lang::Java | Lang::Kotlin) {
-        squeezed = squeeze_jvm_dots(&code).0;
+        squeezed = squeeze_jvm_dots(lang, &code).0;
         &squeezed
     } else {
         &code
@@ -2727,7 +2731,7 @@ pub fn scan_risks(lang: Lang, source: &str, facts: &mut crate::ts::scan::FileFac
         (clock_and_random(lang), Risk::ClockAndRandom),
     ];
     if matches!(lang, Lang::Java | Lang::Kotlin) {
-        let (code, starts) = squeeze_jvm_dots(&code);
+        let (code, starts) = squeeze_jvm_dots(lang, &code);
         for (needles, risk) in lists {
             for needle in needles {
                 // A full name and its short form denote one call. Attribute
@@ -6355,6 +6359,38 @@ end
     }
 
     #[test]
+    fn kotlin_range_bounds_preserve_randomness_and_class_lines() {
+        use crate::risks::Risk;
+
+        for (bound, line) in [
+            ("0 ..\n    kotlin.random.Random.nextInt(6)", 2),
+            ("0..kotlin.random.Random.nextInt(6)", 1),
+            ("0..<kotlin.random.Random.nextInt(6)", 1),
+            ("0..Random.nextInt(6)", 1),
+            ("0..kotlin.random.Random(42).nextInt(6)", 1),
+            (
+                "0 ..<\n kotlin\n .random. /* note */\n Random.nextInt(6)",
+                4,
+            ),
+            ("0..kotlin\r\n.random.\n\n Random.nextInt(6)", 4),
+        ] {
+            let code = format!("fun roll(): IntRange = {bound}");
+            assert!(
+                reason(Lang::Kotlin, &[], &code)
+                    .is_some_and(|why| why.contains("clock or randomness")),
+                "{code}"
+            );
+            let mut facts = crate::ts::scan::FileFacts::default();
+            scan_risks(Lang::Kotlin, &code, &mut facts);
+            assert_eq!(
+                facts.risks.get(&Risk::ClockAndRandom),
+                Some(&vec![line]),
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
     fn multiline_jvm_randomness_preserves_package_boundaries_and_source_lines() {
         use crate::risks::Risk;
 
@@ -6417,6 +6453,11 @@ end
             (Lang::Kotlin, "com.acme.\n ThreadLocalRandom.current()"),
             (Lang::Kotlin, "com.acme.\n kotlin.random.Random(42)"),
             (Lang::Kotlin, "com.acme.kotlin.random.Random(42)"),
+            (
+                Lang::Kotlin,
+                "0..com.acme.\n kotlin.random.Random.nextInt(6)",
+            ),
+            (Lang::Kotlin, "0..<com.acme.Random.nextInt(6)"),
             (Lang::Kotlin, "com.acme.java.util.Random()"),
         ] {
             assert_eq!(reason(lang, &[], code), None, "{lang:?}: {code}");

@@ -63,12 +63,20 @@ pub struct Hot {
     /// through the functions it calls. `go` passes over a function that mostly waits.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub child_pct: Option<f64>,
+    /// The profile cannot separate this caller's work from work done in a pool or thread.
+    /// Keep this decision separate from the measured waiting time.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub profile_separately: bool,
 }
 
 impl Hot {
     /// Most of its time goes to waiting on child processes: the same work in Rust still waits.
     pub fn mostly_waits(&self) -> bool {
         self.child_pct.is_some_and(|p| p >= 50.0)
+    }
+
+    pub(crate) fn defer_port(&self) -> bool {
+        self.mostly_waits() || self.profile_separately
     }
 }
 
@@ -1030,10 +1038,13 @@ else:
 const PSTATS_PY: &str = r#"
 import json, os, pstats, sys, sysconfig
 stats = pstats.Stats(sys.argv[1]).stats
+workload_root = sys.argv[3]
 stdlib = os.path.normcase(os.path.realpath(sysconfig.get_paths()["stdlib"]))
 def in_stdlib(file):
     if file[:1] in ("", "<", "~"):
         return False
+    if not os.path.isabs(file):
+        file = os.path.join(workload_root, file)
     real = os.path.normcase(os.path.realpath(file))
     try:
         if os.path.commonpath([real, stdlib]) != stdlib:
@@ -1086,7 +1097,8 @@ fn python(root: &Path, command: &[String], work: &Path, rerun: &str) -> Result<W
             .stdout(std::io::stderr())
             .arg(&script)
             .arg(&stats)
-            .arg(&json),
+            .arg(&json)
+            .arg(root),
         crate::process::TESTS,
     )?;
     if !status.success() {
@@ -2193,11 +2205,19 @@ fn report(
             .or_else(|| exports.iter().find(|(f, _)| f.name == name))
             .cloned()
     };
-    let repo_self: f64 = functions
-        .iter()
-        .filter(|(k, _)| in_repo(root, &k.0))
-        .map(|(_, a)| a.self_ms)
-        .sum();
+    // HashMap iteration changes between imports. Add the smallest terms first
+    // so the last bit of a reported percentage is reproducible too.
+    fn sum_ms(values: impl Iterator<Item = f64>) -> f64 {
+        let mut sorted: Vec<_> = values.filter(|v| *v != 0.0).collect();
+        sorted.sort_unstable_by(f64::total_cmp);
+        sorted.into_iter().sum()
+    }
+    let repo_self = sum_ms(
+        functions
+            .iter()
+            .filter(|(k, _)| in_repo(root, &k.0))
+            .map(|(_, a)| a.self_ms),
+    );
     let mut calls_in: HashMap<&str, Vec<SpawnCall>> = HashMap::new();
     let mut child_processes: Vec<ChildProcess> = functions
         .iter()
@@ -2223,7 +2243,7 @@ fn report(
     });
     // Every wait counts once, at the frame that starts it, so the parts add up to the whole.
     let child_pct = if total_ms > 0.0 {
-        (100.0 * (unowned_ms + functions.values().map(|a| a.spawn_ms).sum::<f64>()) / total_ms)
+        (100.0 * (unowned_ms + sum_ms(functions.values().map(|a| a.spawn_ms))) / total_ms)
             .min(100.0)
     } else {
         0.0
@@ -2261,6 +2281,7 @@ fn report(
             let child_pct = (a.total_ms > 0.0 && (a.waits_ms + a.blocked_ms) / a.total_ms >= 0.01)
                 .then(|| (100.0 * (a.waits_ms + a.blocked_ms) / a.total_ms).min(100.0));
             let handed_off = a.hands_off && a.self_ms < 0.5 * a.total_ms;
+            let mut profile_separately = false;
             let mut batch_spec = None;
             let port_it = |u: &str| {
                 let bridge = format!(
@@ -2298,10 +2319,12 @@ fn report(
                 _ if a.uncertain_pool_ms > 0.0
                     && a.waits_ms + a.blocked_ms + a.uncertain_pool_ms >= 0.5 * a.total_ms =>
                 {
+                    profile_separately = true;
                     "Several callers share Pool.map. cProfile combines their input preparation and worker waits. \
                      Profile this caller separately before deciding what to port.".into()
                 }
                 _ if handed_off => {
+                    profile_separately = true;
                     "Hot, but most of its time is spent handing work to threads or a pool, and what runs there is not in \
                      this profile: profile the workers (a run of the function they call), or port what they call."
                         .into()
@@ -2357,6 +2380,7 @@ fn report(
                 params,
                 batch: batch_spec,
                 child_pct,
+                profile_separately,
                 unit: unit.map(|(u, _)| u),
                 exported: export.is_some(),
                 name,
@@ -2380,7 +2404,9 @@ fn report(
     });
     let compiled = compiled_in(root, lang);
     for h in &mut hot {
-        if let Some(advice) = compiled_advice(root, h, &compiled) {
+        if !h.profile_separately
+            && let Some(advice) = compiled_advice(root, h, &compiled)
+        {
             h.advice = advice;
         }
     }
@@ -2935,6 +2961,7 @@ mod tests {
             params: vec!["x".into()],
             batch: None,
             child_pct: None,
+            profile_separately: false,
         };
         let own = compiled_advice(&root, &hot("step", 3), &compiled).unwrap();
         assert!(
@@ -3817,12 +3844,15 @@ mod tests {
         let probe = r#"
 import json, ntpath, os, pstats, sys, sysconfig, types
 converter = sys.argv[1]
-sys.argv = ["converter", "", os.devnull]
+sys.argv = ["converter", "", os.devnull, r"D:\checkout"]
 pstats.Stats = lambda _: types.SimpleNamespace(stats={})
 sysconfig.get_paths = lambda: {"stdlib": r"C:\Python\Lib"}
 os.path, os.sep = ntpath, ntpath.sep
-ntpath.realpath = lambda path: path
+# The CLI was launched inside the stdlib but the workload ran in D:\checkout.
+ntpath.realpath = lambda path: ntpath.join(r"C:\Python\Lib", path)
 exec(converter)
+assert not in_stdlib(r"multiprocessing\pool.py")
+assert in_stdlib(r"C:\Python\Lib\multiprocessing\pool.py")
 assert in_stdlib(r"c:\python\LIB\subprocess.py")
 assert not in_stdlib(r"C:\Python\Lib\SITE-PACKAGES\queue.py")
 assert not in_stdlib(r"C:\Python\Lib\Dist-Packages\threading.py")
@@ -3899,8 +3929,38 @@ assert not in_stdlib(r"D:\Python\Lib\subprocess.py")
         );
         assert_eq!(r.hot[0].name, "large");
         assert!(r.hot[0].mostly_waits());
+        assert!(!r.hot[0].profile_separately);
         assert_eq!(r.hot[1].child_pct, None);
+        assert!(!r.hot[1].mostly_waits());
+        assert!(r.hot[1].profile_separately);
         assert!(r.hot[1].advice.contains("Profile this caller separately"));
+    }
+
+    #[test]
+    fn pool_uncertainty_defers_only_if_it_can_change_the_majority() {
+        for (uncertain_pool_ms, defer) in [(9., false), (10., true), (60., true)] {
+            let functions = HashMap::from([(
+                ("lib.py".into(), "dispatch".into(), 1),
+                Acc {
+                    total_ms: 100.,
+                    blocked_ms: 40.,
+                    uncertain_pool_ms,
+                    ..Default::default()
+                },
+            )]);
+            let r = report(
+                Path::new("/nonexistent-rust-anything"),
+                Lang::Python,
+                &["python3".into()],
+                functions,
+                0.,
+                160.,
+            );
+            let h = &r.hot[0];
+            assert_eq!(h.child_pct, Some(40.));
+            assert_eq!(h.advice.contains("Profile this caller separately"), defer);
+            assert_eq!(h.defer_port(), defer);
+        }
     }
 
     #[test]
@@ -4743,6 +4803,7 @@ assert not in_stdlib(r"D:\Python\Lib\subprocess.py")
             params: Vec::new(),
             batch: None,
             child_pct: None,
+            profile_separately: false,
         };
         let mut unowned = hot("external.ts", "external", 2, "Unowned advice.");
         unowned.unit = None;

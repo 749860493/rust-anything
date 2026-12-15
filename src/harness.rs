@@ -334,12 +334,71 @@ pub struct RecordOptions<'a> {
     pub sandbox: bool,
 }
 
+#[derive(Default)]
+pub(crate) struct PythonTypeFile {
+    types: Vec<LocalType>,
+    // Local spelling -> (sibling source, class name in that source).
+    imports: BTreeMap<String, (PathBuf, String)>,
+}
+
+/// Resolve explicit module-level imports against the sibling files already
+/// considered for discovery. A local function import or a string containing
+/// an import must not change the module's annotations.
+fn python_dataclass_imports(path: &Path, source: &str) -> BTreeMap<String, (PathBuf, String)> {
+    use crate::lang::syntax::{named_children, parse, text};
+
+    let mut imports = BTreeMap::new();
+    if !source.contains("from") {
+        return imports;
+    }
+    let Some(tree) = parse(&tree_sitter_python::LANGUAGE.into(), source) else {
+        return imports;
+    };
+    for statement in named_children(tree.root_node()) {
+        if statement.kind() != "import_from_statement" {
+            continue;
+        }
+        let Some(module) = statement.child_by_field_name("module_name") else {
+            continue;
+        };
+        let module = text(module, source);
+        let sibling = match module.rsplit_once('.') {
+            None => module,
+            Some(("", name)) => name,
+            // An absolute package import must point at this same directory.
+            Some((package, name))
+                if !package.starts_with('.')
+                    && path
+                        .parent()
+                        .is_some_and(|dir| dir.ends_with(package.replace('.', "/"))) =>
+            {
+                name
+            }
+            _ => continue,
+        };
+        if sibling.is_empty() {
+            continue;
+        }
+        let sibling = path.with_file_name(format!("{sibling}.py"));
+        let mut cursor = statement.walk();
+        for binding in statement.children_by_field_name("name", &mut cursor) {
+            let name = binding.child_by_field_name("name").unwrap_or(binding);
+            let local = binding.child_by_field_name("alias").unwrap_or(name);
+            imports.insert(
+                text(local, source).to_owned(),
+                (sibling.clone(), text(name, source).to_owned()),
+            );
+        }
+    }
+    imports
+}
+
 /// The dataclasses a Python file can take: its own and its package's, so a type imported from
 /// a sibling module (`from .models import Limits`) is found too.
 pub(crate) fn python_types_cached(
     root: &Path,
     file: &str,
-    cache: &mut BTreeMap<PathBuf, Vec<LocalType>>,
+    cache: &mut BTreeMap<PathBuf, PythonTypeFile>,
 ) -> Result<Vec<LocalType>> {
     /// The encoding a PEP 263 cookie names on one line, if it names one.
     fn cookie(line: &[u8]) -> Option<&str> {
@@ -516,34 +575,55 @@ pub(crate) fn python_types_cached(
         siblings.sort();
         files.extend(siblings);
     }
-    // Files in the same package share siblings. Decode and parse each path once per
-    // pass (including invalid encodings), keeping the current file first for each scope.
-    let mut types = Vec::new();
-    for (index, path) in files.into_iter().enumerate() {
-        let local = match cache.entry(path) {
-            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::btree_map::Entry::Vacant(entry) => {
-                let path = entry.key();
-                let bytes = match std::fs::read(path) {
-                    Ok(bytes) => bytes,
-                    Err(e) if index > 0 || e.kind() == std::io::ErrorKind::NotFound => continue,
-                    Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
-                };
-                let parsed = match source(&bytes) {
-                    Some(text) => crate::lang::python::dataclass_types(&text),
-                    None => {
-                        eprintln!(
-                            "warning: skipped Python dataclasses in {}: invalid or unsupported source encoding. \
-                             Check the coding cookie or provide a UTF-8 source.",
-                            path.strip_prefix(root).unwrap_or(path).display()
-                        );
-                        Vec::new()
-                    }
-                };
-                entry.insert(parsed)
+    // Cache the declarations and bindings separately. A file first encountered
+    // as a sibling may itself be a later export's primary file.
+    for (index, path) in files.iter().enumerate() {
+        if cache.contains_key(path) {
+            continue;
+        }
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(e) if index > 0 || e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+        };
+        let parsed = match source(&bytes) {
+            Some(text) => PythonTypeFile {
+                types: crate::lang::python::dataclass_types(&text),
+                imports: python_dataclass_imports(path, &text),
+            },
+            None => {
+                eprintln!(
+                    "warning: skipped Python dataclasses in {}: invalid or unsupported source encoding. \
+                     Check the coding cookie or provide a UTF-8 source.",
+                    path.strip_prefix(root).unwrap_or(path).display()
+                );
+                PythonTypeFile::default()
             }
         };
-        types.extend_from_slice(local);
+        cache.insert(path.clone(), parsed);
+    }
+
+    // shape::resolve uses the first matching name. Prefer local declarations,
+    // then the precise imported class, then the existing sorted sibling fallback.
+    let mut types = Vec::new();
+    if let Some(primary) = cache.get(&files[0]) {
+        types.extend_from_slice(&primary.types);
+        for (local, (path, original)) in &primary.imports {
+            if let Some(module) = cache.get(path)
+                && let Some(ty) = module.types.iter().find(|ty| &ty.name == original)
+            {
+                // An alias changes the type hint, but the driver still needs
+                // the original class name in the serialized $object marker.
+                let mut imported = ty.clone();
+                imported.name.clone_from(local);
+                types.push(imported);
+            }
+        }
+    }
+    for path in &files[1..] {
+        if let Some(module) = cache.get(path) {
+            types.extend_from_slice(&module.types);
+        }
     }
     Ok(types)
 }
@@ -8186,6 +8266,52 @@ assert(enc(o).count === 1 && reads === 4, 'answers still read getters')
         assert_eq!(b[1].name, "First");
         assert_eq!(b.len(), 2);
         assert_eq!(python_types(root, "b.py")[2].name, "Last");
+    }
+
+    #[test]
+    fn python_types_bind_the_imported_class_with_its_local_spelling() {
+        let dir = Scratch(crate::app::temp_dir("python-types-imports").unwrap());
+        let pkg = dir.path().join("pkg");
+        std::fs::create_dir(&pkg).unwrap();
+        std::fs::write(pkg.join("__init__.py"), "").unwrap();
+        std::fs::write(
+            pkg.join("a_other.py"),
+            "@dataclass\nclass Limits:\n    label: str\n@dataclass\nclass Extra:\n    label: str\n",
+        )
+        .unwrap();
+        std::fs::write(
+            pkg.join("z_limits.py"),
+            "@dataclass\nclass Limits:\n    low: int\n",
+        )
+        .unwrap();
+        std::fs::write(
+            pkg.join("counter.py"),
+            r#"from .z_limits import (
+    Limits,
+    Limits as Amount,
+)
+from pkg.z_limits import Limits as Bound
+@dataclass
+class Limits:
+    active: bool
+def unrelated():
+    from .a_other import Limits as Amount
+"#,
+        )
+        .unwrap();
+        let mut cache = BTreeMap::new();
+        // Resolve counter.py after the cache was populated from a different file.
+        python_types_cached(dir.path(), "pkg/a_other.py", &mut cache).unwrap();
+        let types = python_types_cached(dir.path(), "pkg/counter.py", &mut cache).unwrap();
+        let sample = |name| shaped(&shape::parse(name), &types, &mut Rng::new(7), 0);
+        assert!(sample("Limits")["attrs"]["active"].is_boolean());
+        assert!(sample("Extra")["attrs"]["label"].is_string());
+        for alias in ["Amount", "Bound"] {
+            let arg = sample(alias);
+            assert_eq!(arg["$object"], "Limits");
+            assert!(arg["attrs"]["low"].is_i64(), "{arg}");
+            assert!(arg["attrs"].get("label").is_none());
+        }
     }
 
     #[test]

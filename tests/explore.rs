@@ -471,23 +471,78 @@ fn python_explores_real_dataclasses_in_constructors_and_methods() {
         return;
     }
     let source = "\
-from limits import Limits
+from z_limits import Limits, Limits as Increment
 
 
 class Counter:
     def __init__(self, initial: Limits) -> None:
         self._value = initial.low
 
-    def add(self, amount: Limits) -> int:
+    def add(self, amount: Increment) -> int:
         self._value += amount.low
         return self._value
 ";
     let p = project("py-dataclass", "counter.py", source, None, Lang::Python);
     std::fs::write(
-        p.root.join("limits.py"),
+        p.root.join("a_other.py"),
+        "from dataclasses import dataclass\n@dataclass\nclass Limits:\n    label: str\n",
+    )
+    .unwrap();
+    std::fs::write(
+        p.root.join("z_limits.py"),
         b"# coding: latin-1\n# Caf\xe9\nfrom dataclasses import dataclass\n@dataclass\nclass Limits:\n    low: int\n",
     )
     .unwrap();
+    // The lexically first sibling has the wrong shape. Exercise both the
+    // random recorder and the bounded state explorer against real Python.
+    record(&p, 0);
+    // args_for deliberately supplies unrelated JSON for 15% of structured
+    // arguments. Those must reach AttributeError. A wrongly resolved Limits
+    // object is never a negative probe, even if the constructor rejected it.
+    let valid = |arg: &serde_json::Value| {
+        if arg.get("$object").is_none() {
+            assert!(arg.get("attrs").is_none(), "{arg}");
+            return false;
+        }
+        assert_eq!(arg["$object"], "Limits");
+        assert!(arg["attrs"]["low"].is_i64(), "{arg}");
+        assert_eq!(arg["attrs"].as_object().unwrap().len(), 1, "{arg}");
+        true
+    };
+    let mut constructors = [0, 0];
+    let mut additions = [0, 0];
+    for case in lines(&p) {
+        let results = case["results"].as_array().unwrap();
+        let calls = case["calls"].as_array().unwrap();
+        let constructed = valid(&case["ctor"][0]);
+        constructors[usize::from(constructed)] += 1;
+        assert_eq!(results.len(), if constructed { 1 + calls.len() } else { 1 });
+        for (index, result) in results.iter().enumerate() {
+            let expected_ok = if index == 0 {
+                constructed
+            } else {
+                let typed = valid(&calls[index - 1]["args"][0]);
+                additions[usize::from(typed)] += 1;
+                typed
+            };
+            if expected_ok {
+                assert!(result.get("ok").is_some(), "{case}");
+            } else {
+                assert!(
+                    result["error"]
+                        .as_str()
+                        .is_some_and(|e| e.starts_with("AttributeError:")),
+                    "{case}"
+                );
+            }
+        }
+    }
+    for [probes, typed] in [constructors, additions] {
+        assert!(
+            probes > 0 && typed > probes,
+            "typed={typed}, probes={probes}"
+        );
+    }
     let manifest = bridge::Manifest::load(&p.crate_dir).unwrap();
     let graphs = explore::run_original(
         &RecordOptions {

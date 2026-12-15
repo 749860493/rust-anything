@@ -173,14 +173,24 @@ fn local(root: &Path, file: &str, prefix: Option<&Path>, lang: Lang) -> Option<S
         return None;
     }
     let decoded = crate::walk::file_url_path(file, prefix.unwrap_or(root));
-    let clean = decoded.as_deref().unwrap_or(file).replace('\\', "/");
-    if clean.starts_with("//") || !safe_label(&clean) {
+    let raw = decoded.as_deref().unwrap_or(file);
+    // A drive prefix identifies Windows separators even on a Unix checkout.
+    // Without one, a backslash may be a literal byte in a Unix filename.
+    if raw.starts_with("//") || raw.starts_with(r"\\") || !safe_label(raw) {
         return None;
     }
+    let normalize = |s: &str| {
+        if cfg!(windows) || crate::walk::has_drive(s) {
+            s.replace('\\', "/")
+        } else {
+            s.to_owned()
+        }
+    };
+    let clean = normalize(raw);
     let path = Path::new(&clean);
-    let normalized = prefix.map(|base| base.to_string_lossy().replace('\\', "/"));
-    let relative = match normalized.as_deref() {
-        Some(base) => path.strip_prefix(base).ok()?,
+    let relative = match prefix {
+        Some(base) => path.strip_prefix(normalize(base.to_str()?)).ok()?,
+        None if cfg!(unix) && crate::walk::has_drive(raw) => return None,
         None => path,
     };
     if relative
@@ -199,8 +209,14 @@ fn local(root: &Path, file: &str, prefix: Option<&Path>, lang: Lang) -> Option<S
     {
         return None;
     }
-    let key = target.strip_prefix(root).ok()?.to_str()?.replace('\\', "/");
-    if !safe_label(&key)
+    let key = target.strip_prefix(root).ok()?.to_str()?;
+    #[cfg(windows)]
+    let key = key.replace('\\', "/");
+    #[cfg(windows)]
+    let key = key.as_str();
+    if !safe_label(key)
+        || key.starts_with(['<', '~'])
+        || key.contains(':')
         || key.split('/').any(|p| {
             matches!(
                 p,
@@ -216,7 +232,7 @@ fn local(root: &Path, file: &str, prefix: Option<&Path>, lang: Lang) -> Option<S
     {
         return None;
     }
-    super::relative(root, &key)
+    Some(key.to_owned())
 }
 
 fn imported(root: &Path, p: Profile, lang: Lang, prefix: Option<&Path>) -> Result<Report> {
@@ -559,6 +575,98 @@ mod tests {
             }
             assert_eq!(json["pprof"]["duration_ms"].is_null(), missing);
             assert_eq!(text.contains("Recorded wall duration"), !missing);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_backslashes_are_not_directory_separators() {
+        let temp = super::super::work_dir().unwrap();
+        let root = temp.path().canonical().unwrap();
+        std::fs::create_dir(root.join("src")).unwrap();
+        std::fs::write(root.join("src/calc.py"), "def wrong(): pass").unwrap();
+        let lookup = |s: &str, prefix: &str| local(&root, s, Some(Path::new(prefix)), Lang::Python);
+        let literal = r"src\calc.py";
+        assert_eq!(lookup(r"/app/src\calc.py", "/app"), None);
+        std::fs::write(root.join(literal), "def step(x): return x").unwrap();
+        std::os::unix::fs::symlink(root.join(literal), root.join("alias.py")).unwrap();
+        for path in [
+            r"/app/src\calc.py",
+            "file:///app/src%5Ccalc.py",
+            "/app/alias.py",
+        ] {
+            assert_eq!(lookup(path, "/app").as_deref(), Some(literal));
+        }
+        assert_eq!(
+            lookup(r"C:\app\src\calc.py", r"C:\app").as_deref(),
+            Some("src/calc.py")
+        );
+        assert_eq!(
+            lookup(r"/my\app/src\calc.py", r"/my\app").as_deref(),
+            Some(literal)
+        );
+        assert_eq!(lookup(r"/my\app/src\calc.py", "/my/app"), None);
+        let mut p = fixture();
+        p.strings[7] = r"/app/src\calc.py".into();
+        let result = imported(&root, p, Lang::Python, Some(Path::new("/app"))).unwrap();
+        assert_eq!(result.hot[0].file, literal);
+    }
+
+    #[test]
+    fn fractional_cpu_shares_are_reproducible_across_map_seeds_and_encodings() {
+        let mut p = fixture();
+        p.samples.clear();
+        p.functions.clear();
+        p.locations.clear();
+        for id in 1..=3 {
+            p.functions.push(Function {
+                id,
+                name: 5,
+                filename: 7,
+                start: id as i64,
+            });
+            p.locations.push(Location {
+                id,
+                lines: vec![Line {
+                    function: id,
+                    line: id as i64,
+                }],
+            });
+            p.samples.push(Sample {
+                locations: vec![id],
+                values: vec![1, id as i64 * 100_000],
+            });
+        }
+        // Keep 0.4 ms outside the repo so clamping to 100% cannot hide a rounding error.
+        p.locations.push(Location {
+            id: 4,
+            lines: Vec::new(),
+        });
+        p.samples.push(Sample {
+            locations: vec![4],
+            values: vec![1, 400_000],
+        });
+        let raw = p.encode_to_vec();
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(&raw).unwrap();
+        let gzip = encoder.finish().unwrap();
+        let temp = super::super::work_dir().unwrap();
+        let root = temp.path().canonical().unwrap();
+        std::fs::write(root.join("calc.py"), "def run(): pass").unwrap();
+        let json = |data: &[u8]| {
+            let r = imported(
+                &root,
+                read(data).unwrap(),
+                Lang::Python,
+                Some(Path::new("/app")),
+            )
+            .unwrap();
+            assert!((r.repo_pct - 60.).abs() < 1e-10);
+            serde_json::to_string(&r).unwrap()
+        };
+        let first = json(&raw);
+        for _ in 0..12 {
+            assert_eq!(json(&gzip), first);
         }
     }
 

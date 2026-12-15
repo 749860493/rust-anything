@@ -692,3 +692,61 @@ fn pprof_import_refuses_a_workload_and_never_executes_its_arguments() {
         );
     }
 }
+
+#[test]
+fn pprof_import_matches_gzip_file_and_raw_stdin() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let temp = TempDir::new("pprof-import");
+    std::fs::write(temp.path().join("calc.py"), "def run(): return 1\n").unwrap();
+    // Minimal pprof wire fixture independent of the importer's Rust schema.
+    // One cpu/nanoseconds sample, 1,000,000 ns at location 1, function 1.
+    let raw = [
+        &b"\x0a\x04\x08\x01\x10\x02"[..],
+        b"\x12\x08\x0a\x01\x01\x12\x03\xc0\x84\x3d",
+        b"\x22\x08\x08\x01\x22\x04\x08\x01\x10\x01",
+        b"\x2a\x08\x08\x01\x10\x03\x20\x04\x28\x01",
+        b"\x32\x00\x32\x03cpu\x32\x0bnanoseconds\x32\x03run\x32\x0c/app/calc.py",
+    ]
+    .concat();
+    let path = temp.path().join("capture.pb.gz");
+    let mut gz = flate2::write::GzEncoder::new(
+        std::fs::File::create(&path).unwrap(),
+        flate2::Compression::fast(),
+    );
+    gz.write_all(&raw).unwrap();
+    gz.finish().unwrap();
+
+    let import = |input: &Path| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_rust-anything"))
+            .arg("profile")
+            .arg(temp.path())
+            .args([
+                "--lang",
+                "python",
+                "--json",
+                "--strip-prefix",
+                "/app",
+                "--pprof",
+            ])
+            .arg(input)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        if input == Path::new("-") {
+            child.stdin.take().unwrap().write_all(&raw).unwrap();
+        }
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let report = import(&path);
+    assert_eq!(report, import(Path::new("-")));
+    assert_eq!(report["hot"][0]["file"], "calc.py");
+    assert_eq!(report["hot"][0]["name"], "run");
+    assert_eq!(report["total_ms"], 1.0);
+    assert_eq!(report["repo_pct"], 100.0);
+}
