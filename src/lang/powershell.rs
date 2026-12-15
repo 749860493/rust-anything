@@ -738,27 +738,122 @@ fn dedent(text: &str, column: usize) -> String {
 }
 
 /// The names after `-Function` (or in the first position) of `Export-ModuleMember`'s arguments:
-/// a word that starts with `-` after a space is the next parameter, unless a comma comes before it.
+/// a word that starts with `-` outside an array is the next parameter (supporting `-Function:Val`
+/// colon syntax), unless a comma comes before it.
 fn function_list(arguments: &str) -> Vec<String> {
     let mut param = "-function".to_string();
     let mut list = Vec::new();
-    let mut continues = false;
-    for word in arguments.split_whitespace() {
-        if word.starts_with('-') && !continues {
-            param = word.to_ascii_lowercase();
-            continue;
+    let (bytes, mut i, mut depth, mut after_comma) = (arguments.as_bytes(), 0, 0usize, false);
+    let next_is_comma = |mut k: usize| {
+        while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+            k += 1;
         }
-        continues = word.ends_with(',');
-        if param.starts_with("-f") {
-            list.extend(
-                word.split(',')
-                    .map(|w| w.trim().trim_matches(['\'', '"', '@', '(', ')']))
-                    .filter(|w| !w.is_empty())
-                    .map(str::to_string),
-            );
-        }
-        if !continues {
-            param = "-cmdlet".into();
+        bytes.get(k) == Some(&b',')
+    };
+    while i < bytes.len() {
+        match bytes[i] {
+            b' ' | b'\t' | b'\r' | b'\n' => i += 1,
+            b'#' => {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'<' if bytes.get(i + 1) == Some(&b'#') => {
+                i += 2;
+                while i < bytes.len() {
+                    if bytes[i] == b'#' && bytes.get(i + 1) == Some(&b'>') {
+                        i += 2;
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            b'`' if matches!(bytes.get(i + 1), Some(b'\r' | b'\n')) => i += 1,
+            b',' => {
+                after_comma = true;
+                i += 1;
+            }
+            b'@' if bytes.get(i + 1) == Some(&b'(') => {
+                depth += 1;
+                after_comma = false;
+                i += 2;
+            }
+            b'(' => {
+                depth += 1;
+                after_comma = false;
+                i += 1;
+            }
+            b')' => {
+                depth = depth.saturating_sub(1);
+                after_comma = false;
+                i += 1;
+                if depth == 0 && !next_is_comma(i) {
+                    param = "-cmdlet".into();
+                }
+            }
+            b'-' if depth == 0 && !after_comma => {
+                let start = i;
+                while i < bytes.len()
+                    && !matches!(
+                        bytes[i],
+                        b' ' | b'\t' | b'\r' | b'\n' | b':' | b',' | b'(' | b')'
+                    )
+                {
+                    i += 1;
+                }
+                param = arguments[start..i].to_ascii_lowercase();
+                if bytes.get(i) == Some(&b':') {
+                    i += 1;
+                }
+            }
+            q @ (b'\'' | b'"') => {
+                let start = i + 1;
+                i = start;
+                while i < bytes.len() {
+                    if bytes[i] == q && bytes.get(i + 1) == Some(&q) {
+                        i += 2;
+                        continue;
+                    }
+                    if bytes[i] == q {
+                        break;
+                    }
+                    i += if q == b'"' && bytes[i] == b'`' && i + 1 < bytes.len() {
+                        2
+                    } else {
+                        1
+                    };
+                }
+                let raw = arguments[start..i].trim();
+                let word = if q == b'\'' {
+                    raw.replace("''", "'")
+                } else {
+                    raw.replace("\"\"", "\"")
+                };
+                if param.starts_with("-f") && !word.is_empty() {
+                    list.push(word);
+                }
+                i = (i + 1).min(bytes.len());
+                after_comma = false;
+                if depth == 0 && !next_is_comma(i) {
+                    param = "-cmdlet".into();
+                }
+            }
+            _ => {
+                let start = i;
+                while i < bytes.len()
+                    && !matches!(bytes[i], b' ' | b'\t' | b'\r' | b'\n' | b',' | b'(' | b')')
+                {
+                    i += 1;
+                }
+                let word = arguments[start..i].trim();
+                if param.starts_with("-f") && !word.is_empty() {
+                    list.push(word.to_string());
+                }
+                after_comma = false;
+                if depth == 0 && !next_is_comma(i) {
+                    param = "-cmdlet".into();
+                }
+            }
         }
     }
     list
@@ -1381,5 +1476,37 @@ A "quote" and # inside.
         assert_eq!(local("$PSScriptRoot/$name.ps1"), None);
         assert_eq!(local("$PSScriptRoot/$(Get-Name).ps1"), None);
         assert_eq!(local("./(Join-Path a b)"), None);
+    }
+
+    #[test]
+    fn function_list_handles_multiline_arrays_colon_syntax_and_spaced_commas() {
+        assert_eq!(
+            function_list("-Function @( 'Get-Foo', 'Set-Bar' )"),
+            vec!["Get-Foo", "Set-Bar"]
+        );
+        assert_eq!(
+            function_list("-Function @(\n    'Get-Foo'\n    # comment\n    'Set-Bar'\n) -Alias gf"),
+            vec!["Get-Foo", "Set-Bar"]
+        );
+        assert_eq!(function_list("-Function:Get-Foo"), vec!["Get-Foo"]);
+        assert_eq!(
+            function_list("-Function:@('Get-Foo', 'Set-Bar') -Alias gf"),
+            vec!["Get-Foo", "Set-Bar"]
+        );
+        assert_eq!(
+            function_list("-Function 'Get-Foo' , 'Set-Bar' -Variable v"),
+            vec!["Get-Foo", "Set-Bar"]
+        );
+        assert_eq!(
+            function_list("-Alias gf -Function Get-Foo, Set-Bar"),
+            vec!["Get-Foo", "Set-Bar"]
+        );
+        assert_eq!(
+            function_list("-Function @('Get-Public'\n<#\n'Get-Private'\n#>\n)"),
+            vec!["Get-Public"]
+        );
+        assert_eq!(function_list("-Function 'Get-*''*'"), vec!["Get-*'*"]);
+        assert_eq!(function_list(r#"-Function "Get-*""*""#), vec![r#"Get-*"*"#]);
+        assert_eq!(function_list("-Function Get#Foo"), vec!["Get#Foo"]);
     }
 }
