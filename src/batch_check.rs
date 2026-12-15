@@ -348,7 +348,7 @@ fn hashmap_value(ty: &str) -> Option<&str> {
 
 /// `$module` selects a Python dataclass in the recorder. The binding passes
 /// only its class name and attributes to Rust. Do this before unescaping
-/// dictionaries so a literal with those same three keys stays a literal.
+/// dictionaries so a literal with the same two keys stays a literal.
 fn strip_python_modules(value: &mut Value) {
     match value {
         Value::Array(items) => items.iter_mut().for_each(strip_python_modules),
@@ -360,12 +360,14 @@ fn strip_python_modules(value: &mut Value) {
                 literal.values_mut().for_each(strip_python_modules);
                 return;
             }
-            if o.len() == 3
-                && matches!(o.get("$module"), Some(Value::String(_)))
-                && matches!(o.get("$object"), Some(Value::String(_)))
-                && matches!(o.get("attrs"), Some(Value::Object(_)))
+            if o.len() == 2
+                && o.get("attrs").is_some_and(Value::is_object)
+                && let Some(Value::Object(descriptor)) = o.get("$object")
+                && descriptor.len() == 2
+                && descriptor.get("$module").is_some_and(Value::is_string)
+                && let Some(Value::String(name)) = descriptor.get("name")
             {
-                o.shift_remove("$module");
+                o.insert("$object".into(), Value::String(name.clone()));
             }
             o.values_mut().for_each(strip_python_modules);
         }
@@ -4785,7 +4787,8 @@ fn main() {{\n\
             name: String,
             attrs: BTreeMap<String, i64>,
         }
-        let qualified = json!({"$module":"pkg.model","$object":"Limits","attrs":{"low":4}});
+        let qualified =
+            json!({"$object":{"$module":"pkg.model","name":"Limits"},"attrs":{"low":4}});
         let legacy = json!({"$object":"Limits","attrs":{"low":4}});
         let emit = |v: &Value, lang, ty| {
             rust_expr_with(v, ty, escapes_for(lang, false, ty), &mut false).unwrap()
@@ -4819,14 +4822,19 @@ fn main() {{\n\
 
     #[test]
     fn python_module_keys_in_literal_dicts_survive_batch_conversion() {
-        let nested = json!({"$module":"pkg","$object":"Row","attrs":{"x":1}});
-        let literal = json!({"$module":"literal","$object":"Literal","attrs":{"item":nested}});
+        let nested = json!({"$object":{"$module":"pkg","name":"Row"},"attrs":{"x":1}});
+        let literal =
+            json!({"$object":{"$module":"literal","name":"Literal"},"attrs":{"item":nested}});
         let escaped = json!({"$object": literal});
-        let expected = json!({"$module":"literal","$object":"Literal","attrs":{
+        let expected = json!({"$object":{"$module":"literal","name":"Literal"},"attrs":{
             "item":{"$object":"Row","attrs":{"x":1}}
         }});
+        // Prior recordings used these three keys for ordinary, unescaped dictionaries.
+        let legacy = json!({"$module":"pkg","$object":"Row","attrs":{"x":1}});
         for ty in ["Payload", "HashMap<String, Value>", "Value"] {
             let mode = escapes_for(Lang::Python, false, ty);
+            let (_, key) = rust_expr_with(&legacy, ty, mode, &mut false).unwrap();
+            assert_eq!(key, format!("J:{legacy}"), "{ty}");
             let (_, key) = rust_expr_with(&escaped, ty, mode, &mut false).unwrap();
             let want = if ty == "Value" {
                 json!({"$object": expected})
@@ -4836,10 +4844,11 @@ fn main() {{\n\
             assert_eq!(key, format!("J:{want}"), "{ty}");
         }
         let ordinary = json!([
-            {"$module":"pkg","$object":"Name","attrs":4},
-            {"$module":false,"$object":"Name","attrs":{}},
-            {"$module":"pkg","$object":1,"attrs":{}},
-            {"$module":"pkg","$object":"Name","attrs":{},"extra":true}
+            {"$object":{"$module":"pkg","name":"Name"},"attrs":4},
+            {"$object":{"$module":false,"name":"Name"},"attrs":{}},
+            {"$object":{"$module":"pkg","name":1},"attrs":{}},
+            {"$object":{"$module":"pkg","name":"Name","extra":true},"attrs":{}},
+            {"$object":{"$module":"pkg","name":"Name"},"attrs":{},"extra":true}
         ]);
         let (_, key) =
             rust_expr_with(&ordinary, "Value", Escapes::PythonDirect, &mut false).unwrap();

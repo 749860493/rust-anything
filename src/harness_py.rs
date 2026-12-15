@@ -449,12 +449,11 @@ MARKERS = frozenset((
     "$float", "$fraction", "$int", "$num", "$numpy", "$object", "$path", "$range", "$repr", "$set",
     "$time", "$timedelta", "$tuple", "$undefined", "$utf16", "$uuid",
 ))
-OBJECT_KEYS = (frozenset(("$object", "attrs")), frozenset(("$module", "$object", "attrs")))
-MARKER_KEYS = OBJECT_KEYS + (frozenset(("$repr", "text")),)
+MARKER_PAIRS = (frozenset(("$object", "attrs")), frozenset(("$repr", "text")))
 
 
 def marker_shaped(keys):
-    return (len(keys) == 1 and keys[0] in MARKERS) or frozenset(keys) in MARKER_KEYS
+    return (len(keys) == 1 and keys[0] in MARKERS) or frozenset(keys) in MARKER_PAIRS
 
 
 def enc(v, stack=()):
@@ -602,9 +601,16 @@ def dec(v, hashable=False):
             return b"".join(u.to_bytes(2, "little") for u in inner).decode("utf-16-le", "surrogatepass")
         if key == "$codepoints" and isinstance(inner, list) and all(isinstance(c, int) and not isinstance(c, bool) and 0 <= c <= 0x10FFFF for c in inner):
             return "".join(chr(c) for c in inner)
-    if (v.keys() in OBJECT_KEYS and isinstance(v["attrs"], dict)
-            and isinstance(v["$object"], str) and isinstance(v.get("$module", ""), str)):
-        cls = dataclass_named(v["$object"], v.get("$module"))
+    if set(v) == {"$object", "attrs"} and isinstance(v["attrs"], dict):
+        # Only this two-key shape was reserved in older recordings. A third
+        # key, even "$module", belongs to a literal dictionary.
+        name, module = v["$object"], None
+        if (isinstance(name, dict) and set(name) == {"$module", "name"}
+                and isinstance(name["$module"], str)):
+            name, module = name["name"], name["$module"]
+        if not isinstance(name, str):
+            return {k: dec(x) for k, x in v.items()}
+        cls = dataclass_named(name, module)
         if cls is not None:
             hashed = set()
             hash_owner = next(owner for owner in cls.__mro__ if "__hash__" in owner.__dict__)
@@ -623,11 +629,11 @@ def dec(v, hashable=False):
                     if field.hash is True or field.hash is None and field.compare
                 }
             return cls(**{k: dec(x, k in hashed) for k, x in v["attrs"].items()})
-        if NATIVE_REPLAY and "$module" in v:
+        if NATIVE_REPLAY and module is not None:
             # The original package may be absent. Pass a plain instance so
             # PyO3 reads the same class name and fields it sees in a live
             # call. A dict here would be escaped as a literal marker.
-            carrier = type(v["$object"], (), {"__module__": v["$module"]})
+            carrier = type(name, (), {"__module__": module})
             instance = object.__new__(carrier)
             vars(instance).update({k: dec(x) for k, x in v["attrs"].items()})
             return instance
@@ -1542,11 +1548,11 @@ counted_constructions = 0
 m.dec(m.enc(counted_objects))
 out["dataclass_constructed_once"] = counted_constructions == 1
 legacy = {"$object": "Counted", "attrs": {"tags": {"$set": ["x"]}}}
-qualified = {"$module": "__main__", **legacy}
+qualified = {**legacy, "$object": {"$module": "__main__", "name": "Counted"}}
 out["old_marker"] = type(m.dec(legacy)) is Counted
 out["qualified_marker"] = type(m.dec(qualified)) is Counted
 out["qualified_literal_dict"] = m.dec(m.enc(qualified)) == qualified
-unloaded = {"$module": "not_loaded", **legacy}
+unloaded = {**legacy, "$object": {"$module": "not_loaded", "name": "Counted"}}
 out["no_unrelated_fallback"] = m.dec(unloaded) == {**unloaded, "attrs": {"tags": {"x"}}}
 m.NATIVE_REPLAY = True
 carrier = m.dec(unloaded)
@@ -1591,6 +1597,16 @@ m.native = lambda *_: types.SimpleNamespace(f=lambda *args, **kw: int(bool(kw)))
 m.diff(cases, report, None, "sample", "keep")
 verdict = json.loads(report.read_text(encoding="utf-8"))
 out["keyword_position"] = verdict["failed"] == 1 and verdict["mismatches"][0]["case_number"] == 2
+# Both the argument and the result were plain dictionaries in earlier recordings.
+literal = {"$module": "wire", "$object": "Row", "attrs": {"x": 1}}
+calls = [{"fn": "ret", "args": [], "ok": literal},
+         {"fn": "echo", "args": [literal], "ok": literal}]
+cases.write_text("\n".join(map(json.dumps, calls)), encoding="utf-8")
+m.native = lambda *_: types.SimpleNamespace(
+    ret=lambda: literal, echo=lambda arg: arg if isinstance(arg, dict) else "other")
+m.NATIVE_REPLAY = True
+m.diff(cases, report, None, "sample", "keep")
+out["legacy_literal_replay"] = json.loads(report.read_text(encoding="utf-8"))["passed"] == 2
 print(json.dumps(out))
 "#;
         let output = Command::new(python().unwrap())

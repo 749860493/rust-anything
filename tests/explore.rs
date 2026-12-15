@@ -507,8 +507,8 @@ class Counter:
             assert!(arg.get("attrs").is_none(), "{arg}");
             return false;
         }
-        assert_eq!(arg["$object"], "Limits");
-        assert_eq!(arg["$module"], "z_limits");
+        assert_eq!(arg["$object"]["name"], "Limits");
+        assert_eq!(arg["$object"]["$module"], "z_limits");
         assert!(arg["attrs"]["low"].is_i64(), "{arg}");
         assert_eq!(arg["attrs"].as_object().unwrap().len(), 1, "{arg}");
         true
@@ -574,8 +574,8 @@ class Counter:
         .iter()
         .chain(domain.calls.iter().map(|c| &c.args))
     {
-        assert_eq!(args[0]["$object"], "Limits");
-        assert_eq!(args[0]["$module"], "z_limits");
+        assert_eq!(args[0]["$object"]["name"], "Limits");
+        assert_eq!(args[0]["$object"]["$module"], "z_limits");
         assert!(args[0]["attrs"]["low"].is_i64(), "{args:?}");
     }
     assert!(!graph.states.is_empty());

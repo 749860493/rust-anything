@@ -1379,11 +1379,11 @@ _MARKERS = frozenset((
     "$float", "$fraction", "$int", "$num", "$numpy", "$object", "$path", "$range", "$repr", "$set",
     "$time", "$timedelta", "$tuple", "$undefined", "$utf16", "$uuid",
 ))
-_MARKER_KEYS = (frozenset(("$object", "attrs")), frozenset(("$module", "$object", "attrs")), frozenset(("$repr", "text")))
+_MARKER_PAIRS = (frozenset(("$object", "attrs")), frozenset(("$repr", "text")))
 
 
 def _marker_shaped(keys):
-    return (len(keys) == 1 and keys[0] in _MARKERS) or frozenset(keys) in _MARKER_KEYS
+    return (len(keys) == 1 and keys[0] in _MARKERS) or frozenset(keys) in _MARKER_PAIRS
 
 
 def _enc(v):
@@ -1588,7 +1588,8 @@ const MARKERS: &[&str] = &[
     "$time", "$timedelta", "$tuple", "$undefined", "$utf16", "$uuid",
 ];
 
-/// Whether a string-keyed dict resembles a marker, including a module-qualified object.
+/// Whether a string-keyed dict reads like a marker: one marker key, or the two-key shape the
+/// recorder writes for an object (`$object` and `attrs`) or a repr (`$repr` and `text`).
 fn marker_shaped(o: &Map<String, Value>) -> bool {
     match o.len() {
         1 => o.keys().all(|k| MARKERS.contains(&k.as_str())),
@@ -1596,7 +1597,6 @@ fn marker_shaped(o: &Map<String, Value>) -> bool {
             (o.contains_key("$object") && o.contains_key("attrs"))
                 || (o.contains_key("$repr") && o.contains_key("text"))
         }
-        3 => o.contains_key("$module") && o.contains_key("$object") && o.contains_key("attrs"),
         _ => false,
     }
 }

@@ -2582,11 +2582,11 @@ fn assert_real_clamp_arguments(root: &std::path::Path, unit: &str) {
         .lines()
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
         .filter(|c| c["fn"] == "clamp")
-        .filter(|c| c["args"][1]["$object"] == "Limits")
+        .filter(|c| c["args"][1]["$object"]["name"] == "Limits")
         .inspect(|c| {
             // Both classes have identical fields. A successful construction
             // alone cannot establish that the function received the right one.
-            assert_eq!(c["args"][1]["$module"], "clip.models", "{c}");
+            assert_eq!(c["args"][1]["$object"]["$module"], "clip.models", "{c}");
             assert!(c.get("ok").is_some(), "{c}");
         })
         .count();

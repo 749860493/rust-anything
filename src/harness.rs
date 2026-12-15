@@ -637,9 +637,13 @@ pub(crate) fn python_types_cached(
                 // well as the original class name when constructing inputs.
                 let mut imported = ty.clone();
                 imported.name.clone_from(local);
-                imported.text =
-                    ty.text
-                        .replacen("$object:", &format!("$module: {runtime:?}; $object:"), 1);
+                // Keep the existing two-key object marker. Older drivers
+                // recorded plain dicts with an additional $module key verbatim.
+                imported.text = ty.text.replacen(
+                    &format!("$object: {original:?}"),
+                    &format!("$object: {{ $module: {runtime:?}; name: {original:?} }}"),
+                    1,
+                );
                 types.push(imported);
             }
         }
@@ -8332,8 +8336,8 @@ def unrelated():
         assert!(sample("Extra")["attrs"]["label"].is_string());
         for alias in ["Amount", "Bound"] {
             let arg = sample(alias);
-            assert_eq!(arg["$object"], "Limits");
-            assert_eq!(arg["$module"], "pkg.z_limits");
+            assert_eq!(arg["$object"]["name"], "Limits");
+            assert_eq!(arg["$object"]["$module"], "pkg.z_limits");
             assert!(arg["attrs"]["low"].is_i64(), "{arg}");
             assert!(arg["attrs"].get("label").is_none());
         }
