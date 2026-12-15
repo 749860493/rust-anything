@@ -82,7 +82,7 @@ fn checks(input: &str) -> Result<Vec<Check>> {
     let failed = |name: &str| report.failed.iter().any(|check| check == name);
     let mut required = vec!["fmt", "clippy", "cargo test", "unsafe", "ported"];
     if names.contains("lifted") {
-        let replay = ["build", "behavior", "api", "held-out"];
+        let replay = ["build", "behavior", "api", "batch", "held-out", "coverage"];
         ensure!(
             !replay.iter().any(|id| names.contains(id)),
             "mixed lifted and bound gate checks"
@@ -90,15 +90,28 @@ fn checks(input: &str) -> Result<Vec<Check>> {
     } else {
         required.extend(["runtime", "spawns", "tests", "error cases", "panics"]);
         required.extend(["build", "coverage"]);
-        if !failed("build") {
+        // When cases are absent the gate reports a behavior failure even
+        // after a failed build. A successful replay still requires a build.
+        if failed("build") {
+            ensure!(
+                !names.contains("api") && (!names.contains("behavior") || failed("behavior")),
+                "replay cannot succeed after a failed build"
+            );
+        } else {
             required.push("behavior");
             if !failed("behavior") {
                 required.push("api");
-                if !failed("api") && !failed("batch") {
-                    required.push("held-out");
-                }
             }
         }
+        ensure!(
+            !names.contains("batch") || names.contains("api"),
+            "batch check without a replay"
+        );
+        let clean = !failed("build") && !failed("behavior") && !failed("api") && !failed("batch");
+        ensure!(
+            names.contains("held-out") == clean,
+            "held-out check disagrees with replay outcome"
+        );
     }
     for name in required {
         ensure!(names.contains(name), "missing gate check: {name}");

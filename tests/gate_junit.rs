@@ -83,6 +83,8 @@ fn handles_lifted_crates_and_build_failures_without_inventing_replay() {
     let xml = String::from_utf8(out.stdout).unwrap();
     assert_eq!(xml.matches("<failure ").count(), 2);
     assert!(!xml.contains("behavior"));
+    let missing = report(&[PORT, &["behavior"]].concat(), &["build", "behavior"]);
+    assert!(convert("absent", &missing.to_string()).status.success());
 }
 
 #[test]
@@ -97,6 +99,18 @@ fn rejects_partial_or_contradictory_results_before_writing_xml() {
         format!("{valid}{}", " ".repeat(8 * 1024 * 1024)),
         valid.replacen(r#""passed":true"#, r#""passed":false,"passed":true"#, 1),
         report(PORT, &[]).to_string(),
+        report(&[PORT, &["behavior"]].concat(), &["build"]).to_string(),
+        report(
+            &[PORT, &["api", "behavior"]].concat(),
+            &["build", "behavior"],
+        )
+        .to_string(),
+        report(
+            &[PORT, &["api", "behavior", "held-out"]].concat(),
+            &["behavior"],
+        )
+        .to_string(),
+        report(&[PORT, &["batch", "behavior"]].concat(), &["behavior"]).to_string(),
         report(&[PORT, &["api", "behavior"]].concat(), &[]).to_string(),
     ];
     for (key, value) in [

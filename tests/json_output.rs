@@ -587,6 +587,21 @@ fn bench_compare_joins_saved_reports_without_a_crate() {
     ] {
         assert!(!compare(&[arg]).status.success(), "{arg}");
     }
+    // A non-finite timing is saved as null. Keep the unaffected function
+    // comparable and preserve the original null for machine readers.
+    for field in ["rust_ns", "original_ns", "speedup"] {
+        let mut saved: Value = serde_json::from_str(old).unwrap();
+        saved[0][field] = Value::Null;
+        std::fs::write(&after, saved.to_string()).unwrap();
+        let rows = json(&compare(&["--json"]));
+        assert_eq!(rows[0]["status"], "invalid_time");
+        assert!(rows[0]["after"][field].is_null());
+        assert!(rows[0].get("change_pct").is_none());
+        assert_eq!(rows[1]["status"], "compared");
+        saved[0].as_object_mut().unwrap().remove(field);
+        std::fs::write(&after, saved.to_string()).unwrap();
+        assert!(!compare(&["--json"]).status.success());
+    }
     // A benchmark can skip every function if the port exports none of them.
     std::fs::write(&after, "[]").unwrap();
     let empty_after = compare(&["--json"]);

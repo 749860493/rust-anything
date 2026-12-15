@@ -33,6 +33,8 @@ could have slowed from 160 to 200 ns at the same time. Both runs would say
 The CLI reads only the two files. It joins functions by name and shows both
 timings in each run. Added, removed and failing functions, zero or changed
 case counts and unusable Rust timings get a status instead of a percentage.
+A null timing or speedup from a non-finite measurement marks only that row
+as `invalid_time`. Missing fields still fail the comparison.
 Equal counts alone cannot establish that the inputs were identical. The
 comparison sets no pass threshold and does not update the saved gate budget.
 

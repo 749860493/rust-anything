@@ -3,23 +3,58 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
-use rust_anything::harness::BenchRow;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+// JSON represents a non-finite result as null. Require all three fields to
+// distinguish such a saved result from a baseline or truncated report.
+// Keep this tolerance local to offline comparison, away from the budget gate.
+#[derive(Default, Serialize, Deserialize)]
+pub struct SavedRow {
+    #[serde(rename = "fn")]
+    name: String,
+    cases: usize,
+    #[serde(deserialize_with = "Option::deserialize")]
+    original_ns: Option<f64>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    rust_ns: Option<f64>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    speedup: Option<f64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    failing: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    port_ns: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    crossing_ns: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    port_allocations: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    port_instructions: Option<f64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    original_calls: BTreeMap<String, f64>,
+}
+
+impl SavedRow {
+    fn measured(&self) -> Option<f64> {
+        self.original_ns?;
+        self.speedup?;
+        self.rust_ns.filter(|t| *t > 0.0)
+    }
+}
 
 #[derive(Serialize)]
 pub struct Comparison<'a> {
     #[serde(rename = "fn")]
     name: &'a str,
     status: &'static str,
-    before: Option<&'a BenchRow>,
-    after: Option<&'a BenchRow>,
+    before: Option<&'a SavedRow>,
+    after: Option<&'a SavedRow>,
     #[serde(skip_serializing_if = "Option::is_none")]
     change_pct: Option<f64>,
 }
 
-pub fn load(path: &Path) -> Result<BTreeMap<String, BenchRow>> {
+pub fn load(path: &Path) -> Result<BTreeMap<String, SavedRow>> {
     let read = || -> Result<_> {
-        let rows: Vec<BenchRow> = serde_json::from_slice(&std::fs::read(path)?)
+        let rows: Vec<SavedRow> = serde_json::from_slice(&std::fs::read(path)?)
             .context("expected the array from bench --json (without --baseline)")?;
         let mut by_name = BTreeMap::new();
         for row in rows {
@@ -36,8 +71,8 @@ pub fn load(path: &Path) -> Result<BTreeMap<String, BenchRow>> {
 }
 
 pub fn compare<'a>(
-    before: &'a BTreeMap<String, BenchRow>,
-    after: &'a BTreeMap<String, BenchRow>,
+    before: &'a BTreeMap<String, SavedRow>,
+    after: &'a BTreeMap<String, SavedRow>,
 ) -> Vec<Comparison<'a>> {
     let names: BTreeSet<_> = before.keys().chain(after.keys()).collect();
     names
@@ -52,11 +87,14 @@ pub fn compare<'a>(
                 (Some(a), Some(b)) if a.cases != b.cases => ("cases_changed", None),
                 (Some(a), _) if a.cases == 0 => ("no_cases", None),
                 (Some(a), Some(b)) => {
-                    let pct = (b.rust_ns - a.rust_ns) / a.rust_ns * 100.0;
-                    if a.rust_ns > 0.0 && b.rust_ns > 0.0 && pct.is_finite() {
-                        ("compared", Some(pct))
-                    } else {
-                        ("invalid_time", None)
+                    match a
+                        .measured()
+                        .zip(b.measured())
+                        .map(|(a, b)| (b - a) / a * 100.0)
+                        .filter(|pct| pct.is_finite())
+                    {
+                        Some(pct) => ("compared", Some(pct)),
+                        None => ("invalid_time", None),
                     }
                 }
             };
@@ -73,10 +111,14 @@ pub fn compare<'a>(
 
 impl Comparison<'_> {
     pub fn line(&self) -> String {
-        let side = |row: Option<&BenchRow>| match row {
+        let ns =
+            |time: Option<f64>| time.map_or_else(|| "n/a".to_owned(), |t| format!("{t:.2} ns"));
+        let side = |row: Option<&SavedRow>| match row {
             Some(r) => format!(
-                "{} cases, Rust {:.2} ns, original {:.2} ns",
-                r.cases, r.rust_ns, r.original_ns
+                "{} cases, Rust {}, original {}",
+                r.cases,
+                ns(r.rust_ns),
+                ns(r.original_ns)
             ),
             None => "-".to_owned(),
         };
@@ -98,10 +140,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn saved_rows_keep_all_benchmark_measurements() {
+        let live = rust_anything::harness::BenchRow {
+            name: "parse".into(),
+            cases: 2,
+            original_ns: 10.0,
+            rust_ns: 5.0,
+            speedup: 2.0,
+            failing: false,
+            port_ns: Some(3.0),
+            crossing_ns: Some(2.0),
+            port_allocations: Some(1.0),
+            port_instructions: Some(15.0),
+            original_calls: BTreeMap::from([("scan".to_owned(), 1.0)]),
+        };
+        let saved = serde_json::to_value(live).unwrap();
+        let row: SavedRow = serde_json::from_value(saved.clone()).unwrap();
+        assert_eq!(serde_json::to_value(row).unwrap(), saved);
+    }
+
+    #[test]
     fn only_matching_successful_measurements_get_a_percentage() {
-        let row = |cases, rust_ns, failing| BenchRow {
+        let row = |cases, rust_ns, failing| SavedRow {
             cases,
-            rust_ns,
+            rust_ns: Some(rust_ns),
+            original_ns: Some(10.),
+            speedup: Some(1.),
             failing,
             ..Default::default()
         };
