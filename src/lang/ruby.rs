@@ -1166,7 +1166,13 @@ fn namespace(
                 let public = symbols(text(item, source));
                 private_names.retain(|n| !public.contains(n));
             }
-            "call" if is_module && text(item, source).starts_with("module_function") => {
+            "call"
+                if is_module
+                    && text(item, source)
+                        .split(|c: char| c.is_whitespace() || matches!(c, '(' | '\\'))
+                        .next()
+                        == Some("module_function") =>
+            {
                 // Exact symbols: `:soundex_str` must not also name `soundex`.
                 let named = symbols(text(item, source));
                 for m in &instance {
@@ -1193,18 +1199,48 @@ fn namespace(
                 }
             }
             "method" if !private => instance.push(item),
-            "singleton_class" => {
+            "singleton_class"
+                if item
+                    .child_by_field_name("value")
+                    .is_some_and(|v| text(v, source) == "self") =>
+            {
                 let mut private_here = false;
                 for m in item
                     .child_by_field_name("body")
                     .map(named_children)
                     .unwrap_or_default()
                 {
-                    if m.kind() == "identifier" && text(m, source) == "private" {
-                        private_here = true;
-                    }
-                    if m.kind() == "method" && !private_here {
-                        found.extend(method_fn(path, &receiver, m, source, lines));
+                    match m.kind() {
+                        "identifier" => match text(m, source) {
+                            "private" | "protected" => private_here = true,
+                            "public" => private_here = false,
+                            _ => {}
+                        },
+                        "call" => match text(m, source)
+                            .split(|c: char| c.is_whitespace() || matches!(c, '(' | '\\'))
+                            .next()
+                        {
+                            Some("private" | "protected") => {
+                                hidden.extend(symbols(text(m, source)));
+                            }
+                            Some("public") => {
+                                let public = symbols(text(m, source));
+                                hidden.retain(|n| !public.contains(n));
+                            }
+                            _ => {}
+                        },
+                        "method" => {
+                            if let Some(f) = method_fn(path, &receiver, m, source, lines) {
+                                if private_here {
+                                    hidden.push(f.name.clone());
+                                } else {
+                                    hidden.retain(|n| n != &f.name);
+                                }
+                                found.retain(|existing| existing.name != f.name);
+                                found.push(f);
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -1726,5 +1762,86 @@ group :test {
         let (deps, dev) = gem_names("\u{feff}group :test do\n  gem \"rspec\"\nend\ngem \"rack\"\n");
         assert_eq!(deps, ["rack"]);
         assert_eq!(dev, ["rspec"]);
+    }
+
+    #[test]
+    fn singleton_class_and_module_function_visibility() {
+        let src = r#"
+module Demo
+  class << helper_obj
+    def leaked(x)
+      x
+    end
+  end
+
+  class << self
+    def open_one(x)
+      x
+    end
+
+    private
+
+    def hidden_priv(x)
+      x
+    end
+
+    public
+
+    def reopened(x)
+      x
+    end
+
+    protected
+
+    def hidden_prot(x)
+      x
+    end
+
+    def restored_by_public(x)
+      x
+    end
+    public :restored_by_public
+
+    public
+
+    def hidden_by_sym(x)
+      x
+    end
+    private :hidden_by_sym
+
+    def redefined_public(x)
+      x
+    end
+    private :redefined_public
+    def redefined_public(x)
+      x + 1
+    end
+
+    def kept_after_private_class_method(x)
+      x
+    end
+    private_class_method :kept_after_private_class_method
+  end
+
+  def not_exported(x)
+    x
+  end
+  module_function_setup :not_exported
+end
+"#;
+        let names: Vec<String> = exports("lib/demo.rb", src)
+            .into_iter()
+            .map(|f| f.name)
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "open_one",
+                "reopened",
+                "restored_by_public",
+                "redefined_public",
+                "kept_after_private_class_method",
+            ]
+        );
     }
 }
