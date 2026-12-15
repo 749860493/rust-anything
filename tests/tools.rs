@@ -13,6 +13,9 @@ use serde_json::Value;
 /// Options only the terminal needs: how output is printed, and `analyze`'s output file.
 fn cli_only(tool: &str, option: &str) -> bool {
     matches!(option, "json" | "json_events")
+        // Comparing files from the terminal does not give the server a new file reader.
+        || (tool == "bench" && option == "compare")
+        || (tool == "gate" && option == "junit_from")
         || (tool == "analyze" && option == "out")
         || (tool == "map" && matches!(option, "write" | "check"))
         || (tool == "record" && option == "again")

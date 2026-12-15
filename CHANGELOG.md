@@ -2,11 +2,22 @@
 
 ## Unreleased
 
+- Convert a saved check report to JUnit XML with `gate --junit-from gate.json`.
+  The export includes check names and outcomes and keeps raw inputs and diagnostics private.
+- The gate shares one recording parse between its literal and runtime checks.
+- Track changes from Go map and slice helpers, respect Ruby singleton visibility,
+  and replay Python integral floats when profiling. Go profiles retain paths with spaces.
+- Compare Rust time per call across two saved runs with
+  `bench --compare before.json after.json`. The comparison also shows the original's timings.
 - Import symbolized CPU samples from Pyroscope or Go with `profile . --pprof file.pb.gz`.
   Use `--pprof -` for stdin and `--strip-prefix /app` to map container paths.
+  The MCP `profile` tool accepts `pprof` and `strip_prefix` for local files.
+  Its standard input carries JSON-RPC messages.
 - Generated print-only bindings pass Clippy without an unused mutable map.
 - Java type mapping distinguishes qualified project types from JDK names. Large Kotlin
-  source lists use an argument file on Windows. Android packaging sends a single
+  builds use argument files for long kotlinc, java and javac commands on Windows.
+  Set `RUST_ANYTHING_KOTLINC_ARGS` to append semicolon-separated compiler options.
+  Android packaging sends a single
   class archive to the SDK's D8 launcher.
 - PowerShell understands multiline export lists and preserves UTF-16LE on cutover.
   Go raw strings and C# verbatim strings no longer trigger spurious effects.
@@ -21,6 +32,8 @@
   per-call capture, including Rust `println!` and module startup output.
 - On Windows, the Python `selftest` subprocess examples now use UTF-8 and LF so
   both reach the intended `runtime` and `spawns` checks.
+- Go functions that change an argument with `delete`, `clear`, `maps.Copy`, `slices.Delete` or
+  a stable sort now get a `&mut` parameter, so the caller sees the change.
 
 ## 6.1.0 (2026-12-14)
 

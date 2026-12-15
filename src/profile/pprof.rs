@@ -447,11 +447,16 @@ pub fn import(
 }
 
 #[cfg(test)]
+pub(crate) fn fixture_bytes() -> Vec<u8> {
+    tests::fixture().encode_to_vec()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Write;
 
-    fn fixture() -> Profile {
+    pub(super) fn fixture() -> Profile {
         Profile {
             types: vec![
                 ValueType { kind: 1, unit: 2 },

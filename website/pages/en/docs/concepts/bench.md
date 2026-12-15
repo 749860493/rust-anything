@@ -15,6 +15,33 @@ Follow the verdict. Do not ship a port that makes callers slower without saying 
 
 `bench` saves its rows in `.rust-anything/last-bench.json`, stamped with the port version. A budget in the crate's `gate-settings.json` (`{"budgets": {"slugify": {"max_times_original": 1.5}}}`) then makes `gate` fail when the port is slower than allowed. See [Gate](/docs/concepts/gate#budgets).
 
+## Compare two runs
+
+Save each run before and after changing the port. Use the same machine and recording.
+
+```sh
+rust-anything bench <crate> --json > before.json
+# Change and rebuild the port, then repeat the measurement.
+rust-anything bench <crate> --json > after.json
+rust-anything bench --compare before.json after.json
+```
+
+If Rust went from 80 to 100 ns per call, the change is +25%. The original
+could have slowed from 160 to 200 ns at the same time. Both runs would say
+2x faster, hiding the change in Rust time.
+
+The CLI reads only the two files. It joins functions by name and shows both
+timings in each run. Added, removed and failing functions, zero or changed
+case counts and unusable Rust timings get a status instead of a percentage.
+A null timing or speedup from a non-finite measurement marks only that row
+as `invalid_time`. Missing fields still fail the comparison.
+Equal counts alone cannot establish that the inputs were identical. The
+comparison sets no pass threshold and does not update the saved gate budget.
+
+Add `--json` for the rows in function name order. Each has `fn`, `status` and
+the `before` and `after` rows (null for a missing side). Only compared rows
+have `change_pct`. Use ordinary bench reports, not `--baseline` results.
+
 ## Find a batch size
 
 For a trusted JS/TS N-API port with a [generated batch](/docs/concepts/batches),

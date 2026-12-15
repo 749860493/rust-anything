@@ -533,3 +533,113 @@ fn analyze_json_warns_about_a_ported_function_that_logs_or_warns() {
     );
     let _ = std::fs::remove_dir_all(&repo);
 }
+
+#[test]
+fn bench_compare_joins_saved_reports_without_a_crate() {
+    let dir = common::Scratch::unique("bench-compare");
+    let compare = |args: &[&str]| {
+        common::cli()
+            .current_dir(&dir)
+            .args(["bench", "--compare", "old.json", "new.json"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let old = r#"[
+        {"fn":"gone","cases":1,"original_ns":50,"rust_ns":20,"speedup":2.5},
+        {"fn":"parse","cases":3,"original_ns":160,"rust_ns":80,"speedup":2}
+    ]"#;
+    std::fs::write(dir.join("old.json"), old).unwrap();
+    let after = dir.join("new.json");
+    std::fs::write(
+        &after,
+        r#"[
+        {"fn":"parse","cases":3,"original_ns":200,"rust_ns":100,"speedup":2},
+        {"fn":"new","cases":3,"original_ns":100,"rust_ns":50,"speedup":2}
+    ]"#,
+    )
+    .unwrap();
+    let out = compare(&["--json"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let rows = json(&out);
+    assert_eq!(rows[0]["status"], "removed");
+    assert_eq!(rows[1]["status"], "added");
+    assert_eq!(rows[2]["fn"], "parse");
+    assert_eq!(rows[2]["change_pct"], 25.0);
+    assert_eq!(rows[2]["before"]["original_ns"], 160.0);
+    assert_eq!(rows[2]["after"]["rust_ns"], 100.0);
+    assert!(rows[0].get("change_pct").is_none());
+    let text = String::from_utf8(compare(&[]).stdout).unwrap();
+    assert!(text.contains("+25.0%") && text.contains("parse"), "{text}");
+    assert!(!dir.join(".rust-anything").exists());
+    for arg in [
+        "--baseline",
+        "--counts",
+        "--explain",
+        "--instructions",
+        "--min-ms=50",
+        ".",
+    ] {
+        assert!(!compare(&[arg]).status.success(), "{arg}");
+    }
+    // A non-finite timing is saved as null. Keep the unaffected function
+    // comparable and preserve the original null for machine readers.
+    for field in ["rust_ns", "original_ns", "speedup"] {
+        let mut saved: Value = serde_json::from_str(old).unwrap();
+        saved[0][field] = Value::Null;
+        std::fs::write(&after, saved.to_string()).unwrap();
+        let rows = json(&compare(&["--json"]));
+        assert_eq!(rows[0]["status"], "invalid_time");
+        assert!(rows[0]["after"][field].is_null());
+        assert!(rows[0].get("change_pct").is_none());
+        assert_eq!(rows[1]["status"], "compared");
+        saved[0].as_object_mut().unwrap().remove(field);
+        std::fs::write(&after, saved.to_string()).unwrap();
+        assert!(!compare(&["--json"]).status.success());
+    }
+    // A benchmark can skip every function if the port exports none of them.
+    std::fs::write(&after, "[]").unwrap();
+    let one_empty = compare(&["--json"]);
+    let warning = String::from_utf8_lossy(&one_empty.stderr);
+    assert!(warning.contains("after benchmark report contains no functions"));
+    assert!(!warning.contains("before benchmark report"));
+    let removed = json(&one_empty);
+    assert_eq!(removed[0]["status"], "removed");
+    assert_eq!(removed[1]["status"], "removed");
+    std::fs::write(dir.join("old.json"), "[]").unwrap();
+    let both_empty = compare(&["--json"]);
+    assert_eq!(json(&both_empty), serde_json::json!([]));
+    let warnings = String::from_utf8_lossy(&both_empty.stderr);
+    assert!(warnings.contains("before benchmark report"));
+    assert!(warnings.contains("after benchmark report"));
+
+    let named = old.replace("gone", r"load\nextra\u001b[0m");
+    std::fs::write(&after, named).unwrap();
+    let added = json(&compare(&["--json"]));
+    assert_eq!(added[0]["status"], "added");
+    assert_eq!(added[0]["fn"], "load\nextra\u{1b}[0m");
+    assert_eq!(added[1]["status"], "added");
+    let text = String::from_utf8(compare(&[]).stdout).unwrap();
+    assert!(text.contains(r"load\nextra"));
+    assert!(!text.contains('\u{1b}'));
+
+    for bad in [
+        "broken",
+        r#"[{"fn":"x","cases":1,"original_ns":42}]"#,
+        &old.replace("gone", "parse"),
+    ] {
+        std::fs::write(&after, bad).unwrap();
+        let out = compare(&["--json"]);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(
+            json(&out)["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("new.json")
+        );
+    }
+}

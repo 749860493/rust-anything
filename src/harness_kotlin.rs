@@ -15,7 +15,7 @@ use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
 use crate::bridge::Manifest;
-use crate::harness::{BenchRow, CASES, DiffOutcome};
+use crate::harness::{BenchRow, CASES, DiffOutcome, Scratch};
 
 const WORK_DIR: &str = ".rust-anything";
 
@@ -103,38 +103,131 @@ fn needs_android_sdk(path: &Path) -> bool {
         })
 }
 
-// kotlinc.bat reaches cmd.exe's 8191-character limit well before the
-// Win32 process limit. Avoid passing source lists through the batch file.
-fn compiler_args(cmd: &mut Command, work: &Path, args: &[OsString]) -> Result<()> {
-    // Reserve room for the batch wrapper and its own JVM arguments. A
-    // short invocation can pass native OS paths straight to the compiler.
-    let threshold = if cfg!(windows) { 4_000 } else { 28_000 };
-    if args.iter().map(|a| a.len() + 3).sum::<usize>() <= threshold {
-        cmd.args(args);
-        return Ok(());
-    }
-    let argfile = work.join("kotlinc-args.txt");
+// RUST_ANYTHING_KOTLINC_ARGS is a list of literal compiler arguments, not
+// shell syntax. Spaces are preserved. A value cannot contain a semicolon.
+fn extra_kotlinc_args(value: Option<OsString>) -> Result<Vec<OsString>> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    let value = value
+        .to_str()
+        .context("RUST_ANYTHING_KOTLINC_ARGS requires UTF-8")?;
+    anyhow::ensure!(
+        !value.contains(['\n', '\r']),
+        "RUST_ANYTHING_KOTLINC_ARGS must be a single line"
+    );
+    Ok(value
+        .split(';')
+        .filter(|s| !s.is_empty())
+        .map(OsString::from)
+        .collect())
+}
+
+// All three tools accept one double-quoted argument per line. Preserve the
+// existing Windows path conversion for kotlinc only. Arbitrary compiler
+// options and JVM properties can contain literal backslashes.
+fn write_args<'a>(
+    cmd: &mut Command,
+    path: &Path,
+    args: impl Iterator<Item = &'a OsString>,
+    kotlin_paths: usize,
+) -> Result<()> {
     let mut text = String::new();
-    for arg in args {
-        let value = arg
-            .to_str()
-            .context("kotlinc argument files require UTF-8 paths")?;
-        let escaped = value.replace('\\', if cfg!(windows) { "/" } else { "\\\\" });
+    for (i, arg) in args.enumerate() {
+        let value = arg.to_str().context("JVM argument files require UTF-8")?;
+        anyhow::ensure!(
+            !value.contains(['\n', '\r']),
+            "JVM argument files require one line per argument"
+        );
+        let slash = if cfg!(windows) && i < kotlin_paths {
+            "/"
+        } else {
+            "\\\\"
+        };
         text.push('"');
-        text.push_str(&escaped.replace('"', "\\\""));
+        text.push_str(&value.replace('\\', slash).replace('"', "\\\""));
         text.push_str("\"\n");
     }
-    std::fs::write(&argfile, text).context("writing kotlinc argument file")?;
+    std::fs::write(path, text).with_context(|| format!("writing {}", path.display()))?;
     let mut flag = OsString::from("@");
-    flag.push(argfile);
+    flag.push(std::path::absolute(path)?);
     cmd.arg(flag);
+    Ok(())
+}
+
+// kotlinc.bat reaches cmd.exe's 8191-character limit well before the
+// Win32 process limit. Reserve room for the wrapper and its JVM arguments.
+fn compiler_args(
+    cmd: &mut Command,
+    work: &Path,
+    args: &[OsString],
+    extra: &[OsString],
+) -> Result<()> {
+    let threshold = if cfg!(windows) { 4_000 } else { 28_000 };
+    let all = args.iter().chain(extra);
+    if all.clone().map(|a| a.len() + 3).sum::<usize>() <= threshold {
+        cmd.args(all);
+        return Ok(());
+    }
+    write_args(cmd, &work.join("kotlinc-args.txt"), all, args.len())
+}
+
+// Neither java nor javac goes through the Kotlin batch wrapper. Only
+// Windows needs a spill here. Unix callers can pass native non-UTF-8 paths.
+fn java_command(program: &str, args: &[OsString]) -> Result<(Command, Option<Scratch>)> {
+    let mut cmd = Command::new(program);
+    if cfg!(windows) && args.iter().map(|a| a.len() + 3).sum::<usize>() > 28_000 {
+        let guard = java_argfile(&mut cmd, args)?;
+        Ok((cmd, Some(guard)))
+    } else {
+        cmd.args(args);
+        Ok((cmd, None))
+    }
+}
+
+fn java_argfile(cmd: &mut Command, args: &[OsString]) -> Result<Scratch> {
+    if cmd.get_program() == "javac" {
+        // -encoding only selects the source encoding. Set the compiler
+        // JVM's default charset before javac reads the UTF-8 argument file.
+        cmd.arg("-J-Dfile.encoding=UTF-8");
+    } else {
+        // The Windows java launcher decodes these bytes in its native code
+        // page, independently of -Dfile.encoding. Never guess at a path.
+        anyhow::ensure!(
+            args.iter().all(|arg| arg.as_encoded_bytes().is_ascii()),
+            "long Windows java commands need ASCII arguments: shorten CLASSPATH \
+             to avoid the argument file or use ASCII project and dependency paths"
+        );
+    }
+    let dir = Scratch(crate::app::temp_dir("jvm-args")?);
+    write_args(cmd, &dir.path().join("args.txt"), args.iter(), 0)?;
+    Ok(dir)
+}
+
+// kotlinc can succeed without writing the requested output, for example
+// with -help or a second -d. Never put the previous original on the classpath.
+fn fresh_jar(jar: &Path, compile: impl FnOnce() -> Result<()>) -> Result<()> {
+    match std::fs::remove_file(jar) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).with_context(|| format!("removing stale {}", jar.display())),
+    }
+    compile()?;
+    let output = std::fs::symlink_metadata(jar)
+        .with_context(|| format!("kotlinc did not produce {}", jar.display()))?;
+    anyhow::ensure!(
+        output.is_file() && output.len() > 0,
+        "kotlinc did not produce a nonempty regular file at {}",
+        jar.display()
+    );
     Ok(())
 }
 
 /// Compiles the support driver and either the original Kotlin sources (`rust: false`) or
 /// the generated Java JNI wrappers (`rust: true`).
 fn compile(crate_dir: &Path, m: &Manifest, rust: bool) -> Result<Classpath> {
-    let work = crate_dir.canonical()?.join(WORK_DIR);
+    let crate_dir = crate_dir.canonical()?;
+    let work = crate_dir.join(WORK_DIR);
     let support = work.join("kotlin-support/rust-anything");
     std::fs::create_dir_all(&support)?;
     std::fs::write(
@@ -191,8 +284,9 @@ fn compile(crate_dir: &Path, m: &Manifest, rust: bool) -> Result<Classpath> {
             kotlinc_args.push(std::env::join_paths(&user).context("building Java classpath")?);
         }
         kotlinc_args.extend(sources.iter().map(|p| p.clone().into_os_string()));
-        compiler_args(&mut cmd, &work, &kotlinc_args)?;
-        run(&mut cmd, "kotlinc (original sources)").map_err(|e| {
+        let extra = extra_kotlinc_args(std::env::var_os("RUST_ANYTHING_KOTLINC_ARGS"))?;
+        compiler_args(&mut cmd, &work, &kotlinc_args, &extra)?;
+        fresh_jar(&jar, || run(&mut cmd, "kotlinc (original sources)")).map_err(|e| {
             let text = format!("{e:#}");
             if missing_classes(&text) {
                 anyhow::anyhow!(
@@ -217,14 +311,15 @@ fn compile(crate_dir: &Path, m: &Manifest, rust: bool) -> Result<Classpath> {
         );
     }
     cp.extend(user.iter().cloned());
-    let mut javac = Command::new("javac");
-    javac.arg("-encoding").arg("UTF-8").arg("-nowarn");
+    let mut args = Vec::from(["-encoding", "UTF-8", "-nowarn"].map(OsString::from));
     if !cp.is_empty() {
-        javac
-            .arg("-cp")
-            .arg(std::env::join_paths(&cp).context("building Java classpath")?);
+        args.push("-cp".into());
+        args.push(std::env::join_paths(&cp).context("building Java classpath")?);
     }
-    javac.arg("-d").arg(&classes).args(&sources);
+    args.push("-d".into());
+    args.push(classes.as_os_str().to_owned());
+    args.extend(sources.into_iter().map(PathBuf::into_os_string));
+    let (mut javac, _argfile) = java_command("javac", &args)?;
     run(
         &mut javac,
         if rust {
@@ -266,37 +361,34 @@ fn driver_command(
     out: &Path,
     min_ms: u64,
     rust: bool,
-) -> Result<Command> {
+) -> Result<(Command, Option<Scratch>)> {
     let cp = compile(crate_dir, m, rust)?;
-    let work = crate_dir.join(WORK_DIR);
-    let targets = work.join("targets.json");
+    let targets = crate_dir.canonical()?.join(WORK_DIR).join("targets.json");
     std::fs::write(&targets, crate::codegen_kotlin::targets(m).to_string())?;
-    let mut cmd = Command::new("java");
-    cmd.arg("-XX:-UsePerfData");
-    cmd.arg("-Dfile.encoding=UTF-8");
+    let mut args = Vec::from(["-XX:-UsePerfData", "-Dfile.encoding=UTF-8"].map(OsString::from));
     if m.messages {
-        cmd.arg("-Drust-anything.messages=true");
+        args.push("-Drust-anything.messages=true".into());
     }
     if m.ignore_key_order {
-        cmd.arg("-Drust-anything.keyorder=sort");
+        args.push("-Drust-anything.keyorder=sort".into());
     }
     if rust {
         let lib = crate::harness_c::built_library(crate_dir, m)?;
-        cmd.arg(format!(
-            "-Drust-anything.lib.{}={}",
-            m.lib_name(),
-            lib.canonical()?.display()
-        ));
+        let mut property = OsString::from(format!("-Drust-anything.lib.{}=", m.lib_name()));
+        property.push(lib.canonical()?);
+        args.push(property);
     }
-    cmd.arg("-cp")
-        .arg(cp.value()?)
-        .arg("rustanything.RustAnythingDriver")
-        .arg(mode)
-        .arg(&targets)
-        .arg(cases)
-        .arg(out)
-        .arg(min_ms.to_string());
-    Ok(cmd)
+    args.extend([
+        "-cp".into(),
+        cp.value()?,
+        "rustanything.RustAnythingDriver".into(),
+        mode.into(),
+        targets.into_os_string(),
+        std::path::absolute(cases)?.into_os_string(),
+        std::path::absolute(out)?.into_os_string(),
+        min_ms.to_string().into(),
+    ]);
+    java_command("java", &args)
 }
 
 fn driver(
@@ -308,7 +400,7 @@ fn driver(
     min_ms: u64,
     rust: bool,
 ) -> Result<()> {
-    let mut cmd = driver_command(crate_dir, m, mode, cases, out, min_ms, rust)?;
+    let (mut cmd, _argfile) = driver_command(crate_dir, m, mode, cases, out, min_ms, rust)?;
     run(&mut cmd, &format!("java driver ({mode})"))
 }
 
@@ -321,14 +413,22 @@ pub fn record(
     std::fs::create_dir_all(crate_dir.join(WORK_DIR))?;
     let out = crate_dir.join(CASES);
     let _lock = crate::harness_c::driver_lock(crate_dir)?;
+    // The watchdog runs each part to completion before constructing the
+    // next command. Keep this part's argument file alive until then.
+    let mut argfile = None;
     crate::harness::record_cases(
         cases,
         &crate_dir.join(WORK_DIR),
         &out,
         "java driver (record)",
         sandbox,
-        |inputs, part| driver_command(crate_dir, m, "record", inputs, part, 0, false),
+        |inputs, part| {
+            let (cmd, guard) = driver_command(crate_dir, m, "record", inputs, part, 0, false)?;
+            argfile = guard;
+            Ok(cmd)
+        },
     )?;
+    drop(argfile);
     Ok(out)
 }
 
@@ -382,10 +482,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn successful_compiler_must_replace_the_original_jar() {
+        let dir = Scratch(crate::app::temp_dir("kotlin-jar").unwrap());
+        let jar = dir.path().join("kotlin-original.jar");
+        std::fs::write(&jar, b"old").unwrap();
+        let error = fresh_jar(&jar, || Ok(())).unwrap_err();
+        assert!(error.to_string().contains("kotlinc did not produce"));
+        assert!(!jar.exists());
+        assert!(fresh_jar(&jar, || std::fs::write(&jar, b"").map_err(Into::into)).is_err());
+        fresh_jar(&jar, || {
+            assert!(!jar.exists());
+            std::fs::write(&jar, b"new")?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(jar).unwrap(), b"new");
+    }
+
+    #[test]
+    fn uncleared_stale_jar_stops_compilation() {
+        let dir = Scratch(crate::app::temp_dir("kotlin-jar-blocked").unwrap());
+        let jar = dir.path().join("kotlin-original.jar");
+        std::fs::create_dir(&jar).unwrap();
+        assert!(fresh_jar(&jar, || panic!("compiler must not run")).is_err());
+        assert!(jar.is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn compiler_cannot_substitute_a_link_to_an_old_jar() {
+        let dir = Scratch(crate::app::temp_dir("kotlin-jar-link").unwrap());
+        let jar = dir.path().join("kotlin-original.jar");
+        let old = dir.path().join("old.jar");
+        std::fs::write(&old, b"stale").unwrap();
+        assert!(
+            fresh_jar(&jar, || {
+                std::os::unix::fs::symlink(&old, &jar)?;
+                Ok(())
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
     fn short_kotlin_source_lists_keep_native_path_arguments() {
         let mut cmd = Command::new("kotlinc");
         let args = [OsString::from("src/one with spaces.kt")];
-        compiler_args(&mut cmd, Path::new("."), &args).unwrap();
+        compiler_args(&mut cmd, Path::new("."), &args, &[]).unwrap();
         assert!(cmd.get_args().eq(&args));
     }
 
@@ -395,7 +538,7 @@ mod tests {
         let mut args = vec![OsString::from("-cp"), OsString::from(r#"a b\c"d"#)];
         args.extend((0..2300).map(|i| OsString::from(format!("source {i}.kt"))));
         let mut cmd = Command::new("kotlinc");
-        compiler_args(&mut cmd, &work, &args).unwrap();
+        compiler_args(&mut cmd, &work, &args, &[]).unwrap();
         let file = work.join("kotlinc-args.txt");
         assert_eq!(cmd.get_args().count(), 1);
         assert_eq!(
@@ -411,6 +554,103 @@ mod tests {
         assert_eq!(text.lines().nth(1), Some(expected));
         assert_eq!(text.lines().last(), Some("\"source 2299.kt\""));
         std::fs::remove_dir_all(work).unwrap();
+    }
+
+    #[test]
+    fn extra_kotlin_options_remain_literal_in_both_invocations() {
+        let value = r#"-Xfriend-paths=C:\build out\lib;;-P;key="value""#;
+        let extra = extra_kotlinc_args(Some(value.into())).unwrap();
+        assert_eq!(extra.len(), 3);
+        assert_eq!(extra[0], r#"-Xfriend-paths=C:\build out\lib"#);
+        let dir = Scratch(crate::app::temp_dir("kotlin-options").unwrap());
+        let mut short = Command::new("kotlinc");
+        compiler_args(&mut short, dir.path(), &[], &extra).unwrap();
+        assert!(short.get_args().eq(&extra));
+        let mut long = Command::new("kotlinc");
+        compiler_args(&mut long, dir.path(), &["a".repeat(29_000).into()], &extra).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("kotlinc-args.txt")).unwrap();
+        assert_eq!(
+            text.lines().nth(1),
+            Some(r#""-Xfriend-paths=C:\\build out\\lib""#)
+        );
+        assert_eq!(text.lines().last(), Some(r#""key=\"value\"""#));
+        assert!(extra_kotlinc_args(Some("bad\nvalue".into())).is_err());
+    }
+
+    #[test]
+    fn java_argument_files_are_absolute_quoted_and_private_to_each_command() {
+        let args = ["-cp".into(), OsString::from(r#"C:\classes a;D:\b"#)];
+        let mut cmd = Command::new("java");
+        let first = java_argfile(&mut cmd, &args).unwrap();
+        let mut other = Command::new("javac");
+        let second = java_argfile(&mut other, &["another".into()]).unwrap();
+        let path = std::path::absolute(first.path().join("args.txt")).unwrap();
+        let mut expected = OsString::from("@");
+        expected.push(&path);
+        assert!(cmd.get_args().eq([expected.as_os_str()]));
+        assert_ne!(first.path(), second.path());
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text.lines().nth(1), Some(r#""C:\\classes a;D:\\b""#));
+        drop(first);
+        assert!(!path.exists());
+        assert!(second.path().join("args.txt").is_file());
+    }
+
+    #[test]
+    fn java_argfile_encoding_depends_on_the_tool() {
+        let args = ["-cp".into(), OsString::from(r"C:\dép\a b")];
+        let mut javac = Command::new("javac");
+        let dir = java_argfile(&mut javac, &args).unwrap();
+        let mut flags = javac.get_args();
+        assert_eq!(flags.next().unwrap(), "-J-Dfile.encoding=UTF-8");
+        assert!(flags.next().unwrap().as_encoded_bytes().starts_with(b"@"));
+        let text = std::fs::read_to_string(dir.path().join("args.txt")).unwrap();
+        assert_eq!(text.lines().nth(1), Some(r#""C:\\dép\\a b""#));
+
+        let mut java = Command::new("java");
+        let Err(error) = java_argfile(&mut java, &args) else {
+            panic!("java must not reinterpret a UTF-8 path in its native code page");
+        };
+        assert!(error.to_string().contains("shorten CLASSPATH"));
+        assert_eq!(java.get_args().count(), 0);
+        let (direct, guard) = java_command("java", &args).unwrap();
+        assert!(guard.is_none());
+        assert!(direct.get_args().eq(&args));
+    }
+
+    #[test]
+    fn java_tools_spill_only_wide_windows_commands() {
+        for program in ["java", "javac"] {
+            let args = [OsString::from("-cp"), "x".repeat(30_000).into()];
+            let (cmd, guard) = java_command(program, &args).unwrap();
+            assert_eq!(guard.is_some(), cfg!(windows));
+            if cfg!(windows) {
+                assert_eq!(
+                    cmd.get_args().count(),
+                    if program == "javac" { 2 } else { 1 }
+                );
+            } else {
+                assert!(cmd.get_args().eq(&args));
+            }
+            let (cmd, guard) = java_command(program, &args[..1]).unwrap();
+            assert!(guard.is_none());
+            assert!(cmd.get_args().eq(&args[..1]));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wide_unix_classpaths_keep_non_utf8_bytes() {
+        use std::os::unix::ffi::OsStringExt;
+        let args = [
+            OsString::from("-cp"),
+            OsString::from_vec(vec![0xff; 30_000]),
+        ];
+        for program in ["java", "javac"] {
+            let (cmd, guard) = java_command(program, &args).unwrap();
+            assert!(guard.is_none());
+            assert!(cmd.get_args().eq(&args));
+        }
     }
 
     #[test]

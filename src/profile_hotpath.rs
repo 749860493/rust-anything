@@ -99,6 +99,10 @@ pub fn profile(crate_dir: &Path) -> Result<Report> {
         .with_context(|| format!("reading {}", port_path.display()))?;
     let lib = std::fs::read_to_string(crate_dir.join("src").join("lib.rs")).unwrap_or_default();
     let api = parse_port(&port);
+    // Python reserves $float for integral floats. JavaScript permits an
+    // ordinary dictionary with that key, as do manifest-free Rust fixtures.
+    let python = crate_dir.join(crate::bridge::MANIFEST).try_exists()?
+        && crate::bridge::Manifest::load(&crate_dir)?.language == crate::lang::Lang::Python;
 
     let shadow = crate_dir.join("target").join("hotpath");
     if shadow.exists() {
@@ -119,7 +123,7 @@ pub fn profile(crate_dir: &Path) -> Result<Report> {
     let mut unmeasured = Vec::new();
     let target = crate::cache::target_for(&shadow)?;
     for round in 0.. {
-        let main = replay_main(&api, &modules, &uses, &dropped);
+        let main = replay_main(&api, &modules, &uses, &dropped, python);
         std::fs::write(shadow.join("src").join("main.rs"), &main.text)?;
         let errors = build(&shadow, &target.dir)?;
         if errors.is_empty() {
@@ -648,70 +652,17 @@ impl Main {
     }
 }
 
-const PRELUDE: &str = r#"
+const PRELUDE: &str = concat!(
+    r#"
 enum Ran {
     Yes,
     Undecoded,
     Unknown,
 }
 
-fn arg<T: serde::de::DeserializeOwned>(args: &[serde_json::Value], i: usize) -> Option<T> {
-    use serde::de::IntoDeserializer;
-    type E = serde::de::value::Error;
-    let Some(v) = args.get(i) else {
-        return <T as serde::Deserialize>::deserialize(IntoDeserializer::<E>::into_deserializer(())).ok();
-    };
-    if let Ok(t) = serde_json::from_value(v.clone()) {
-        return Some(t);
-    }
-    if let Some(n) = v.get("$num").and_then(|n| n.as_str()) {
-        let x = match n {
-            "NaN" => f64::NAN,
-            "Infinity" => f64::INFINITY,
-            "-Infinity" => f64::NEG_INFINITY,
-            "-0" => -0.0,
-            _ => return None,
-        };
-        return <T as serde::Deserialize>::deserialize(IntoDeserializer::<E>::into_deserializer(x)).ok();
-    }
-    if v.get("$undefined").is_some() {
-        return <T as serde::Deserialize>::deserialize(IntoDeserializer::<E>::into_deserializer(())).ok();
-    }
-    if let Some(text) = v.as_str() {
-        let bytes: Vec<serde_json::Value> = text.bytes().map(serde_json::Value::from).collect();
-        if let Ok(t) = serde_json::from_value(serde_json::Value::Array(bytes)) {
-            return Some(t);
-        }
-    }
-    serde_json::from_value(plain(v)).ok()
-}
-
-fn plain(v: &serde_json::Value) -> serde_json::Value {
-    match v {
-        serde_json::Value::Array(items) => items.iter().map(plain).collect(),
-        serde_json::Value::Object(map) => {
-            if map.len() == 1 {
-                if let Some(serde_json::Value::Array(items)) = map.get("$tuple") {
-                    return items.iter().map(plain).collect();
-                }
-                if map.contains_key("$undefined") {
-                    return serde_json::Value::Null;
-                }
-                if let Some(n) = map.get("$int").and_then(|n| n.as_str()) {
-                    if let Ok(n) = n.parse::<i64>() {
-                        return n.into();
-                    }
-                    if let Ok(n) = n.parse::<u64>() {
-                        return n.into();
-                    }
-                }
-            }
-            map.iter().map(|(k, v)| (k.clone(), plain(v))).collect()
-        }
-        other => other.clone(),
-    }
-}
-
+"#,
+    include_str!("profile_hotpath_decode.rs.in"),
+    r#"
 #[hotpath::main]
 fn main() {
     std::panic::set_hook(Box::new(|_| {}));
@@ -747,7 +698,8 @@ fn main() {
 fn run(case: &serde_json::Value) -> Ran {
     let none: &[serde_json::Value] = &[];
     match (case["fn"].as_str(), case["class"].as_str()) {
-"#;
+"#,
+);
 
 /// The replay program: `lib.rs`'s modules, `port.rs`'s imports, and one `match` arm per function
 /// and class of the port, each a piece that a compile error can drop.
@@ -756,6 +708,7 @@ fn replay_main(
     modules: &[String],
     uses: &[String],
     dropped: &BTreeMap<Key, String>,
+    python: bool,
 ) -> Main {
     let mut main = Main {
         text: String::new(),
@@ -772,13 +725,17 @@ fn replay_main(
         }
     }
     main.push("use crate::port::*;\n", Key::Fixed);
+    main.push(
+        &format!("const RA_PYTHON_INPUTS: bool = {python};\n"),
+        Key::Fixed,
+    );
     main.push(PRELUDE, Key::Fixed);
     for f in api.functions.iter().filter(|f| !f.is_async) {
         let key = Key::Function(f.rust_name.clone());
         if dropped.contains_key(&key) {
             continue;
         }
-        let (decode, call) = call_args(f, "Ran::Undecoded", "            ");
+        let (decode, call) = call_args(f, "Ran::Undecoded", "            ", python);
         let arm = format!(
             "        (Some({}), _) => {{\n            let args = case[\"args\"].as_array().map(Vec::as_slice).unwrap_or(none);\n{decode}            let _ = std::hint::black_box(port::{}({call}));\n            Ran::Yes\n        }}\n",
             pattern(f),
@@ -791,7 +748,8 @@ fn replay_main(
         if dropped.contains_key(&key) || class.constructor.is_async {
             continue;
         }
-        let (decode, call) = call_args(&class.constructor, "Ran::Undecoded", "            ");
+        let (decode, call) =
+            call_args(&class.constructor, "Ran::Undecoded", "            ", python);
         let construct = if class.constructor.fallible {
             format!(
                 "            let Ok(mut o) = port::{}::new({call}) else {{\n                return Ran::Yes;\n            }};\n",
@@ -813,7 +771,8 @@ fn replay_main(
             if method.is_async || dropped.contains_key(&mkey) {
                 continue;
             }
-            let (decode, call) = call_args(method, "Ran::Undecoded", "                        ");
+            let (decode, call) =
+                call_args(method, "Ran::Undecoded", "                        ", python);
             let arm = format!(
                 "                    Some({}) => {{\n{decode}                        let _ = std::hint::black_box(o.{}({call}));\n                    }}\n",
                 pattern(method),
@@ -842,12 +801,24 @@ fn pattern(f: &PortFn) -> String {
 
 /// The lines that decode each parameter from the case's `args`, and the argument list of the
 /// call. A `stdout: &mut String` parameter is not a recorded argument and starts empty.
-fn call_args(f: &PortFn, undecoded: &str, indent: &str) -> (String, String) {
+fn call_args(f: &PortFn, undecoded: &str, indent: &str, python: bool) -> (String, String) {
     let mut decode = String::new();
     let mut call = Vec::new();
     let mut at = 0;
     for (i, (name, ty)) in f.params.iter().enumerate() {
         let ty = ty.trim();
+        // Use the same conversion decision as codegen_py::convert before
+        // decoding. A custom type may deserialize successfully with the
+        // wrong escapes still present on a nested Value.
+        let binding = ty.strip_prefix("&mut ").unwrap_or(ty).trim();
+        let reader = if python
+            && crate::codegen::wire(binding) == crate::codegen::Wire::Json
+            && !crate::codegen_py::direct(binding)
+        {
+            "python_custom_arg"
+        } else {
+            "arg"
+        };
         if let Some(inner) = ty.strip_prefix("&mut ") {
             let inner = without_lifetime(inner);
             if name == "stdout" && inner == "String" {
@@ -855,7 +826,7 @@ fn call_args(f: &PortFn, undecoded: &str, indent: &str) -> (String, String) {
             } else {
                 let _ = writeln!(
                     decode,
-                    "{indent}let Some(mut p{i}) = arg::<{}>(args, {at}) else {{ return {undecoded}; }};",
+                    "{indent}let Some(mut p{i}) = {reader}::<{}>(args, {at}) else {{ return {undecoded}; }};",
                     owned(inner)
                 );
                 at += 1;
@@ -864,7 +835,7 @@ fn call_args(f: &PortFn, undecoded: &str, indent: &str) -> (String, String) {
         } else if let Some(inner) = ty.strip_prefix('&') {
             let _ = writeln!(
                 decode,
-                "{indent}let Some(p{i}) = arg::<{}>(args, {at}) else {{ return {undecoded}; }};",
+                "{indent}let Some(p{i}) = {reader}::<{}>(args, {at}) else {{ return {undecoded}; }};",
                 owned(without_lifetime(inner))
             );
             at += 1;
@@ -877,7 +848,7 @@ fn call_args(f: &PortFn, undecoded: &str, indent: &str) -> (String, String) {
             let inner = without_lifetime(inner);
             let _ = writeln!(
                 decode,
-                "{indent}let Some(p{i}) = arg::<Option<{}>>(args, {at}) else {{ return {undecoded}; }};",
+                "{indent}let Some(p{i}) = {reader}::<Option<{}>>(args, {at}) else {{ return {undecoded}; }};",
                 owned(inner)
             );
             at += 1;
@@ -890,7 +861,7 @@ fn call_args(f: &PortFn, undecoded: &str, indent: &str) -> (String, String) {
         } else {
             let _ = writeln!(
                 decode,
-                "{indent}let Some(p{i}) = arg::<{ty}>(args, {at}) else {{ return {undecoded}; }};"
+                "{indent}let Some(p{i}) = {reader}::<{ty}>(args, {at}) else {{ return {undecoded}; }};"
             );
             at += 1;
             call.push(format!("p{i}"));
@@ -1225,7 +1196,7 @@ mod tests {
             fallible: false,
             is_async: false,
         };
-        let (decode, call) = call_args(&f, "X", "");
+        let (decode, call) = call_args(&f, "X", "", false);
         assert_eq!(call, "&p0, &p1, &mut p2, &mut p3, p4");
         assert!(decode.contains("arg::<String>(args, 0)"), "{decode}");
         assert!(decode.contains("arg::<Vec<u32>>(args, 1)"), "{decode}");
@@ -1242,7 +1213,8 @@ mod tests {
         let api = parse_port(
             "pub fn a(x: f64) -> f64 {\n    x\n}\n\n/// Port of class `C`\npub struct C;\n\nimpl C {\n    pub fn new() -> Self {\n        C\n    }\n\n    pub fn m(&self, y: String) {}\n}\n",
         );
-        let main = replay_main(&api, &["mod port;\n".into()], &[], &BTreeMap::new());
+        let main = replay_main(&api, &["mod port;\n".into()], &[], &BTreeMap::new(), true);
+        assert!(main.text.contains("const RA_PYTHON_INPUTS: bool = true;"));
         let line_of =
             |needle: &str| main.text.lines().position(|l| l.contains(needle)).unwrap() + 1;
         assert_eq!(
@@ -1260,7 +1232,12 @@ mod tests {
         assert_eq!(main.piece_at(line_of("fn plain(")), Some(Key::Fixed));
         let mut dropped = BTreeMap::new();
         dropped.insert(Key::Method("C".into(), "m".into()), String::new());
-        let without = replay_main(&api, &["mod port;\n".into()], &[], &dropped);
+        let without = replay_main(&api, &["mod port;\n".into()], &[], &dropped, false);
+        assert!(
+            without
+                .text
+                .contains("const RA_PYTHON_INPUTS: bool = false;")
+        );
         assert!(!without.text.contains("o.m("), "{}", without.text);
         assert!(without.text.contains("port::C::new()"), "{}", without.text);
     }
@@ -1319,6 +1296,297 @@ mod tests {
                  bridge (1.00 ms).\n\n"
             ),
             "{md}"
+        );
+    }
+
+    const RA_PYTHON_INPUTS: bool = true;
+    include!("profile_hotpath_decode.rs.in");
+
+    #[test]
+    fn python_float_markers_decode_before_value_accepts_the_raw_object() {
+        use serde_json::{Value, json};
+
+        let args = [
+            json!({"$float": "2.0"}),
+            json!({"$float": "3.0"}),
+            json!([{"nested": {"$float": "-4.0"}}, {"$object": {"$float": "5.0"}},
+                   {"$object": {"$float": {"$float": "6.0"}}}]),
+        ];
+        assert_eq!(arg::<f64>(&args, 0), Some(2.0));
+        assert_eq!(arg::<Value>(&args, 1), Some(json!(3.0)));
+        assert_eq!(
+            arg::<Vec<Value>>(&args, 2),
+            Some(vec![
+                json!({"nested": -4.0}),
+                json!({"$object": {"$float": "5.0"}}),
+                json!({"$object": {"$float": 6.0}}),
+            ])
+        );
+        // A JS object with the same key is already literal.
+        assert_eq!(decode_arg::<Value>(&args, 1, false), Some(args[1].clone()));
+        assert_eq!(decode_arg::<f64>(&args, 1, false), None);
+    }
+
+    #[test]
+    fn python_float_markers_decode_in_replay_prelude() {
+        let top = [serde_json::json!({"$float": "2.0"})];
+        assert_eq!(arg::<f64>(&top, 0), Some(2.0));
+
+        let nested = [serde_json::json!({"$tuple": [{"$float": "1.0"}, {"$float": "-3.0"}]})];
+        assert_eq!(arg::<Vec<f64>>(&nested, 0), Some(vec![1.0, -3.0]));
+
+        // Non-finite or non-numeric `$float` values and multi-key dicts stay untouched.
+        assert_eq!(arg::<f64>(&[serde_json::json!({"$float": "NaN"})], 0), None);
+        assert_eq!(
+            arg::<f64>(&[serde_json::json!({"$float": "Infinity"})], 0),
+            None
+        );
+        assert_eq!(
+            arg::<f64>(&[serde_json::json!({"$float": "not-a-float"})], 0),
+            None
+        );
+        let user_dict = serde_json::json!({"$float": "2.0", "extra": 1});
+        assert_eq!(plain(&user_dict), user_dict);
+    }
+
+    #[test]
+    fn python_mixed_tuples_only_unpack_markers_at_typed_boundaries() {
+        use serde_json::{Value, json};
+
+        let inner = json!({"$tuple": [1, 2]});
+        let pair = json!({"$tuple": [{"$float": "2.0"}, inner]});
+        let args = [pair.clone()];
+        assert_eq!(arg::<(f64, Value)>(&args, 0), Some((2.0, inner.clone())));
+        assert_eq!(arg::<(f64, (i64, i64))>(&args, 0), Some((2.0, (1, 2))));
+        assert_eq!(arg::<(f64, Vec<i64>)>(&args, 0), Some((2.0, vec![1, 2])));
+
+        let rows = [json!({"data": [null, pair]})];
+        type Rows = std::collections::HashMap<String, Vec<Option<(f64, Value)>>>;
+        assert_eq!(
+            arg::<Rows>(&rows, 0).unwrap()["data"],
+            [None, Some((2.0, inner))]
+        );
+
+        // A real Python dict with a "$tuple" key cannot become a typed tuple.
+        let escaped = json!({"$object": {"$tuple": [1, 2]}});
+        let args = [json!({"$tuple": [{"$float": "2.0"}, escaped]})];
+        assert_eq!(arg::<(f64, Value)>(&args, 0), Some((2.0, escaped)));
+        assert_eq!(arg::<(f64, (i64, i64))>(&args, 0), None);
+    }
+
+    #[test]
+    fn python_replay_uses_the_binding_policy_for_each_parameter() {
+        let api = parse_port(
+            "pub fn inspect(row: Row, data: &mut Vec<Row>, pair: (f64, Value), map: HashMap<String, Value>) {\n}\n",
+        );
+        let f = &api.functions[0];
+        let (decode, _) = call_args(f, "X", "", true);
+        assert!(
+            decode.contains("p0) = python_custom_arg::<Row>"),
+            "{decode}"
+        );
+        assert!(
+            decode.contains("p1) = python_custom_arg::<Vec<Row>>"),
+            "{decode}"
+        );
+        assert!(
+            decode.contains("p2) = arg::<(f64, serde_json::Value)>"),
+            "{decode}"
+        );
+        assert!(
+            decode.contains("p3) = arg::<std::collections::HashMap<String, serde_json::Value>>"),
+            "{decode}"
+        );
+        assert!(!call_args(f, "X", "", false).0.contains("python_custom_arg"));
+    }
+
+    #[test]
+    fn python_optional_custom_argument_distinguishes_undefined_from_literal_dicts() {
+        use serde_json::json;
+
+        #[derive(Debug, PartialEq, serde::Deserialize)]
+        struct Row {
+            required: i64,
+        }
+        let args = [json!({"$undefined": true}), json!(1)];
+        assert_eq!(python_custom_arg::<Option<Row>>(&args, 0), Some(None));
+        assert_eq!(arg::<i64>(&args, 1), Some(1));
+
+        let args = [
+            json!({"required": 2}),
+            json!({"$undefined": true, "required": 3}),
+            json!({"$object": {"$undefined": true}}),
+        ];
+        assert_eq!(
+            python_custom_arg::<Option<Row>>(&args, 0),
+            Some(Some(Row { required: 2 }))
+        );
+        assert_eq!(
+            python_custom_arg::<Option<Row>>(&args, 1),
+            Some(Some(Row { required: 3 }))
+        );
+        type Literal = std::collections::BTreeMap<String, bool>;
+        assert_eq!(
+            python_custom_arg::<Option<Literal>>(&args, 2),
+            Some(Some(Literal::from([("$undefined".into(), true)])))
+        );
+    }
+
+    #[test]
+    fn python_custom_types_unescape_before_deserialization_but_direct_maps_keep_value_escapes() {
+        use serde_json::{Value, json};
+        use std::collections::HashMap;
+
+        #[derive(Debug, PartialEq, serde::Deserialize)]
+        struct Row {
+            literal: HashMap<String, i64>,
+            raw: Value,
+        }
+        let literal = json!({"$tuple": [1, 2]});
+        let escaped = json!({"$object": literal});
+        let args = [
+            json!({"literal": {"$object": {"$int": 2}}, "raw": escaped}),
+            json!({"literal": {"n": 2}, "raw": escaped}),
+            json!({"$object": {"$set": escaped}}),
+        ];
+        assert!(serde_json::from_value::<Row>(args[0].clone()).is_err());
+        // A direct Serde decode succeeds here but would leave raw escaped.
+        assert_eq!(
+            serde_json::from_value::<Row>(args[1].clone()).unwrap().raw,
+            escaped
+        );
+        for (i, key) in ["$int", "n"].into_iter().enumerate() {
+            assert_eq!(
+                python_custom_arg::<Row>(&args, i),
+                Some(Row {
+                    literal: HashMap::from([(key.into(), 2)]),
+                    raw: literal.clone(),
+                })
+            );
+        }
+        assert_eq!(
+            arg::<HashMap<String, Value>>(&args, 2),
+            Some(HashMap::from([("$set".into(), escaped)]))
+        );
+        assert_eq!(arg::<Value>(&args, 2), Some(args[2].clone()));
+    }
+
+    #[test]
+    fn python_custom_wrappers_and_enums_follow_pyconv_arg() {
+        use serde_json::{Value, json};
+
+        #[derive(Debug, PartialEq, serde::Deserialize)]
+        struct Wrapped(Value);
+        #[derive(Debug, PartialEq, serde::Deserialize)]
+        struct Pair(Wrapped, Value);
+        #[derive(Debug, PartialEq, serde::Deserialize)]
+        enum Event {
+            Row { pair: (i64, i64), raw: Value },
+            Mixed(Wrapped, Value),
+            Pairs(Vec<(i64, i64)>),
+        }
+        let pair = json!({"$tuple": [1, 2]});
+        let escaped = json!({"$object": pair});
+        let args = [
+            json!({"Row": {"pair": [1, 2], "raw": escaped}}),
+            json!({"Mixed": [escaped, escaped]}),
+            json!({"Pairs": [[1, 2]]}),
+            json!({"Pairs": [pair]}),
+            json!([escaped, {"$object": {"$object": {"a": 1}}}]),
+        ];
+        assert_eq!(
+            python_custom_arg::<Event>(&args, 0),
+            Some(Event::Row {
+                pair: (1, 2),
+                raw: pair.clone()
+            })
+        );
+        assert_eq!(
+            python_custom_arg::<Event>(&args, 1),
+            Some(Event::Mixed(Wrapped(pair.clone()), pair.clone()))
+        );
+        assert_eq!(
+            python_custom_arg::<Event>(&args, 2),
+            Some(Event::Pairs(vec![(1, 2)]))
+        );
+        // pyconv::arg passes the tuple marker to serde_json as an object.
+        // It cannot stand in for the JSON array a typed pair requires.
+        assert_eq!(python_custom_arg::<Event>(&args, 3), None);
+        assert_eq!(
+            python_custom_arg::<Pair>(&args, 4),
+            Some(Pair(Wrapped(pair), json!({"$object": {"a": 1}})))
+        );
+    }
+
+    #[test]
+    fn python_wide_integers_convert_for_f64_but_stay_marked_for_value() {
+        use serde_json::{Value, json};
+
+        let wide = json!({"$int": "18446744073709551615"});
+        let negative = json!({"$int": "-9223372036854775809"});
+        let args = [
+            wide.clone(),
+            json!([wide, negative]),
+            json!({"$tuple": [wide, wide]}),
+        ];
+        assert_eq!(arg::<f64>(&args, 0), Some(u64::MAX as f64));
+        assert_eq!(
+            arg::<Vec<f64>>(&args, 1),
+            Some(vec![u64::MAX as f64, i64::MIN as f64])
+        );
+        assert_eq!(
+            arg::<Vec<Value>>(&args, 1),
+            Some(vec![wide.clone(), negative])
+        );
+        assert_eq!(arg::<(f64, Value)>(&args, 2), Some((u64::MAX as f64, wide)));
+
+        for text in ["1.5", "1e9", "NaN", "Infinity", &"9".repeat(400)] {
+            assert_eq!(arg::<f64>(&[json!({"$int": text})], 0), None);
+        }
+    }
+
+    #[test]
+    fn python_mixed_tuple_values_keep_nested_markers_and_numeric_identity() {
+        use serde_json::{Value, json};
+
+        let wide = json!({"$int": "18446744073709551615"});
+        let args = [json!({"$tuple": [
+            {"$float": "2.0"},
+            {"$tuple": [
+                {"$float": "3.0"}, {"$int": "9007199254740993"}, wide,
+                {"$object": {"$int": "9007199254740993"}}, {"$num": "-0"}
+            ]}
+        ]})];
+        assert_eq!(
+            arg::<(f64, Value)>(&args, 0),
+            Some((
+                2.0,
+                json!({"$tuple": [
+                    3.0, 9007199254740993_i64, wide,
+                    {"$object": {"$int": "9007199254740993"}}, {"$num": "-0"}
+                ]})
+            ))
+        );
+    }
+
+    #[test]
+    fn python_escaped_dict_is_preserved_when_the_tuple_needs_decoding() {
+        use serde_json::{Value, json};
+
+        // The outer tuple needs decoding. Its Value element follows
+        // pyconv::FromPy for Value, including the dictionary escape.
+        let literal = json!({"$object": {"$float": "2.0"}});
+        let tuple = json!({"$tuple": [2.5, literal]});
+        assert_eq!(arg::<(f64, Value)>(&[tuple], 0), Some((2.5, literal)));
+
+        // A float stored under a literal marker key is still a real float.
+        let tuple = json!({"$tuple": [
+            {"$float": "2.0"},
+            {"$object": {"$float": {"$float": "-3.0"}}}
+        ]});
+        assert_eq!(
+            arg::<(f64, Value)>(&[tuple], 0),
+            Some((2.0, json!({"$object": {"$float": -3.0}})))
         );
     }
 }

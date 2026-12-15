@@ -1,4 +1,6 @@
+mod bench_compare;
 mod explain;
+mod gate_junit;
 use rust_anything::walk::Canonical;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -410,6 +412,11 @@ enum Cmd {
     /// 3d. Time the recorded cases on the original and on Rust, bridge included, with the port
     /// alone and the crossing apart, and the machine's load and Node version.
     Bench {
+        /// Compare two saved bench --json reports by function, without running either program.
+        #[arg(long, num_args = 2, value_names = ["BEFORE", "AFTER"],
+            conflicts_with_all = ["crate_dir", "min_ms", "resolve_from", "node_args", "explain",
+                                  "counts", "instructions", "batch_sweep", "batch_sizes", "baseline"])]
+        compare: Option<Vec<PathBuf>>,
         /// Crate folder made by `bridge`.
         #[arg(default_value = ".", value_parser = absolute)]
         crate_dir: PathBuf,
@@ -697,6 +704,13 @@ enum Cmd {
     },
     /// 5. Check the definition of done for a port.
     Gate {
+        /// Convert a saved gate --json result to JUnit XML on stdout without running the gate.
+        #[arg(long, value_name = "FILE", conflicts_with_all = [
+            "crate_dir", "json", "json_events", "history", "held_out_cases", "held_out_seed",
+            "node_args", "accept_known_diffs", "accept_smaller_recording", "accept_dropped",
+            "accept_known_failures", "accept_missing_baseline"
+        ])]
+        junit_from: Option<PathBuf>,
         /// Crate folder made by `bridge`.
         #[arg(default_value = ".", value_parser = absolute)]
         crate_dir: PathBuf,
@@ -2825,6 +2839,7 @@ fn run() -> Result<ExitCode> {
             }
         }
         Cmd::Bench {
+            compare,
             crate_dir,
             min_ms,
             resolve_from,
@@ -2837,6 +2852,26 @@ fn run() -> Result<ExitCode> {
             batch_sweep,
             batch_sizes,
         } => {
+            if let Some(paths) = compare {
+                let before = bench_compare::load(&paths[0])?;
+                let after = bench_compare::load(&paths[1])?;
+                for (side, report) in [("before", &before), ("after", &after)] {
+                    if report.is_empty() {
+                        eprintln!("warning: {side} benchmark report contains no functions");
+                    }
+                }
+                let changes = bench_compare::compare(&before, &after);
+                if json {
+                    say!("{}", serde_json::to_string_pretty(&changes)?);
+                } else {
+                    say!("Before -> after, per call. Positive changes mean slower Rust.");
+                    for change in changes {
+                        say!("{}", change.line());
+                    }
+                    say!("Equal case counts do not guarantee identical inputs or machines.");
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
             let bench = harness::BenchOptions {
                 crate_dir: &crate_dir,
                 min_ms,
@@ -3292,6 +3327,7 @@ fn run() -> Result<ExitCode> {
             }
         }
         Cmd::Gate {
+            junit_from,
             crate_dir,
             json,
             json_events,
@@ -3305,6 +3341,11 @@ fn run() -> Result<ExitCode> {
             accept_missing_baseline,
             history,
         } => {
+            if let Some(path) = junit_from {
+                gate_junit::write(&path)
+                    .with_context(|| format!("converting {}", path.display()))?;
+                return Ok(ExitCode::SUCCESS);
+            }
             if history {
                 rust_anything::bridge::Manifest::load(&crate_dir)?;
                 let h = rust_anything::known_failures::history_report(&crate_dir);

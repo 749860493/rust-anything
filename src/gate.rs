@@ -1340,7 +1340,15 @@ impl Recorded {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    // Parses of the recording by the checks below, on this thread: the gate parses it once.
+    pub(crate) static RECORDED_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn recorded_values(crate_dir: &Path) -> Option<Recorded> {
+    #[cfg(test)]
+    RECORDED_PARSES.with(|c| c.set(c.get() + 1));
     let text = std::fs::read_to_string(crate_dir.join(CASES)).ok()?;
     let mut recorded = Recorded::default();
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
@@ -1460,6 +1468,15 @@ fn format_pattern(s: &str) -> Option<(regex::Regex, String)> {
 /// but the `#[cfg(test)]` items.
 pub fn literals_check(crate_dir: &Path, manifest: &Manifest) -> Option<Check> {
     let recorded = recorded_values(crate_dir)?;
+    literals_check_with(crate_dir, manifest, &recorded)
+}
+
+/// [`literals_check`] with the recording's values already parsed.
+fn literals_check_with(
+    crate_dir: &Path,
+    manifest: &Manifest,
+    recorded: &Recorded,
+) -> Option<Check> {
     let original_sources: Vec<String> = original_files(crate_dir, manifest)
         .iter()
         .filter_map(|p| std::fs::read_to_string(p).ok())
@@ -2519,8 +2536,11 @@ fn static_checks(
     notes: &mut Vec<String>,
 ) {
     checks.extend(size_check(crate_dir, manifest, notes));
-    checks.extend(literals_check(crate_dir, manifest));
-    checks.push(runtime_check(crate_dir, manifest));
+    let recorded = recorded_values(crate_dir);
+    if let Some(recorded) = recorded.as_ref() {
+        checks.extend(literals_check_with(crate_dir, manifest, recorded));
+    }
+    checks.push(runtime_check_with(crate_dir, manifest, recorded.as_ref()));
     checks.push(spawns_check(crate_dir, manifest));
     checks.push(tests_check(crate_dir));
     let mut error_paths = crate::error_paths::checks(crate_dir, manifest);
@@ -2748,9 +2768,12 @@ pub fn enable_preflight(crate_dir: &Path, manifest: &Manifest, whole: bool) -> P
             crate::app::cli_path(crate_dir)
         ));
     }
+    let recorded = recorded_values(crate_dir);
     for check in [
-        literals_check(crate_dir, manifest),
-        Some(runtime_check(crate_dir, manifest)),
+        recorded
+            .as_ref()
+            .and_then(|recorded| literals_check_with(crate_dir, manifest, recorded)),
+        Some(runtime_check_with(crate_dir, manifest, recorded.as_ref())),
         Some(panics_check(crate_dir, manifest)),
     ]
     .into_iter()
@@ -4243,7 +4266,11 @@ fn cargo_findings(crate_dir: &Path) -> (Vec<String>, Vec<String>) {
 /// original unit; none of them may include the original's source. In test code the same things
 /// only warn.
 pub fn runtime_check(crate_dir: &Path, manifest: &Manifest) -> Check {
-    let recorded = recorded_values(crate_dir);
+    runtime_check_with(crate_dir, manifest, recorded_values(crate_dir).as_ref())
+}
+
+/// [`runtime_check`] with the recording's values already parsed.
+fn runtime_check_with(crate_dir: &Path, manifest: &Manifest, recorded: Option<&Recorded>) -> Check {
     let (mut found, mut notes) = cargo_findings(crate_dir);
     let real = |p: &Path| p.canonical().unwrap_or_else(|_| lexical(p));
     let (bridged, unit) = (real(crate_dir), real(&manifest.root.join(&manifest.unit)));
@@ -4336,7 +4363,7 @@ pub fn runtime_check(crate_dir: &Path, manifest: &Manifest) -> Check {
             dep_root.as_deref(),
             original,
             &scan,
-            recorded.as_ref(),
+            recorded,
         );
         if is_test_file {
             tests_only += all.len();
@@ -5943,6 +5970,43 @@ mod tests {
         let check = super::literals_check(&dir, &manifest).unwrap();
         assert!(check.passed, "{check:?}");
         assert_eq!(check.detail, "no recorded values written into the port");
+    }
+
+    #[test]
+    fn static_checks_parse_the_recording_once() {
+        let dir = crate::app::temp_dir("gate-recorded-once").unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("words.py"), "def f():\n    return 1\n").unwrap();
+        std::fs::write(dir.join(CASES), "{\"fn\":\"f\",\"args\":[],\"ok\":1}\n").unwrap();
+        std::fs::write(dir.join("src/port.rs"), "pub fn f() -> i64 { 1 }\n").unwrap();
+        let manifest: crate::bridge::Manifest = serde_json::from_value(serde_json::json!({
+            "schema": crate::bridge::SCHEMA,
+            "root": dir,
+            "unit": "words.py",
+            "crate_name": "demo",
+            "kind": "pyo3",
+            "exports": [],
+        }))
+        .unwrap();
+        let mut checks = Vec::new();
+        let mut notes = Vec::new();
+        let before = super::RECORDED_PARSES.with(|c| c.get());
+        super::static_checks(
+            &dir,
+            &manifest,
+            &super::GateOptions::default(),
+            &mut checks,
+            &mut notes,
+        );
+        let after = super::RECORDED_PARSES.with(|c| c.get());
+        assert!(checks.iter().any(|c| c.name == "literals"));
+        assert!(checks.iter().any(|c| c.name == "runtime"));
+        assert_eq!(
+            after - before,
+            1,
+            "literals and runtime share one parse of the recording"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -1680,7 +1680,7 @@ fn after_brackets(s: &str) -> Option<&str> {
 
 /// The parameter whose object `code` changes in place, if any.
 fn mutated_param(lang: Lang, params: &[&str], code: &str) -> Option<String> {
-    mutation(lang, params, code, false, false)
+    mutation(lang, params, code, false, HelperMode::Snippet)
 }
 
 /// A JS rest binding owns a shallow copy. Only a second access can reach a
@@ -1771,12 +1771,46 @@ fn jvm_mutation_target(lang: Lang, args: &str) -> Option<&str> {
     }
 }
 
+// The Go exporter resolves these calls against lexical bindings. Keep the
+// same spellings for the standalone scanner, which has only a snippet.
+pub(super) const GO_MUTATING_CALLS: &[(Lang, &str)] = &[
+    (Lang::Go, "sort.Ints("),
+    (Lang::Go, "sort.Strings("),
+    (Lang::Go, "sort.Float64s("),
+    (Lang::Go, "sort.Slice("),
+    (Lang::Go, "sort.SliceStable("),
+    (Lang::Go, "sort.Sort("),
+    (Lang::Go, "sort.Stable("),
+    (Lang::Go, "slices.Sort("),
+    (Lang::Go, "slices.SortFunc("),
+    (Lang::Go, "slices.SortStableFunc("),
+    (Lang::Go, "slices.Reverse("),
+    // These shorten the slice in the caller's array and zero the elements left over.
+    (Lang::Go, "slices.Delete("),
+    (Lang::Go, "slices.DeleteFunc("),
+    (Lang::Go, "slices.Compact("),
+    (Lang::Go, "slices.CompactFunc("),
+    (Lang::Go, "maps.Copy("),
+    (Lang::Go, "maps.DeleteFunc("),
+    (Lang::Go, "maps.Insert("),
+    (Lang::Go, "copy("),
+    (Lang::Go, "delete("),
+    (Lang::Go, "clear("),
+];
+
+#[derive(Clone, Copy, PartialEq)]
+enum HelperMode {
+    Snippet,
+    QualifiedJvm,
+    ParsedGo,
+}
+
 fn mutation(
     lang: Lang,
     params: &[&str],
     code: &str,
     rest_copy: bool,
-    qualified_helpers: bool,
+    helpers: HelperMode,
 ) -> Option<String> {
     let sigil = matches!(lang, Lang::Php | Lang::Powershell);
     let fold = lang == Lang::Powershell;
@@ -1863,7 +1897,10 @@ fn mutation(
                 {
                     return found("assigns an element".into());
                 }
-            } else if after.starts_with('[')
+            // The Go exporter also resolves indexed writes on its tree:
+            // the parameter may already refer to a clone at this point.
+            } else if helpers != HelperMode::ParsedGo
+                && after.starts_with('[')
                 && let Some(rest) = after_brackets(after)
                 && assigns(rest, lang)
             {
@@ -1911,16 +1948,6 @@ fn mutation(
         (Lang::Kotlin, "Arrays.parallelSetAll("),
         (Lang::Kotlin, "Arrays.parallelPrefix("),
         (Lang::Kotlin, "Collections.rotate("),
-        (Lang::Go, "sort.Ints("),
-        (Lang::Go, "sort.Strings("),
-        (Lang::Go, "sort.Float64s("),
-        (Lang::Go, "sort.Slice("),
-        (Lang::Go, "sort.SliceStable("),
-        (Lang::Go, "sort.Sort("),
-        (Lang::Go, "slices.Sort("),
-        (Lang::Go, "slices.SortFunc("),
-        (Lang::Go, "slices.Reverse("),
-        (Lang::Go, "copy("),
         (Lang::Php, "array_push("),
         (Lang::Php, "array_pop("),
         (Lang::Php, "array_shift("),
@@ -1936,7 +1963,14 @@ fn mutation(
         (Lang::Csharp, "Array.Fill("),
         (Lang::Csharp, "Array.Copy("),
     ];
-    for (_, f) in FUNCTIONS.iter().filter(|(l, _)| *l == lang) {
+    // Go exports already have a syntax tree and the package's declarations.
+    // A second match here by name would undo their shadow and alias checks.
+    let calls = if lang == Lang::Go && helpers != HelperMode::ParsedGo {
+        GO_MUTATING_CALLS
+    } else {
+        FUNCTIONS
+    };
+    for (_, f) in calls.iter().filter(|(l, _)| *l == lang) {
         let name = call_name(f);
         for at in find_all(lang, code, f) {
             // The match starts at the name; step over it and any spaces or tabs before the
@@ -1945,7 +1979,7 @@ fn mutation(
                 continue;
             };
             let first = if matches!(lang, Lang::Java | Lang::Kotlin) {
-                if qualified_helpers && !code[..at].ends_with("java.util.") {
+                if helpers == HelperMode::QualifiedJvm && !code[..at].ends_with("java.util.") {
                     continue;
                 }
                 let Some(name) = jvm_mutation_target(lang, args) else {
@@ -2110,6 +2144,27 @@ pub(crate) fn observed_with_rest(
     copies: &[String],
     qualified_helpers: bool,
 ) -> Observed {
+    let helpers = if qualified_helpers {
+        HelperMode::QualifiedJvm
+    } else {
+        HelperMode::Snippet
+    };
+    observed_in(lang, params, code, copies, helpers)
+}
+
+/// The Go exporter resolves mutating helper calls on its syntax tree. The
+/// standalone APIs accept snippets and still need the text-based fallback.
+pub(super) fn observed_go_export(params: &[&str], code: &str) -> Observed {
+    observed_in(Lang::Go, params, code, &[], HelperMode::ParsedGo)
+}
+
+fn observed_in(
+    lang: Lang,
+    params: &[&str],
+    code: &str,
+    copies: &[String],
+    helpers: HelperMode,
+) -> Observed {
     if !observes(lang) {
         return Observed::default();
     }
@@ -2126,7 +2181,7 @@ pub(crate) fn observed_with_rest(
                     &[**p],
                     &code,
                     copies.iter().any(|name| name == **p),
-                    qualified_helpers,
+                    helpers,
                 )
                 .is_some()
         })
