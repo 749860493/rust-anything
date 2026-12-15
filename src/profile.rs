@@ -1626,27 +1626,37 @@ fn parse_pprof_raw(root: &Path, raw: &str) -> Vec<(Vec<Option<Key>>, f64)> {
                 }
             }
             "locations" => {
-                let text = line.trim_start();
+                let text = line.trim();
                 let frame_text = match text.split_once(": ") {
                     Some((id, rest)) if id.chars().all(|c| c.is_ascii_digit()) => {
                         current = id.parse().ok();
                         // `0x4c2ded M=1 func file:line:col s=start`
-                        rest.split_whitespace()
-                            .skip(2)
-                            .collect::<Vec<_>>()
-                            .join(" ")
+                        let mut tail = rest.trim_start();
+                        for _ in 0..2 {
+                            tail = tail
+                                .split_once(char::is_whitespace)
+                                .map_or("", |(_, next)| next.trim_start());
+                        }
+                        tail
                     }
-                    _ => text.to_string(),
+                    _ => text,
                 };
                 let Some(id) = current else { continue };
-                let mut parts = frame_text.split_whitespace();
-                let (Some(func), Some(place)) = (parts.next(), parts.next()) else {
+                let Some((func, rest)) = frame_text.split_once(char::is_whitespace) else {
                     continue;
                 };
-                let start = parts
-                    .find_map(|p| p.strip_prefix("s="))
-                    .and_then(|s| s.parse::<u32>().ok())
-                    .unwrap_or(0);
+                let rest = rest.trim();
+                let (place, start) = rest
+                    .rsplit_once(char::is_whitespace)
+                    .and_then(|(p, t)| {
+                        t.strip_prefix("s=")
+                            .and_then(|s| s.parse::<u32>().ok())
+                            .map(|s| (p.trim_end(), s))
+                    })
+                    .unwrap_or((rest, 0));
+                if place.is_empty() {
+                    continue;
+                }
                 let file = place.rsplitn(3, ':').nth(2).unwrap_or(place);
                 let key = relative(root, file).map(|f| (f, go_name(func), start));
                 locations.entry(id).or_default().push(key);
@@ -4690,6 +4700,27 @@ assert not in_stdlib(r"D:\Python\Lib\subprocess.py")
         let slug = &functions[&("pkg/a.go".to_string(), "Slugify".to_string(), 18)];
         assert_eq!((slug.total_ms, slug.self_ms), (30.0, 10.0));
         assert_eq!(slug.callers.values().map(|c| c.0).sum::<f64>(), 30.0);
+    }
+
+    #[test]
+    fn pprof_preserves_file_paths_with_spaces() {
+        let raw = "Samples:\nsamples/count cpu/nanoseconds\n          1   15000000: 1 2 \n\
+                   Locations\n     1: 0x1 M=1 example.com/x/pkg.Work /Users/me/My  Repo/pkg/work file.go:42:1 s=38\n\
+                   \x20            example.com/x/pkg.Inline /Users/me/My  Repo/pkg/inline file.go:12:0\n\
+                   \x20    2: 0x2 M=1 example.com/x/pkg.Main /Users/me/My  Repo/main.go:10:0 s=8\nMappings\n";
+        let samples = parse_pprof_raw(Path::new("/Users/me/My  Repo"), raw);
+        let key = |f: &str, n: &str, l: u32| Some((f.to_string(), n.to_string(), l));
+        assert_eq!(
+            samples,
+            vec![(
+                vec![
+                    key("main.go", "Main", 8),
+                    key("pkg/inline file.go", "Inline", 0),
+                    key("pkg/work file.go", "Work", 38),
+                ],
+                15.0
+            )]
+        );
     }
 
     #[test]
