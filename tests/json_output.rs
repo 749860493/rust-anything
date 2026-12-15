@@ -589,11 +589,19 @@ fn bench_compare_joins_saved_reports_without_a_crate() {
     }
     // A benchmark can skip every function if the port exports none of them.
     std::fs::write(&after, "[]").unwrap();
-    let removed = json(&compare(&["--json"]));
+    let one_empty = compare(&["--json"]);
+    let warning = String::from_utf8_lossy(&one_empty.stderr);
+    assert!(warning.contains("after benchmark report contains no functions"));
+    assert!(!warning.contains("before benchmark report"));
+    let removed = json(&one_empty);
     assert_eq!(removed[0]["status"], "removed");
     assert_eq!(removed[1]["status"], "removed");
     std::fs::write(dir.join("old.json"), "[]").unwrap();
-    assert_eq!(json(&compare(&["--json"])), serde_json::json!([]));
+    let both_empty = compare(&["--json"]);
+    assert_eq!(json(&both_empty), serde_json::json!([]));
+    let warnings = String::from_utf8_lossy(&both_empty.stderr);
+    assert!(warnings.contains("before benchmark report"));
+    assert!(warnings.contains("after benchmark report"));
 
     let named = old.replace("gone", r"load\nextra\u001b[0m");
     std::fs::write(&after, named).unwrap();

@@ -2847,6 +2847,11 @@ fn run() -> Result<ExitCode> {
             if let Some(paths) = compare {
                 let before = bench_compare::load(&paths[0])?;
                 let after = bench_compare::load(&paths[1])?;
+                for (side, report) in [("before", &before), ("after", &after)] {
+                    if report.is_empty() {
+                        eprintln!("warning: {side} benchmark report contains no functions");
+                    }
+                }
                 let changes = bench_compare::compare(&before, &after);
                 if json {
                     say!("{}", serde_json::to_string_pretty(&changes)?);
