@@ -436,18 +436,26 @@ pub(super) fn shell_names(command: &str) -> Scan {
             }
             '$' if !single => match chars.get(i + 1) {
                 Some('{') => {
-                    let inner: String = chars[i + 2..].iter().take_while(|c| **c != '}').collect();
-                    let body = inner.strip_prefix('#').unwrap_or(&inner);
-                    if body.starts_with('!') {
+                    let start = i + 2;
+                    let body = start + usize::from(chars.get(start) == Some(&'#'));
+                    if chars.get(body) == Some(&'!') {
                         scan.opaque.get_or_insert(
                             "a command run by a shell expands a variable indirectly (${!...}); it is not enumerated",
                         );
+                        i = body + 1;
+                        continue;
                     }
-                    let name = identifier(body);
-                    if !name.is_empty() {
-                        push(&mut scan, name);
+                    let rest: String = chars[body..].iter().collect();
+                    let name = identifier(&rest);
+                    if name.is_empty() {
+                        i = body;
+                        continue;
                     }
-                    i += 2 + inner.chars().count();
+                    let after = body + name.chars().count();
+                    push(&mut scan, name);
+                    // Leave any default or alternate word for the loop, so the variables
+                    // expanded inside it (`${A:-$B}`, `${A:-${B:-x}}`) are read too.
+                    i = after;
                     continue;
                 }
                 Some('(') if chars.get(i + 2) == Some(&'(') => {
@@ -601,6 +609,16 @@ mod tests {
         assert!(shell_names("echo $((COUNT + 1))").opaque.is_some());
         assert!(shell_names("echo %GREETING%").opaque.is_some());
         assert!(shell_names("echo ${!REF}").opaque.is_some());
+    }
+
+    #[test]
+    fn nested_defaults_read_the_variables_inside_them() {
+        assert_eq!(names("echo ${FOO:-$BAR}"), ["FOO", "BAR"]);
+        assert_eq!(
+            names("echo ${PORT:-${DEFAULT_PORT:-8080}}"),
+            ["PORT", "DEFAULT_PORT"]
+        );
+        assert_eq!(names("echo ${CACHE:+${FALLBACK}}"), ["CACHE", "FALLBACK"]);
     }
 
     #[test]
