@@ -1453,6 +1453,7 @@ struct GoWrites<'a> {
     package: &'a HashSet<String>,
     scopes: Bindings<'a>,
     jumps: HashMap<(usize, bool), Bindings<'a>>,
+    deferred_exits: Option<Bindings<'a>>,
     nested: bool,
     remaining: usize,
 }
@@ -1939,7 +1940,28 @@ impl<'a> GoWrites<'a> {
         use Flow::*;
         if n.kind() == "statement_list" {
             let mut flow = Next;
+            let mut deferred = Vec::new();
+            let function_body = n.parent().and_then(|p| p.parent()).is_some_and(|outer| {
+                matches!(outer.kind(), "func_literal" | "function_declaration")
+            });
+            let outer = function_body.then(|| self.deferred_exits.take());
             for child in go_items(n) {
+                // A directly deferred, parameterless closure reads its
+                // captures on exit. Explicit arguments, by contrast, run now.
+                if function_body
+                    && flow == Next
+                    && child.kind() == "defer_statement"
+                    && let Some(call) = go_items(child).into_iter().next()
+                    && let Some(literal) = call.child_by_field_name("function")
+                    && literal.kind() == "func_literal"
+                    && go_args(call).is_empty()
+                {
+                    if deferred.is_empty() {
+                        self.deferred_exits = Some(vec![HashMap::new(); self.scopes.len()]);
+                    }
+                    deferred.push(literal);
+                    continue;
+                }
                 if child.kind() == "labeled_statement" {
                     flow = self.resume(child, false, flow);
                 }
@@ -1948,6 +1970,19 @@ impl<'a> GoWrites<'a> {
                 }
                 if flow == Write {
                     break;
+                }
+            }
+            if let Some(outer) = outer {
+                // An early return can leave a captured variable pointing to
+                // the caller even if the path that falls through rebinds it.
+                if let Some(exits) = self.deferred_exits.take() {
+                    join_aliases(&mut self.scopes, &exits);
+                }
+                self.deferred_exits = outer;
+            }
+            for literal in deferred.into_iter().rev() {
+                if flow == Write || self.visit(literal, depth) == Write {
+                    return Write;
                 }
             }
             return flow;
@@ -2107,7 +2142,12 @@ impl<'a> GoWrites<'a> {
             }
         }
         match n.kind() {
-            "return_statement" => Return,
+            "return_statement" => {
+                if let Some(ref mut exits) = self.deferred_exits {
+                    join_aliases(exits, &self.scopes);
+                }
+                Return
+            }
             "break_statement" | "continue_statement" | "goto_statement" => self.jump(n),
             "fallthrough_statement" => Fallthrough,
             "receive_statement"
@@ -2164,6 +2204,7 @@ fn container_write(
         nested,
         scopes: vec![HashMap::new(), params],
         jumps: HashMap::new(),
+        deferred_exits: None,
         remaining: body.byte_range().len().saturating_mul(32),
     };
     // The function body shares its declaration scope with its parameters.
@@ -3137,6 +3178,20 @@ func Unused(m []int) { _ = func() { m[0]++ } }
         for f in &out[3..] {
             assert!(f.mutates.is_empty(), "{}", f.name);
         }
+    }
+
+    #[test]
+    fn deferred_closure_reads_the_binding_at_return() {
+        let source = r#"package demo
+func Late(m []int) { q := []int{1}; defer func(){ clear(q) }(); q = m }
+func Early(m []int) { q := m; defer func(){ clear(q) }(); q = []int{1} }
+func Exit(m []int, b bool) { q := m; defer func(){ clear(q) }(); if b { return }; q = []int{1} }
+"#;
+        let out = exports("x.go", source);
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0].mutates, ["m"]);
+        assert!(out[1].mutates.is_empty());
+        assert_eq!(out[2].mutates, ["m"]);
     }
 
     #[test]
