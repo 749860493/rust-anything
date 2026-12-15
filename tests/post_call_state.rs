@@ -115,6 +115,10 @@ fn record(p: &Project, inputs: &str) -> String {
 }
 
 fn diff(p: &Project) -> DiffOutcome {
+    try_diff(p).unwrap()
+}
+
+fn try_diff(p: &Project) -> anyhow::Result<DiffOutcome> {
     harness::diff(&DiffOptions {
         crate_dir: &p.crate_dir,
         module: None,
@@ -122,7 +126,21 @@ fn diff(p: &Project) -> DiffOutcome {
         float_tolerance: None,
         node_args: &[],
     })
-    .unwrap()
+}
+
+fn assert_unexpected_stdout(p: &Project) {
+    let err = format!("{:#}", try_diff(p).unwrap_err());
+    assert!(err.contains("unexpected stdout"), "{err}");
+    assert!(!err.contains("private-text"), "{err}");
+    for entry in std::fs::read_dir(p.crate_dir.join(".rust-anything")).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        assert!(
+            !(name.starts_with("diff-") && name.ends_with(".json")),
+            "{name}"
+        );
+    }
 }
 
 fn failed_functions(outcome: &DiffOutcome) -> Vec<String> {
@@ -225,6 +243,21 @@ fn ts_a_no_op_port_of_a_mutator_and_a_printer_fails_diff() {
         "{:?}",
         outcome.notes
     );
+}
+
+#[test]
+fn node_rejects_direct_output_alongside_faithful_output() {
+    if !common::have("node") {
+        return;
+    }
+    let p = project("ts-raw", "m.ts", TS_SOURCE, Some(Kind::Napi), Lang::Ts);
+    record(&p, TS_INPUTS);
+    let port = TS_FAITHFUL.replace(
+        "process.stdout.write",
+        "require('node:fs').writeSync(1, 'private-text'); process.stdout.write",
+    );
+    ts_stand_in(&p.crate_dir, &port);
+    assert_unexpected_stdout(&p);
 }
 
 #[test]
@@ -389,6 +422,21 @@ fn python_a_no_op_port_of_a_mutator_and_a_printer_fails_diff() {
         serde_json::json!([[1, 2, 3]])
     );
     assert_eq!(by("shout")["expected"]["stdout"], "hi\n");
+}
+
+#[test]
+fn python_rejects_direct_output_alongside_faithful_output() {
+    if common::python().is_none() {
+        return;
+    }
+    let p = project("py-raw", "m.py", PY_SOURCE, None, Lang::Python);
+    record(&p, PY_INPUTS);
+    let port = PY_FAITHFUL.replace(
+        "sys.stdout.write",
+        "import os\n    os.write(1, b'private-text')\n    sys.stdout.write",
+    );
+    py_stand_in(&p, &port);
+    assert_unexpected_stdout(&p);
 }
 
 #[test]

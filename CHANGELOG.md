@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Python and Node replay now reject direct writes to process stdout that bypass
+  per-call capture, including Rust `println!` and module startup output.
+- On Windows, the Python `selftest` subprocess examples now use UTF-8 and LF so
+  both reach the intended `runtime` and `spawns` checks.
+
 ## 6.1.0 (2026-12-14)
 
 - `rust-anything explain rust E0382` suggests what to test when fixing a moved value.

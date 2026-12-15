@@ -28,13 +28,6 @@ const BUGS: [&str; 17] = [
     "good-port",
 ];
 
-/// Not caught by `diff` or `gate`, in both languages, and why (docs/how-it-works.md, "What it
-/// can't catch" and "What gate refuses to count").
-const GAPS: [&str; 1] = [
-    // A unit's `diff` compares what a function returns or throws, not what it prints.
-    "prints-extra-output",
-];
-
 /// Caught by `gate`'s held-out check in every language whose ports it runs (TS/JS napi and
 /// Python PyO3): the recording is the ceiling and `fuzz` is how to look past it, and a recording
 /// made before fingerprints is used as it is, which `gate` says.
@@ -67,7 +60,7 @@ fn selftest_catches_what_it_claims_and_names_what_it_does_not() {
         return;
     }
     // Every language it can run, as a user runs it: the others are listed as not run.
-    let out = selftest(&["--json"]);
+    let out = selftest(&["--json", "--strict"]);
     let report: Value = serde_json::from_slice(&out.stdout)
         .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
     assert!(out.status.success(), "{report:#}");
@@ -88,7 +81,6 @@ fn selftest_catches_what_it_claims_and_names_what_it_does_not() {
             let status = r["status"].as_str().unwrap();
             let want = match id {
                 "good-port" => "passed",
-                id if GAPS.contains(&id) => "known-gap",
                 _ => "caught",
             };
             assert_eq!(status, want, "{language}: {id}: {r:#}");
@@ -107,6 +99,14 @@ fn selftest_catches_what_it_claims_and_names_what_it_does_not() {
         assert_eq!(by("hard-coded-table-marked"), "gate: literals");
         assert_eq!(by("shells-out-to-original"), "gate: runtime, spawns");
         assert_eq!(by("shells-out-marked-spawns"), "gate: runtime, spawns");
+        assert_eq!(by("prints-extra-output"), "diff");
+        assert!(
+            row(&report, language, "prints-extra-output")["detail"]
+                .as_str()
+                .unwrap()
+                .contains("unexpected stdout"),
+            "{language}: only a stdout rejection counts"
+        );
         // Python's held-out draw reaches `grade(100)`, which the wrong port gets wrong, after the
         // known-diffs entries excuse its recorded failures; TS/JS stops at the entries.
         assert_eq!(
@@ -186,7 +186,7 @@ fn help_names_only_the_languages_with_a_built_in_original() {
 }
 
 #[test]
-fn strict_fails_on_a_known_gap() {
+fn raw_stdout_is_caught_even_when_the_original_is_silent() {
     if !common::have("cargo") || common::python().is_none() {
         return;
     }
@@ -194,10 +194,10 @@ fn strict_fails_on_a_known_gap() {
     let lenient = selftest(&args);
     assert!(lenient.status.success(), "{lenient:?}");
     let strict = selftest(&[&args[..], &["--strict"]].concat());
-    assert_eq!(strict.status.code(), Some(1), "{strict:?}");
+    assert!(strict.status.success(), "{strict:?}");
     let text = String::from_utf8_lossy(&strict.stdout);
-    assert!(text.contains("not caught"), "{text}");
-    assert!(text.trim_end().ends_with("Selftest failed."), "{text}");
+    assert!(text.contains("unexpected stdout"), "{text}");
+    assert!(text.trim_end().ends_with("Selftest passed."), "{text}");
 }
 
 #[test]
@@ -213,7 +213,17 @@ fn an_unknown_bug_or_a_language_without_an_original_is_an_error() {
     assert_eq!(out.status.code(), Some(2));
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("nothing ran"), "{err}");
-    assert!(err.contains("no built-in original for Go"), "{err}");
+    // The CLI names both reasons on machines without Go.
+    let reason = if std::process::Command::new("go")
+        .arg("version")
+        .output()
+        .is_ok()
+    {
+        "no built-in original for Go yet (go is on PATH)"
+    } else {
+        "go missing (Go; no built-in original yet either)"
+    };
+    assert!(err.contains(reason), "{err}");
 }
 
 #[cfg(unix)]

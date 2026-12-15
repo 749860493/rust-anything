@@ -3468,23 +3468,14 @@ fn run_diff_driver(
         // original's side: an enabled unit there is switched off by its own `UNIT` variable.
         cmd.env("RUST_ANYTHING_MODE", "new");
     }
-    match limit {
-        None => watched(&mut cmd, &work, &cases, "node")?,
+    let output = match limit {
+        None => watched(&mut cmd, &work, &cases)?,
         Some(limit) => {
             let _scratch = scratch_cwd(&mut cmd)?;
-            let output = crate::process::output(&mut cmd, limit)?;
-            if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                let tail: Vec<&str> = stderr.lines().rev().take(25).collect();
-                bail!(
-                    "node failed ({}):\n{}",
-                    output.status,
-                    tail.into_iter().rev().collect::<Vec<_>>().join("\n")
-                );
-            }
+            crate::process::output(&mut cmd, limit)?
         }
-    }
-    read_result(opts.crate_dir, &out, "node")
+    };
+    read_driver_result(opts.crate_dir, &out, "node", &output)
 }
 
 /// The unit's files and the repository files they import, directly or not: what a recording
@@ -5314,7 +5305,11 @@ pub(crate) fn case_stopped(
 /// Runs the diff driver with a watchdog: a case still running after [`case_timeout`] (a port that
 /// loops on an input, or is far slower on it than the original) stops the run, and the error names
 /// the case instead of leaving `diff` waiting for ever.
-pub(crate) fn watched(cmd: &mut Command, work: &Path, cases: &Path, what: &str) -> Result<()> {
+pub(crate) fn watched(
+    cmd: &mut Command,
+    work: &Path,
+    cases: &Path,
+) -> Result<crate::process::Output> {
     let _scratch = scratch_cwd(cmd)?;
     let progress = work.join("diff-progress");
     cmd.env("RUST_ANYTHING_PROGRESS", &progress);
@@ -5340,6 +5335,23 @@ pub(crate) fn watched(cmd: &mut Command, work: &Path, cases: &Path, what: &str) 
             bail!(case_stopped(index, name, &shown, timeout));
         }
     };
+    Ok(output)
+}
+
+/// The Node and Python drivers return results through files. They capture per-call output
+/// inside the runtime, so bytes on the process pipe bypassed the recording comparison.
+/// Never echo those bytes here: they may contain private input.
+pub(crate) fn read_driver_result(
+    crate_dir: &Path,
+    out: &Path,
+    what: &str,
+    output: &crate::process::Output,
+) -> Result<DiffOutcome> {
+    if output.status.success() && output.stdout.is_empty() {
+        return read_result(crate_dir, out, what);
+    }
+    // Discard this run's untrusted report, including any unredacted mismatches.
+    let _ = std::fs::remove_file(out);
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let tail: Vec<&str> = stderr.lines().rev().take(25).collect();
@@ -5349,7 +5361,11 @@ pub(crate) fn watched(cmd: &mut Command, work: &Path, cases: &Path, what: &str) 
             tail.into_iter().rev().collect::<Vec<_>>().join("\n")
         );
     }
-    Ok(())
+    bail!(
+        "{what} diff driver produced unexpected stdout outside the per-call capture. \
+         Check module initialization and direct writes such as `println!`. \
+         Use the binding's `stdout` argument for recorded output."
+    )
 }
 
 pub(crate) fn run(cmd: &mut Command, what: &str) -> Result<()> {
