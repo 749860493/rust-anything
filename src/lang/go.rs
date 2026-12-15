@@ -1411,10 +1411,16 @@ enum Alias {
     Direct,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum StorageId {
+    Node(usize),
+    Arm(usize),
+}
+
 // A view keeps its backing ID when its length or capacity changes.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Site {
-    id: usize,
+    id: StorageId,
     spare: Option<usize>,
 }
 
@@ -1431,7 +1437,7 @@ impl Binding {
             alias,
             array: false,
             storage: HashSet::from([Site {
-                id: site,
+                id: StorageId::Node(site),
                 spare: None,
             }]),
         }
@@ -1468,6 +1474,7 @@ struct GoWrites<'a> {
     imports: &'a HashMap<String, String>,
     context: &'a Declarations,
     scopes: Bindings<'a>,
+    splits: HashMap<(usize, StorageId), StorageId>,
     jumps: HashMap<(usize, bool), Bindings<'a>>,
     deferred_exits: Option<Bindings<'a>>,
     nested: bool,
@@ -1507,6 +1514,52 @@ fn array_type(ty: Node, source: &str, context: &Declarations) -> bool {
 }
 
 impl<'a> GoWrites<'a> {
+    // A plain union invents sharing when only x names a site on one arm
+    // and only y names it on the other. Split that site on one arm for
+    // *all* its owners, including names common to both arms.
+    fn join_if(&mut self, branch: usize, mut yes: Bindings<'a>) {
+        fn only_here(here: &Bindings<'_>, there: &Bindings<'_>) -> HashSet<StorageId> {
+            let mut sites = HashSet::new();
+            for (scope, other) in here.iter().zip(there) {
+                for (name, slot) in scope {
+                    let peer = other.get(name);
+                    for site in &slot.storage {
+                        if !peer.is_some_and(|b| b.storage.iter().any(|s| s.id == site.id)) {
+                            sites.insert(site.id);
+                        }
+                    }
+                }
+            }
+            sites
+        }
+        let mut split = only_here(&yes, &self.scopes);
+        if !split.is_empty() {
+            let opposite = only_here(&self.scopes, &yes);
+            split.retain(|id| opposite.contains(id));
+        }
+        // Reuse identities on loop visits. If many nested joins would
+        // multiply the sites, fall back to the conservative union.
+        if !split.is_empty() && self.splits.len() + split.len() <= 64 {
+            for slot in yes.iter_mut().flat_map(|s| s.values_mut()) {
+                if !slot.storage.iter().any(|s| split.contains(&s.id)) {
+                    continue;
+                }
+                slot.storage = slot
+                    .storage
+                    .drain()
+                    .map(|mut site| {
+                        if split.contains(&site.id) {
+                            let next = StorageId::Arm(self.splits.len());
+                            site.id = *self.splits.entry((branch, site.id)).or_insert(next);
+                        }
+                        site
+                    })
+                    .collect();
+            }
+        }
+        join_aliases(&mut self.scopes, &yes);
+    }
+
     fn binding(&self, name: &str) -> Option<Alias> {
         self.scopes
             .iter()
@@ -1679,7 +1732,7 @@ impl<'a> GoWrites<'a> {
                     if let Some(slot) = self.bind(text(expr, self.source), false, None) {
                         if slot.storage.is_empty() {
                             slot.storage.insert(Site {
-                                id: expr.id(),
+                                id: StorageId::Node(expr.id()),
                                 spare,
                             });
                         }
@@ -1715,7 +1768,7 @@ impl<'a> GoWrites<'a> {
             };
             let Some(next) = base else {
                 return HashSet::from([Site {
-                    id: expr.id(),
+                    id: StorageId::Node(expr.id()),
                     spare,
                 }]);
             };
@@ -1988,7 +2041,7 @@ impl<'a> GoWrites<'a> {
                     slot.array = true;
                     if slot.storage.is_empty() {
                         slot.storage.insert(Site {
-                            id: id.id(),
+                            id: StorageId::Node(id.id()),
                             spare: Some(0),
                         });
                     } else if slot.alias == Alias::Elements {
@@ -2301,7 +2354,7 @@ impl<'a> GoWrites<'a> {
                 self.scopes = branch;
                 return yes;
             }
-            join_aliases(&mut self.scopes, &branch);
+            self.join_if(n.id(), branch);
             return if yes == no { yes } else { Next };
         }
         if matches!(
@@ -2502,6 +2555,7 @@ fn container_write(
         context,
         nested,
         scopes: vec![HashMap::new(), params],
+        splits: HashMap::new(),
         jumps: HashMap::new(),
         deferred_exits: None,
         remaining: body.byte_range().len().saturating_mul(32),
@@ -3413,6 +3467,45 @@ func Shadow(m [][]int) { dst := make([][]int,1); { dst := make([][]int,1); copy(
         }
         for f in &out[4..] {
             assert!(f.mutates.is_empty(), "{}", f.name);
+        }
+    }
+
+    #[test]
+    fn only_same_path_storage_aliases_share_copied_rows() {
+        let source = r#"package demo
+func Exclusive(m [][]int, b bool) {
+    a, dst, sibling := make([][]int,1), make([][]int,1), make([][]int,1)
+    if b { dst = a } else { sibling = a }
+    copy(dst,m); clear(sibling[0])
+}
+func Swap(m [][]int, b bool) {
+    dst, sibling := make([][]int,1), make([][]int,1)
+    if b { dst, sibling = sibling, dst }
+    copy(dst,m); clear(sibling[0])
+}
+func Together(m [][]int, b bool) {
+    a, dst, sibling := make([][]int,1), make([][]int,1), make([][]int,1)
+    if b { dst = a; sibling = a[:] }
+    copy(dst,m); clear(sibling[0])
+}
+func Common(m [][]int, b bool) {
+    a, dst, sibling := make([][]int,1), make([][]int,1), make([][]int,1)
+    if b { dst = a } else { sibling = a }
+    copy(dst,m); clear(a[0])
+}
+func AcrossIterations(m [][]int, flags []bool) {
+    a, dst, sibling := make([][]int,1), make([][]int,1), make([][]int,1)
+    for _, b := range flags { if b { dst = a } else { sibling = a } }
+    copy(dst,m); clear(sibling[0])
+}
+"#;
+        let out = exports("x.go", source);
+        assert_eq!(out.len(), 5);
+        for f in &out[..2] {
+            assert!(f.mutates.is_empty() && f.blocker.is_none(), "{}", f.name);
+        }
+        for f in &out[2..] {
+            assert_eq!(f.mutates, ["m"], "{}", f.name);
         }
     }
 
