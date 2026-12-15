@@ -1949,12 +1949,25 @@ module Demo
       x
     end
 
+    def restored_by_public(x)
+      x
+    end
+    public :restored_by_public
+
     public
 
     def hidden_by_sym(x)
       x
     end
     private :hidden_by_sym
+
+    def redefined_public(x)
+      x
+    end
+    private :redefined_public
+    def redefined_public(x)
+      x + 1
+    end
 
     def still_public(x)
       x
@@ -1975,7 +1988,16 @@ end
             .into_iter()
             .map(|f| f.name)
             .collect();
-        assert_eq!(names, vec!["open_one", "reopened", "still_public"]);
+        assert_eq!(
+            names,
+            vec![
+                "open_one",
+                "reopened",
+                "restored_by_public",
+                "redefined_public",
+                "still_public"
+            ]
+        );
     }
 
     #[test]
