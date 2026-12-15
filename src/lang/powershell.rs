@@ -216,7 +216,10 @@ pub fn discover(root: &Path) -> Result<Workspace> {
             .map_or(String::new(), |(d, _)| d.to_string());
         let lower = name.to_ascii_lowercase();
         if lower.ends_with(".psd1") {
-            let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
+            let text = std::fs::read(entry.path())
+                .ok()
+                .and_then(|bytes| decode_source(&bytes).ok().map(std::borrow::Cow::into_owned))
+                .unwrap_or_default();
             if !text.to_ascii_lowercase().contains("moduleversion") {
                 continue;
             }
@@ -1541,5 +1544,39 @@ A "quote" and # inside.
         assert_eq!(function_list("-Function 'Get-*''*'"), vec!["Get-*'*"]);
         assert_eq!(function_list(r#"-Function "Get-*""*""#), vec![r#"Get-*"*"#]);
         assert_eq!(function_list("-Function Get#Foo"), vec!["Get#Foo"]);
+    }
+
+    #[test]
+    fn discover_reads_utf16_psd1_manifests() {
+        let manifest =
+            "@{\n    ModuleVersion = '1.2.3'\n    RequiredModules = @('Pester', 'PSReadLine')\n}\n";
+        let utf16le: Vec<u8> = [0xFFu8, 0xFE]
+            .into_iter()
+            .chain(manifest.encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
+        let utf16be: Vec<u8> = [0xFEu8, 0xFF]
+            .into_iter()
+            .chain(manifest.encode_utf16().flat_map(u16::to_be_bytes))
+            .collect();
+
+        for (label, bytes) in [("le", utf16le), ("be", utf16be)] {
+            let root = std::env::temp_dir()
+                .join(format!("ra-ps-utf16-psd1-{label}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(root.join("MyTools.psd1"), &bytes).unwrap();
+            std::fs::write(root.join("MyTools.psm1"), "function Get-Demo { 1 }\n").unwrap();
+
+            let ws = discover(&root).unwrap();
+            let _ = std::fs::remove_dir_all(&root);
+
+            assert_eq!(
+                ws.packages.len(),
+                1,
+                "utf16{label} manifest should be discovered"
+            );
+            assert_eq!(ws.packages[0].name, "MyTools");
+            assert_eq!(ws.packages[0].deps, vec!["Pester", "PSReadLine"]);
+        }
     }
 }
