@@ -504,6 +504,13 @@ fn java_to_ts_inner(t: &str, in_param: bool) -> Result<String, String> {
     };
     let qualified = head.trim();
     let head = qualified.rsplit('.').next().unwrap_or(qualified).trim();
+    // A name written in full maps as the JDK type only under that type's package:
+    // `com.acme.String` is the project's own class, like `com.acme.Set` below.
+    if let Some(package) = jdk_package(head)
+        && !in_package(qualified, package)
+    {
+        return Err(super::uses_class(head));
+    }
     let arg = |i: usize| -> Result<String, String> {
         args.get(i).map_or_else(
             || Err(format!("raw `{head}`")),
@@ -578,6 +585,42 @@ fn jdk_value(head: &str) -> String {
         "{JDK_VALUE_PREFIX}{head}`, an immutable JDK value: bridge a `public static` seam that takes and \
          returns its `toString()` text"
     )
+}
+
+/// The package of a JDK type that `java_to_ts_inner` maps to a JSON type. Types it refuses
+/// anyway (`Object`, callbacks, streams) are not listed, so their reason stays the same when
+/// written in full, and sets and `BigDecimal` keep their own checks (`jdk_set`, `jdk_math`).
+fn jdk_package(head: &str) -> Option<&'static [&'static str]> {
+    match head {
+        "String" | "CharSequence" | "Integer" | "Long" | "Short" | "Byte" | "Double" | "Float"
+        | "Boolean" | "Void" | "Iterable" => Some(&["java", "lang"]),
+        "List" | "ArrayList" | "Collection" | "LinkedList" | "Map" | "LinkedHashMap"
+        | "TreeMap" | "HashMap" | "Optional" | "OptionalInt" | "OptionalLong"
+        | "OptionalDouble" => Some(&["java", "util"]),
+        _ => None,
+    }
+}
+
+/// Whether a type is unqualified or belongs to `package`. Signature text keeps spaces and
+/// comments between the parts of a name (`java /* x */ . lang.String`), so they are dropped
+/// before the parts are compared.
+fn in_package(qualified: &str, package: &[&str]) -> bool {
+    let mut name = String::with_capacity(qualified.len());
+    let mut rest = qualified;
+    while let Some(c) = rest.chars().next() {
+        if let Some(after) = rest.strip_prefix("/*") {
+            rest = after.split_once("*/").map_or("", |(_, tail)| tail);
+        } else if let Some(after) = rest.strip_prefix("//") {
+            rest = after.split_once('\n').map_or("", |(_, tail)| tail);
+        } else {
+            if !c.is_whitespace() {
+                name.push(c);
+            }
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    let segments: Vec<&str> = name.split('.').collect();
+    segments.len() == 1 || segments[..segments.len() - 1] == *package
 }
 
 /// Whether a `BigDecimal` or `BigInteger` is the JDK's: unqualified, or under `java.math`.
@@ -2302,6 +2345,49 @@ import com.acme.BigDecimal;
         assert_eq!(
             java_to_ts("demo.UnaryOperator<String>").unwrap_err(),
             "uses the class `UnaryOperator`"
+        );
+    }
+
+    #[test]
+    fn qualified_jdk_names_only_map_in_their_packages() {
+        for (ty, name) in [
+            ("com.acme.String", "String"),
+            ("com.acme.List<Integer>", "List"),
+            ("com.acme.Map<String, Integer>", "Map"),
+            ("com.acme.Optional<String>", "Optional"),
+            ("com.acme.Integer", "Integer"),
+            ("com.acme.Iterable<Integer>", "Iterable"),
+            ("java.util.String", "String"),
+            ("java.lang.List<Integer>", "List"),
+            ("com /* java */ .acme.String", "String"),
+        ] {
+            assert_eq!(
+                java_to_ts(ty).unwrap_err(),
+                super::super::uses_class(name),
+                "{ty}"
+            );
+        }
+        for (ty, expected) in [
+            ("java.lang.String", "string"),
+            ("java.util.List<Integer>", "int[]"),
+            ("java.util.Map<String, Integer>", "Record<string, int>"),
+            ("java.util.Optional<String>", "string | undefined"),
+            ("java.lang.Integer", "int"),
+            ("java.lang.Iterable<Integer>", "int[]"),
+            ("java . lang . String", "string"),
+            ("java /* note */ . lang.String", "string"),
+            ("java // note\n .util.List<Integer>", "int[]"),
+        ] {
+            assert_eq!(java_to_ts(ty).unwrap(), expected, "{ty}");
+        }
+        assert_eq!(
+            java_to_ts("java.util.List<com.acme.String>").unwrap_err(),
+            super::super::uses_class("String")
+        );
+        // Types refused anyway keep their reason when another package spells them in full.
+        assert_eq!(
+            java_to_ts("com.google.common.base.Function<Integer, Integer>").unwrap_err(),
+            FUNCTION_REASON
         );
     }
 
