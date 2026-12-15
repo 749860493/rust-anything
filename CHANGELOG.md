@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Convert a saved check report to JUnit XML with `gate-junit gate.json`.
+  The export includes check names and outcomes and keeps raw inputs and diagnostics private.
+- The gate shares one recording parse between its literal and runtime checks.
+- Track changes from Go map and slice helpers, respect Ruby singleton visibility,
+  and replay Python integral floats when profiling. Go profiles retain paths with spaces.
 - Compare Rust time per call across two saved runs with
   `bench --compare before.json after.json`. The comparison also shows the original's timings.
 

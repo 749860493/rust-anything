@@ -1,9 +1,14 @@
 # Status
 
-What works, and how each part was last checked. Updated 2026-12-14.
+What works, and how each part was last checked. Updated 2026-12-15.
 
 ## Summary
 
+- **Saved reports** can be used in CI. `gate-junit gate.json` emits a JUnit test case
+  per check. The original gate decides the job outcome. `bench --compare before.json
+  after.json` compares per-function Rust time and shows both original timings.
+  CLI tests exercise missing and inconsistent gate checks, empty benchmarks and
+  a Rust slowdown hidden by an unchanged speedup ratio.
 - **Unit ports** are Verified on real code for TS/JS (Maskito, ESLint, Prettier, json-server,
   Fuse.js, vercel/ms, x18n), Python, Go, Ruby, Java, C, PHP and C#, and Tested on this
   repository's fixtures only for Kotlin (and Kotlin for Android), PowerShell and Swift.

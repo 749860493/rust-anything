@@ -1,5 +1,6 @@
 mod bench_compare;
 mod explain;
+mod gate_junit;
 use rust_anything::walk::Canonical;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -700,6 +701,15 @@ enum Cmd {
         /// original runs alone for them and the port is never called, so nothing happens twice.
         #[arg(long, value_name = "NAME", value_delimiter = ',')]
         side_effects: Vec<String>,
+    },
+    /// Convert one saved gate JSON result to JUnit XML on stdout.
+    ///
+    /// The converter validates the report and omits diagnostics. It returns success
+    /// for both passing and failing reports. Keep the original gate's exit status.
+    GateJunit {
+        /// JSON saved by gate --json or .rust-anything/last-gate.json.
+        #[arg(value_name = "GATE_JSON", value_parser = absolute)]
+        gate_json: PathBuf,
     },
     /// 5. Check the definition of done for a port.
     Gate {
@@ -2847,6 +2857,11 @@ fn run() -> Result<ExitCode> {
             if let Some(paths) = compare {
                 let before = bench_compare::load(&paths[0])?;
                 let after = bench_compare::load(&paths[1])?;
+                for (side, rows) in [("before", &before), ("after", &after)] {
+                    if rows.is_empty() {
+                        eprintln!("Warning: the {side} report contains no benchmark rows.");
+                    }
+                }
                 let changes = bench_compare::compare(&before, &after);
                 if json {
                     say!("{}", serde_json::to_string_pretty(&changes)?);
@@ -3313,6 +3328,7 @@ fn run() -> Result<ExitCode> {
                 }
             }
         }
+        Cmd::GateJunit { gate_json } => gate_junit::write(&gate_json)?,
         Cmd::Gate {
             crate_dir,
             json,
