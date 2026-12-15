@@ -16,4 +16,10 @@ A Gradle module with `.kt` sources and no `.java` sources is Kotlin; a mixed mod
 
 For Android, `rust-anything build <crate> --profile android` builds the same JNI library with the NDK for `arm64-v8a`, `armeabi-v7a` and `x86_64` (or the `--abi` values you pass) into `<crate>/jniLibs/<abi>/`; `--api` sets the API level (minimum 26). Gradle looks in `src/main/jniLibs` by default, so pass `--jni-libs app/src/main/jniLibs` or add `<crate>/jniLibs` to `sourceSets.main.jniLibs.srcDirs`. `record --profile android` runs the original Kotlin unit under ART on a connected device and `diff --profile android` replays the cases against the `.so` built for the device's ABI; both need `adb`, a device, `kotlinc` and an SDK with build-tools and a platform. The profile covers logic units: Activity, Compose or XML UI, lifecycle and SDK-only classes stay in Kotlin. On a host, `record` and `diff` keep using the desktop JVM.
 
+## Extra compiler options
+
+Set `RUST_ANYTHING_KOTLINC_ARGS` to append options when compiling the original Kotlin sources. Use trusted options only. For example, `-Xjvm-default=all;-Xfriend-paths=C:\project files\build\classes` passes two arguments. Use absolute paths. Spaces stay inside each argument, empty entries are skipped and there is no shell quoting. Each semicolon separates arguments, so a literal semicolon cannot appear in an option.
+
+The harness uses argument files for long `kotlinc` invocations. On Windows it also uses them for long `java` and `javac` commands. Each entry must fit on one line and use UTF-8.
+
 The full details are in [`docs/languages.md`](https://github.com/erkamyaman/rust-anything/blob/main/docs/languages.md) and [Types](https://github.com/erkamyaman/rust-anything/blob/main/docs/types.md#kotlin).
