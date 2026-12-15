@@ -2378,7 +2378,7 @@ fn call(name: &str, args: &Value) -> Result<Value> {
         "disable" => {
             let crate_dir = std::path::absolute(path("crate")?)?;
             let off = crate::enable::disable(&crate_dir)?;
-            crate::audit::switched(&crate_dir, "disable", &off, None, false, &[]);
+            crate::audit::switched(&crate_dir, "disable", &off, None, false, &off.notes);
             serde_json::to_value(off)?
         }
         "report" => {

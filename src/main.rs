@@ -3107,11 +3107,13 @@ fn run() -> Result<ExitCode> {
         }
         Cmd::Disable { crate_dir, json } => {
             let off = rust_anything::enable::disable(&crate_dir)?;
-            rust_anything::audit::switched(&crate_dir, "disable", &off, None, false, &[]);
+            rust_anything::audit::switched(&crate_dir, "disable", &off, None, false, &off.notes);
             if json {
                 say!("{}", serde_json::to_string_pretty(&off)?);
-            } else if off.files.is_empty() {
+            } else if off.files.is_empty() && off.notes.is_empty() {
                 say!("{} was not on; nothing changed", off.crate_name);
+            } else if off.files.is_empty() {
+                say!("No switch blocks removed for {}", off.crate_name);
             } else {
                 say!(
                     "Off: {} {} in the original again",
@@ -3124,6 +3126,11 @@ fn run() -> Result<ExitCode> {
                 );
                 for f in &off.files {
                     say!("  {}", f.display());
+                }
+            }
+            if !json {
+                for note in &off.notes {
+                    say!("warning: {note}");
                 }
             }
         }
