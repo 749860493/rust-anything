@@ -5,6 +5,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
+use rust_anything::{audit::Count, gate::HeldOutCounts};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
@@ -21,6 +22,20 @@ struct Report<'a> {
     _comparison: serde_json::Map<String, serde_json::Value>,
     #[serde(borrow)]
     checks: Vec<&'a RawValue>,
+    #[serde(borrow)]
+    progress: Option<&'a RawValue>,
+    #[serde(borrow)]
+    behavior: Option<&'a RawValue>,
+    #[serde(borrow)]
+    held_out: Option<&'a RawValue>,
+}
+
+#[derive(Deserialize)]
+struct Progress {
+    passing: usize,
+    known_failing: usize,
+    failing: usize,
+    total: usize,
 }
 
 #[derive(Deserialize)]
@@ -103,6 +118,11 @@ fn checks(input: &str) -> Result<Vec<Check>> {
                 required.push("api");
             }
         }
+        // Even an unsuccessful replay emits api. Missing cases can
+        // produce a failed behavior check without a recording or replay.
+        if names.contains("api") {
+            required.push("recording");
+        }
         ensure!(
             !names.contains("batch") || names.contains("api"),
             "batch check without a replay"
@@ -115,6 +135,47 @@ fn checks(input: &str) -> Result<Vec<Check>> {
     }
     for name in required {
         ensure!(names.contains(name), "missing gate check: {name}");
+    }
+    if let Some(raw) = report.progress {
+        let p: Progress = object(raw.get())?;
+        let total = p
+            .passing
+            .checked_add(p.known_failing)
+            .and_then(|n| n.checked_add(p.failing));
+        // Only unlisted failures count against behavior. Listed failures
+        // prevent held-out comparisons, but still produce a held-out check.
+        ensure!(
+            names.contains("api")
+                && total == Some(p.total)
+                && p.total > 0
+                && (p.failing > 0) == failed("behavior")
+                && (p.known_failing == 0 || report.held_out.is_none()),
+            "gate progress disagrees with replay"
+        );
+        if let Some(raw) = report.behavior {
+            let behavior: Count = object(raw.get())?;
+            ensure!(
+                behavior.matched == p.passing && behavior.total == p.total,
+                "gate progress disagrees with behavior counts"
+            );
+        }
+    }
+    if let Some(raw) = report.held_out {
+        let h: HeldOutCounts = object(raw.get())?;
+        let total = h
+            .fresh
+            .checked_add(h.explored)
+            .and_then(|n| n.checked_add(h.perturbed))
+            .context("invalid held-out total")?;
+        // Missing exports can fail this check even with zero mismatches.
+        ensure!(
+            names.contains("held-out")
+                && h.requested > 0
+                && h.failed.checked_add(h.accepted).is_some_and(|n| n <= total)
+                && (h.failed == 0 || failed("held-out"))
+                && (total > 0 || !failed("held-out")),
+            "held-out counts disagree with the gate"
+        );
     }
     Ok(checks)
 }

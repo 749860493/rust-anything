@@ -38,10 +38,8 @@ fn report(extra: &[&'static str], failed: &[&'static str]) -> Value {
     .unwrap()
 }
 
-fn convert(label: &str, input: &str) -> Output {
-    let dir = common::Scratch::new(
-        std::env::temp_dir().join(format!("ra-gate-junit-{label}-{}", std::process::id())),
-    );
+fn convert(input: &str) -> Output {
+    let dir = common::Scratch::unique("gate-junit");
     let path = dir.join("gate.json");
     std::fs::write(&path, input).unwrap();
     let out = common::cli()
@@ -55,13 +53,16 @@ fn convert(label: &str, input: &str) -> Output {
 
 #[test]
 fn reports_failure_by_name_without_replaying_or_leaking_details() {
-    let value = report(&[PORT, &["api", "behavior"]].concat(), &["behavior"]);
-    let out = convert("red", &value.to_string());
+    let value = report(
+        &[PORT, &["recording", "api", "behavior"]].concat(),
+        &["behavior"],
+    );
+    let out = convert(&value.to_string());
     assert!(out.status.success(), "{:?}", out.stderr);
     let xml = String::from_utf8(out.stdout).unwrap();
     assert!(xml.starts_with("<?xml"));
-    assert!(xml.contains(r#"tests="14" failures="1" errors="0""#));
-    assert_eq!(xml.matches("<testcase ").count(), 14);
+    assert!(xml.contains(r#"tests="15" failures="1" errors="0""#));
+    assert_eq!(xml.matches("<testcase ").count(), 15);
     assert_eq!(xml.matches("<failure ").count(), 1);
     assert!(xml.contains(r#"name="behavior"><failure "#));
     assert!(!xml.contains("PRIVATE"));
@@ -71,27 +72,30 @@ fn reports_failure_by_name_without_replaying_or_leaking_details() {
 #[test]
 fn handles_lifted_crates_and_build_failures_without_inventing_replay() {
     let lifted = report(&["a & b < \"x\"> '", "lifted"], &[]);
-    let out = convert("lifted", &lifted.to_string());
+    let out = convert(&lifted.to_string());
     assert!(out.status.success());
     let xml = String::from_utf8(out.stdout).unwrap();
     assert!(xml.contains(r#"tests="7" failures="0""#));
     assert!(xml.contains("a &amp; b &lt; &quot;x&quot;&gt; &apos;"));
     assert!(!xml.contains("<failure"));
     let build = report(PORT, &["clippy", "build"]);
-    let out = convert("build", &build.to_string());
+    let out = convert(&build.to_string());
     assert!(out.status.success());
     let xml = String::from_utf8(out.stdout).unwrap();
     assert_eq!(xml.matches("<failure ").count(), 2);
     assert!(!xml.contains("behavior"));
     let missing = report(&[PORT, &["behavior"]].concat(), &["build", "behavior"]);
-    assert!(convert("absent", &missing.to_string()).status.success());
+    assert!(convert(&missing.to_string()).status.success());
 }
 
 #[test]
 fn rejects_partial_or_contradictory_results_before_writing_xml() {
-    let green = report(&[PORT, &["api", "behavior", "held-out"]].concat(), &[]);
+    let green = report(
+        &[PORT, &["recording", "api", "behavior", "held-out"]].concat(),
+        &[],
+    );
     let valid = green.to_string();
-    assert!(convert("bad", &valid).status.success());
+    assert!(convert(&valid).status.success());
     let mut invalid = vec![
         String::new(),
         valid[..valid.len() - 1].to_string(),
@@ -99,19 +103,21 @@ fn rejects_partial_or_contradictory_results_before_writing_xml() {
         format!("{valid}{}", " ".repeat(8 * 1024 * 1024)),
         valid.replacen(r#""passed":true"#, r#""passed":false,"passed":true"#, 1),
         report(PORT, &[]).to_string(),
+        report(&[PORT, &["api", "behavior", "held-out"]].concat(), &[]).to_string(),
+        report(&[PORT, &["api", "behavior"]].concat(), &["behavior"]).to_string(),
         report(&[PORT, &["behavior"]].concat(), &["build"]).to_string(),
         report(
-            &[PORT, &["api", "behavior"]].concat(),
+            &[PORT, &["recording", "api", "behavior"]].concat(),
             &["build", "behavior"],
         )
         .to_string(),
         report(
-            &[PORT, &["api", "behavior", "held-out"]].concat(),
+            &[PORT, &["recording", "api", "behavior", "held-out"]].concat(),
             &["behavior"],
         )
         .to_string(),
         report(&[PORT, &["batch", "behavior"]].concat(), &["behavior"]).to_string(),
-        report(&[PORT, &["api", "behavior"]].concat(), &[]).to_string(),
+        report(&[PORT, &["recording", "api", "behavior"]].concat(), &[]).to_string(),
     ];
     for (key, value) in [
         ("schema", json!("rust-anything/diff@1")),
@@ -144,7 +150,7 @@ fn rejects_partial_or_contradictory_results_before_writing_xml() {
         .remove("passed");
     invalid.push(partial.to_string());
     for (i, raw) in invalid.iter().enumerate() {
-        let out = convert("bad", raw);
+        let out = convert(raw);
         assert!(!out.status.success(), "accepted malformed report {i}");
         assert!(out.stdout.is_empty(), "partial XML for report {i}");
         assert!(!String::from_utf8_lossy(&out.stderr).contains("PRIVATE"));
@@ -152,11 +158,47 @@ fn rejects_partial_or_contradictory_results_before_writing_xml() {
 }
 
 #[test]
+fn replay_summaries_must_agree_with_the_checks() {
+    let replay = [PORT, &["recording", "api", "behavior"]].concat();
+    let full = [&replay[..], &["held-out"]].concat();
+    let mut green = report(&full, &[]);
+    green["behavior"] = json!({"matched": 3, "total": 3});
+    green["progress"] = json!({"passing":3,"known_failing":0,"failing":0,"total":3,"listed":0});
+    green["held_out"] = json!({"requested":50,"seed":42,"fresh":1,"explored":0,"perturbed":0,
+        "accepted":0,"failed":0,"ill_typed":0});
+    assert!(convert(&green.to_string()).status.success());
+
+    let mut mismatch = green.clone();
+    mismatch["held_out"]["failed"] = json!(1);
+    let mut red = report(&replay, &["behavior"]);
+    red["progress"] = json!({"passing":2,"known_failing":0,"failing":1,"total":3,"listed":0});
+    red["behavior"] = json!({"matched":2,"total":3});
+    assert!(convert(&red.to_string()).status.success());
+    let mut wrong = green.clone();
+    wrong["progress"] = red["progress"].clone();
+    wrong["behavior"] = red["behavior"].clone();
+    red["held_out"] = green["held_out"].clone();
+    for bad in [mismatch, wrong, red] {
+        let out = convert(&bad.to_string());
+        assert!(!out.status.success() && out.stdout.is_empty());
+    }
+
+    let mut known = report(&[&full[..], &["known failures"]].concat(), &[]);
+    known["progress"] = json!({"passing":2,"known_failing":1,"failing":0,"total":3,"listed":1});
+    known["behavior"] = json!({"matched":2,"total":3});
+    assert!(convert(&known.to_string()).status.success());
+    let mut missing_export = report(&full, &["held-out"]);
+    missing_export["held_out"] = green["held_out"].clone();
+    assert!(convert(&missing_export.to_string()).status.success());
+}
+
+#[test]
 fn conversion_cannot_be_combined_with_running_a_gate() {
-    let dir = common::Scratch::new(
-        std::env::temp_dir().join(format!("ra-gate-junit-flags-{}", std::process::id())),
+    let dir = common::Scratch::unique("gate-junit");
+    let input = report(
+        &[PORT, &["recording", "api", "behavior", "held-out"]].concat(),
+        &[],
     );
-    let input = report(&[PORT, &["api", "behavior", "held-out"]].concat(), &[]);
     std::fs::write(dir.join("gate.json"), input.to_string()).unwrap();
     for flag in [
         "--history",
