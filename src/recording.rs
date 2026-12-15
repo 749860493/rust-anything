@@ -154,18 +154,41 @@ pub fn ran_files(crate_dir: &Path, m: &Manifest) -> Option<Vec<std::path::PathBu
 /// under the repository root, not under `node_modules` or in a Rust crate (the driver `record`
 /// writes, another unit's bindings), in the unit's language. Real paths, sorted.
 pub fn node_ran(dir: &Path, m: &Manifest) -> Vec<std::path::PathBuf> {
-    let root = m.root.canonical().unwrap_or_else(|_| m.root.clone());
-    let mut out = std::collections::BTreeSet::new();
+    ran_in_reports(&node_reports(dir), m)
+}
+
+#[cfg(test)]
+thread_local! {
+    // Coverage report files parsed on this thread, for the test that checks each is read once.
+    pub(crate) static REPORT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// One V8 coverage report file, parsed. Counted under `cfg(test)` so a test can see that a run
+/// read each report once.
+fn read_report(path: &Path) -> Option<Value> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let report: Value = serde_json::from_str(&text).ok()?;
+    #[cfg(test)]
+    REPORT_READS.with(|c| c.set(c.get() + 1));
+    Some(report)
+}
+
+/// Every V8 coverage report in `dir` (one JSON file per node run), parsed once for the caller.
+fn node_reports(dir: &Path) -> Vec<Value> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
-    for entry in entries.flatten() {
-        let Some(report) = std::fs::read_to_string(entry.path())
-            .ok()
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        else {
-            continue;
-        };
+    entries
+        .flatten()
+        .filter_map(|e| read_report(&e.path()))
+        .collect()
+}
+
+/// The files V8 coverage shows code ran in, from reports already parsed.
+fn ran_in_reports(reports: &[Value], m: &Manifest) -> Vec<std::path::PathBuf> {
+    let root = m.root.canonical().unwrap_or_else(|_| m.root.clone());
+    let mut out = std::collections::BTreeSet::new();
+    for report in reports {
         for script in report["result"].as_array().into_iter().flatten() {
             let ran = script["functions"]
                 .as_array()
@@ -1283,22 +1306,19 @@ pub fn node_coverage(dir: &Path, m: &Manifest) -> Option<Value> {
     // `file:///C:/...` URL in the report would match.
     let root = m.root.canonical().unwrap_or_else(|_| m.root.clone());
     let aliases = crate::harness::unit_aliases(m);
+    // Read every report once; `node_ran` would read and parse them all a second time.
+    let reports = node_reports(dir);
+    if reports.is_empty() {
+        return None;
+    }
     let mut files: Vec<std::path::PathBuf> =
         crate::gate::with_local_imports(&m.root, &aliases, unit)
             .into_iter()
             .filter_map(|p| p.canonical().ok())
-            .chain(node_ran(dir, m))
+            .chain(ran_in_reports(&reports, m))
             .collect();
     files.sort();
     files.dedup();
-    let reports: Vec<Value> = std::fs::read_dir(dir)
-        .ok()?
-        .flatten()
-        .filter_map(|e| serde_json::from_str(&std::fs::read_to_string(e.path()).ok()?).ok())
-        .collect();
-    if reports.is_empty() {
-        return None;
-    }
     let mut out = Vec::new();
     let (mut total, mut total_reached) = (0u64, 0u64);
     for path in files {
