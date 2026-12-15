@@ -175,8 +175,14 @@ fn compile(crate_dir: &Path, m: &Manifest, rust: bool) -> Result<Classpath> {
             let argfile = work.join("kotlinc-args.txt");
             let mut text = String::new();
             for arg in &kotlinc_args {
+                let value = arg.to_string_lossy();
+                let value = if cfg!(windows) {
+                    value.replace('\\', "/")
+                } else {
+                    value.replace('\\', "\\\\")
+                };
                 text.push('"');
-                text.push_str(&arg.to_string_lossy().replace('\\', "/"));
+                text.push_str(&value.replace('"', "\\\""));
                 text.push_str("\"\n");
             }
             std::fs::write(&argfile, text).context("writing kotlinc argument file")?;
@@ -240,13 +246,14 @@ fn missing_classes(kotlinc: &str) -> bool {
 
 /// Java class files for a dexed on-device run: the support driver plus either the original
 /// Kotlin fat jar (`rust: false`) or the generated JNI wrappers (`rust: true`).
-pub(crate) fn android_classes(crate_dir: &Path, m: &Manifest, rust: bool) -> Result<Vec<PathBuf>> {
+pub(crate) fn android_classes(
+    crate_dir: &Path,
+    m: &Manifest,
+    rust: bool,
+) -> Result<(PathBuf, Vec<PathBuf>)> {
     let cp = compile(crate_dir, m, rust)?;
-    let mut files = files_with_ext(&cp.classes, "class");
-    if let Some(jar) = cp.original_jar {
-        files.push(jar);
-    }
-    Ok(files)
+    let jars = cp.original_jar.into_iter().collect();
+    Ok((cp.classes, jars))
 }
 
 fn driver_command(
