@@ -29,21 +29,35 @@ pub(crate) fn fingerprint(dir: &Path, files: &[&str]) -> Result<String> {
                     "{} is not a regular file",
                     path.display()
                 );
-                let mut file = std::fs::File::open(&path)
-                    .with_context(|| format!("opening {}", path.display()))?;
-                let mut content = Sha256::new();
-                let mut buf = [0u8; 16384];
-                loop {
-                    let n = file
-                        .read(&mut buf)
-                        .with_context(|| format!("reading {}", path.display()))?;
-                    if n == 0 {
-                        break;
+                let content = match crate::state::cached_read(&path)
+                    .with_context(|| format!("reading {}", path.display()))?
+                {
+                    Some(bytes) => {
+                        let mut content = Sha256::new();
+                        content.update(&bytes[..]);
+                        content.finalize()
                     }
-                    content.update(&buf[..n]);
-                }
+                    None => {
+                        #[cfg(test)]
+                        crate::state::note_file_read();
+                        let mut file = std::fs::File::open(&path)
+                            .with_context(|| format!("opening {}", path.display()))?;
+                        let mut content = Sha256::new();
+                        let mut buf = [0u8; 16384];
+                        loop {
+                            let n = file
+                                .read(&mut buf)
+                                .with_context(|| format!("reading {}", path.display()))?;
+                            if n == 0 {
+                                break;
+                            }
+                            content.update(&buf[..n]);
+                        }
+                        content.finalize()
+                    }
+                };
                 h.update([1]);
-                h.update(content.finalize());
+                h.update(content);
             }
         }
     }
