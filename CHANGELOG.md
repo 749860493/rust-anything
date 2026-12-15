@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Java and Kotlin clock/random scans no longer mistake a project class written with its
+  package in full, such as `com.acme.Random` or `com.acme.Collections.shuffle(xs)`, for the
+  JDK helper of the same name.
 - Python and Node replay now reject direct writes to process stdout that bypass
   per-call capture, including Rust `println!` and module startup output.
 - On Windows, the Python `selftest` subprocess examples now use UTF-8 and LF so

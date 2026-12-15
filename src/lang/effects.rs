@@ -661,14 +661,13 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             ".shuffled(",
             ".random(",
             "Collections.shuffle(",
-            // `java.util.Collections.shuffle(`: a name after `.` is skipped unless the entry starts with one.
-            ".Collections.shuffle(",
             // `Random.` and `new Random(` do not match inside a longer name or a full one.
             "ThreadLocalRandom.",
             "SecureRandom(",
-            ".Random(",
-            ".ThreadLocalRandom.",
-            ".SecureRandom(",
+            // A full name is matched under its own package only (see `JVM_PACKAGES`): an entry
+            // starting with `.` would also match a project's `com.acme.Random` (#1339, #2300).
+            "java.util.Random(",
+            "kotlin.random.Random(",
         ],
         Lang::Ruby => &[
             "Time.now",
@@ -1599,6 +1598,8 @@ const JVM_PACKAGES: &[(&str, &str)] = &[
     ("TimeZone.", "java.util."),
     ("UUID.", "java.util."),
     ("Collections.", "java.util."),
+    ("ThreadLocalRandom.", "java.util.concurrent."),
+    ("SecureRandom(", "java.security."),
     ("Arrays.", "java.util."),
     ("Random.", "kotlin.random."),
     ("Random.", "java.util."),
@@ -6285,6 +6286,57 @@ end
             Some(&vec![1]),
             "Kotlin {code}"
         );
+    }
+
+    #[test]
+    fn project_packages_named_like_jdk_helpers_are_not_randomness() {
+        use crate::risks::Risk;
+
+        for (lang, code) in [
+            (Lang::Java, "com.acme.Collections.shuffle(xs)"),
+            (Lang::Java, "new com.acme.Random()"),
+            (Lang::Java, "com.acme.ThreadLocalRandom.next()"),
+            (Lang::Java, "new com.acme.SecureRandom()"),
+            (Lang::Java, "new com.acme.java.util.Random()"),
+            (Lang::Kotlin, "com.acme.kotlin.random.Random(42)"),
+            (Lang::Kotlin, "com.acme.java.util.Random()"),
+        ] {
+            assert_eq!(reason(lang, &[], code), None, "{lang:?}: {code}");
+            let mut facts = crate::ts::scan::FileFacts::default();
+            scan_risks(lang, code, &mut facts);
+            assert!(facts.risks.is_empty(), "{lang:?} {code}: {:?}", facts.risks);
+        }
+
+        for (lang, code) in [
+            (Lang::Java, "java.util.Collections.shuffle(xs)"),
+            (Lang::Java, "new java.util.Random()"),
+            (
+                Lang::Java,
+                "java.util.concurrent.ThreadLocalRandom.current()",
+            ),
+            (Lang::Java, "new java.security.SecureRandom()"),
+            (Lang::Kotlin, "kotlin.random.Random(42)"),
+            (Lang::Kotlin, "java.util.Random()"),
+            (
+                Lang::Kotlin,
+                "java.util.concurrent.ThreadLocalRandom.current()",
+            ),
+            (Lang::Kotlin, "java.security.SecureRandom()"),
+        ] {
+            let why = reason(lang, &[], code);
+            assert!(
+                why.as_deref()
+                    .is_some_and(|w| w.contains("clock or randomness")),
+                "{lang:?} {code}: {why:?}"
+            );
+            let mut facts = crate::ts::scan::FileFacts::default();
+            scan_risks(lang, code, &mut facts);
+            assert!(
+                facts.risks.contains_key(&Risk::ClockAndRandom),
+                "{lang:?} {code}: {:?}",
+                facts.risks
+            );
+        }
     }
 
     #[test]
