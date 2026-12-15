@@ -580,7 +580,7 @@ class SnapshotError(Exception):
     """The recording cannot represent an argument. Never count this as a user exception."""
 
 
-def check_membership(raw_keys, instances):
+def check_membership(members, count, instances):
     # Only called if the live container collapsed keys. An isolated carrier
     # has no way to reproduce the original class's equality or hash rules.
     def captured(key):
@@ -590,7 +590,12 @@ def check_membership(raw_keys, instances):
             return id(key) in instances or any(captured(v) for v in key.values())
         return False
 
-    if instances and any(captured(k) for k in raw_keys):
+    # Keys without a snapshot still deduplicate on replay. Each isolated
+    # dataclass instead has its own identity. Compare the expected size
+    # without constructing or hashing those user objects a second time.
+    ordinary = [key for raw, key in members if not captured(raw)]
+    carriers = len(members) - len(ordinary)
+    if carriers and carriers + len(set(ordinary)) != count:
         raise SnapshotError("cannot replay collapsed Python dataclass keys or set elements; "
                             "supply the final distinct keys and values in --inputs")
 
@@ -642,11 +647,22 @@ def dec(v, hashable=False, initialized=False, instances=None, snapshot_field=Fal
                 return range(*map(int, inner))
         if key == "$tuple":
             return tuple(child(x, hashable) for x in inner)
-        if key == "$set":
-            items = (child(x, True) for x in inner)
-            values = frozenset(items) if hashable else set(items)
+        if key in ("$set", "$dict"):
+            members = [] if instances is not None else None
+
+            def member(raw):
+                item = child(raw, True)
+                if members is not None:
+                    members.append((raw, item))
+                return item
+
+            if key == "$dict":
+                values = {member(k): child(x) for k, x in inner}
+            else:
+                items = (member(x) for x in inner)
+                values = frozenset(items) if hashable else set(items)
             if instances and len(values) != len(inner):
-                check_membership(inner, instances)
+                check_membership(members, len(values), instances)
             return values
         if key == "$bytes":
             return bytes(inner)
@@ -654,11 +670,6 @@ def dec(v, hashable=False, initialized=False, instances=None, snapshot_field=Fal
             if isinstance(inner, dict):
                 return pathlib.Path(os.fsdecode(bytes(inner["$bytes"])))
             return pathlib.Path(inner)
-        if key == "$dict":
-            values = {child(k, True): child(x) for k, x in inner}
-            if instances and len(values) != len(inner):
-                check_membership((k for k, _ in inner), instances)
-            return values
         if key == "$object" and isinstance(inner, dict):
             return {k: child(x) for k, x in inner.items()}
         if key == "$utf16" and isinstance(inner, list) and all(isinstance(u, int) and not isinstance(u, bool) and 0 <= u <= 0xFFFF for u in inner):
@@ -1830,6 +1841,33 @@ saved = {}
 assert len(m.positional([unique], None, "args", {}, saved)[0]) == 2
 assert list(m.positional([unique], None, "args", saved, None)[0].values()) == ["a", "b"]
 assert m.positional([one, {"$set": [1, 1]}], None, "args", {}, {})[1] == {1}
+
+# Scalar duplicates collapse the same way even beside a captured key.
+def sizes(keys, mapping):
+    return [len(keys), len(mapping), mapping[1]]
+mix = {"fn": "sizes", "args": [{"$set": [one, 1, 1]},
+    {"$dict": [[one, "other"], [1, "old"], [1, "new"]]}]}
+saved = {}
+port = types.SimpleNamespace(sizes=sizes)
+assert m.run_case(port, mix, capture=saved)["ok"] == [2, 2, "new"]
+assert m.run_case(port, {**mix, "python_initialized": saved}, m.binding_name)["ok"] == [2, 2, "new"]
+
+# A scalar may also collide with a dataclass that defines custom equality.
+@dataclass(frozen=True, eq=False)
+class NumberKey:
+    x: int
+    def __eq__(self, other):
+        return self.x == other
+    def __hash__(self):
+        return hash(self.x)
+number = {"$object": {"$module": "__main__", "name": "NumberKey"}, "attrs": {"x": 1}}
+for items in ([number, 1, 1], [1, 1, number]):
+    try:
+        m.dec({"$set": items}, instances={})
+    except m.SnapshotError:
+        pass
+    else:
+        raise AssertionError("a user-defined collision was mistaken for a scalar duplicate")
 
 missing = {"$object": {"$module": "never_import_this", "name": "Missing"}, "attrs": {}}
 saved = {}
