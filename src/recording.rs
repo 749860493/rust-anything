@@ -1734,7 +1734,7 @@ fn class_schedule(case: &Value) -> bool {
             .is_some_and(|calls| calls.iter().all(valid_method_call))
 }
 
-fn python_descriptor(value: &Value) -> Option<&Value> {
+pub(crate) fn python_descriptor(value: &Value) -> Option<&Value> {
     let descriptor = value.get("$object")?;
     (value.as_object()?.len() == 2
         && value["attrs"].is_object()

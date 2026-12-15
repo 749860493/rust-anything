@@ -346,17 +346,44 @@ fn hashmap_value(ty: &str) -> Option<&str> {
         .map(str::trim)
 }
 
+/// Markers written by the recorder for values the live PyO3 bridge cannot
+/// reconstruct. In raw inputs these keys still describe an ordinary dict.
+fn python_output_marker(fields: &serde_json::Map<String, Value>) -> bool {
+    match fields.len() {
+        1 => fields.keys().any(|key| {
+            matches!(
+                key.as_str(),
+                "$decimal"
+                    | "$date"
+                    | "$datetime"
+                    | "$time"
+                    | "$timedelta"
+                    | "$fraction"
+                    | "$uuid"
+                    | "$complex"
+                    | "$range"
+                    | "$numpy"
+                    | "$repr"
+                    | "$cycle"
+            )
+        }),
+        2 => fields.contains_key("$repr") && fields.contains_key("text"),
+        _ => false,
+    }
+}
+
 /// Match pyconv::from_py for nested numeric markers and dataclasses. Do
 /// this before removing escapes so literal dictionaries stay literal.
-fn python_wire_values(value: &mut Value) {
+fn python_wire_values(value: &mut Value, input: bool) {
+    let child = |item: &mut Value| python_wire_values(item, input);
     match value {
-        Value::Array(items) => items.iter_mut().for_each(python_wire_values),
+        Value::Array(items) => items.iter_mut().for_each(child),
         Value::Object(o) => {
             if o.len() == 1
                 && let Some(Value::Object(literal)) = o.get_mut("$object")
             {
                 // dec() interprets the dictionary's values, but not the dictionary itself.
-                literal.values_mut().for_each(python_wire_values);
+                literal.values_mut().for_each(child);
                 return;
             }
             // The recorder tags whole floats and integers beyond the JS
@@ -394,7 +421,13 @@ fn python_wire_values(value: &mut Value) {
             {
                 o.insert("$object".into(), Value::String(name.clone()));
             }
-            o.values_mut().for_each(python_wire_values);
+            o.values_mut().for_each(child);
+            if input && python_output_marker(o) {
+                // dec() keeps this input as a dict. from_py escapes a dict
+                // shaped like a marker. Batch expectations are already encoded.
+                let literal = Value::Object(std::mem::take(o));
+                o.insert("$object".into(), literal);
+            }
         }
         _ => {}
     }
@@ -474,6 +507,22 @@ fn rust_expr_for(
     )
 }
 
+fn rust_result_for(
+    ctx: &EmitContext<'_>,
+    cb: &CustomBatch<'_>,
+    v: &Value,
+    ty: &str,
+    uses_serde: &mut bool,
+) -> Option<(String, String)> {
+    rust_expr_inner(
+        v,
+        ty,
+        escapes_for(ctx.lang, cb.api_uses_json_value, ty),
+        uses_serde,
+        false,
+    )
+}
+
 /// The escapes a recorded value of `ty` loses on its way into a port of `lang`.
 pub(crate) fn escapes_for(lang: Lang, api_uses_json_value: bool, ty: &str) -> Escapes {
     match lang {
@@ -490,6 +539,16 @@ pub(crate) fn rust_expr_with(
     ty: &str,
     escapes: Escapes,
     uses_serde: &mut bool,
+) -> Option<(String, String)> {
+    rust_expr_inner(v, ty, escapes, uses_serde, true)
+}
+
+fn rust_expr_inner(
+    v: &Value,
+    ty: &str,
+    escapes: Escapes,
+    uses_serde: &mut bool,
+    input: bool,
 ) -> Option<(String, String)> {
     let ty = ty.trim();
     match ty {
@@ -528,7 +587,7 @@ pub(crate) fn rust_expr_with(
             if v.is_null() || is_undefined(v) {
                 Some(("None".into(), "O:None".into()))
             } else {
-                let (expr, key) = rust_expr_with(v, inner, escapes, uses_serde)?;
+                let (expr, key) = rust_expr_inner(v, inner, escapes, uses_serde, input)?;
                 Some((format!("Some({expr})"), format!("O:Some({key})")))
             }
         }
@@ -548,7 +607,7 @@ pub(crate) fn rust_expr_with(
             let mut exprs = Vec::with_capacity(arr.len());
             let mut keys = Vec::with_capacity(arr.len());
             for item in arr {
-                let (e, k) = rust_expr_with(item, inner, escapes, uses_serde)?;
+                let (e, k) = rust_expr_inner(item, inner, escapes, uses_serde, input)?;
                 exprs.push(e);
                 keys.push(k);
             }
@@ -566,7 +625,7 @@ pub(crate) fn rust_expr_with(
             let target = match escapes {
                 Escapes::Python | Escapes::PythonDirect => {
                     let mut value = v.clone();
-                    python_wire_values(&mut value);
+                    python_wire_values(&mut value, input);
                     plain = if is_value {
                         value
                     } else if matches!(escapes, Escapes::PythonDirect) {
@@ -601,35 +660,30 @@ pub(crate) struct CaseArg<'a> {
     pub(crate) port: &'a Value,
 }
 
-/// The recorder can describe more objects than pyconv::from_py can read.
-/// Never feed their descriptions to a batch or benchmark as ordinary JSON.
+/// Validation has already paired every saved descriptor with its raw
+/// input. Only the attributes of those instances came from enc(). Other
+/// inputs, even siblings in the same list, retain their raw dictionary keys.
 fn python_snapshot_supported(value: &Value) -> bool {
-    match value {
-        Value::Array(items) => items.iter().all(python_snapshot_supported),
-        Value::Object(fields) => {
-            if fields.len() == 1
-                && let Some((key, inner)) = fields.iter().next()
-            {
-                match (key.as_str(), inner) {
-                    // A literal marker-shaped dict escapes only its own keys.
-                    ("$object", Value::Object(dict)) => {
-                        return dict.values().all(python_snapshot_supported);
-                    }
-                    (
-                        "$decimal" | "$date" | "$datetime" | "$time" | "$timedelta" | "$fraction"
-                        | "$uuid" | "$complex" | "$range" | "$numpy" | "$repr" | "$cycle",
-                        _,
-                    ) => return false,
-                    _ => {}
+    fn visit(value: &Value, captured: bool) -> bool {
+        let child = |item: &Value| visit(item, captured);
+        match value {
+            Value::Array(items) => items.iter().all(child),
+            Value::Object(fields) => {
+                if fields.len() == 1
+                    && let Some(Value::Object(literal)) = fields.get("$object")
+                {
+                    // An escape protects the dictionary's keys, not its values.
+                    return literal.values().all(child);
                 }
+                if crate::recording::python_descriptor(value).is_some() {
+                    return visit(&value["attrs"], true);
+                }
+                (!captured || !python_output_marker(fields)) && fields.values().all(child)
             }
-            if fields.len() == 2 && fields.contains_key("$repr") && fields.contains_key("text") {
-                return false;
-            }
-            fields.values().all(python_snapshot_supported)
+            _ => true,
         }
-        _ => true,
     }
+    visit(value, false)
 }
 
 pub(crate) fn extract_case_args<'a>(
@@ -1038,7 +1092,7 @@ fn known_alternatives(
                 out.errors.push((err, known_idx));
             }
             if let Some(ok_val) = entry["actual"].get("ok")
-                && let Some((expr, _)) = rust_expr_for(ctx, cb, ok_val, ret_ty, uses_serde)
+                && let Some((expr, _)) = rust_result_for(ctx, cb, ok_val, ret_ty, uses_serde)
             {
                 out.ok_exprs.push((expr, format_display(ok_val), known_idx));
             }
@@ -1138,7 +1192,7 @@ fn build_batch_test_body(
         let alts = known_alternatives(ctx, cb, &cb.batch.function, case, ret_ty, uses_serde);
 
         if let Some(ok_val) = case.get("ok") {
-            let Some((ok_expr, _)) = rust_expr_for(ctx, cb, ok_val, ret_ty, uses_serde) else {
+            let Some((ok_expr, _)) = rust_result_for(ctx, cb, ok_val, ret_ty, uses_serde) else {
                 leave_out(format!("results not readable as `{ret_ty}`"));
                 continue;
             };
@@ -4942,6 +4996,62 @@ fn main() {{\n\
     }
 
     #[test]
+    fn batch_and_bench_keep_marker_shaped_siblings_of_initialized_python_inputs() {
+        let f = PortFn {
+            js_name: "score".into(),
+            rust_name: "score".into(),
+            params: vec![
+                ("row".into(), "Value".into()),
+                ("data".into(), "Value".into()),
+            ],
+            ret: "bool".into(),
+            fallible: false,
+            is_async: false,
+        };
+        let row = |price| json!({"$object":{"$module":"pkg","name":"Row"},"attrs":{"price":price}});
+        let raw = row(json!(4));
+        let saved = row(json!(5));
+        let marker = json!({"$decimal":"5.00"});
+        let escaped = json!({"$object":marker});
+        let emit = |value: &Value, ty| {
+            let (_, key) =
+                rust_expr_with(value, ty, escapes_for(Lang::Python, false, ty), &mut false)
+                    .unwrap();
+            serde_json::from_str::<Value>(key.strip_prefix("J:").unwrap()).unwrap()
+        };
+        for case in [
+            json!({"fn":"score","args":[raw,marker],"python_initialized":{"args":[saved,marker]}}),
+            json!({"fn":"score","args":[],"kwargs":{"row":raw,"data":marker},
+                "python_initialized":{"kwargs":{"row":saved,"data":marker}}}),
+        ] {
+            let args = extract_case_args(&case, &f, None, Lang::Python).unwrap();
+            assert_eq!(args[0].raw, &raw);
+            assert_eq!(args[0].port, &saved);
+            assert_eq!(emit(args[1].port, "Value"), escaped);
+            assert_eq!(emit(args[1].port, "HashMap<String, String>"), marker);
+        }
+        let mixed = |item| json!({"$object":{"$tuple":[item,marker,escaped]}});
+        let case = json!({"fn":"score","args":[raw,mixed(raw.clone())],
+            "python_initialized":{"args":[saved,mixed(saved.clone())]}});
+        let args = extract_case_args(&case, &f, None, Lang::Python).unwrap();
+        let ready = json!({"$object":"Row","attrs":{"price":5}});
+        assert_eq!(
+            emit(args[1].port, "Value"),
+            json!({"$object":{"$tuple":[ready,escaped,escaped]}})
+        );
+        assert!(!python_snapshot_supported(&mixed(row(marker.clone()))));
+        let (_, result) = rust_expr_inner(
+            &json!([marker]),
+            "Vec<Value>",
+            Escapes::PythonDirect,
+            &mut false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(result, format!("V:[J:{marker}]"));
+    }
+
+    #[test]
     fn batch_and_bench_reject_unrepresentable_python_snapshot_attributes() {
         let f = PortFn {
             js_name: "score".into(),
@@ -4978,9 +5088,9 @@ fn main() {{\n\
             let args = extract_case_args(&case, &f, None, Lang::Python).unwrap();
             assert_eq!(args[0].port["attrs"]["prices"][0], literal);
             assert!(!python_snapshot_supported(&row(marker.clone())));
-            assert!(!python_snapshot_supported(
-                &json!({"$object":{"$tuple":[marker]}})
-            ));
+            assert!(!python_snapshot_supported(&row(
+                json!({"$object":{"$tuple":[marker]}})
+            )));
         }
         assert!(python_snapshot_supported(&json!([
             {"$bytes":[0,255]}, {"$path":"data"}, {"$tuple":[{"$float":"2.0"}]},

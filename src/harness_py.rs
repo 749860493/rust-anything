@@ -576,6 +576,25 @@ def standard_value(v, stack):
 NATIVE_REPLAY = False
 
 
+class SnapshotError(Exception):
+    """The recording cannot represent an argument. Never count this as a user exception."""
+
+
+def check_membership(raw_keys, instances):
+    # Only called if the live container collapsed keys. An isolated carrier
+    # has no way to reproduce the original class's equality or hash rules.
+    def captured(key):
+        if isinstance(key, list):
+            return any(captured(v) for v in key)
+        if isinstance(key, dict):
+            return id(key) in instances or any(captured(v) for v in key.values())
+        return False
+
+    if instances and any(captured(k) for k in raw_keys):
+        raise SnapshotError("cannot replay collapsed Python dataclass keys or set elements; "
+                            "supply the final distinct keys and values in --inputs")
+
+
 def dec(v, hashable=False, initialized=False, instances=None, snapshot_field=False):
     def child(value, key=False):
         return dec(value, key, initialized, instances, snapshot_field)
@@ -588,7 +607,7 @@ def dec(v, hashable=False, initialized=False, instances=None, snapshot_field=Fal
     # information to rebuild its object graph. Passing a dict to PyO3
     # here would fabricate a successful input the live call never saw.
     if snapshot_field and (set(v) in ({"$repr"}, {"$repr", "text"}, {"$numpy"}, {"$cycle"})):
-        raise ValueError("cannot replay a lossy Python attribute snapshot")
+        raise SnapshotError("cannot replay a lossy Python attribute snapshot")
     if len(v) == 1:
         (key, inner), = v.items()
         if key == "$undefined":
@@ -625,7 +644,10 @@ def dec(v, hashable=False, initialized=False, instances=None, snapshot_field=Fal
             return tuple(child(x, hashable) for x in inner)
         if key == "$set":
             items = (child(x, True) for x in inner)
-            return frozenset(items) if hashable else set(items)
+            values = frozenset(items) if hashable else set(items)
+            if instances and len(values) != len(inner):
+                check_membership(inner, instances)
+            return values
         if key == "$bytes":
             return bytes(inner)
         if key == "$path":
@@ -633,7 +655,10 @@ def dec(v, hashable=False, initialized=False, instances=None, snapshot_field=Fal
                 return pathlib.Path(os.fsdecode(bytes(inner["$bytes"])))
             return pathlib.Path(inner)
         if key == "$dict":
-            return {child(k, True): child(x) for k, x in inner}
+            values = {child(k, True): child(x) for k, x in inner}
+            if instances and len(values) != len(inner):
+                check_membership((k for k, _ in inner), instances)
+            return values
         if key == "$object" and isinstance(inner, dict):
             return {k: child(x) for k, x in inner.items()}
         if key == "$utf16" and isinstance(inner, list) and all(isinstance(u, int) and not isinstance(u, bool) and 0 <= u <= 0xFFFF for u in inner):
@@ -1006,7 +1031,7 @@ def run_case(mod, c, rename=None, capture=None):
         try:
             instance = cls(*positional(c["ctor"], cls, "ctor", replay, capture))
             results.append({"ok": True})
-        except (KeyboardInterrupt, SystemExit):
+        except (KeyboardInterrupt, SystemExit, SnapshotError):
             raise
         except BaseException as e:  # noqa: BLE001
             results.append({"error": error_text(e)})
@@ -1019,7 +1044,7 @@ def run_case(mod, c, rename=None, capture=None):
                 method = getattr(instance, call["method"])
                 args = positional(call["args"], method, str(i), replay.get("calls", {}), calls)
                 results.append({"ok": enc(method(*args))})
-            except (KeyboardInterrupt, SystemExit):
+            except (KeyboardInterrupt, SystemExit, SnapshotError):
                 raise
             except BaseException as e:  # noqa: BLE001
                 results.append({"error": error_text(e)})
@@ -1037,7 +1062,7 @@ def run_case(mod, c, rename=None, capture=None):
         buffer = Capture()
         with contextlib.redirect_stdout(buffer):
             result = {"ok": enc(fn(*args, **call_kwargs(kwargs, rename)))}
-    except (KeyboardInterrupt, SystemExit):
+    except (KeyboardInterrupt, SystemExit, SnapshotError):
         raise
     except BaseException as e:  # noqa: BLE001
         result = {"error": error_text(e)}
@@ -1411,7 +1436,7 @@ def bench(cases_path, out_path, package_dir, name, modules_path, min_ms):
                     for args, kwargs in prepared:
                         try:
                             fn(*args, **kwargs)
-                        except (KeyboardInterrupt, SystemExit):
+                        except (KeyboardInterrupt, SystemExit, SnapshotError):
                             raise
                         except BaseException:  # noqa: BLE001
                             pass
@@ -1581,7 +1606,7 @@ for opaque in [{"$repr": "Token"}, {"$repr": "Token", "text": "value"}, {"$numpy
     unsupported = {**price_input, "attrs": {"value": opaque}}
     try:
         m.dec(unsupported, initialized=True)
-    except ValueError as e:
+    except m.SnapshotError as e:
         assert "lossy" in str(e)
     else:
         raise AssertionError("a lossy snapshot turned into a dictionary")
@@ -1736,6 +1761,24 @@ out["initialized_before_mutation"] = captured == {
 out["class_snapshots"] = methods == {"ctor": [ready], "calls": {"0": [ready]}}
 out["raw_scenario_unchanged"] = raw["attrs"] == {"x": 1}
 m.NATIVE_REPLAY = True
+# A rejected argument must never match a genuine ValueError by exception type.
+cycle = {**ready, "attrs": {"x": {"$cycle": True}}}
+for case, saved in (
+    (scenario, {**captured, "args": [[cycle], {"$undefined": True}]}),
+    (scenario, {**captured, "kwargs": {"amount": cycle}}),
+    (steps, {**methods, "ctor": [cycle]}),
+    (steps, {**methods, "calls": {"0": [cycle]}}),
+):
+    try:
+        m.run_case(sample, {**case, "python_initialized": saved}, m.binding_name)
+    except m.SnapshotError as e:
+        assert "lossy" in str(e)
+    else:
+        raise AssertionError("a refused snapshot became a comparable outcome")
+def port_error():
+    raise ValueError("bad value")
+actual = m.run_case(types.SimpleNamespace(f=port_error), {"fn": "f", "args": []}, m.binding_name)
+assert m.same({"error": "ValueError: different message"}, actual, False), actual
 for loaded in (True, False):
     if not loaded:
         del Adjusted
@@ -1767,6 +1810,27 @@ for key in ("args", "ctor", "0"):
 saved = {}
 m.case_kwargs({"kwargs": {"data": mixed(1)}}, {}, saved)
 out["mixed_snapshot_values"] = saved == {"kwargs": {"data": mixed(2)}}
+# Equal but independently constructed keys collapse before the original
+# receives the argument. The native carriers cannot repeat that equality.
+one = {"$object": marker, "attrs": {"x": 1}}
+two = {"$object": marker, "attrs": {"x": 2}}
+for keys in ([one, dict(one)], [{"$tuple": [one]}, {"$tuple": [dict(one)]}]):
+    duplicate = {"$dict": [[keys[0], "old"], [keys[1], "new"]]}
+    assert list(m.dec(duplicate).values()) == ["new"]
+    for container in (duplicate, {"$set": keys}):
+        for case in ({"args": [container]}, {"args": [], "kwargs": {"items": container}}):
+            try:
+                m.run_case(sample, {"fn": "update", **case}, capture={})
+            except m.SnapshotError as e:
+                assert "distinct keys" in str(e)
+            else:
+                raise AssertionError("collapsed keys cannot be replayed by identity")
+unique = {"$dict": [[one, "a"], [two, "b"]]}
+saved = {}
+assert len(m.positional([unique], None, "args", {}, saved)[0]) == 2
+assert list(m.positional([unique], None, "args", saved, None)[0].values()) == ["a", "b"]
+assert m.positional([one, {"$set": [1, 1]}], None, "args", {}, {})[1] == {1}
+
 missing = {"$object": {"$module": "never_import_this", "name": "Missing"}, "attrs": {}}
 saved = {}
 m.positional([[missing, 9007199254740993]], None, "args", {}, saved)
