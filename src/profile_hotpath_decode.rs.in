@@ -100,7 +100,7 @@ fn normalize_python_numbers(value: &mut serde_json::Value) {
 mod python_replay {
     use serde::Deserializer;
     use serde::de::value::{MapDeserializer, SeqDeserializer};
-    use serde::de::{IntoDeserializer, Visitor};
+    use serde::de::{DeserializeSeed, EnumAccess, IntoDeserializer, VariantAccess, Visitor};
     use serde_json::{Error, Value};
 
     pub(super) struct Input<'a>(pub(super) &'a Value);
@@ -116,6 +116,51 @@ mod python_replay {
     impl<'de> Input<'de> {
         fn marker(&self, key: &str) -> Option<&'de Value> {
             self.0.as_object().filter(|map| map.len() == 1)?.get(key)
+        }
+    }
+
+    // Keep the typed decoder at each externally tagged variant boundary.
+    // The enum's tuple payload may be a JSON array even when a field in it
+    // is a recorded Python tuple.
+    impl<'de> EnumAccess<'de> for Input<'de> {
+        type Error = Error;
+        type Variant = Self;
+
+        fn variant_seed<S: DeserializeSeed<'de>>(self, seed: S) -> Result<(S::Value, Self), Error> {
+            let tag = self.marker("$object").unwrap_or(self.0);
+            let Some((key, value)) = tag
+                .as_object()
+                .filter(|m| m.len() == 1)
+                .and_then(|m| m.iter().next())
+            else {
+                return Err(serde::de::Error::custom("expected one enum variant"));
+            };
+            let key = seed.deserialize(serde::de::value::StrDeserializer::<Error>::new(key))?;
+            Ok((key, Input(value)))
+        }
+    }
+
+    impl<'de> VariantAccess<'de> for Input<'de> {
+        type Error = Error;
+
+        fn unit_variant(self) -> Result<(), Error> {
+            serde::Deserialize::deserialize(self)
+        }
+
+        fn newtype_variant_seed<S: DeserializeSeed<'de>>(self, seed: S) -> Result<S::Value, Error> {
+            seed.deserialize(self)
+        }
+
+        fn tuple_variant<V: Visitor<'de>>(self, _: usize, visitor: V) -> Result<V::Value, Error> {
+            self.deserialize_seq(visitor)
+        }
+
+        fn struct_variant<V: Visitor<'de>>(
+            self,
+            fields: &'static [&'static str],
+            visitor: V,
+        ) -> Result<V::Value, Error> {
+            self.deserialize_struct("", fields, visitor)
         }
     }
 
@@ -142,6 +187,49 @@ mod python_replay {
                 return Err(serde::de::Error::custom("expected Python tuple"));
             }
             self.deserialize_seq(visitor)
+        }
+
+        fn deserialize_newtype_struct<V: Visitor<'de>>(
+            self,
+            _: &'static str,
+            visitor: V,
+        ) -> Result<V::Value, Error> {
+            visitor.visit_newtype_struct(self)
+        }
+
+        fn deserialize_tuple_struct<V: Visitor<'de>>(
+            self,
+            _: &'static str,
+            _: usize,
+            visitor: V,
+        ) -> Result<V::Value, Error> {
+            self.deserialize_seq(visitor)
+        }
+
+        fn deserialize_struct<V: Visitor<'de>>(
+            self,
+            _: &'static str,
+            _: &'static [&'static str],
+            visitor: V,
+        ) -> Result<V::Value, Error> {
+            if self.0.is_array() || self.marker("$tuple").is_some() {
+                self.deserialize_seq(visitor)
+            } else {
+                self.deserialize_map(visitor)
+            }
+        }
+
+        fn deserialize_enum<V: Visitor<'de>>(
+            self,
+            name: &'static str,
+            variants: &'static [&'static str],
+            visitor: V,
+        ) -> Result<V::Value, Error> {
+            if self.0.is_string() {
+                self.0.deserialize_enum(name, variants, visitor)
+            } else {
+                visitor.visit_enum(self)
+            }
         }
 
         fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
@@ -176,8 +264,7 @@ mod python_replay {
 
         serde::forward_to_deserialize_any! {
             bool i8 i16 i32 i64 i128 u8 u16 u32 u128 f32 f64 char str string
-            bytes byte_buf unit unit_struct newtype_struct tuple_struct struct enum
-            identifier ignored_any
+            bytes byte_buf unit unit_struct identifier ignored_any
         }
     }
 }

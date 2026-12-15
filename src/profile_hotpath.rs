@@ -1361,6 +1361,60 @@ mod tests {
     }
 
     #[test]
+    fn python_struct_fields_decode_tuples_and_keep_value_markers() {
+        use serde_json::{Value, json};
+
+        #[derive(Debug, PartialEq, serde::Deserialize)]
+        struct Row {
+            pairs: Vec<(i64, Value)>,
+            literal: std::collections::HashMap<String, (i64, i64)>,
+        }
+        let marker = json!({"$tuple": [3, 4]});
+        let args = [json!({
+            "pairs": [{"$tuple": [2, marker]}],
+            "literal": {"$object": {"$tuple": marker}}
+        })];
+        assert_eq!(
+            arg::<Row>(&args, 0),
+            Some(Row {
+                pairs: vec![(2, marker)],
+                literal: std::collections::HashMap::from([("$tuple".into(), (3, 4))]),
+            })
+        );
+    }
+
+    #[test]
+    fn python_enum_payloads_retain_typed_tuple_and_value_boundaries() {
+        use serde_json::{Value, json};
+
+        #[derive(Debug, PartialEq, serde::Deserialize)]
+        enum Event {
+            Row { pair: (i64, i64), raw: Value },
+            Mixed((i64, i64), Value),
+            Pairs(Vec<(i64, i64)>),
+        }
+        let pair = json!({"$tuple": [1, 2]});
+        let args = [
+            json!({"Row": {"pair": pair, "raw": pair}}),
+            json!({"Mixed": [pair, pair]}),
+            json!({"Pairs": [pair]}),
+            json!({"Pairs": [pair], "Mixed": [pair, pair]}),
+            json!({"Pairs": [{"$object": pair}]}),
+        ];
+        assert_eq!(
+            arg::<Event>(&args, 0),
+            Some(Event::Row {
+                pair: (1, 2),
+                raw: pair.clone()
+            })
+        );
+        assert_eq!(arg::<Event>(&args, 1), Some(Event::Mixed((1, 2), pair)));
+        assert_eq!(arg::<Event>(&args, 2), Some(Event::Pairs(vec![(1, 2)])));
+        assert_eq!(arg::<Event>(&args, 3), None);
+        assert_eq!(arg::<Event>(&args, 4), None);
+    }
+
+    #[test]
     fn python_mixed_tuple_values_keep_nested_markers_and_numeric_identity() {
         use serde_json::{Value, json};
 
