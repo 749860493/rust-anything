@@ -1160,51 +1160,37 @@ fn namespace(
                 module_function = false;
             }
             "call"
-                if text(item, source)
-                    .split(|c: char| c.is_whitespace() || matches!(c, '(' | '\\'))
-                    .next()
-                    == Some("private_class_method") =>
-            {
-                hidden.extend(symbols(text(item, source)));
-            }
-            "call"
-                if text(item, source)
-                    .split(|c: char| c.is_whitespace() || matches!(c, '(' | '\\'))
-                    .next()
-                    == Some("public_class_method") =>
-            {
-                for name in symbols(text(item, source)) {
-                    hidden.remove(&name);
-                }
-            }
-            "call"
                 if matches!(
-                    text(item, source)
-                        .split(|c: char| c.is_whitespace() || matches!(c, '(' | '\\'))
-                        .next(),
-                    Some("private" | "protected")
+                    bare_method(item, source),
+                    Some("private_class_method" | "public_class_method")
                 ) =>
             {
-                private_names.extend(symbols(text(item, source)));
+                let hide = bare_method(item, source) == Some("private_class_method");
+                let args = visibility_arguments(item);
+                for &arg in &args {
+                    if arg.kind() == "singleton_method"
+                        && arg.child_by_field_name("object").is_some_and(is_self)
+                    {
+                        define_singleton(
+                            &mut found,
+                            &mut hidden,
+                            method_fn(path, &receiver, arg, source, lines),
+                            hide,
+                        );
+                    }
+                }
+                set_visibility(&mut hidden, visibility_names(&args, source), hide);
             }
-            "call"
-                if text(item, source)
-                    .split(|c: char| c.is_whitespace() || matches!(c, '(' | '\\'))
-                    .next()
-                    == Some("public") =>
-            {
-                let public = symbols(text(item, source));
+            "call" if matches!(bare_method(item, source), Some("private" | "protected")) => {
+                private_names.extend(visibility_names(&visibility_arguments(item), source));
+            }
+            "call" if bare_method(item, source) == Some("public") => {
+                let public = visibility_names(&visibility_arguments(item), source);
                 private_names.retain(|n| !public.contains(n));
             }
-            "call"
-                if is_module
-                    && text(item, source)
-                        .split(|c: char| c.is_whitespace() || matches!(c, '(' | '\\'))
-                        .next()
-                        == Some("module_function") =>
-            {
+            "call" if is_module && bare_method(item, source) == Some("module_function") => {
                 // Exact symbols: `:soundex_str` must not also name `soundex`.
-                let named = symbols(text(item, source));
+                let named = visibility_names(&visibility_arguments(item), source);
                 for m in &instance {
                     let name = m
                         .child_by_field_name("name")
@@ -1249,22 +1235,28 @@ fn namespace(
                             "public" => private_here = false,
                             _ => {}
                         },
-                        "call" => match text(m, source)
-                            .split(|c: char| c.is_whitespace() || matches!(c, '(' | '\\'))
-                            .next()
+                        // Here private_class_method targets the singleton class's
+                        // own singleton methods, one level higher.
+                        "call"
+                            if matches!(
+                                bare_method(m, source),
+                                Some("private" | "protected" | "public")
+                            ) =>
                         {
-                            Some("private" | "protected") => {
-                                hidden.extend(symbols(text(m, source)));
-                            }
-                            Some("public") => {
-                                for name in symbols(text(m, source)) {
-                                    hidden.remove(&name);
+                            let hide = bare_method(m, source) != Some("public");
+                            let args = visibility_arguments(m);
+                            for &arg in &args {
+                                if arg.kind() == "method" {
+                                    define_singleton(
+                                        &mut found,
+                                        &mut hidden,
+                                        method_fn(path, &receiver, arg, source, lines),
+                                        hide,
+                                    );
                                 }
                             }
-                            // Here private_class_method targets the singleton
-                            // class's own singleton methods, one level higher.
-                            _ => {}
-                        },
+                            set_visibility(&mut hidden, visibility_names(&args, source), hide);
+                        }
                         "method" => define_singleton(
                             &mut found,
                             &mut hidden,
@@ -1288,6 +1280,65 @@ fn namespace(
     found.sort_by_key(|f| f.line);
     out.extend(found);
     scope.pop();
+}
+
+fn bare_method<'a>(call: Node<'_>, source: &'a str) -> Option<&'a str> {
+    if call.child_by_field_name("receiver").is_some() {
+        return None;
+    }
+    call.child_by_field_name("method").map(|m| text(m, source))
+}
+
+/// Visibility calls name only their arguments. Blocks and method bodies
+/// can contain unrelated symbols, even names of other private methods.
+fn visibility_arguments(call: Node<'_>) -> Vec<Node<'_>> {
+    let mut pending = call
+        .child_by_field_name("arguments")
+        .map(named_children)
+        .unwrap_or_default();
+    let mut args = Vec::new();
+    while let Some(arg) = pending.pop() {
+        match arg.kind() {
+            "array" | "symbol_array" | "string_array" => pending.extend(named_children(arg)),
+            "splat_argument" | "parenthesized_statements" => pending.extend(single_expression(arg)),
+            _ => args.push(arg),
+        }
+    }
+    args.reverse();
+    args
+}
+
+fn visibility_names(args: &[Node<'_>], source: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for &arg in args {
+        match arg.kind() {
+            "simple_symbol" => names.extend(symbols(text(arg, source))),
+            "method" | "singleton_method" => {
+                if let Some(name) = arg.child_by_field_name("name") {
+                    names.push(text(name, source).to_owned());
+                }
+            }
+            "string" | "delimited_symbol" | "bare_symbol" | "bare_string" => {
+                if let Some(content) =
+                    single_expression(arg).filter(|c| c.kind() == "string_content")
+                {
+                    names.push(text(content, source).to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+    names
+}
+
+fn set_visibility(hidden: &mut HashSet<String>, names: Vec<String>, private: bool) {
+    if private {
+        hidden.extend(names);
+    } else {
+        for name in names {
+            hidden.remove(&name);
+        }
+    }
 }
 
 /// Ruby's operator method names, longest first so `:[]=` is not read as `[]`.
@@ -1925,6 +1976,38 @@ end
             .map(|f| f.name)
             .collect();
         assert_eq!(names, vec!["open_one", "reopened", "still_public"]);
+    }
+
+    #[test]
+    fn visibility_ignores_symbols_in_bodies_and_blocks() {
+        let src = r#"
+module Demo
+  def self.other(x) = x
+  def self.secret(x) = x
+  def self.shown(x) = x
+  private_class_method :secret, :shown
+  public_class_method(:shown) { :secret }
+  private_class_method def self.outer(x)
+    :other
+  end
+  class << self
+    private def helper
+      :other
+    end
+    private def restored(x)
+      :other
+    end
+    public :restored
+    def hidden(x) = x
+    def promoted(x) = x
+    private [:hidden, :promoted]
+    public(:promoted) { :hidden }
+  end
+end
+"#;
+        let fns = exports("lib/demo.rb", src);
+        let names: Vec<_> = fns.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["other", "shown", "restored", "promoted"]);
     }
 
     #[test]

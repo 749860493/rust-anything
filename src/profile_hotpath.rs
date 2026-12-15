@@ -99,6 +99,10 @@ pub fn profile(crate_dir: &Path) -> Result<Report> {
         .with_context(|| format!("reading {}", port_path.display()))?;
     let lib = std::fs::read_to_string(crate_dir.join("src").join("lib.rs")).unwrap_or_default();
     let api = parse_port(&port);
+    // Python reserves $float for integral floats. JavaScript permits an
+    // ordinary dictionary with that key, as do manifest-free Rust fixtures.
+    let python = crate_dir.join(crate::bridge::MANIFEST).try_exists()?
+        && crate::bridge::Manifest::load(&crate_dir)?.language == crate::lang::Lang::Python;
 
     let shadow = crate_dir.join("target").join("hotpath");
     if shadow.exists() {
@@ -119,7 +123,7 @@ pub fn profile(crate_dir: &Path) -> Result<Report> {
     let mut unmeasured = Vec::new();
     let target = crate::cache::target_for(&shadow)?;
     for round in 0.. {
-        let main = replay_main(&api, &modules, &uses, &dropped);
+        let main = replay_main(&api, &modules, &uses, &dropped, python);
         std::fs::write(shadow.join("src").join("main.rs"), &main.text)?;
         let errors = build(&shadow, &target.dir)?;
         if errors.is_empty() {
@@ -704,6 +708,7 @@ fn replay_main(
     modules: &[String],
     uses: &[String],
     dropped: &BTreeMap<Key, String>,
+    python: bool,
 ) -> Main {
     let mut main = Main {
         text: String::new(),
@@ -720,6 +725,10 @@ fn replay_main(
         }
     }
     main.push("use crate::port::*;\n", Key::Fixed);
+    main.push(
+        &format!("const RA_PYTHON_INPUTS: bool = {python};\n"),
+        Key::Fixed,
+    );
     main.push(PRELUDE, Key::Fixed);
     for f in api.functions.iter().filter(|f| !f.is_async) {
         let key = Key::Function(f.rust_name.clone());
@@ -1190,7 +1199,8 @@ mod tests {
         let api = parse_port(
             "pub fn a(x: f64) -> f64 {\n    x\n}\n\n/// Port of class `C`\npub struct C;\n\nimpl C {\n    pub fn new() -> Self {\n        C\n    }\n\n    pub fn m(&self, y: String) {}\n}\n",
         );
-        let main = replay_main(&api, &["mod port;\n".into()], &[], &BTreeMap::new());
+        let main = replay_main(&api, &["mod port;\n".into()], &[], &BTreeMap::new(), true);
+        assert!(main.text.contains("const RA_PYTHON_INPUTS: bool = true;"));
         let line_of =
             |needle: &str| main.text.lines().position(|l| l.contains(needle)).unwrap() + 1;
         assert_eq!(
@@ -1208,7 +1218,12 @@ mod tests {
         assert_eq!(main.piece_at(line_of("fn plain(")), Some(Key::Fixed));
         let mut dropped = BTreeMap::new();
         dropped.insert(Key::Method("C".into(), "m".into()), String::new());
-        let without = replay_main(&api, &["mod port;\n".into()], &[], &dropped);
+        let without = replay_main(&api, &["mod port;\n".into()], &[], &dropped, false);
+        assert!(
+            without
+                .text
+                .contains("const RA_PYTHON_INPUTS: bool = false;")
+        );
         assert!(!without.text.contains("o.m("), "{}", without.text);
         assert!(without.text.contains("port::C::new()"), "{}", without.text);
     }
@@ -1270,7 +1285,33 @@ mod tests {
         );
     }
 
+    const RA_PYTHON_INPUTS: bool = true;
     include!("profile_hotpath_decode.rs.in");
+
+    #[test]
+    fn python_float_markers_decode_before_value_accepts_the_raw_object() {
+        use serde_json::{Value, json};
+
+        let args = [
+            json!({"$float": "2.0"}),
+            json!({"$float": "3.0"}),
+            json!([{"nested": {"$float": "-4.0"}}, {"$object": {"$float": "5.0"}},
+                   {"$object": {"$float": {"$float": "6.0"}}}]),
+        ];
+        assert_eq!(arg::<f64>(&args, 0), Some(2.0));
+        assert_eq!(arg::<Value>(&args, 1), Some(json!(3.0)));
+        assert_eq!(
+            arg::<Vec<Value>>(&args, 2),
+            Some(vec![
+                json!({"nested": -4.0}),
+                json!({"$object": {"$float": "5.0"}}),
+                json!({"$object": {"$float": 6.0}}),
+            ])
+        );
+        // A JS object with the same key is already literal.
+        assert_eq!(decode_arg::<Value>(&args, 1, false), Some(args[1].clone()));
+        assert_eq!(decode_arg::<f64>(&args, 1, false), None);
+    }
 
     #[test]
     fn python_float_markers_decode_in_replay_prelude() {

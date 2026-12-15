@@ -1,10 +1,25 @@
 fn arg<T: serde::de::DeserializeOwned>(args: &[serde_json::Value], i: usize) -> Option<T> {
+    decode_arg(args, i, RA_PYTHON_INPUTS)
+}
+
+fn decode_arg<T: serde::de::DeserializeOwned>(
+    args: &[serde_json::Value],
+    i: usize,
+    python: bool,
+) -> Option<T> {
     use serde::de::IntoDeserializer;
     type E = serde::de::value::Error;
     let Some(v) = args.get(i) else {
         return <T as serde::Deserialize>::deserialize(IntoDeserializer::<E>::into_deserializer(())).ok();
     };
-    if let Ok(t) = serde_json::from_value(v.clone()) {
+    // Value and containers of Value accept any JSON, so waiting for
+    // deserialization to fail would let a Python float reach the port as a map.
+    let mut decoded = v.clone();
+    if python {
+        normalize_python_floats(&mut decoded);
+    }
+    let v = &decoded;
+    if let Ok(t) = <T as serde::Deserialize>::deserialize(v) {
         return Some(t);
     }
     if let Some(n) = v.get("$num").and_then(|n| n.as_str()) {
@@ -27,6 +42,33 @@ fn arg<T: serde::de::DeserializeOwned>(args: &[serde_json::Value], i: usize) -> 
         }
     }
     serde_json::from_value(plain(v)).ok()
+}
+
+fn normalize_python_floats(value: &mut serde_json::Value) {
+    use serde_json::Value;
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(normalize_python_floats),
+        Value::Object(map) => {
+            if map.len() == 1 {
+                // The escaped dictionary itself is literal. Its values may be markers.
+                if let Some(Value::Object(entries)) = map.get_mut("$object") {
+                    entries.values_mut().for_each(normalize_python_floats);
+                    return;
+                }
+                if let Some(num) = map
+                    .get("$float")
+                    .and_then(Value::as_str)
+                    .and_then(|n| n.parse::<f64>().ok())
+                    .and_then(serde_json::Number::from_f64)
+                {
+                    *value = Value::Number(num);
+                    return;
+                }
+            }
+            map.values_mut().for_each(normalize_python_floats);
+        }
+        _ => {}
+    }
 }
 
 fn plain(v: &serde_json::Value) -> serde_json::Value {
@@ -55,14 +97,6 @@ fn plain(v: &serde_json::Value) -> serde_json::Value {
                     if let Ok(n) = n.parse::<u64>() {
                         return n.into();
                     }
-                }
-                if let Some(num) = map
-                    .get("$float")
-                    .and_then(|n| n.as_str())
-                    .and_then(|n| n.parse::<f64>().ok())
-                    .and_then(serde_json::Number::from_f64)
-                {
-                    return serde_json::Value::Number(num);
                 }
             }
             map.iter().map(|(k, v)| (k.clone(), plain(v))).collect()
