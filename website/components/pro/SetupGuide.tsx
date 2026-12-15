@@ -3,6 +3,7 @@ import CopyButton from './CopyButton'
 
 const NAME = 'rust-anything-pro'
 const CHECK = `Use ${NAME} to call crate_lookup for the npm package express. Show the tool result.`
+const SECURITY = `Use ${NAME} to call security_list. Fetch the access-policy manifest with security_get using {"name":"access-policy","manifest":true}. Show the files and wait before saving or running anything.`
 const SKILLS = `Use ${NAME} to call skills_list. Show the available skills, then fetch the migration-review manifest with skill_get. Do not write files or run commands yet.`
 const ENV = 'RUST_ANYTHING_PRO_KEY'
 const ENV_NOTE = `Set ${ENV} to your key in the environment that starts the client. Restart the client from that environment. Keep the key out of shell history and project files.`
@@ -117,8 +118,28 @@ export default function SetupGuide() {
           from the model alone doesn’t confirm the connection.
         </p>
       </section>
+      <section id="security-checks" className="scroll-mt-24">
+        <h2 className="text-xl font-semibold text-fg">Run a Security check locally</h2>
+        <p className="mt-2">
+          Start with the <a className="underline underline-offset-4 hover:text-fg" href="/pro#security">invoice example</a>.
+          Security uses its own tools and requires Python 3.11 or newer.
+        </p>
+        <div className="my-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-card p-4 text-fg">
+          <p className="min-w-0 flex-1 basis-80 font-mono text-sm leading-relaxed [overflow-wrap:anywhere]">{SECURITY}</p>
+          <CopyButton text={SECURITY} label="Copy Security prompt" />
+        </div>
+        <p>
+          Download each listed path with <code>security_get</code>, starting at offset 0. Follow <code>next_offset</code> until null.
+          Verify each byte count and SHA-256 against the manifest, then save the files together in a new private folder.
+        </p>
+        <p className="mt-3">
+          Review <code>GUIDE.md</code> and the script first. Run the synthetic examples from that folder.
+          The broken port should flag one unauthorized write. The fixed port should match all eight cases.
+          Keep your own logs, credentials and captures out of chat.
+        </p>
+      </section>
       <section id="install-skills" className="scroll-mt-24">
-        <h2 className="text-xl font-semibold text-fg">4. Install a migration skill</h2>
+        <h2 className="text-xl font-semibold text-fg">Install a migration skill</h2>
         <p className="mt-2">
           Choose a task from the <a href="/pro#skills" className="underline underline-offset-4 hover:text-fg">skill catalog</a>.
           Start with this prompt to inspect the files for a migration review.

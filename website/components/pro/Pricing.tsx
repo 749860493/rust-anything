@@ -80,6 +80,7 @@ export default function Pricing() {
             <Rate rate={PRO} />
             <Benefits items={[
               'One developer license for hosted MCP',
+              '4 local security checks',
               `All ${proSkills.length} migration skills`,
               'Unlimited crate lookups and porting recipes',
               'Claude Code, Codex, Cursor and VS Code',
@@ -116,7 +117,7 @@ export default function Pricing() {
             <h3 id="plan-team" className="text-xl font-semibold">Team</h3>
             <Rate rate={TEAM_SEAT} team />
             <Benefits items={[
-              'Pro access for each developer',
+              'Pro access with Security for each developer',
               'One invoice and flexible seat changes',
               'Priority email support',
               'Custom plans above 25 developers',

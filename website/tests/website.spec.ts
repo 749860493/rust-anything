@@ -70,7 +70,7 @@ for (const width of [320, 390, 768, 1360]) {
     await expect(pricing.getByText(`$${PRO.monthly}`, { exact: true })).toBeInViewport()
     await expect(pricing.getByRole('link', { name: /Continue to Polar/ })).toBeInViewport()
     await expect(pricing.getByText('$0', { exact: true })).toBeVisible()
-    expect(await pricing.evaluate((el) => ['lookup', 'case-study', 'skills'].every((id) =>
+    expect(await pricing.evaluate((el) => ['security', 'lookup', 'case-study', 'skills'].every((id) =>
       el.getBoundingClientRect().bottom <= document.getElementById(id)!.getBoundingClientRect().top,
     ))).toBe(true)
     if (width >= 768) {
@@ -454,5 +454,38 @@ for (const width of [320, 1360]) {
     await expect(page.locator('#reproduce-the-checkout-example')).toBeInViewport()
     await expect(page.locator('main')).toContainText('rust-anything gate rust/shop-rs --held-out-seed 42')
     await expect(page.locator('main')).toContainText('rust-anything mutate rust/shop-rs --variant wrong.rs')
+  })
+}
+
+for (const width of [320, 1280]) {
+  test(`Security is separate from skills and works without JavaScript at ${width}px`, async ({ browser, baseURL }) => {
+    const page = await browser.newPage({ javaScriptEnabled: false, viewport: { width, height: 850 }, baseURL })
+    try {
+      await page.goto('/pro')
+      await page.getByRole('link', { name: '4 local security checks' }).click()
+      const section = page.getByRole('region', { name: 'Security checks' })
+      await expect(section).toBeInViewport()
+      await expect(section.locator('article:visible')).toHaveCount(1)
+      await expect(section.locator('tbody tr:visible').last().locator('td')).toHaveText(['0', '1', '0'])
+      await expect(page.locator('#skills #security')).toHaveCount(0)
+      const choices = section.getByRole('radio')
+      await expect(choices).toHaveCount(4)
+      await choices.first().focus()
+      for (const name of ['session-revocation', 'event-replay', 'log-redaction', 'access-policy']) {
+        await page.keyboard.press('ArrowRight')
+        const result = section.locator('#result-' + name)
+        await expect(result).toBeVisible()
+        await expect(section.locator('article:visible')).toHaveCount(1)
+        expect(await page.locator('body').evaluate(el => el.scrollWidth)).toBeLessThanOrEqual(width)
+        expect(await result.locator('td').evaluateAll(cells => cells.every(cell => cell.scrollWidth <= cell.clientWidth))).toBe(true)
+      }
+      await section.getByRole('link', { name: 'Set up Security' }).click()
+      await expect(page.locator('#security-checks')).toBeInViewport()
+      await expect(page.locator('#security-checks')).toContainText('security_list')
+      await expect(page.locator('#security-checks')).toContainText('security_get')
+      await expect(page.locator('#security-checks')).toContainText('GUIDE.md')
+    } finally {
+      await page.close()
+    }
   })
 }

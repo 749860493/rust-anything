@@ -38,6 +38,13 @@ function loadIndex(locale: string) {
             headings: [],
             body: 'pricing cost billing teams coverage gaps shipping checkout case study migration reports skills',
           },
+          {
+            href: '/pro#security',
+            title: 'Pro Security checks',
+            description: 'Access control, session expiry, replay protection and log redaction',
+            headings: [],
+            body: 'permissions revocation duplicate event sensitive logs security_list security_get',
+          },
           ...proSkills.map((skill) => ({
             href: '/pro#' + skill.id,
             title: skill.title,

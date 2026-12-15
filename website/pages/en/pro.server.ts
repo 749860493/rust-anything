@@ -7,7 +7,7 @@ export const head = defineHead(() => ({
   meta: [
     {
       name: 'description',
-      content: `Explore ${proSkills.length} Rust migration skills, check for missed inputs and see a sample report. Compare the free CLI with Pro at $${PRO.monthly}/month or $${PRO.yearly}/year and Team pricing.`,
+      content: `Explore 4 local security checks and ${proSkills.length} Rust migration skills. Compare the free CLI with Pro at $${PRO.monthly}/month or $${PRO.yearly}/year and Team pricing.`,
     },
   ],
 }))

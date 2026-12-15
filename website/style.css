@@ -136,3 +136,10 @@ html,
 body {
   overflow-x: clip;
 }
+
+/* Native radio choices work before hydration and with scripts disabled. */
+#security .security-result { display: none; }
+#security:has(#demo-access-policy:checked) #result-access-policy,
+#security:has(#demo-session-revocation:checked) #result-session-revocation,
+#security:has(#demo-event-replay:checked) #result-event-replay,
+#security:has(#demo-log-redaction:checked) #result-log-redaction { display: block; }

@@ -5,6 +5,7 @@ import Pricing from '../../components/pro/Pricing' with { island: 'load' }
 import { PORTAL_URL } from '../../lib/pro'
 import LookupDemo from '../../components/pro/LookupDemo'
 import CheckoutExample from '../../components/pro/CheckoutExample'
+import SecurityChecks from '../../components/pro/SecurityChecks'
 import SkillCatalog from '../../components/pro/SkillCatalog'
 import Faq from '../../components/pro/Faq'
 import Footer from '../../components/site/Footer'
@@ -27,9 +28,11 @@ export default function Pro() {
             Catch behavior changes in a Rust rewrite
           </h1>
           <p className="mt-3 mb-6 max-w-3xl text-base leading-relaxed text-muted sm:mb-8 sm:text-lg">
-            Rust Anything Pro gives your coding agent {proSkills.length} migration skills to find missing tests, verify which code ran and check benchmarks.
+            Rust Anything Pro includes <a href="#security" className={link}>4 local security checks</a> and{' '}
+            <a href="#skills" className={link}>{proSkills.length} migration skills</a>.
           </p>
           <Pricing />
+          <SecurityChecks />
           <div className="mt-12 grid items-start gap-7 border-t border-line pt-10 lg:grid-cols-[1fr_1.1fr] lg:gap-14">
             <div>
               <h2 className="max-w-md font-display text-3xl leading-tight font-semibold tracking-tight text-balance sm:text-4xl">
