@@ -1,4 +1,5 @@
 mod explain;
+mod gate_junit;
 use rust_anything::walk::Canonical;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -697,6 +698,13 @@ enum Cmd {
     },
     /// 5. Check the definition of done for a port.
     Gate {
+        /// Convert a saved gate --json result to JUnit XML on stdout without running the gate.
+        #[arg(long, value_name = "FILE", conflicts_with_all = [
+            "crate_dir", "json", "json_events", "history", "held_out_cases", "held_out_seed",
+            "node_args", "accept_known_diffs", "accept_smaller_recording", "accept_dropped",
+            "accept_known_failures", "accept_missing_baseline"
+        ])]
+        junit_from: Option<PathBuf>,
         /// Crate folder made by `bridge`.
         #[arg(default_value = ".", value_parser = absolute)]
         crate_dir: PathBuf,
@@ -3292,6 +3300,7 @@ fn run() -> Result<ExitCode> {
             }
         }
         Cmd::Gate {
+            junit_from,
             crate_dir,
             json,
             json_events,
@@ -3305,6 +3314,12 @@ fn run() -> Result<ExitCode> {
             accept_missing_baseline,
             history,
         } => {
+            if let Some(path) = junit_from {
+                let xml = gate_junit::convert(&path)
+                    .with_context(|| format!("converting {}", path.display()))?;
+                std::io::stdout().lock().write_all(xml.as_bytes())?;
+                return Ok(ExitCode::SUCCESS);
+            }
             if history {
                 rust_anything::bridge::Manifest::load(&crate_dir)?;
                 let h = rust_anything::known_failures::history_report(&crate_dir);

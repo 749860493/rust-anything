@@ -33,6 +33,24 @@ Done means `gate` passes. It checks:
 
 Each failed check carries a `fix`: run that first.
 
+## Publish check results in CI
+
+Keep the gate exit status so a failed check still fails the job. Configure
+your CI runner to collect `gate.xml` as a JUnit report even on failure.
+
+```sh
+status=0
+rust-anything gate ./port --json > gate.json || status=$?
+rust-anything gate --junit-from gate.json > gate.xml || exit 1
+exit "$status"
+```
+
+Each check becomes one test case. Only the check name and verdict appear
+in the XML. Details and suggested fixes can contain recorded inputs, so keep
+the JSON private. The converter reads the saved file without loading the port.
+It succeeds for a valid report even if checks failed. A missing, malformed
+or inconsistent report fails conversion before any XML is written.
+
 ## Reviewing known differences
 
 Review each new or replaced `known-diffs.jsonl` entry. A replacement requires review even when the count stays the same. If the previous baseline only recorded a count, review the entries once after upgrading. Use the exact `--accept-known-diffs N` printed by `gate` only after approving the changes.

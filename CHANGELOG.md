@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Publish individual gate checks in CI with `gate --junit-from gate.json`.
+
 - Import symbolized CPU samples from Pyroscope or Go with `profile . --pprof file.pb.gz`.
   Use `--pprof -` for stdin and `--strip-prefix /app` to map container paths.
 - Generated print-only bindings pass Clippy without an unused mutable map.
