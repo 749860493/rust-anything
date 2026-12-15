@@ -648,70 +648,17 @@ impl Main {
     }
 }
 
-const PRELUDE: &str = r#"
+const PRELUDE: &str = concat!(
+    r#"
 enum Ran {
     Yes,
     Undecoded,
     Unknown,
 }
 
-fn arg<T: serde::de::DeserializeOwned>(args: &[serde_json::Value], i: usize) -> Option<T> {
-    use serde::de::IntoDeserializer;
-    type E = serde::de::value::Error;
-    let Some(v) = args.get(i) else {
-        return <T as serde::Deserialize>::deserialize(IntoDeserializer::<E>::into_deserializer(())).ok();
-    };
-    if let Ok(t) = serde_json::from_value(v.clone()) {
-        return Some(t);
-    }
-    if let Some(n) = v.get("$num").and_then(|n| n.as_str()) {
-        let x = match n {
-            "NaN" => f64::NAN,
-            "Infinity" => f64::INFINITY,
-            "-Infinity" => f64::NEG_INFINITY,
-            "-0" => -0.0,
-            _ => return None,
-        };
-        return <T as serde::Deserialize>::deserialize(IntoDeserializer::<E>::into_deserializer(x)).ok();
-    }
-    if v.get("$undefined").is_some() {
-        return <T as serde::Deserialize>::deserialize(IntoDeserializer::<E>::into_deserializer(())).ok();
-    }
-    if let Some(text) = v.as_str() {
-        let bytes: Vec<serde_json::Value> = text.bytes().map(serde_json::Value::from).collect();
-        if let Ok(t) = serde_json::from_value(serde_json::Value::Array(bytes)) {
-            return Some(t);
-        }
-    }
-    serde_json::from_value(plain(v)).ok()
-}
-
-fn plain(v: &serde_json::Value) -> serde_json::Value {
-    match v {
-        serde_json::Value::Array(items) => items.iter().map(plain).collect(),
-        serde_json::Value::Object(map) => {
-            if map.len() == 1 {
-                if let Some(serde_json::Value::Array(items)) = map.get("$tuple") {
-                    return items.iter().map(plain).collect();
-                }
-                if map.contains_key("$undefined") {
-                    return serde_json::Value::Null;
-                }
-                if let Some(n) = map.get("$int").and_then(|n| n.as_str()) {
-                    if let Ok(n) = n.parse::<i64>() {
-                        return n.into();
-                    }
-                    if let Ok(n) = n.parse::<u64>() {
-                        return n.into();
-                    }
-                }
-            }
-            map.iter().map(|(k, v)| (k.clone(), plain(v))).collect()
-        }
-        other => other.clone(),
-    }
-}
-
+"#,
+    include_str!("profile_hotpath_decode.rs.in"),
+    r#"
 #[hotpath::main]
 fn main() {
     std::panic::set_hook(Box::new(|_| {}));
@@ -747,7 +694,8 @@ fn main() {
 fn run(case: &serde_json::Value) -> Ran {
     let none: &[serde_json::Value] = &[];
     match (case["fn"].as_str(), case["class"].as_str()) {
-"#;
+"#,
+);
 
 /// The replay program: `lib.rs`'s modules, `port.rs`'s imports, and one `match` arm per function
 /// and class of the port, each a piece that a compile error can drop.
@@ -1320,5 +1268,29 @@ mod tests {
             ),
             "{md}"
         );
+    }
+
+    include!("profile_hotpath_decode.rs.in");
+
+    #[test]
+    fn python_float_markers_decode_in_replay_prelude() {
+        let top = [serde_json::json!({"$float": "2.0"})];
+        assert_eq!(arg::<f64>(&top, 0), Some(2.0));
+
+        let nested = [serde_json::json!({"$tuple": [{"$float": "1.0"}, {"$float": "-3.0"}]})];
+        assert_eq!(arg::<Vec<f64>>(&nested, 0), Some(vec![1.0, -3.0]));
+
+        // Non-finite or non-numeric `$float` values and multi-key dicts stay untouched.
+        assert_eq!(arg::<f64>(&[serde_json::json!({"$float": "NaN"})], 0), None);
+        assert_eq!(
+            arg::<f64>(&[serde_json::json!({"$float": "Infinity"})], 0),
+            None
+        );
+        assert_eq!(
+            arg::<f64>(&[serde_json::json!({"$float": "not-a-float"})], 0),
+            None
+        );
+        let user_dict = serde_json::json!({"$float": "2.0", "extra": 1});
+        assert_eq!(plain(&user_dict), user_dict);
     }
 }
