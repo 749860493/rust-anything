@@ -2129,20 +2129,25 @@ impl<'a> GoWrites<'a> {
             return Flow::Write;
         }
         self.remaining -= 1;
-        let scope = matches!(
-            n.kind(),
-            "block"
-                | "if_statement"
-                | "for_statement"
-                | "func_literal"
-                | "expression_switch_statement"
-                | "type_switch_statement"
-                | "select_statement"
-                | "expression_case"
-                | "type_case"
-                | "default_case"
-                | "communication_case"
-        );
+        // A function literal already opened its parameter and result
+        // scope. Its body shares that scope, just like a named function.
+        let literal_body =
+            n.kind() == "block" && n.parent().is_some_and(|p| p.kind() == "func_literal");
+        let scope = !literal_body
+            && matches!(
+                n.kind(),
+                "block"
+                    | "if_statement"
+                    | "for_statement"
+                    | "func_literal"
+                    | "expression_switch_statement"
+                    | "type_switch_statement"
+                    | "select_statement"
+                    | "expression_case"
+                    | "type_case"
+                    | "default_case"
+                    | "communication_case"
+            );
         // A closure value doesn't execute on creation. An escaping or
         // deferred closure may run later, so retain the incoming state too.
         let closure = n.kind() == "func_literal";
@@ -3673,6 +3678,18 @@ func Before(m [][]int) { a := Grid{}; b := a[:]; a = Grid{m[0]}; clear(b[0]) }
         for f in &out[3..] {
             assert_eq!(f.mutates, ["m"], "{}", f.name);
         }
+    }
+
+    #[test]
+    fn invoked_literals_assign_named_results_in_the_function_scope() {
+        let source = r#"package demo
+func Invoke(m []int) int { func() (q []int) { defer func(){clear(q)}(); return m }(); return 1 }
+func Local(m []int) int { func() (q []int) { defer func(){clear(q)}(); return []int{1} }(); return 1 }
+"#;
+        let out = exports("x.go", source);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].mutates, ["m"]);
+        assert!(out[1].mutates.is_empty());
     }
 
     #[test]
