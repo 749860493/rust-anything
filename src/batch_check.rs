@@ -346,19 +346,44 @@ fn hashmap_value(ty: &str) -> Option<&str> {
         .map(str::trim)
 }
 
-/// `$module` selects a Python dataclass in the recorder. The binding passes
-/// only its class name and attributes to Rust. Do this before unescaping
-/// dictionaries so a literal with the same two keys stays a literal.
-fn strip_python_modules(value: &mut Value) {
+/// Match pyconv::from_py for nested numeric markers and dataclasses. Do
+/// this before removing escapes so literal dictionaries stay literal.
+fn python_wire_values(value: &mut Value) {
     match value {
-        Value::Array(items) => items.iter_mut().for_each(strip_python_modules),
+        Value::Array(items) => items.iter_mut().for_each(python_wire_values),
         Value::Object(o) => {
             if o.len() == 1
                 && let Some(Value::Object(literal)) = o.get_mut("$object")
             {
                 // dec() interprets the dictionary's values, but not the dictionary itself.
-                literal.values_mut().for_each(strip_python_modules);
+                literal.values_mut().for_each(python_wire_values);
                 return;
+            }
+            // The recorder tags whole floats and integers beyond the JS
+            // safe range. PyO3 only tags special floats and integers that
+            // do not fit in i64. Preserve those and explicit escapes.
+            if o.len() == 1 {
+                if let Some(i) = o
+                    .get("$int")
+                    .and_then(Value::as_str)
+                    .and_then(|s| s.parse::<i64>().ok())
+                {
+                    *value = Value::from(i);
+                    return;
+                }
+                if let Some(f) = o
+                    .get("$float")
+                    .and_then(Value::as_str)
+                    .and_then(|s| s.parse::<f64>().ok())
+                    && f.is_finite()
+                {
+                    *value = if f == 0.0 && f.is_sign_negative() {
+                        serde_json::json!({"$num": "-0"})
+                    } else {
+                        Value::from(f)
+                    };
+                    return;
+                }
             }
             if o.len() == 2
                 && o.get("attrs").is_some_and(Value::is_object)
@@ -369,7 +394,7 @@ fn strip_python_modules(value: &mut Value) {
             {
                 o.insert("$object".into(), Value::String(name.clone()));
             }
-            o.values_mut().for_each(strip_python_modules);
+            o.values_mut().for_each(python_wire_values);
         }
         _ => {}
     }
@@ -541,7 +566,7 @@ pub(crate) fn rust_expr_with(
             let target = match escapes {
                 Escapes::Python | Escapes::PythonDirect => {
                     let mut value = v.clone();
-                    strip_python_modules(&mut value);
+                    python_wire_values(&mut value);
                     plain = if is_value {
                         value
                     } else if matches!(escapes, Escapes::PythonDirect) {
@@ -4876,6 +4901,31 @@ fn main() {{\n\
             assert!(extract_case_args(&case, &f, None, Lang::Python).is_none());
             assert!(extract_case_args(&case, &f, None, Lang::Ts).is_some());
         }
+    }
+
+    #[test]
+    fn structured_python_numbers_match_the_live_binding() {
+        let recorded = json!({"$object":{"$module":"limits","name":"Limits"},"attrs":{
+            "scale":{"$float":"1.0"}, "max":{"$int":"9223372036854775807"},
+            "larger":{"$int":"9223372036854775808"}, "special":{"$num":"-0"},
+            "nested":[{"$int":"-9223372036854775808"},{"$object":{"$float":"1.0"}}]
+        }});
+        let expected = json!({"$object":"Limits","attrs":{
+            "scale":1.0, "max":i64::MAX, "larger":{"$int":"9223372036854775808"},
+            "special":{"$num":"-0"}, "nested":[i64::MIN,{"$object":{"$float":"1.0"}}]
+        }});
+        let emit = |lang| {
+            rust_expr_with(
+                &recorded,
+                "Value",
+                escapes_for(lang, false, "Value"),
+                &mut false,
+            )
+            .unwrap()
+            .1
+        };
+        assert_eq!(emit(Lang::Python), format!("J:{expected}"));
+        assert_eq!(emit(Lang::Ts), format!("J:{recorded}"));
     }
 
     #[test]

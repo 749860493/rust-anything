@@ -341,6 +341,40 @@ pub(crate) struct PythonTypeFile {
     imports: BTreeMap<String, (PathBuf, String, String)>,
 }
 
+/// Match the driver's import_root for both a module and its package initializer.
+fn python_runtime_module(path: &Path) -> String {
+    let mut parts = Vec::new();
+    if let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+        && stem != "__init__"
+    {
+        parts.push(stem);
+    }
+    for dir in path.ancestors().skip(1) {
+        if !dir.join("__init__.py").is_file() {
+            break;
+        }
+        let Some(package) = dir.file_name().and_then(|s| s.to_str()) else {
+            break;
+        };
+        parts.push(package);
+    }
+    parts.reverse();
+    parts.join(".")
+}
+
+/// Keep the existing two-key marker. Earlier recordings used a third
+/// top-level $module key for ordinary dictionaries.
+fn qualified_dataclass(ty: &LocalType, module: &str) -> LocalType {
+    let mut instance = ty.clone();
+    let name = &ty.name;
+    instance.text = ty.text.replacen(
+        &format!("$object: {name:?}"),
+        &format!("$object: {{ $module: {module:?}; name: {name:?} }}"),
+        1,
+    );
+    instance
+}
+
 /// Resolve explicit module-level imports against the sibling files already
 /// considered for discovery. A local function import or a string containing
 /// an import must not change the module's annotations.
@@ -382,21 +416,13 @@ fn python_dataclass_imports(
         if sibling.is_empty() {
             continue;
         }
-        // Match the Python driver's import_root for relative imports. Keep an
-        // absolute import exactly as written, even inside a package.
-        let mut runtime = module.trim_start_matches('.').to_owned();
-        if module.starts_with('.') {
-            for dir in path.ancestors().skip(1) {
-                if !dir.join("__init__.py").is_file() {
-                    break;
-                }
-                let Some(package) = dir.file_name().and_then(|s| s.to_str()) else {
-                    break;
-                };
-                runtime = format!("{package}.{runtime}");
-            }
-        }
         let sibling = path.with_file_name(format!("{sibling}.py"));
+        // Keep an absolute import exactly as written, even inside a package.
+        let runtime = if module.starts_with('.') {
+            python_runtime_module(&sibling)
+        } else {
+            module.to_owned()
+        };
         let mut cursor = statement.walk();
         for binding in statement.children_by_field_name("name", &mut cursor) {
             let name = binding.child_by_field_name("name").unwrap_or(binding);
@@ -628,22 +654,23 @@ pub(crate) fn python_types_cached(
     // then the precise imported class, then the existing sorted sibling fallback.
     let mut types = Vec::new();
     if let Some(primary) = cache.get(&files[0]) {
-        types.extend_from_slice(&primary.types);
+        if !primary.types.is_empty() {
+            let module = python_runtime_module(&files[0]);
+            types.extend(
+                primary
+                    .types
+                    .iter()
+                    .map(|ty| qualified_dataclass(ty, &module)),
+            );
+        }
         for (local, (path, runtime, original)) in &primary.imports {
             if let Some(module) = cache.get(path)
                 && let Some(ty) = module.types.iter().find(|ty| &ty.name == original)
             {
                 // An alias changes the hint. Preserve the declaring module as
                 // well as the original class name when constructing inputs.
-                let mut imported = ty.clone();
+                let mut imported = qualified_dataclass(ty, runtime);
                 imported.name.clone_from(local);
-                // Keep the existing two-key object marker. Older drivers
-                // recorded plain dicts with an additional $module key verbatim.
-                imported.text = ty.text.replacen(
-                    &format!("$object: {original:?}"),
-                    &format!("$object: {{ $module: {runtime:?}; name: {original:?} }}"),
-                    1,
-                );
                 types.push(imported);
             }
         }
@@ -8497,9 +8524,9 @@ def unrelated():
             let types = python_types(dir.path(), "model.py");
             let cases = generate(&f(&[("row", "Row")]), 4, &types);
             assert!(
-                cases
-                    .iter()
-                    .any(|case| case[0]["$object"] == "Row" && case[0]["attrs"]["x"].is_number()),
+                cases.iter().any(|case| case[0]["$object"]["name"] == "Row"
+                    && case[0]["$object"]["$module"] == "model"
+                    && case[0]["attrs"]["x"].is_number()),
                 "{label}: {cases:?}"
             );
         }

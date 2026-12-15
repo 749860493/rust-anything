@@ -1097,6 +1097,37 @@ fn pyo3_replay_of_an_imported_dataclass_matches_the_live_binding() {
 }
 
 #[test]
+fn pyo3_replays_initialized_fields_of_a_package_local_dataclass() {
+    if common::python().is_none() {
+        return;
+    }
+    let root = project(
+        "pyo3-local-dataclass",
+        &[(
+            "cart/__init__.py",
+            r#"from dataclasses import dataclass
+@dataclass
+class Order:
+    count: int
+    def __post_init__(self):
+        self.label = f"order-{self.count}"
+
+def label(item: Order) -> str:
+    return item.label if type(item) is Order else 'other'
+"#,
+        )],
+    );
+    round_trip(
+        &root,
+        "cart/",
+        "cart-pyo3-rs",
+        Kind::Pyo3,
+        "label",
+        r#"Ok(item["attrs"]["label"].as_str().unwrap_or("other").to_owned())"#,
+    );
+}
+
+#[test]
 fn pyo3_dataclass_argument_crosses_as_its_fields() {
     let Some(python) = common::python() else {
         return;
