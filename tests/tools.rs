@@ -19,8 +19,7 @@ fn cli_only(tool: &str, option: &str) -> bool {
         || (tool == "analyze" && option == "out")
         || (tool == "map" && matches!(option, "write" | "check"))
         || (tool == "record" && option == "again")
-        // The CLI accepts local profiles or stdin. MCP only starts a workload.
-        || (tool == "profile" && matches!(option, "hotpath" | "pprof" | "strip_prefix"))
+        || (tool == "profile" && option == "hotpath")
         || (tool == "cases" && option == "write")
         // Only the CLI can supply whole, executable replacement files.
         || (tool == "mutate" && option == "variant")

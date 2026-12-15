@@ -9,12 +9,15 @@
   and replay Python integral floats when profiling. Go profiles retain paths with spaces.
 - Compare Rust time per call across two saved runs with
   `bench --compare before.json after.json`. The comparison also shows the original's timings.
-
 - Import symbolized CPU samples from Pyroscope or Go with `profile . --pprof file.pb.gz`.
   Use `--pprof -` for stdin and `--strip-prefix /app` to map container paths.
+  The MCP `profile` tool accepts `pprof` and `strip_prefix` for local files.
+  Its standard input carries JSON-RPC messages.
 - Generated print-only bindings pass Clippy without an unused mutable map.
 - Java type mapping distinguishes qualified project types from JDK names. Large Kotlin
-  source lists use an argument file on Windows. Android packaging sends a single
+  builds use argument files for long kotlinc, java and javac commands on Windows.
+  Set `RUST_ANYTHING_KOTLINC_ARGS` to append semicolon-separated compiler options.
+  Android packaging sends a single
   class archive to the SDK's D8 launcher.
 - PowerShell understands multiline export lists and preserves UTF-16LE on cutover.
   Go raw strings and C# verbatim strings no longer trigger spurious effects.
