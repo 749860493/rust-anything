@@ -103,6 +103,31 @@ fn needs_android_sdk(path: &Path) -> bool {
         })
 }
 
+// kotlinc.bat reaches cmd.exe's 8191-character limit well before the
+// Win32 process limit. Avoid passing source lists through the batch file.
+fn compiler_args(cmd: &mut Command, work: &Path, args: &[OsString]) -> Result<()> {
+    if !cfg!(windows) && args.iter().map(|a| a.len() + 3).sum::<usize>() <= 28_000 {
+        cmd.args(args);
+        return Ok(());
+    }
+    let argfile = work.join("kotlinc-args.txt");
+    let mut text = String::new();
+    for arg in args {
+        let value = arg
+            .to_str()
+            .context("kotlinc argument files require UTF-8 paths")?;
+        let escaped = value.replace('\\', if cfg!(windows) { "/" } else { "\\\\" });
+        text.push('"');
+        text.push_str(&escaped.replace('"', "\\\""));
+        text.push_str("\"\n");
+    }
+    std::fs::write(&argfile, text).context("writing kotlinc argument file")?;
+    let mut flag = OsString::from("@");
+    flag.push(argfile);
+    cmd.arg(flag);
+    Ok(())
+}
+
 /// Compiles the support driver and either the original Kotlin sources (`rust: false`) or
 /// the generated Java JNI wrappers (`rust: true`).
 fn compile(crate_dir: &Path, m: &Manifest, rust: bool) -> Result<Classpath> {
@@ -160,36 +185,10 @@ fn compile(crate_dir: &Path, m: &Manifest, rust: bool) -> Result<Classpath> {
         // against its dependencies.
         if !user.is_empty() {
             kotlinc_args.push(OsString::from("-cp"));
-            kotlinc_args.push(
-                std::env::join_paths(&user)
-                    .context("building Java classpath")?
-                    .into(),
-            );
+            kotlinc_args.push(std::env::join_paths(&user).context("building Java classpath")?);
         }
         kotlinc_args.extend(sources.iter().map(|p| p.clone().into_os_string()));
-        // Windows caps a command line at 32,767 chars; a large repo's source list overflows
-        // it. kotlinc reads `@file` argument files, where `\` is an escape, so paths are
-        // written with `/`.
-        let arg_len: usize = kotlinc_args.iter().map(|a| a.len() + 3).sum();
-        if arg_len > 28000 {
-            let argfile = work.join("kotlinc-args.txt");
-            let mut text = String::new();
-            for arg in &kotlinc_args {
-                let value = arg.to_string_lossy();
-                let value = if cfg!(windows) {
-                    value.replace('\\', "/")
-                } else {
-                    value.replace('\\', "\\\\")
-                };
-                text.push('"');
-                text.push_str(&value.replace('"', "\\\""));
-                text.push_str("\"\n");
-            }
-            std::fs::write(&argfile, text).context("writing kotlinc argument file")?;
-            cmd.arg(format!("@{}", argfile.display()));
-        } else {
-            cmd.args(&kotlinc_args);
-        }
+        compiler_args(&mut cmd, &work, &kotlinc_args)?;
         run(&mut cmd, "kotlinc (original sources)").map_err(|e| {
             let text = format!("{e:#}");
             if missing_classes(&text) {
@@ -378,6 +377,30 @@ pub fn bench(crate_dir: &Path, m: &Manifest, min_ms: u64) -> Result<Vec<BenchRow
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_kotlin_source_lists_use_one_quoted_argfile() {
+        let work = crate::app::temp_dir("kotlinc args").unwrap();
+        let mut args = vec![OsString::from("-cp"), OsString::from(r#"a b\c"d"#)];
+        args.extend((0..2300).map(|i| OsString::from(format!("source {i}.kt"))));
+        let mut cmd = Command::new("kotlinc");
+        compiler_args(&mut cmd, &work, &args).unwrap();
+        let file = work.join("kotlinc-args.txt");
+        assert_eq!(cmd.get_args().count(), 1);
+        assert_eq!(
+            cmd.get_args().next().unwrap(),
+            format!("@{}", file.display()).as_str()
+        );
+        let text = std::fs::read_to_string(file).unwrap();
+        let expected = if cfg!(windows) {
+            r#""a b/c\"d""#
+        } else {
+            r#""a b\\c\"d""#
+        };
+        assert_eq!(text.lines().nth(1), Some(expected));
+        assert_eq!(text.lines().last(), Some("\"source 2299.kt\""));
+        std::fs::remove_dir_all(work).unwrap();
+    }
 
     #[test]
     fn needs_android_sdk_cases() {

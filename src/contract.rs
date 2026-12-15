@@ -6,11 +6,50 @@ use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// A digest can be shared by the contracts of one evidence snapshot. Never
+/// keep the input bytes (recordings and include_bytes! assets can be large).
+pub(crate) type FileDigests = std::collections::HashMap<PathBuf, [u8; 32]>;
+
+/// Stream one file to one or both hashers, preserving the port's historical
+/// path + raw bytes format alongside the per-file contract digest.
+pub(crate) fn hash_file(
+    path: &Path,
+    hash: &mut Sha256,
+    mut extra: Option<&mut Sha256>,
+) -> Result<()> {
+    #[cfg(test)]
+    crate::state::note_file_read();
+    let mut file =
+        std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let mut buf = [0u8; 16384];
+    loop {
+        let n = match file.read(&mut buf) {
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            read => read.with_context(|| format!("reading {}", path.display()))?,
+        };
+        if n == 0 {
+            return Ok(());
+        }
+        hash.update(&buf[..n]);
+        if let Some(second) = extra.as_deref_mut() {
+            second.update(&buf[..n]);
+        }
+    }
+}
 
 /// Fixed-size digests, file names and presence markers distinguish missing files from empty ones.
 /// Keep the byte identity of the manifest (including the comparison rules) across machines.
 pub(crate) fn fingerprint(dir: &Path, files: &[&str]) -> Result<String> {
+    fingerprint_with(dir, files, &mut FileDigests::new())
+}
+
+pub(crate) fn fingerprint_with(
+    dir: &Path,
+    files: &[&str],
+    digests: &mut FileDigests,
+) -> Result<String> {
     let mut h = Sha256::new();
     h.update(b"rust-anything/contract@1\0");
     for name in files {
@@ -29,31 +68,12 @@ pub(crate) fn fingerprint(dir: &Path, files: &[&str]) -> Result<String> {
                     "{} is not a regular file",
                     path.display()
                 );
-                let content = match crate::state::cached_read(&path)
-                    .with_context(|| format!("reading {}", path.display()))?
-                {
-                    Some(bytes) => {
+                let content = match digests.entry(path) {
+                    std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
+                    std::collections::hash_map::Entry::Vacant(entry) => {
                         let mut content = Sha256::new();
-                        content.update(&bytes[..]);
-                        content.finalize()
-                    }
-                    None => {
-                        #[cfg(test)]
-                        crate::state::note_file_read();
-                        let mut file = std::fs::File::open(&path)
-                            .with_context(|| format!("opening {}", path.display()))?;
-                        let mut content = Sha256::new();
-                        let mut buf = [0u8; 16384];
-                        loop {
-                            let n = file
-                                .read(&mut buf)
-                                .with_context(|| format!("reading {}", path.display()))?;
-                            if n == 0 {
-                                break;
-                            }
-                            content.update(&buf[..n]);
-                        }
-                        content.finalize()
+                        hash_file(entry.key(), &mut content, None)?;
+                        *entry.insert(content.finalize().into())
                     }
                 };
                 h.update([1]);
@@ -73,13 +93,17 @@ pub(crate) const FILES: &[&str] = &[
 
 /// Snapshot verification inputs while `go` still holds the recording lock.
 pub(crate) fn agent_inputs(dir: &Path) -> Result<String> {
+    agent_inputs_with(dir, &mut FileDigests::new())
+}
+
+pub(crate) fn agent_inputs_with(dir: &Path, digests: &mut FileDigests) -> Result<String> {
     let mut files = FILES.to_vec();
     files.extend([
         recording::KNOWN_DIFFS,
         crate::known_failures::FILE,
         crate::gate_settings::FILE,
     ]);
-    fingerprint(dir, &files)
+    fingerprint_with(dir, &files, digests)
 }
 
 #[derive(Serialize)]

@@ -21,6 +21,30 @@ fn language() -> tree_sitter::Language {
 
 pub(crate) const SKIP_DIRS: &[&str] = &["node_modules", "target", "bin", "obj", "out", "Output"];
 
+/// Windows PowerShell ISE saves UTF-16 with a BOM. A lossy decode is unsafe
+/// for generated bindings and especially for editing the original in place.
+pub(crate) fn decode_source(bytes: &[u8]) -> Result<std::borrow::Cow<'_, str>> {
+    let (encoding, skip) = encoding_rs::Encoding::for_bom(bytes).unwrap_or((encoding_rs::UTF_8, 0));
+    encoding
+        .decode_without_bom_handling_and_without_replacement(&bytes[skip..])
+        .ok_or_else(|| anyhow::anyhow!("invalid {} PowerShell source", encoding.name()))
+}
+
+/// Preserve the original BOM and byte order, including UTF-8 with or without a BOM.
+pub(crate) fn encode_source(original: &[u8], text: &str) -> Vec<u8> {
+    let (encoding, skip) =
+        encoding_rs::Encoding::for_bom(original).unwrap_or((encoding_rs::UTF_8, 0));
+    let mut out = original[..skip].to_vec();
+    if encoding == encoding_rs::UTF_8 {
+        out.extend_from_slice(text.as_bytes());
+    } else if encoding == encoding_rs::UTF_16LE {
+        out.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+    } else {
+        out.extend(text.encode_utf16().flat_map(u16::to_be_bytes));
+    }
+    out
+}
+
 // ---- discovery -------------------------------------------------------------------------------
 
 /// PowerShell doubles a delimiter to embed it. Only double quotes
@@ -744,31 +768,30 @@ fn function_list(arguments: &str) -> Vec<String> {
     let mut param = "-function".to_string();
     let mut list = Vec::new();
     let (bytes, mut i, mut depth, mut after_comma) = (arguments.as_bytes(), 0, 0usize, false);
-    let next_is_comma = |mut k: usize| {
-        while k < bytes.len() && bytes[k].is_ascii_whitespace() {
-            k += 1;
+    // Look through the same trivia when deciding whether a comma extends this parameter.
+    let skip_trivia = |mut k: usize| {
+        while let Some(&ch) = bytes.get(k) {
+            match ch {
+                b' ' | b'\t' | b'\r' | b'\n' => k += 1,
+                b'#' => {
+                    k = arguments[k..].find('\n').map_or(bytes.len(), |n| k + n);
+                }
+                b'<' if bytes.get(k + 1) == Some(&b'#') => {
+                    k = arguments[k + 2..]
+                        .find("#>")
+                        .map_or(bytes.len(), |n| k + 4 + n);
+                }
+                b'`' if matches!(bytes.get(k + 1), Some(b'\r' | b'\n')) => k += 1,
+                _ => break,
+            }
         }
-        bytes.get(k) == Some(&b',')
+        k
     };
-    while i < bytes.len() {
-        match bytes[i] {
-            b' ' | b'\t' | b'\r' | b'\n' => i += 1,
-            b'#' => {
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    i += 1;
-                }
-            }
-            b'<' if bytes.get(i + 1) == Some(&b'#') => {
-                i += 2;
-                while i < bytes.len() {
-                    if bytes[i] == b'#' && bytes.get(i + 1) == Some(&b'>') {
-                        i += 2;
-                        break;
-                    }
-                    i += 1;
-                }
-            }
-            b'`' if matches!(bytes.get(i + 1), Some(b'\r' | b'\n')) => i += 1,
+    let next_is_comma = |k| bytes.get(skip_trivia(k)) == Some(&b',');
+    loop {
+        i = skip_trivia(i);
+        let Some(&ch) = bytes.get(i) else { break };
+        match ch {
             b',' => {
                 after_comma = true;
                 i += 1;
@@ -823,7 +846,7 @@ fn function_list(arguments: &str) -> Vec<String> {
                         1
                     };
                 }
-                let raw = arguments[start..i].trim();
+                let raw = &arguments[start..i];
                 let word = if q == b'\'' {
                     raw.replace("''", "'")
                 } else {
@@ -1480,6 +1503,16 @@ A "quote" and # inside.
 
     #[test]
     fn function_list_handles_multiline_arrays_colon_syntax_and_spaced_commas() {
+        for first in ["'Get-Foo'", "Get-Foo", "@('Get-Foo')"] {
+            for gap in [" <# note #> ", " `\r\n", " `\n"] {
+                let args = format!("-Function {first}{gap}, 'Set-Bar'");
+                assert_eq!(function_list(&args), ["Get-Foo", "Set-Bar"], "{args}");
+            }
+        }
+        let module = "function Get-Public { 1 }\nExport-ModuleMember -Function @(' Get-* ')\n";
+        assert!(exports("Tools.psm1", module).is_empty());
+        let unpadded = module.replace(" Get-* ", "Get-*");
+        assert_eq!(exports("Tools.psm1", &unpadded).len(), 1);
         assert_eq!(
             function_list("-Function @( 'Get-Foo', 'Set-Bar' )"),
             vec!["Get-Foo", "Set-Bar"]

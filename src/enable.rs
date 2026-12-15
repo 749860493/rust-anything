@@ -1,6 +1,6 @@
 //! `enable` and `disable`: switch a ported unit in and out of the app with one command.
 //!
-//! `enable` puts one marked block in each original source file of the unit (TS/JS or Python).
+//! `enable` puts one marked block in each original source file of the unit (TS/JS, Python or PowerShell).
 //! The block loads the built Rust module and rebinds the ported functions, so every caller gets
 //! Rust without an import changing. `disable` removes exactly the lines `enable` added. At run
 //! time `RUST_ANYTHING_MODE=old` or the unit's `RUST_ANYTHING_UNIT_<NAME>=original` keeps the
@@ -129,12 +129,35 @@ pub fn guard_cases(
     Ok(())
 }
 
+/// Compare bytes, not decoded strings. An editor can change just the encoding
+/// between reading the source and committing or rolling back the switch.
+type Edit = (PathBuf, Vec<u8>, Vec<u8>);
+
+fn source_text(bytes: &[u8], lang: Lang) -> Result<std::borrow::Cow<'_, str>> {
+    if lang == Lang::Powershell {
+        crate::lang::powershell::decode_source(bytes)
+    } else {
+        Ok(std::str::from_utf8(bytes)?.into())
+    }
+}
+
+fn edit(path: &Path, read: Vec<u8>, replacement: String, lang: Lang) -> Edit {
+    let next = if lang == Lang::Powershell {
+        crate::lang::powershell::encode_source(&read, &replacement)
+    } else {
+        replacement.into_bytes()
+    };
+    (path.to_path_buf(), read, next)
+}
+
 /// Whether `enable` left its block in any of the unit's files.
 pub fn is_enabled(crate_dir: &Path) -> Result<bool> {
     let manifest = Manifest::load(crate_dir)?;
     Ok(files(&manifest).iter().any(|f| {
-        std::fs::read_to_string(manifest.root.join(f))
-            .is_ok_and(|text| find_block(&text, &manifest.crate_name).is_some())
+        std::fs::read(manifest.root.join(f)).is_ok_and(|bytes| {
+            source_text(&bytes, manifest.language)
+                .is_ok_and(|text| find_block(&text, &manifest.crate_name).is_some())
+        })
     }))
 }
 
@@ -241,9 +264,10 @@ pub fn enable_only(
     let mut edits = Vec::new();
     for (file, names) in by_file {
         let path = manifest.root.join(file);
-        let text = std::fs::read_to_string(&path)
+        let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+        let text = source_text(&bytes, manifest.language)
             .with_context(|| format!("reading {}", path.display()))?;
-        let base = remove(&text, &manifest.crate_name).unwrap_or_else(|| text.clone());
+        let base = remove(&text, &manifest.crate_name).unwrap_or_else(|| text.to_string());
         let wanted: Vec<&str> = match &selected {
             Some(chosen) => names.into_iter().filter(|n| chosen.contains(n)).collect(),
             None => names,
@@ -256,7 +280,7 @@ pub fn enable_only(
         }));
         if swap.is_empty() {
             if base != text {
-                edits.push((path.clone(), text, base));
+                edits.push(edit(&path, bytes, base, manifest.language));
                 out.files.push(path);
             }
             continue;
@@ -279,7 +303,7 @@ pub fn enable_only(
         };
         let edited = insert(&base, &block, manifest.language);
         if edited != text {
-            edits.push((path.clone(), text, edited));
+            edits.push(edit(&path, bytes, edited, manifest.language));
             out.files.push(path);
         }
         out.functions.extend(swap.iter().map(|n| n.to_string()));
@@ -300,12 +324,7 @@ pub fn enable_only(
 
 /// Writes the switch's files; when some of them could not be put back after a failure, the audit
 /// log gets what did change.
-fn commit(
-    crate_dir: &Path,
-    command: &str,
-    mut out: Switched,
-    edits: &[(PathBuf, String, String)],
-) -> Result<Switched> {
+fn commit(crate_dir: &Path, command: &str, mut out: Switched, edits: &[Edit]) -> Result<Switched> {
     match write_files(edits) {
         Ok(()) => Ok(out),
         Err((e, left)) => {
@@ -321,13 +340,13 @@ fn commit(
     }
 }
 
-/// Writes each `(path, text read, new text)`, all or none: a file that changed since it was read
+/// Writes each `(path, bytes read, new bytes)`, all or none: a file that changed since it was read
 /// (saved in an editor while the module was probed) is not overwritten, and a failed write puts
 /// back the files already written. On failure, also returns the files that keep the new text.
-fn write_files(edits: &[(PathBuf, String, String)]) -> Result<(), (anyhow::Error, Vec<PathBuf>)> {
+fn write_files(edits: &[Edit]) -> Result<(), (anyhow::Error, Vec<PathBuf>)> {
     for (done, (path, read, text)) in edits.iter().enumerate() {
-        let written = match std::fs::read_to_string(path) {
-            Ok(now) if now == *read => crate::setup::write(path, text),
+        let written = match std::fs::read(path) {
+            Ok(now) if now == *read => crate::setup::write_bytes(path, text),
             Ok(_) => Err(anyhow::anyhow!(
                 "{} changed while this ran, so it was not overwritten: run it again",
                 path.display()
@@ -338,8 +357,8 @@ fn write_files(edits: &[(PathBuf, String, String)]) -> Result<(), (anyhow::Error
             let left: Vec<PathBuf> = edits[..done]
                 .iter()
                 .filter(|(path, read, text)| {
-                    !(std::fs::read_to_string(path).is_ok_and(|now| now == *text)
-                        && crate::setup::write(path, read).is_ok())
+                    !(std::fs::read(path).is_ok_and(|now| now == *text)
+                        && crate::setup::write_bytes(path, read).is_ok())
                 })
                 .map(|(path, _, _)| path.clone())
                 .collect();
@@ -545,16 +564,18 @@ pub fn disable(crate_dir: &Path) -> Result<Switched> {
     let mut edits = Vec::new();
     for file in files(&manifest) {
         let path = manifest.root.join(file);
-        let Ok(text) = std::fs::read_to_string(&path) else {
+        let Ok(bytes) = std::fs::read(&path) else {
             continue;
         };
+        let text = source_text(&bytes, manifest.language)
+            .with_context(|| format!("reading {}", path.display()))?;
         if let Some(restored) = remove(&text, &manifest.crate_name) {
             for name in switched_in(&text, &manifest, file) {
                 if !out.functions.contains(&name) {
                     out.functions.push(name);
                 }
             }
-            edits.push((path.clone(), text, restored));
+            edits.push(edit(&path, bytes, restored, manifest.language));
             out.files.push(path);
         }
     }
@@ -998,8 +1019,8 @@ mod tests {
         std::fs::set_permissions(dir.join("locked"), std::fs::Permissions::from_mode(0o555))
             .unwrap();
         let edits = vec![
-            (a.clone(), "a = 1\n".to_string(), "a = 2\n".to_string()),
-            (b.clone(), "b = 1\n".to_string(), "b = 2\n".to_string()),
+            (a.clone(), b"a = 1\n".to_vec(), b"a = 2\n".to_vec()),
+            (b.clone(), b"b = 1\n".to_vec(), b"b = 2\n".to_vec()),
         ];
         let (err, left) = write_files(&edits).unwrap_err();
         let a_now = std::fs::read_to_string(&a).unwrap();
@@ -1020,8 +1041,8 @@ mod tests {
         std::fs::write(&a, "a = 1\n").unwrap();
         std::fs::write(&b, "b = 1  # saved by the user\n").unwrap();
         let edits = vec![
-            (a.clone(), "a = 1\n".to_string(), "a = 2\n".to_string()),
-            (b.clone(), "b = 1\n".to_string(), "b = 2\n".to_string()),
+            (a.clone(), b"a = 1\n".to_vec(), b"a = 2\n".to_vec()),
+            (b.clone(), b"b = 1\n".to_vec(), b"b = 2\n".to_vec()),
         ];
         let (err, left) = write_files(&edits).unwrap_err();
         let (a_now, b_now) = (

@@ -1530,6 +1530,7 @@ pub fn types_in_scope(root: &Path, file: &str, text: &str) -> Vec<LocalType> {
 /// re-exports that exist, root-relative and in import order.
 struct ScopedFile {
     types: Vec<LocalType>,
+    decoded: Vec<crate::ts::scan::Decoded>,
     imports: Vec<String>,
 }
 
@@ -1553,6 +1554,13 @@ pub struct TypeCache {
 }
 
 impl TypeCache {
+    /// Decoder hints from the same parse that supplied this file's types.
+    pub(crate) fn decoded(&self, file: &str) -> &[crate::ts::scan::Decoded] {
+        self.files
+            .get(file)
+            .map_or(&[], |entry| entry.decoded.as_slice())
+    }
+
     /// The parsed `file`, from `text` when the caller already has it, else read from disk;
     /// `None` when it cannot be read.
     fn file(
@@ -1572,9 +1580,17 @@ impl TypeCache {
                 &read
             }
         };
-        let (facts, types) = crate::ts::scan::scan_with_types(file, text);
+        let script;
+        let source = if crate::ts::is_component(file) {
+            script = crate::ts::script_of(file, text);
+            &script
+        } else {
+            text
+        };
+        let (facts, types) = crate::ts::scan::scan_with_types(file, source);
         let scoped = std::rc::Rc::new(ScopedFile {
             types,
+            decoded: facts.decoded,
             imports: imported_files(root, file, facts.imports, &mut self.packages),
         });
         #[cfg(test)]
@@ -2930,10 +2946,12 @@ fn bridge_selected(opts: &Options, batch_flag: &str, function: Option<&str>) -> 
             text.clone()
         } else if lang == crate::lang::Lang::Powershell {
             // PowerShell reads UTF-16 sources saved by the Windows ISE; Node and Python do not.
+            let bytes =
+                std::fs::read(root.join(file)).with_context(|| format!("reading {file}"))?;
             crate::recording::strip_enable_blocks(
-                crate::analyze::read_source(&root.join(file))
-                    .map(|(text, _)| text)
-                    .with_context(|| format!("reading {file}"))?,
+                crate::lang::powershell::decode_source(&bytes)
+                    .with_context(|| format!("reading {file}"))?
+                    .into_owned(),
             )
         } else {
             crate::recording::strip_enable_blocks(
@@ -4470,15 +4488,17 @@ mod tests {
     #[test]
     fn bridge_reads_a_utf16_powershell_unit() {
         let dir = crate::app::temp_dir("bridge-utf16-powershell").unwrap();
-        let source = "function Get-Double {\n    param([int]$n)\n    $n * 2\n}\n";
+        let source = "function Get-Double {\r\n    param([int]$n)\r\n    $n * 2 # café 🦀\r\n}";
         let mut bytes = vec![0xff, 0xfe];
         bytes.extend(source.encode_utf16().flat_map(u16::to_le_bytes));
-        std::fs::write(dir.join("Tools.psm1"), bytes).unwrap();
+        let path = dir.join("Tools.psm1");
+        std::fs::write(&path, &bytes).unwrap();
+        let out = dir.join("rust/tools");
         let outcome = bridge(&Options {
             root: &dir,
             unit: "Tools.psm1",
             kind: None,
-            out: Some(dir.join("rust/tools")),
+            out: Some(out.clone()),
             name: Some("tools-rs".into()),
             force: false,
             lang: None,
@@ -4489,6 +4509,32 @@ mod tests {
         })
         .unwrap();
         assert_eq!(outcome.exports, ["Get-Double"]);
+        let mut be = vec![0xfe, 0xff];
+        be.extend(source.encode_utf16().flat_map(u16::to_be_bytes));
+        let utf8_bom = format!("\u{feff}{source}").into_bytes();
+        for original in [bytes, be, utf8_bom, source.as_bytes().to_vec()] {
+            std::fs::write(&path, &original).unwrap();
+            assert!(!crate::enable::is_enabled(&out).unwrap());
+            assert_eq!(
+                crate::enable::enable(&out).unwrap().functions,
+                ["Get-Double"]
+            );
+            let switched = std::fs::read(&path).unwrap();
+            assert!(switched.starts_with(&original));
+            assert!(crate::enable::is_enabled(&out).unwrap());
+            assert!(crate::enable::enable(&out).unwrap().files.is_empty());
+            assert_eq!(
+                crate::enable::disable(&out).unwrap().functions,
+                ["Get-Double"]
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+            assert!(!crate::enable::is_enabled(&out).unwrap());
+        }
+        let malformed = [0xff, 0xfe, b'f'];
+        std::fs::write(&path, malformed).unwrap();
+        let err = crate::enable::enable(&out).unwrap_err();
+        assert!(format!("{err:#}").contains("invalid UTF-16LE"), "{err:#}");
+        assert_eq!(std::fs::read(&path).unwrap(), malformed);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

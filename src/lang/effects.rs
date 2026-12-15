@@ -2376,6 +2376,19 @@ fn squeeze_static_members(s: &str) -> String {
     out
 }
 
+/// Match qualified JVM names even when spaces or a blanked comment surround a dot.
+/// Keep newlines so the file scan still reports the original physical line.
+fn squeeze_jvm_dots(mut s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    while let Some((head, tail)) = s.split_once('.') {
+        out.push_str(head.trim_end_matches([' ', '\t']));
+        out.push('.');
+        s = tail.trim_start_matches([' ', '\t']);
+    }
+    out.push_str(s);
+    out
+}
+
 /// The reason [`function_reason`] gives for a call of `callee`, a qualified name a plugin resolved
 /// through the file's imports (`from os.path import realpath` makes `realpath(p)` a call of
 /// `os.path.realpath`): the function's own text holds only the local name.
@@ -2549,6 +2562,9 @@ fn check_effects(
     let state_hay = if lang == Lang::Powershell {
         squeezed = squeeze_static_members(&lower_hay);
         &squeezed
+    } else if matches!(lang, Lang::Java | Lang::Kotlin) {
+        squeezed = squeeze_jvm_dots(&code);
+        &squeezed
     } else {
         &code
     };
@@ -2688,6 +2704,11 @@ pub fn scan_risks(lang: Lang, source: &str, facts: &mut crate::ts::scan::FileFac
     // as R`); put the qualified spelling back so the scan counts the same call the function
     // text would show when it is written in full.
     let code = expand_imports(lang, source, &code, &[]);
+    let code = if matches!(lang, Lang::Java | Lang::Kotlin) {
+        squeeze_jvm_dots(&code)
+    } else {
+        code
+    };
     // A Ruby `@name` is the instance state of a class, ordinary in a file: only an export of a
     // module (a `def self.`) reading one is shared state, which `reason` judges.
     let state: &[&str] = if lang == Lang::Ruby {
@@ -6311,6 +6332,9 @@ end
             (Lang::Java, "com.acme.ThreadLocalRandom.next()"),
             (Lang::Java, "new com.acme.SecureRandom()"),
             (Lang::Java, "new com.acme.java.util.Random()"),
+            (Lang::Java, "new com.acme. java.util .Random()"),
+            (Lang::Java, "com.acme . /* note */ Collections.shuffle(xs)"),
+            (Lang::Kotlin, "com.acme. ThreadLocalRandom.current()"),
             (Lang::Kotlin, "com.acme.kotlin.random.Random(42)"),
             (Lang::Kotlin, "com.acme.java.util.Random()"),
         ] {
@@ -6328,6 +6352,14 @@ end
                 "java.util.concurrent.ThreadLocalRandom.current()",
             ),
             (Lang::Java, "new java.security.SecureRandom()"),
+            (Lang::Java, "new java.util .Random().nextInt(6)"),
+            (Lang::Java, "java.util .Collections.shuffle(xs)"),
+            (
+                Lang::Java,
+                "java.util.concurrent .ThreadLocalRandom.current()",
+            ),
+            (Lang::Java, "new java.security .SecureRandom()"),
+            (Lang::Kotlin, "kotlin /* note */ .random. Random(42)"),
             (Lang::Kotlin, "kotlin.random.Random(42)"),
             (Lang::Kotlin, "java.util.Random()"),
             (
@@ -6882,14 +6914,23 @@ end
             "Environment.GetEnvironmentVariable after @\"C:\\\" must be detected"
         );
 
-        let multiline = "string F() {\n    var s = @\"line1\nEnvironment.GetEnvironmentVariable(\\\"HOME\\\")\nline3\";\n    return s;\n}";
+        let multiline = r#"string F() {
+    var s = @"line1
+Environment.GetEnvironmentVariable(""HOME"")
+line3";
+    return s;
+}"#;
         assert_eq!(
             function_reason(Lang::Csharp, &[], multiline),
             None,
             "effect mention inside multiline C# verbatim string must be blanked"
         );
 
-        let doubled_quotes = "string F() {\n    var s = @\"say \"\"Environment.GetEnvironmentVariable(\\\"HOME\\\")\"\" ok\";\n    return s;\n}";
+        let doubled_quotes = r#"string F() {
+    var s = @"say ""Environment.GetEnvironmentVariable(""HOME"")"" ok";
+    return s;
+}"#;
+        assert_eq!(blank(Lang::Csharp, r#"@"a ""b"" c""#), r#"@"         ""#);
         assert_eq!(
             function_reason(Lang::Csharp, &[], doubled_quotes),
             None,

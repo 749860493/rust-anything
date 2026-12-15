@@ -261,6 +261,20 @@ fn node_rejects_direct_output_alongside_faithful_output() {
 }
 
 #[test]
+fn node_rejects_module_startup_output_before_the_first_call() {
+    if !common::have("node") {
+        return;
+    }
+    let p = project("ts-init", "m.ts", TS_SOURCE, Some(Kind::Napi), Lang::Ts);
+    record(&p, TS_INPUTS);
+    ts_stand_in(
+        &p.crate_dir,
+        &format!("console.log('private-text');\n{TS_FAITHFUL}"),
+    );
+    assert_unexpected_stdout(&p);
+}
+
+#[test]
 fn ts_a_port_that_mutates_and_prints_like_the_original_passes() {
     if !common::have("node") {
         return;
@@ -436,6 +450,17 @@ fn python_rejects_direct_output_alongside_faithful_output() {
         "import os\n    os.write(1, b'private-text')\n    sys.stdout.write",
     );
     py_stand_in(&p, &port);
+    assert_unexpected_stdout(&p);
+}
+
+#[test]
+fn python_rejects_module_startup_output_before_the_first_call() {
+    if common::python().is_none() {
+        return;
+    }
+    let p = project("py-init", "m.py", PY_SOURCE, None, Lang::Python);
+    record(&p, PY_INPUTS);
+    py_stand_in(&p, &format!("print('private-text')\n{PY_FAITHFUL}"));
     assert_unexpected_stdout(&p);
 }
 

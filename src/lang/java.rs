@@ -480,7 +480,15 @@ pub fn java_to_ts_param(t: &str) -> Result<String, String> {
 }
 
 fn java_to_ts_inner(t: &str, in_param: bool) -> Result<String, String> {
-    let t = t.trim();
+    // A comment can contain punctuation, including a generic delimiter or a dot.
+    // Blank it before splitting the signature, without joining separate identifiers.
+    let blanked;
+    let t = if t.contains('/') {
+        blanked = super::effects::blank(super::Lang::Java, t);
+        blanked.trim()
+    } else {
+        t.trim()
+    };
     if let Some(rest) = t.strip_prefix('?') {
         let rest = rest.trim();
         if rest.is_empty() {
@@ -601,35 +609,17 @@ fn jdk_package(head: &str) -> Option<&'static [&'static str]> {
     }
 }
 
-/// Whether a type is unqualified or belongs to `package`. Signature text keeps spaces and
-/// comments between the parts of a name (`java /* x */ . lang.String`), so they are dropped
-/// before the parts are compared.
+/// Check each package identifier, ignoring trivia only at its edges.
 fn in_package(qualified: &str, package: &[&str]) -> bool {
-    let mut name = String::with_capacity(qualified.len());
-    let mut rest = qualified;
-    while let Some(c) = rest.chars().next() {
-        if let Some(after) = rest.strip_prefix("/*") {
-            rest = after.split_once("*/").map_or("", |(_, tail)| tail);
-        } else if let Some(after) = rest.strip_prefix("//") {
-            rest = after.split_once('\n').map_or("", |(_, tail)| tail);
-        } else {
-            if !c.is_whitespace() {
-                name.push(c);
-            }
-            rest = &rest[c.len_utf8()..];
-        }
-    }
-    let segments: Vec<&str> = name.split('.').collect();
-    segments.len() == 1 || segments[..segments.len() - 1] == *package
+    qualified
+        .rsplit_once('.')
+        .is_none_or(|(prefix, _)| prefix.split('.').map(str::trim).eq(package.iter().copied()))
 }
 
 /// Whether a `BigDecimal` or `BigInteger` is the JDK's: unqualified, or under `java.math`.
 /// `com.acme.BigDecimal` is the project's own class.
 fn jdk_math(qualified: &str) -> bool {
-    match qualified.rsplit_once('.') {
-        Some((package, _)) => package == "java.math",
-        None => true,
-    }
+    in_package(qualified, &["java", "math"])
 }
 
 /// A callback or immutable JDK value keeps this method in Java, but a separate state
@@ -714,10 +704,7 @@ fn signature_uses_unqualified(node: Node<'_>, source: &str, name: &str) -> bool 
 /// Whether a set type is the JDK's: unqualified, or under `java.util`. `com.acme.Set` is the
 /// project's own class.
 fn jdk_set(qualified: &str) -> bool {
-    match qualified.rsplit_once('.') {
-        Some((package, _)) => package == "java.util",
-        None => true,
-    }
+    in_package(qualified, &["java", "util"])
 }
 
 fn split_top(text: &str) -> Vec<String> {
@@ -2360,6 +2347,8 @@ import com.acme.BigDecimal;
             ("java.util.String", "String"),
             ("java.lang.List<Integer>", "List"),
             ("com /* java */ .acme.String", "String"),
+            ("com.acme. /* java.lang. */ String", "String"),
+            ("ja /* do not join */ va.lang.String", "String"),
         ] {
             assert_eq!(
                 java_to_ts(ty).unwrap_err(),
@@ -2376,9 +2365,12 @@ import com.acme.BigDecimal;
             ("java.lang.Iterable<Integer>", "int[]"),
             ("java . lang . String", "string"),
             ("java /* note */ . lang.String", "string"),
+            ("java.lang. /* note */ String", "string"),
+            ("java.util.List<java.lang. /* <, */ Integer>", "int[]"),
             ("java // note\n .util.List<Integer>", "int[]"),
         ] {
             assert_eq!(java_to_ts(ty).unwrap(), expected, "{ty}");
+            assert_eq!(java_to_ts_param(ty).unwrap(), expected, "{ty}");
         }
         assert_eq!(
             java_to_ts("java.util.List<com.acme.String>").unwrap_err(),

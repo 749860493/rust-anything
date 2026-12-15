@@ -451,80 +451,47 @@ fn python_types(root: &Path, file: &str) -> Vec<LocalType> {
                 punct = true;
             }
         }
-        let bare: String = folded
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric())
-            .collect();
-        if bare.starts_with("utf16")
-            || bare.starts_with("utf32")
-            || bare.starts_with("ucs2")
-            || bare.starts_with("ucs4")
-        {
-            return None;
-        }
-        // WHATWG Big5 (encoding_rs's only Big5) is not Python's cp950/big5: `C6 BF` is せ in
-        // Python and 丶 in big5hkscs. Those labels are left unsupported rather than decoded
-        // into text Python never produced.
-        if folded == "big5"
-            || folded.starts_with("big5_")
-            || folded == "big5hkscs"
-            || folded == "cp950"
-            || folded == "ms950"
-        {
-            return None;
-        }
-        // Only the codecs whose decoding matches Python's exactly (`encodings.aliases` in the
-        // snake form Python normalises a label to): `encoding_rs` implements the WHATWG tables,
-        // which differ from Python's strict codecs — `C6 BF` is せ in cp950 and 丶 in WHATWG
-        // Big5, and `ED40` is illegal in Python's shift_jis but a character in encoding_rs.
-        // A label outside these falls back to the read this function always did: valid UTF-8 is
-        // taken, anything else is left unread.
-        let text = match folded.as_str() {
-            "utf_8" | "utf8" | "u8" | "utf" | "cp65001" | "utf8_ucs2" | "utf8_ucs4" => {
-                String::from_utf8(body.to_vec()).ok()
+        // Python tries dotted labels as alias keys as well. Canonical module
+        // names do not get this second lookup: iso8859.1 works, latin.1 does not.
+        let alias = folded.replace('.', "_");
+        let text = match (folded.as_str(), alias.as_str()) {
+            ("utf_8", _)
+            | (_, "utf8" | "u8" | "utf" | "csutf8" | "cp65001" | "utf8_ucs2" | "utf8_ucs4") => {
+                String::from_utf8(body.to_vec()).ok()?
             }
-            "latin_1" | "latin1" | "latin" | "l1" | "8859" | "cp819" | "csisolatin1" | "ibm819"
-            | "iso8859" | "iso8859_1" | "iso_8859_1" | "iso_8859_1_1987" | "iso_ir_100" => {
-                Some(body.iter().map(|&b| char::from(b)).collect())
-            }
-            "ascii" | "us_ascii" | "us" | "646" | "csascii" | "cp367" | "ibm367" | "iso646_us"
-            | "iso_ir_6" | "ansi_x3.4_1968" | "ansi_x3.4_1986" | "ansi_x3_4_1968"
-            | "iso_646.irv_1991" => {
-                if body.is_ascii() {
-                    String::from_utf8(body.to_vec()).ok()
-                } else {
-                    None
-                }
-            }
-            _ => {
-                // Python's codec lookup also tries the alias key with dots turned into
-                // underscores (`encodings.aliases`): `iso8859.1` finds `iso8859_1` -> latin-1.
-                // `latin.1` -> `latin_1` is not an alias key and stays unsupported.
-                let alias = folded.replace('.', "_");
-                match alias.as_str() {
-                    "cp65001" | "u8" | "utf" | "utf8" | "utf8_ucs2" | "utf8_ucs4" => {
-                        String::from_utf8(body.to_vec()).ok()
-                    }
-                    "8859" | "cp819" | "csisolatin1" | "ibm819" | "iso8859" | "iso8859_1"
-                    | "iso_8859_1" | "iso_8859_1_1987" | "iso_ir_100" | "l1" | "latin"
-                    | "latin1" => Some(body.iter().map(|&b| char::from(b)).collect()),
-                    "646" | "ansi_x3_4_1968" | "ansi_x3_4_1986" | "cp367" | "csascii"
-                    | "ibm367" | "iso646_us" | "iso_646.irv_1991" | "iso_ir_6" | "us"
-                    | "us_ascii" => {
-                        if body.is_ascii() {
-                            String::from_utf8(body.to_vec()).ok()
-                        } else {
-                            None
-                        }
-                    }
-                    _ => String::from_utf8(body.to_vec()).ok(),
-                }
-            }
+            ("latin_1", _)
+            | (
+                _,
+                "latin1" | "latin" | "l1" | "8859" | "cp819" | "csisolatin1" | "ibm819" | "iso8859"
+                | "iso8859_1" | "iso_8859_1" | "iso_8859_1_1987" | "iso_ir_100",
+            ) => body.iter().map(|&b| char::from(b)).collect(),
+            // Only the ASCII subset is unambiguous for these other encodings.
+            // WHATWG and Python decode some multibyte sequences differently.
+            // A sequence valid as UTF-8 can also name a different Python class.
+            (
+                "ascii" | "ansi_x3.4_1986" | "iso_646.irv_1991" | "shift_jis" | "cp932" | "cp950"
+                | "big5" | "big5hkscs" | "cp1252" | "gbk",
+                _,
+            )
+            | (
+                _,
+                "us_ascii" | "us" | "646" | "csascii" | "cp367" | "ibm367" | "iso646_us"
+                | "iso_ir_6" | "ansi_x3_4_1968" | "csshiftjis" | "shiftjis" | "sjis" | "s_jis"
+                | "x_mac_japanese" | "932" | "cswindows31j" | "ms932" | "mskanji" | "ms_kanji"
+                | "windows_31j" | "950" | "ms950" | "big5_tw" | "csbig5" | "x_mac_trad_chinese"
+                | "big5_hkscs" | "csbig5hkscs" | "hkscs" | "1252" | "cswindows1252"
+                | "windows_1252" | "936" | "cp936" | "csgbk" | "ms936" | "windows_936",
+            ) if body.is_ascii() => String::from_utf8(body.to_vec()).ok()?,
+            _ => return None,
         };
         // tree-sitter's Python grammar ends a line at LF only: a CR-only source parses as one
         // comment line after its first line. Python itself treats CR as a line end, so normalize
         // before the dataclass parser sees the text.
-        text.map(|text| text.replace("\r\n", "\n").replace('\r', "\n"))
+        Some(if text.contains('\r') {
+            text.replace("\r\n", "\n").replace('\r', "\n")
+        } else {
+            text
+        })
     }
     let dir = root.join(file).parent().map(Path::to_path_buf);
     let mut files = vec![root.join(file)];
@@ -541,8 +508,17 @@ fn python_types(root: &Path, file: &str) -> Vec<LocalType> {
     }
     files
         .iter()
-        .filter_map(|p| std::fs::read(p).ok())
-        .filter_map(|bytes| source(&bytes))
+        .filter_map(|p| {
+            let bytes = std::fs::read(p).ok()?;
+            source(&bytes).or_else(|| {
+                eprintln!(
+                    "warning: skipped Python dataclasses in {}: invalid or unsupported source encoding. \
+                     Check the coding cookie or provide a UTF-8 source.",
+                    p.strip_prefix(root).unwrap_or(p).display()
+                );
+                None
+            })
+        })
         .flat_map(|text| crate::lang::python::dataclass_types(&text))
         .collect()
 }
@@ -574,7 +550,6 @@ pub(crate) fn generate_cases_salted(
     let mut scopes: BTreeMap<String, Vec<LocalType>> = BTreeMap::new();
     let mut regex_files: BTreeMap<String, bool> = BTreeMap::new();
     let mut regex_functions = Vec::new();
-    let mut decoded_files: BTreeMap<String, Vec<crate::ts::scan::Decoded>> = BTreeMap::new();
     let mut decoded = Vec::new();
     // One parse per file for the whole run: a file's import closure is the same for every
     // export and class that reaches it, and a class list can hold many classes per file.
@@ -596,13 +571,6 @@ pub(crate) fn generate_cases_salted(
                 f.file.clone(),
                 crate::risks::uses_regex(manifest.language, &text),
             );
-            if manifest.language == crate::lang::Lang::Ts {
-                let code = crate::ts::script_of(&f.file, &text);
-                decoded_files.insert(
-                    f.file.clone(),
-                    crate::ts::scan::scan(&f.file, &code).decoded,
-                );
-            }
             let types = if manifest.language == crate::lang::Lang::Python {
                 python_types(&manifest.root, &f.file)
             } else {
@@ -619,11 +587,10 @@ pub(crate) fn generate_cases_salted(
         if regex && f.params.iter().any(|p| param_type(p) == RType::Str) {
             regex_functions.push(f.name.clone());
         }
-        let params: Vec<String> = decoded_files
-            .get(&f.file)
-            .into_iter()
-            .flatten()
-            .filter(|d| d.function == f.name)
+        let params: Vec<String> = type_cache
+            .decoded(&f.file)
+            .iter()
+            .filter(|d| manifest.language == crate::lang::Lang::Ts && d.function == f.name)
             .map(|d| format!("`{}`", d.param))
             .collect();
         if !params.is_empty() {
@@ -676,21 +643,24 @@ pub(crate) fn generate_cases_salted(
             cases.push(case);
         }
     }
-    let mut class_scopes: BTreeMap<String, Vec<LocalType>> = BTreeMap::new();
     for class in manifest.classes.iter().filter(|_| from_command.is_none()) {
         let module = module_for(&class.file)?;
-        if !class_scopes.contains_key(&class.file) {
-            let text = crate::recording::original_text(&manifest.root.join(&class.file))
-                .unwrap_or_default();
-            let types = crate::bridge::types_in_scope_cached(
-                &manifest.root,
-                &class.file,
-                &text,
-                &mut type_cache,
-            );
-            class_scopes.insert(class.file.clone(), types);
+        if !scopes.contains_key(&class.file) {
+            let types = if manifest.language == crate::lang::Lang::Python {
+                python_types(&manifest.root, &class.file)
+            } else {
+                let text = crate::recording::original_text(&manifest.root.join(&class.file))
+                    .unwrap_or_default();
+                crate::bridge::types_in_scope_cached(
+                    &manifest.root,
+                    &class.file,
+                    &text,
+                    &mut type_cache,
+                )
+            };
+            scopes.insert(class.file.clone(), types);
         }
-        let types = &class_scopes[&class.file];
+        let types = &scopes[&class.file];
         for mut scenario in scenarios_salted(class, opts.count.max(20), types, salt) {
             scenario["module"] = Value::String(module.clone());
             cases.push(scenario);
@@ -3469,13 +3439,13 @@ fn run_diff_driver(
         cmd.env("RUST_ANYTHING_MODE", "new");
     }
     let output = match limit {
-        None => watched(&mut cmd, &work, &cases)?,
+        None => watched(&mut cmd, &work, &cases),
         Some(limit) => {
             let _scratch = scratch_cwd(&mut cmd)?;
-            crate::process::output(&mut cmd, limit)?
+            crate::process::output(&mut cmd, limit)
         }
     };
-    read_driver_result(opts.crate_dir, &out, "node", &output)
+    read_driver_result(opts.crate_dir, &out, "node", output)
 }
 
 /// The unit's files and the repository files they import, directly or not: what a recording
@@ -5345,13 +5315,18 @@ pub(crate) fn read_driver_result(
     crate_dir: &Path,
     out: &Path,
     what: &str,
-    output: &crate::process::Output,
+    output: Result<crate::process::Output>,
 ) -> Result<DiffOutcome> {
-    if output.status.success() && output.stdout.is_empty() {
+    if output
+        .as_ref()
+        .is_ok_and(|out| out.status.success() && out.stdout.is_empty())
+    {
         return read_result(crate_dir, out, what);
     }
-    // Discard this run's untrusted report, including any unredacted mismatches.
+    // A driver can write its report and then time out or fail while exiting.
+    // Discard even a complete-looking report with unredacted mismatches.
     let _ = std::fs::remove_file(out);
+    let output = output?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let tail: Vec<&str> = stderr.lines().rev().take(25).collect();
@@ -7493,7 +7468,6 @@ for (const T of [Float64Array, Float32Array, Int32Array, Uint8ClampedArray, BigI
   const v = T === BigInt64Array ? new T([1n, -2n]) : new T([1, 2])
   const back = round(v)
   assert(back instanceof T && back.length === 2 && back[1] === v[1], 'typed ' + T.name)
-
 }
 assert(JSON.stringify(enc(new Float64Array([1, 2]))) !== JSON.stringify(enc(new Int32Array([1, 2]))), 'kinds differ')
 assert(round(new Uint8Array([1])) instanceof Uint8Array, 'bytes stay bytes')
@@ -8133,6 +8107,17 @@ assert(enc(o).count === 1 && reads === 4, 'answers still read getters')
     }
 
     #[test]
+    fn failed_driver_discards_an_already_written_result() {
+        let dir = Scratch(crate::app::temp_dir("driver-partial").unwrap());
+        let out = fresh_result(dir.path(), "diff").unwrap();
+        std::fs::write(&out, "private-text").unwrap();
+        let error = read_driver_result(dir.path(), &out, "node", Err(anyhow::anyhow!("timeout")))
+            .unwrap_err();
+        assert_eq!(error.to_string(), "timeout");
+        assert!(!out.exists());
+    }
+
+    #[test]
     fn python_types_reads_non_utf8_sources_python_can_run() {
         let dir = crate::app::temp_dir("python-types-encoding").unwrap();
         let path = dir.join("model.py");
@@ -8245,15 +8230,35 @@ assert(enc(o).count === 1 && reads === 4, 'answers still read getters')
     }
 
     #[test]
+    fn python_types_does_not_guess_utf8_for_an_explicit_codec() {
+        let dir = Scratch(crate::app::temp_dir("python-types-wrong-codec").unwrap());
+        let path = dir.path().join("model.py");
+        // The first two labels make even ASCII source invalid in CPython.
+        // In Shift-JIS the two bytes C3 AA spell テェ, not UTF-8 ê.
+        for (label, identifier) in [
+            ("unknown-codec", "A"),
+            ("latin.1", "A"),
+            ("shift_jis", "Bê"),
+            ("cp1252", "Cafê"),
+        ] {
+            std::fs::write(&path, format!("# coding: {label}\nfrom dataclasses import dataclass\n@dataclass\nclass {identifier}:\n    x: int\n")).unwrap();
+            assert!(python_types(dir.path(), "model.py").is_empty(), "{label}");
+        }
+        std::fs::write(&path, "# coding: cp950\nfrom dataclasses import dataclass\n@dataclass\nclass A:\n    x: int\n").unwrap();
+        assert_eq!(python_types(dir.path(), "model.py")[0].name, "A");
+    }
+
+    #[test]
     fn generating_cases_parses_each_class_file_once() {
-        // Three classes in one file: their import closure is the same, so the run should parse
+        // An exported function and three classes in one file: their import closure is the same, so the run should parse
         // the file once between them, not once per class.
         let dir = crate::app::temp_dir("harness-class-types").unwrap();
         std::fs::write(
             dir.join("a.ts"),
             "export class A { constructor(public x: number) {} }\n\
              export class B { constructor(public y: string) {} }\n\
-             export class C { constructor(public z: number) {} }\n",
+             export class C { constructor(public z: number) {} }\n\
+             export function f(payload: string): number { return JSON.parse(payload).a }\n",
         )
         .unwrap();
         let class = |name: &str| {
@@ -8266,7 +8271,7 @@ assert(enc(o).count === 1 && reads === 4, 'answers still read getters')
             "unit": "a.ts",
             "kind": "napi",
             "crate_name": "a-rs",
-            "exports": [],
+            "exports": [f(&[("payload", "string")])],
             "classes": [class("A"), class("B"), class("C")],
             "js_only": [],
         }))
@@ -8286,6 +8291,7 @@ assert(enc(o).count === 1 && reads === 4, 'answers still read getters')
         let after = crate::bridge::TYPES_PARSED.with(|c| c.get());
         let parses_after = crate::ts::TS_PARSES.with(|c| c.get());
         assert!(!generated.cases.is_empty());
+        assert_eq!(generated.decoded, ["f (`payload`)"]);
         assert_eq!(
             after - before,
             1,
@@ -8297,6 +8303,46 @@ assert(enc(o).count === 1 && reads === 4, 'answers still read getters')
             "the file is parsed once for both its facts and its types"
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn generating_cases_keeps_regex_traps_for_utf16_powershell() {
+        let scratch = Scratch(crate::app::temp_dir("powershell-utf16-traps").unwrap());
+        let dir = scratch.path();
+        let source = "function Get-Match { param([string]$s) $s -match 'a' }";
+        let mut bytes = vec![0xff, 0xfe];
+        bytes.extend(source.encode_utf16().flat_map(u16::to_le_bytes));
+        std::fs::write(dir.join("Tools.psm1"), bytes).unwrap();
+        let mut function = f(&[("s", "string")]);
+        function.name = "Get-Match".into();
+        function.file = "Tools.psm1".into();
+        let manifest: Manifest = serde_json::from_value(serde_json::json!({
+            "schema": crate::bridge::SCHEMA,
+            "root": dir.to_string_lossy(),
+            "unit": "Tools.psm1",
+            "language": crate::lang::Lang::Powershell,
+            "kind": crate::bridge::Kind::Ffi,
+            "crate_name": "tools-rs",
+            "exports": [function],
+        }))
+        .unwrap();
+        let opts = RecordOptions {
+            crate_dir: dir,
+            count: 1,
+            inputs: None,
+            module: None,
+            resolve_from: None,
+            node_args: &[],
+            sandbox: false,
+        };
+        let generated = generate_cases(&opts, &manifest).unwrap();
+        assert_eq!(generated.regex_functions, ["Get-Match"]);
+        for trap in crate::risks::REGEX_TRAPS {
+            assert!(
+                generated.cases.iter().any(|case| case["args"][0] == trap),
+                "{trap}"
+            );
+        }
     }
 }
 

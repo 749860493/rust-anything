@@ -154,7 +154,7 @@ pub fn ran_files(crate_dir: &Path, m: &Manifest) -> Option<Vec<std::path::PathBu
 /// under the repository root, not under `node_modules` or in a Rust crate (the driver `record`
 /// writes, another unit's bindings), in the unit's language. Real paths, sorted.
 pub fn node_ran(dir: &Path, m: &Manifest) -> Vec<std::path::PathBuf> {
-    ran_in_reports(&node_reports(dir), m)
+    ran_in_reports(node_reports(dir), m)
 }
 
 #[cfg(test)]
@@ -173,22 +173,24 @@ fn read_report(path: &Path) -> Option<Value> {
     Some(report)
 }
 
-/// Every V8 coverage report in `dir` (one JSON file per node run), parsed once for the caller.
-fn node_reports(dir: &Path) -> Vec<Value> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    entries
+/// Standalone ran-file discovery can release each report before reading the next.
+fn node_reports(dir: &Path) -> impl Iterator<Item = Value> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
         .flatten()
         .filter_map(|e| read_report(&e.path()))
-        .collect()
 }
 
-/// The files V8 coverage shows code ran in, from reports already parsed.
-fn ran_in_reports(reports: &[Value], m: &Manifest) -> Vec<std::path::PathBuf> {
+/// Accept either streamed reports or a borrowed slice retained for line coverage.
+fn ran_in_reports<R: std::borrow::Borrow<Value>>(
+    reports: impl IntoIterator<Item = R>,
+    m: &Manifest,
+) -> Vec<std::path::PathBuf> {
     let root = m.root.canonical().unwrap_or_else(|_| m.root.clone());
     let mut out = std::collections::BTreeSet::new();
     for report in reports {
+        let report = report.borrow();
         for script in report["result"].as_array().into_iter().flatten() {
             let ran = script["functions"]
                 .as_array()
@@ -1307,7 +1309,7 @@ pub fn node_coverage(dir: &Path, m: &Manifest) -> Option<Value> {
     let root = m.root.canonical().unwrap_or_else(|_| m.root.clone());
     let aliases = crate::harness::unit_aliases(m);
     // Read every report once; `node_ran` would read and parse them all a second time.
-    let reports = node_reports(dir);
+    let reports: Vec<_> = node_reports(dir).collect();
     if reports.is_empty() {
         return None;
     }
@@ -1350,7 +1352,17 @@ pub fn node_coverage(dir: &Path, m: &Manifest) -> Option<Value> {
                     continue;
                 }
                 seen = true;
-                let mut counts = vec![0u64; units];
+                // Node strips a leading BOM when loading ESM, but keeps it for
+                // CommonJS. The top-level range reveals which source V8 saw,
+                // even for a .js file whose mode is set by package.json.
+                let top = &script["functions"][0]["ranges"][0];
+                let shift = usize::from(
+                    text.starts_with('\u{feff}')
+                        && top["startOffset"].as_u64() == Some(0)
+                        && top["endOffset"].as_u64() == Some((units - 1) as u64),
+                );
+                let offset = |n: u64| n.min((units - shift) as u64) as usize + shift;
+                let mut counts = vec![false; units];
                 for f in script["functions"].as_array().into_iter().flatten() {
                     for r in f["ranges"].as_array().into_iter().flatten() {
                         let (Some(s), Some(e), Some(n)) = (
@@ -1360,14 +1372,14 @@ pub fn node_coverage(dir: &Path, m: &Manifest) -> Option<Value> {
                         ) else {
                             continue;
                         };
-                        let (s, e) = (s as usize, (e as usize).min(units));
+                        let (s, e) = (offset(s), offset(e));
                         if s < e {
-                            counts[s..e].fill(n);
+                            counts[s..e].fill(n > 0);
                         }
                     }
                 }
                 for (r, c) in ran.iter_mut().zip(&counts) {
-                    *r |= *c > 0;
+                    *r |= *c;
                 }
             }
         }
@@ -1381,7 +1393,7 @@ pub fn node_coverage(dir: &Path, m: &Manifest) -> Option<Value> {
             if ch == '\n' {
                 lines.push((line, code, hit));
                 (line, code, hit) = (line + 1, false, false);
-            } else if !ch.is_whitespace() {
+            } else if !(ch.is_whitespace() || at == 0 && ch == '\u{feff}') {
                 code = true;
                 hit |= ran.get(at).copied().unwrap_or(false);
             }
@@ -4837,22 +4849,13 @@ mod source_tests {
         assert_eq!(saved["sources"], json!(true));
     }
 
-    /// A module Node loads but a strict UTF-8 reader refuses: its comment holds a byte no UTF-8
-    /// reader accepts. V8 decodes it with replacement and reports coverage for the file;
-    /// `read_to_string` would drop the file from `total`, so the files that are read look better
-    /// covered than they are.
-    #[test]
-    fn node_coverage_counts_a_module_with_a_byte_utf8_cannot_decode() {
-        let root = crate::app::temp_dir("coverage-bytes").unwrap();
-        std::fs::write(
-            root.join("mod.js"),
-            b"// caf\xe9\nexport const f = (n) => n + 1\n",
-        )
-        .unwrap();
-        let report = crate::app::temp_dir("coverage-report").unwrap();
+    fn coverage_fixture(source: &[u8], ranges: Value, reports: usize) -> Value {
+        let root = crate::harness::Scratch(crate::app::temp_dir("coverage-bytes").unwrap());
+        let reports_dir = crate::harness::Scratch(crate::app::temp_dir("coverage-report").unwrap());
+        let root = root.path();
+        std::fs::write(root.join("mod.js"), source).unwrap();
         let path = root.join("mod.js").canonical().unwrap();
-        // Percent-encode the path so a temp folder holding `%` or a space still names this file
-        // once `file_url_path` decodes the URL.
+        // A literal "%20" in a temp folder must survive URL decoding.
         let url = format!(
             "file://{}",
             percent_encoding::percent_encode(
@@ -4860,78 +4863,16 @@ mod source_tests {
                 percent_encoding::NON_ALPHANUMERIC
             )
         );
-        std::fs::write(
-            report.join("node-report.json"),
-            json!({
-                "result": [{
-                    "url": url,
-                    "functions": [{ "ranges": [{ "startOffset": 0, "endOffset": 1000, "count": 1 }] }],
-                }]
-            })
-            .to_string(),
-        )
-        .unwrap();
+        let report = json!({
+            "result": [{ "url": url, "functions": [{ "ranges": ranges }] }]
+        })
+        .to_string();
+        for n in 0..reports {
+            std::fs::write(reports_dir.path().join(format!("{n}.json")), &report).unwrap();
+        }
         let m = Manifest {
             schema: crate::bridge::SCHEMA.into(),
-            root: root.clone(),
-            root_written: None,
-            unit: "mod.js".into(),
-            language: crate::lang::Lang::Ts,
-            kind: crate::bridge::Kind::Napi,
-            crate_name: "mod-rs".into(),
-            exports: vec![crate::ts::exports::ExportedFn {
-                name: "f".into(),
-                file: "mod.js".into(),
-                ..Default::default()
-            }],
-            classes: Vec::new(),
-            js_only: Vec::new(),
-            batches: Vec::new(),
-            allocator: Default::default(),
-            float_tolerance: None,
-            ignore_key_order: false,
-            messages: false,
-            no_messages: false,
-            end_state: None,
-            domain: Default::default(),
-        };
-        let coverage = node_coverage(&report, &m);
-        std::fs::remove_dir_all(&root).unwrap();
-        std::fs::remove_dir_all(&report).unwrap();
-        let coverage = coverage.expect("a file Node ran must be counted");
-        assert_eq!(coverage["files"][0]["file"], "mod.js");
-        assert!(coverage["lines"].as_u64().unwrap() >= 2, "{coverage}");
-    }
-
-    /// One V8 coverage report, one JavaScript file that ran: `node_coverage` must parse the
-    /// report once, not once for the ran-file scan and again for the coverage itself.
-    #[test]
-    fn node_coverage_reads_each_report_once() {
-        let root = crate::app::temp_dir("coverage-once").unwrap();
-        std::fs::write(root.join("mod.js"), b"export const f = (n) => n + 1\n").unwrap();
-        let report_dir = crate::app::temp_dir("coverage-once-report").unwrap();
-        let path = root.join("mod.js").canonical().unwrap();
-        let url = format!(
-            "file://{}",
-            percent_encoding::percent_encode(
-                path.as_os_str().as_encoded_bytes(),
-                percent_encoding::NON_ALPHANUMERIC
-            )
-        );
-        std::fs::write(
-            report_dir.join("node-report.json"),
-            json!({
-                "result": [{
-                    "url": url,
-                    "functions": [{ "ranges": [{ "startOffset": 0, "endOffset": 1000, "count": 1 }] }],
-                }]
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let m = Manifest {
-            schema: crate::bridge::SCHEMA.into(),
-            root: root.clone(),
+            root: root.to_path_buf(),
             root_written: None,
             unit: "mod.js".into(),
             language: crate::lang::Lang::Ts,
@@ -4954,11 +4895,52 @@ mod source_tests {
             domain: Default::default(),
         };
         let before = REPORT_READS.with(|c| c.get());
-        let coverage = node_coverage(&report_dir, &m);
+        let coverage =
+            node_coverage(reports_dir.path(), &m).expect("a file Node ran must be counted");
         let after = REPORT_READS.with(|c| c.get());
-        assert!(coverage.is_some(), "the file should be counted");
-        assert_eq!(after - before, 1, "one report file, parsed once");
-        std::fs::remove_dir_all(&root).unwrap();
-        std::fs::remove_dir_all(&report_dir).unwrap();
+        assert_eq!(after - before, reports, "each report is parsed once");
+        assert_eq!(node_ran(reports_dir.path(), &m), [path]);
+        coverage
+    }
+
+    #[test]
+    fn node_coverage_counts_a_module_with_a_byte_utf8_cannot_decode() {
+        let coverage = coverage_fixture(
+            b"// caf\xe9\nexport const f = (n) => n + 1\n",
+            json!([{ "startOffset": 0, "endOffset": 1000, "count": 1 }]),
+            1,
+        );
+        assert_eq!(coverage["files"][0]["file"], "mod.js");
+        assert_eq!(coverage["lines"], 2);
+        assert_eq!(coverage["reached"], 2);
+    }
+
+    #[test]
+    fn node_coverage_reads_each_report_once() {
+        let coverage = coverage_fixture(
+            b"export const f = (n) => n + 1\n",
+            json!([{ "startOffset": 0, "endOffset": 1000, "count": 1 }]),
+            3,
+        );
+        assert_eq!(coverage["lines"], 1);
+    }
+
+    #[test]
+    fn node_coverage_aligns_bom_offsets_in_both_module_modes() {
+        // Node 24 reports these ranges for the same .js path under package
+        // type module or commonjs. The unexecuted closing brace is one code
+        // unit wide, so an off-by-one marks it covered.
+        for (source, end, start_miss, end_miss) in [
+            (&b"\xef\xbb\xbf// caf\xe9\nexport const f = ()=>{\n  if (false) {\n   return 0;\n  }\n  return 1;\n};\nf();\n"[..], 83, 44, 62),
+            (&b"\xef\xbb\xbf// caf\xe9\nconst f = ()=>{\n  if (false) {\n   return 0;\n  }\n  return 1;\n};\nf();\n"[..], 77, 38, 56),
+        ] {
+            let coverage = coverage_fixture(source, json!([
+                { "startOffset": 0, "endOffset": end, "count": 1 },
+                { "startOffset": start_miss, "endOffset": end_miss, "count": 0 },
+            ]), 1);
+            assert_eq!(coverage["files"][0]["missed"], "4-5", "{coverage}");
+            assert_eq!(coverage["lines"], 8);
+            assert_eq!(coverage["reached"], 6);
+        }
     }
 }
