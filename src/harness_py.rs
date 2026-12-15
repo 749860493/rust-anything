@@ -456,6 +456,13 @@ def marker_shaped(keys):
     return (len(keys) == 1 and keys[0] in MARKERS) or frozenset(keys) in MARKER_PAIRS
 
 
+def object_descriptor(v, qualify):
+    # Module identity belongs inside the existing object marker only.
+    # A dict whose only key is "$module" is always an ordinary value.
+    cls = type(v)
+    return {"$module": cls.__module__, "name": cls.__name__} if qualify else cls.__name__
+
+
 def enc(v, stack=(), qualify=False):
     if v is None or isinstance(v, bool):
         return v
@@ -505,10 +512,7 @@ def enc(v, stack=(), qualify=False):
     if by_value is not None:
         return by_value
     if hasattr(v, "__dict__"):
-        name = type(v).__name__
-        if qualify:
-            name = {"$module": type(v).__module__, "name": name}
-        return {"$object": name, "attrs": enc(vars(v), stack, qualify)}
+        return {"$object": object_descriptor(v, qualify), "attrs": enc(vars(v), stack, qualify)}
     # Anything else by its `repr`, unless that holds an address (it would differ on every run).
     try:
         text = repr(v)
@@ -1603,6 +1607,7 @@ m.dec(m.enc(counted_objects))
 out["dataclass_constructed_once"] = counted_constructions == 1
 legacy = {"$object": "Counted", "attrs": {"tags": {"$set": ["x"]}}}
 qualified = {**legacy, "$object": {"$module": "__main__", "name": "Counted"}}
+out["module_key_is_literal"] = m.enc({"$module": "wire"}) == {"$module": "wire"}
 out["old_marker"] = type(m.dec(legacy)) is Counted
 out["qualified_marker"] = type(m.dec(qualified)) is Counted
 out["qualified_literal_dict"] = m.dec(m.enc(qualified)) == qualified
