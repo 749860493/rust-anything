@@ -1411,19 +1411,37 @@ enum Alias {
     Direct,
 }
 
-type Bindings<'a> = Vec<HashMap<&'a str, Alias>>;
+#[derive(Clone)]
+struct Binding {
+    alias: Alias,
+    storage: HashSet<usize>,
+}
 
-// Joining possible paths only moves a binding up the three-value lattice.
-// Each loop therefore reaches a fixed point, even with cyclic assignments.
+impl Binding {
+    fn new(alias: Alias, site: usize) -> Self {
+        Self {
+            alias,
+            storage: HashSet::from([site]),
+        }
+    }
+}
+
+type Bindings<'a> = Vec<HashMap<&'a str, Binding>>;
+
+// Joining possible paths only raises the alias level or adds finite
+// allocation sites. Loops still reach a fixed point with cyclic assignments.
 fn join_aliases<'a>(into: &mut Bindings<'a>, from: &Bindings<'a>) -> bool {
     let mut changed = false;
     for (dst, src) in into.iter_mut().zip(from) {
-        for (&name, &value) in src {
-            let old = dst.entry(name).or_insert(Alias::Detached);
-            if value > *old {
-                *old = value;
-                changed = true;
-            }
+        for (&name, value) in src {
+            let old = dst.entry(name).or_insert_with(|| Binding {
+                alias: Alias::Detached,
+                storage: HashSet::new(),
+            });
+            let previous = old.storage.len();
+            old.storage.extend(&value.storage);
+            changed |= value.alias > old.alias || previous != old.storage.len();
+            old.alias = old.alias.max(value.alias);
         }
     }
     changed
@@ -1462,12 +1480,20 @@ fn go_args(call: Node) -> Vec<Node> {
 
 impl<'a> GoWrites<'a> {
     fn binding(&self, name: &str) -> Option<Alias> {
-        self.scopes.iter().rev().find_map(|s| s.get(name).copied())
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|s| s.get(name).map(|slot| slot.alias))
     }
 
-    fn bind(&mut self, name: &'a str, declaration: bool, value: Option<Alias>) {
+    fn bind(
+        &mut self,
+        name: &'a str,
+        declaration: bool,
+        value: Option<Alias>,
+    ) -> Option<&mut Binding> {
         if name == "_" {
-            return;
+            return None;
         }
         // A bare assignment can also target a package variable declared
         // in another file. A declaration always belongs to this scope.
@@ -1479,10 +1505,66 @@ impl<'a> GoWrites<'a> {
                 .rposition(|s| s.contains_key(name))
                 .unwrap_or(0)
         };
-        let slot = self.scopes[i].entry(name).or_insert(Alias::Detached);
+        let slot = self.scopes[i].entry(name).or_insert_with(|| Binding {
+            alias: Alias::Detached,
+            storage: HashSet::new(),
+        });
         // A multi-name := may reassign a parameter in the same block.
         if let Some(value) = value {
-            *slot = value;
+            slot.alias = value;
+        }
+        Some(slot)
+    }
+
+    // For private containers, remember which allocation sites a name can
+    // denote. Rebinding a name drops the old site, but subslicing and
+    // assigning another name keep the same storage.
+    fn storage(&mut self, mut expr: Node) -> HashSet<usize> {
+        loop {
+            let base = match expr.kind() {
+                "identifier" => {
+                    // A package binding can be declared in another file.
+                    if let Some(slot) = self.bind(text(expr, self.source), false, None) {
+                        if slot.storage.is_empty() {
+                            slot.storage.insert(expr.id());
+                        }
+                        return slot.storage.clone();
+                    }
+                    None
+                }
+                "slice_expression" => expr.child_by_field_name("operand"),
+                "type_conversion_expression"
+                    if expr.child_by_field_name("type").is_some_and(|ty| {
+                        matches!(ty.kind(), "map_type" | "slice_type" | "interface_type")
+                    }) =>
+                {
+                    expr.child_by_field_name("operand")
+                }
+                "parenthesized_expression" => expr.named_child(0),
+                "call_expression"
+                    if matches!(self.call(expr).as_deref(), Some("append" | "any")) =>
+                {
+                    go_args(expr).first().copied()
+                }
+                _ => None,
+            };
+            let Some(next) = base else {
+                return HashSet::from([expr.id()]);
+            };
+            expr = next;
+        }
+    }
+
+    // A slot write and copy(dst, src) both transfer shared references
+    // to the backing container. A later write may use any sibling name.
+    fn store_rows(&mut self, sites: &HashSet<usize>) {
+        if sites.is_empty() {
+            return;
+        }
+        for slot in self.scopes.iter_mut().flat_map(|scope| scope.values_mut()) {
+            if !slot.storage.is_disjoint(sites) {
+                slot.alias = slot.alias.max(Alias::Elements);
+            }
         }
     }
 
@@ -1634,16 +1716,8 @@ impl<'a> GoWrites<'a> {
                 .and_then(|src| self.value(*src, 0))
                 .is_some_and(|a| self.element(a) == Alias::Direct)
         {
-            let mut dst = dst;
-            while matches!(dst.kind(), "slice_expression" | "parenthesized_expression") {
-                let Some(base) = dst.named_child(0) else {
-                    break;
-                };
-                dst = base;
-            }
-            if dst.kind() == "identifier" {
-                self.bind(text(dst, self.source), false, Some(Alias::Elements));
-            }
+            let sites = self.storage(dst);
+            self.store_rows(&sites);
         }
         false
     }
@@ -1681,15 +1755,35 @@ impl<'a> GoWrites<'a> {
         if !declaration && lhs.iter().any(|id| self.writes_slot(*id)) {
             return true;
         }
+        let mut sources = right
+            .filter(|_| !range && !receive)
+            .map(go_items)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| self.storage(r))
+            .collect::<Vec<_>>();
+        let mut transfers = HashSet::new();
+        for (id, value) in lhs.iter().zip(&rhs) {
+            if id.kind() == "index_expression"
+                && value.is_some_and(|a| a != Alias::Detached)
+                && let Some(dst) = id.child_by_field_name("operand")
+            {
+                transfers.extend(self.storage(dst));
+            }
+        }
         for (i, id) in lhs.into_iter().enumerate() {
-            if id.kind() == "identifier" {
-                self.bind(
+            if id.kind() == "identifier"
+                && let Some(slot) = self.bind(
                     text(id, self.source),
                     declaration,
                     rhs.get(i).copied().flatten(),
-                );
+                )
+                && let Some(sites) = sources.get_mut(i)
+            {
+                slot.storage = std::mem::take(sites);
             }
         }
+        self.store_rows(&transfers);
         false
     }
 
@@ -1812,7 +1906,12 @@ impl<'a> GoWrites<'a> {
                 .into_iter()
                 .filter(|id| id.kind() == "identifier")
             {
-                self.bind(text(id, self.source), true, value);
+                let storage = guard.child_by_field_name("value").map(|v| self.storage(v));
+                if let Some(slot) = self.bind(text(id, self.source), true, value)
+                    && let Some(storage) = storage
+                {
+                    slot.storage = storage;
+                }
             }
         }
         let mut result = self.step(n, depth + 1);
@@ -2044,7 +2143,7 @@ fn container_write(
     let Some(body) = node.child_by_field_name("body") else {
         return false;
     };
-    let mut params = HashMap::from([(param, seed)]);
+    let mut params = HashMap::from([(param, Binding::new(seed, node.id()))]);
     for list in ["parameters", "result"]
         .into_iter()
         .filter_map(|k| node.child_by_field_name(k))
@@ -2052,7 +2151,9 @@ fn container_write(
     {
         for decl in named_children(list) {
             for id in decl.children_by_field_name("name", &mut decl.walk()) {
-                params.entry(text(id, source)).or_insert(Alias::Detached);
+                params
+                    .entry(text(id, source))
+                    .or_insert_with(|| Binding::new(Alias::Detached, id.id()));
             }
         }
     }
@@ -2919,6 +3020,63 @@ func Scalar(m []int) { dst := make([]int, len(m)); copy(dst, m); dst[0]++ }
                 f.blocker
                     .as_deref()
                     .is_some_and(|b| b.contains("nested container"))
+            );
+        }
+        for f in &out[4..] {
+            assert!(f.mutates.is_empty(), "{}", f.name);
+        }
+    }
+
+    #[test]
+    fn storing_a_shared_slot_marks_the_private_destination_and_its_aliases() {
+        let source = r#"package demo
+func Row(m [][]int) { dst := make([][]int,1); dst[0] = m[0]; clear(dst[0]) }
+func Map(m map[string][]int) { dst := map[string][]int{}; sibling := dst; dst["a"] = m["row"]; sibling["a"][0]++ }
+func Slice(m [][]int) { dst := make([][]int,1); sibling := dst[:]; sibling[0] = m[0]; clear(dst[0]) }
+func Parallel(m [][]int) { dst := make([][]int,1); var sibling [][]int; sibling, dst[0] = dst, m[0]; clear(sibling[0]) }
+func StoreOnly(m [][]int) { dst := make([][]int,1); dst[0] = m[0]; clear(dst) }
+func Rebound(m [][]int) { dst := make([][]int,1); other := dst; dst = make([][]int,1); other[0] = m[0]; clear(dst[0]) }
+"#;
+        let out = exports("x.go", source);
+        assert_eq!(out.len(), 6);
+        for f in &out[..4] {
+            assert_eq!(f.mutates, ["m"], "{}", f.name);
+            assert!(
+                f.blocker
+                    .as_deref()
+                    .is_some_and(|b| b.contains("nested container")),
+                "{}",
+                f.name
+            );
+        }
+        for f in &out[4..] {
+            assert!(f.mutates.is_empty(), "{}", f.name);
+        }
+    }
+
+    #[test]
+    fn copying_rows_tracks_destination_storage_across_aliases_and_branches() {
+        let source = r#"package demo
+import "maps"
+var cache = make([][]int,1)
+func Global(m [][]int) { sibling := cache; copy(cache,m); clear(sibling[0]) }
+func Map(m map[string][]int) { saved := m; m = make(map[string][]int); dst := m; maps.Copy(dst,saved); clear(m["row"]) }
+func Slice(m [][]int) { dst := make([][]int,1); a := dst; b := dst[:]; copy(a[:],m); clear(b[0]) }
+func Maybe(m [][]int, yes bool) { a := make([][]int,1); b := make([][]int,1); if yes { b = a }; copy(b,m); clear(a[0]) }
+func Private(m [][]int) { dst := make([][]int,1); sibling := dst; copy(dst,m); clear(sibling) }
+func Scalar(m []int) { dst := make([]int,1); sibling := dst; copy(dst,m); sibling[0]++ }
+func Shadow(m [][]int) { dst := make([][]int,1); { dst := make([][]int,1); copy(dst,m) }; clear(dst[0]) }
+"#;
+        let out = exports("x.go", source);
+        assert_eq!(out.len(), 7);
+        for f in &out[..4] {
+            assert_eq!(f.mutates, ["m"], "{}", f.name);
+            assert!(
+                f.blocker
+                    .as_deref()
+                    .is_some_and(|b| b.contains("nested container")),
+                "{}",
+                f.name
             );
         }
         for f in &out[4..] {
