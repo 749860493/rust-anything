@@ -4882,4 +4882,63 @@ mod source_tests {
         assert_eq!(coverage["files"][0]["file"], "mod.js");
         assert!(coverage["lines"].as_u64().unwrap() >= 2, "{coverage}");
     }
+
+    /// One V8 coverage report, one JavaScript file that ran: `node_coverage` must parse the
+    /// report once, not once for the ran-file scan and again for the coverage itself.
+    #[test]
+    fn node_coverage_reads_each_report_once() {
+        let root = crate::app::temp_dir("coverage-once").unwrap();
+        std::fs::write(root.join("mod.js"), b"export const f = (n) => n + 1\n").unwrap();
+        let report_dir = crate::app::temp_dir("coverage-once-report").unwrap();
+        let path = root.join("mod.js").canonical().unwrap();
+        let url = format!(
+            "file://{}",
+            percent_encoding::percent_encode(
+                path.as_os_str().as_encoded_bytes(),
+                percent_encoding::NON_ALPHANUMERIC
+            )
+        );
+        std::fs::write(
+            report_dir.join("node-report.json"),
+            json!({
+                "result": [{
+                    "url": url,
+                    "functions": [{ "ranges": [{ "startOffset": 0, "endOffset": 1000, "count": 1 }] }],
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let m = Manifest {
+            schema: crate::bridge::SCHEMA.into(),
+            root: root.clone(),
+            root_written: None,
+            unit: "mod.js".into(),
+            language: crate::lang::Lang::Ts,
+            kind: crate::bridge::Kind::Napi,
+            crate_name: "mod-rs".into(),
+            exports: vec![crate::ts::exports::ExportedFn {
+                name: "f".into(),
+                file: "mod.js".into(),
+                ..Default::default()
+            }],
+            classes: Vec::new(),
+            js_only: Vec::new(),
+            batches: Vec::new(),
+            allocator: Default::default(),
+            float_tolerance: None,
+            ignore_key_order: false,
+            messages: false,
+            no_messages: false,
+            end_state: None,
+            domain: Default::default(),
+        };
+        let before = REPORT_READS.with(|c| c.get());
+        let coverage = node_coverage(&report_dir, &m);
+        let after = REPORT_READS.with(|c| c.get());
+        assert!(coverage.is_some(), "the file should be counted");
+        assert_eq!(after - before, 1, "one report file, parsed once");
+        std::fs::remove_dir_all(&root).unwrap();
+        std::fs::remove_dir_all(&report_dir).unwrap();
+    }
 }
