@@ -1401,6 +1401,38 @@ mod tests {
     }
 
     #[test]
+    fn python_optional_custom_argument_distinguishes_undefined_from_literal_dicts() {
+        use serde_json::json;
+
+        #[derive(Debug, PartialEq, serde::Deserialize)]
+        struct Row {
+            required: i64,
+        }
+        let args = [json!({"$undefined": true}), json!(1)];
+        assert_eq!(python_custom_arg::<Option<Row>>(&args, 0), Some(None));
+        assert_eq!(arg::<i64>(&args, 1), Some(1));
+
+        let args = [
+            json!({"required": 2}),
+            json!({"$undefined": true, "required": 3}),
+            json!({"$object": {"$undefined": true}}),
+        ];
+        assert_eq!(
+            python_custom_arg::<Option<Row>>(&args, 0),
+            Some(Some(Row { required: 2 }))
+        );
+        assert_eq!(
+            python_custom_arg::<Option<Row>>(&args, 1),
+            Some(Some(Row { required: 3 }))
+        );
+        type Literal = std::collections::BTreeMap<String, bool>;
+        assert_eq!(
+            python_custom_arg::<Option<Literal>>(&args, 2),
+            Some(Some(Literal::from([("$undefined".into(), true)])))
+        );
+    }
+
+    #[test]
     fn python_custom_types_unescape_before_deserialization_but_direct_maps_keep_value_escapes() {
         use serde_json::{Value, json};
         use std::collections::HashMap;

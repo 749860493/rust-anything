@@ -11,7 +11,16 @@ fn python_custom_arg<T: serde::de::DeserializeOwned>(
     let Some(mut value) = args.get(i).cloned() else {
         return arg(args, i);
     };
-    normalize_python_value(&mut value, true);
+    // Python passes None for an omitted positional slot. Check the original
+    // marker before unescaping a literal dictionary with the same key.
+    if value
+        .as_object()
+        .is_some_and(|o| o.len() == 1 && o.contains_key("$undefined"))
+    {
+        value = serde_json::Value::Null;
+    } else {
+        normalize_python_value(&mut value, true);
+    }
     serde_json::from_value(value).ok()
 }
 
