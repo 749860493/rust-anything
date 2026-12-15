@@ -5185,7 +5185,8 @@ mod tests {
 
     #[test]
     fn the_profile_tool_imports_a_pprof_profile_like_the_cli() {
-        let dir = crate::app::temp_dir("mcp-pprof").unwrap();
+        let scratch = crate::harness::Scratch(crate::app::temp_dir("mcp-pprof").unwrap());
+        let dir = scratch.path();
         std::fs::write(
             dir.join("calc.py"),
             "def run(x):\n    return step(x)\ndef step(x):\n    return x + 1\n",
@@ -5259,7 +5260,6 @@ mod tests {
             prefix["structuredContent"]["code"], "invalid_arguments",
             "{prefix}"
         );
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
