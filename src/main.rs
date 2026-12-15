@@ -1,3 +1,4 @@
+mod bench_compare;
 mod explain;
 use rust_anything::walk::Canonical;
 use std::io::Write as _;
@@ -410,6 +411,11 @@ enum Cmd {
     /// 3d. Time the recorded cases on the original and on Rust, bridge included, with the port
     /// alone and the crossing apart, and the machine's load and Node version.
     Bench {
+        /// Compare two saved bench --json reports by function, without running either program.
+        #[arg(long, num_args = 2, value_names = ["BEFORE", "AFTER"],
+            conflicts_with_all = ["crate_dir", "min_ms", "resolve_from", "node_args", "explain",
+                                  "counts", "instructions", "batch_sweep", "batch_sizes", "baseline"])]
+        compare: Option<Vec<PathBuf>>,
         /// Crate folder made by `bridge`.
         #[arg(default_value = ".", value_parser = absolute)]
         crate_dir: PathBuf,
@@ -2825,6 +2831,7 @@ fn run() -> Result<ExitCode> {
             }
         }
         Cmd::Bench {
+            compare,
             crate_dir,
             min_ms,
             resolve_from,
@@ -2837,6 +2844,21 @@ fn run() -> Result<ExitCode> {
             batch_sweep,
             batch_sizes,
         } => {
+            if let Some(paths) = compare {
+                let before = bench_compare::load(&paths[0])?;
+                let after = bench_compare::load(&paths[1])?;
+                let changes = bench_compare::compare(&before, &after);
+                if json {
+                    say!("{}", serde_json::to_string_pretty(&changes)?);
+                } else {
+                    say!("Before -> after, per call. Positive changes mean slower Rust.");
+                    for change in changes {
+                        say!("{}", change.line());
+                    }
+                    say!("Equal case counts do not guarantee identical inputs or machines.");
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
             let bench = harness::BenchOptions {
                 crate_dir: &crate_dir,
                 min_ms,
