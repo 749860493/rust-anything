@@ -533,3 +533,75 @@ fn analyze_json_warns_about_a_ported_function_that_logs_or_warns() {
     );
     let _ = std::fs::remove_dir_all(&repo);
 }
+
+#[test]
+fn bench_compare_joins_saved_reports_without_a_crate() {
+    let dir = std::env::temp_dir().join(format!("bench-compare-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let compare = |args: &[&str]| {
+        common::cli()
+            .current_dir(&dir)
+            .args(["bench", "--compare", "old.json", "new.json"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let old = r#"[
+        {"fn":"gone","cases":1,"original_ns":50,"rust_ns":20,"speedup":2.5},
+        {"fn":"parse","cases":3,"original_ns":160,"rust_ns":80,"speedup":2}
+    ]"#;
+    std::fs::write(dir.join("old.json"), old).unwrap();
+    let after = dir.join("new.json");
+    std::fs::write(
+        &after,
+        r#"[
+        {"fn":"parse","cases":3,"original_ns":200,"rust_ns":100,"speedup":2},
+        {"fn":"new","cases":3,"original_ns":100,"rust_ns":50,"speedup":2}
+    ]"#,
+    )
+    .unwrap();
+    let out = compare(&["--json"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let rows = json(&out);
+    assert_eq!(rows[0]["status"], "removed");
+    assert_eq!(rows[1]["status"], "added");
+    assert_eq!(rows[2]["fn"], "parse");
+    assert_eq!(rows[2]["change_pct"], 25.0);
+    assert_eq!(rows[2]["before"]["original_ns"], 160.0);
+    assert_eq!(rows[2]["after"]["rust_ns"], 100.0);
+    assert!(rows[0].get("change_pct").is_none());
+    let text = String::from_utf8(compare(&[]).stdout).unwrap();
+    assert!(text.contains("+25.0%") && text.contains("parse"), "{text}");
+    assert!(!dir.join(".rust-anything").exists());
+    for arg in [
+        "--baseline",
+        "--counts",
+        "--explain",
+        "--instructions",
+        "--min-ms=50",
+        ".",
+    ] {
+        assert!(!compare(&[arg]).status.success(), "{arg}");
+    }
+    for bad in [
+        "[]",
+        "broken",
+        r#"[{"fn":"x","cases":1,"original_ns":42}]"#,
+        &old.replace("gone", "parse"),
+    ] {
+        std::fs::write(&after, bad).unwrap();
+        let out = compare(&["--json"]);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(
+            json(&out)["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("new.json")
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

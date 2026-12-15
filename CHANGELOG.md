@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Compare Rust time per call across two saved runs with
+  `bench --compare before.json after.json`. The comparison also shows the original's timings.
+
 - Import symbolized CPU samples from Pyroscope or Go with `profile . --pprof file.pb.gz`.
   Use `--pprof -` for stdin and `--strip-prefix /app` to map container paths.
 - Generated print-only bindings pass Clippy without an unused mutable map.
