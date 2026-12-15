@@ -1414,6 +1414,7 @@ enum Alias {
 #[derive(Clone)]
 struct Binding {
     alias: Alias,
+    array: bool,
     storage: HashSet<usize>,
 }
 
@@ -1421,6 +1422,7 @@ impl Binding {
     fn new(alias: Alias, site: usize) -> Self {
         Self {
             alias,
+            array: false,
             storage: HashSet::from([site]),
         }
     }
@@ -1436,12 +1438,16 @@ fn join_aliases<'a>(into: &mut Bindings<'a>, from: &Bindings<'a>) -> bool {
         for (&name, value) in src {
             let old = dst.entry(name).or_insert_with(|| Binding {
                 alias: Alias::Detached,
+                array: false,
                 storage: HashSet::new(),
             });
             let previous = old.storage.len();
             old.storage.extend(&value.storage);
-            changed |= value.alias > old.alias || previous != old.storage.len();
+            changed |= (value.array && !old.array)
+                || value.alias > old.alias
+                || previous != old.storage.len();
             old.alias = old.alias.max(value.alias);
+            old.array |= value.array;
         }
     }
     changed
@@ -1450,7 +1456,7 @@ fn join_aliases<'a>(into: &mut Bindings<'a>, from: &Bindings<'a>) -> bool {
 struct GoWrites<'a> {
     source: &'a str,
     imports: &'a HashMap<String, String>,
-    package: &'a HashSet<String>,
+    context: &'a Declarations,
     scopes: Bindings<'a>,
     jumps: HashMap<(usize, bool), Bindings<'a>>,
     deferred_exits: Option<Bindings<'a>>,
@@ -1477,6 +1483,17 @@ fn go_args(call: Node) -> Vec<Node> {
     call.child_by_field_name("arguments")
         .map(go_items)
         .unwrap_or_default()
+}
+
+fn array_type(ty: Node, source: &str, context: &Declarations) -> bool {
+    match ty.kind() {
+        "array_type" | "implicit_length_array_type" => true,
+        "type_identifier" | "identifier" if context.names.contains(text(ty, source)) => {
+            super::resolve_type_aliases(text(ty, source), &context.wire)
+                .is_ok_and(|v| crate::codegen_go::fixed_array(&v.text).is_some())
+        }
+        _ => false,
+    }
 }
 
 impl<'a> GoWrites<'a> {
@@ -1508,6 +1525,7 @@ impl<'a> GoWrites<'a> {
         };
         let slot = self.scopes[i].entry(name).or_insert_with(|| Binding {
             alias: Alias::Detached,
+            array: false,
             storage: HashSet::new(),
         });
         // A multi-name := may reassign a parameter in the same block.
@@ -1515,6 +1533,31 @@ impl<'a> GoWrites<'a> {
             slot.alias = value;
         }
         Some(slot)
+    }
+
+    fn array_value(&self, mut expr: Node) -> bool {
+        while expr.kind() == "parenthesized_expression" {
+            let Some(child) = expr.named_child(0) else {
+                return false;
+            };
+            expr = child;
+        }
+        match expr.kind() {
+            "identifier" => self
+                .scopes
+                .iter()
+                .rev()
+                .find_map(|s| s.get(text(expr, self.source)))
+                .is_some_and(|slot| slot.array),
+            "composite_literal" | "type_conversion_expression" => expr
+                .child_by_field_name("type")
+                .is_some_and(|ty| array_type(ty, self.source, self.context)),
+            "call_expression" => expr.child_by_field_name("function").is_some_and(|ty| {
+                self.binding(text(ty, self.source)).is_none()
+                    && array_type(ty, self.source, self.context)
+            }),
+            _ => false,
+        }
     }
 
     // For private containers, remember which allocation sites a name can
@@ -1575,7 +1618,7 @@ impl<'a> GoWrites<'a> {
         }
         let f = expr.child_by_field_name("function")?;
         let name = |n| text(n, self.source);
-        let visible = |s: &str| self.binding(s).is_none() && !self.package.contains(s);
+        let visible = |s: &str| self.binding(s).is_none() && !self.context.names.contains(s);
         match f.kind() {
             "identifier" => {
                 let key = name(f);
@@ -1647,6 +1690,13 @@ impl<'a> GoWrites<'a> {
             "call_expression" => {
                 let args = go_args(expr);
                 let first = args.first().copied().and_then(value);
+                if self.array_value(expr) {
+                    return Some(if first.is_some_and(|a| self.element(a) == Direct) {
+                        Elements
+                    } else {
+                        Detached
+                    });
+                }
                 match self.call(expr)?.as_str() {
                     "make" => Some(Detached),
                     // Boxing a slice or map for a type switch shares its backing storage.
@@ -1756,12 +1806,21 @@ impl<'a> GoWrites<'a> {
         if !declaration && lhs.iter().any(|id| self.writes_slot(*id)) {
             return true;
         }
+        let declared_array = n
+            .child_by_field_name("type")
+            .is_some_and(|ty| array_type(ty, self.source, self.context));
         let mut sources = right
             .filter(|_| !range && !receive)
             .map(go_items)
             .unwrap_or_default()
             .into_iter()
-            .map(|r| self.storage(r))
+            .map(|r| {
+                if self.array_value(r) {
+                    None
+                } else {
+                    Some(self.storage(r))
+                }
+            })
             .collect::<Vec<_>>();
         let mut transfers = HashSet::new();
         for (id, value) in lhs.iter().zip(&rhs) {
@@ -1779,9 +1838,19 @@ impl<'a> GoWrites<'a> {
                     declaration,
                     rhs.get(i).copied().flatten(),
                 )
-                && let Some(sites) = sources.get_mut(i)
             {
-                slot.storage = std::mem::take(sites);
+                // Go copies array slots by value, preserving any shared
+                // inner rows. A slice of the array still refers to its slots.
+                if declared_array || matches!(sources.get(i), Some(None)) {
+                    slot.array = true;
+                    if slot.storage.is_empty() {
+                        slot.storage.insert(id.id());
+                    } else if slot.alias == Alias::Elements {
+                        transfers.extend(&slot.storage);
+                    }
+                } else if let Some(Some(sites)) = sources.get_mut(i) {
+                    slot.storage = std::mem::take(sites);
+                }
             }
         }
         self.store_rows(&transfers);
@@ -1851,6 +1920,10 @@ impl<'a> GoWrites<'a> {
     }
 
     fn visit(&mut self, n: Node, depth: usize) -> Flow {
+        self.visit_node(n, depth, false)
+    }
+
+    fn visit_node(&mut self, n: Node, depth: usize, executing_defer: bool) -> Flow {
         // Bound work on deeply nested syntax or pathological nested loops.
         // Exhaustion conservatively keeps a possibly mutating parameter.
         if depth > 96 || self.remaining == 0 {
@@ -1890,7 +1963,7 @@ impl<'a> GoWrites<'a> {
                         .parent()
                         .is_some_and(|p| matches!(p.kind(), "defer_statement" | "go_statement"))
             });
-        let before = (closure && !immediate).then(|| self.scopes.clone());
+        let before = (closure && !immediate && !executing_defer).then(|| self.scopes.clone());
         if scope {
             self.scopes.push(HashMap::new());
         }
@@ -1944,7 +2017,11 @@ impl<'a> GoWrites<'a> {
             let function_body = n.parent().and_then(|p| p.parent()).is_some_and(|outer| {
                 matches!(outer.kind(), "func_literal" | "function_declaration")
             });
-            let outer = function_body.then(|| self.deferred_exits.take());
+            // Preserve explicit return paths in invoked closures as well.
+            let outer = function_body.then(|| {
+                self.deferred_exits
+                    .replace(vec![HashMap::new(); self.scopes.len()])
+            });
             for child in go_items(n) {
                 // A directly deferred, parameterless closure reads its
                 // captures on exit. Explicit arguments, by contrast, run now.
@@ -1956,10 +2033,11 @@ impl<'a> GoWrites<'a> {
                     && literal.kind() == "func_literal"
                     && go_args(call).is_empty()
                 {
-                    if deferred.is_empty() {
-                        self.deferred_exits = Some(vec![HashMap::new(); self.scopes.len()]);
-                    }
-                    deferred.push(literal);
+                    // Returns before this registration skip this defer.
+                    let earlier = self
+                        .deferred_exits
+                        .replace(vec![HashMap::new(); self.scopes.len()]);
+                    deferred.push((literal, earlier));
                     continue;
                 }
                 if child.kind() == "labeled_statement" {
@@ -1980,9 +2058,12 @@ impl<'a> GoWrites<'a> {
                 }
                 self.deferred_exits = outer;
             }
-            for literal in deferred.into_iter().rev() {
-                if flow == Write || self.visit(literal, depth) == Write {
+            for (literal, earlier) in deferred.into_iter().rev() {
+                if flow == Write || self.visit_node(literal, depth, true) == Write {
                     return Write;
+                }
+                if let Some(exits) = earlier {
+                    join_aliases(&mut self.scopes, &exits);
                 }
             }
             return flow;
@@ -2176,7 +2257,7 @@ fn container_write(
     source: &str,
     param: &str,
     imports: &HashMap<String, String>,
-    package_names: &HashSet<String>,
+    context: &Declarations,
     nested: bool,
     seed: Alias,
 ) -> bool {
@@ -2190,17 +2271,21 @@ fn container_write(
         .filter(|list| list.kind() == "parameter_list")
     {
         for decl in named_children(list) {
+            let array = decl
+                .child_by_field_name("type")
+                .is_some_and(|ty| array_type(ty, source, context));
             for id in decl.children_by_field_name("name", &mut decl.walk()) {
                 params
                     .entry(text(id, source))
-                    .or_insert_with(|| Binding::new(Alias::Detached, id.id()));
+                    .or_insert_with(|| Binding::new(Alias::Detached, id.id()))
+                    .array = array;
             }
         }
     }
     let mut check = GoWrites {
         source,
         imports,
-        package: package_names,
+        context,
         nested,
         scopes: vec![HashMap::new(), params],
         jumps: HashMap::new(),
@@ -2392,15 +2477,7 @@ fn exports_in(path: &str, source: &str, root: Node, context: &Declarations) -> V
             };
             if observed.mutates.contains(&p.name)
                 || ((nested || shared_slots)
-                    && container_write(
-                        node,
-                        source,
-                        &p.name,
-                        &imports,
-                        &context.names,
-                        nested,
-                        seed,
-                    ))
+                    && container_write(node, source, &p.name, &imports, context, nested, seed))
             {
                 mutates.push(p.name.clone());
                 // Copy-back cannot preserve aliases of nested containers.
@@ -3192,6 +3269,47 @@ func Exit(m []int, b bool) { q := m; defer func(){ clear(q) }(); if b { return }
         assert_eq!(out[0].mutates, ["m"]);
         assert!(out[1].mutates.is_empty());
         assert_eq!(out[2].mutates, ["m"]);
+    }
+
+    #[test]
+    fn deferred_rebindings_run_in_reverse_registration_order() {
+        let source = r#"package demo
+func Replaced(m [][]int) { q := [][]int{{1}}; defer func(){ clear(q[0]) }(); defer func(){ q = [][]int{{2}} }(); q = m }
+func Reversed(m [][]int) { q := [][]int{{1}}; defer func(){ q = [][]int{{2}} }(); defer func(){ clear(q[0]) }(); q = m }
+func Early(m [][]int,b bool) { q := m; defer func(){ clear(q[0]) }(); if b { return }; defer func(){ q = [][]int{{1}} }() }
+func Conditional(m [][]int,b bool) { q := m; defer func(){ clear(q[0]) }(); defer func(){ if b { return }; q = [][]int{{1}} }() }
+"#;
+        let out = exports("x.go", source);
+        assert_eq!(out.len(), 4);
+        assert!(out[0].mutates.is_empty());
+        assert_eq!(out[0].blocker, None);
+        for f in &out[1..] {
+            assert_eq!(f.mutates, ["m"], "{}", f.name);
+        }
+    }
+
+    #[test]
+    fn array_assignments_copy_slots_but_retain_shared_rows() {
+        let source = r#"package demo
+type Grid [1][]int
+type Cells = Grid
+func Array(m [][]int) { a := [1][]int{{1}}; b := a; b[0] = m[0]; clear(a[0]) }
+func Named(m [][]int) { a := Cells{{1}}; b := a; c:=b; c[0] = m[0]; clear(b[0]) }
+func Declared(m [][]int) { var a Grid; b := a; b[0] = m[0]; clear(a[0]) }
+func Slice(m [][]int) { a := [][]int{{1}}; b := a; b[0] = m[0]; clear(a[0]) }
+func View(m [][]int) { a := [1][]int{{1}}; b := a[:]; b[0] = m[0]; clear(a[0]) }
+func Inner(m [][]int) { a := Grid{m[0]}; b := a; clear(b[0]) }
+func Before(m [][]int) { a := Grid{}; b := a[:]; a = Grid{m[0]}; clear(b[0]) }
+"#;
+        let out = exports("x.go", source);
+        assert_eq!(out.len(), 7);
+        for f in &out[..3] {
+            assert!(f.mutates.is_empty(), "{}", f.name);
+            assert_eq!(f.blocker, None, "{}", f.name);
+        }
+        for f in &out[3..] {
+            assert_eq!(f.mutates, ["m"], "{}", f.name);
+        }
     }
 
     #[test]
