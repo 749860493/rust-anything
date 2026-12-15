@@ -1415,6 +1415,33 @@ mod tests {
     }
 
     #[test]
+    fn python_wide_integers_convert_for_f64_but_stay_marked_for_value() {
+        use serde_json::{Value, json};
+
+        let wide = json!({"$int": "18446744073709551615"});
+        let negative = json!({"$int": "-9223372036854775809"});
+        let args = [
+            wide.clone(),
+            json!([wide, negative]),
+            json!({"$tuple": [wide, wide]}),
+        ];
+        assert_eq!(arg::<f64>(&args, 0), Some(u64::MAX as f64));
+        assert_eq!(
+            arg::<Vec<f64>>(&args, 1),
+            Some(vec![u64::MAX as f64, i64::MIN as f64])
+        );
+        assert_eq!(
+            arg::<Vec<Value>>(&args, 1),
+            Some(vec![wide.clone(), negative])
+        );
+        assert_eq!(arg::<(f64, Value)>(&args, 2), Some((u64::MAX as f64, wide)));
+
+        for text in ["1.5", "1e9", "NaN", "Infinity", &"9".repeat(400)] {
+            assert_eq!(arg::<f64>(&[json!({"$int": text})], 0), None);
+        }
+    }
+
+    #[test]
     fn python_mixed_tuple_values_keep_nested_markers_and_numeric_identity() {
         use serde_json::{Value, json};
 

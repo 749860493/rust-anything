@@ -262,8 +262,28 @@ mod python_replay {
             self.deserialize_any(visitor)
         }
 
+        fn deserialize_f64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+            // PyO3 accepts large Python integers as f64, but a Value slot
+            // must retain the $int string for integers outside i64.
+            if let Some(n) = self
+                .marker("$int")
+                .and_then(Value::as_str)
+                .filter(|s| {
+                    s.strip_prefix('-')
+                        .unwrap_or(s)
+                        .bytes()
+                        .all(|b| b.is_ascii_digit())
+                })
+                .and_then(|s| s.parse::<f64>().ok())
+                .filter(|n| n.is_finite())
+            {
+                return visitor.visit_f64(n);
+            }
+            self.deserialize_any(visitor)
+        }
+
         serde::forward_to_deserialize_any! {
-            bool i8 i16 i32 i64 i128 u8 u16 u32 u128 f32 f64 char str string
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u128 f32 char str string
             bytes byte_buf unit unit_struct identifier ignored_any
         }
     }
