@@ -1336,10 +1336,61 @@ mod tests {
     }
 
     #[test]
+    fn python_mixed_tuples_only_unpack_markers_at_typed_boundaries() {
+        use serde_json::{Value, json};
+
+        let inner = json!({"$tuple": [1, 2]});
+        let pair = json!({"$tuple": [{"$float": "2.0"}, inner]});
+        let args = [pair.clone()];
+        assert_eq!(arg::<(f64, Value)>(&args, 0), Some((2.0, inner.clone())));
+        assert_eq!(arg::<(f64, (i64, i64))>(&args, 0), Some((2.0, (1, 2))));
+        assert_eq!(arg::<(f64, Vec<i64>)>(&args, 0), Some((2.0, vec![1, 2])));
+
+        let rows = [json!({"data": [null, pair]})];
+        type Rows = std::collections::HashMap<String, Vec<Option<(f64, Value)>>>;
+        assert_eq!(
+            arg::<Rows>(&rows, 0).unwrap()["data"],
+            [None, Some((2.0, inner))]
+        );
+
+        // A real Python dict with a "$tuple" key cannot become a typed tuple.
+        let escaped = json!({"$object": {"$tuple": [1, 2]}});
+        let args = [json!({"$tuple": [{"$float": "2.0"}, escaped]})];
+        assert_eq!(arg::<(f64, Value)>(&args, 0), Some((2.0, escaped)));
+        assert_eq!(arg::<(f64, (i64, i64))>(&args, 0), None);
+    }
+
+    #[test]
+    fn python_mixed_tuple_values_keep_nested_markers_and_numeric_identity() {
+        use serde_json::{Value, json};
+
+        let wide = json!({"$int": "18446744073709551615"});
+        let args = [json!({"$tuple": [
+            {"$float": "2.0"},
+            {"$tuple": [
+                {"$float": "3.0"}, {"$int": "9007199254740993"}, wide,
+                {"$object": {"$int": "9007199254740993"}}, {"$num": "-0"}
+            ]}
+        ]})];
+        assert_eq!(
+            arg::<(f64, Value)>(&args, 0),
+            Some((
+                2.0,
+                json!({"$tuple": [
+                    3.0, 9007199254740993_i64, wide,
+                    {"$object": {"$int": "9007199254740993"}}, {"$num": "-0"}
+                ]})
+            ))
+        );
+        let args = [json!({"$tuple": [wide, wide]})];
+        assert_eq!(arg::<(u64, Value)>(&args, 0), Some((u64::MAX, wide)));
+    }
+
+    #[test]
     fn python_escaped_dict_is_preserved_when_the_tuple_needs_decoding() {
         use serde_json::{Value, json};
 
-        // A tuple forces arg() through plain(). Its Value element follows
+        // The outer tuple needs decoding. Its Value element follows
         // pyconv::FromPy for Value, including the dictionary escape.
         let literal = json!({"$object": {"$float": "2.0"}});
         let tuple = json!({"$tuple": [2.5, literal]});

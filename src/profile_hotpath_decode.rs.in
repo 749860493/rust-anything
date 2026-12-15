@@ -10,13 +10,16 @@ fn decode_arg<T: serde::de::DeserializeOwned>(
     use serde::de::IntoDeserializer;
     type E = serde::de::value::Error;
     let Some(v) = args.get(i) else {
-        return <T as serde::Deserialize>::deserialize(IntoDeserializer::<E>::into_deserializer(())).ok();
+        return <T as serde::Deserialize>::deserialize(
+            IntoDeserializer::<E>::into_deserializer(()),
+        )
+        .ok();
     };
     // Value and containers of Value accept any JSON, so waiting for
     // deserialization to fail would let a Python float reach the port as a map.
     let mut decoded = v.clone();
     if python {
-        normalize_python_floats(&mut decoded);
+        normalize_python_numbers(&mut decoded);
     }
     let v = &decoded;
     if let Ok(t) = <T as serde::Deserialize>::deserialize(v) {
@@ -30,10 +33,14 @@ fn decode_arg<T: serde::de::DeserializeOwned>(
             "-0" => -0.0,
             _ => return None,
         };
-        return <T as serde::Deserialize>::deserialize(IntoDeserializer::<E>::into_deserializer(x)).ok();
+        return <T as serde::Deserialize>::deserialize(IntoDeserializer::<E>::into_deserializer(x))
+            .ok();
     }
     if v.get("$undefined").is_some() {
-        return <T as serde::Deserialize>::deserialize(IntoDeserializer::<E>::into_deserializer(())).ok();
+        return <T as serde::Deserialize>::deserialize(
+            IntoDeserializer::<E>::into_deserializer(()),
+        )
+        .ok();
     }
     if let Some(text) = v.as_str() {
         let bytes: Vec<serde_json::Value> = text.bytes().map(serde_json::Value::from).collect();
@@ -41,18 +48,33 @@ fn decode_arg<T: serde::de::DeserializeOwned>(
             return Some(t);
         }
     }
+    if python {
+        // A failed typed decode must stay undecoded: plain() would also
+        // strip markers from siblings whose target type is Value.
+        return <T as serde::Deserialize>::deserialize(python_replay::Input(v)).ok();
+    }
     serde_json::from_value(plain(v)).ok()
 }
 
-fn normalize_python_floats(value: &mut serde_json::Value) {
+fn normalize_python_numbers(value: &mut serde_json::Value) {
     use serde_json::Value;
     match value {
-        Value::Array(items) => items.iter_mut().for_each(normalize_python_floats),
+        Value::Array(items) => items.iter_mut().for_each(normalize_python_numbers),
         Value::Object(map) => {
             if map.len() == 1 {
                 // The escaped dictionary itself is literal. Its values may be markers.
                 if let Some(Value::Object(entries)) = map.get_mut("$object") {
-                    entries.values_mut().for_each(normalize_python_floats);
+                    entries.values_mut().for_each(normalize_python_numbers);
+                    return;
+                }
+                // The recorder marks integers beyond 2^53. The live Value
+                // binding uses numbers for every integer that fits in i64.
+                if let Some(n) = map
+                    .get("$int")
+                    .and_then(Value::as_str)
+                    .and_then(|n| n.parse::<i64>().ok())
+                {
+                    *value = n.into();
                     return;
                 }
                 if let Some(num) = map
@@ -65,9 +87,98 @@ fn normalize_python_floats(value: &mut serde_json::Value) {
                     return;
                 }
             }
-            map.values_mut().for_each(normalize_python_floats);
+            map.values_mut().for_each(normalize_python_numbers);
         }
         _ => {}
+    }
+}
+
+// The Python binding converts each tuple element using its own target
+// type. Serde requests deserialize_any for Value, and deserialize_tuple
+// or deserialize_seq for typed tuples and vectors. Only the latter two
+// should see the contents of a tuple marker as a sequence.
+mod python_replay {
+    use serde::Deserializer;
+    use serde::de::value::{MapDeserializer, SeqDeserializer};
+    use serde::de::{IntoDeserializer, Visitor};
+    use serde_json::{Error, Value};
+
+    pub(super) struct Input<'a>(pub(super) &'a Value);
+
+    impl<'de> IntoDeserializer<'de, Error> for Input<'de> {
+        type Deserializer = Self;
+
+        fn into_deserializer(self) -> Self {
+            self
+        }
+    }
+
+    impl<'de> Input<'de> {
+        fn marker(&self, key: &str) -> Option<&'de Value> {
+            self.0.as_object().filter(|map| map.len() == 1)?.get(key)
+        }
+    }
+
+    impl<'de> Deserializer<'de> for Input<'de> {
+        type Error = Error;
+
+        fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+            self.0.deserialize_any(visitor)
+        }
+
+        fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+            let Some(items) = self.marker("$tuple").unwrap_or(self.0).as_array() else {
+                return Err(serde::de::Error::custom("expected Python list or tuple"));
+            };
+            SeqDeserializer::new(items.iter().map(Input)).deserialize_any(visitor)
+        }
+
+        fn deserialize_tuple<V: Visitor<'de>>(
+            self,
+            _: usize,
+            visitor: V,
+        ) -> Result<V::Value, Error> {
+            if self.marker("$tuple").is_none() {
+                return Err(serde::de::Error::custom("expected Python tuple"));
+            }
+            self.deserialize_seq(visitor)
+        }
+
+        fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+            if self.0.is_null() {
+                visitor.visit_none()
+            } else {
+                visitor.visit_some(self)
+            }
+        }
+
+        fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+            let Some(map) = self.marker("$object").unwrap_or(self.0).as_object() else {
+                return Err(serde::de::Error::custom("expected Python dictionary"));
+            };
+            if self.marker("$tuple").is_some() {
+                return Err(serde::de::Error::custom("tuple is not a dictionary"));
+            }
+            let entries = map.iter().map(|(k, v)| (k.as_str(), Input(v)));
+            MapDeserializer::new(entries).deserialize_any(visitor)
+        }
+
+        fn deserialize_u64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+            if let Some(n) = self
+                .marker("$int")
+                .and_then(Value::as_str)
+                .and_then(|s| s.parse().ok())
+            {
+                return visitor.visit_u64(n);
+            }
+            self.deserialize_any(visitor)
+        }
+
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u128 f32 f64 char str string
+            bytes byte_buf unit unit_struct newtype_struct tuple_struct struct enum
+            identifier ignored_any
+        }
     }
 }
 
@@ -76,9 +187,7 @@ fn plain(v: &serde_json::Value) -> serde_json::Value {
         serde_json::Value::Array(items) => items.iter().map(plain).collect(),
         serde_json::Value::Object(map) => {
             if map.len() == 1 {
-                // The live Python Value binding keeps this escape. Its contents
-                // are literal dictionary entries, even if the sole key is
-                // "$float". Only the individual values can be markers.
+                // Preserve the dictionary escape while decoding its values.
                 if let Some(serde_json::Value::Object(entries)) = map.get("$object") {
                     let fields: serde_json::Value =
                         entries.iter().map(|(k, v)| (k.clone(), plain(v))).collect();
