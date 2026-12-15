@@ -164,15 +164,7 @@ pub fn build(crate_dir: &Path, manifest: &Manifest, opts: &Options) -> Result<Re
     let target_dir = crate::cache::target_for(crate_dir)?.dir;
     let mut libraries = Vec::new();
     for abi in abis {
-        let linker = bin.join(format!("{}{}-clang", abi.clang_prefix(), opts.api));
-        if !linker.is_file() {
-            bail!(
-                "no NDK linker for API {} at {}; this NDK does not ship that API level, lower `--api` (minimum {})",
-                opts.api,
-                linker.display(),
-                MIN_API
-            );
-        }
+        let (linker, target_arg) = ndk_linker(&bin, abi, opts.api, cfg!(windows))?;
         let started = std::time::SystemTime::now();
         let mut cmd = Command::new("cargo");
         cmd.args([
@@ -192,14 +184,29 @@ pub fn build(crate_dir: &Path, manifest: &Manifest, opts: &Options) -> Result<Re
         .env(format!("CC_{}", abi.triple().replace('-', "_")), &linker)
         .env(
             format!("AR_{}", abi.triple().replace('-', "_")),
-            bin.join("llvm-ar"),
+            ndk_tool(&bin, "llvm-ar"),
         )
         // Android requires 16 KB ELF alignment on 64-bit devices (Play enforces it for new
         // apps since 2025). NDK r28+ does this by default; the flags are harmless on newer NDKs.
         .env(
             rustflags_var(abi.triple()),
-            "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384",
+            format!(
+                "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384{}",
+                target_arg.as_ref()
+                    .map(|t| format!(" -C link-arg=--target={t}"))
+                    .unwrap_or_default()
+            ),
         );
+        if let Some(target) = target_arg {
+            // A build script invoking clang.exe also needs the Android API.
+            let key = format!("CFLAGS_{}", abi.triple().replace('-', "_"));
+            let mut flags = std::env::var_os(&key).unwrap_or_default();
+            if !flags.is_empty() {
+                flags.push(" ");
+            }
+            flags.push(format!("--target={target}"));
+            cmd.env(key, flags);
+        }
         let messages = run(&mut cmd, &format!("cargo build --target {}", abi.triple()))?;
         let built = target_dir
             .join(abi.triple())
@@ -209,8 +216,14 @@ pub fn build(crate_dir: &Path, manifest: &Manifest, opts: &Options) -> Result<Re
             bail!("no library at {}", built.display());
         }
         let features = artifact_features(&messages, &built)?;
-        let entry_points = check_symbols(crate_dir, abi, &bin.join("llvm-nm"), &built, &features)?;
-        check_page_size(abi, &bin.join("llvm-readelf"), &built)?;
+        let entry_points = check_symbols(
+            crate_dir,
+            abi,
+            &ndk_tool(&bin, "llvm-nm"),
+            &built,
+            &features,
+        )?;
+        check_page_size(abi, &ndk_tool(&bin, "llvm-readelf"), &built)?;
         let dest = out.join(abi.name()).join(format!("lib{lib}.so"));
         if let Some(dir) = dest.parent() {
             std::fs::create_dir_all(dir)?;
@@ -355,6 +368,42 @@ fn linker_var(triple: &str) -> String {
         "CARGO_TARGET_{}_LINKER",
         triple.replace('-', "_").to_uppercase()
     )
+}
+
+/// An NDK tool that CreateProcess can exec: the `.exe` when the NDK ships one (Windows),
+/// the bare name otherwise (a real binary on Linux and macOS).
+fn ndk_tool(bin: &Path, name: &str) -> PathBuf {
+    let exe = bin.join(format!("{name}.exe"));
+    if exe.is_file() { exe } else { bin.join(name) }
+}
+
+/// The per-API Windows NDK driver is usually a shell or cmd script.
+/// Check that this API exists before handing its target to clang.exe.
+fn ndk_linker(bin: &Path, abi: Abi, api: u32, windows: bool) -> Result<(PathBuf, Option<String>)> {
+    let target = format!("{}{}", abi.clang_prefix(), api);
+    let driver = bin.join(format!("{target}-clang"));
+    if windows && driver.with_extension("exe").is_file() {
+        return Ok((driver.with_extension("exe"), None));
+    }
+    if !driver.is_file() && !(windows && driver.with_extension("cmd").is_file()) {
+        bail!(
+            "no NDK linker for API {} at {}; this NDK does not ship that API level, lower `--api` (minimum {})",
+            api,
+            driver.display(),
+            MIN_API
+        );
+    }
+    if windows {
+        let clang = bin.join("clang.exe");
+        anyhow::ensure!(
+            clang.is_file(),
+            "missing NDK compiler at {}",
+            clang.display()
+        );
+        Ok((clang, Some(target)))
+    } else {
+        Ok((driver, None))
+    }
 }
 
 fn rustflags_var(triple: &str) -> String {
@@ -740,6 +789,43 @@ mod tests {
             format!("{}{}-clang", Abi::Armv7.clang_prefix(), 21),
             "armv7a-linux-androideabi21-clang"
         );
+    }
+
+    #[test]
+    fn windows_ndk_uses_clang_exe_only_for_available_api_levels() {
+        let scratch = crate::harness::Scratch(crate::app::temp_dir("ndk-linker").unwrap());
+        let bin = scratch.path();
+        let driver = bin.join("aarch64-linux-android26-clang");
+        std::fs::write(&driver, b"#!/bin/sh").unwrap();
+        assert!(ndk_linker(bin, Abi::Arm64, 26, true).is_err());
+        for exe in [
+            "clang.exe",
+            "llvm-nm.exe",
+            "llvm-ar.exe",
+            "llvm-readelf.exe",
+        ] {
+            std::fs::write(bin.join(exe), b"MZ").unwrap();
+        }
+        assert_eq!(
+            ndk_linker(bin, Abi::Arm64, 26, false).unwrap(),
+            (driver.clone(), None)
+        );
+        assert_eq!(
+            ndk_linker(bin, Abi::Arm64, 26, true).unwrap(),
+            (
+                bin.join("clang.exe"),
+                Some("aarch64-linux-android26".into())
+            )
+        );
+        assert!(ndk_linker(bin, Abi::Arm64, 99, true).is_err());
+        std::fs::rename(&driver, driver.with_extension("cmd")).unwrap();
+        assert_eq!(
+            ndk_linker(bin, Abi::Arm64, 26, true).unwrap().0,
+            bin.join("clang.exe")
+        );
+        for tool in ["llvm-ar", "llvm-nm", "llvm-readelf"] {
+            assert_eq!(ndk_tool(bin, tool), bin.join(tool).with_extension("exe"));
+        }
     }
 
     #[test]
