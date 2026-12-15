@@ -261,28 +261,35 @@ pub fn sdk_tools() -> Result<(PathBuf, PathBuf)> {
 
 /// Compiles Java classes (and optionally the original Kotlin fat jar) into one dexed jar ART can
 /// put on its classpath.
-fn package(classes: &[PathBuf], work: &Path) -> Result<PathBuf> {
+fn package(classes_dir: &Path, input_jars: &[PathBuf], work: &Path) -> Result<PathBuf> {
     let (d8, android_jar) = sdk_tools()?;
     let dex = work.join("dex");
     if dex.exists() {
         std::fs::remove_dir_all(&dex)?;
     }
     std::fs::create_dir_all(&dex)?;
-    // A `.bat` cannot be spawned directly on Windows; run it through cmd.
-    let mut cmd = if d8.extension().is_some_and(|e| e == "bat") {
-        let mut c = Command::new("cmd");
-        c.arg("/c").arg(&d8);
-        c
-    } else {
-        Command::new(&d8)
-    };
+    // Bundle the compiled class tree into one input JAR. Passing every .class path to
+    // d8 can exceed cmd.exe's command-line limit on large Windows projects.
+    let input_jar = work.join("driver-classes.jar");
+    let mut jar = Command::new("jar");
+    jar.arg("cf")
+        .arg(&input_jar)
+        .arg("-C")
+        .arg(classes_dir)
+        .arg(".");
+    tool(&mut jar, "jar (bundle driver classes)")?;
+
+    // Rust's batch-aware command encoding handles .bat paths on Windows, including
+    // paths containing spaces and shell metacharacters.
+    let mut cmd = Command::new(&d8);
     cmd.arg("--min-api")
         .arg(crate::android::DEFAULT_API.to_string())
         .arg("--lib")
         .arg(&android_jar)
         .arg("--output")
         .arg(&dex)
-        .args(classes);
+        .arg(&input_jar)
+        .args(input_jars);
     tool(&mut cmd, "d8 (dex driver)")?;
     let jar = work.join("driver.jar");
     let mut cmd = Command::new("jar");
@@ -362,12 +369,12 @@ pub(crate) fn record_allowing(
     let work = work_dir(crate_dir, "record")?;
     let jar = {
         let _lock = crate::harness_c::driver_lock(crate_dir)?;
-        let classes = if m.language == Lang::Java {
+        let (classes_dir, input_jars) = if m.language == Lang::Java {
             crate::harness_java::android_classes(crate_dir, m, false)?
         } else {
             crate::harness_kotlin::android_classes(crate_dir, m, false)?
         };
-        package(&classes, &work)?
+        package(&classes_dir, &input_jars, &work)?
     };
     let targets = targets(m, &work)?;
     let inputs = work.join("cases.json");
@@ -464,12 +471,12 @@ pub(crate) fn diff_from(
     let work = work_dir(crate_dir, "diff")?;
     let jar = {
         let _lock = crate::harness_c::driver_lock(crate_dir)?;
-        let classes = if m.language == Lang::Java {
+        let (classes_dir, input_jars) = if m.language == Lang::Java {
             crate::harness_java::android_classes(crate_dir, m, true)?
         } else {
             crate::harness_kotlin::android_classes(crate_dir, m, true)?
         };
-        package(&classes, &work)?
+        package(&classes_dir, &input_jars, &work)?
     };
     let targets = targets(m, &work)?;
     let remote_jar = device.push(&jar, "driver.jar")?;
