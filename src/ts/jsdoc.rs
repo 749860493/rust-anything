@@ -193,11 +193,12 @@ fn normalize(t: &str) -> String {
     let t = t.replace("Object.<", "Record<").replace(".<", "<");
     let mut out = String::with_capacity(t.len());
     let mut word = String::new();
-    let flush = |word: &mut String, out: &mut String| {
+    let flush = |word: &mut String, out: &mut String, next: Option<char>| {
         out.push_str(match word.as_str() {
             "String" => "string",
             "Number" => "number",
             "Boolean" => "boolean",
+            "Object" if next == Some('<') => "Record",
             "Object" => "object",
             w => w,
         });
@@ -207,11 +208,11 @@ fn normalize(t: &str) -> String {
         if c.is_alphanumeric() || c == '_' || c == '$' {
             word.push(c);
         } else {
-            flush(&mut word, &mut out);
+            flush(&mut word, &mut out, Some(c));
             out.push(c);
         }
     }
-    flush(&mut word, &mut out);
+    flush(&mut word, &mut out, None);
     out
 }
 
@@ -277,6 +278,10 @@ mod tests {
         assert_eq!(ts("string|undefined"), Some("string|undefined".into()));
         assert_eq!(
             ts("Object.<string, number>"),
+            Some("Record<string, number>".into())
+        );
+        assert_eq!(
+            ts("Object<string, number>"),
             Some("Record<string, number>".into())
         );
         assert_eq!(
