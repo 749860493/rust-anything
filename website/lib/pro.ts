@@ -3,7 +3,6 @@ export const MCP_URL = 'https://mcp.rustanything.ai/mcp'
 export const PORTAL_URL = 'https://polar.sh/rust-anything/portal'
 
 export const PRO = { monthly: 19, yearly: 190 }
-export const TEAM_SEAT = { monthly: 15, yearly: 150 }
 export const LAUNCH = { code: 'LAUNCH9', monthly: 9 }
 
 export function annualSaving(rate: typeof PRO) {

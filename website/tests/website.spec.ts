@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { createRequire } from 'node:module'
 import { securityChecks } from '../lib/proSecurity'
-import { CHECKOUT_URL, LAUNCH, PRO, TEAM_SEAT } from '../lib/pro'
+import { CHECKOUT_URL, LAUNCH, PRO } from '../lib/pro'
 
 declare const axe: typeof import('axe-core')
 const require = createRequire(import.meta.url)
@@ -75,7 +75,7 @@ for (const width of [320, 390, 768, 1360]) {
       el.getBoundingClientRect().bottom <= document.getElementById(id)!.getBoundingClientRect().top,
     ))).toBe(true)
     if (width >= 768) {
-      await expect(pricing.getByText(`$${TEAM_SEAT.monthly}`, { exact: true })).toBeInViewport()
+      await expect(pricing.getByText('Custom', { exact: true })).toBeInViewport()
       await expect(pricing.getByText('$0', { exact: true })).toBeInViewport()
     }
     const coupon = page.getByText(LAUNCH.code, { exact: true })
@@ -86,10 +86,8 @@ for (const width of [320, 390, 768, 1360]) {
     await expect(page.getByRole('radio', { name: 'Yearly' })).toBeChecked()
     await expect(coupon).toBeHidden()
     await expect(page.getByText('Polar opens on monthly.', { exact: false })).toBeVisible()
-    for (const fee of [PRO, TEAM_SEAT]) {
-      await expect(page.getByText(`$${fee.yearly}`, { exact: true })).toBeVisible()
-      await expect(page.getByText(`$${fee.monthly}`, { exact: true })).toBeHidden()
-    }
+    await expect(page.getByText(`$${PRO.yearly}`, { exact: true })).toBeVisible()
+    await expect(page.getByText(`$${PRO.monthly}`, { exact: true })).toBeHidden()
     if (width >= 768) {
       const tops = await pricing.locator('section > a').evaluateAll((links) => links.map((link) => link.getBoundingClientRect().top))
       expect(tops).toHaveLength(3)

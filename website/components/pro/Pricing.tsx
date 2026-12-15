@@ -1,6 +1,6 @@
 import { securityChecks } from '../../lib/proSecurity'
 import { proSkills } from '../../lib/proSkills'
-import { CHECKOUT_URL, LAUNCH, PRO, TEAM_SEAT, annualSaving } from '../../lib/pro'
+import { CHECKOUT_URL, LAUNCH, PRO, annualSaving } from '../../lib/pro'
 import { CheckIcon } from '../site/icons'
 import CopyButton from './CopyButton'
 
@@ -9,20 +9,18 @@ const plan = 'flex min-w-0 flex-col gap-4 bg-card p-5 sm:p-6 md:row-span-4 md:gr
 const amount = 'font-display text-4xl font-semibold tracking-tight tabular-nums text-fg lg:text-5xl'
 const link = 'font-medium text-fg underline underline-offset-4 hover:text-rust'
 
-function Rate({ rate, team = false }: { rate: typeof PRO; team?: boolean }) {
-  const unit = team ? 'per developer' : ''
+function Rate({ rate }: { rate: typeof PRO }) {
   return (
     <div className="text-sm text-muted">
       <p className="group-has-[#yearly:checked]:hidden">
         <span className={amount}>${rate.monthly}</span>
-        <span className="ms-1 inline-block whitespace-nowrap md:max-lg:text-xs">{unit} / month</span>
+        <span className="ms-1 inline-block whitespace-nowrap md:max-lg:text-xs">/ month</span>
       </p>
       <p className="hidden group-has-[#yearly:checked]:block">
         <span className={amount}>${rate.yearly}</span>
-        <span className="ms-1 inline-block whitespace-nowrap md:max-lg:text-xs">{unit} / year</span>
+        <span className="ms-1 inline-block whitespace-nowrap md:max-lg:text-xs">/ year</span>
         <span className="mt-1 block text-good">
-          Save ${annualSaving(rate)}
-          {team ? ' per developer' : ''} vs. 12 standard monthly payments.
+          Save ${annualSaving(rate)} vs. 12 standard monthly payments.
         </span>
       </p>
     </div>
@@ -116,7 +114,9 @@ export default function Pricing() {
           </div>
           <section aria-labelledby="plan-team" className={plan}>
             <h3 id="plan-team" className="text-xl font-semibold">Team</h3>
-            <Rate rate={TEAM_SEAT} team />
+            <p className="text-sm text-muted">
+              <span className={amount}>Custom</span> <span className="ms-1">Email for a quote</span>
+            </p>
             <Benefits items={[
               'Pro access with Security for each developer',
               'One invoice and flexible seat changes',
