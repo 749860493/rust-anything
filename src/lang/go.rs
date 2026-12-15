@@ -1434,6 +1434,7 @@ struct GoWrites<'a> {
     imports: &'a HashMap<String, String>,
     package: &'a HashSet<String>,
     scopes: Bindings<'a>,
+    jumps: HashMap<(usize, bool), Bindings<'a>>,
     nested: bool,
     remaining: usize,
 }
@@ -1442,8 +1443,6 @@ struct GoWrites<'a> {
 enum Flow {
     Next,
     Return,
-    Break,
-    Continue,
     Fallthrough,
     Write,
 }
@@ -1694,6 +1693,68 @@ impl<'a> GoWrites<'a> {
         false
     }
 
+    // The current path stops at a jump. Save its bindings separately so
+    // subsequent statements on other paths cannot overwrite them.
+    fn jump(&mut self, n: Node) -> Flow {
+        let label = go_items(n).first().map(|id| text(*id, self.source));
+        let continuing = n.kind() == "continue_statement";
+        let mut ancestors = std::iter::successors(n.parent(), |p| p.parent())
+            .take_while(|p| p.kind() != "func_literal");
+        let target = if n.kind() == "goto_statement" {
+            ancestors
+                .filter(|p| p.kind() == "statement_list")
+                .find_map(|list| {
+                    go_items(list).into_iter().find(|s| {
+                        s.kind() == "labeled_statement"
+                            && s.child_by_field_name("label").map(|l| text(l, self.source)) == label
+                            && s.start_byte() > n.start_byte()
+                    })
+                })
+        } else {
+            ancestors.find(|s| {
+                let applicable = s.kind() == "for_statement"
+                    || (!continuing
+                        && matches!(
+                            s.kind(),
+                            "expression_switch_statement"
+                                | "type_switch_statement"
+                                | "select_statement"
+                        ));
+                applicable
+                    && label.is_none_or(|name| {
+                        s.parent()
+                            .and_then(|p| p.child_by_field_name("label"))
+                            .is_some_and(|l| text(l, self.source) == name)
+                    })
+            })
+        };
+        // A backward goto can introduce an unstructured loop. Don't claim
+        // a parameter is read-only if its reachable writes are unknown.
+        let Some(target) = target else {
+            return Flow::Write;
+        };
+        let saved = self
+            .jumps
+            .entry((target.id(), continuing))
+            .or_insert_with(|| self.scopes.clone());
+        join_aliases(saved, &self.scopes);
+        Flow::Return
+    }
+
+    fn resume(&mut self, target: Node, continuing: bool, flow: Flow) -> Flow {
+        let Some(mut saved) = self.jumps.remove(&(target.id(), continuing)) else {
+            return flow;
+        };
+        if flow == Flow::Return {
+            // Locals in the block that jumped have gone out of scope.
+            saved.truncate(self.scopes.len());
+            self.scopes = saved;
+        } else {
+            join_aliases(&mut self.scopes, &saved);
+        }
+        Flow::Next
+    }
+
     fn visit(&mut self, n: Node, depth: usize) -> Flow {
         // Bound work on deeply nested syntax or pathological nested loops.
         // Exhaustion conservatively keeps a possibly mutating parameter.
@@ -1715,6 +1776,26 @@ impl<'a> GoWrites<'a> {
                 | "default_case"
                 | "communication_case"
         );
+        // A closure value doesn't execute on creation. An escaping or
+        // deferred closure may run later, so retain the incoming state too.
+        let closure = n.kind() == "func_literal";
+        if closure
+            && n.parent().and_then(|r| r.parent()).is_some_and(|a| {
+                a.kind() == "assignment_statement"
+                    && a.child_by_field_name("left")
+                        .is_some_and(|l| text(l, self.source) == "_")
+            })
+        {
+            return Flow::Next;
+        }
+        let immediate = closure
+            && n.parent().is_some_and(|call| {
+                call.child_by_field_name("function") == Some(n)
+                    && !call
+                        .parent()
+                        .is_some_and(|p| matches!(p.kind(), "defer_statement" | "go_statement"))
+            });
+        let before = (closure && !immediate).then(|| self.scopes.clone());
         if scope {
             self.scopes.push(HashMap::new());
         }
@@ -1734,15 +1815,44 @@ impl<'a> GoWrites<'a> {
                 self.bind(text(id, self.source), true, value);
             }
         }
-        let result = self.step(n, depth + 1);
+        let mut result = self.step(n, depth + 1);
+        if result != Flow::Write
+            && matches!(
+                n.kind(),
+                "for_statement"
+                    | "expression_switch_statement"
+                    | "type_switch_statement"
+                    | "select_statement"
+            )
+        {
+            result = self.resume(n, false, result);
+        }
         if scope {
             self.scopes.pop();
+        }
+        if let Some(incoming) = before {
+            join_aliases(&mut self.scopes, &incoming);
         }
         result
     }
 
     fn step(&mut self, n: Node, depth: usize) -> Flow {
         use Flow::*;
+        if n.kind() == "statement_list" {
+            let mut flow = Next;
+            for child in go_items(n) {
+                if child.kind() == "labeled_statement" {
+                    flow = self.resume(child, false, flow);
+                }
+                if flow == Next {
+                    flow = self.visit(child, depth);
+                }
+                if flow == Write {
+                    break;
+                }
+            }
+            return flow;
+        }
         if n.kind() == "if_statement" {
             for child in ["initializer", "condition"]
                 .into_iter()
@@ -1812,8 +1922,7 @@ impl<'a> GoWrites<'a> {
                 match flow {
                     Write => return Write,
                     Return | Fallthrough => continue,
-                    // A break exits the switch/select, not the function.
-                    _ => {
+                    Next => {
                         if let Some(ref mut joined) = exits {
                             join_aliases(joined, &self.scopes);
                         } else {
@@ -1854,16 +1963,17 @@ impl<'a> GoWrites<'a> {
                 if flow == Write {
                     return Write;
                 }
+                let flow = self.resume(n, true, flow);
                 if flow == Return {
                     self.scopes = head;
                     break;
                 }
-                if flow != Break && post.is_some_and(|v| self.visit(v, depth) == Write) {
+                if post.is_some_and(|v| self.visit(v, depth) == Write) {
                     return Write;
                 }
                 let changed = join_aliases(&mut head, &self.scopes);
                 self.scopes = head;
-                if flow == Break || !changed {
+                if !changed {
                     break;
                 }
             }
@@ -1882,8 +1992,7 @@ impl<'a> GoWrites<'a> {
         }
         match n.kind() {
             "return_statement" => Return,
-            "break_statement" => Break,
-            "continue_statement" => Continue,
+            "break_statement" | "continue_statement" | "goto_statement" => self.jump(n),
             "fallthrough_statement" => Fallthrough,
             "range_clause"
             | "receive_statement"
@@ -1936,6 +2045,7 @@ fn container_write(
         package: package_names,
         nested,
         scopes: vec![HashMap::new(), params],
+        jumps: HashMap::new(),
         remaining: body.byte_range().len().saturating_mul(32),
     };
     // The function body shares its declaration scope with its parameters.
@@ -2793,6 +2903,57 @@ func Post(m []int) { for i := 0; i < 1; m = []int{0} { m[0] = 7; i++ } }
         for f in &out[2..] {
             assert_eq!(f.mutates, ["m"], "{}", f.name);
         }
+    }
+
+    #[test]
+    fn loop_exits_keep_aliases_that_the_rest_of_the_body_resets() {
+        let source = r#"package demo
+func Break(m []int, b bool) { q := []int{0}; for i:=0; i<2; i++ { if b { q=m; break }; q=[]int{0} }; q[0]++ }
+func Next(m []int, b bool) { q := []int{0}; for i:=0; i<2; i++ { if b { q=m; continue }; q=[]int{0} }; clear(q) }
+func Label(m []int, b bool) { q := []int{0}; Out: for i:=0; i<2; i++ { switch {case b: q=m; break Out}; q=[]int{0} }; clear(q) }
+func Local(m []int, b bool) { q := []int{0}; for i:=0; i<2; i++ { if b { q=[]int{1}; break }; q=m; q=[]int{2} }; q[0]++ }
+"#;
+        let out = exports("x.go", source);
+        assert_eq!(out.len(), 4);
+        for f in &out[..3] {
+            assert_eq!(f.mutates, ["m"], "{}", f.name);
+        }
+        assert!(out[3].mutates.is_empty());
+    }
+
+    #[test]
+    fn creating_a_closure_does_not_execute_its_rebindings() {
+        let source = r#"package demo
+func Discard(m []int) { _ = func() { m = []int{0} }; m[0]++ }
+func Invoke(m []int) { func() { clear(m) }() }
+func Later(m []int) { defer func() { m = []int{0} }(); m[0]++ }
+func Direct(m []int) { func() { m = []int{0} }(); clear(m) }
+func Unused(m []int) { _ = func() { m[0]++ } }
+"#;
+        let out = exports("x.go", source);
+        assert_eq!(out.len(), 5);
+        for f in &out[..3] {
+            assert_eq!(f.mutates, ["m"], "{}", f.name);
+        }
+        for f in &out[3..] {
+            assert!(f.mutates.is_empty(), "{}", f.name);
+        }
+    }
+
+    #[test]
+    fn forward_goto_preserves_bindings_at_the_reachable_label() {
+        let source = r#"package demo
+import "sort"
+func Jump(m []int, b bool) { if b { goto Apply }; return; Apply: sort.Ints(m) }
+func Via(m []int, b bool) { q := []int{}; if b { q=m; goto Apply }; q=nil; Apply: clear(q) }
+func Read(m []int, b bool) int { if b { goto Read }; return 0; Read: return len(m) }
+"#;
+        let out = exports("x.go", source);
+        assert_eq!(out.len(), 3);
+        for f in &out[..2] {
+            assert_eq!(f.mutates, ["m"], "{}", f.name);
+        }
+        assert!(out[2].mutates.is_empty());
     }
 
     #[test]
