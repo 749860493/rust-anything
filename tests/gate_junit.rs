@@ -168,6 +168,15 @@ fn replay_summaries_must_agree_with_the_checks() {
         "accepted":0,"failed":0,"ill_typed":0});
     assert!(convert(&green.to_string()).status.success());
 
+    let mut counts_only = green.clone();
+    counts_only.as_object_mut().unwrap().remove("progress");
+    assert!(convert(&counts_only.to_string()).status.success());
+    for matched in [0, 4] {
+        counts_only["behavior"]["matched"] = json!(matched);
+        let out = convert(&counts_only.to_string());
+        assert!(!out.status.success() && out.stdout.is_empty());
+    }
+
     let mut mismatch = green.clone();
     mismatch["held_out"]["failed"] = json!(1);
     let mut red = report(&replay, &["behavior"]);

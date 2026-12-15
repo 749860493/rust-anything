@@ -159,6 +159,16 @@ fn checks(input: &str) -> Result<Vec<Check>> {
                 "gate progress disagrees with behavior counts"
             );
         }
+    } else if let Some(raw) = report.behavior {
+        // Without a progress summary no known failures explain a shortfall.
+        let behavior: Count = object(raw.get())?;
+        ensure!(
+            names.contains("api")
+                && behavior.total > 0
+                && behavior.matched <= behavior.total
+                && (behavior.matched < behavior.total) == failed("behavior"),
+            "behavior counts disagree with replay"
+        );
     }
     if let Some(raw) = report.held_out {
         let h: HeldOutCounts = object(raw.get())?;
