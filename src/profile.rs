@@ -1016,7 +1016,16 @@ import json, os, pstats, sys, sysconfig
 stats = pstats.Stats(sys.argv[1]).stats
 stdlib = os.path.realpath(sysconfig.get_paths()["stdlib"])
 def in_stdlib(file):
-    return file[:1] not in ("", "<", "~") and os.path.dirname(os.path.realpath(file)) == stdlib
+    if file[:1] in ("", "<", "~"):
+        return False
+    real = os.path.realpath(file)
+    try:
+        if os.path.commonpath([real, stdlib]) != stdlib:
+            return False
+    except ValueError:
+        return False
+    rel = os.path.relpath(real, stdlib).split(os.sep)
+    return "site-packages" not in rel and "dist-packages" not in rel
 out = []
 for (file, line, name), (cc, nc, tt, ct, callers) in stats.items():
     out.append({
