@@ -1307,9 +1307,13 @@ pub fn node_coverage(dir: &Path, m: &Manifest) -> Option<Value> {
             .unwrap_or(&path)
             .to_string_lossy()
             .replace('\\', "/");
-        let Ok(text) = std::fs::read_to_string(&path) else {
+        let Ok(bytes) = std::fs::read(&path) else {
             continue;
         };
+        // V8 decodes every module as UTF-8, replacing bytes that are not valid UTF-8.
+        // `read_to_string` would drop the whole file, lowering `total` and reporting the
+        // remaining files as better covered than they are.
+        let text = String::from_utf8_lossy(&bytes);
         let real = &path;
         let units: usize = text.encode_utf16().count();
         let mut ran = vec![false; units];
@@ -4811,5 +4815,71 @@ mod source_tests {
             (json!(1), json!(1))
         );
         assert_eq!(saved["sources"], json!(true));
+    }
+
+    /// A module Node loads but a strict UTF-8 reader refuses: its comment holds a byte no UTF-8
+    /// reader accepts. V8 decodes it with replacement and reports coverage for the file;
+    /// `read_to_string` would drop the file from `total`, so the files that are read look better
+    /// covered than they are.
+    #[test]
+    fn node_coverage_counts_a_module_with_a_byte_utf8_cannot_decode() {
+        let root = crate::app::temp_dir("coverage-bytes").unwrap();
+        std::fs::write(
+            root.join("mod.js"),
+            b"// caf\xe9\nexport const f = (n) => n + 1\n",
+        )
+        .unwrap();
+        let report = crate::app::temp_dir("coverage-report").unwrap();
+        let path = root.join("mod.js").canonical().unwrap();
+        // Percent-encode the path so a temp folder holding `%` or a space still names this file
+        // once `file_url_path` decodes the URL.
+        let url = format!(
+            "file://{}",
+            percent_encoding::percent_encode(
+                path.as_os_str().as_encoded_bytes(),
+                percent_encoding::NON_ALPHANUMERIC
+            )
+        );
+        std::fs::write(
+            report.join("node-report.json"),
+            json!({
+                "result": [{
+                    "url": url,
+                    "functions": [{ "ranges": [{ "startOffset": 0, "endOffset": 1000, "count": 1 }] }],
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let m = Manifest {
+            schema: crate::bridge::SCHEMA.into(),
+            root: root.clone(),
+            root_written: None,
+            unit: "mod.js".into(),
+            language: crate::lang::Lang::Ts,
+            kind: crate::bridge::Kind::Napi,
+            crate_name: "mod-rs".into(),
+            exports: vec![crate::ts::exports::ExportedFn {
+                name: "f".into(),
+                file: "mod.js".into(),
+                ..Default::default()
+            }],
+            classes: Vec::new(),
+            js_only: Vec::new(),
+            batches: Vec::new(),
+            allocator: Default::default(),
+            float_tolerance: None,
+            ignore_key_order: false,
+            messages: false,
+            no_messages: false,
+            end_state: None,
+            domain: Default::default(),
+        };
+        let coverage = node_coverage(&report, &m);
+        std::fs::remove_dir_all(&root).unwrap();
+        std::fs::remove_dir_all(&report).unwrap();
+        let coverage = coverage.expect("a file Node ran must be counted");
+        assert_eq!(coverage["files"][0]["file"], "mod.js");
+        assert!(coverage["lines"].as_u64().unwrap() >= 2, "{coverage}");
     }
 }
