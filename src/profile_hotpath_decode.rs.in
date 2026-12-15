@@ -2,6 +2,19 @@ fn arg<T: serde::de::DeserializeOwned>(args: &[serde_json::Value], i: usize) -> 
     decode_arg(args, i, RA_PYTHON_INPUTS)
 }
 
+// Match pyconv::arg: a custom type receives a single, recursively
+// unescaped JSON value, even if ordinary Serde decoding would succeed.
+fn python_custom_arg<T: serde::de::DeserializeOwned>(
+    args: &[serde_json::Value],
+    i: usize,
+) -> Option<T> {
+    let Some(mut value) = args.get(i).cloned() else {
+        return arg(args, i);
+    };
+    normalize_python_value(&mut value, true);
+    serde_json::from_value(value).ok()
+}
+
 fn decode_arg<T: serde::de::DeserializeOwned>(
     args: &[serde_json::Value],
     i: usize,
@@ -19,10 +32,17 @@ fn decode_arg<T: serde::de::DeserializeOwned>(
     // deserialization to fail would let a Python float reach the port as a map.
     let mut decoded = v.clone();
     if python {
-        normalize_python_numbers(&mut decoded);
+        normalize_python_value(&mut decoded, false);
     }
     let v = &decoded;
-    if let Ok(t) = <T as serde::Deserialize>::deserialize(v) {
+    // Direct Python maps unwrap the dictionary itself, while Value entries
+    // keep their own escapes. A raw JSON decode could silently skip that.
+    let result = if python {
+        <T as serde::Deserialize>::deserialize(python_replay::Input(v))
+    } else {
+        <T as serde::Deserialize>::deserialize(v)
+    };
+    if let Ok(t) = result {
         return Some(t);
     }
     if let Some(n) = v.get("$num").and_then(|n| n.as_str()) {
@@ -51,20 +71,27 @@ fn decode_arg<T: serde::de::DeserializeOwned>(
     if python {
         // A failed typed decode must stay undecoded: plain() would also
         // strip markers from siblings whose target type is Value.
-        return <T as serde::Deserialize>::deserialize(python_replay::Input(v)).ok();
+        return None;
     }
     serde_json::from_value(plain(v)).ok()
 }
 
-fn normalize_python_numbers(value: &mut serde_json::Value) {
+fn normalize_python_value(value: &mut serde_json::Value, unescape: bool) {
     use serde_json::Value;
+    let normalize = |child: &mut Value| normalize_python_value(child, unescape);
     match value {
-        Value::Array(items) => items.iter_mut().for_each(normalize_python_numbers),
+        Value::Array(items) => items.iter_mut().for_each(normalize),
         Value::Object(map) => {
             if map.len() == 1 {
                 // The escaped dictionary itself is literal. Its values may be markers.
                 if let Some(Value::Object(entries)) = map.get_mut("$object") {
-                    entries.values_mut().for_each(normalize_python_numbers);
+                    entries.values_mut().for_each(normalize);
+                    if unescape {
+                        // Remove exactly one wrapper. Its contents may themselves
+                        // be a literal dict with a single marker-shaped key.
+                        let literal = std::mem::take(entries);
+                        *map = literal;
+                    }
                     return;
                 }
                 // The recorder marks integers beyond 2^53. The live Value
@@ -87,7 +114,7 @@ fn normalize_python_numbers(value: &mut serde_json::Value) {
                     return;
                 }
             }
-            map.values_mut().for_each(normalize_python_numbers);
+            map.values_mut().for_each(normalize);
         }
         _ => {}
     }
@@ -100,7 +127,7 @@ fn normalize_python_numbers(value: &mut serde_json::Value) {
 mod python_replay {
     use serde::Deserializer;
     use serde::de::value::{MapDeserializer, SeqDeserializer};
-    use serde::de::{DeserializeSeed, EnumAccess, IntoDeserializer, VariantAccess, Visitor};
+    use serde::de::{IntoDeserializer, Visitor};
     use serde_json::{Error, Value};
 
     pub(super) struct Input<'a>(pub(super) &'a Value);
@@ -116,51 +143,6 @@ mod python_replay {
     impl<'de> Input<'de> {
         fn marker(&self, key: &str) -> Option<&'de Value> {
             self.0.as_object().filter(|map| map.len() == 1)?.get(key)
-        }
-    }
-
-    // Keep the typed decoder at each externally tagged variant boundary.
-    // The enum's tuple payload may be a JSON array even when a field in it
-    // is a recorded Python tuple.
-    impl<'de> EnumAccess<'de> for Input<'de> {
-        type Error = Error;
-        type Variant = Self;
-
-        fn variant_seed<S: DeserializeSeed<'de>>(self, seed: S) -> Result<(S::Value, Self), Error> {
-            let tag = self.marker("$object").unwrap_or(self.0);
-            let Some((key, value)) = tag
-                .as_object()
-                .filter(|m| m.len() == 1)
-                .and_then(|m| m.iter().next())
-            else {
-                return Err(serde::de::Error::custom("expected one enum variant"));
-            };
-            let key = seed.deserialize(serde::de::value::StrDeserializer::<Error>::new(key))?;
-            Ok((key, Input(value)))
-        }
-    }
-
-    impl<'de> VariantAccess<'de> for Input<'de> {
-        type Error = Error;
-
-        fn unit_variant(self) -> Result<(), Error> {
-            serde::Deserialize::deserialize(self)
-        }
-
-        fn newtype_variant_seed<S: DeserializeSeed<'de>>(self, seed: S) -> Result<S::Value, Error> {
-            seed.deserialize(self)
-        }
-
-        fn tuple_variant<V: Visitor<'de>>(self, _: usize, visitor: V) -> Result<V::Value, Error> {
-            self.deserialize_seq(visitor)
-        }
-
-        fn struct_variant<V: Visitor<'de>>(
-            self,
-            fields: &'static [&'static str],
-            visitor: V,
-        ) -> Result<V::Value, Error> {
-            self.deserialize_struct("", fields, visitor)
         }
     }
 
@@ -189,49 +171,6 @@ mod python_replay {
             self.deserialize_seq(visitor)
         }
 
-        fn deserialize_newtype_struct<V: Visitor<'de>>(
-            self,
-            _: &'static str,
-            visitor: V,
-        ) -> Result<V::Value, Error> {
-            visitor.visit_newtype_struct(self)
-        }
-
-        fn deserialize_tuple_struct<V: Visitor<'de>>(
-            self,
-            _: &'static str,
-            _: usize,
-            visitor: V,
-        ) -> Result<V::Value, Error> {
-            self.deserialize_seq(visitor)
-        }
-
-        fn deserialize_struct<V: Visitor<'de>>(
-            self,
-            _: &'static str,
-            _: &'static [&'static str],
-            visitor: V,
-        ) -> Result<V::Value, Error> {
-            if self.0.is_array() || self.marker("$tuple").is_some() {
-                self.deserialize_seq(visitor)
-            } else {
-                self.deserialize_map(visitor)
-            }
-        }
-
-        fn deserialize_enum<V: Visitor<'de>>(
-            self,
-            name: &'static str,
-            variants: &'static [&'static str],
-            visitor: V,
-        ) -> Result<V::Value, Error> {
-            if self.0.is_string() {
-                self.0.deserialize_enum(name, variants, visitor)
-            } else {
-                visitor.visit_enum(self)
-            }
-        }
-
         fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
             if self.0.is_null() {
                 visitor.visit_none()
@@ -249,17 +188,6 @@ mod python_replay {
             }
             let entries = map.iter().map(|(k, v)| (k.as_str(), Input(v)));
             MapDeserializer::new(entries).deserialize_any(visitor)
-        }
-
-        fn deserialize_u64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-            if let Some(n) = self
-                .marker("$int")
-                .and_then(Value::as_str)
-                .and_then(|s| s.parse().ok())
-            {
-                return visitor.visit_u64(n);
-            }
-            self.deserialize_any(visitor)
         }
 
         fn deserialize_f64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
@@ -283,8 +211,9 @@ mod python_replay {
         }
 
         serde::forward_to_deserialize_any! {
-            bool i8 i16 i32 i64 i128 u8 u16 u32 u128 f32 char str string
-            bytes byte_buf unit unit_struct identifier ignored_any
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 char str string
+            bytes byte_buf unit unit_struct newtype_struct tuple_struct struct enum
+            identifier ignored_any
         }
     }
 }

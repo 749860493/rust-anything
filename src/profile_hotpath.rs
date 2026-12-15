@@ -735,7 +735,7 @@ fn replay_main(
         if dropped.contains_key(&key) {
             continue;
         }
-        let (decode, call) = call_args(f, "Ran::Undecoded", "            ");
+        let (decode, call) = call_args(f, "Ran::Undecoded", "            ", python);
         let arm = format!(
             "        (Some({}), _) => {{\n            let args = case[\"args\"].as_array().map(Vec::as_slice).unwrap_or(none);\n{decode}            let _ = std::hint::black_box(port::{}({call}));\n            Ran::Yes\n        }}\n",
             pattern(f),
@@ -748,7 +748,8 @@ fn replay_main(
         if dropped.contains_key(&key) || class.constructor.is_async {
             continue;
         }
-        let (decode, call) = call_args(&class.constructor, "Ran::Undecoded", "            ");
+        let (decode, call) =
+            call_args(&class.constructor, "Ran::Undecoded", "            ", python);
         let construct = if class.constructor.fallible {
             format!(
                 "            let Ok(mut o) = port::{}::new({call}) else {{\n                return Ran::Yes;\n            }};\n",
@@ -770,7 +771,8 @@ fn replay_main(
             if method.is_async || dropped.contains_key(&mkey) {
                 continue;
             }
-            let (decode, call) = call_args(method, "Ran::Undecoded", "                        ");
+            let (decode, call) =
+                call_args(method, "Ran::Undecoded", "                        ", python);
             let arm = format!(
                 "                    Some({}) => {{\n{decode}                        let _ = std::hint::black_box(o.{}({call}));\n                    }}\n",
                 pattern(method),
@@ -799,12 +801,24 @@ fn pattern(f: &PortFn) -> String {
 
 /// The lines that decode each parameter from the case's `args`, and the argument list of the
 /// call. A `stdout: &mut String` parameter is not a recorded argument and starts empty.
-fn call_args(f: &PortFn, undecoded: &str, indent: &str) -> (String, String) {
+fn call_args(f: &PortFn, undecoded: &str, indent: &str, python: bool) -> (String, String) {
     let mut decode = String::new();
     let mut call = Vec::new();
     let mut at = 0;
     for (i, (name, ty)) in f.params.iter().enumerate() {
         let ty = ty.trim();
+        // Use the same conversion decision as codegen_py::convert before
+        // decoding. A custom type may deserialize successfully with the
+        // wrong escapes still present on a nested Value.
+        let binding = ty.strip_prefix("&mut ").unwrap_or(ty).trim();
+        let reader = if python
+            && crate::codegen::wire(binding) == crate::codegen::Wire::Json
+            && !crate::codegen_py::direct(binding)
+        {
+            "python_custom_arg"
+        } else {
+            "arg"
+        };
         if let Some(inner) = ty.strip_prefix("&mut ") {
             let inner = without_lifetime(inner);
             if name == "stdout" && inner == "String" {
@@ -812,7 +826,7 @@ fn call_args(f: &PortFn, undecoded: &str, indent: &str) -> (String, String) {
             } else {
                 let _ = writeln!(
                     decode,
-                    "{indent}let Some(mut p{i}) = arg::<{}>(args, {at}) else {{ return {undecoded}; }};",
+                    "{indent}let Some(mut p{i}) = {reader}::<{}>(args, {at}) else {{ return {undecoded}; }};",
                     owned(inner)
                 );
                 at += 1;
@@ -821,7 +835,7 @@ fn call_args(f: &PortFn, undecoded: &str, indent: &str) -> (String, String) {
         } else if let Some(inner) = ty.strip_prefix('&') {
             let _ = writeln!(
                 decode,
-                "{indent}let Some(p{i}) = arg::<{}>(args, {at}) else {{ return {undecoded}; }};",
+                "{indent}let Some(p{i}) = {reader}::<{}>(args, {at}) else {{ return {undecoded}; }};",
                 owned(without_lifetime(inner))
             );
             at += 1;
@@ -834,7 +848,7 @@ fn call_args(f: &PortFn, undecoded: &str, indent: &str) -> (String, String) {
             let inner = without_lifetime(inner);
             let _ = writeln!(
                 decode,
-                "{indent}let Some(p{i}) = arg::<Option<{}>>(args, {at}) else {{ return {undecoded}; }};",
+                "{indent}let Some(p{i}) = {reader}::<Option<{}>>(args, {at}) else {{ return {undecoded}; }};",
                 owned(inner)
             );
             at += 1;
@@ -847,7 +861,7 @@ fn call_args(f: &PortFn, undecoded: &str, indent: &str) -> (String, String) {
         } else {
             let _ = writeln!(
                 decode,
-                "{indent}let Some(p{i}) = arg::<{ty}>(args, {at}) else {{ return {undecoded}; }};"
+                "{indent}let Some(p{i}) = {reader}::<{ty}>(args, {at}) else {{ return {undecoded}; }};"
             );
             at += 1;
             call.push(format!("p{i}"));
@@ -1182,7 +1196,7 @@ mod tests {
             fallible: false,
             is_async: false,
         };
-        let (decode, call) = call_args(&f, "X", "");
+        let (decode, call) = call_args(&f, "X", "", false);
         assert_eq!(call, "&p0, &p1, &mut p2, &mut p3, p4");
         assert!(decode.contains("arg::<String>(args, 0)"), "{decode}");
         assert!(decode.contains("arg::<Vec<u32>>(args, 1)"), "{decode}");
@@ -1361,57 +1375,115 @@ mod tests {
     }
 
     #[test]
-    fn python_struct_fields_decode_tuples_and_keep_value_markers() {
-        use serde_json::{Value, json};
-
-        #[derive(Debug, PartialEq, serde::Deserialize)]
-        struct Row {
-            pairs: Vec<(i64, Value)>,
-            literal: std::collections::HashMap<String, (i64, i64)>,
-        }
-        let marker = json!({"$tuple": [3, 4]});
-        let args = [json!({
-            "pairs": [{"$tuple": [2, marker]}],
-            "literal": {"$object": {"$tuple": marker}}
-        })];
-        assert_eq!(
-            arg::<Row>(&args, 0),
-            Some(Row {
-                pairs: vec![(2, marker)],
-                literal: std::collections::HashMap::from([("$tuple".into(), (3, 4))]),
-            })
+    fn python_replay_uses_the_binding_policy_for_each_parameter() {
+        let api = parse_port(
+            "pub fn inspect(row: Row, data: &mut Vec<Row>, pair: (f64, Value), map: HashMap<String, Value>) {\n}\n",
         );
+        let f = &api.functions[0];
+        let (decode, _) = call_args(f, "X", "", true);
+        assert!(
+            decode.contains("p0) = python_custom_arg::<Row>"),
+            "{decode}"
+        );
+        assert!(
+            decode.contains("p1) = python_custom_arg::<Vec<Row>>"),
+            "{decode}"
+        );
+        assert!(
+            decode.contains("p2) = arg::<(f64, serde_json::Value)>"),
+            "{decode}"
+        );
+        assert!(
+            decode.contains("p3) = arg::<std::collections::HashMap<String, serde_json::Value>>"),
+            "{decode}"
+        );
+        assert!(!call_args(f, "X", "", false).0.contains("python_custom_arg"));
     }
 
     #[test]
-    fn python_enum_payloads_retain_typed_tuple_and_value_boundaries() {
+    fn python_custom_types_unescape_before_deserialization_but_direct_maps_keep_value_escapes() {
+        use serde_json::{Value, json};
+        use std::collections::HashMap;
+
+        #[derive(Debug, PartialEq, serde::Deserialize)]
+        struct Row {
+            literal: HashMap<String, i64>,
+            raw: Value,
+        }
+        let literal = json!({"$tuple": [1, 2]});
+        let escaped = json!({"$object": literal});
+        let args = [
+            json!({"literal": {"$object": {"$int": 2}}, "raw": escaped}),
+            json!({"literal": {"n": 2}, "raw": escaped}),
+            json!({"$object": {"$set": escaped}}),
+        ];
+        assert!(serde_json::from_value::<Row>(args[0].clone()).is_err());
+        // A direct Serde decode succeeds here but would leave raw escaped.
+        assert_eq!(
+            serde_json::from_value::<Row>(args[1].clone()).unwrap().raw,
+            escaped
+        );
+        for (i, key) in ["$int", "n"].into_iter().enumerate() {
+            assert_eq!(
+                python_custom_arg::<Row>(&args, i),
+                Some(Row {
+                    literal: HashMap::from([(key.into(), 2)]),
+                    raw: literal.clone(),
+                })
+            );
+        }
+        assert_eq!(
+            arg::<HashMap<String, Value>>(&args, 2),
+            Some(HashMap::from([("$set".into(), escaped)]))
+        );
+        assert_eq!(arg::<Value>(&args, 2), Some(args[2].clone()));
+    }
+
+    #[test]
+    fn python_custom_wrappers_and_enums_follow_pyconv_arg() {
         use serde_json::{Value, json};
 
         #[derive(Debug, PartialEq, serde::Deserialize)]
+        struct Wrapped(Value);
+        #[derive(Debug, PartialEq, serde::Deserialize)]
+        struct Pair(Wrapped, Value);
+        #[derive(Debug, PartialEq, serde::Deserialize)]
         enum Event {
             Row { pair: (i64, i64), raw: Value },
-            Mixed((i64, i64), Value),
+            Mixed(Wrapped, Value),
             Pairs(Vec<(i64, i64)>),
         }
         let pair = json!({"$tuple": [1, 2]});
+        let escaped = json!({"$object": pair});
         let args = [
-            json!({"Row": {"pair": pair, "raw": pair}}),
-            json!({"Mixed": [pair, pair]}),
+            json!({"Row": {"pair": [1, 2], "raw": escaped}}),
+            json!({"Mixed": [escaped, escaped]}),
+            json!({"Pairs": [[1, 2]]}),
             json!({"Pairs": [pair]}),
-            json!({"Pairs": [pair], "Mixed": [pair, pair]}),
-            json!({"Pairs": [{"$object": pair}]}),
+            json!([escaped, {"$object": {"$object": {"a": 1}}}]),
         ];
         assert_eq!(
-            arg::<Event>(&args, 0),
+            python_custom_arg::<Event>(&args, 0),
             Some(Event::Row {
                 pair: (1, 2),
                 raw: pair.clone()
             })
         );
-        assert_eq!(arg::<Event>(&args, 1), Some(Event::Mixed((1, 2), pair)));
-        assert_eq!(arg::<Event>(&args, 2), Some(Event::Pairs(vec![(1, 2)])));
-        assert_eq!(arg::<Event>(&args, 3), None);
-        assert_eq!(arg::<Event>(&args, 4), None);
+        assert_eq!(
+            python_custom_arg::<Event>(&args, 1),
+            Some(Event::Mixed(Wrapped(pair.clone()), pair.clone()))
+        );
+        assert_eq!(
+            python_custom_arg::<Event>(&args, 2),
+            Some(Event::Pairs(vec![(1, 2)]))
+        );
+        // pyconv::arg passes the tuple marker to serde_json as an object.
+        // It cannot stand in for the JSON array a typed pair requires.
+        assert_eq!(python_custom_arg::<Event>(&args, 3), None);
+        assert_eq!(
+            python_custom_arg::<Pair>(&args, 4),
+            Some(Pair(Wrapped(pair), json!({"$object": {"a": 1}})))
+        );
     }
 
     #[test]
@@ -1463,8 +1535,6 @@ mod tests {
                 ]})
             ))
         );
-        let args = [json!({"$tuple": [wide, wide]})];
-        assert_eq!(arg::<(u64, Value)>(&args, 0), Some((u64::MAX, wide)));
     }
 
     #[test]
