@@ -441,7 +441,7 @@ import time
 
 BIG = 2 ** 53
 
-# The keys `enc` writes as markers, and the two-key shapes it writes for objects. A dict that reads
+# The keys `enc` writes as markers, and the object shapes the driver accepts. A dict that reads
 # like one of them is written under `{"$object": ...}`, so `dec` and the bridge do not take it for
 # the value the marker stands for (a MongoDB `{"$set": {...}}` update is not a set).
 MARKERS = frozenset((
@@ -449,11 +449,12 @@ MARKERS = frozenset((
     "$float", "$fraction", "$int", "$num", "$numpy", "$object", "$path", "$range", "$repr", "$set",
     "$time", "$timedelta", "$tuple", "$undefined", "$utf16", "$uuid",
 ))
-MARKER_PAIRS = (frozenset(("$object", "attrs")), frozenset(("$repr", "text")))
+OBJECT_KEYS = (frozenset(("$object", "attrs")), frozenset(("$module", "$object", "attrs")))
+MARKER_KEYS = OBJECT_KEYS + (frozenset(("$repr", "text")),)
 
 
 def marker_shaped(keys):
-    return (len(keys) == 1 and keys[0] in MARKERS) or frozenset(keys) in MARKER_PAIRS
+    return (len(keys) == 1 and keys[0] in MARKERS) or frozenset(keys) in MARKER_KEYS
 
 
 def enc(v, stack=()):
@@ -596,8 +597,9 @@ def dec(v, hashable=False):
             return b"".join(u.to_bytes(2, "little") for u in inner).decode("utf-16-le", "surrogatepass")
         if key == "$codepoints" and isinstance(inner, list) and all(isinstance(c, int) and not isinstance(c, bool) and 0 <= c <= 0x10FFFF for c in inner):
             return "".join(chr(c) for c in inner)
-    if set(v) == {"$object", "attrs"} and isinstance(v["attrs"], dict):
-        cls = dataclass_named(v["$object"])
+    if (v.keys() in OBJECT_KEYS and isinstance(v["attrs"], dict)
+            and isinstance(v["$object"], str) and isinstance(v.get("$module", ""), str)):
+        cls = dataclass_named(v["$object"], v.get("$module"))
         if cls is not None:
             hashed = set()
             hash_owner = next(owner for owner in cls.__mro__ if "__hash__" in owner.__dict__)
@@ -616,11 +618,21 @@ def dec(v, hashable=False):
                     if field.hash is True or field.hash is None and field.compare
                 }
             return cls(**{k: dec(x, k in hashed) for k, x in v["attrs"].items()})
+        # A native replay can run without loading the original Python package.
+        # Keep the original marker shape for the binding in that case.
+        return {"$object": v["$object"], "attrs": dec(v["attrs"])}
     return {k: dec(x) for k, x in v.items()}
 
 
-def dataclass_named(name):
+def dataclass_named(name, module_name=None):
     """A dataclass the loaded modules define, for building a recorded `$object` argument."""
+    if module_name is not None:
+        # Never import code on the authority of a recording or substitute
+        # an unrelated class when the selected module isn't loaded.
+        module = sys.modules.get(module_name)
+        cls = vars(module).get(name) if module is not None else None
+        return cls if isinstance(cls, type) and dataclasses.is_dataclass(cls) else None
+    # Older recordings carry only the class name.
     for module in list(sys.modules.values()):
         cls = getattr(module, name, None)
         if isinstance(cls, type) and dataclasses.is_dataclass(cls):
@@ -1516,6 +1528,13 @@ counted_objects = {Counted(frozenset({"a"}))}
 counted_constructions = 0
 m.dec(m.enc(counted_objects))
 out["dataclass_constructed_once"] = counted_constructions == 1
+legacy = {"$object": "Counted", "attrs": {"tags": {"$set": ["x"]}}}
+qualified = {"$module": "__main__", **legacy}
+out["old_marker"] = type(m.dec(legacy)) is Counted
+out["qualified_marker"] = type(m.dec(qualified)) is Counted
+out["qualified_literal_dict"] = m.dec(m.enc(qualified)) == qualified
+unloaded = {"$module": "not_loaded", **legacy}
+out["no_unrelated_fallback"] = m.dec(unloaded) == {"$object": "Counted", "attrs": {"tags": {"x"}}}
 stdout, _ = m.post_state([], {}, {"args_after": [], "kwargs_after": {}}, m.Capture(chr(0xDFFF)))
 out["surrogate_stdout_well_formed"] = stdout["stdout"] == "\ufffd"
 literal_stdout, _ = m.post_state([], {}, {"args_after": [], "kwargs_after": {}}, m.Capture(r"\udfff"))

@@ -471,15 +471,18 @@ fn python_explores_real_dataclasses_in_constructors_and_methods() {
         return;
     }
     let source = "\
-from z_limits import Limits, Limits as Increment
+import a_other
+from z_limits import Limits as Initial, Limits as Increment
 
 
 class Counter:
-    def __init__(self, initial: Limits) -> None:
+    def __init__(self, initial: Initial) -> None:
         self._value = initial.low
+        assert type(initial) is Initial
 
     def add(self, amount: Increment) -> int:
         self._value += amount.low
+        assert type(amount) is Increment
         return self._value
 ";
     let p = project("py-dataclass", "counter.py", source, None, Lang::Python);
@@ -493,7 +496,7 @@ class Counter:
         b"# coding: latin-1\n# Caf\xe9\nfrom dataclasses import dataclass\n@dataclass\nclass Limits:\n    low: int\n",
     )
     .unwrap();
-    // The lexically first sibling has the wrong shape. Exercise both the
+    // The lexically first sibling is imported first and has the wrong shape. Exercise both the
     // random recorder and the bounded state explorer against real Python.
     record(&p, 0);
     // args_for deliberately supplies unrelated JSON for 15% of structured
@@ -505,6 +508,7 @@ class Counter:
             return false;
         }
         assert_eq!(arg["$object"], "Limits");
+        assert_eq!(arg["$module"], "z_limits");
         assert!(arg["attrs"]["low"].is_i64(), "{arg}");
         assert_eq!(arg["attrs"].as_object().unwrap().len(), 1, "{arg}");
         true
@@ -571,6 +575,7 @@ class Counter:
         .chain(domain.calls.iter().map(|c| &c.args))
     {
         assert_eq!(args[0]["$object"], "Limits");
+        assert_eq!(args[0]["$module"], "z_limits");
         assert!(args[0]["attrs"]["low"].is_i64(), "{args:?}");
     }
     assert!(!graph.states.is_empty());

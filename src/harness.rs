@@ -337,14 +337,17 @@ pub struct RecordOptions<'a> {
 #[derive(Default)]
 pub(crate) struct PythonTypeFile {
     types: Vec<LocalType>,
-    // Local spelling -> (sibling source, class name in that source).
-    imports: BTreeMap<String, (PathBuf, String)>,
+    // Local spelling -> (sibling source, runtime module, original class).
+    imports: BTreeMap<String, (PathBuf, String, String)>,
 }
 
 /// Resolve explicit module-level imports against the sibling files already
 /// considered for discovery. A local function import or a string containing
 /// an import must not change the module's annotations.
-fn python_dataclass_imports(path: &Path, source: &str) -> BTreeMap<String, (PathBuf, String)> {
+fn python_dataclass_imports(
+    path: &Path,
+    source: &str,
+) -> BTreeMap<String, (PathBuf, String, String)> {
     use crate::lang::syntax::{named_children, parse, text};
 
     let mut imports = BTreeMap::new();
@@ -379,6 +382,20 @@ fn python_dataclass_imports(path: &Path, source: &str) -> BTreeMap<String, (Path
         if sibling.is_empty() {
             continue;
         }
+        // Match the Python driver's import_root for relative imports. Keep an
+        // absolute import exactly as written, even inside a package.
+        let mut runtime = module.trim_start_matches('.').to_owned();
+        if module.starts_with('.') {
+            for dir in path.ancestors().skip(1) {
+                if !dir.join("__init__.py").is_file() {
+                    break;
+                }
+                let Some(package) = dir.file_name().and_then(|s| s.to_str()) else {
+                    break;
+                };
+                runtime = format!("{package}.{runtime}");
+            }
+        }
         let sibling = path.with_file_name(format!("{sibling}.py"));
         let mut cursor = statement.walk();
         for binding in statement.children_by_field_name("name", &mut cursor) {
@@ -386,7 +403,11 @@ fn python_dataclass_imports(path: &Path, source: &str) -> BTreeMap<String, (Path
             let local = binding.child_by_field_name("alias").unwrap_or(name);
             imports.insert(
                 text(local, source).to_owned(),
-                (sibling.clone(), text(name, source).to_owned()),
+                (
+                    sibling.clone(),
+                    runtime.clone(),
+                    text(name, source).to_owned(),
+                ),
             );
         }
     }
@@ -608,14 +629,17 @@ pub(crate) fn python_types_cached(
     let mut types = Vec::new();
     if let Some(primary) = cache.get(&files[0]) {
         types.extend_from_slice(&primary.types);
-        for (local, (path, original)) in &primary.imports {
+        for (local, (path, runtime, original)) in &primary.imports {
             if let Some(module) = cache.get(path)
                 && let Some(ty) = module.types.iter().find(|ty| &ty.name == original)
             {
-                // An alias changes the type hint, but the driver still needs
-                // the original class name in the serialized $object marker.
+                // An alias changes the hint. Preserve the declaring module as
+                // well as the original class name when constructing inputs.
                 let mut imported = ty.clone();
                 imported.name.clone_from(local);
+                imported.text =
+                    ty.text
+                        .replacen("$object:", &format!("$module: {runtime:?}; $object:"), 1);
                 types.push(imported);
             }
         }
@@ -8309,6 +8333,7 @@ def unrelated():
         for alias in ["Amount", "Bound"] {
             let arg = sample(alias);
             assert_eq!(arg["$object"], "Limits");
+            assert_eq!(arg["$module"], "pkg.z_limits");
             assert!(arg["attrs"]["low"].is_i64(), "{arg}");
             assert!(arg["attrs"].get("label").is_none());
         }

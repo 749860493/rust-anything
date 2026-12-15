@@ -2496,7 +2496,44 @@ fn dataclass_parameters_get_real_instances() {
             ),
         ],
     );
-    let outcome = bridge_python(&root, "clip/").unwrap();
+    assert_real_clamp_arguments(&root, "clip/");
+}
+
+#[test]
+fn dataclass_parameters_select_the_imported_class_when_fields_are_identical() {
+    if !common::have("python3") {
+        return;
+    }
+    let root = project(
+        "dataclass-identity",
+        &[
+            (
+                "pyproject.toml",
+                "[project]\nname = \"clip\"\nversion = \"0.1.0\"\n",
+            ),
+            ("clip/__init__.py", ""),
+            (
+                "clip/a_other.py",
+                "from dataclasses import dataclass\n@dataclass\nclass Limits:\n    low: int\n    high: int = 10\n",
+            ),
+            (
+                "clip/models.py",
+                "from dataclasses import dataclass\n\n\
+                 @dataclass\nclass Limits:\n    low: int\n    high: int = 10\n",
+            ),
+            (
+                "clip/ops.py",
+                "from . import a_other\nfrom .models import Limits as Amount\n\n\
+                 def clamp(value: int, limits: Amount) -> int:\n    assert type(limits) is Amount\n    return max(limits.low, min(value, limits.high))\n",
+            ),
+        ],
+    );
+    // Select the consuming module, not two public exports named Limits.
+    assert_real_clamp_arguments(&root, "clip/ops.py");
+}
+
+fn assert_real_clamp_arguments(root: &std::path::Path, unit: &str) {
+    let outcome = bridge_python(root, unit).unwrap();
     harness::record(&RecordOptions {
         crate_dir: &outcome.crate_dir,
         count: 40,
@@ -2508,12 +2545,18 @@ fn dataclass_parameters_get_real_instances() {
     })
     .unwrap();
     let cases = std::fs::read_to_string(outcome.crate_dir.join("cases.jsonl")).unwrap();
-    std::fs::remove_dir_all(&root).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
     let with_instance = cases
         .lines()
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
         .filter(|c| c["fn"] == "clamp")
-        .filter(|c| c["args"][1]["$object"] == "Limits" && c.get("ok").is_some())
+        .filter(|c| c["args"][1]["$object"] == "Limits")
+        .inspect(|c| {
+            // Both classes have identical fields. A successful construction
+            // alone cannot establish that the function received the right one.
+            assert_eq!(c["args"][1]["$module"], "clip.models", "{c}");
+            assert!(c.get("ok").is_some(), "{c}");
+        })
         .count();
     assert!(
         with_instance >= 5,
