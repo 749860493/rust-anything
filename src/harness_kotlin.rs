@@ -167,6 +167,18 @@ fn compile(crate_dir: &Path, m: &Manifest, rust: bool) -> Result<Classpath> {
             );
         }
         kotlinc_args.extend(sources.iter().map(|p| p.clone().into_os_string()));
+        // Escape hatch for classpath edge cases the source filter cannot see, e.g. a
+        // non-Android file referencing an `internal` class that was filtered out
+        // (`-Xfriend-paths=<module classes dir>` grants access to its internals).
+        // Entries are separated by `;`.
+        if let Ok(extra) = std::env::var("RUST_ANYTHING_KOTLINC_ARGS") {
+            kotlinc_args.extend(
+                extra
+                    .split(';')
+                    .filter(|s| !s.is_empty())
+                    .map(OsString::from),
+            );
+        }
         // Windows caps a command line at 32,767 chars; a large repo's source list overflows
         // it. kotlinc reads `@file` argument files, where `\` is an escape, so paths are
         // written with `/`.
@@ -215,14 +227,45 @@ fn compile(crate_dir: &Path, m: &Manifest, rust: bool) -> Result<Classpath> {
         );
     }
     cp.extend(user.iter().cloned());
-    let mut javac = Command::new("javac");
-    javac.arg("-encoding").arg("UTF-8").arg("-nowarn");
+    let mut javac_args: Vec<OsString> = vec![
+        OsString::from("-encoding"),
+        OsString::from("UTF-8"),
+        OsString::from("-nowarn"),
+    ];
     if !cp.is_empty() {
-        javac
-            .arg("-cp")
-            .arg(std::env::join_paths(&cp).context("building Java classpath")?);
+        javac_args.push(OsString::from("-cp"));
+        javac_args.push(
+            std::env::join_paths(&cp)
+                .context("building Java classpath")?
+                .into(),
+        );
     }
-    javac.arg("-d").arg(&classes).args(&sources);
+    javac_args.push(OsString::from("-d"));
+    javac_args.push(classes.clone().into_os_string());
+    javac_args.extend(sources.iter().map(|p| p.clone().into_os_string()));
+    // Same Windows 32k command-line cap as kotlinc above: javac reads `@file` argument
+    // files too, where `\` is an escape, so paths are written with `/`.
+    let javac_arg_len: usize = javac_args.iter().map(|a| a.len() + 3).sum();
+    let mut javac = Command::new("javac");
+    if javac_arg_len > 28000 {
+        let argfile = work.join("javac-args.txt");
+        let mut text = String::new();
+        for arg in &javac_args {
+            let value = arg.to_string_lossy();
+            let value = if cfg!(windows) {
+                value.replace('\\', "/")
+            } else {
+                value.replace('\\', "\\\\")
+            };
+            text.push('"');
+            text.push_str(&value.replace('"', "\\\""));
+            text.push_str("\"\n");
+        }
+        std::fs::write(&argfile, text).context("writing javac argument file")?;
+        javac.arg(format!("@{}", argfile.display()));
+    } else {
+        javac.args(&javac_args);
+    }
     run(
         &mut javac,
         if rust {
@@ -269,31 +312,55 @@ fn driver_command(
     let work = crate_dir.join(WORK_DIR);
     let targets = work.join("targets.json");
     std::fs::write(&targets, crate::codegen_kotlin::targets(m).to_string())?;
-    let mut cmd = Command::new("java");
-    cmd.arg("-XX:-UsePerfData");
-    cmd.arg("-Dfile.encoding=UTF-8");
+    let mut java_args: Vec<OsString> = vec![
+        OsString::from("-XX:-UsePerfData"),
+        OsString::from("-Dfile.encoding=UTF-8"),
+    ];
     if m.messages {
-        cmd.arg("-Drust-anything.messages=true");
+        java_args.push(OsString::from("-Drust-anything.messages=true"));
     }
     if m.ignore_key_order {
-        cmd.arg("-Drust-anything.keyorder=sort");
+        java_args.push(OsString::from("-Drust-anything.keyorder=sort"));
     }
     if rust {
         let lib = crate::harness_c::built_library(crate_dir, m)?;
-        cmd.arg(format!(
+        java_args.push(OsString::from(format!(
             "-Drust-anything.lib.{}={}",
             m.lib_name(),
             lib.canonical()?.display()
-        ));
+        )));
     }
-    cmd.arg("-cp")
-        .arg(cp.value()?)
-        .arg("rustanything.RustAnythingDriver")
-        .arg(mode)
-        .arg(&targets)
-        .arg(cases)
-        .arg(out)
-        .arg(min_ms.to_string());
+    java_args.push(OsString::from("-cp"));
+    java_args.push(cp.value()?.into());
+    java_args.push(OsString::from("rustanything.RustAnythingDriver"));
+    java_args.push(OsString::from(mode));
+    java_args.push(targets.into_os_string());
+    java_args.push(cases.as_os_str().to_os_string());
+    java_args.push(out.as_os_str().to_os_string());
+    java_args.push(OsString::from(min_ms.to_string()));
+    let mut cmd = Command::new("java");
+    // Windows caps a command line at 32,767 chars; a wide CLASSPATH overflows it.
+    // `java @file` reads the same argument-file syntax as javac.
+    let java_arg_len: usize = java_args.iter().map(|a| a.len() + 3).sum();
+    if java_arg_len > 28000 {
+        let argfile = work.join("java-driver-args.txt");
+        let mut text = String::new();
+        for arg in &java_args {
+            let value = arg.to_string_lossy();
+            let value = if cfg!(windows) {
+                value.replace('\\', "/")
+            } else {
+                value.replace('\\', "\\\\")
+            };
+            text.push('"');
+            text.push_str(&value.replace('"', "\\\""));
+            text.push_str("\"\n");
+        }
+        std::fs::write(&argfile, text).context("writing java driver argument file")?;
+        cmd.arg(format!("@{}", argfile.display()));
+    } else {
+        cmd.args(&java_args);
+    }
     Ok(cmd)
 }
 
