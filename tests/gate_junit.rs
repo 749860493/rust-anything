@@ -4,8 +4,14 @@ use serde_json::{Value, json};
 use std::process::Output;
 
 fn convert(report: &str, extra: &[&str]) -> Output {
-    let dir = std::env::temp_dir().join(format!("gate-junit-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = (0..)
+        .map(|id| std::env::temp_dir().join(format!("gate-junit-{}-{id}", std::process::id())))
+        .find(|path| match std::fs::create_dir(path) {
+            Ok(()) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
+            Err(e) => panic!("creating test directory: {e}"),
+        })
+        .unwrap();
     std::fs::write(dir.join("gate.json"), report).unwrap();
     let out = common::cli()
         .current_dir(&dir)
