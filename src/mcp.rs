@@ -1931,17 +1931,17 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 Some(file) => {
                     anyhow::ensure!(
                         command.is_none(),
-                        "`pprof` imports a profile instead of running `command`; give one or the other"
+                        "`pprof` cannot be combined with `command`. Give one or the other."
                     );
                     // serve() owns the stdin lock for the whole JSON-RPC session.
                     anyhow::ensure!(
                         file != Path::new("-"),
-                        "MCP uses stdin for JSON-RPC. Give `pprof` a file path or use the CLI for stdin."
+                        "`pprof` must be a file path. MCP uses stdin for JSON-RPC. Use the CLI to import from stdin."
                     );
                     let metadata = file
                         .metadata()
                         .with_context(|| format!("reading {}", file.display()))?;
-                    anyhow::ensure!(metadata.is_file(), "`pprof` requires a regular file");
+                    anyhow::ensure!(metadata.is_file(), "`pprof` must be a regular file");
                     serde_json::to_value(crate::profile::pprof::import(
                         &root,
                         &file,
@@ -1953,7 +1953,7 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                     anyhow::ensure!(strip_prefix.is_none(), "`strip_prefix` needs `pprof`");
                     let command = command
                         .filter(|c| !c.is_empty())
-                        .context("missing `command`")?;
+                        .context("`command` must be a nonempty array when `pprof` is absent")?;
                     serde_json::to_value(crate::profile::profile(&root, &command, lang)?)?
                 }
             }
@@ -5170,6 +5170,10 @@ mod tests {
             json!({"root": root, "pprof": "-", "lang": "python"}),
         );
         assert_eq!(result["isError"], true, "{result}");
+        assert_eq!(
+            result["structuredContent"]["code"], "invalid_arguments",
+            "{result}"
+        );
         assert!(
             result["content"][0]["text"]
                 .as_str()
@@ -5214,13 +5218,25 @@ mod tests {
             json!({ "root": dir, "pprof": file, "command": ["python3", "calc.py"] }),
         );
         assert_eq!(both["isError"], true, "{both}");
+        assert_eq!(
+            both["structuredContent"]["code"], "invalid_arguments",
+            "{both}"
+        );
         let empty = tool_call(
             "profile",
             json!({ "root": dir, "pprof": file, "command": [] }),
         );
         assert_eq!(empty["isError"], true, "{empty}");
+        assert_eq!(
+            empty["structuredContent"]["code"], "invalid_arguments",
+            "{empty}"
+        );
         let directory = tool_call("profile", json!({ "root": dir, "pprof": dir }));
         assert_eq!(directory["isError"], true, "{directory}");
+        assert_eq!(
+            directory["structuredContent"]["code"], "invalid_arguments",
+            "{directory}"
+        );
         assert!(
             directory["content"][0]["text"]
                 .as_str()
@@ -5230,11 +5246,19 @@ mod tests {
         );
         let none = tool_call("profile", json!({ "root": dir }));
         assert_eq!(none["isError"], true, "{none}");
+        assert_eq!(
+            none["structuredContent"]["code"], "invalid_arguments",
+            "{none}"
+        );
         let prefix = tool_call(
             "profile",
             json!({ "root": dir, "command": ["python3", "calc.py"], "strip_prefix": "/app" }),
         );
         assert_eq!(prefix["isError"], true, "{prefix}");
+        assert_eq!(
+            prefix["structuredContent"]["code"], "invalid_arguments",
+            "{prefix}"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
