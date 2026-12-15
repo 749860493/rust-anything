@@ -186,6 +186,19 @@ fn java_command(program: &str, args: &[OsString]) -> Result<(Command, Option<Scr
 }
 
 fn java_argfile(cmd: &mut Command, args: &[OsString]) -> Result<Scratch> {
+    if cmd.get_program() == "javac" {
+        // -encoding only selects the source encoding. Set the compiler
+        // JVM's default charset before javac reads the UTF-8 argument file.
+        cmd.arg("-J-Dfile.encoding=UTF-8");
+    } else {
+        // The Windows java launcher decodes these bytes in its native code
+        // page, independently of -Dfile.encoding. Never guess at a path.
+        anyhow::ensure!(
+            args.iter().all(|arg| arg.as_encoded_bytes().is_ascii()),
+            "long Windows java commands need ASCII arguments: shorten CLASSPATH \
+             to avoid the argument file or use ASCII project and dependency paths"
+        );
+    }
     let dir = Scratch(crate::app::temp_dir("jvm-args")?);
     write_args(cmd, &dir.path().join("args.txt"), args.iter(), 0)?;
     Ok(dir)
@@ -584,13 +597,38 @@ mod tests {
     }
 
     #[test]
+    fn java_argfile_encoding_depends_on_the_tool() {
+        let args = ["-cp".into(), OsString::from(r"C:\dép\a b")];
+        let mut javac = Command::new("javac");
+        let dir = java_argfile(&mut javac, &args).unwrap();
+        let mut flags = javac.get_args();
+        assert_eq!(flags.next().unwrap(), "-J-Dfile.encoding=UTF-8");
+        assert!(flags.next().unwrap().as_encoded_bytes().starts_with(b"@"));
+        let text = std::fs::read_to_string(dir.path().join("args.txt")).unwrap();
+        assert_eq!(text.lines().nth(1), Some(r#""C:\\dép\\a b""#));
+
+        let mut java = Command::new("java");
+        let Err(error) = java_argfile(&mut java, &args) else {
+            panic!("java must not reinterpret a UTF-8 path in its native code page");
+        };
+        assert!(error.to_string().contains("shorten CLASSPATH"));
+        assert_eq!(java.get_args().count(), 0);
+        let (direct, guard) = java_command("java", &args).unwrap();
+        assert!(guard.is_none());
+        assert!(direct.get_args().eq(&args));
+    }
+
+    #[test]
     fn java_tools_spill_only_wide_windows_commands() {
         for program in ["java", "javac"] {
             let args = [OsString::from("-cp"), "x".repeat(30_000).into()];
             let (cmd, guard) = java_command(program, &args).unwrap();
             assert_eq!(guard.is_some(), cfg!(windows));
             if cfg!(windows) {
-                assert_eq!(cmd.get_args().count(), 1);
+                assert_eq!(
+                    cmd.get_args().count(),
+                    if program == "javac" { 2 } else { 1 }
+                );
             } else {
                 assert!(cmd.get_args().eq(&args));
             }

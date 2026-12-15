@@ -20,6 +20,6 @@ For Android, `rust-anything build <crate> --profile android` builds the same JNI
 
 Set `RUST_ANYTHING_KOTLINC_ARGS` to append options when compiling the original Kotlin sources. Use trusted options only. For example, `-Xjvm-default=all;-Xfriend-paths=C:\project files\build\classes` passes two arguments. Use absolute paths. Spaces stay inside each argument, empty entries are skipped and there is no shell quoting. Each semicolon separates arguments, so a literal semicolon cannot appear in an option.
 
-The harness uses argument files for long `kotlinc` invocations. On Windows it also uses them for long `java` and `javac` commands. Each entry must fit on one line and use UTF-8.
+The harness uses argument files for long `kotlinc` invocations. On Windows it also uses them for long `java` and `javac` commands. Each entry must fit on one line. The Kotlin compiler and `javac` read UTF-8. For long Windows `java` commands, use ASCII paths for projects and dependencies or shorten the classpath so the launcher can receive arguments directly.
 
 The full details are in [`docs/languages.md`](https://github.com/erkamyaman/rust-anything/blob/main/docs/languages.md) and [Types](https://github.com/erkamyaman/rust-anything/blob/main/docs/types.md#kotlin).
