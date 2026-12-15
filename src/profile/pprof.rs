@@ -447,6 +447,79 @@ pub fn import(
 }
 
 #[cfg(test)]
+pub(crate) fn fixture_bytes() -> Vec<u8> {
+    use prost::Message;
+    Profile {
+        types: vec![
+            ValueType { kind: 1, unit: 2 },
+            ValueType { kind: 3, unit: 4 },
+        ],
+        strings: [
+            "",
+            "samples",
+            "count",
+            "cpu",
+            "nanoseconds",
+            "run",
+            "step",
+            "/app/calc.py",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect(),
+        functions: vec![
+            Function {
+                id: 1,
+                name: 5,
+                filename: 7,
+                start: 1,
+            },
+            Function {
+                id: 2,
+                name: 6,
+                filename: 7,
+                start: 3,
+            },
+        ],
+        locations: vec![
+            Location {
+                id: 1,
+                lines: vec![
+                    Line {
+                        function: 2,
+                        line: 4,
+                    },
+                    Line {
+                        function: 1,
+                        line: 2,
+                    },
+                ],
+            },
+            Location {
+                id: 2,
+                lines: vec![],
+            },
+        ],
+        samples: vec![
+            Sample {
+                locations: vec![1],
+                values: vec![200, 3_000_000],
+            },
+            Sample {
+                locations: vec![2, 1],
+                values: vec![400, 1_000_000],
+            },
+            Sample {
+                locations: vec![2],
+                values: vec![10, 1_000_000],
+            },
+        ],
+        duration_nanos: 9_000_000,
+    }
+    .encode_to_vec()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Write;

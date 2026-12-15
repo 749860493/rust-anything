@@ -1143,12 +1143,14 @@ fn tool_schemas() -> Value {
         },
         {
             "name": "profile",
-            "description": "Run a real workload (a command: node or python3 script, `go test -bench`, java, ruby) under the language's profiler and rank the repository's hot functions by inclusive time, with their callers, call counts and advice: what to port together, and which loops to batch (`bridge` with `batch`). Compiled JavaScript whose script names a source map (`//# sourceMappingURL=`, tsc's `sourceMap`) is reported at the TypeScript source and line the map gives; `source_maps` lists each such script with its sources, why one could not be used, and sources edited since the build. Profile before porting: leaf functions called one at a time are slower in Rust.",
+            "description": "Run a real workload (a command: node or python3 script, `go test -bench`, java, ruby) under the language's profiler and rank the repository's hot functions by inclusive time, with their callers, call counts and advice: what to port together, and which loops to batch (`bridge` with `batch`). Compiled JavaScript whose script names a source map (`//# sourceMappingURL=`, tsc's `sourceMap`) is reported at the TypeScript source and line the map gives; `source_maps` lists each such script with its sources, why one could not be used, and sources edited since the build. With `pprof`, import a symbolized CPU profile exported by Pyroscope or Go (protobuf, optionally gzip) from a file instead of running a workload. Profile before porting: leaf functions called one at a time are slower in Rust.",
             "inputSchema": { "type": "object", "properties": {
                 "root": { "type": "string", "description": "Repository root." },
-                "command": { "type": "array", "items": { "type": "string" }, "description": "The workload, run in root: [\"node\", \"bench.mjs\"]." },
-                "lang": { "type": "string", "enum": ["ts", "python", "go", "java", "ruby"], "description": "Detected from the repository when omitted." },
-            }, "required": ["root", "command"] },
+                "command": { "type": "array", "items": { "type": "string" }, "description": "The workload, run in root: [\"node\", \"bench.mjs\"]. Required unless `pprof` is given." },
+                "lang": { "type": "string", "enum": ["ts", "python", "c", "go", "ruby", "java", "kotlin", "php", "csharp", "powershell", "swift"], "description": "Source language; detected from the repository when omitted. With `pprof`, any supported source language; without it, a workload only runs for ts, python, go, java and ruby." },
+                "pprof": { "type": "string", "description": "Import a symbolized pprof CPU profile exported by Pyroscope or Go (protobuf, optionally gzip) instead of running `command`. A file path: `-` (stdin) is for the CLI only, where stdin is not the JSON-RPC connection." },
+                "strip_prefix": { "type": "string", "description": "Map this profile source directory (for example `/app`) to the repository root. Only with `pprof`." },
+            }, "required": ["root"] },
         },
         {
             "name": "go",
@@ -1920,10 +1922,34 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             })?
         }
         "profile" => {
-            let command = strings("command")?;
-            anyhow::ensure!(!command.is_empty(), "missing `command`");
+            let root = path("root")?;
             let lang = lang_arg(args)?;
-            serde_json::to_value(crate::profile::profile(&path("root")?, &command, lang)?)?
+            let pprof = opt_path("pprof")?;
+            let strip_prefix = opt_path("strip_prefix")?;
+            let command = strings("command")?;
+            match pprof {
+                Some(file) => {
+                    anyhow::ensure!(
+                        file != Path::new("-"),
+                        "`pprof` must be a profile file path; `-` (stdin) is for the CLI, where stdin is not the JSON-RPC connection"
+                    );
+                    anyhow::ensure!(
+                        command.is_empty(),
+                        "`pprof` cannot be combined with `command`; give one or the other"
+                    );
+                    serde_json::to_value(crate::profile::pprof::import(
+                        &root,
+                        &file,
+                        lang,
+                        strip_prefix.as_deref(),
+                    )?)?
+                }
+                None => {
+                    anyhow::ensure!(strip_prefix.is_none(), "`strip_prefix` needs `pprof`");
+                    anyhow::ensure!(!command.is_empty(), "missing `command`");
+                    serde_json::to_value(crate::profile::profile(&root, &command, lang)?)?
+                }
+            }
         }
         "build" => {
             let crate_dir = path("crate")?;
@@ -5125,6 +5151,71 @@ mod tests {
         assert!(call("app_replay", &json!({ "repo": ".", "port": 70_000 })).is_err());
         assert!(call("app_record", &json!({ "repo": ".", "pace": -10 })).is_err());
         assert!(call("app_record", &json!({ "repo": ".", "ready_timeout": "30" })).is_err());
+    }
+
+    #[test]
+    fn the_profile_tool_imports_a_pprof_profile_like_the_cli() {
+        let scratch = crate::harness::Scratch(
+            std::env::temp_dir().join(format!("ra-mcp-pprof-{}", std::process::id())),
+        );
+        let dir = scratch.path().to_path_buf();
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("calc.py"),
+            "def run(x):\n    return step(x)\ndef step(x):\n    return x + 1\n",
+        )
+        .unwrap();
+        let file = dir.join("prod.pb");
+        std::fs::write(&file, crate::profile::pprof::fixture_bytes()).unwrap();
+        let result = tool_call(
+            "profile",
+            json!({ "root": dir, "pprof": file, "lang": "python", "strip_prefix": "/app" }),
+        );
+        assert_ne!(result["isError"], true, "{result}");
+        let content = &result["structuredContent"];
+        assert_eq!(
+            content["pprof"]["sample_type"], "cpu/nanoseconds",
+            "{content}"
+        );
+        assert_eq!(content["command"], json!([]), "{content}");
+        assert!(
+            content["hot"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|h| h["name"] == "run"),
+            "{content}"
+        );
+        // `-` is stdin: the MCP connection's own stdin, so it is refused here.
+        let stdin = tool_call(
+            "profile",
+            json!({ "root": dir, "pprof": "-", "lang": "python" }),
+        );
+        assert_eq!(stdin["isError"], true, "{stdin}");
+        assert!(
+            stdin["structuredContent"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("stdin")),
+            "{stdin}"
+        );
+        // `pprof` imports instead of running a command, so the two together are refused.
+        let both = tool_call(
+            "profile",
+            json!({ "root": dir, "pprof": file, "command": ["python3", "calc.py"] }),
+        );
+        assert_eq!(both["isError"], true, "{both}");
+        assert_eq!(
+            both["structuredContent"]["code"], "invalid_arguments",
+            "{both}"
+        );
+        let none = tool_call("profile", json!({ "root": dir }));
+        assert_eq!(none["isError"], true, "{none}");
+        let prefix = tool_call(
+            "profile",
+            json!({ "root": dir, "command": ["python3", "calc.py"], "strip_prefix": "/app" }),
+        );
+        assert_eq!(prefix["isError"], true, "{prefix}");
     }
 
     #[test]

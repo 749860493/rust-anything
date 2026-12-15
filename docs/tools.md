@@ -152,15 +152,17 @@ Runs the built port against recorded cases.
 
 Tool `profile` · CLI `rust-anything profile`
 
-Run a real workload (a command: node or python3 script, `go test -bench`, java, ruby) under the language's profiler and rank the repository's hot functions by inclusive time, with their callers, call counts and advice: what to port together, and which loops to batch (`bridge` with `batch`). Compiled JavaScript whose script names a source map (`//# sourceMappingURL=`, tsc's `sourceMap`) is reported at the TypeScript source and line the map gives; `source_maps` lists each such script with its sources, why one could not be used, and sources edited since the build. Profile before porting: leaf functions called one at a time are slower in Rust.
+Run a real workload (a command: node or python3 script, `go test -bench`, java, ruby) under the language's profiler and rank the repository's hot functions by inclusive time, with their callers, call counts and advice: what to port together, and which loops to batch (`bridge` with `batch`). Compiled JavaScript whose script names a source map (`//# sourceMappingURL=`, tsc's `sourceMap`) is reported at the TypeScript source and line the map gives; `source_maps` lists each such script with its sources, why one could not be used, and sources edited since the build. With `pprof`, import a symbolized CPU profile exported by Pyroscope or Go (protobuf, optionally gzip) from a file instead of running a workload. Profile before porting: leaf functions called one at a time are slower in Rust.
 
 Runs the original's code or commands.
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
 | `root` | string | yes | Repository root. |
-| `command` | string[] | yes | The workload, run in root: ["node", "bench.mjs"]. |
-| `lang` | string |  | Detected from the repository when omitted. |
+| `command` | string[] |  | The workload, run in root: ["node", "bench.mjs"]. Required unless `pprof` is given. |
+| `lang` | string |  | Source language; detected from the repository when omitted. With `pprof`, any supported source language; without it, a workload only runs for ts, python, go, java and ruby. |
+| `pprof` | string |  | Import a symbolized pprof CPU profile exported by Pyroscope or Go (protobuf, optionally gzip) instead of running `command`. A file path: `-` (stdin) is for the CLI only, where stdin is not the JSON-RPC connection. |
+| `strip_prefix` | string |  | Map this profile source directory (for example `/app`) to the repository root. Only with `pprof`. |
 
 ## Port the hot path end to end
 
