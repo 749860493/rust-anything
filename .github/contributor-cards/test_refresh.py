@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -52,6 +53,58 @@ class RefreshTests(unittest.TestCase):
         self.assertTrue(refresh.refresh(44))
         build.assert_not_called()
         publish.assert_not_called()
+
+
+
+class StaleRankTests(unittest.TestCase):
+    def test_detects_changed_rank_and_total_only(self):
+        with tempfile.TemporaryDirectory() as branch:
+            people = [{"login": "alice"}, {"login": "bob"}, {"login": "carol"}]
+            previous = {
+                "alice": {"rank": 1, "total": 3},
+                "bob": {"rank": 3, "total": 3},
+                "carol": {"rank": 3, "total": 2},
+            }
+            for login, stats in previous.items():
+                directory = os.path.join(branch, login)
+                os.makedirs(directory)
+                with open(os.path.join(directory, "stats.json"), "w", encoding="utf-8") as file:
+                    json.dump(stats, file)
+
+            with patch.object(refresh, "BRANCH", branch):
+                self.assertEqual(
+                    refresh.stale_rank_logins({"people": people}),
+                    ["bob", "carol"],
+                )
+
+    def test_missing_stats_are_rebuilt(self):
+        with tempfile.TemporaryDirectory() as branch:
+            with patch.object(refresh, "BRANCH", branch):
+                self.assertEqual(
+                    refresh.stale_rank_logins({"people": [{"login": "alice"}]}),
+                    ["alice"],
+                )
+
+    def test_excludes_current_pr_author(self):
+        with tempfile.TemporaryDirectory() as branch:
+            with patch.object(refresh, "BRANCH", branch):
+                self.assertEqual(
+                    refresh.stale_rank_logins(
+                        {"people": [{"login": "alice"}]},
+                        exclude={"alice"},
+                    ),
+                    [],
+                )
+
+    def test_ignores_bot_accounts(self):
+        with tempfile.TemporaryDirectory() as branch:
+            with patch.object(refresh, "BRANCH", branch):
+                self.assertEqual(
+                    refresh.stale_rank_logins(
+                        {"people": [{"login": "dependabot[bot]"}]}
+                    ),
+                    [],
+                )
 
 
 if __name__ == "__main__":

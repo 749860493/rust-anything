@@ -117,36 +117,85 @@ def load_with(login):
         time.sleep(60)
 
 
+def stale_rank_logins(data, exclude=()):
+    excluded = {login.lower() for login in exclude}
+    people = data["people"]
+    total = len(people)
+    stale = []
+
+    for rank, person in enumerate(people, start=1):
+        login = person["login"]
+        if login.lower() in excluded or skipped(login, owner_ok=True):
+            continue
+
+        path = os.path.join(BRANCH, login, "stats.json")
+        try:
+            with open(path, encoding="utf-8") as file:
+                previous = json.load(file)
+        except (OSError, ValueError):
+            stale.append(login)
+            continue
+
+        if not isinstance(previous, dict) or previous.get("rank") != rank or previous.get("total") != total:
+            stale.append(login)
+
+    return stale
+
+
 def refresh(pr):
     login = json.loads(run("gh", "pr", "view", str(pr), "-R", REPO, "--json", "author"))["author"]["login"]
     if skipped(login):
         print(f"skip {login}")
         return True
+
     data = load_with(login)
     if data is None:
         print(f"{login} not in the contributors list yet; GitHub can lag, rerun later")
         return False
+
     s = make.build(login, data)
     login = s["login"]
-    publish([login], f"Cards for {login} after #{pr}")
+
+    affected = []
+    for other in stale_rank_logins(data, exclude={login}):
+        rebuilt = make.build(other, data)
+        affected.append(rebuilt["login"])
+
+    targets = [login, *affected]
+    message = f"Cards for {login} after #{pr}"
+    if affected:
+        message += ", including changed contributor ranks"
+    publish(targets, message)
+
     d_id, found = comments()
-    c = found.get(login.lower())
+    author_comment = found.get(login.lower())
+
     if DRY:
-        print(f"DRY {login}: {s['tier']} #{s['rank']} lang={s['lang']} comment={c['url'] if c else 'new'}")
+        print(f"DRY {login}: {s['tier']} #{s['rank']} lang={s['lang']} comment={author_comment['url'] if author_comment else 'new'}")
         print(body(login))
-        print(thanks(login, s, c["url"] if c else "<new comment url>"))
+        for other in affected:
+            comment = found.get(other.lower())
+            print(f"DRY {other}: rank changed; comment={'existing' if comment else 'new'}")
+        print(thanks(login, s, author_comment["url"] if author_comment else "<new comment url>"))
         return True
-    url = discuss(login, d_id, c)
+
+    url = discuss(login, d_id, author_comment)
+    for other in affected:
+        discuss(other, d_id, found.get(other.lower()))
+
     posted = json.loads(run("gh", "pr", "view", str(pr), "-R", REPO, "--json", "comments"))["comments"]
     if any(THANKS in p["body"] for p in posted):
         print(f"#{pr} already has a thank-you comment")
     else:
         tmp = os.path.join(make.WORK, ".c.md")
-        with open(tmp, "w", encoding="UTF-8") as file:
+        with open(tmp, "w", encoding="utf-8") as file:
             file.write(thanks(login, s, url) + "\n")
         run("gh", "pr", "comment", str(pr), "-R", REPO, "-F", tmp)
         os.remove(tmp)
+
     print(f"{login}: {s['tier']} #{s['rank']} lang={s['lang']} {url}")
+    if affected:
+        print(f"Updated ranks for: {', '.join(affected)}")
     return True
 
 
