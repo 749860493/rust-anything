@@ -337,6 +337,195 @@ pub struct RecordOptions<'a> {
 /// The dataclasses a Python file can take: its own and its package's, so a type imported from
 /// a sibling module (`from .models import Limits`) is found too.
 fn python_types(root: &Path, file: &str) -> Vec<LocalType> {
+    /// The encoding a PEP 263 cookie names on one line, if it names one.
+    fn cookie(line: &[u8]) -> Option<&str> {
+        let mut start = 0;
+        while matches!(line.get(start).copied(), Some(b' ' | b'\t' | b'\x0c')) {
+            start += 1;
+        }
+        if line.get(start) != Some(&b'#') {
+            return None;
+        }
+        let comment = &line[start + 1..];
+        let mut at = 0;
+        while let Some(found) = comment[at..].windows(6).position(|w| w == b"coding") {
+            let after = &comment[at + found + 6..];
+            if matches!(after.first().copied(), Some(b':' | b'=')) {
+                let mut i = 1;
+                while matches!(after.get(i).copied(), Some(b' ' | b'\t')) {
+                    i += 1;
+                }
+                let label = i;
+                while after
+                    .get(i)
+                    .is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+                {
+                    i += 1;
+                }
+                if i > label {
+                    return std::str::from_utf8(&after[label..i]).ok();
+                }
+            }
+            at += found + 1;
+        }
+        None
+    }
+
+    /// Read Python source as its tokenizer does: UTF-8 unless a coding cookie on the
+    /// first two lines declares another encoding, and nothing for files Python rejects.
+    fn source(bytes: &[u8]) -> Option<String> {
+        let bom = bytes.starts_with(&[0xef, 0xbb, 0xbf]);
+        if !bom && (bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff])) {
+            return None;
+        }
+        let body = if bom { &bytes[3..] } else { bytes };
+        if body.contains(&0) {
+            return None;
+        }
+        // Python's tokenizer ends a physical line at LF, CRLF or a bare CR.
+        let mut lines: Vec<&[u8]> = Vec::new();
+        let mut at = 0;
+        while at <= body.len() && lines.len() < 2 {
+            let mut end = at;
+            while end < body.len() && body[end] != b'\n' && body[end] != b'\r' {
+                end += 1;
+            }
+            lines.push(&body[at..end]);
+            if end >= body.len() {
+                break;
+            }
+            at = end
+                + if body[end] == b'\r' && body.get(end + 1) == Some(&b'\n') {
+                    2
+                } else {
+                    1
+                };
+        }
+        let first = lines.first().copied().unwrap_or_default();
+        let mut i = 0;
+        while matches!(first.get(i).copied(), Some(b' ' | b'\t' | b'\x0c')) {
+            i += 1;
+        }
+        let blank = matches!(first.get(i).copied(), None | Some(b'#' | b'\r'));
+        let label = cookie(first)
+            .or_else(|| {
+                if blank {
+                    lines.get(1).and_then(|line| cookie(line))
+                } else {
+                    None
+                }
+            })
+            .unwrap_or("utf-8");
+        let lower = label.to_ascii_lowercase();
+        // Python's `get_normal_name`: the first 12 characters, `_` as `-`; `utf-8-*` is utf-8
+        // and `latin-1-*` / `iso-8859-1-*` / `iso-latin-1-*` is iso-8859-1.
+        let short: String = lower.chars().take(12).collect::<String>().replace('_', "-");
+        let lower = if short == "utf-8" || short.starts_with("utf-8-") {
+            "utf-8".to_string()
+        } else if matches!(short.as_str(), "latin-1" | "iso-8859-1" | "iso-latin-1")
+            || short.starts_with("latin-1-")
+            || short.starts_with("iso-8859-1-")
+            || short.starts_with("iso-latin-1-")
+        {
+            "iso-8859-1".to_string()
+        } else {
+            lower
+        };
+        if bom && lower != "utf-8" {
+            return None;
+        }
+        // Python's `codecs.normalize_encoding`: collapse each run of non-alphanumeric
+        // characters (a dot stays) into one `_`, dropping characters outside ASCII.
+        let mut folded = String::new();
+        let mut punct = false;
+        for c in lower.chars() {
+            if c.is_alphanumeric() || c == '.' {
+                if punct && !folded.is_empty() {
+                    folded.push('_');
+                }
+                if c.is_ascii() {
+                    folded.push(c);
+                }
+                punct = false;
+            } else {
+                punct = true;
+            }
+        }
+        let bare: String = folded
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect();
+        if bare.starts_with("utf16")
+            || bare.starts_with("utf32")
+            || bare.starts_with("ucs2")
+            || bare.starts_with("ucs4")
+        {
+            return None;
+        }
+        // WHATWG Big5 (encoding_rs's only Big5) is not Python's cp950/big5: `C6 BF` is せ in
+        // Python and 丶 in big5hkscs. Those labels are left unsupported rather than decoded
+        // into text Python never produced.
+        if folded == "big5"
+            || folded.starts_with("big5_")
+            || folded == "big5hkscs"
+            || folded == "cp950"
+            || folded == "ms950"
+        {
+            return None;
+        }
+        // Only the codecs whose decoding matches Python's exactly (`encodings.aliases` in the
+        // snake form Python normalises a label to): `encoding_rs` implements the WHATWG tables,
+        // which differ from Python's strict codecs — `C6 BF` is せ in cp950 and 丶 in WHATWG
+        // Big5, and `ED40` is illegal in Python's shift_jis but a character in encoding_rs.
+        // A label outside these falls back to the read this function always did: valid UTF-8 is
+        // taken, anything else is left unread.
+        let text = match folded.as_str() {
+            "utf_8" | "utf8" | "u8" | "utf" | "cp65001" | "utf8_ucs2" | "utf8_ucs4" => {
+                String::from_utf8(body.to_vec()).ok()
+            }
+            "latin_1" | "latin1" | "latin" | "l1" | "8859" | "cp819" | "csisolatin1" | "ibm819"
+            | "iso8859" | "iso8859_1" | "iso_8859_1" | "iso_8859_1_1987" | "iso_ir_100" => {
+                Some(body.iter().map(|&b| char::from(b)).collect())
+            }
+            "ascii" | "us_ascii" | "us" | "646" | "csascii" | "cp367" | "ibm367" | "iso646_us"
+            | "iso_ir_6" | "ansi_x3.4_1968" | "ansi_x3.4_1986" | "ansi_x3_4_1968"
+            | "iso_646.irv_1991" => {
+                if body.is_ascii() {
+                    String::from_utf8(body.to_vec()).ok()
+                } else {
+                    None
+                }
+            }
+            _ => {
+                // Python's codec lookup also tries the alias key with dots turned into
+                // underscores (`encodings.aliases`): `iso8859.1` finds `iso8859_1` -> latin-1.
+                // `latin.1` -> `latin_1` is not an alias key and stays unsupported.
+                let alias = folded.replace('.', "_");
+                match alias.as_str() {
+                    "cp65001" | "u8" | "utf" | "utf8" | "utf8_ucs2" | "utf8_ucs4" => {
+                        String::from_utf8(body.to_vec()).ok()
+                    }
+                    "8859" | "cp819" | "csisolatin1" | "ibm819" | "iso8859" | "iso8859_1"
+                    | "iso_8859_1" | "iso_8859_1_1987" | "iso_ir_100" | "l1" | "latin"
+                    | "latin1" => Some(body.iter().map(|&b| char::from(b)).collect()),
+                    "646" | "ansi_x3_4_1968" | "ansi_x3_4_1986" | "cp367" | "csascii"
+                    | "ibm367" | "iso646_us" | "iso_646.irv_1991" | "iso_ir_6" | "us"
+                    | "us_ascii" => {
+                        if body.is_ascii() {
+                            String::from_utf8(body.to_vec()).ok()
+                        } else {
+                            None
+                        }
+                    }
+                    _ => String::from_utf8(body.to_vec()).ok(),
+                }
+            }
+        };
+        // tree-sitter's Python grammar ends a line at LF only: a CR-only source parses as one
+        // comment line after its first line. Python itself treats CR as a line end, so normalize
+        // before the dataclass parser sees the text.
+        text.map(|text| text.replace("\r\n", "\n").replace('\r', "\n"))
+    }
     let dir = root.join(file).parent().map(Path::to_path_buf);
     let mut files = vec![root.join(file)];
     if let Some(dir) = dir
@@ -352,7 +541,8 @@ fn python_types(root: &Path, file: &str) -> Vec<LocalType> {
     }
     files
         .iter()
-        .filter_map(|p| std::fs::read_to_string(p).ok())
+        .filter_map(|p| std::fs::read(p).ok())
+        .filter_map(|bytes| source(&bytes))
         .flat_map(|text| crate::lang::python::dataclass_types(&text))
         .collect()
 }
@@ -7902,6 +8092,118 @@ assert(enc(o).count === 1 && reads === 4, 'answers still read getters')
             std::fs::read_to_string(&stale).unwrap(),
             "[{\"fn\":\"f\",\"args\":[1]}]"
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn python_types_reads_non_utf8_sources_python_can_run() {
+        let dir = crate::app::temp_dir("python-types-encoding").unwrap();
+        let path = dir.join("model.py");
+        std::fs::write(
+            &path,
+            b"# -*- coding: latin-1 -*-\nfrom dataclasses import dataclass\n\n@dataclass\nclass Caf\xe9:\n    name: str\n    price: float\n",
+        )
+        .unwrap();
+        let types = super::python_types(&dir, "model.py");
+        assert_eq!(types.len(), 1);
+        assert_eq!(types[0].name, "Café");
+        assert!(types[0].text.contains("name: string"), "{}", types[0].text);
+        assert!(types[0].text.contains("price: number"), "{}", types[0].text);
+        let cases = generate(&f(&[("row", "Café")]), 4, &types);
+        assert!(
+            cases
+                .iter()
+                .any(|case| case[0]["attrs"]["name"].is_string()),
+            "{cases:?}"
+        );
+
+        // Python rejects non-UTF-8 source without a cookie, so there is no type to read.
+        std::fs::write(
+            &path,
+            b"from dataclasses import dataclass\n\n@dataclass\nclass Caf\xe9:\n    name: str\n",
+        )
+        .unwrap();
+        assert!(super::python_types(&dir, "model.py").is_empty());
+
+        // A UTF-8 BOM and a conflicting cookie are a SyntaxError in Python.
+        std::fs::write(
+            &path,
+            b"\xef\xbb\xbf# coding: latin-1\nfrom dataclasses import dataclass\n\n@dataclass\nclass Caf\xe9:\n    name: str\n",
+        )
+        .unwrap();
+        assert!(super::python_types(&dir, "model.py").is_empty());
+
+        // A bare CR ends the first physical line too, so the cookie on the next line counts.
+        std::fs::write(
+            &path,
+            b"\r# coding: latin-1\nfrom dataclasses import dataclass\n\n@dataclass\nclass Caf\xe9:\n    name: str\n",
+        )
+        .unwrap();
+        assert_eq!(super::python_types(&dir, "model.py")[0].name, "Café");
+
+        // Python normalizes `utf-8-*` and `iso-8859-1-*` to their base encoding.
+        std::fs::write(
+            &path,
+            b"# coding: utf-8-unknown\nfrom dataclasses import dataclass\n\n@dataclass\nclass A:\n    x: int\n",
+        )
+        .unwrap();
+        assert_eq!(super::python_types(&dir, "model.py").len(), 1);
+
+        // Python accepts a CR-only file; the parser needs LF line ends to see the class.
+        std::fs::write(
+            &path,
+            b"# coding: latin-1\rfrom dataclasses import dataclass\r\r@dataclass\rclass Caf\xe9:\r    name: str\r",
+        )
+        .unwrap();
+        assert_eq!(super::python_types(&dir, "model.py")[0].name, "Café");
+
+        // WHATWG Big5 is not Python's cp950/big5 (C6 BF is せ in Python and 丶 in encoding_rs),
+        // so those bytes are not read through encoding_rs's table.
+        std::fs::write(
+            &path,
+            b"# coding: cp950\n# \xc6\xbf\nfrom dataclasses import dataclass\n\n@dataclass\nclass A:\n    x: int\n",
+        )
+        .unwrap();
+        assert!(super::python_types(&dir, "model.py").is_empty());
+
+        // Python also checks alias keys with dots as underscores: `iso8859.1` is `iso8859_1`.
+        std::fs::write(
+            &path,
+            b"# coding: iso8859.1\nfrom dataclasses import dataclass\n\n@dataclass\nclass Caf\xe9:\n    name: str\n",
+        )
+        .unwrap();
+        assert_eq!(super::python_types(&dir, "model.py")[0].name, "Café");
+
+        // Python's codec lookup accepts repeated separators: `latin--1` collapses to `latin_1`.
+        std::fs::write(
+            &path,
+            b"# coding: latin--1\nfrom dataclasses import dataclass\n\n@dataclass\nclass Caf\xe9:\n    name: str\n",
+        )
+        .unwrap();
+        assert_eq!(super::python_types(&dir, "model.py")[0].name, "Café");
+
+        // Python's codec lookup rejects `latin.1`; the label must not be squeezed into `latin1`.
+        std::fs::write(
+            &path,
+            b"# coding: latin.1\nfrom dataclasses import dataclass\n\n@dataclass\nclass Caf\xe9:\n    name: str\n",
+        )
+        .unwrap();
+        assert!(super::python_types(&dir, "model.py").is_empty());
+
+        // A codec Python rejects the bytes of (`ED40` in shift_jis) is not read through
+        // encoding_rs's WHATWG table; an ASCII file with the same cookie still reads as before.
+        std::fs::write(
+            &path,
+            b"# coding: shift_jis\n# \xed\x40\nfrom dataclasses import dataclass\n\n@dataclass\nclass A:\n    x: int\n",
+        )
+        .unwrap();
+        assert!(super::python_types(&dir, "model.py").is_empty());
+        std::fs::write(
+            &path,
+            b"# coding: shift_jis\nfrom dataclasses import dataclass\n\n@dataclass\nclass A:\n    x: int\n",
+        )
+        .unwrap();
+        assert_eq!(super::python_types(&dir, "model.py").len(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
