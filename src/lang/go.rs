@@ -1542,6 +1542,11 @@ impl<'a> GoWrites<'a> {
             "slice_expression" | "selector_expression" => {
                 value(expr.child_by_field_name("operand")?)
             }
+            "type_conversion_expression"
+                if expr.child_by_field_name("type")?.kind() == "interface_type" =>
+            {
+                value(expr.child_by_field_name("operand")?)
+            }
             "literal_element" | "parenthesized_expression" | "variadic_argument" => {
                 value(expr.named_child(0)?)
             }
@@ -1557,6 +1562,8 @@ impl<'a> GoWrites<'a> {
                 let first = args.first().copied().and_then(value);
                 match self.call(expr)?.as_str() {
                     "make" => Some(Detached),
+                    // Boxing a slice or map for a type switch shares its backing storage.
+                    "any" => first,
                     "sort.IntSlice" | "sort.StringSlice" | "sort.Float64Slice" | "sort.Reverse" => {
                         first
                     }
@@ -1643,7 +1650,8 @@ impl<'a> GoWrites<'a> {
             .map(go_items)
             .unwrap_or_else(|| n.children_by_field_name("name", &mut n.walk()).collect());
         let range = n.kind() == "range_clause";
-        let declaration = if range {
+        let receive = n.kind() == "receive_statement";
+        let declaration = if range || receive {
             n.children(&mut n.walk()).any(|op| op.kind() == ":=")
         } else {
             n.kind() != "assignment_statement"
@@ -1651,7 +1659,11 @@ impl<'a> GoWrites<'a> {
         let right = n
             .child_by_field_name("right")
             .or_else(|| n.child_by_field_name("value"));
-        let rhs = if range {
+        let rhs = if receive {
+            // The channel expression is not the received value. A new := name
+            // starts detached in this arm. For =, retain a possible alias.
+            Vec::new()
+        } else if range {
             vec![
                 Some(Alias::Detached),
                 right
@@ -1705,6 +1717,22 @@ impl<'a> GoWrites<'a> {
         );
         if scope {
             self.scopes.push(HashMap::new());
+        }
+        // A type-switch guard declares a separate variable in each clause,
+        // including default. Resolve its value before shadowing the outer name.
+        if matches!(n.kind(), "type_case" | "default_case")
+            && let Some(guard) = n.parent().filter(|p| p.kind() == "type_switch_statement")
+            && let Some(alias) = guard.child_by_field_name("alias")
+        {
+            let value = guard
+                .child_by_field_name("value")
+                .and_then(|v| self.value(v, 0));
+            for id in go_items(alias)
+                .into_iter()
+                .filter(|id| id.kind() == "identifier")
+            {
+                self.bind(text(id, self.source), true, value);
+            }
         }
         let result = self.step(n, depth + 1);
         if scope {
@@ -1858,6 +1886,7 @@ impl<'a> GoWrites<'a> {
             "continue_statement" => Continue,
             "fallthrough_statement" => Fallthrough,
             "range_clause"
+            | "receive_statement"
             | "short_var_declaration"
             | "assignment_statement"
             | "var_spec"
@@ -2784,6 +2813,43 @@ func Exits(m []int, n int) { switch n { case 0: return; default: return }; clear
         }
         for f in &out[5..] {
             assert!(f.mutates.is_empty(), "{}", f.name);
+        }
+    }
+
+    #[test]
+    fn type_switch_and_select_declarations_shadow_only_inside_the_arm() {
+        let source = r#"package demo
+func TypeShadow(m []int) { var x any = []int{3}; switch m := x.(type) { case []int: clear(m) } }
+func RecvShadow(m []int) { c := make(chan []int, 1); c <- []int{3}; select { case m := <-c: clear(m) } }
+func Nested(m [][]int) { c := make(chan [][]int); select { case m, ok := <-c: if ok { clear(m[0]) }; default: } }
+func TypeAfter(m []int) { var x any; switch m := x.(type) { default: m = nil; _ = m }; clear(m) }
+func RecvAfter(m []int) { c := make(chan []int, 1); c <- nil; select { case m := <-c: m = nil; _ = m }; clear(m) }
+func RecvSibling(m []int) { c := make(chan []int); select { case m := <-c: clear(m); default: clear(m) } }
+"#;
+        let out = exports("x.go", source);
+        assert_eq!(out.len(), 6);
+        for f in &out[..3] {
+            assert!(f.mutates.is_empty(), "{}", f.name);
+            assert_eq!(f.blocker, None, "{}", f.name);
+        }
+        for f in &out[3..] {
+            assert_eq!(f.mutates, ["m"], "{}", f.name);
+        }
+    }
+
+    #[test]
+    fn type_switch_and_receive_keep_real_parameter_writes() {
+        let source = r#"package demo
+func Bound(m []int) { var x any = m; switch m := x.(type) { case []int: clear(m) } }
+func Guard(m []int) { switch m := any(m).(type) { case []int: clear(m) } }
+func Boxed(m []int) { switch a := interface{}(m).(type) { case []int: clear(a) } }
+func Rebound(m []int) { saved := m; c := make(chan []int, 1); c <- nil; select { case m := <-c: m = saved; clear(m) } }
+func Indexed(m []int) { c := make(chan int, 1); c <- 3; select { case m[0] = <-c: } }
+"#;
+        let out = exports("x.go", source);
+        assert_eq!(out.len(), 5);
+        for f in out {
+            assert_eq!(f.mutates, ["m"], "{}", f.name);
         }
     }
 
