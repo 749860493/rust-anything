@@ -2,6 +2,7 @@ import type { Messages } from '../../lib/messages/en'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { SearchIcon, CloseIcon } from './icons'
+import { securityChecks } from '../../lib/proSecurity'
 import { proSkills } from '../../lib/proSkills'
 import { withLocale } from '../../lib/locales'
 
@@ -41,9 +42,10 @@ function loadIndex(locale: string) {
           {
             href: '/pro#security',
             title: 'Pro Security checks',
-            description: 'Access control, session expiry, replay protection and log redaction',
+            description: 'Local checks for permissions, private data, request handling and release files',
             headings: [],
-            body: 'permissions revocation duplicate event sensitive logs security_list security_get',
+            body: 'permissions revocation duplicate event sensitive logs security_list security_get ' +
+              securityChecks.map(c => c.name + ' ' + c.id).join(' '),
           },
           ...proSkills.map((skill) => ({
             href: '/pro#' + skill.id,

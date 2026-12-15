@@ -141,5 +141,12 @@ body {
 #security .security-result { display: none; }
 #security:has(#demo-access-policy:checked) #result-access-policy,
 #security:has(#demo-session-revocation:checked) #result-session-revocation,
+#security:has(#demo-cookie-policy:checked) #result-cookie-policy,
+#security:has(#demo-origin-policy:checked) #result-origin-policy,
+#security:has(#demo-cache-isolation:checked) #result-cache-isolation,
+#security:has(#demo-data-erasure:checked) #result-data-erasure,
 #security:has(#demo-event-replay:checked) #result-event-replay,
-#security:has(#demo-log-redaction:checked) #result-log-redaction { display: block; }
+#security:has(#demo-rate-limits:checked) #result-rate-limits,
+#security:has(#demo-log-redaction:checked) #result-log-redaction,
+#security:has(#demo-audit-trail:checked) #result-audit-trail,
+#security:has(#demo-release-integrity:checked) #result-release-integrity { display: block; }

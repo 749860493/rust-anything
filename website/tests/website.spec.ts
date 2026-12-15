@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { createRequire } from 'node:module'
+import { securityChecks } from '../lib/proSecurity'
 import { CHECKOUT_URL, LAUNCH, PRO, TEAM_SEAT } from '../lib/pro'
 
 declare const axe: typeof import('axe-core')
@@ -462,16 +463,16 @@ for (const width of [320, 1280]) {
     const page = await browser.newPage({ javaScriptEnabled: false, viewport: { width, height: 850 }, baseURL })
     try {
       await page.goto('/pro')
-      await page.getByRole('link', { name: '4 local security checks' }).click()
-      const section = page.getByRole('region', { name: 'Security checks' })
+      await page.getByRole('link', { name: '11 local security checks' }).click()
+      const section = page.getByRole('region', { name: '11 security checks' })
       await expect(section).toBeInViewport()
       await expect(section.locator('article:visible')).toHaveCount(1)
       await expect(section.locator('tbody tr:visible').last().locator('td')).toHaveText(['0', '1', '0'])
       await expect(page.locator('#skills #security')).toHaveCount(0)
       const choices = section.getByRole('radio')
-      await expect(choices).toHaveCount(4)
+      await expect(choices).toHaveCount(11)
       await choices.first().focus()
-      for (const name of ['session-revocation', 'event-replay', 'log-redaction', 'access-policy']) {
+      for (const { id: name } of [...securityChecks.slice(1), securityChecks[0]]) {
         await page.keyboard.press('ArrowRight')
         const result = section.locator('#result-' + name)
         await expect(result).toBeVisible()
@@ -489,3 +490,24 @@ for (const width of [320, 1280]) {
     }
   })
 }
+
+test('each Security example offers a readable and copyable prompt for the selected check', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: async (value: string) => { document.body.dataset.copied = value } },
+    })
+  })
+  await page.goto('/pro#security')
+  const panel = page.locator('[data-hydrated="true"] #security')
+  for (const { id } of securityChecks) {
+    await panel.locator('label').filter({ has: page.locator('#demo-' + id) }).click()
+    const example = panel.locator('#result-' + id)
+    await example.getByText('View agent prompt').click()
+    const text = await example.locator('details p').innerText()
+    expect(text).toContain('security_list')
+    expect(text).toContain('security_get')
+    expect(text).toContain(JSON.stringify({ name: id, manifest: true }))
+    await example.getByRole('button', { name: 'Copy prompt' }).click()
+    await expect(page.locator('body')).toHaveAttribute('data-copied', text)
+  }
+})

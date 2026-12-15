@@ -1,3 +1,4 @@
+import { securityChecks } from '../../lib/proSecurity'
 import { proSkills } from '../../lib/proSkills'
 import { CHECKOUT_URL, LAUNCH, PRO, TEAM_SEAT, annualSaving } from '../../lib/pro'
 import { CheckIcon } from '../site/icons'
@@ -80,7 +81,7 @@ export default function Pricing() {
             <Rate rate={PRO} />
             <Benefits items={[
               'One developer license for hosted MCP',
-              '4 local security checks',
+              `${securityChecks.length} local security checks`,
               `All ${proSkills.length} migration skills`,
               'Unlimited crate lookups and porting recipes',
               'Claude Code, Codex, Cursor and VS Code',

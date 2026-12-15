@@ -1,3 +1,4 @@
+import { securityChecks } from '../../lib/proSecurity'
 import { proSkills } from '../../lib/proSkills'
 import Navbar from '../../components/site/Navbar' with { island: 'load' }
 import WaitlistForm from '../../components/pro/WaitlistForm' with { island: 'visible' }
@@ -5,7 +6,7 @@ import Pricing from '../../components/pro/Pricing' with { island: 'load' }
 import { PORTAL_URL } from '../../lib/pro'
 import LookupDemo from '../../components/pro/LookupDemo'
 import CheckoutExample from '../../components/pro/CheckoutExample'
-import SecurityChecks from '../../components/pro/SecurityChecks'
+import SecurityChecks from '../../components/pro/SecurityChecks' with { island: 'load' }
 import SkillCatalog from '../../components/pro/SkillCatalog'
 import Faq from '../../components/pro/Faq'
 import Footer from '../../components/site/Footer'
@@ -28,7 +29,7 @@ export default function Pro() {
             Catch behavior changes in a Rust rewrite
           </h1>
           <p className="mt-3 mb-6 max-w-3xl text-base leading-relaxed text-muted sm:mb-8 sm:text-lg">
-            Rust Anything Pro includes <a href="#security" className={link}>4 local security checks</a> and{' '}
+            Rust Anything Pro includes <a href="#security" className={link}>{securityChecks.length} local security checks</a> and{' '}
             <a href="#skills" className={link}>{proSkills.length} migration skills</a>.
           </p>
           <Pricing />

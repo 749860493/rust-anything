@@ -1,4 +1,5 @@
 import { defineHandler } from 'void'
+import { securityChecks } from '../lib/proSecurity'
 import { proSkills, skillGroups } from '../lib/proSkills'
 
 const BODY = `# Rust Anything
@@ -46,7 +47,9 @@ Install Rust Anything (npm i -g rust-anything, or cargo install rust-anything) a
 
 Before reporting a speedup, check the backend calls and their effects, then compare the raw samples against the baseline.
 
-[Pro Security](https://rustanything.ai/pro#security) provides separate local checks for access control, session revocation, duplicate event handling and log redaction. Use security_list to choose a check and security_get for its manifest and files. [Run Security locally](https://rustanything.ai/pro/setup#security-checks) with synthetic fixtures. Keep captures and credentials out of prompts.
+[Pro Security](https://rustanything.ai/pro#security) provides ${securityChecks.length} separate local checks covering access, sessions, browser policy, private data, event handling and release files. Use security_list to choose a check and security_get for its manifest and files. [Run Security locally](https://rustanything.ai/pro/setup#security-checks) with synthetic fixtures. Keep captures and credentials out of prompts.
+
+${securityChecks.map(c => '- ' + c.id + ' · ' + c.name).join('\n')}
 
 [Configure the MCP client](https://rustanything.ai/pro/setup) locally and keep the license key out of chat.
 

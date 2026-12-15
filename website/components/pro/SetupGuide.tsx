@@ -1,9 +1,10 @@
 import { MCP_URL, PORTAL_URL } from '../../lib/pro'
+import { securityPrompt } from '../../lib/proSecurity'
 import CopyButton from './CopyButton'
 
 const NAME = 'rust-anything-pro'
 const CHECK = `Use ${NAME} to call crate_lookup for the npm package express. Show the tool result.`
-const SECURITY = `Use ${NAME} to call security_list. Fetch the access-policy manifest with security_get using {"name":"access-policy","manifest":true}. Show the files and wait before saving or running anything.`
+const SECURITY = securityPrompt('access-policy')
 const SKILLS = `Use ${NAME} to call skills_list. Show the available skills, then fetch the migration-review manifest with skill_get. Do not write files or run commands yet.`
 const ENV = 'RUST_ANYTHING_PRO_KEY'
 const ENV_NOTE = `Set ${ENV} to your key in the environment that starts the client. Restart the client from that environment. Keep the key out of shell history and project files.`
