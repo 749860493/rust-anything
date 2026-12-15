@@ -1541,10 +1541,15 @@ impl<'a> GoWrites<'a> {
             "slice_expression" | "selector_expression" => {
                 value(expr.child_by_field_name("operand")?)
             }
-            "type_conversion_expression"
-                if expr.child_by_field_name("type")?.kind() == "interface_type" =>
-            {
-                value(expr.child_by_field_name("operand")?)
+            "type_conversion_expression" => {
+                let operand = value(expr.child_by_field_name("operand")?)?;
+                match expr.child_by_field_name("type")?.kind() {
+                    "slice_type" | "map_type" | "interface_type" => Some(operand),
+                    // Conversion to an array copies the slots, not the rows.
+                    "array_type" if self.element(operand) == Direct => Some(Elements),
+                    "array_type" => Some(Detached),
+                    _ => None,
+                }
             }
             "literal_element" | "parenthesized_expression" | "variadic_argument" => {
                 value(expr.named_child(0)?)
@@ -1643,7 +1648,7 @@ impl<'a> GoWrites<'a> {
         false
     }
 
-    fn assign(&mut self, n: Node) -> bool {
+    fn assign(&mut self, n: Node, range_row: Option<Alias>) -> bool {
         let lhs = n
             .child_by_field_name("left")
             .map(go_items)
@@ -1663,12 +1668,7 @@ impl<'a> GoWrites<'a> {
             // starts detached in this arm. For =, retain a possible alias.
             Vec::new()
         } else if range {
-            vec![
-                Some(Alias::Detached),
-                right
-                    .and_then(|r| self.value(r, 0))
-                    .map(|a| self.element(a)),
-            ]
+            vec![Some(Alias::Detached), range_row]
         } else {
             right
                 .map(go_items)
@@ -1954,9 +1954,26 @@ impl<'a> GoWrites<'a> {
             if init.is_some_and(|v| self.visit(v, depth) == Write) {
                 return Write;
             }
+            // A range loop evaluates its source once, before binding keys and
+            // values. Rebinding the source in the body doesn't change that copy.
+            let range = clause.filter(|c| c.kind() == "range_clause");
+            let source = range.and_then(|c| c.child_by_field_name("right"));
+            if source.is_some_and(|v| self.visit(v, depth) == Write) {
+                return Write;
+            }
+            let row = source
+                .and_then(|v| self.value(v, 0))
+                .map(|a| self.element(a));
             loop {
                 let mut head = self.scopes.clone();
-                if test.is_some_and(|v| self.visit(v, depth) == Write) {
+                if let Some(range) = range {
+                    let left = range.child_by_field_name("left");
+                    if left.is_some_and(|v| self.visit(v, depth) == Write)
+                        || self.assign(range, row)
+                    {
+                        return Write;
+                    }
+                } else if test.is_some_and(|v| self.visit(v, depth) == Write) {
                     return Write;
                 }
                 let flow = self.visit(body, depth);
@@ -1994,14 +2011,13 @@ impl<'a> GoWrites<'a> {
             "return_statement" => Return,
             "break_statement" | "continue_statement" | "goto_statement" => self.jump(n),
             "fallthrough_statement" => Fallthrough,
-            "range_clause"
-            | "receive_statement"
+            "receive_statement"
             | "short_var_declaration"
             | "assignment_statement"
             | "var_spec"
             | "parameter_declaration"
             | "variadic_parameter_declaration"
-                if self.assign(n) =>
+                if self.assign(n, None) =>
             {
                 Write
             }
@@ -2023,11 +2039,12 @@ fn container_write(
     imports: &HashMap<String, String>,
     package_names: &HashSet<String>,
     nested: bool,
+    seed: Alias,
 ) -> bool {
     let Some(body) = node.child_by_field_name("body") else {
         return false;
     };
-    let mut params = HashMap::from([(param, Alias::Direct)]);
+    let mut params = HashMap::from([(param, seed)]);
     for list in ["parameters", "result"]
         .into_iter()
         .filter_map(|k| node.child_by_field_name(k))
@@ -2214,10 +2231,34 @@ fn exports_in(path: &str, source: &str, root: Node, context: &Declarations) -> V
         let prints = observed.prints;
         let mut mutates = Vec::new();
         for p in &params {
-            let nested = p.ts_type.matches("[]").count() + p.ts_type.matches("Record<").count() > 1;
+            let shared_slots = containers.contains(&p.name.as_str());
+            // Defined arrays may have no wire type at all. Resolve their
+            // underlying item before deciding whether a row can be shared.
+            let array_rows = !shared_slots
+                && p.native_type.as_deref().is_some_and(|ty| {
+                    super::resolve_type_aliases(ty, &context.wire).is_ok_and(|r| {
+                        crate::codegen_go::fixed_array(&r.text)
+                            .is_some_and(|(_, item)| shared(item.trim()))
+                    })
+                });
+            let nested = array_rows
+                || p.ts_type.matches("[]").count() + p.ts_type.matches("Record<").count() > 1;
+            let seed = if array_rows {
+                Alias::Elements
+            } else {
+                Alias::Direct
+            };
             if observed.mutates.contains(&p.name)
-                || ((nested || containers.contains(&p.name.as_str()))
-                    && container_write(node, source, &p.name, &imports, &context.names, nested))
+                || ((nested || shared_slots)
+                    && container_write(
+                        node,
+                        source,
+                        &p.name,
+                        &imports,
+                        &context.names,
+                        nested,
+                        seed,
+                    ))
             {
                 mutates.push(p.name.clone());
                 // Copy-back cannot preserve aliases of nested containers.
@@ -3165,6 +3206,41 @@ func Named(m map[string]int) (clear func(map[string]int)) { clear = func(map[str
         let out = exports("x.go", source);
         assert_eq!(out[0].mutates, ["m"]);
         assert!(out[1].mutates.is_empty());
+    }
+
+    #[test]
+    fn slice_conversions_preserve_storage_and_array_copies_only_share_inner_rows() {
+        let source = r#"package demo
+type Grid [1][]int
+func Restore(m []int) { saved := m; m = []int{0}; m = []int(saved); m[0] = 7 }
+func Outer(m [1][]int) { m[0] = nil }
+func Inner(m [1][]int) { m[0][0]++ }
+func NamedOuter(m Grid) { m[0] = nil }
+func NamedInner(m Grid) { m[0][0]++ }
+func ConvertedOuter(m [][]int) { a := [1][]int(m); a[0] = nil }
+func ConvertedInner(m [][]int) { a := [1][]int(m); a[0][0]++ }
+"#;
+        let out = exports("x.go", source);
+        assert_eq!(out.len(), 7);
+        for (i, f) in out.iter().enumerate() {
+            assert_eq!(!f.mutates.is_empty(), i % 2 == 0, "{}", f.name);
+        }
+    }
+
+    #[test]
+    fn range_keeps_the_original_rows_despite_source_rebinding() {
+        let source = r#"package demo
+func Private(m [][]int) { q := [][]int{{1}, {2}}; for _, row := range q { clear(row); q = m } }
+func Shared(m [][]int) { q := m; for _, row := range q { clear(row); q = nil } }
+func Captured(m []int) { f := func(){m = nil}; _ = f; m[0] = 7 }
+func JumpOver(m []int) { goto L; m = nil; L: m[0] = 7 }
+"#;
+        let out = exports("x.go", source);
+        assert_eq!(out.len(), 4);
+        assert!(out[0].mutates.is_empty());
+        for f in &out[1..] {
+            assert_eq!(f.mutates, ["m"], "{}", f.name);
+        }
     }
 
     #[test]
