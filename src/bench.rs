@@ -285,15 +285,17 @@ fn generate(
             .iter()
             .filter(|c| c.get("class").is_none() && c["fn"].as_str() == Some(row.name.as_str()))
         {
-            let Some(args) = crate::batch_check::extract_case_args(case, f, export) else {
+            let Some(args) =
+                crate::batch_check::extract_case_args(case, f, export, manifest.language)
+            else {
                 written = false;
                 break;
             };
             let mut parts = Vec::new();
-            for (value, (ty, _)) in args.iter().zip(&types) {
+            for (arg, (ty, _)) in args.iter().zip(&types) {
                 let escapes =
                     crate::batch_check::escapes_for(manifest.language, api.uses_json_value, ty);
-                match crate::batch_check::rust_expr_with(value, ty, escapes, &mut serde_here) {
+                match crate::batch_check::rust_expr_with(arg.port, ty, escapes, &mut serde_here) {
                     Some((expr, _)) => parts.push(expr),
                     None => {
                         written = false;

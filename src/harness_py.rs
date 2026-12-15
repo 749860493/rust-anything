@@ -456,7 +456,7 @@ def marker_shaped(keys):
     return (len(keys) == 1 and keys[0] in MARKERS) or frozenset(keys) in MARKER_PAIRS
 
 
-def enc(v, stack=()):
+def enc(v, stack=(), qualify=False):
     if v is None or isinstance(v, bool):
         return v
     if isinstance(v, str):
@@ -488,24 +488,27 @@ def enc(v, stack=()):
         return {"$cycle": True}
     stack = stack + (v,)
     if isinstance(v, list):
-        return [enc(x, stack) for x in v]
+        return [enc(x, stack, qualify) for x in v]
     if isinstance(v, tuple):
-        return {"$tuple": [enc(x, stack) for x in v]}
+        return {"$tuple": [enc(x, stack, qualify) for x in v]}
     if isinstance(v, (set, frozenset)):
-        return {"$set": sorted((enc(x, stack) for x in v), key=json.dumps)}
+        return {"$set": sorted((enc(x, stack, qualify) for x in v), key=json.dumps)}
     if isinstance(v, (bytes, bytearray, memoryview)):
         return {"$bytes": list(bytes(v))}
     if isinstance(v, dict):
-        keys = [enc(k, stack) for k in v]
+        keys = [enc(k, stack, qualify) for k in v]
         if all(isinstance(k, str) for k in keys):
-            plain = {k: enc(x, stack) for k, x in zip(keys, v.values())}
+            plain = {k: enc(x, stack, qualify) for k, x in zip(keys, v.values())}
             return {"$object": plain} if marker_shaped(keys) else plain
-        return {"$dict": [[k, enc(x, stack)] for k, x in zip(keys, v.values())]}
+        return {"$dict": [[k, enc(x, stack, qualify)] for k, x in zip(keys, v.values())]}
     by_value = standard_value(v, stack)
     if by_value is not None:
         return by_value
     if hasattr(v, "__dict__"):
-        return {"$object": type(v).__name__, "attrs": enc(vars(v), stack)}
+        name = type(v).__name__
+        if qualify:
+            name = {"$module": type(v).__module__, "name": name}
+        return {"$object": name, "attrs": enc(vars(v), stack, qualify)}
     # Anything else by its `repr`, unless that holds an address (it would differ on every run).
     try:
         text = repr(v)
@@ -567,9 +570,12 @@ def standard_value(v, stack):
 NATIVE_REPLAY = False
 
 
-def dec(v, hashable=False):
+def dec(v, hashable=False, initialized=False):
+    def child(value, key=False):
+        return dec(value, key, initialized)
+
     if isinstance(v, list):
-        return [dec(x) for x in v]
+        return [child(x) for x in v]
     if not isinstance(v, dict):
         return v
     if len(v) == 1:
@@ -583,9 +589,9 @@ def dec(v, hashable=False):
         if key == "$int":
             return int(inner)
         if key == "$tuple":
-            return tuple(dec(x, hashable) for x in inner)
+            return tuple(child(x, hashable) for x in inner)
         if key == "$set":
-            items = (dec(x, True) for x in inner)
+            items = (child(x, True) for x in inner)
             return frozenset(items) if hashable else set(items)
         if key == "$bytes":
             return bytes(inner)
@@ -594,9 +600,9 @@ def dec(v, hashable=False):
                 return pathlib.Path(os.fsdecode(bytes(inner["$bytes"])))
             return pathlib.Path(inner)
         if key == "$dict":
-            return {dec(k, True): dec(x) for k, x in inner}
+            return {child(k, True): child(x) for k, x in inner}
         if key == "$object" and isinstance(inner, dict):
-            return {k: dec(x) for k, x in inner.items()}
+            return {k: child(x) for k, x in inner.items()}
         if key == "$utf16" and isinstance(inner, list) and all(isinstance(u, int) and not isinstance(u, bool) and 0 <= u <= 0xFFFF for u in inner):
             return b"".join(u.to_bytes(2, "little") for u in inner).decode("utf-16-le", "surrogatepass")
         if key == "$codepoints" and isinstance(inner, list) and all(isinstance(c, int) and not isinstance(c, bool) and 0 <= c <= 0x10FFFF for c in inner):
@@ -609,8 +615,10 @@ def dec(v, hashable=False):
                 and isinstance(name["$module"], str)):
             name, module = name["name"], name["$module"]
         if not isinstance(name, str):
-            return {k: dec(x) for k, x in v.items()}
-        cls = dataclass_named(name, module)
+            return {k: child(x) for k, x in v.items()}
+        # A saved instance has already run defaults and __post_init__.
+        # Never run user initialization twice, even with the module loaded.
+        cls = None if initialized and module is not None else dataclass_named(name, module)
         if cls is not None:
             hashed = set()
             hash_owner = next(owner for owner in cls.__mro__ if "__hash__" in owner.__dict__)
@@ -628,18 +636,18 @@ def dec(v, hashable=False):
                     for field in dataclasses.fields(hash_owner)
                     if field.hash is True or field.hash is None and field.compare
                 }
-            return cls(**{k: dec(x, k in hashed) for k, x in v["attrs"].items()})
-        if NATIVE_REPLAY and module is not None:
+            return cls(**{k: child(x, k in hashed) for k, x in v["attrs"].items()})
+        if (initialized or NATIVE_REPLAY) and module is not None:
             # The original package may be absent. Pass a plain instance so
             # PyO3 reads the same class name and fields it sees in a live
             # call. A dict here would be escaped as a literal marker.
             carrier = type(name, (), {"__module__": module})
             instance = object.__new__(carrier)
-            vars(instance).update({k: dec(x) for k, x in v["attrs"].items()})
+            vars(instance).update({k: child(x) for k, x in v["attrs"].items()})
             return instance
         # An unresolved marker retains its identity without importing a module.
-        return {**v, "attrs": {k: dec(x) for k, x in v["attrs"].items()}}
-    return {k: dec(x) for k, x in v.items()}
+        return {**v, "attrs": {k: child(x) for k, x in v["attrs"].items()}}
+    return {k: child(x) for k, x in v.items()}
 
 
 def dataclass_named(name, module_name=None):
@@ -816,7 +824,7 @@ def required_count(fn):
     return count
 
 
-def call_args(args, fn=None):
+def call_args(args, fn=None, initialized=False):
     """Trailing `undefined` arguments are omitted, so Python defaults apply. A parameter of `fn`
     without a default always gets its argument: `undefined` there is `None`, as in
     `def find(start, stop: Path | None)`, which cannot be called without `stop`."""
@@ -824,7 +832,7 @@ def call_args(args, fn=None):
     keep = required_count(fn) if fn is not None else 0
     while len(args) > keep and args[-1] == {"$undefined": True}:
         args.pop()
-    return [dec(a) for a in args]
+    return [dec(a, initialized=initialized) for a in args]
 
 
 def binding_name(name):
@@ -842,8 +850,40 @@ def binding_name(name):
     return "".join(out)
 
 
-def case_kwargs(c):
-    return {k: dec(v) for k, v in c.get("kwargs", {}).items()}
+def contains_imported(value):
+    if isinstance(value, list):
+        return any(contains_imported(v) for v in value)
+    if not isinstance(value, dict):
+        return False
+    if set(value) == {"$object"} and isinstance(value["$object"], dict):
+        # An escaped literal can contain real instances in its values.
+        value = value["$object"]
+    elif set(value) == {"$object", "attrs"} and isinstance(value["$object"], dict):
+        marker = value["$object"]
+        return (set(marker) == {"$module", "name"} and isinstance(value["attrs"], dict)
+                and all(isinstance(v, str) for v in marker.values()))
+    return any(contains_imported(v) for v in value.values())
+
+
+def positional(raw, fn, key, replay, capture):
+    """Keep the scenario intact. Freeze initialized fields before the function can mutate them."""
+    args = call_args(replay.get(key, raw), fn, key in replay)
+    if capture is not None and any(contains_imported(v) for v in raw):
+        saved = list(raw)  # Keep trailing undefined arguments omitted by call_args.
+        for i, arg in enumerate(args):
+            if contains_imported(raw[i]):
+                saved[i] = enc(arg, qualify=True)
+        capture[key] = saved
+    return args
+
+
+def case_kwargs(c, replay, capture=None):
+    raw = c.get("kwargs", {})
+    kwargs = {k: dec(v, initialized="kwargs" in replay) for k, v in replay.get("kwargs", raw).items()}
+    if capture is not None and any(contains_imported(v) for v in raw.values()):
+        capture["kwargs"] = {k: enc(kwargs[k], qualify=True) if contains_imported(v) else v
+                             for k, v in raw.items()}
+    return kwargs
 
 
 def call_kwargs(kwargs, rename):
@@ -903,38 +943,45 @@ class Capture(io.StringIO):
         return super().write(text)
 
 
-def run_case(mod, c, rename=None):
+def run_case(mod, c, rename=None, capture=None):
+    # Only the native side consumes snapshots. Re-record the original
+    # from the raw scenario even if the input is a previous cases file.
+    replay = c.get("python_initialized", {}) if rename else {}
     if c.get("class"):
         cls = getattr(mod, c["class"])
         results = []
         snapshot = c.get("snapshot")
         state = {}
         try:
-            instance = cls(*call_args(c["ctor"], cls))
+            instance = cls(*positional(c["ctor"], cls, "ctor", replay, capture))
             results.append({"ok": True})
         except (KeyboardInterrupt, SystemExit):
             raise
         except BaseException as e:  # noqa: BLE001
             results.append({"error": error_text(e)})
             return {"results": results}
+        calls = {} if capture is not None else None
         for i, call in enumerate(c["calls"]):
             if snapshot == i:
                 state["state"] = fields_of(instance, c.get("ignore", ()))
             try:
                 method = getattr(instance, call["method"])
-                results.append({"ok": enc(method(*call_args(call["args"], method)))})
+                args = positional(call["args"], method, str(i), replay.get("calls", {}), calls)
+                results.append({"ok": enc(method(*args))})
             except (KeyboardInterrupt, SystemExit):
                 raise
             except BaseException as e:  # noqa: BLE001
                 results.append({"error": error_text(e)})
+        if calls:
+            capture["calls"] = calls
         if snapshot == len(c["calls"]):
             state["state"] = fields_of(instance, c.get("ignore", ()))
         return {"results": results, **state}
-    kwargs = case_kwargs(c)
+    kwargs = case_kwargs(c, replay, capture)
     args = before = buffer = None
     try:
         fn = getattr(mod, c["fn"])
-        args = call_args(c["args"], fn)
+        args = positional(c["args"], fn, "args", replay, capture)
         before = argument_state(args, kwargs)
         buffer = Capture()
         with contextlib.redirect_stdout(buffer):
@@ -1114,7 +1161,10 @@ def record(inputs_path, out_path):
                 modules[c["module"]] = load(c["module"])
             if PIN_CASE:
                 PIN_CASE(index)
-            result = run_case(modules[c["module"]], c)
+            initialized = {}
+            result = run_case(modules[c["module"]], c, capture=initialized)
+            if initialized:
+                result["python_initialized"] = initialized
             line = {k: c[k] for k in ("fn", "class", "ctor", "calls", "args", "kwargs") if k in c}
             fx = result.pop("fx", None)
             result.pop("before", None)
@@ -1300,7 +1350,11 @@ def bench(cases_path, out_path, package_dir, name, modules_path, min_ms):
             else:
                 # Arguments are decoded once: only the calls are timed.
                 fn = getattr(mod, key)
-                prepared = [(call_args(c["args"], fn), call_kwargs(case_kwargs(c), rename)) for c in cases]
+                prepared = []
+                for c in cases:
+                    replay = c.get("python_initialized", {}) if rename else {}
+                    args = positional(c["args"], fn, "args", replay, None)
+                    prepared.append((args, call_kwargs(case_kwargs(c, replay), rename)))
 
                 def once():
                     for args, kwargs in prepared:
@@ -1558,6 +1612,48 @@ m.NATIVE_REPLAY = True
 carrier = m.dec(unloaded)
 out["native_keeps_module"] = type(carrier).__module__ == "not_loaded" and m.enc(carrier) == legacy
 out["native_literal_dict"] = m.dec(m.enc(qualified)) == qualified
+m.NATIVE_REPLAY = False
+# The same raw class, nested args and kwargs may have been initialized
+# differently from their wire inputs. Capture before in-place mutations.
+initializations = 0
+@dataclass
+class Adjusted:
+    x: int
+    step: int = 1
+    def __post_init__(self):
+        global initializations
+        initializations += 1
+        self.x += self.step
+raw = {"$object": {"$module": "__main__", "name": "Adjusted"}, "attrs": {"x": 1}}
+ready = {**raw, "attrs": {"x": 2, "step": 1}}
+def update(items, scale=1, *, amount):
+    x = items[0].x
+    items[0].x = 9
+    return [x * scale, amount.x, type(amount).__module__]
+class Reader:
+    def __init__(self, start):
+        self.x = start.x
+    def total(self, item):
+        return self.x + item.x
+sample = types.SimpleNamespace(update=update, Reader=Reader)
+scenario = {"fn": "update", "args": [[raw], {"$undefined": True}], "kwargs": {"amount": raw}}
+steps = {"class": "Reader", "ctor": [raw], "calls": [{"method": "total", "args": [raw]}]}
+captured, methods = {}, {}
+first = m.run_case(sample, scenario, capture=captured)
+second = m.run_case(sample, steps, capture=methods)
+out["initialized_before_mutation"] = captured == {
+    "args": [[ready], {"$undefined": True}], "kwargs": {"amount": ready}}
+out["class_snapshots"] = methods == {"ctor": [ready], "calls": {"0": [ready]}}
+out["raw_scenario_unchanged"] = raw["attrs"] == {"x": 1}
+m.NATIVE_REPLAY = True
+for loaded in (True, False):
+    if not loaded:
+        del Adjusted
+    replayed = m.run_case(sample, {**scenario, "python_initialized": captured}, m.binding_name)
+    replayed_steps = m.run_case(sample, {**steps, "python_initialized": methods}, m.binding_name)
+    out["initialized_once_" + str(loaded)] = (
+        replayed == first and first["ok"] == [2, 2, "__main__"] and initializations == 4
+        and replayed_steps == second and second["results"][1] == {"ok": 4})
 m.NATIVE_REPLAY = False
 stdout, _ = m.post_state([], {}, {"args_after": [], "kwargs_after": {}}, m.Capture(chr(0xDFFF)))
 out["surrogate_stdout_well_formed"] = stdout["stdout"] == "\ufffd"

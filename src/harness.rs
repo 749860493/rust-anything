@@ -943,6 +943,9 @@ pub(crate) fn parse_inputs(
             for field in JOURNAL_FIELDS {
                 map.remove(field);
             }
+            // Re-record constructor inputs against the current source. Only
+            // the recording driver can supply initialized argument fields.
+            map.remove("python_initialized");
         }
         if let Some(class) = case["class"].as_str() {
             let Some(c) = manifest.classes.iter().find(|c| c.name == class) else {

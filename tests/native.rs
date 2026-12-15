@@ -1070,7 +1070,9 @@ fn pyo3_replay_of_an_imported_dataclass_matches_the_live_binding() {
         &[
             (
                 "limits.py",
-                "from dataclasses import dataclass\n@dataclass\nclass Limits:\n    low: int\n",
+                // The port receives the initialized fields, while replay still
+                // needs the original constructor arguments to reproduce the call.
+                "from dataclasses import dataclass\n@dataclass\nclass Limits:\n    low: int\n\n    def __post_init__(self):\n        self.low += 1\n",
             ),
             (
                 "ops.py",
@@ -1085,7 +1087,9 @@ fn pyo3_replay_of_an_imported_dataclass_matches_the_live_binding() {
         Kind::Pyo3,
         "label",
         r#"if item["$object"] == "Limits" && item.get("$module").is_none() {
-            Ok(item["attrs"]["low"].to_string())
+            // __post_init__ can move i64::MAX outside the native integer range.
+            let low = &item["attrs"]["low"];
+            Ok(low["$int"].as_str().map_or_else(|| low.to_string(), str::to_owned))
         } else {
             Ok("other".into())
         }"#,

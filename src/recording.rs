@@ -1639,14 +1639,16 @@ pub struct VerifyOptions {
 
 /// Every top-level field a recorder writes on a line of `cases.jsonl`, in any language and any
 /// version: a function case (`fn`, `args`, `kwargs`), a class scenario (`class`, `ctor`, `calls`,
-/// `results`, `state`), the outcome (`ok`, `error`, `error_type`, Go's `panic`, `sentinel` and
+/// `results`, `state`), Python's pre-call snapshot (`python_initialized`), the outcome
+/// (`ok`, `error`, `error_type`, Go's `panic`, `sentinel` and
 /// `missing`) and what the call did besides (`post`, `args_after`, `kwargs_after`, `stdout`,
 /// `stdout_empty`, and `output` from PHP, C# and PowerShell), and [`FROM`], where the case came
 /// from.
-pub const CASE_FIELDS: [&str; 23] = [
+pub const CASE_FIELDS: [&str; 24] = [
     "fn",
     "args",
     "kwargs",
+    "python_initialized",
     "class",
     "ctor",
     "calls",
@@ -1732,7 +1734,104 @@ fn class_schedule(case: &Value) -> bool {
             .is_some_and(|calls| calls.iter().all(valid_method_call))
 }
 
+fn python_descriptor(value: &Value) -> Option<&Value> {
+    let descriptor = value.get("$object")?;
+    (value.as_object()?.len() == 2
+        && value["attrs"].is_object()
+        && descriptor.as_object()?.len() == 2
+        && descriptor["$module"].is_string()
+        && descriptor["name"].is_string())
+    .then_some(descriptor)
+}
+
+/// Only arguments containing an imported dataclass are re-encoded. Defaults
+/// and __post_init__ can change its attributes, never its class or module.
+fn initialized_slot(raw: &Value, saved: &Value) -> bool {
+    if let Some(descriptor) = python_descriptor(raw) {
+        return python_descriptor(saved) == Some(descriptor);
+    }
+    match raw {
+        Value::Array(_) => initialized_array(raw, saved),
+        Value::Object(fields) if fields.len() == 1 && raw["$object"].is_object() => {
+            // A one-key $object escapes a literal dictionary. Only its
+            // values, not the dictionary itself, can denote instances.
+            saved.as_object().is_some_and(|m| m.len() == 1)
+                && initialized_map(&raw["$object"], &saved["$object"])
+        }
+        Value::Object(_) => initialized_map(raw, saved),
+        _ => raw == saved,
+    }
+}
+
+fn initialized_map(raw: &Value, saved: &Value) -> bool {
+    // Both ordinary dictionaries and **kwargs have observable key order.
+    raw.as_object()
+        .zip(saved.as_object())
+        .is_some_and(|(a, b)| {
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b)
+                    .all(|((k, x), (l, y))| k == l && initialized_slot(x, y))
+        })
+}
+
+fn initialized_array(raw: &Value, saved: &Value) -> bool {
+    raw.as_array().zip(saved.as_array()).is_some_and(|(a, b)| {
+        a.len() == b.len() && a.iter().zip(b).all(|(x, y)| initialized_slot(x, y))
+    })
+}
+
+fn initialized_args(raw: &Value, saved: &Value) -> bool {
+    // Compare identical lists once, outside recursive validation.
+    raw.is_array() && (same_listed_value(raw, saved) || initialized_array(raw, saved))
+}
+
+/// Snapshots supplement a raw scenario, never replace its identity. Enforce
+/// the same correspondence before crediting a recording or emitting port calls.
+pub(crate) fn validate_python_initialized(case: &Value) -> Result<(), &'static str> {
+    let Some(snapshot) = case.get("python_initialized") else {
+        return Ok(());
+    };
+    let fields = snapshot
+        .as_object()
+        .filter(|m| !m.is_empty())
+        .ok_or("python_initialized must be a nonempty object")?;
+    let function = case["fn"].is_string() && case.get("class").is_none();
+    let class = case["class"].is_string() && case.get("fn").is_none();
+    for (key, saved) in fields {
+        let valid = match key.as_str() {
+            "args" if function => initialized_args(&case["args"], saved),
+            "kwargs" if function => initialized_map(&case["kwargs"], saved),
+            "ctor" if class => initialized_args(&case["ctor"], saved),
+            "calls" if class && case["results"][0].get("error").is_none() => {
+                saved.as_object().is_some_and(|calls| {
+                    !calls.is_empty()
+                        && calls.iter().all(|(index, args)| {
+                            index
+                                .parse::<usize>()
+                                .ok()
+                                .filter(|i| i.to_string() == *index)
+                                .and_then(|i| case["calls"].get(i))
+                                .is_some_and(|call| initialized_args(&call["args"], args))
+                        })
+                })
+            }
+            _ => return Err("unexpected field for this scenario in python_initialized"),
+        };
+        if !valid {
+            return Err(
+                "python_initialized must match the original arguments and preserve each imported \
+                 class and module (requires a loaded dataclass with __dict__)",
+            );
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn outcome_problem(case: &Value) -> Option<&'static str> {
+    if let Err(problem) = validate_python_initialized(case) {
+        return Some(problem);
+    }
     if let Some(flag) = case.get("sentinel_placeholder")
         && (flag != true
             || !case["error"].is_string()
@@ -1790,7 +1889,14 @@ pub(crate) fn c_not_rerun(case: &Value) -> bool {
 /// Inspect every line, even those appended after record saved its fingerprint.
 /// Only valid results count towards per-export coverage. Limit the diagnostics,
 /// but keep reading the remaining cases for the counts and coverage.
-fn inspect_cases(text: &str, v: &mut Verification, per_export: Option<&Manifest>, dir: &str) {
+fn inspect_cases(
+    text: &str,
+    v: &mut Verification,
+    manifest: &Manifest,
+    per_export: bool,
+    dir: &str,
+) {
+    let per_export = per_export.then_some(manifest);
     let mut have_fn = std::collections::BTreeSet::new();
     let mut have_class = std::collections::BTreeSet::new();
     for (i, line) in text
@@ -1808,6 +1914,10 @@ fn inspect_cases(text: &str, v: &mut Verification, per_export: Option<&Manifest>
             Ok(case) => {
                 if let Some(field) = unknown_case_field(&case) {
                     unknown_field_message(&field)
+                } else if case.get("python_initialized").is_some()
+                    && manifest.language != crate::lang::Lang::Python
+                {
+                    "python_initialized requires a Python recording".into()
                 } else if let Some(problem) = outcome_problem(&case) {
                     problem.to_string()
                 } else {
@@ -1914,7 +2024,7 @@ pub fn verify(crate_dir: &Path, m: &Manifest, opts: VerifyOptions) -> Verificati
     };
     let dir = crate::app::cli_path(crate_dir);
     if let Err(error) = crate::coverage::inspect_rows(&text, || {
-        inspect_cases(&text, &mut v, opts.per_export.then_some(m), &dir);
+        inspect_cases(&text, &mut v, m, opts.per_export, &dir);
     }) {
         v.problems.push(error.to_string());
         return v;
@@ -2880,6 +2990,81 @@ mod tests {
             unknown_case_field(&json!({"class": "C", "ctor": [], "calls": [], "results": [{"ok": 1}, {"eror": "e"}]})).as_deref(),
             Some("`results[1].eror`")
         );
+    }
+
+    #[test]
+    fn python_initialized_preserves_function_inputs_outside_imported_attributes() {
+        let item = |x| json!({"$object":{"$module":"pkg","name":"Item"},"attrs":{"x":x}});
+        let (raw, saved) = (item(1), item(2));
+        let omitted = json!({"$undefined": true});
+        let escaped = json!({"$object": raw});
+        let mut case = json!({"fn":"f","args":[[raw,7], omitted],
+            "kwargs":{"v":raw,"literal":escaped},"ok":true});
+        assert_eq!(outcome_problem(&case), None);
+        for valid in [
+            json!({"args":[[saved,7],omitted]}),
+            json!({"kwargs":{"v":saved,"literal":escaped}}),
+            json!({"args":[[saved,7],omitted],"kwargs":{"v":saved,"literal":escaped}}),
+        ] {
+            case["python_initialized"] = valid;
+            assert_eq!(unknown_case_field(&case), None);
+            assert_eq!(outcome_problem(&case), None, "{case}");
+        }
+        let mut other = saved.clone();
+        other["$object"]["$module"] = json!("other");
+        for bad in [
+            json!(null),
+            json!({}),
+            json!({"ctor":[]}),
+            json!({"arg":[]}),
+            json!({"args":[[saved,7]]}),
+            json!({"args":[[saved,7],null]}),
+            json!({"args":[[saved,8],omitted]}),
+            json!({"args":[[saved],omitted]}),
+            json!({"args":[[other,7],omitted]}),
+            json!({"kwargs":{"v":saved,"extra":escaped}}),
+            json!({"kwargs":{"literal":escaped,"v":saved}}),
+            json!({"kwargs":{"v":saved,"literal":{"$object":saved}}}),
+            json!({"kwargs":{"v":{"$repr":"Item"},"literal":escaped}}),
+        ] {
+            case["python_initialized"] = bad;
+            assert!(outcome_problem(&case).is_some(), "{case}");
+        }
+    }
+
+    #[test]
+    fn python_initialized_uses_canonical_method_indices_and_raw_call_lengths() {
+        let raw = json!({"$object":{"$module":"pkg","name":"Item"},"attrs":{}});
+        let mut saved = raw.clone();
+        saved["attrs"]["x"] = json!(5);
+        let mut case = json!({"class":"Reader","ctor":[raw],
+            "calls":[{"method":"first","args":[]},{"method":"second","args":[raw]}],
+            "results":[{"ok":true},{"ok":1},{"ok":2}]});
+        for valid in [
+            json!({"ctor":[saved]}),
+            json!({"calls":{"1":[saved]}}),
+            json!({"ctor":[saved],"calls":{"1":[saved]}}),
+        ] {
+            case["python_initialized"] = valid;
+            assert_eq!(outcome_problem(&case), None, "{case}");
+        }
+        for bad in [
+            json!({"ctor":[]}),
+            json!({"args":[saved]}),
+            json!({"calls":{}}),
+            json!({"calls":[[saved]]}),
+            json!({"calls":{"01":[saved]}}),
+            json!({"calls":{"+1":[saved]}}),
+            json!({"calls":{"2":[saved]}}),
+            json!({"calls":{"0":[saved]}}),
+            json!({"calls":{"1":[]}}),
+        ] {
+            case["python_initialized"] = bad;
+            assert!(outcome_problem(&case).is_some(), "{case}");
+        }
+        case["results"] = json!([{"error":"constructor failed"}]);
+        case["python_initialized"] = json!({"calls":{"1":[saved]}});
+        assert!(outcome_problem(&case).is_some());
     }
 
     #[test]
@@ -4170,6 +4355,21 @@ mod verify_tests {
     }
 
     #[test]
+    fn python_initialized_requires_python_even_without_per_export_coverage() {
+        let (dir, mut m) = recorded("verify-initialized");
+        let line =
+            json!({"fn":"f","args":[1],"ok":1,"python_initialized":{"args":[1]}}).to_string();
+        let mut v = Verification::default();
+        inspect_cases(&line, &mut v, &m, false, "demo");
+        assert!(v.problems[0].contains("Python"), "{:?}", v.problems);
+        m.language = crate::lang::Lang::Python;
+        let mut v = Verification::default();
+        inspect_cases(&line, &mut v, &m, false, "demo");
+        assert!(v.ok(), "{:?}", v.problems);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_c_export_needs_a_case_the_port_can_run() {
         let (dir, mut m) = recorded("verify-c-skipped");
         let skipped = concat!(
@@ -4179,7 +4379,7 @@ mod verify_tests {
         );
         let check = |text: &str, manifest: &Manifest| {
             let mut v = Verification::default();
-            inspect_cases(text, &mut v, Some(manifest), "demo");
+            inspect_cases(text, &mut v, manifest, true, "demo");
             v
         };
         // Other drivers can compare an ordinary error with exactly this message.
