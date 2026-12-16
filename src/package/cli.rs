@@ -539,11 +539,18 @@ fn original(app: &Path, spec: Option<&str>) -> Result<Original> {
                 )
             })?,
     };
+    let core = match version.split_once('+') {
+        Some((core, build)) => {
+            let build_ok = !build.is_empty()
+                && build.split('.').all(|id| {
+                    !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                });
+            if build_ok { core } else { "" }
+        }
+        None => version.as_str(),
+    };
     ensure!(
-        version.starts_with(|c: char| c.is_ascii_digit())
-            && version
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || ".-+".contains(c)),
+        super::validate_version(core).is_ok(),
         "`{version}` is not an exact version: the package pins the version that was recorded"
     );
     let license = installed
@@ -857,6 +864,9 @@ mod tests {
         assert_eq!(o.bin, "bin/tool.js");
         assert_eq!(o.version, "1.2.3");
         assert!(original(&dir, Some("@scope/tool@^1.2.3")).is_err());
+        assert!(original(&dir, Some("@scope/tool@1.x")).is_err());
+        assert!(original(&dir, Some("@scope/tool@1.2")).is_err());
+        assert!(original(&dir, Some("@scope/tool@1.2.3+build.5")).is_ok());
         assert!(original(&dir, Some("other@1.2.3")).is_err());
         std::fs::write(
             dir.join("src/original.rs"),
