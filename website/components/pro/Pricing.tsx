@@ -78,15 +78,15 @@ export default function Pricing() {
             <p className="text-sm text-muted">
               <span className={amount}>$0</span> <span className="ms-1">MIT license</span>
             </p>
+            <a className={secondary} href="/docs/introduction/quick-start">
+              Start with the CLI
+            </a>
             <Benefits items={[
               'Record the original program’s behavior',
               'Compare outputs and run the gate locally',
               'Local MCP server and workflow skill',
               'No account required',
             ]} />
-            <a className={secondary} href="/docs/introduction/quick-start">
-              Start with the CLI
-            </a>
           </section>
           <section aria-labelledby="plan-pro" className={`${plan} shadow-[inset_0_3px_var(--rust)]`}>
             <div className="flex flex-wrap items-center gap-3">
@@ -94,13 +94,6 @@ export default function Pricing() {
               <span className="rounded-full bg-brand-soft px-2.5 py-1 text-xs font-semibold group-has-[#yearly:checked]:hidden">Launch price</span>
             </div>
             <Rate rate={PRO} />
-            <Benefits items={[
-              'One developer license for hosted MCP',
-              `${securityChecks.length} security checks with suggested fixes`,
-              `All ${proSkills.length} migration skills`,
-              'Unlimited crate lookups and porting recipes',
-              'Claude Code, Codex, Cursor and VS Code',
-            ]} />
             {(['monthly', 'yearly'] as const).map((period) => (
               <a
                 key={period}
@@ -116,6 +109,13 @@ export default function Pricing() {
                 <span className="sr-only"> (opens in a new tab)</span>
               </a>
             ))}
+            <Benefits items={[
+              'One developer license for hosted MCP',
+              `${securityChecks.length} security checks with suggested fixes`,
+              `All ${proSkills.length} migration skills`,
+              'Unlimited crate lookups and porting recipes',
+              'Claude Code, Codex, Cursor and VS Code',
+            ]} />
             <div id="checkout-terms" className="text-sm leading-relaxed text-muted">
               <p className="group-has-[#yearly:checked]:hidden">
                 Polar applies <strong>{LAUNCH.code}</strong> automatically for the first 100 monthly subscribers.
@@ -128,21 +128,21 @@ export default function Pricing() {
           </section>
           <section aria-labelledby="plan-enterprise" className={plan}>
             <h3 id="plan-enterprise" className="text-xl font-semibold">Enterprise</h3>
-            <p className="text-sm text-muted">
-              <span className={amount}>By quote</span>
+            <p className="self-center text-base font-medium leading-snug">
+              For teams that need one invoice and flexible seats.
             </p>
-            <Benefits items={[
-              'Pro access with Security for each developer',
-              'One invoice and flexible seat changes',
-              'Priority email support',
-              'Custom plans above 25 developers',
-            ]} />
             <a
               href="mailto:hello@rustanything.ai?subject=Rust%20Anything%20Enterprise"
               className={secondary}
             >
               Contact sales
             </a>
+            <Benefits items={[
+              'Everything in Pro for each developer',
+              'Add or remove seats as your team changes',
+              'Priority email support',
+              'Tailored plans for 26+ developers',
+            ]} />
           </section>
         </div>
       </div>

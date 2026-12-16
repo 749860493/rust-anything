@@ -77,7 +77,7 @@ for (const width of [320, 390, 768, 1360]) {
       el.getBoundingClientRect().bottom <= document.getElementById(id)!.getBoundingClientRect().top,
     ))).toBe(true)
     if (width >= 768) {
-      await expect(pricing.getByText('By quote', { exact: true })).toBeInViewport()
+      await expect(pricing.getByRole('link', { name: 'Contact sales' })).toBeInViewport()
       await expect(checkout).toBeInViewport()
     }
     const coupon = page.getByText(LAUNCH.code, { exact: true })
@@ -111,6 +111,9 @@ test('Enterprise requests go to sales and checkout periods have distinct destina
   await expect(page.getByRole('link', { name: 'Contact sales' })).toHaveAttribute(
     'href', 'mailto:hello@rustanything.ai?subject=Rust%20Anything%20Enterprise',
   )
+  const enterprise = page.getByRole('region', { name: 'Enterprise' })
+  await expect(enterprise).toContainText('For teams that need one invoice')
+  await expect(enterprise.locator('a + ul')).toBeVisible()
   expect(CHECKOUT_URL.monthly).not.toEqual(CHECKOUT_URL.yearly)
 })
 
