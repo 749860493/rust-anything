@@ -167,9 +167,11 @@ fn imported_stdlib_names(source: &str) -> std::collections::HashMap<String, Stri
         if let (Some(module), Some(imports)) = (captures.get(1), captures.get(2)) {
             let imports = imports
                 .as_str()
-                .trim()
-                .trim_start_matches('(')
-                .trim_end_matches(')');
+                .lines()
+                .map(|line| line.split('#').next().unwrap_or(""))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let imports = imports.trim().trim_start_matches('(').trim_end_matches(')');
             for item in imports.split(',') {
                 let mut parts = item.split_whitespace();
                 let Some(original) = parts.next() else {
@@ -492,6 +494,24 @@ mod tests {
         assert_eq!(
             hits(
                 "from urllib.parse import (\n    quote as url_quote,\n)\nencoded = url_quote(value)",
+                "format!(\"%{value:02x}\")",
+            ),
+            ["URL encoding"]
+        );
+    }
+
+    #[test]
+    fn python_imports_with_trailing_comments_are_detected() {
+        assert_eq!(
+            hits(
+                "from os.path import splitext  # noqa: F401\nstem, ext = splitext(name)",
+                "name.rfind('.')",
+            ),
+            ["file extension split"]
+        );
+        assert_eq!(
+            hits(
+                "from urllib.parse import (\n    quote as url_quote,  # noqa: F401\n)\nencoded = url_quote(value)",
                 "format!(\"%{value:02x}\")",
             ),
             ["URL encoding"]
