@@ -1272,7 +1272,9 @@ mod exec;
 /// rather than letting parse_file strip it and shift every subsequent span.
 fn runtime_source(mut source: String) -> (String, exec::Spawns) {
     use syn::spanned::Spanned;
-    let check_exec = source.contains("CommandExt") && source.contains("exec");
+    let check_exec = (source.contains("exec")
+        && (source.contains("CommandExt") || source.contains("process")))
+        || source.contains("macro_rules");
     let check_tests = source.contains("cfg") && source.contains("test");
     if !check_exec && !check_tests {
         return (source, exec::Spawns::new());
@@ -1298,8 +1300,8 @@ fn runtime_source(mut source: String) -> (String, exec::Spawns) {
         }
         return (source, spawns);
     };
+    let mut excluded = Vec::new();
     if check_tests {
-        let mut excluded = Vec::new();
         file.items.retain(|item| {
             if let syn::Item::Mod(module) = item
                 && module.attrs.iter().any(|a| {
@@ -1313,19 +1315,20 @@ fn runtime_source(mut source: String) -> (String, exec::Spawns) {
             }
             true
         });
-        for range in excluded.into_iter().rev() {
-            let lines = source[range.clone()]
-                .bytes()
-                .filter(|&b| b == b'\n')
-                .count();
-            source.replace_range(range, &"\n".repeat(lines));
-        }
     }
     let spawns = if check_exec {
-        exec::scan(&file.items)
+        exec::scan(&file.items, &mut excluded)
     } else {
         exec::Spawns::new()
     };
+    excluded.sort_unstable_by_key(|range| range.start);
+    for range in excluded.into_iter().rev() {
+        let lines = source[range.clone()]
+            .bytes()
+            .filter(|&b| b == b'\n')
+            .count();
+        source.replace_range(range, &"\n".repeat(lines));
+    }
     (source, spawns)
 }
 
@@ -2891,6 +2894,63 @@ mod tests {
     }
 
     #[test]
+    fn unrelated_command_ext_names_are_not_process_evidence() {
+        for source in [
+            "struct CommandExt; impl CommandExt { fn exec() {} } fn run() { CommandExt::exec(); }",
+            "use crate::tools::CommandExt; fn run() { CommandExt::exec(); }",
+            "use crate::tools as unix; use unix::CommandExt as Ext; fn run() { Ext::exec(); }",
+        ] {
+            let (failures, warnings) = scan_exec_fixture(source);
+            assert!(
+                failures.is_empty() && warnings.is_empty(),
+                "{source}: {failures:?} {warnings:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn unix_process_module_aliases_preserve_exec_evidence() {
+        for imports in [
+            "use std::os::unix::process as unix; use unix::CommandExt as Ext;",
+            "use unix::CommandExt as Ext; use std::os::unix::{process as unix};",
+            "use std::os::unix::process as unix; use unix::{CommandExt as Ext};",
+        ] {
+            let source = format!(
+                "use std::process as p; {imports} fn run(c: &mut p::Command) {{ Ext::exec(c); }}"
+            );
+            let (failures, _) = scan_exec_fixture(&source);
+            assert!(
+                failures.iter().any(|f| f.contains("not a string literal")),
+                "{source}: {failures:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_invoked_macros_contribute_unix_exec_evidence() {
+        let source = r#"
+            use std::os::unix::process::CommandExt as Ext;
+            use std::process as p;
+            macro_rules! replace { ($cmd:expr) => { Ext::exec($cmd) }; }
+            macro_rules! wrapper { ($cmd:expr) => { replace!($cmd) }; }
+            macro_rules! unused { () => { std::process::Command::new("python3").status() }; }
+        "#;
+        let (failures, warnings) = scan_exec_fixture(source);
+        assert!(
+            failures.is_empty() && warnings.is_empty(),
+            "{failures:?} {warnings:?}"
+        );
+        for name in ["replace", "wrapper"] {
+            let invoked = format!("{source} fn run(c: &mut p::Command) {{ {name}!(c); }}");
+            let (failures, _) = scan_exec_fixture(&invoked);
+            assert!(
+                failures.iter().any(|f| f.contains("not a string literal")),
+                "{name}: {failures:?}"
+            );
+        }
+    }
+
+    #[test]
     fn unknown_exec_is_not_hidden_by_syntax_or_neighboring_commands() {
         let imports = "use std::process as p;\nuse std::os::unix::process::CommandExt as Ext;";
         let call = "fn replace(cmd: &mut p::Command) { Ext::exec(cmd); }";
@@ -2898,10 +2958,16 @@ mod tests {
             format!(
                 "{imports}\nfn replace(cmd: &mut p::Command) {{ let _ = (Ext::exec(cmd), p::Command::new(\"git\")); }}"
             ),
-            format!("{imports}\nmacro_rules! replace {{ ($cmd:expr) => {{ Ext::exec($cmd) }}; }}"),
             format!("{imports} fn replace(c: &mut p::Command) {{ p::Command::exec(c); }}"),
             format!("{imports} fn replace(c: &mut p::Command) {{ let run=Ext::exec; run(c); }}"),
             format!("{imports} mod child {{ use super::Ext; {call} }}"),
+            format!("{imports} mod child {{ use super::*; {call} }}"),
+            format!(
+                "{imports} mod child {{ use super::{{Ext as Run, p}}; fn run(c: &mut p::Command) {{ Run::exec(c); }} }}"
+            ),
+            format!(
+                "{imports} macro_rules! run {{ ($c:expr) => {{ p::Command::exec($c) }}; }} fn run(c: &mut p::Command) {{ run!(c); }}"
+            ),
             format!("{imports} fn replace(c: &mut p::Command) {{ c.exec(\n); }}"),
             format!("#!/usr/bin/env rust-script\n{imports}\n{call}"),
             format!("{imports}\n{call}\nfn incomplete("),
