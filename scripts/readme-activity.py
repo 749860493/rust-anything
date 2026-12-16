@@ -31,8 +31,8 @@ def refresh():
     for rank in range(1000, repo["stargazers_count"] + 1, 1000):
         page = github(f"/stargazers?per_page=100&page={rank//100}")
         stamp = page[99]["starred_at"][:10]
-        if stamp <= days[-1]["day"]:
-            rows.append(["stars", stamp, rank])
+        # Each plot has its own date axis. npm reporting may lag GitHub.
+        rows.append(["stars", stamp, rank])
     render(rows)
     with DATA.open("w", newline="") as f:
         writer = csv.writer(f, lineterminator="\n")
