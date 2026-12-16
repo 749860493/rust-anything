@@ -3291,6 +3291,107 @@ fn go_packages_bridge_record_and_diff() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A Go diff that gets stuck in one Rust port case is stopped and names that case.
+#[test]
+fn go_diff_stops_a_port_that_loops_on_one_case_and_names_it() {
+    if !common::have("go") {
+        return;
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/go");
+    let dir = std::env::temp_dir().join(format!(
+        "rust-anything-go-diff-timeout-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    bridge::bridge(&bridge::Options {
+        root: &root,
+        unit: "strkit/",
+        kind: None,
+        out: Some(dir.clone()),
+        name: None,
+        force: false,
+        keep: Vec::new(),
+        lang: None,
+        batch: Vec::new(),
+        as_json: Vec::new(),
+        allocator: Default::default(),
+    })
+    .unwrap();
+
+    let inputs = dir.join("inputs.jsonl");
+    std::fs::write(
+        &inputs,
+        "{\"fn\":\"ParsePort\",\"args\":[\"80\"]}\n\
+         {\"fn\":\"ParsePort\",\"args\":[\"hang\"]}\n\
+         {\"fn\":\"ParsePort\",\"args\":[\"443\"]}\n",
+    )
+    .unwrap();
+    let recorded = harness::record(&RecordOptions {
+        crate_dir: &dir,
+        count: 0,
+        inputs: Some(&inputs),
+        module: None,
+        resolve_from: None,
+        node_args: &[],
+        sandbox: false,
+    })
+    .unwrap();
+    assert_eq!(recorded.cases, 3);
+
+    let port_path = dir.join("src/port.rs");
+    let port = std::fs::read_to_string(&port_path).unwrap();
+    let start = port.find("pub fn parse_port(").expect("ParsePort stub");
+    let end = start + port[start..].find("\n}").expect("ParsePort function end") + 2;
+    let implementation = |loop_on_hang: bool| {
+        let loop_case = if loop_on_hang {
+            "    if s == \"hang\" { loop {} }\n"
+        } else {
+            ""
+        };
+        format!(
+            "pub fn parse_port(s: String) -> Result<i64, String> {{\n{loop_case}    match s.trim().parse::<i64>() {{\n        Ok(n) if (1..=65535).contains(&n) => Ok(n),\n        Ok(_) => Err(\"out of range\".into()),\n        Err(_) => Err(\"not a number\".into()),\n    }}\n}}\n"
+        )
+    };
+    let replace_port = |source: &str, loop_on_hang: bool| {
+        format!(
+            "{}{}{}",
+            &source[..start],
+            implementation(loop_on_hang),
+            &source[end..]
+        )
+    };
+    let options = DiffOptions {
+        crate_dir: &dir,
+        module: None,
+        ignore_key_order: false,
+        float_tolerance: None,
+        node_args: &[],
+    };
+
+    std::fs::write(&port_path, replace_port(&port, true)).unwrap();
+    harness::build(&dir).unwrap();
+    let started = std::time::Instant::now();
+    let error = harness::diff(&options).unwrap_err();
+    let elapsed = started.elapsed();
+    let message = format!("{error:#}");
+    assert!(
+        elapsed < std::time::Duration::from_secs(20),
+        "{elapsed:?}: {message}"
+    );
+    assert!(message.contains("case 2 of cases"), "{message}");
+    assert!(
+        message.contains("ParsePort") && message.contains("hang"),
+        "{message}"
+    );
+    assert!(message.contains("RUST_ANYTHING_CASE_TIMEOUT"), "{message}");
+
+    std::fs::write(&port_path, replace_port(&port, false)).unwrap();
+    harness::build(&dir).unwrap();
+    let diff = harness::diff(&options).unwrap();
+    assert_eq!(diff.passed, recorded.cases, "{diff:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `[4]int` and `[32]byte` cross like slices, and a list of another length is refused by the
 /// driver instead of padded or cut by encoding/json (#1044).
 #[test]
