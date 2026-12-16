@@ -311,7 +311,11 @@ pub(crate) fn clean_in(
     dry_run: bool,
     force: bool,
 ) -> Result<Cleaned> {
-    let bytes = size(&dir);
+    // The cache path itself may be a symlink to another volume. Its children
+    // still use symlink_metadata so a link inside the cache is never traversed.
+    let bytes = dir
+        .canonicalize()
+        .map_or_else(|_| size(&dir), |root| size(&root));
     let exists = dir.exists();
     let removed = !dry_run && (!from_env || force) && exists;
     // The one state the text explains in words: `CARGO_TARGET_DIR` names the folder and `--force`
@@ -706,6 +710,27 @@ mod tests {
         assert_eq!(human(1_048_000), "1023.4 KB");
         assert_eq!(human(1023), "1023 B");
         assert_eq!(human(1024), "1.0 KB");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clean_measures_a_linked_cache_without_following_its_child_links() {
+        let root = scratch("clean-linked");
+        let actual = root.join("actual");
+        let link = root.join("cache");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&actual).unwrap();
+        std::fs::write(actual.join("payload"), vec![0; 2048]).unwrap();
+        std::fs::write(&outside, vec![0; 4096]).unwrap();
+        std::os::unix::fs::symlink(&actual, &link).unwrap();
+        let child = actual.join("child");
+        std::os::unix::fs::symlink(&outside, &child).unwrap();
+        let link_bytes = std::fs::symlink_metadata(child).unwrap().len();
+
+        let c = clean_in(link, true, true, false).unwrap();
+        assert_eq!(c.bytes, 2048 + link_bytes);
+        assert!(!c.removed);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
