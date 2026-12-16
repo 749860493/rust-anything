@@ -799,11 +799,11 @@ fn function_fn(
                 }
             }
             // A parameter taken by reference changes the caller's variable: the port takes it
-            // by `&mut`, and `record` keeps its value after the call.
+            // by `&mut`, and `record` keeps its value after the call. Only the parsed
+            // `reference_modifier` counts: `&$` inside a default string is just text.
             if named_children(p)
                 .iter()
                 .any(|c| c.kind() == "reference_modifier")
-                || text(p, source).contains("&$")
             {
                 by_reference.push(pname.clone());
             }
@@ -1131,6 +1131,16 @@ fn mentions_identifier(code: &str, name: &str) -> bool {
         .any(|word| word.trim_start_matches('\\') == name)
 }
 
+/// The default expressions of a function or method declaration's parameters.
+fn parameter_defaults<'t>(node: Node<'t>) -> Vec<Node<'t>> {
+    node.child_by_field_name("parameters")
+        .map(named_children)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|p| p.child_by_field_name("default_value"))
+        .collect()
+}
+
 /// The default expressions of the public static methods the wrapper exports.
 fn public_static_defaults<'t>(item: Node<'t>, source: &str) -> Vec<Node<'t>> {
     let Some(body) = item.child_by_field_name("body") else {
@@ -1139,9 +1149,7 @@ fn public_static_defaults<'t>(item: Node<'t>, source: &str) -> Vec<Node<'t>> {
     named_children(body)
         .into_iter()
         .filter(|m| m.kind() == "method_declaration" && is_public_static(*m, source))
-        .filter_map(|m| m.child_by_field_name("parameters"))
-        .flat_map(named_children)
-        .filter_map(|p| p.child_by_field_name("default_value"))
+        .flat_map(parameter_defaults)
         .collect()
 }
 
@@ -1169,19 +1177,44 @@ fn location_magic_default(item: Node, source: &str) -> Option<&'static str> {
         .find_map(|default| location_magic(default, source))
 }
 
+fn location_magic_function_default(item: Node, source: &str) -> Option<&'static str> {
+    parameter_defaults(item)
+        .into_iter()
+        .find_map(|default| location_magic(default, source))
+}
+
+fn object_creation(default: Node, source: &str) -> Option<String> {
+    let mut creates = false;
+    syntax::walk(default, |n| {
+        creates |= n.kind() == "object_creation_expression";
+    });
+    creates.then(|| text(default, source).trim().to_string())
+}
+
 /// The first default of a public static method that creates an object, if any. The parser sees
 /// `new` as an `object_creation_expression`, so the word inside a string or a comment does not
 /// count; the wrapper copies neither the class import nor the constructor semantics.
 fn object_creation_default(item: Node, source: &str) -> Option<String> {
     public_static_defaults(item, source)
         .into_iter()
-        .find_map(|default| {
-            let mut creates = false;
-            syntax::walk(default, |n| {
-                creates |= n.kind() == "object_creation_expression";
-            });
-            creates.then(|| text(default, source).trim().to_string())
-        })
+        .find_map(|default| object_creation(default, source))
+}
+
+fn object_creation_function_default(item: Node, source: &str) -> Option<String> {
+    parameter_defaults(item)
+        .into_iter()
+        .find_map(|default| object_creation(default, source))
+}
+
+/// The first default that names a class constant. The wrapper does not copy the file's class
+/// imports, so a `Config::LIMIT` default would resolve in the wrapper's namespace instead.
+fn class_constant_function_default(item: Node, source: &str) -> Option<String> {
+    parameter_defaults(item).into_iter().find_map(|default| {
+        let d = text(default, source);
+        super::effects::blank(super::Lang::Php, d)
+            .contains("::")
+            .then(|| d.trim().to_string())
+    })
 }
 
 /// Why the file cannot be replaced by a wrapper that holds only the class: top-level code (a
@@ -1475,16 +1508,39 @@ fn exports_with_readers(path: &str, source: &str, loaded: &ReaderBindings) -> Ve
                     imports = namespace_bindings(namespace);
                 }
                 "function_definition" => {
-                    out.extend(
-                        function_fn(path, namespace, "\\", &imports, item, source).map(|mut f| {
-                            if let Some(reason) =
-                                constant_default(&f, &declared_consts, &imported_consts)
-                            {
-                                f.blocker.get_or_insert(reason);
-                            }
-                            f
-                        }),
-                    );
+                    if let Some(mut f) = function_fn(path, namespace, "\\", &imports, item, source)
+                    {
+                        if let Some(reason) =
+                            constant_default(&f, &declared_consts, &imported_consts)
+                        {
+                            f.blocker.get_or_insert(reason);
+                        }
+                        if let Some(d) = class_constant_function_default(item, source) {
+                            f.blocker.get_or_insert_with(|| {
+                                format!(
+                                    "has a default that names a class constant (`{d}`), which the \
+                                     wrapper does not copy"
+                                )
+                            });
+                        }
+                        if let Some(name) = location_magic_function_default(item, source) {
+                            f.blocker.get_or_insert_with(|| {
+                                format!(
+                                    "has a default that depends on the file or line (`{name}`), \
+                                     which the wrapper does not copy"
+                                )
+                            });
+                        }
+                        if let Some(d) = object_creation_function_default(item, source) {
+                            f.blocker.get_or_insert_with(|| {
+                                format!(
+                                    "has a default that creates an object (`{d}`), which the \
+                                     wrapper does not copy"
+                                )
+                            });
+                        }
+                        out.push(f);
+                    }
                 }
                 "class_declaration" => {
                     if named_children(item)
@@ -2430,6 +2486,65 @@ class Extensible {
             let fns = exports("src/limits.php", src);
             assert!(fns[0].blocker.is_none(), "{src}: {fns:?}");
         }
+    }
+
+    #[test]
+    fn a_function_default_that_changes_in_the_wrapper_keeps_the_function() {
+        for (src, reason) in [
+            (
+                "<?php function at_line(int $n = __LINE__): int { return $n; }",
+                "depends on the file or line (`__LINE__`)",
+            ),
+            (
+                "<?php function at_file(string $p = __FILE__): string { return $p; }",
+                "depends on the file or line (`__FILE__`)",
+            ),
+            (
+                "<?php function at_dir(string $d = __DIR__): string { return $d; }",
+                "depends on the file or line (`__DIR__`)",
+            ),
+            (
+                "<?php\nnamespace App;\nuse stdClass as Value;\nfunction make($x = new Value()): mixed { return $x; }",
+                "creates an object",
+            ),
+            (
+                "<?php\nnamespace App;\nfunction cap(int $n = Config::LIMIT): int { return $n; }",
+                "names a class constant (`Config::LIMIT`)",
+            ),
+        ] {
+            let fns = exports("src/defaults.php", src);
+            assert_eq!(fns.len(), 1, "{src}: {fns:?}");
+            assert!(
+                fns[0]
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|b| b.contains(reason)),
+                "{src}: {fns:?}"
+            );
+        }
+        for src in [
+            "<?php function label(string $s = '__LINE__'): string { return $s; }",
+            "<?php function label(string $s = 'new Value()'): string { return $s; }",
+            "<?php function label(string $s = 'a::b'): string { return $s; }",
+        ] {
+            let fns = exports("src/defaults.php", src);
+            assert!(fns[0].blocker.is_none(), "{src}: {:?}", fns[0].blocker);
+        }
+    }
+
+    #[test]
+    fn a_default_string_with_an_ampersand_does_not_make_a_parameter_by_reference() {
+        let fns = exports(
+            "src/f.php",
+            "<?php function join(string $a = '&$x', string $b = \"&$y\") { return $a . $b; }",
+        );
+        assert_eq!(fns.len(), 1);
+        assert!(fns[0].mutates.is_empty(), "{fns:?}");
+        let bump = exports(
+            "src/f.php",
+            "<?php function bump(int &$n): int { $n += 1; return $n; }",
+        );
+        assert_eq!(bump[0].mutates, ["n"]);
     }
 
     #[test]
