@@ -997,7 +997,8 @@ impl Server {
                 Some(format!("did not listen within {}s", launch.ready.as_secs()))
             } else {
                 None
-            };            if let Some(failure) = failure {
+            };
+            if let Some(failure) = failure {
                 end(&mut child);
                 let stderr = std::fs::read_to_string(dir.join("stderr")).unwrap_or_default();
                 let tail: Vec<&str> = stderr.lines().rev().take(15).collect();
@@ -1996,7 +1997,8 @@ fn traps(bases: &[Req]) -> (Vec<Req>, usize) {
         per_base,
         vec![unknown_route],
         &existing,
-        req_key,        app::MAX_TRAPS,
+        req_key,
+        app::MAX_TRAPS,
     )
 }
 
@@ -2995,7 +2997,8 @@ pub(crate) fn replay(
                             Problem::new(field, format!("- {expected}\n(missing)\n"))
                                 .at(crate::mismatch::At::new("missing key")),
                         ),
-                        Some(actual) => {                            let expected = app::redact_repo(expected, &repo_forms);
+                        Some(actual) => {
+                            let expected = app::redact_repo(expected, &repo_forms);
                             let (e, a) = (norm.apply(&expected), norm.apply(actual));
                             let wild = e.contains("[..]")
                                 && !spec.literals.contains(&format!("header {key}"));
@@ -4007,6 +4010,7 @@ binary = true
             "{shortened:?}"
         );
     }
+
     #[test]
     fn an_interrupted_read_past_its_deadline_is_a_timeout_not_a_retry_forever() {
         struct AlwaysInterrupted;
