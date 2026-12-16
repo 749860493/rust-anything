@@ -347,11 +347,8 @@ fn linux_memory_limit_is_enforced() {
     let mut command = std::process::Command::new("python3");
     command.args(["-c", script]);
     let mut command = sandbox.wrap(&command, true).unwrap();
-    let output = rust_anything::process::output(
-        &mut command,
-        std::time::Duration::from_secs(30),
-    )
-    .unwrap();
+    let output =
+        rust_anything::process::output(&mut command, std::time::Duration::from_secs(30)).unwrap();
     std::fs::remove_dir_all(&root).unwrap();
 
     assert_eq!(
