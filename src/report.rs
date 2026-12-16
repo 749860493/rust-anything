@@ -29,14 +29,29 @@ pub fn markdown(report: &Report, title: &str) -> String {
     out
 }
 
+fn table_cell(text: &str) -> String {
+    text.replace("\r\n", " ")
+        .replace(['\r', '\n'], " ")
+        .replace('|', "\\|")
+}
+
 fn whole_app(out: &mut String, w: &crate::whole_app::WholeApp) -> std::fmt::Result {
     writeln!(out, "\n## Whole app\n")?;
     writeln!(out, "Shape: **{}**.\n", w.shape)?;
     writeln!(out, "| Entry point | Kind | Found from |")?;
     writeln!(out, "| --- | --- | --- |")?;
     for e in &w.entry_points {
-        let name = e.name.as_ref().map_or(String::new(), |n| format!("{n}: "));
-        writeln!(out, "| {name}`{}` | {} | {} |", e.path, e.kind, e.evidence)?;
+        let name = e
+            .name
+            .as_ref()
+            .map_or(String::new(), |n| format!("{}: ", table_cell(n)));
+        let path = crate::app::code_span(&table_cell(&e.path));
+        writeln!(
+            out,
+            "| {name}{path} | {} | {} |",
+            e.kind,
+            table_cell(&e.evidence)
+        )?;
     }
     writeln!(out, "\n### Every dependency\n")?;
     if w.dependencies.is_empty() {
@@ -582,6 +597,32 @@ mod tests {
     use super::{count, markdown};
     use crate::lang::Lang;
     use crate::risks::Risk;
+
+    #[test]
+    fn whole_app_entry_paths_keep_their_markdown_table_columns() {
+        use crate::whole_app::{EntryPoint, WholeApp};
+
+        let app = WholeApp {
+            shape: "cli",
+            entry_points: vec![EntryPoint {
+                kind: "cli",
+                path: "src/tasks|`local.js".into(),
+                name: Some("run|local".into()),
+                evidence: "package name\nscript|command".into(),
+            }],
+            dependencies: Vec::new(),
+            pieces: Vec::new(),
+            decisions: Vec::new(),
+        };
+        let mut output = String::new();
+        super::whole_app(&mut output, &app).unwrap();
+        assert!(
+            output.contains(
+                r"| run\|local: `` src/tasks\|`local.js `` | cli | package name script\|command |"
+            ),
+            "{output}"
+        );
+    }
 
     #[test]
     fn one_is_singular_and_everything_else_plural() {
