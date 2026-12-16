@@ -346,7 +346,7 @@ pub(crate) fn classes_with_stdout(path: &str, source: &str) -> Vec<(ExportedClas
                         }
                     }
                 }
-                ClassElement::PropertyDefinition(p) => {
+                ClassElement::PropertyDefinition(p) if !p.declare => {
                     if !p.r#static
                         && stdout.is_none()
                         && p.value.as_ref().is_some_and(|e| prints(e.span()))
@@ -367,6 +367,7 @@ pub(crate) fn classes_with_stdout(path: &str, source: &str) -> Vec<(ExportedClas
                         blockers.push(format!("public field `{name}`"));
                     }
                 }
+                ClassElement::PropertyDefinition(_) => {}
                 ClassElement::AccessorProperty(_) => blockers.push("accessor property".into()),
                 ClassElement::StaticBlock(_) => blockers.push("static block".into()),
                 ClassElement::TSIndexSignature(_) => {}
@@ -1740,5 +1741,16 @@ mod tests {
                 .as_deref()
                 .is_some_and(|s| s.contains("environment"))
         );
+    }
+
+    #[test]
+    fn declare_class_fields_are_type_only_and_do_not_block_a_class() {
+        let classes = exported_classes(
+            "a.ts",
+            "export class Cache {\n  declare hidden: string\n  constructor(seed: string) {}\n  read(): string { return '' }\n}\n",
+        );
+        assert_eq!(classes.len(), 1);
+        assert_eq!(classes[0].blocker, None, "{:?}", classes[0]);
+        assert_eq!(classes[0].methods.len(), 1);
     }
 }
