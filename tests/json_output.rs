@@ -316,7 +316,17 @@ fn clean_json_says_why_it_removed_nothing() {
 
     let measured = json(&clean(&["--dry-run", "--json"]));
     assert_eq!(measured["dry_run"], true, "{measured}");
-    assert_ne!(measured, refused, "a measurement is not a refusal");
+    assert!(measured.get("next").is_none(), "{measured}");
+    let text = clean(&["--dry-run"]);
+    assert!(text.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&text.stdout).trim_end_matches('\n'),
+        format!(
+            "would remove {} ({})",
+            shared.display(),
+            rust_anything::cache::human(bytes)
+        ),
+    );
     assert!(shared.join("file").is_file(), "a dry run removes nothing");
 
     let forced = json(&clean(&["--force", "--json"]));
