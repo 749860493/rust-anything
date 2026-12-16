@@ -168,6 +168,7 @@ pub fn file_url_path(url: &str, root: &Path) -> Option<String> {
     let path = url.strip_prefix("file://")?;
     let path = match path.split_once('/') {
         Some((host, _)) if host.eq_ignore_ascii_case("localhost") => &path[host.len()..],
+        None if path.eq_ignore_ascii_case("localhost") => "/",
         _ => path,
     };
     let path = percent_encoding::percent_decode_str(path).decode_utf8_lossy();
@@ -319,6 +320,14 @@ mod tests {
             file_url_path("file://LOCALHOST/tmp/a.ts", root).as_deref(),
             Some("/tmp/a.ts")
         );
+    }
+
+    #[test]
+    fn bare_localhost_file_urls_name_the_root() {
+        let root = Path::new("/repo");
+        for url in ["file://localhost", "file://LOCALHOST"] {
+            assert_eq!(file_url_path(url, root).as_deref(), Some("/"));
+        }
     }
 
     #[test]
