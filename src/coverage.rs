@@ -807,7 +807,7 @@ impl Report {
                     "thin_inputs",
                     "Only one argument list. Try another valid input and a boundary.",
                 );
-            } else if f.cases >= 5 && self.distinct_limit > 1 {
+            } else if !f.parameters.is_empty() && f.cases >= 5 && self.distinct_limit > 1 {
                 if f.distinct_inputs < self.distinct_limit
                     && f.distinct_inputs.saturating_mul(10) <= f.cases
                 {
