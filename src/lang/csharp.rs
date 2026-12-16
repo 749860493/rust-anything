@@ -137,14 +137,55 @@ pub fn package_references(text: &str) -> Vec<String> {
         .collect()
 }
 
+fn open_tag_end(text: &str) -> Option<usize> {
+    let mut quote = None;
+    for (i, ch) in text.char_indices() {
+        match quote {
+            Some(q) if ch == q => quote = None,
+            Some(_) => {}
+            None if ch == '"' || ch == '\'' => quote = Some(ch),
+            None if ch == '>' => return Some(i),
+            None => {}
+        }
+    }
+    None
+}
+
+fn elements(text: &str, tag: &str) -> Vec<String> {
+    let text = super::syntax::without_xml_comments(text);
+    let prefix = format!("<{tag}");
+    let close_prefix = format!("</{tag}");
+    let mut out = Vec::new();
+    for chunk in text.split(&prefix).skip(1) {
+        if !chunk
+            .chars()
+            .next()
+            .is_some_and(|c| c == '>' || c.is_whitespace())
+        {
+            continue;
+        }
+        let Some(open_end) = open_tag_end(chunk) else {
+            continue;
+        };
+        if chunk[..open_end].trim_end().ends_with('/') {
+            continue;
+        }
+        let rest = &chunk[open_end + 1..];
+        if let Some((close_start, _)) = rest
+            .match_indices(&close_prefix)
+            .find(|&(i, _)| rest[i + close_prefix.len()..].trim_start().starts_with('>'))
+        {
+            out.push(rest[..close_start].trim().to_string());
+        }
+    }
+    out
+}
+
 fn element(text: &str, tag: &str) -> Option<String> {
-    let value = text
-        .split(&format!("<{tag}>"))
-        .nth(1)?
-        .split(&format!("</{tag}>"))
-        .next()?
-        .trim();
-    (!value.is_empty()).then(|| value.to_string())
+    elements(text, tag)
+        .into_iter()
+        .next()
+        .filter(|v| !v.is_empty())
 }
 
 /// A project of tests: it references a test framework or says `IsTestProject`.
@@ -156,10 +197,9 @@ pub fn is_test_project(text: &str) -> bool {
                 d.get(..family.len())
                     .is_some_and(|head| head.eq_ignore_ascii_case(family))
             })
-    }) || text
-        .rsplit_once("<IsTestProject>")
-        .and_then(|(_, value)| value.split_once("</IsTestProject>"))
-        .is_some_and(|(value, _)| value.trim().eq_ignore_ascii_case("true"))
+    }) || elements(&text, "IsTestProject")
+        .last()
+        .is_some_and(|value| value.eq_ignore_ascii_case("true"))
 }
 
 pub fn discover(root: &Path) -> Result<Workspace> {
@@ -3784,6 +3824,35 @@ mod tests {
             "<Project><!-- <IsTestProject>True</IsTestProject> --></Project>"
         ));
         assert!(!is_test_project("<Project />"));
+    }
+
+    #[test]
+    fn csproj_elements_with_attributes_are_parsed() {
+        let csproj = r#"<Project>
+            <PropertyGroup>
+                <!-- <AssemblyName Condition="true">OldName</AssemblyName> -->
+                <AssemblyName Condition="'$(TargetFramework)' == 'net8.0'">MyLib</AssemblyName>
+                <IsTestProject Condition="'$(IsTestProject)' == ''">true</IsTestProject>
+            </PropertyGroup>
+            <ItemGroup>
+                <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+                <PackageReference Include="SomeTool" Version="1.0.0">
+                    <PrivateAssets Condition="'$(Configuration)' == 'Release'">all</PrivateAssets>
+                </PackageReference>
+                <PackageReference Include="SelfClosing" Version="1.0.0">
+                    <PrivateAssets />
+                </PackageReference>
+            </ItemGroup>
+        </Project>"#;
+        assert_eq!(element(csproj, "AssemblyName").as_deref(), Some("MyLib"));
+        assert!(is_test_project(csproj));
+        assert_eq!(
+            package_references(csproj),
+            vec!["Newtonsoft.Json", "SelfClosing"]
+        );
+        assert!(!is_test_project(
+            r#"<Project><IsTestProject>true</IsTestProject><IsTestProject Condition="true">false</IsTestProject ></Project>"#
+        ));
     }
 
     #[test]
