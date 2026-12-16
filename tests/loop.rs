@@ -3341,11 +3341,7 @@ fn go_diff_stops_a_port_that_loops_on_one_case_and_names_it() {
     let port_path = dir.join("src/port.rs");
     let port = std::fs::read_to_string(&port_path).unwrap();
     let start = port.find("pub fn parse_port(").expect("ParsePort stub");
-    let end = start
-        + port[start..]
-            .find("\n}")
-            .expect("ParsePort function end")
-        + 2;
+    let end = start + port[start..].find("\n}").expect("ParsePort function end") + 2;
     let implementation = |loop_on_hang: bool| {
         let loop_case = if loop_on_hang {
             "    if s == \"hang\" { loop {} }\n"
@@ -3383,7 +3379,10 @@ fn go_diff_stops_a_port_that_loops_on_one_case_and_names_it() {
         "{elapsed:?}: {message}"
     );
     assert!(message.contains("case 2 of cases"), "{message}");
-    assert!(message.contains("ParsePort") && message.contains("hang"), "{message}");
+    assert!(
+        message.contains("ParsePort") && message.contains("hang"),
+        "{message}"
+    );
     assert!(message.contains("RUST_ANYTHING_CASE_TIMEOUT"), "{message}");
 
     std::fs::write(&port_path, replace_port(&port, false)).unwrap();
