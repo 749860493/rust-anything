@@ -115,12 +115,26 @@ fn is_test(rel: &str, name: &str) -> bool {
 
 fn imports_ui(path: &Path) -> bool {
     std::fs::read_to_string(path).is_ok_and(|raw| {
-        super::without_bom(&raw).lines().any(|l| {
-            let l = l.trim();
-            l.strip_prefix("import ")
-                .or_else(|| l.strip_prefix("@testable import "))
-                .is_some_and(|m| UI_MODULES.contains(&m.trim()))
-        })
+        let source = super::without_bom(&raw);
+        let Some(tree) = syntax::parse(&language(), source) else {
+            return false;
+        };
+        let mut found = false;
+        syntax::walk(tree.root_node(), |node| {
+            if found || node.kind() != "import_declaration" {
+                return;
+            }
+            if let Some(module) = named_children(node)
+                .into_iter()
+                .find(|n| n.kind() == "identifier")
+            {
+                let root_module = text(module, source).split('.').next().unwrap_or("");
+                if UI_MODULES.contains(&root_module) {
+                    found = true;
+                }
+            }
+        });
+        found
     })
 }
 
@@ -1975,5 +1989,42 @@ let package = Package(
             endpoint_sig.params[0].default.as_deref(),
             Some("\"https://example.com/*ok*/\"")
         );
+    }
+
+    #[test]
+    fn imports_ui_handles_modifiers_kinds_and_comments() {
+        let dir = std::env::temp_dir().join(format!("ra-swift-ui-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let check = |name: &str, src: &str| {
+            let p = dir.join(name);
+            std::fs::write(&p, src).unwrap();
+            imports_ui(&p)
+        };
+
+        assert!(check("comment.swift", "import SwiftUI // view\n"));
+        assert!(check("semi.swift", "import UIKit;\n"));
+        assert!(check("kind.swift", "import struct SwiftUI.View\n"));
+        assert!(check("public.swift", "public import AppKit\n"));
+        assert!(check(
+            "attr.swift",
+            "@_exported @preconcurrency import WatchKit\n"
+        ));
+        assert!(!check(
+            "commented.swift",
+            "// import SwiftUI\nimport Foundation\n"
+        ));
+        assert!(!check(
+            "block_comment.swift",
+            "/*\npublic import AppKit\n*/\nimport Foundation\n"
+        ));
+        assert!(!check(
+            "multiline_str.swift",
+            "let doc = \"\"\"\npublic import AppKit\n\"\"\"\n"
+        ));
+        assert!(!check("string.swift", "let x = \"import SwiftUI\"\n"));
+        assert!(!check("prefix.swift", "import SwiftUIExtras\n"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
