@@ -53,7 +53,31 @@ pub fn unsigned_port_type(swift_type: &str) -> Option<String> {
     }
     // `[UInt64]` loses the upper half of the range as `Vec<i64>` too, and so does `[[UInt64]]`.
     let inner = name.strip_prefix('[')?.strip_suffix(']')?;
+    if let Some(colon) = top_level_colon(inner) {
+        let (key, value) = inner.split_at(colon);
+        if matches!(key.trim(), "String" | "Swift.String") {
+            let value = value.strip_prefix(':')?.trim();
+            return unsigned_port_type(value)
+                .map(|value| format!("std::collections::HashMap<String, {value}>"));
+        }
+        return None;
+    }
     unsigned_port_type(inner).map(|t| format!("Vec<{t}>"))
+}
+
+/// The position of a top-level `:` in a bracketed dictionary's inside, `K: V`, ignoring
+/// colons nested in generic arguments, brackets, or parentheses.
+fn top_level_colon(text: &str) -> Option<usize> {
+    let mut depth = 0i32;
+    for (i, c) in text.char_indices() {
+        match c {
+            '<' | '[' | '(' => depth += 1,
+            '>' | ']' | ')' => depth -= 1,
+            ':' if depth == 0 => return Some(i),
+            _ => {}
+        }
+    }
+    None
 }
 
 pub fn camel(m: &Manifest) -> String {
@@ -847,6 +871,30 @@ mod tests {
             unsigned_port_type("Dictionary<String, UInt64>").as_deref(),
             Some("std::collections::HashMap<String, u64>")
         );
+    }
+
+    #[test]
+    fn shorthand_dictionaries_of_unsigned_integers_keep_their_range() {
+        assert_eq!(
+            unsigned_port_type("[String: UInt64]").as_deref(),
+            Some("std::collections::HashMap<String, u64>")
+        );
+        assert_eq!(
+            unsigned_port_type("[Swift.String: Swift.UInt]").as_deref(),
+            Some("std::collections::HashMap<String, u64>")
+        );
+        assert_eq!(
+            unsigned_port_type("[String: [UInt64]]").as_deref(),
+            Some("std::collections::HashMap<String, Vec<u64>>")
+        );
+        assert_eq!(
+            unsigned_port_type("[String: [String: UInt64]]?").as_deref(),
+            Some(
+                "Option<std::collections::HashMap<String, std::collections::HashMap<String, u64>>>"
+            )
+        );
+        assert_eq!(unsigned_port_type("[Int: UInt64]"), None);
+        assert_eq!(unsigned_port_type("[String: Int64]"), None);
     }
 
     #[test]
