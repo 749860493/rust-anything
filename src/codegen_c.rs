@@ -111,7 +111,7 @@ fn rust_struct(s: &CStruct) -> String {
         .iter()
         .map(|(ty, name)| format!("    pub {}: {},\n", ident(name), abi(ty)))
         .collect();
-    let name = s.rust_name();
+    let name = ident(s.rust_name());
     let mut allow = Vec::new();
     if !name.starts_with(|c: char| c.is_ascii_uppercase()) || name.contains('_') {
         allow.push("non_camel_case_types");
@@ -211,7 +211,7 @@ fn fn_ident(name: &str) -> String {
 
 fn ret_type(f: &ExportedFn) -> Option<String> {
     if let Some(s) = c_struct(&f.returns) {
-        return Some(format!("crate::{}", s.rust_name()));
+        return Some(format!("crate::{}", ident(s.rust_name())));
     }
     let r = f.native_return.as_deref().unwrap_or("void");
     if r.contains('*') {
@@ -288,8 +288,10 @@ pub fn port_rs(m: &Manifest) -> String {
                     CKind::Bytes => "&[u8]".to_string(),
                     CKind::Buffer => "&mut [u8]".to_string(),
                     CKind::Out => format!("Option<&mut {}>", abi(&pointee(native(p)))),
-                    CKind::Struct => c_struct(&p.ts_type)
-                        .map_or_else(|| "()".into(), |s| format!("crate::{}", s.rust_name())),
+                    CKind::Struct => c_struct(&p.ts_type).map_or_else(
+                        || "()".into(),
+                        |s| format!("crate::{}", ident(s.rust_name())),
+                    ),
                     CKind::OutPtr(_) => "Option<&mut Option<usize>>".to_string(),
                     CKind::Scalar | CKind::Len(_) => abi(native(p)),
                 };
@@ -627,8 +629,9 @@ pub fn lib_rs(m: &Manifest, port: &str) -> String {
                     CKind::Bytes => format!("*const {}", pointee_abi(native(p))),
                     CKind::Buffer => format!("*mut {}", pointee_abi(native(p))),
                     CKind::Out => format!("*mut {}", abi(&pointee(native(p)))),
-                    CKind::Struct => c_struct(&p.ts_type)
-                        .map_or_else(|| "()".into(), |s| s.rust_name().to_string()),
+                    CKind::Struct => {
+                        c_struct(&p.ts_type).map_or_else(|| "()".into(), |s| ident(s.rust_name()))
+                    }
                     CKind::OutPtr(_) => format!("*mut *const {}", pointee_abi(&inner(native(p)))),
                     CKind::Scalar | CKind::Len(_) => abi(native(p)),
                 };
@@ -1281,6 +1284,59 @@ mod tests {
         assert_eq!(
             c_decl("const char *const *", "argv"),
             "const char *const *argv"
+        );
+    }
+
+    #[test]
+    fn a_struct_tag_that_is_a_rust_keyword_is_escaped() {
+        let field = "struct:struct match:int kind";
+        let m = Manifest {
+            schema: String::new(),
+            root: std::path::PathBuf::new(),
+            root_written: None,
+            unit: "m.c".into(),
+            language: crate::lang::Lang::C,
+            kind: crate::bridge::Kind::CAbi,
+            crate_name: "m-rs".into(),
+            exports: vec![ExportedFn {
+                name: "kind_of".into(),
+                file: "m.c".into(),
+                line: 1,
+                params: vec![Param {
+                    name: "value".into(),
+                    ts_type: field.into(),
+                    native_type: Some("struct match".into()),
+                    ..Default::default()
+                }],
+                returns: field.into(),
+                native_return: Some("struct match".into()),
+                ..Default::default()
+            }],
+            classes: Vec::new(),
+            js_only: Vec::new(),
+            batches: Vec::new(),
+            allocator: Default::default(),
+            float_tolerance: None,
+            ignore_key_order: false,
+            messages: false,
+            no_messages: false,
+            end_state: None,
+            domain: Default::default(),
+        };
+        let def = rust_struct(&CStruct {
+            c_name: "struct match".into(),
+            fields: vec![("int".into(), "kind".into())],
+        });
+        assert!(def.contains("pub struct r#match {"), "{def}");
+        let port = port_rs(&m);
+        assert!(
+            port.contains("pub fn kind_of(value: crate::r#match) -> crate::r#match"),
+            "{port}"
+        );
+        let lib = lib_rs(&m, &port);
+        assert!(
+            lib.contains("pub extern \"C\" fn kind_of(value: r#match) -> crate::r#match"),
+            "{lib}"
         );
     }
 }
