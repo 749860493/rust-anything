@@ -122,8 +122,6 @@ container. While you work, and when a port you are making needs a fix in rust-an
   - `tests/switch.rs`: `enable` and `disable` on real source files.
   - `tests/package.rs`: `package` layouts and an installed napi port.
   - `tests/doctor.rs`: `doctor --json` and its exit code.
-  - `tests/gate_junit.rs`: `gate --junit-from` converts a saved gate report into JUnit XML
-    without replaying or leaking recorded details.
   - `tests/report.rs`: what the plan says about units you cannot start with.
   - `tests/card.rs`: `report` (`card::report`) end to end on a built N-API crate.
   - `tests/port_map.rs`: the port map, upstream changes, unreadable manifests and `--write` in a
@@ -159,7 +157,6 @@ container. While you work, and when a port you are making needs a fix in rust-an
     root without an npm install. `cargo test --test cli_help` checks the CLI snapshot itself.
   - `tests/skill.rs`: every command the skill names exists in the CLI, and this guide names every
     file in `tests/`.
-  - `tests/gate_junit.rs`: `gate --junit-from` converts a completed gate report to JUnit XML, validates report consistency, and avoids leaking report details.
   - `tests/rust_guide.rs`: the Rust error-code explanation works in the CLI and MCP prompts, including caller-domain context, project rules, and invalid arguments.
   - `tests/rules.rs`: `rules --add` appends to `rust/RULES.md` once per rule, a crate folder stands
     for its original's repository, and the agent prompt `go` writes carries the rules.
