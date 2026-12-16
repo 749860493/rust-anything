@@ -94,12 +94,15 @@ fn needs_android_sdk(path: &Path) -> bool {
     path.components()
         .any(|c| c.as_os_str() == std::ffi::OsStr::new("androidTest"))
         || std::fs::read_to_string(path).is_ok_and(|text| {
-            text.lines().any(|line| {
-                let line = line.trim_start();
-                line.starts_with("import android.")
-                    || line.starts_with("import androidx.")
-                    || line.starts_with("import com.google.android.")
-            })
+            crate::lang::kotlin::scan(&text)
+                .imports
+                .iter()
+                .any(|import| {
+                    let spec = import.specifier.as_str();
+                    spec.starts_with("android.")
+                        || spec.starts_with("androidx.")
+                        || spec.starts_with("com.google.android.")
+                })
         })
 }
 
@@ -713,6 +716,34 @@ mod tests {
         let nonexistent = dir.join("does_not_exist.kt");
         assert!(!needs_android_sdk(&nonexistent));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn android_imports_in_comments_and_strings_are_ignored() {
+        let dir = crate::app::temp_dir("kotlin-android-text").unwrap();
+        let cases = [
+            (
+                "Block.kt",
+                "package com.example\n/*\nimport android.os.Bundle\n*/\nfun f() = 1\n",
+                false,
+            ),
+            (
+                "Raw.kt",
+                "package com.example\nval sample = \"\"\"\nimport androidx.compose.runtime.Composable\n\"\"\"\n",
+                false,
+            ),
+            (
+                "Aliased.kt",
+                "package com.example\nimport com.google.android.gms.tasks.Task as GmsTask\n",
+                true,
+            ),
+        ];
+        for (name, source, expected) in cases {
+            let path = dir.join(name);
+            std::fs::write(&path, source).unwrap();
+            assert_eq!(needs_android_sdk(&path), expected, "{name}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

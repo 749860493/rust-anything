@@ -95,7 +95,8 @@ pub fn discover(root: &Path) -> Result<Workspace> {
         } else if name.ends_with(".kt") {
             let is_test = rel.contains("src/test/")
                 || rel.contains("src/androidTest/")
-                || name.ends_with("Test.kt");
+                || name.ends_with("Test.kt")
+                || name.ends_with("Tests.kt");
             files.push((
                 rel,
                 if is_test {
@@ -3483,5 +3484,29 @@ fun global(key: String): String = Env.getenv(key)
         let mut facts = FileFacts::default();
         crate::lang::effects::scan_risks(crate::lang::Lang::Kotlin, source, &mut facts);
         assert_eq!(facts.risks.get(&Risk::SharedState), Some(&vec![6]));
+    }
+
+    #[test]
+    fn tests_suffix_marks_a_kotlin_file_as_test() {
+        let root = crate::app::temp_dir("kotlin-tests-suffix").unwrap();
+        std::fs::create_dir_all(root.join("src/main/kotlin/demo")).unwrap();
+        for name in ["Greeting.kt", "GreetingTest.kt", "GreetingTests.kt"] {
+            std::fs::write(
+                root.join("src/main/kotlin/demo").join(name),
+                "fun greet() {}",
+            )
+            .unwrap();
+        }
+        let ws = discover(&root).unwrap();
+        let kind = |name: &str| {
+            ws.files
+                .iter()
+                .find(|f| f.path.ends_with(name))
+                .map(|f| f.kind)
+        };
+        assert_eq!(kind("Greeting.kt"), Some(FileKind::Source));
+        assert_eq!(kind("GreetingTest.kt"), Some(FileKind::Test));
+        assert_eq!(kind("GreetingTests.kt"), Some(FileKind::Test));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
