@@ -1,207 +1,209 @@
-//! Explicit Unix trait calls need lexical scope and their own argument, not nearby text.
+//! Ask Clippy which calls resolve to process APIs, after rustc has selected
+//! targets, expanded macros and resolved methods. Source syntax is used only to
+//! recover literal arguments at the reported spans, never to infer a binding.
+use anyhow::{Context, Result, bail, ensure};
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
-use std::collections::BTreeSet;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use syn::Expr;
+use syn::spanned::Spanned;
 use syn::visit::Visit;
-use syn::{Expr, Ident, Item, UseTree};
 
-/// Report literal constructors at their own line so the ordinary process scan can
-/// report the same constructor without producing a second dependency warning.
-pub(super) type Spawns = BTreeSet<(usize, Option<String>)>;
+const CONFIG: &str = r#"disallowed-methods = [
+    { path = "std::process::Command::new", reason = "lift-command" },
+    { path = "std::os::unix::process::CommandExt::exec", reason = "lift-exec" },
+]
+"#;
 
-#[derive(Default)]
-struct Scanner<'a> {
-    aliases: Vec<&'a Ident>,
-    spawns: Spawns,
+pub(super) type Spawns = BTreeSet<(PathBuf, usize, Option<String>)>;
+
+pub(super) fn scan(dir: &Path, target: &Path) -> Result<Spawns> {
+    let scratch = crate::app::temp_dir("lift-clippy")?;
+    let result = run(dir, target, &scratch);
+    let _ = std::fs::remove_dir_all(scratch);
+    result
 }
 
-impl<'a> Scanner<'a> {
-    fn imports(&mut self, items: impl Iterator<Item = &'a Item>) {
-        for item in items {
-            if let Item::Use(import) = item {
-                self.import(&import.tree, &["std", "os", "unix", "process"]);
+fn run(dir: &Path, target: &Path, scratch: &Path) -> Result<Spawns> {
+    std::fs::write(scratch.join("clippy.toml"), CONFIG)?;
+    let report = scratch.join("messages.jsonl");
+    let errors = scratch.join("stderr");
+    // Cargo's default targets include both lib and bins, but not test harnesses.
+    // Keep this probe separate from the normal, project-configured -D warnings
+    // gate. Force the two diagnostics even under a source-level allow attribute.
+    let mut cmd = Command::new("cargo");
+    cmd.args([
+        "clippy",
+        "--quiet",
+        "--no-deps",
+        "--message-format=json",
+        "--manifest-path",
+    ])
+    .arg(dir.join("Cargo.toml"))
+    .args(["--", "--force-warn", "clippy::disallowed_methods"])
+    .env("CLIPPY_CONF_DIR", scratch)
+    .env("CARGO_TARGET_DIR", target)
+    // The usual tail capture could drop the first finding in a large crate.
+    .stdout(File::create(&report)?)
+    .stderr(File::create(&errors)?);
+    let status = crate::process::status(&mut cmd, crate::process::BUILD)?;
+    let mut files = BTreeMap::<PathBuf, Calls>::new();
+    let mut complete = false;
+    for line in BufReader::new(File::open(report)?).lines() {
+        let event: Value = serde_json::from_str(&line?).context("invalid Cargo diagnostic")?;
+        if event["reason"] == "build-finished" {
+            complete = event["success"] == true;
+            continue;
+        }
+        if event["reason"] != "compiler-message" {
+            continue;
+        }
+        let msg = &event["message"];
+        if msg["level"] == "error" {
+            bail!("{}", msg["message"].as_str().unwrap_or("compiler error"));
+        }
+        if msg["code"]["code"] != "clippy::disallowed_methods" {
+            continue;
+        }
+        let kind = msg["children"]
+            .as_array()
+            .and_then(|notes| {
+                notes
+                    .iter()
+                    .find_map(|note| match note["message"].as_str()? {
+                        "lift-command" => Some(Kind::New),
+                        "lift-exec" => Some(Kind::Exec),
+                        _ => None,
+                    })
+            })
+            .context("unrecognized process diagnostic")?;
+        let span = msg["spans"]
+            .as_array()
+            .and_then(|spans| spans.iter().find(|s| s["is_primary"] == true))
+            .context("process diagnostic missing its primary span")?;
+        let path = PathBuf::from(span["file_name"].as_str().context("missing source path")?);
+        let end = span["byte_end"].as_u64().context("missing byte offset")? as usize;
+        let line = span["line_start"].as_u64().context("missing source line")? as usize;
+        files
+            .entry(path)
+            .or_default()
+            .sites
+            .insert(end, (line, kind));
+    }
+    ensure!(
+        status.success() && complete,
+        "cargo clippy did not complete: {}",
+        std::fs::read_to_string(errors)?.trim()
+    );
+    let mut spawns = Spawns::new();
+    for (path, mut calls) in files {
+        let source = std::fs::read_to_string(dir.join(&path))?;
+        calls.classify(&source);
+        for (end, (line, kind)) in calls.sites {
+            // A fresh constructor is reported separately. Never use a literal
+            // elsewhere on the line to justify a caller-supplied command.
+            if matches!(kind, Kind::Exec) && calls.inline.contains(&end) {
+                continue;
             }
+            spawns.insert((path.clone(), line, calls.literals.remove(&end)));
+        }
+    }
+    Ok(spawns)
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    New,
+    Exec,
+}
+
+#[derive(Default)]
+struct Calls {
+    // The compiler highlights the callee, ending just before its argument list.
+    sites: BTreeMap<usize, (usize, Kind)>,
+    literals: BTreeMap<usize, String>,
+    inline: BTreeSet<usize>,
+}
+
+impl Calls {
+    fn classify(&mut self, source: &str) {
+        let Ok(tokens) = source.parse::<TokenStream>() else {
+            return;
+        };
+        // Token groups also cover constructors in invoked macro definitions.
+        self.arguments(tokens.clone());
+        if self
+            .sites
+            .values()
+            .any(|(_, kind)| matches!(kind, Kind::Exec))
+            && let Ok(file) = syn::parse2::<syn::File>(tokens)
+        {
+            self.visit_file(&file);
         }
     }
 
-    fn import(&mut self, tree: &'a UseTree, path: &[&str]) {
-        match tree {
-            UseTree::Group(group) => {
-                for child in &group.items {
-                    self.import(child, path);
+    fn arguments(&mut self, tokens: TokenStream) {
+        let mut end = 0;
+        for token in tokens {
+            if let TokenTree::Group(group) = &token {
+                if group.delimiter() == Delimiter::Parenthesis
+                    && let Some(&(_, kind)) = self.sites.get(&end)
+                {
+                    use syn::parse::Parser;
+                    if let Ok(args) =
+                        syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated
+                            .parse2(group.stream())
+                        && args.len() == 1
+                    {
+                        let mut arg = &args[0];
+                        while let Expr::Reference(r) = arg {
+                            arg = &r.expr;
+                        }
+                        match kind {
+                            Kind::New => {
+                                if let Expr::Lit(lit) = arg
+                                    && let syn::Lit::Str(s) = &lit.lit
+                                {
+                                    self.literals.insert(end, s.value());
+                                }
+                            }
+                            Kind::Exec => self.receiver(end, arg),
+                        }
+                    }
                 }
+                self.arguments(group.stream());
             }
-            UseTree::Path(part) if path.first().is_some_and(|name| part.ident == *name) => {
-                self.import(&part.tree, &path[1..]);
-            }
-            UseTree::Rename(rename) if path.is_empty() && rename.ident == "CommandExt" => {
-                self.aliases.push(&rename.rename);
+            end = token.span().byte_range().end;
+        }
+    }
+
+    fn receiver(&mut self, end: usize, receiver: &Expr) {
+        match receiver {
+            Expr::Paren(p) => self.receiver(end, &p.expr),
+            Expr::MethodCall(call) => self.receiver(end, &call.receiver),
+            Expr::Call(call)
+                if matches!(
+                    self.sites.get(&call.func.span().byte_range().end),
+                    Some((_, Kind::New))
+                ) =>
+            {
+                self.inline.insert(end);
             }
             _ => {}
         }
     }
-
-    fn is_trait(&self, owner: &Ident) -> bool {
-        owner == "Command" || owner == "CommandExt" || self.aliases.contains(&owner)
-    }
-
-    fn record(&mut self, method: &Ident, arg: Option<&Expr>) {
-        let spawn = arg
-            .and_then(constructor)
-            .unwrap_or_else(|| (method.span().start().line, None));
-        self.spawns.insert(spawn);
-    }
-
-    // Macro bodies are opaque to syn's expression visitor. Inspect nested groups
-    // without expanding them; a metavariable is not evidence of a literal program.
-    fn macro_calls(&mut self, stream: TokenStream) {
-        let tokens: Vec<_> = stream.into_iter().collect();
-        for (i, token) in tokens.iter().enumerate() {
-            let TokenTree::Group(group) = token else {
-                continue;
-            };
-            if group.delimiter() == Delimiter::Parenthesis
-                && let [
-                    prefix @ ..,
-                    TokenTree::Punct(a),
-                    TokenTree::Punct(b),
-                    TokenTree::Ident(method),
-                ] = &tokens[..i]
-                && a.as_char() == ':'
-                && b.as_char() == ':'
-                && method == "exec"
-            {
-                let owner = match prefix {
-                    [.., TokenTree::Ident(id), TokenTree::Punct(end)] if end.as_char() == '>' => {
-                        Some(id)
-                    }
-                    [.., TokenTree::Ident(id)] => Some(id),
-                    _ => None,
-                };
-                if owner.is_some_and(|id| self.is_trait(id)) {
-                    use syn::parse::Parser;
-                    let args =
-                        syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated
-                            .parse2(group.stream());
-                    self.record(method, args.as_ref().ok().and_then(|args| args.first()));
-                }
-            }
-            self.macro_calls(group.stream());
-        }
-    }
 }
 
-fn constructor(expr: &Expr) -> Option<(usize, Option<String>)> {
-    match expr {
-        Expr::Reference(r) => constructor(&r.expr),
-        Expr::Paren(p) => constructor(&p.expr),
-        Expr::Call(call) => {
-            let Expr::Path(path) = &*call.func else {
-                return None;
-            };
-            let mut parts = path.path.segments.iter().rev();
-            if parts.next()?.ident != "new" || parts.next()?.ident != "Command" {
-                return None;
-            }
-            let Expr::Lit(lit) = call.args.first()? else {
-                return None;
-            };
-            let syn::Lit::Str(program) = &lit.lit else {
-                return None;
-            };
-            Some((
-                path.path.segments.first()?.ident.span().start().line,
-                Some(program.value()),
-            ))
-        }
-        _ => None,
-    }
-}
-
-impl<'a> Visit<'a> for Scanner<'a> {
-    fn visit_item_mod(&mut self, module: &'a syn::ItemMod) {
-        if let Some((_, items)) = &module.content {
-            let outer = std::mem::take(&mut self.aliases);
-            for item in items {
-                if let Item::Use(import) = item
-                    && let UseTree::Path(parent) = &import.tree
-                    && parent.ident == "super"
-                {
-                    match &*parent.tree {
-                        UseTree::Name(n) if outer.contains(&&n.ident) => {
-                            self.aliases.push(&n.ident)
-                        }
-                        UseTree::Rename(r) if outer.contains(&&r.ident) => {
-                            self.aliases.push(&r.rename)
-                        }
-                        UseTree::Glob(_) => self.aliases.extend_from_slice(&outer),
-                        _ => {}
-                    }
-                }
-            }
-            self.imports(items.iter());
-            for item in items {
-                self.visit_item(item);
-            }
-            self.aliases = outer;
-        }
-    }
-
-    fn visit_block(&mut self, block: &'a syn::Block) {
-        let outer = self.aliases.len();
-        self.imports(block.stmts.iter().filter_map(|s| match s {
-            syn::Stmt::Item(item) => Some(item),
-            _ => None,
-        }));
-        syn::visit::visit_block(self, block);
-        self.aliases.truncate(outer);
-    }
-
-    fn visit_expr_call(&mut self, call: &'a syn::ExprCall) {
-        if let Expr::Path(callee) = &*call.func {
-            let mut path = callee.path.segments.iter().rev();
-            if let (Some(method), Some(owner)) = (path.next(), path.next())
-                && method.ident == "exec"
-                && self.is_trait(&owner.ident)
-            {
-                self.record(&method.ident, call.args.first());
-                // The callee is classified. Still visit nested calls in its arguments.
-                for arg in &call.args {
-                    self.visit_expr(arg);
-                }
-                return;
-            }
-        }
-        syn::visit::visit_expr_call(self, call);
-    }
-
-    fn visit_expr_path(&mut self, expr: &'a syn::ExprPath) {
-        let mut path = expr.path.segments.iter().rev();
-        if let (Some(method), Some(owner)) = (path.next(), path.next())
-            && method.ident == "exec"
-            && self.is_trait(&owner.ident)
-        {
-            self.record(&method.ident, None);
-        }
-        syn::visit::visit_expr_path(self, expr);
-    }
-
-    fn visit_expr_method_call(&mut self, call: &'a syn::ExprMethodCall) {
-        if call.method == "exec" && call.args.is_empty() {
-            self.record(&call.method, Some(&call.receiver));
+impl<'ast> Visit<'ast> for Calls {
+    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        let end = call.method.span().byte_range().end;
+        if matches!(self.sites.get(&end), Some((_, Kind::Exec))) {
+            self.receiver(end, &call.receiver);
         }
         syn::visit::visit_expr_method_call(self, call);
     }
-
-    fn visit_macro(&mut self, mac: &'a syn::Macro) {
-        self.macro_calls(mac.tokens.clone());
-    }
-}
-
-pub(super) fn scan(items: &[Item]) -> Spawns {
-    let mut scanner = Scanner::default();
-    scanner.imports(items.iter());
-    for item in items {
-        scanner.visit_item(item);
-    }
-    scanner.spawns
 }

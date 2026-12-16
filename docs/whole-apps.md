@@ -235,7 +235,10 @@ rust-anything app lift .
 - It does not take the front door's word that the original is gone. It scans `rust/app` and the
   unit crates for a spawned process (`Command::new`, `tokio::process`, `exec`), an embedded
   interpreter or process runner (`pyo3`, `rquickjs`, `deno_core`, `mlua`, `duct`...), a path into
-  the repository and the original's entry point; a process that runs the original's interpreter or
+  the repository and the original's entry point. For standard Rust commands and Unix `exec`, lift
+  asks Clippy to resolve calls in each staged package's default library and binary targets.
+  This checks the host build, not inactive feature combinations or other platforms. An incomplete
+  compiler scan blocks lift. A process that runs the original's interpreter or
   program, or whose program is not a literal, blocks the lift, and any other program is listed. Then
   the final replay runs with the files the recorded command names (their top-level folder) moved
   out of the way and put back afterwards, so a front door that still shells out to the original
