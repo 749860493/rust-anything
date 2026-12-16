@@ -1,5 +1,7 @@
 use std::path::Path;
 
+const TOOL_VERSIONS_SOURCE: &str = "`.tool-versions`";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Wanted {
     pub source: String,
@@ -68,7 +70,10 @@ pub fn wanted(root: &Path) -> Vec<Wanted> {
                     continue;
                 }
                 if !versions.contains(&"system") {
-                    add("`.tool-versions`", &versions.join(" || "));
+                    out.push(Wanted {
+                        source: TOOL_VERSIONS_SOURCE.to_string(),
+                        range: versions.join(" || "),
+                    });
                 }
                 break;
             }
@@ -97,6 +102,18 @@ pub fn satisfies(version: [u64; 3], range: &str) -> Option<bool> {
         any |= alternative_holds(version, alternative.trim())?;
     }
     Some(any)
+}
+
+fn satisfies_tool_versions(version: [u64; 3], range: &str) -> Option<bool> {
+    let mut all_readable = true;
+    for alternative in range.split(" || ") {
+        match alternative_holds(version, alternative) {
+            Some(true) => return Some(true),
+            Some(false) => {}
+            None => all_readable = false,
+        }
+    }
+    all_readable.then_some(false)
 }
 
 fn alternative_holds(v: [u64; 3], text: &str) -> Option<bool> {
@@ -215,23 +232,30 @@ pub fn mismatches(root: &Path, running: &str) -> Vec<String> {
     };
     wanted(root)
         .into_iter()
-        .filter_map(|w| match satisfies(version, &w.range) {
-            Some(true) => None,
-            Some(false) => Some(format!(
-                "this machine runs Node {} and {} asks for `{}`: `npm ci` may refuse it, and \
+        .filter_map(|w| {
+            let satisfies = if w.source == TOOL_VERSIONS_SOURCE {
+                satisfies_tool_versions(version, &w.range)
+            } else {
+                satisfies(version, &w.range)
+            };
+            match satisfies {
+                Some(true) => None,
+                Some(false) => Some(format!(
+                    "this machine runs Node {} and {} asks for `{}`: `npm ci` may refuse it, and \
                  `record`, `diff`, `gate` and `bench` would run the original under another Node \
                  than the project's. Switch Node (`nvm use`, `mise use`) before recording",
-                running.trim(),
-                w.source,
-                w.range
-            )),
-            None => Some(format!(
-                "{} asks for Node `{}`, which this check cannot read: compare it with this \
+                    running.trim(),
+                    w.source,
+                    w.range
+                )),
+                None => Some(format!(
+                    "{} asks for Node `{}`, which this check cannot read: compare it with this \
                  machine's Node {} by hand",
-                w.source,
-                w.range,
-                running.trim()
-            )),
+                    w.source,
+                    w.range,
+                    running.trim()
+                )),
+            }
         })
         .collect()
 }
@@ -304,6 +328,41 @@ mod tests {
         assert!(mismatch[0].contains("`22.1.0 || 24.1.0`"), "{mismatch:?}");
         assert!(system.is_empty(), "{system:?}");
         assert_eq!(independent.len(), 1, "{independent:?}");
+    }
+
+    #[test]
+    fn tool_versions_accepts_a_known_match_with_an_unreadable_fallback() {
+        let root =
+            std::env::temp_dir().join(format!("ra-node-asdf-unreadable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let versions = root.join(".tool-versions");
+
+        for pins in [
+            "22.1.0 ref:main",
+            "ref:main 22.1.0",
+            "22.1.0 latest",
+            "lts/* 22.1.0",
+        ] {
+            std::fs::write(&versions, format!("nodejs {pins}\n")).unwrap();
+            let matching = mismatches(&root, "v22.1.0");
+            assert!(matching.is_empty(), "{pins}: {matching:?}");
+            let unmatched = mismatches(&root, "v20.1.0");
+            assert_eq!(unmatched.len(), 1, "{pins}: {unmatched:?}");
+            assert!(
+                unmatched[0].contains("which this check cannot read"),
+                "{pins}: {unmatched:?}"
+            );
+        }
+
+        std::fs::write(&versions, "nodejs ref:main\n").unwrap();
+        let unknown_only = mismatches(&root, "v22.1.0");
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(unknown_only.len(), 1, "{unknown_only:?}");
+        assert!(
+            unknown_only[0].contains("which this check cannot read"),
+            "{unknown_only:?}"
+        );
     }
 
     #[test]
