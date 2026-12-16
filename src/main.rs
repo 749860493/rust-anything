@@ -3211,7 +3211,7 @@ fn run() -> Result<ExitCode> {
                     c.dir.display(),
                     rust_anything::cache::human(c.bytes)
                 );
-            } else if c.from_env && !force {
+            } else if c.next.is_some() {
                 say!(
                     "{} ({}) is CARGO_TARGET_DIR, which other cargo projects may share; pass --force to remove it",
                     c.dir.display(),
