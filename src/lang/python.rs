@@ -347,9 +347,20 @@ fn requirements_from(
                 .find(|(index, _)| *index == 0 || rest[..*index].ends_with(char::is_whitespace))
                 .map_or(rest, |(index, _)| &rest[..index])
                 .trim();
-            let included = match included.chars().next() {
-                Some(quote @ ('\'' | '"')) => included[1..].strip_suffix(quote).unwrap_or(""),
-                _ => included,
+            // Only send quoted paths through the shell lexer. Plain paths retain
+            // their original spelling, including Windows path separators.
+            let quoted;
+            let included = if let Some(quote @ ('\'' | '"')) = included.chars().next() {
+                quoted = crate::app::shell_split(included).ok();
+                if let Some([path]) = quoted.as_deref() {
+                    path
+                } else {
+                    // The command lexer rejects shell syntax even in some quoted
+                    // literals. Keep the simple quoted spelling for those filenames.
+                    included[1..].strip_suffix(quote).unwrap_or("")
+                }
+            } else {
+                included
             };
             if !included.is_empty() && !Path::new(included).is_absolute() {
                 requirements_from(root_canon, &dir.join(included), out, seen);
@@ -9332,12 +9343,27 @@ def nested_shadow() -> str:
                 "-r \"local deps.txt\" # pins\n",
                 "--requirement='extra deps.txt'\n",
                 "-r \"more#deps.txt\"\t# additional pins\n",
+                "-r \"adjacent\"deps.txt\n",
             ),
         )
         .unwrap();
         std::fs::write(dir.join("local deps.txt"), "requests>=2.32\n").unwrap();
         std::fs::write(dir.join("extra deps.txt"), "httpx>=0.25\n").unwrap();
         std::fs::write(dir.join("more#deps.txt"), "click>=8\n").unwrap();
+        std::fs::write(dir.join("adjacentdeps.txt"), "rich>=13\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::io::Write;
+            writeln!(
+                std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(&path)
+                    .unwrap(),
+                r#"-r "escaped\"quote.txt""#
+            )
+            .unwrap();
+            std::fs::write(dir.join("escaped\"quote.txt"), "tox>=4\n").unwrap();
+        }
         let mut deps = Vec::new();
         requirements_from(
             &dir.canonicalize().unwrap(),
@@ -9346,6 +9372,10 @@ def nested_shadow() -> str:
             &mut BTreeSet::new(),
         );
         std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(deps, ["requests", "httpx", "click"]);
+        let mut expected = vec!["requests", "httpx", "click", "rich"];
+        if cfg!(unix) {
+            expected.push("tox");
+        }
+        assert_eq!(deps, expected);
     }
 }
