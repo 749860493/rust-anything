@@ -346,6 +346,10 @@ fn requirements_from(
                 .next()
                 .unwrap_or("")
                 .trim();
+            let included = match included.chars().next() {
+                Some(quote @ ('\'' | '"')) => included[1..].strip_suffix(quote).unwrap_or(""),
+                _ => included,
+            };
             if !included.is_empty() && !Path::new(included).is_absolute() {
                 requirements_from(root_canon, &dir.join(included), out, seen);
             }
@@ -9307,5 +9311,31 @@ def nested_shadow() -> str:
             def f(n: int) -> int:\n    lg.warning('n')\n    w.warn('n')\n    return n\n";
         let (fns, _) = exports("conf.py", source);
         assert!(fns[0].warnings.is_empty());
+    }
+
+    #[test]
+    fn follows_quoted_requirements_includes() {
+        let dir = std::env::temp_dir().join(format!(
+            "rust-anything-python-quoted-include-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("requirements.txt");
+        std::fs::write(
+            &path,
+            "-r \"local deps.txt\" # pins\n--requirement='extra deps.txt'\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("local deps.txt"), "requests>=2.32\n").unwrap();
+        std::fs::write(dir.join("extra deps.txt"), "httpx>=0.25\n").unwrap();
+        let mut deps = Vec::new();
+        requirements_from(
+            &dir.canonicalize().unwrap(),
+            &path,
+            &mut deps,
+            &mut BTreeSet::new(),
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(deps, ["requests", "httpx"]);
     }
 }
