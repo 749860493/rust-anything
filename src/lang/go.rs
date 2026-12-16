@@ -560,9 +560,13 @@ pub fn discover(root: &Path) -> Result<Workspace> {
         })
     {
         modules.push(Package {
-            name: root
-                .file_name()
-                .map_or_else(|| "root".into(), |n| n.to_string_lossy().into_owned()),
+            // In a mixed workspace loose files have no module import path.
+            name: if modules.is_empty() {
+                root.file_name()
+                    .map_or_else(|| "root".into(), |n| n.to_string_lossy().into_owned())
+            } else {
+                "(loose Go files)".into()
+            },
             dir: String::new(),
             src_root: String::new(),
             deps: Vec::new(),
@@ -3536,17 +3540,19 @@ mod tests {
 
     #[test]
     fn loose_go_files_are_not_owned_by_a_nested_module() {
-        let root = std::env::temp_dir().join(format!(
-            "rust-anything-loose-go-module-{}",
-            std::process::id()
-        ));
+        let scratch = crate::app::temp_dir("loose-go-module").unwrap();
+        let root = scratch.join("fmt");
         let child = root.join("examples");
         std::fs::create_dir_all(&child).unwrap();
         std::fs::write(root.join("main.go"), "package main\nfunc main() {}\n").unwrap();
         std::fs::write(child.join("go.mod"), "module example.com/samples\n").unwrap();
         std::fs::write(child.join("demo.go"), "package samples\n").unwrap();
         let workspace = discover(&root).unwrap();
-        std::fs::remove_dir_all(&root).unwrap();
+        std::fs::remove_dir_all(scratch).unwrap();
+        assert!(matches!(
+            resolve("fmt", &HashMap::from([("main.go", 0)]), &workspace),
+            super::super::Resolution::Stdlib
+        ));
         let main = workspace
             .files
             .iter()
