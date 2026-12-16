@@ -619,6 +619,16 @@ mod tests {
         }
         // Canonicalization collapses duplicate slashes. Even if a matching
         // directory exists, a foreign URL or drive must not count as local.
+        for other in [
+            "https://host/a.py",
+            "C:/a.py",
+            "file://host/a.py",
+            "FILE://host/a.py",
+            "File://host/a.py",
+            "fIlE://host/a.py",
+        ] {
+            assert_eq!(local(&root, other, None, Lang::Python), None);
+        }
         for other in ["https://host/a.py", "C:/a.py"] {
             let path = root.join(other);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
