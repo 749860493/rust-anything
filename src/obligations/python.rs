@@ -988,11 +988,10 @@ impl<'t> Ctx<'t> {
             return Value::Unknown;
         };
         for value in returned {
-            if matches!(value.kind(), "identifier" | "attribute")
-                && let Some(var) = self.var(*value)
+            if let Value::Known(var) = self.value_of(*value)
                 && !matches!(var, Var::Web(_))
             {
-                return Value::Known(var.clone());
+                return Value::Known(var);
             }
         }
         Value::Unknown
@@ -1163,5 +1162,40 @@ fn clip(text: &str) -> String {
         format!("{}...", flat.chars().take(40).collect::<String>())
     } else {
         flat
+    }
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::surface;
+    use crate::obligations::Family;
+
+    #[test]
+    fn parser_factory_returning_its_constructor_is_followed() {
+        let source = "\
+import argparse
+
+def build():
+    return argparse.ArgumentParser()
+
+p = build()
+p.add_argument('--color')
+p.parse_args()
+";
+        let result = surface("app.py", source);
+        let found: Vec<String> = result
+            .found
+            .iter()
+            .filter(|f| f.family == Family::Flag)
+            .map(|f| f.name.clone())
+            .collect();
+        assert_eq!(found, ["--color"]);
+        let unresolved: Vec<String> = result
+            .unresolved
+            .iter()
+            .filter(|u| u.family == Family::Flag)
+            .map(|u| u.reason.clone())
+            .collect();
+        assert!(unresolved.is_empty(), "{unresolved:?}");
     }
 }
