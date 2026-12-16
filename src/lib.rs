@@ -22,6 +22,7 @@ pub mod bridge;
 pub mod cache;
 pub mod card;
 pub mod cases;
+pub mod client_check;
 pub mod codegen;
 pub mod codegen_batch;
 pub mod codegen_batch_native;
@@ -72,6 +73,7 @@ mod js_number;
 #[cfg(test)]
 mod js_sort;
 mod replay_json;
+pub mod shadow_replay;
 mod path_params {
     use std::collections::HashMap;
     include!("path_params.rs");

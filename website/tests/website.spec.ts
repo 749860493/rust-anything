@@ -361,13 +361,21 @@ test('the install guide links to seven files from one verified release', async (
 
 test('Pro shows all hosted skills and links to installation', async ({ page }) => {
   await page.goto('/pro')
-  await page.getByRole('link', { name: 'Explore all 43 skills' }).click()
+  await page.getByRole('link', { name: 'Explore all 51 skills' }).click()
   await expect(page.locator('#skills dt code')).toHaveText([
     'migration-review', 'port-pitfalls', 'verify-ownership', 'fix-diff-mismatches',
     'verify-backend-execution', 'verify-benchmark-evidence', 'verify-port-coverage', 'verify-upstream-drift',
     'verify-session-restore', 'verify-profile-isolation', 'verify-idle-work', 'verify-child-processes',
     'port-web-server', 'port-partial-updates', 'port-database-layer', 'port-erp-reports',
     'port-cli', 'verify-native-install', 'port-python-bindings',
+    'verify-shadow-replay',
+    'verify-sse-framing',
+    'verify-retry-budget',
+    'verify-cancellation',
+    'verify-schema-evolution',
+    'verify-credential-scope',
+    'verify-stream-memory',
+    'verify-http-platforms',
     'port-protobuf-relay', 'verify-message-streams', 'verify-client-recovery', 'verify-agent-effects',
     'verify-stream-boundaries', 'port-async-writes', 'verify-json-ids',
     'verify-job-retries', 'verify-kafka-recovery', 'port-daily-schedules',
@@ -376,7 +384,7 @@ test('Pro shows all hosted skills and links to installation', async ({ page }) =
     'verify-audio-cuts', 'verify-frame-reuse', 'verify-keyframe-seeks',
     'verify-parallel-exports', 'verify-thumbnail-refresh', 'verify-track-selection',
   ])
-  await expect(page.locator('#skills details')).toHaveCount(28)
+  await expect(page.locator('#skills details')).toHaveCount(36)
   const ownership = page.locator('#verify-ownership')
   await expect(ownership).toContainText('E0382')
   await ownership.locator('summary').click()

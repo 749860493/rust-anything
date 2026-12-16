@@ -432,7 +432,7 @@ fn retry_busy<T>(
     }
 }
 
-fn spawn_with(cmd: &mut Command, stdin: Stdio) -> Result<(Child, crate::mcp::Tracked)> {
+pub(crate) fn spawn_with(cmd: &mut Command, stdin: Stdio) -> Result<(Child, crate::mcp::Tracked)> {
     cmd.stdin(stdin);
     #[cfg(unix)]
     {
@@ -601,7 +601,7 @@ fn wait(child: &mut Child, cmd: &Command, limit: Duration) -> Result<ExitStatus>
     }
 }
 
-fn kill(child: &mut Child) {
+pub(crate) fn kill(child: &mut Child) {
     kill_group(child.id());
     let _ = child.kill();
     let _ = child.wait();

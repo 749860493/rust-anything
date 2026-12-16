@@ -1322,6 +1322,35 @@ enum AppCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Print an offline client test plan, or check both captures against it.
+    ClientCheck {
+        #[arg(value_enum)]
+        suite: rust_anything::client_check::Suite,
+        /// Probe the built-in HTTP transport on this OS using loopback fixtures.
+        #[arg(long,conflicts_with_all=["original","candidate"])]
+        local: bool,
+        #[arg(long)]
+        original: Option<PathBuf>,
+        #[arg(long)]
+        candidate: Option<PathBuf>,
+    },
+    /// Replay sampled JSONL requests with recorded dependency replies. Reads stdin by default.
+    ShadowReplay {
+        /// Adapter command. The default sandbox blocks network access.
+        #[arg(long)]
+        build: String,
+        #[arg(long)]
+        inputs: Option<PathBuf>,
+        /// Require exactly this many completed requests.
+        #[arg(long)]
+        expected: Option<usize>,
+        /// Deadline per adapter in seconds.
+        #[arg(long,default_value_t=10,value_parser=clap::value_parser!(u64).range(1..=3600))]
+        timeout: u64,
+        /// Disable the built-in sandbox only when the adapter is already isolated.
+        #[arg(long)]
+        externally_isolated: bool,
+    },
     /// Compare a build with the original server. Clients always get the original answer.
     /// Either sampling flag restricts the build to GET, HEAD and OPTIONS. Use isolated state.
     Shadow {
@@ -4061,6 +4090,50 @@ fn run_app(command: AppCmd) -> Result<ExitCode> {
                     say!("Saved fixture and response body (plaintext)");
                     say!("{}", serde_json::to_string_pretty(&data)?);
                 }
+            }
+        }
+        AppCmd::ClientCheck {
+            suite,
+            local,
+            original,
+            candidate,
+        } => {
+            if local {
+                anyhow::ensure!(
+                    matches!(suite, rust_anything::client_check::Suite::Transport),
+                    "--local requires transport"
+                );
+                say!("{}", rust_anything::client_check::local_transport()?);
+                return Ok(ExitCode::SUCCESS);
+            }
+            let (report, pass) =
+                rust_anything::client_check::run(suite, original.as_deref(), candidate.as_deref())?;
+            say!("{}", serde_json::to_string(&report)?);
+            if !pass {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+        AppCmd::ShadowReplay {
+            build,
+            inputs,
+            timeout,
+            externally_isolated,
+            expected,
+        } => {
+            let reader: Box<dyn std::io::BufRead> = match inputs {
+                Some(path) => Box::new(std::io::BufReader::new(std::fs::File::open(path)?)),
+                None => Box::new(std::io::stdin().lock()),
+            };
+            let report = rust_anything::shadow_replay::replay(
+                reader,
+                &build,
+                std::time::Duration::from_secs(timeout),
+                externally_isolated,
+                expected,
+            )?;
+            say!("{}", serde_json::to_string(&report)?);
+            if !report.failures.is_empty() {
+                return Ok(ExitCode::FAILURE);
             }
         }
         AppCmd::Shadow {

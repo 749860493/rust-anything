@@ -31,6 +31,12 @@ export default function SkillCatalog() {
               <h3 id={'skills-' + group.id} className="scroll-mt-24 border-b border-line pb-3 font-display text-xl font-semibold">
                 {group.title}
               </h3>
+              {group.id === 'runtime' && (
+                <p className="mt-3 text-sm text-muted">
+                  The eight replay and client checks below use the{' '}
+                  <a className="text-rust underline" href="https://github.com/erkamyaman/rust-anything/blob/main/docs/shadow-replay.md">CLI built from source</a>.
+                </p>
+              )}
               <dl className="divide-y divide-line">
                 {group.skills.map(skill => (
                   <div key={skill.id} id={skill.id} className="scroll-mt-24 py-4 last:pb-0 target:border-l-2 target:border-rust target:pl-4">

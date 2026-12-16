@@ -215,6 +215,8 @@ In [Migrating our Messages API to Rust](https://www.anthropic.com/research/migra
 
 The lesson for your own port is to record the output of anything that can vary between runs. If both versions read the same recorded reply, you can compare how they handle it.
 
+**Try [shadow replay](docs/shadow-replay.md) from source.** Our example gives the same prompt two different answers. The port matches both. Change one letter in the outgoing prompt and Rust Anything stops at the first different byte, before sending the recorded answer. No model key needed.
+
 ### Our contributions to the Anthropic Rust SDK
 
 Separately from Anthropic’s server migration, we submitted three regression tests to its [public Rust SDK](https://github.com/anthropics/anthropic-sdk-rust). The SDK already passed all three.
@@ -277,6 +279,8 @@ Shopify did not use Rust Anything. It is the same approach, packaged for your ap
 | `rust-anything report <crate>` | `REPORT.md` and a card for a pull request |
 | `rust-anything contract` | Check the [original recording and built bridge](docs/how-it-works.md#check-one-boundary-in-two-jobs) independently |
 | `rust-anything app inspect` | Filter [offline HTTP traces](docs/whole-apps.md#inspect-a-capture-offline) by status, method and latency |
+| `rust-anything app shadow-replay` | [Replay recorded dependency calls](docs/shadow-replay.md) in order and locate the first mismatch. Source build. |
+| `rust-anything app client-check` | [Check client behavior](docs/shadow-replay.md#check-a-client-port) against seven offline test plans. Source build. |
 | `rust-anything app shadow` | Compare [every Nth read request under one route](docs/whole-apps.md#shadow-live-traffic) while the original answers |
 | `rust-anything app capture` | Trace one local server and optionally save HTTP cases for replay |
 | `rust-anything app record` / `front-door` / `wire` / `replay` / `lift` / `drift` | Port a whole CLI or server |

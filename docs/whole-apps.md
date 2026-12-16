@@ -445,6 +445,8 @@ Keep plaintext out of shared logs and use only directories you trust.
 
 #### Shadow live traffic
 
+When a dependency can return different answers, [record its reply once](shadow-replay.md) and use `app shadow-replay` from source. The live HTTP proxy below does not replace downstream calls.
+
 Recorded cases cover what the docs, `--inputs` and traps thought of. `app shadow` checks a build
 against real requests too: a proxy sends each request to the original, relays its answer to the
 client byte for byte, then forwards selected requests to the build and compares the answers

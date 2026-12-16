@@ -163,6 +163,54 @@ export const skillGroups: { id: string; title: string; skills: ProSkill[] }[] = 
     title: 'Messages and streams',
     skills: [
       {
+        id: 'verify-shadow-replay',
+        title: 'Replay a live dependency once',
+        description: 'Check each outbound request before giving the port its recorded reply. Find the first checkpoint that diverges.',
+        example: 'Two identical prompts produced four different replies across two requests. Changing the first prompt stops replay before it receives a reply.',
+      },
+      {
+        id: 'verify-sse-framing',
+        title: 'Check server-sent events at every byte split',
+        description: 'Split a stream inside UTF-8 characters, line endings and event delimiters. Check the events delivered to the caller.',
+        example: 'The demo splits a crab emoji across reads. Decoding each chunk independently corrupts the event even when the HTTP response succeeds.',
+      },
+      {
+        id: 'verify-retry-budget',
+        title: 'Check rate limits and retry budgets',
+        description: 'Use a virtual clock to compare 429 and 503 retries against a deadline and an attempt limit.',
+        example: 'A two-second Retry-After delays the second attempt to 2,000 ms. A five-second delay exceeds the three-second budget.',
+      },
+      {
+        id: 'verify-cancellation',
+        title: 'Catch work that continues after cancellation',
+        description: 'Interrupt before dispatch, during backoff and in flight. Count tasks and writes after the caller has gone away.',
+        example: 'A late successful response arrives at 700 ms. A cancelled caller must leave no tasks or commits behind.',
+      },
+      {
+        id: 'verify-schema-evolution',
+        title: 'Preserve fields added by newer clients',
+        description: 'Round-trip unfamiliar fields, nulls and new enum values through a typed relay. Reject malformed required IDs.',
+        example: 'A relay that copies only familiar fields loses a nested object while still returning the correct ID.',
+      },
+      {
+        id: 'verify-credential-scope',
+        title: 'Keep credentials inside the intended origin',
+        description: 'Inspect synthetic authorization markers across same-origin redirects, host changes, port changes and a second client.',
+        example: 'A redirect to another port on the same host must lose the first client’s marker under this policy.',
+      },
+      {
+        id: 'verify-stream-memory',
+        title: 'Measure memory as streams grow',
+        description: 'Increase the stream from 256 KiB to 32 MiB. Track peak allocations, bytes consumed and outstanding buffers.',
+        example: 'The example deliberately retains every 4 KiB chunk. It can deliver all bytes and still exceed the 256 KiB budget.',
+      },
+      {
+        id: 'verify-http-platforms',
+        title: 'Compare HTTP behavior across three operating systems',
+        description: 'Run the same response bytes on Linux, macOS and Windows. Check chunk decoding, truncated bodies and header lookup.',
+        example: 'The harness rejects a partial body advertised as four bytes when only two arrive. It requires separate captures from all three systems.',
+      },
+      {
         id: 'port-protobuf-relay',
         title: 'Preserve newer Protobuf fields',
         description: 'Send a newer message through an older relay. Check what survives when the relay forwards or edits the message.',
