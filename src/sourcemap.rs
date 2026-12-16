@@ -58,11 +58,12 @@ impl SourceMap {
             return Ok(None);
         };
         let dir = script.parent().unwrap_or(Path::new("."));
-        if let Some(data) = url.strip_prefix("data:") {
+        if let Some(data) = strip_scheme(url, "data:") {
             return SourceMap::parse(&data_url(data)?, dir).map(Some);
         }
-        let path = if url.starts_with("file://") {
-            PathBuf::from(crate::walk::file_url_path(url, dir).unwrap_or_default())
+        let path = if let Some(rest) = strip_scheme(url, "file://") {
+            let url = format!("file://{rest}");
+            PathBuf::from(crate::walk::file_url_path(&url, dir).unwrap_or_default())
         } else if url.contains("://") {
             return Err(format!("its map is at `{url}`, not in a file"));
         } else {
@@ -197,6 +198,13 @@ fn read_limited(path: &Path, what: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// `url` without `scheme` at its start, ignoring ASCII case (URL schemes are case-insensitive).
+fn strip_scheme<'a>(url: &'a str, scheme: &str) -> Option<&'a str> {
+    url.get(..scheme.len())
+        .filter(|prefix| prefix.eq_ignore_ascii_case(scheme))
+        .map(|_| &url[scheme.len()..])
+}
+
 /// The URL in the script's last `//# sourceMappingURL=` comment (or the older `//@`), when a
 /// line starts with one.
 fn mapping_url(text: &str) -> Option<&str> {
@@ -265,10 +273,11 @@ fn source_path(root: &str, source: &str, base: &Path) -> Option<PathBuf> {
         r if r.ends_with('/') => format!("{r}{source}"),
         r => format!("{r}/{source}"),
     };
-    if joined.starts_with("file://") {
-        return crate::walk::file_url_path(&joined, base).map(|p| normalize(Path::new(&p)));
+    if let Some(rest) = strip_scheme(&joined, "file://") {
+        let url = format!("file://{rest}");
+        return crate::walk::file_url_path(&url, base).map(|p| normalize(Path::new(&p)));
     }
-    if joined.contains("://") || joined.starts_with("data:") {
+    if joined.contains("://") || strip_scheme(&joined, "data:").is_some() {
         return None;
     }
     Some(normalize(&existing_or_decoded(base, &joined)))
@@ -575,6 +584,46 @@ mod tests {
             remote.as_ref().is_err_and(|e| e.contains("not in a file")),
             "{remote:?}"
         );
+    }
+
+    #[test]
+    fn url_schemes_are_case_insensitive() {
+        let dir = crate::app::temp_dir("sourcemap-scheme").unwrap();
+        let map_json = r#"{"version":3,"sources":["../src/a.ts"],"mappings":"AAAA"}"#;
+        std::fs::write(dir.join("a.js.map"), map_json).unwrap();
+        let file_url = format!("FILE://{}", dir.join("a.js.map").display());
+        std::fs::write(
+            dir.join("a.js"),
+            format!("exports.a = 1;\n//# sourceMappingURL={file_url}\n"),
+        )
+        .unwrap();
+        let external = SourceMap::for_script(&dir.join("a.js")).unwrap().unwrap();
+        assert!(external.original(0, 0).is_some());
+
+        let inline = r#"{"version":3,"sources":["a.ts"],"mappings":"AAAA"}"#;
+        let encoded: String = inline
+            .bytes()
+            .map(|b| format!("%{b:02X}"))
+            .collect::<Vec<_>>()
+            .join("");
+        std::fs::write(
+            dir.join("b.js"),
+            format!("//# sourceMappingURL=DATA:application/json,{encoded}\n"),
+        )
+        .unwrap();
+        let inline = SourceMap::for_script(&dir.join("b.js")).unwrap().unwrap();
+        assert!(inline.original(0, 0).is_some());
+
+        let m = map(
+            r#"{"version":3,"sourceRoot":"FILE:///repo/","sources":["src/a.ts"],"mappings":"AAAA"}"#,
+        );
+        let remote =
+            map(r#"{"version":3,"sources":["HTTPS://cdn.example/x.ts"],"mappings":"AAAA"}"#);
+        let data = map(r#"{"version":3,"sources":["DATA:text/plain,x"],"mappings":"AAAA"}"#);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(m.sources[0], Some(PathBuf::from("/repo/src/a.ts")));
+        assert_eq!(remote.sources[0], None);
+        assert_eq!(data.sources[0], None);
     }
 
     #[test]
