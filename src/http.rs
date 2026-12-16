@@ -1781,7 +1781,10 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
     } else {
         host.split(':').next().unwrap_or(host)
     };
-    if !LOCAL_HOSTS.iter().any(|local| host.eq_ignore_ascii_case(local)) {
+    if !LOCAL_HOSTS
+        .iter()
+        .any(|local| host.eq_ignore_ascii_case(local))
+    {
         return None;
     }
     let (body, body_base64) = if !form_parts.is_empty() {
