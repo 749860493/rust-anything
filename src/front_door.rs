@@ -618,8 +618,92 @@ mod journal {{
     )
 }
 
+/// The end of a Rust raw string literal (`r"..."`, `r#"..."#`, `br#"..."#`, `cr#"..."#`)
+/// at `at`, or `None` when no raw string starts there.
+fn raw_string_end(chars: &[char], at: usize) -> Option<usize> {
+    if at > 0 && (chars[at - 1].is_alphanumeric() || chars[at - 1] == '_') {
+        return None;
+    }
+    let mut i = at;
+    if matches!(chars.get(i).copied(), Some('b' | 'c')) {
+        i += 1;
+    }
+    if chars.get(i).copied() != Some('r') {
+        return None;
+    }
+    i += 1;
+    let mut hashes = 0usize;
+    while chars.get(i).copied() == Some('#') {
+        hashes += 1;
+        i += 1;
+    }
+    if chars.get(i).copied() != Some('"') {
+        return None;
+    }
+    i += 1;
+    while i < chars.len() {
+        if chars[i] == '"' {
+            let close = i + 1 + hashes;
+            if close <= chars.len() && chars[i + 1..close].iter().all(|&c| c == '#') {
+                return Some(close);
+            }
+        }
+        i += 1;
+    }
+    Some(chars.len())
+}
+
+/// The end of a Rust char literal at `at`, or `None` for a lifetime or anything else.
+fn char_literal_end(chars: &[char], at: usize) -> Option<usize> {
+    if chars.get(at).copied() != Some('\'') {
+        return None;
+    }
+    let mut i = at + 1;
+    let first = chars.get(i).copied()?;
+    if first == '\'' || first == '\n' || first == '\r' {
+        return None;
+    }
+    if first == '\\' {
+        i += 1;
+        match chars.get(i).copied()? {
+            'x' => i += 3,
+            'u' => {
+                i += 1;
+                if chars.get(i).copied() != Some('{') {
+                    return None;
+                }
+                i += 1;
+                while i < chars.len() && chars[i] != '}' {
+                    i += 1;
+                }
+                if i == chars.len() {
+                    return None;
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    } else {
+        i += 1;
+    }
+    (chars.get(i).copied() == Some('\'')).then_some(i + 1)
+}
+
+fn string_end(chars: &[char], at: usize) -> usize {
+    let mut i = at + 1;
+    while i < chars.len() {
+        match chars[i] {
+            '\\' => i = (i + 2).min(chars.len()),
+            '"' => return i + 1,
+            _ => i += 1,
+        }
+    }
+    chars.len()
+}
+
 /// `text` with its comments blanked out (line and nested block comments), byte for byte, so a
-/// declaration in a comment is not read and every position still matches the text.
+/// declaration in a comment is not read and every position still matches the text. String and
+/// char literals are kept as written, so a comment marker inside one is not a comment.
 fn blank_comments(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
@@ -632,6 +716,24 @@ fn blank_comments(text: &str) -> String {
         }
     };
     while at < chars.len() {
+        if depth == 0 {
+            if let Some(end) = raw_string_end(&chars, at) {
+                out.extend(chars[at..end].iter().copied());
+                at = end;
+                continue;
+            }
+            if let Some(end) = char_literal_end(&chars, at) {
+                out.extend(chars[at..end].iter().copied());
+                at = end;
+                continue;
+            }
+            if chars[at] == '"' {
+                let end = string_end(&chars, at);
+                out.extend(chars[at..end].iter().copied());
+                at = end;
+                continue;
+            }
+        }
         let next = chars.get(at + 1).copied();
         if depth == 0 && chars[at] == '/' && next == Some('/') {
             while at < chars.len() && chars[at] != '\n' {
@@ -2097,5 +2199,19 @@ mod tests {
         let saved = State::load(&explicit_repo).unwrap();
         assert_eq!(saved.commands, ["check", "fmt"]);
         std::fs::remove_dir_all(&explicit_repo).unwrap();
+    }
+
+    #[test]
+    fn comment_markers_inside_strings_and_char_literals_do_not_hide_helper_modules() {
+        let generated = "mod alpha;\n\npub fn dispatch() {}\n";
+        let existing = r##"mod alpha;
+const GLOB: &str = "src/*.rs";
+const ESCAPED: &str = "say \"/*\"";
+const QUOTE: char = '"';
+const RAW: &str = r#"a "/*" b"#;
+mod helper;
+"##;
+        let kept = keep_helper_modules(existing, generated, &["alpha"]);
+        assert!(kept.contains("mod helper;"), "{kept}");
     }
 }
