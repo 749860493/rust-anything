@@ -1283,9 +1283,10 @@ fn conforms(v: &Value, shape: &Shape, types: &[LocalType], depth: usize) -> bool
                 })
         }
         Shape::Tuple(items) => v.as_array().is_some_and(|a| {
-            a.iter()
-                .zip(items)
-                .all(|(x, i)| conforms(x, i, types, next))
+            a.len() == items.len()
+                && a.iter()
+                    .zip(items)
+                    .all(|(x, i)| conforms(x, i, types, next))
         }),
         Shape::Object(props, index) => {
             let Some(o) = v.as_object().filter(|_| marker(v).is_none()) else {
@@ -2316,6 +2317,16 @@ mod tests {
             &[param("string")],
             &[]
         ));
+    }
+
+    #[test]
+    fn tuple_arguments_must_have_the_declared_length() {
+        let tuple = [param("[string, number]")];
+        assert!(call_conforms(&[json!(["a", 1])], &tuple, &[]));
+        assert!(!call_conforms(&[json!([])], &tuple, &[]));
+        assert!(!call_conforms(&[json!(["a"])], &tuple, &[]));
+        assert!(!call_conforms(&[json!(["a", 1, true])], &tuple, &[]));
+        assert!(!call_conforms(&[json!(["a", "b"])], &tuple, &[]));
     }
 
     #[test]
