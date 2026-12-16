@@ -37,7 +37,7 @@ fn is_platform(name: &str) -> bool {
     name == "php" || name.starts_with("ext-") || name.starts_with("lib-") || !name.contains('/')
 }
 
-/// `require` and `require-dev` package names, and the first PSR-4 source folder.
+/// `require` and `require-dev` package names, and the first PSR-4 / PSR-0 source folder.
 fn composer(text: &str) -> (Option<String>, Vec<String>, Vec<String>, Option<String>) {
     let Ok(doc) = serde_json::from_str::<Value>(text) else {
         return (None, Vec::new(), Vec::new(), None);
@@ -48,14 +48,17 @@ fn composer(text: &str) -> (Option<String>, Vec<String>, Vec<String>, Option<Str
             .map(|o| o.keys().filter(|k| !is_platform(k)).cloned().collect())
             .unwrap_or_default()
     };
-    let src = doc["autoload"]["psr-4"].as_object().and_then(|o| {
-        o.values().find_map(|v| match v {
-            Value::String(s) => Some(s.trim_end_matches('/').to_string()),
-            Value::Array(a) => a
-                .first()
-                .and_then(Value::as_str)
-                .map(|s| s.trim_end_matches('/').to_string()),
-            _ => None,
+    let non_empty_dir = |s: &str| {
+        let trimmed = s.trim_end_matches('/');
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    };
+    let src = ["psr-4", "psr-0"].iter().find_map(|standard| {
+        doc["autoload"][standard].as_object().and_then(|o| {
+            o.values().find_map(|v| match v {
+                Value::String(s) => non_empty_dir(s),
+                Value::Array(a) => a.iter().filter_map(Value::as_str).find_map(non_empty_dir),
+                _ => None,
+            })
         })
     });
     (
@@ -66,18 +69,26 @@ fn composer(text: &str) -> (Option<String>, Vec<String>, Vec<String>, Option<Str
     )
 }
 
-/// The PSR-4 namespaces of `autoload` and `autoload-dev`: the project's own code.
+/// The PSR-4 / PSR-0 namespaces of `autoload` and `autoload-dev`: the project's own code.
 fn own_namespaces(text: &str) -> Vec<String> {
     let Ok(doc) = serde_json::from_str::<Value>(text) else {
         return Vec::new();
     };
-    ["autoload", "autoload-dev"]
-        .iter()
-        .filter_map(|key| doc[key]["psr-4"].as_object())
-        .flat_map(|o| o.keys())
-        .map(|ns| ns.trim_matches('\\').to_string())
-        .filter(|ns| !ns.is_empty())
-        .collect()
+    let mut out = Vec::new();
+    for key in ["autoload", "autoload-dev"] {
+        for standard in ["psr-4", "psr-0"] {
+            let Some(o) = doc[key][standard].as_object() else {
+                continue;
+            };
+            for ns in o.keys() {
+                let ns = ns.trim_matches('\\').to_string();
+                if !ns.is_empty() && !out.contains(&ns) {
+                    out.push(ns);
+                }
+            }
+        }
+    }
+    out
 }
 
 pub fn discover(root: &Path) -> Result<Workspace> {
@@ -2660,6 +2671,25 @@ use Other\Three;
         assert_eq!(dev, ["phpunit/phpunit"]);
         assert_eq!(src.as_deref(), Some("src"));
         assert_eq!(own_namespaces(text), ["Acme", "Acme\\Tests"]);
+    }
+
+    #[test]
+    fn composer_reads_psr0_and_skips_empty_autoload_entries() {
+        let psr0 = r#"{
+            "name": "legacy/pkg",
+            "autoload": {"psr-0": {"Legacy\\": "lib/"}},
+            "autoload-dev": {"psr-0": {"Legacy\\Tests\\": "tests/"}}
+        }"#;
+        let (_, _, _, src) = composer(psr0);
+        assert_eq!(src.as_deref(), Some("lib"));
+        assert_eq!(own_namespaces(psr0), ["Legacy", "Legacy\\Tests"]);
+
+        let array_with_empty = r#"{
+            "name": "acme/multi",
+            "autoload": {"psr-4": {"Empty\\": "", "Acme\\": ["", "src/"]}}
+        }"#;
+        let (_, _, _, src) = composer(array_with_empty);
+        assert_eq!(src.as_deref(), Some("src"));
     }
 
     #[test]
