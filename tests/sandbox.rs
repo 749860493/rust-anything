@@ -337,7 +337,7 @@ fn linux_memory_limit_is_enforced() {
         writable: &[],
         loopback: false,
     };
-    let script = "try:\\n data = bytearray(128 * 1024 * 1024)\\n for i in range(0, len(data), 4096): data[i] = 1\\nexcept MemoryError:\\n raise SystemExit(42)\\nraise SystemExit(0)";
+    let script = "try:\n data = bytearray(128 * 1024 * 1024)\n for i in range(0, len(data), 4096): data[i] = 1\nexcept MemoryError:\n raise SystemExit(42)\nraise SystemExit(0)";
     let mut command = std::process::Command::new("python3");
     command.args(["-c", script]);
     let output = sandbox.wrap(&command, true).unwrap().output().unwrap();
