@@ -124,7 +124,16 @@ fn read_package(root: &Path, dir: &str) -> Package {
             .get("project")
             .and_then(|p| p.get("name"))
             .and_then(|n| n.as_str())
-            .map(normalized_name);
+            .map(normalized_name)
+            .filter(|n| !n.is_empty())
+            .or_else(|| {
+                doc.get("tool")
+                    .and_then(|t| t.get("poetry"))
+                    .and_then(|p| p.get("name"))
+                    .and_then(|n| n.as_str())
+                    .map(normalized_name)
+                    .filter(|n| !n.is_empty())
+            });
         if let Some(list) = doc
             .get("project")
             .and_then(|p| p.get("dependencies"))
@@ -6164,6 +6173,22 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
         assert!(ws.packages[0].deps.contains(&"httpx".to_string()));
         assert!(ws.packages[0].deps.contains(&"requests".to_string()));
         assert!(ws.packages[0].deps.contains(&"click".to_string()));
+    }
+
+    #[test]
+    fn reads_poetry_package_name_when_project_table_is_absent() {
+        let root = std::env::temp_dir().join(format!("ra-py-poetry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("pyproject.toml"),
+            "[tool.poetry]\nname = \"Demo_Poetry.Pkg\"\n\n[tool.poetry.dependencies]\npython = \"^3.11\"\nhttpx = \"^0.27\"\n",
+        )
+        .unwrap();
+        let ws = discover(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(ws.packages[0].name, "demo-poetry-pkg");
+        assert!(ws.packages[0].deps.contains(&"httpx".to_string()));
     }
 
     /// The scans `has_folder` and `module_elsewhere` replaced, as they were.
