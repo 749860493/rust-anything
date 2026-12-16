@@ -120,6 +120,8 @@ pub fn read(root: &Path) -> Result<Log> {
     // A line is read on its own: a write cut short inside a character leaves bytes that are not
     // UTF-8, and that line is a torn entry like any other, not a log that cannot be read.
     for line in bytes
+        .strip_prefix(b"\xef\xbb\xbf")
+        .unwrap_or(&bytes)
         .split(|b| *b == b'\n')
         .map(|l| l.strip_suffix(b"\r").unwrap_or(l))
     {
@@ -582,6 +584,27 @@ mod tests {
             "the entry appended after the cut reads back"
         );
         assert_eq!(after.unreadable, 1, "the cut line stays one line");
+    }
+
+    #[test]
+    fn an_audit_log_with_a_utf8_bom_keeps_its_first_entry() {
+        let dir = crate::app::temp_dir("audit-bom").unwrap();
+        let entry = Entry {
+            command: "gate".into(),
+            change: "gate".into(),
+            version: "1.0.0".into(),
+            ..Entry::default()
+        };
+        append(&dir, &entry).unwrap();
+        let path = dir.join(FILE);
+        let mut with_bom = b"\xef\xbb\xbf".to_vec();
+        with_bom.extend(std::fs::read(&path).unwrap());
+        std::fs::write(path, with_bom).unwrap();
+
+        let log = read(&dir).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(log.entries, [entry]);
+        assert_eq!(log.unreadable, 0);
     }
 
     #[test]
