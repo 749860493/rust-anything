@@ -28,7 +28,7 @@ pub fn wanted(root: &Path) -> Vec<Wanted> {
     }
     for file in [".nvmrc", ".node-version"] {
         if let Ok(text) = std::fs::read_to_string(root.join(file))
-            && let Some(line) = text
+            && let Some(line) = crate::lang::without_bom(&text)
                 .lines()
                 .map(|l| l.split('#').next().unwrap_or("").trim())
                 .find(|l| !l.is_empty())
@@ -62,7 +62,7 @@ pub fn wanted(root: &Path) -> Vec<Wanted> {
         }
     }
     if let Ok(text) = std::fs::read_to_string(root.join(".tool-versions")) {
-        for line in text.lines() {
+        for line in crate::lang::without_bom(&text).lines() {
             let mut words = line.split('#').next().unwrap_or("").split_whitespace();
             if matches!(words.next(), Some("nodejs" | "node")) {
                 let versions: Vec<_> = words.collect();
@@ -449,6 +449,27 @@ mod tests {
             warnings[3].contains("`.tool-versions` asks for `22.1.0`"),
             "{}",
             warnings[3]
+        );
+    }
+
+    #[test]
+    fn version_files_saved_with_a_byte_order_mark_are_read() {
+        let root = std::env::temp_dir().join(format!("ra-node-wanted-bom-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join(".nvmrc"), "\u{feff}v18.0.0\n").unwrap();
+        std::fs::write(root.join(".tool-versions"), "\u{feff}nodejs 20.1.0\n").unwrap();
+        let found: Vec<(String, String)> = wanted(&root)
+            .into_iter()
+            .map(|w| (w.source, w.range))
+            .collect();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(
+            found,
+            [
+                ("`.nvmrc`".into(), "v18.0.0".into()),
+                ("`.tool-versions`".into(), "20.1.0".into()),
+            ]
         );
     }
 }
