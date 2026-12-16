@@ -97,8 +97,14 @@ fn package_name(call: &str) -> Option<String> {
     let quoted = |key: &str| -> Option<String> {
         let at = call.find(key)? + key.len();
         let after = call[at..].trim_start().strip_prefix(':')?.trim_start();
-        let after = after.strip_prefix('"')?;
-        Some(after[..after.find('"')?].to_string())
+        let hashes = after.len() - after.trim_start_matches('#').len();
+        let body = after[hashes..].strip_prefix('"')?;
+        let end = format!("\"{}", &after[..hashes]);
+        let (value, tail) = body.split_once(&end)?;
+        if tail.starts_with('#') {
+            return None;
+        }
+        Some(value.to_owned())
     };
     quoted("name").or_else(|| {
         let url = quoted("url")?;
@@ -1262,6 +1268,17 @@ fn hashed(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extended_swift_urls() {
+        assert_eq!(
+            package_dependencies(
+                r###".package(url: ##"https://github.com/apple/swift-collections.git"##, from: "1.0.0")"###
+            ),
+            ["swift-collections"]
+        );
+        assert_eq!(package_name(r###"(url: ##"broken"#)"###), None);
+    }
 
     #[test]
     fn same_file_typealiases_resolve_or_name_the_alias() {

@@ -340,8 +340,23 @@ fn requirements_from(
         return;
     };
     let dir = key.parent().unwrap_or(Path::new(""));
-    for line in super::without_bom(&text).lines() {
-        let line = line.trim();
+    let mut continued = String::new();
+    for physical in super::without_bom(&text).lines() {
+        if !physical.trim_start().starts_with('#')
+            && let Some(prefix) = physical.strip_suffix('\\')
+        {
+            continued.push_str(prefix);
+            continue;
+        }
+        let joined;
+        let line = if continued.is_empty() {
+            physical
+        } else {
+            continued.push_str(physical);
+            joined = std::mem::take(&mut continued);
+            &joined
+        }
+        .trim();
         if let Some(rest) = line
             .strip_prefix("--requirement")
             .or_else(|| line.strip_prefix("-r"))
@@ -9483,7 +9498,7 @@ def nested_shadow() -> str:
         std::fs::write(
             &path,
             concat!(
-                "-r \"local deps.txt\" # pins\n",
+                "# skipped\\\n-r \\\r\n\"local deps.txt\" # pins\n",
                 "--requirement='extra deps.txt'\n",
                 "-r \"more#deps.txt\"\t# additional pins\n",
                 "-r \"adjacent\"deps.txt\n",

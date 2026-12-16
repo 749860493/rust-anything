@@ -25,7 +25,7 @@ impl PathAliases {
                 };
                 if root.join(&candidate).is_file() {
                     let aliases = load(root, &candidate, 0)
-                        .map(Config::into_aliases)
+                        .map(|c| c.into_aliases(root))
                         .unwrap_or_default();
                     if file == "tsconfig.json"
                         || aliases
@@ -86,15 +86,19 @@ impl Config {
         self.paths = later.paths.or(self.paths.take());
     }
 
-    fn into_aliases(self) -> PathAliases {
+    fn into_aliases(self, root: &Path) -> PathAliases {
         let Some(Paths { dir, mut entries }) = self.paths else {
             return PathAliases::default();
         };
         let base = self.base_url.unwrap_or(dir);
         for (_, targets) in &mut entries {
-            for target in targets {
-                *target = join(&base, target);
-            }
+            targets.retain_mut(|target| {
+                let Some(path) = project_target(root, &base, target) else {
+                    return false;
+                };
+                *target = path;
+                true
+            });
         }
         PathAliases { entries }
     }
@@ -137,7 +141,7 @@ fn load_inner(
             let Some(mut target) = join_checked(dir, parent) else {
                 continue;
             };
-            if !target.ends_with(".json") {
+            if !target.ends_with(".json") && !target.ends_with(".jsonc") {
                 target.push_str(".json");
             }
             if let Some(parent) = load_inner(root, &target, depth + 1, visited, active) {
@@ -194,14 +198,40 @@ fn join_checked(dir: &str, rel: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
-/// `dir/rel`, with `.` and `..` collapsed; root-relative.
-fn join(dir: &str, rel: &str) -> String {
-    join_checked(dir, rel).unwrap_or_default()
+/// Absolute targets can contain wildcards. Strip the project prefix before
+/// normalizing, without probing external files or expanding patterns.
+fn project_target(root: &Path, base: &str, target: &str) -> Option<String> {
+    let path = Path::new(target);
+    if !path.is_absolute() {
+        return join_checked(base, target);
+    }
+    let absolute = std::path::absolute(root).ok()?;
+    let rel = path
+        .strip_prefix(absolute)
+        .ok()
+        .or_else(|| path.strip_prefix(root.canonicalize().ok()?).ok())?;
+    join_checked("", rel.to_str()?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn absolute_targets_in_jsonc_parent_stay_inside_project() {
+        let root = crate::app::temp_dir("absolute-tsconfig").unwrap();
+        std::fs::write(
+            root.join("tsconfig.json"),
+            r#"{"extends":"./parent.jsonc"}"#,
+        )
+        .unwrap();
+        let config = serde_json::json!({"compilerOptions":{"baseUrl":"web","paths":{"@/*":[root.join("src/*"),root.join("../external/*")],"local":["./test"]}}});
+        std::fs::write(root.join("parent.jsonc"), format!("// inherited\n{config}")).unwrap();
+        let aliases = PathAliases::nearest(&root, "");
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(aliases.candidates("@/helper"), ["src/helper"]);
+        assert_eq!(aliases.candidates("local"), ["web/test"]);
+    }
 
     #[test]
     fn reads_the_nearest_jsconfig_when_tsconfig_is_absent() {

@@ -119,10 +119,12 @@ fn satisfies_tool_versions(version: [u64; 3], range: &str) -> Option<bool> {
 fn alternative_holds(v: [u64; 3], text: &str) -> Option<bool> {
     if let Some((low, high)) = text.split_once(" - ") {
         let low = partial(low.trim())?;
+        let prerelease = has_prerelease(high.trim());
         let high = partial(high.trim())?;
         return Some(
             v >= pad(&low)
                 && match high.len() {
+                    3 if prerelease => v < pad(&high),
                     3 => v <= pad(&high),
                     0 => true,
                     _ => v < bump(&high),
@@ -152,6 +154,10 @@ fn alternative_holds(v: [u64; 3], text: &str) -> Option<bool> {
     Some(holds)
 }
 
+fn has_prerelease(text: &str) -> bool {
+    text.split('+').next().unwrap_or_default().contains('-')
+}
+
 fn comparator_holds(v: [u64; 3], token: &str) -> Option<bool> {
     let split = token
         .find(|c: char| !matches!(c, '<' | '>' | '=' | '^' | '~'))
@@ -159,6 +165,14 @@ fn comparator_holds(v: [u64; 3], token: &str) -> Option<bool> {
     let (op, rest) = token.split_at(split);
     let p = partial(rest)?;
     let low = pad(&p);
+    // A stable runtime sorts after every prerelease with the same core.
+    if p.len() == 3 && v == low && has_prerelease(rest) {
+        return match op {
+            ">" | ">=" | "~" | "~>" | "^" => Some(true),
+            "<" | "<=" | "" | "=" => Some(false),
+            _ => None,
+        };
+    }
     Some(match op {
         ">=" => v >= low,
         ">" if p.len() == 3 => v > low,
@@ -274,6 +288,21 @@ pub fn check(root: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stable_node_follows_prerelease() {
+        for range in [">22.23.1-rc.1", ">=22.23.1-rc.1", "^22.23.1-rc.1"] {
+            assert_eq!(holds("22.23.1", range), Some(true));
+        }
+        for range in [
+            "<=22.23.1-rc.1",
+            "22.23.1-rc.1",
+            "20 - 22.23.1-rc.1",
+            ">22.23.1+build-x",
+        ] {
+            assert_eq!(holds("22.23.1", range), Some(false));
+        }
+    }
 
     fn holds(v: &str, range: &str) -> Option<bool> {
         satisfies(parse_version(v).unwrap(), range)

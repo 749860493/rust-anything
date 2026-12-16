@@ -36,7 +36,15 @@ pub(crate) fn mod_directive<'a>(go_mod: &'a str, directive: &str) -> Option<&'a 
 
 /// The module path declared in a go.mod.
 pub fn module_path(go_mod: &str) -> Option<String> {
-    mod_directive(go_mod, "module").map(|path| path.trim_matches('"').to_string())
+    mod_directive(go_mod, "module").and_then(module_name)
+}
+
+fn module_name(path: &str) -> Option<String> {
+    if path.starts_with('"') {
+        unquote_go_literal(path)
+    } else {
+        Some(path.to_owned())
+    }
 }
 
 fn requirements(go_mod: &str) -> Vec<String> {
@@ -81,11 +89,9 @@ fn requirements(go_mod: &str) -> Vec<String> {
         if let Some(spec) = spec
             && !is_indirect
             && let Some(name) = spec.split_whitespace().next()
+            && let Some(name) = module_name(name).filter(|n| !n.is_empty())
         {
-            let name = name.trim_matches('"');
-            if !name.is_empty() {
-                out.push(name.to_string());
-            }
+            out.push(name);
         }
     }
     out
@@ -3559,6 +3565,15 @@ fn unquote_go_literal(raw: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn escaped_go_paths() {
+        let input = r#"module "example.test/\x71uoted"
+require "test.invalid/\u0061" v1.0.0"#;
+        assert_eq!(module_path(input).as_deref(), Some("example.test/quoted"));
+        assert_eq!(requirements(input), ["test.invalid/a"]);
+        assert_eq!(module_path(r#"module "bad\xZZ""#), None);
+    }
 
     #[test]
     fn loose_go_files_are_not_owned_by_a_nested_module() {
