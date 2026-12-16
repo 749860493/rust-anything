@@ -1,290 +1,209 @@
-//! Explicit Unix trait calls need lexical scope and their own argument, not nearby text.
+//! Ask Clippy which calls resolve to process APIs, after rustc has selected
+//! targets, expanded macros and resolved methods. Source syntax is used only to
+//! recover literal arguments at the reported spans, never to infer a binding.
+use anyhow::{Context, Result, bail, ensure};
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
-use std::collections::BTreeSet;
-use std::ops::Range;
-use std::path::PathBuf;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use syn::Expr;
 use syn::spanned::Spanned;
 use syn::visit::Visit;
-use syn::{Expr, Ident, Item};
 
-mod index;
-use index::{Binding, Index, Names};
+const CONFIG: &str = r#"disallowed-methods = [
+    { path = "std::process::Command::new", reason = "lift-command" },
+    { path = "std::os::unix::process::CommandExt::exec", reason = "lift-exec" },
+]
+"#;
 
-pub(super) type Spawns = BTreeSet<(usize, Option<String>)>;
+pub(super) type Spawns = BTreeSet<(PathBuf, usize, Option<String>)>;
 
-pub(super) struct Source {
-    pub path: PathBuf,
-    pub source: String,
-    pub items: Vec<Item>,
-    pub spawns: Spawns,
+pub(super) fn scan(dir: &Path, target: &Path) -> Result<Spawns> {
+    let scratch = crate::app::temp_dir("lift-clippy")?;
+    let result = run(dir, target, &scratch);
+    let _ = std::fs::remove_dir_all(scratch);
+    result
+}
+
+fn run(dir: &Path, target: &Path, scratch: &Path) -> Result<Spawns> {
+    std::fs::write(scratch.join("clippy.toml"), CONFIG)?;
+    let report = scratch.join("messages.jsonl");
+    let errors = scratch.join("stderr");
+    // Cargo's default targets include both lib and bins, but not test harnesses.
+    // Keep this probe separate from the normal, project-configured -D warnings
+    // gate. Force the two diagnostics even under a source-level allow attribute.
+    let mut cmd = Command::new("cargo");
+    cmd.args([
+        "clippy",
+        "--quiet",
+        "--no-deps",
+        "--message-format=json",
+        "--manifest-path",
+    ])
+    .arg(dir.join("Cargo.toml"))
+    .args(["--", "--force-warn", "clippy::disallowed_methods"])
+    .env("CLIPPY_CONF_DIR", scratch)
+    .env("CARGO_TARGET_DIR", target)
+    // The usual tail capture could drop the first finding in a large crate.
+    .stdout(File::create(&report)?)
+    .stderr(File::create(&errors)?);
+    let status = crate::process::status(&mut cmd, crate::process::BUILD)?;
+    let mut files = BTreeMap::<PathBuf, Calls>::new();
+    let mut complete = false;
+    for line in BufReader::new(File::open(report)?).lines() {
+        let event: Value = serde_json::from_str(&line?).context("invalid Cargo diagnostic")?;
+        if event["reason"] == "build-finished" {
+            complete = event["success"] == true;
+            continue;
+        }
+        if event["reason"] != "compiler-message" {
+            continue;
+        }
+        let msg = &event["message"];
+        if msg["level"] == "error" {
+            bail!("{}", msg["message"].as_str().unwrap_or("compiler error"));
+        }
+        if msg["code"]["code"] != "clippy::disallowed_methods" {
+            continue;
+        }
+        let kind = msg["children"]
+            .as_array()
+            .and_then(|notes| {
+                notes
+                    .iter()
+                    .find_map(|note| match note["message"].as_str()? {
+                        "lift-command" => Some(Kind::New),
+                        "lift-exec" => Some(Kind::Exec),
+                        _ => None,
+                    })
+            })
+            .context("unrecognized process diagnostic")?;
+        let span = msg["spans"]
+            .as_array()
+            .and_then(|spans| spans.iter().find(|s| s["is_primary"] == true))
+            .context("process diagnostic missing its primary span")?;
+        let path = PathBuf::from(span["file_name"].as_str().context("missing source path")?);
+        let end = span["byte_end"].as_u64().context("missing byte offset")? as usize;
+        let line = span["line_start"].as_u64().context("missing source line")? as usize;
+        files
+            .entry(path)
+            .or_default()
+            .sites
+            .insert(end, (line, kind));
+    }
+    ensure!(
+        status.success() && complete,
+        "cargo clippy did not complete: {}",
+        std::fs::read_to_string(errors)?.trim()
+    );
+    let mut spawns = Spawns::new();
+    for (path, mut calls) in files {
+        let source = std::fs::read_to_string(dir.join(&path))?;
+        calls.classify(&source);
+        for (end, (line, kind)) in calls.sites {
+            // A fresh constructor is reported separately. Never use a literal
+            // elsewhere on the line to justify a caller-supplied command.
+            if matches!(kind, Kind::Exec) && calls.inline.contains(&end) {
+                continue;
+            }
+            spawns.insert((path.clone(), line, calls.literals.remove(&end)));
+        }
+    }
+    Ok(spawns)
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    New,
+    Exec,
 }
 
 #[derive(Default)]
-pub(super) struct Evidence {
-    pub spawns: Spawns,
-    pub unused: Vec<Range<usize>>,
+struct Calls {
+    // The compiler highlights the callee, ending just before its argument list.
+    sites: BTreeMap<usize, (usize, Kind)>,
+    literals: BTreeMap<usize, String>,
+    inline: BTreeSet<usize>,
 }
 
-struct Scanner<'a, 'i> {
-    index: &'i Index<'a>,
-    module: usize,
-    file: usize,
-    names: Names<'a>,
-    evidence: &'i mut [Evidence],
-    reached: &'i mut BTreeSet<(usize, usize)>,
-    active: BTreeSet<(usize, usize)>,
-}
-
-impl Scanner<'_, '_> {
-    fn exec_method<'p>(&self, path: &'p syn::Path) -> Option<&'p Ident> {
-        let mut parts = path.segments.iter();
-        let method = &parts.next_back()?.ident;
-        if method != "exec" {
-            return None;
-        }
-        let owner = self.index.path(self.module, &self.names, parts);
-        matches!(owner, Some(Binding::Trait | Binding::Command)).then_some(method)
-    }
-
-    fn record(&mut self, method: &Ident, arg: Option<&Expr>) {
-        let spawn = arg
-            .and_then(constructor)
-            .unwrap_or_else(|| (method.span().start().line, None));
-        self.evidence[self.file].spawns.insert(spawn);
-    }
-
-    fn invoke(&mut self, path: &syn::Path) {
-        let Some((owner, def)) = self.index.macro_def(self.module, &self.names, path) else {
+impl Calls {
+    fn classify(&mut self, source: &str) {
+        let Ok(tokens) = source.parse::<TokenStream>() else {
             return;
         };
-        let module = &self.index.0[owner];
-        let key = (module.file, def.span().byte_range().start);
-        self.reached.insert(key);
-        // Reaching a definition is permanent. Recursion suppression lasts only
-        // for this expansion: another caller may bind the same name differently.
-        if !self.active.insert(key) {
-            return;
+        // Token groups also cover constructors in invoked macro definitions.
+        self.arguments(tokens.clone());
+        if self
+            .sites
+            .values()
+            .any(|(_, kind)| matches!(kind, Kind::Exec))
+            && let Ok(file) = syn::parse2::<syn::File>(tokens)
+        {
+            self.visit_file(&file);
         }
-        let file = std::mem::replace(&mut self.file, module.file);
-        self.macro_calls(def.mac.tokens.clone());
-        self.file = file;
-        self.active.remove(&key);
     }
 
-    // Macro metavariables are not Rust expressions. Parse use items separately
-    // and apply them only to this token group and its descendants.
-    fn macro_calls(&mut self, stream: TokenStream) {
-        let tokens: Vec<_> = stream.into_iter().collect();
-        let mut imports = Vec::new();
-        for (i, token) in tokens.iter().enumerate() {
-            if matches!(token, TokenTree::Ident(id) if id == "use")
-                && let Some(end) = tokens[i..]
-                    .iter()
-                    .position(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == ';'))
-                && let Ok(item) =
-                    syn::parse2::<syn::ItemUse>(tokens[i..=i + end].iter().cloned().collect())
-            {
-                imports.push(item);
-            }
-        }
-        let outer = (!imports.is_empty()).then(|| self.names.clone());
-        if outer.is_some() {
-            self.index.local_imports(
-                self.module,
-                &mut self.names,
-                imports.iter().map(|u| &u.tree),
-            );
-        }
-        for (i, token) in tokens.iter().enumerate() {
-            let TokenTree::Group(group) = token else {
-                continue;
-            };
-            if let [.., TokenTree::Ident(_), TokenTree::Punct(bang)] = &tokens[..i]
-                && bang.as_char() == '!'
-                && let Some(path) = token_path(&tokens[..i - 1], &[])
-            {
-                self.invoke(&path);
-            }
-            if group.delimiter() == Delimiter::Parenthesis
-                && let [
-                    prefix @ ..,
-                    TokenTree::Punct(a),
-                    TokenTree::Punct(b),
-                    TokenTree::Ident(method),
-                ] = &tokens[..i]
-                && a.as_char() == ':'
-                && b.as_char() == ':'
-                && method == "exec"
-            {
-                let end = if matches!(prefix.last(), Some(TokenTree::Punct(p)) if p.as_char() == '>')
-                {
-                    prefix.len() - 1
-                } else {
-                    prefix.len()
-                };
-                if let Some(path) = token_path(&tokens[..end], &tokens[prefix.len()..i])
-                    && self.exec_method(&path).is_some()
+    fn arguments(&mut self, tokens: TokenStream) {
+        let mut end = 0;
+        for token in tokens {
+            if let TokenTree::Group(group) = &token {
+                if group.delimiter() == Delimiter::Parenthesis
+                    && let Some(&(_, kind)) = self.sites.get(&end)
                 {
                     use syn::parse::Parser;
-                    let args =
+                    if let Ok(args) =
                         syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated
-                            .parse2(group.stream());
-                    self.record(method, args.as_ref().ok().and_then(|args| args.first()));
-                }
-            }
-            self.macro_calls(group.stream());
-        }
-        if let Some(names) = outer {
-            self.names = names;
-        }
-    }
-}
-
-fn token_path(prefix: &[TokenTree], suffix: &[TokenTree]) -> Option<syn::Path> {
-    let mut start = prefix.len().checked_sub(1)?;
-    while let [
-        ..,
-        TokenTree::Ident(_),
-        TokenTree::Punct(a),
-        TokenTree::Punct(b),
-    ] = &prefix[..start]
-        && a.as_char() == ':'
-        && b.as_char() == ':'
-    {
-        start -= 3;
-    }
-    syn::parse2(prefix[start..].iter().chain(suffix).cloned().collect()).ok()
-}
-
-fn constructor(expr: &Expr) -> Option<(usize, Option<String>)> {
-    match expr {
-        Expr::Reference(r) => constructor(&r.expr),
-        Expr::Paren(p) => constructor(&p.expr),
-        Expr::Call(call) => {
-            let Expr::Path(path) = &*call.func else {
-                return None;
-            };
-            let mut parts = path.path.segments.iter().rev();
-            if parts.next()?.ident != "new" || parts.next()?.ident != "Command" {
-                return None;
-            }
-            let Expr::Lit(lit) = call.args.first()? else {
-                return None;
-            };
-            let syn::Lit::Str(program) = &lit.lit else {
-                return None;
-            };
-            Some((
-                path.path.segments.first()?.ident.span().start().line,
-                Some(program.value()),
-            ))
-        }
-        _ => None,
-    }
-}
-
-impl<'a> Visit<'a> for Scanner<'a, '_> {
-    // Inline modules have their own indexed scope and are scanned separately.
-    fn visit_item_mod(&mut self, _: &'a syn::ItemMod) {}
-
-    fn visit_block(&mut self, block: &'a syn::Block) {
-        let mut outer = None;
-        for stmt in &block.stmts {
-            match stmt {
-                syn::Stmt::Item(Item::Use(_)) => {
-                    outer.get_or_insert_with(|| self.names.clone());
-                }
-                syn::Stmt::Item(Item::Macro(def)) if def.mac.path.is_ident("macro_rules") => {
-                    if let Some(name) = &def.ident {
-                        outer.get_or_insert_with(|| self.names.clone());
-                        self.names
-                            .insert(name.clone(), Binding::Macro(self.module, def));
+                            .parse2(group.stream())
+                        && args.len() == 1
+                    {
+                        let mut arg = &args[0];
+                        while let Expr::Reference(r) = arg {
+                            arg = &r.expr;
+                        }
+                        match kind {
+                            Kind::New => {
+                                if let Expr::Lit(lit) = arg
+                                    && let syn::Lit::Str(s) = &lit.lit
+                                {
+                                    self.literals.insert(end, s.value());
+                                }
+                            }
+                            Kind::Exec => self.receiver(end, arg),
+                        }
                     }
                 }
-                _ => {}
+                self.arguments(group.stream());
             }
-        }
-        if outer.is_some() {
-            self.index.local_imports(
-                self.module,
-                &mut self.names,
-                block.stmts.iter().filter_map(|stmt| match stmt {
-                    syn::Stmt::Item(Item::Use(u)) => Some(&u.tree),
-                    _ => None,
-                }),
-            );
-        }
-        syn::visit::visit_block(self, block);
-        if let Some(names) = outer {
-            self.names = names;
+            end = token.span().byte_range().end;
         }
     }
 
-    fn visit_expr_call(&mut self, call: &'a syn::ExprCall) {
-        if let Expr::Path(callee) = &*call.func
-            && let Some(method) = self.exec_method(&callee.path)
-        {
-            self.record(method, call.args.first());
-            for arg in &call.args {
-                self.visit_expr(arg);
+    fn receiver(&mut self, end: usize, receiver: &Expr) {
+        match receiver {
+            Expr::Paren(p) => self.receiver(end, &p.expr),
+            Expr::MethodCall(call) => self.receiver(end, &call.receiver),
+            Expr::Call(call)
+                if matches!(
+                    self.sites.get(&call.func.span().byte_range().end),
+                    Some((_, Kind::New))
+                ) =>
+            {
+                self.inline.insert(end);
             }
-            return;
+            _ => {}
         }
-        syn::visit::visit_expr_call(self, call);
     }
+}
 
-    fn visit_expr_path(&mut self, expr: &'a syn::ExprPath) {
-        if let Some(method) = self.exec_method(&expr.path) {
-            self.record(method, None);
-        }
-        syn::visit::visit_expr_path(self, expr);
-    }
-
-    fn visit_expr_method_call(&mut self, call: &'a syn::ExprMethodCall) {
-        if call.method == "exec" && call.args.is_empty() {
-            self.record(&call.method, Some(&call.receiver));
+impl<'ast> Visit<'ast> for Calls {
+    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        let end = call.method.span().byte_range().end;
+        if matches!(self.sites.get(&end), Some((_, Kind::Exec))) {
+            self.receiver(end, &call.receiver);
         }
         syn::visit::visit_expr_method_call(self, call);
     }
-
-    fn visit_item_macro(&mut self, item: &'a syn::ItemMacro) {
-        if item.mac.path.is_ident("macro_rules") {
-            self.evidence[self.file]
-                .unused
-                .push(item.span().byte_range());
-        } else {
-            self.visit_macro(&item.mac);
-        }
-    }
-
-    fn visit_macro(&mut self, mac: &'a syn::Macro) {
-        self.invoke(&mac.path);
-        self.macro_calls(mac.tokens.clone());
-    }
-}
-
-pub(super) fn scan(files: &[Source]) -> Vec<Evidence> {
-    let index = Index::build(files);
-    let mut evidence: Vec<_> = files.iter().map(|_| Evidence::default()).collect();
-    let mut reached = BTreeSet::new();
-    for (module, scope) in index.0.iter().enumerate() {
-        let mut scanner = Scanner {
-            index: &index,
-            module,
-            file: scope.file,
-            names: scope.names.clone(),
-            evidence: &mut evidence,
-            reached: &mut reached,
-            active: BTreeSet::new(),
-        };
-        for item in scope.items {
-            scanner.visit_item(item);
-        }
-    }
-    for (file, result) in evidence.iter_mut().enumerate() {
-        result
-            .unused
-            .retain(|range| !reached.contains(&(file, range.start)));
-    }
-    evidence
 }
