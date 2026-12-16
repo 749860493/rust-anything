@@ -160,12 +160,30 @@ pub fn resolve_workload_root(root: &Path, command: &str) -> anyhow::Result<PathB
     Ok(resolved)
 }
 
+/// Whether a URL uses the case-insensitive `file://` scheme.
+pub fn is_file_url(url: &str) -> bool {
+    url.get(..7)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file://"))
+}
+
+/// Local file URLs have an empty authority or an explicit localhost.
+pub fn is_local_file_url(url: &str) -> bool {
+    is_file_url(url)
+        && url[7..]
+            .split('/')
+            .next()
+            .is_some_and(|host| host.is_empty() || host.eq_ignore_ascii_case("localhost"))
+}
+
 /// The path a local `file://` URL names, percent-decoded. An empty authority and `localhost` are
 /// local. On Windows the URL is `file:///C:/...`; when `root` is a drive path the slash before the
 /// drive letter is dropped so the path compares with it. Under a Unix root `/C:/repo` the slash is
 /// part of the path and stays.
 pub fn file_url_path(url: &str, root: &Path) -> Option<String> {
-    let path = url.strip_prefix("file://")?;
+    if !is_file_url(url) {
+        return None;
+    }
+    let path = &url[7..];
     let path = match path.split_once('/') {
         Some((host, _)) if host.eq_ignore_ascii_case("localhost") => &path[host.len()..],
         None if path.eq_ignore_ascii_case("localhost") => "/",
@@ -317,7 +335,7 @@ mod tests {
             Some("/tmp/My App/a.ts")
         );
         assert_eq!(
-            file_url_path("file://LOCALHOST/tmp/a.ts", root).as_deref(),
+            file_url_path("FiLe://LOCALHOST/tmp/a.ts", root).as_deref(),
             Some("/tmp/a.ts")
         );
     }
@@ -328,6 +346,25 @@ mod tests {
         for url in ["file://localhost", "file://LOCALHOST"] {
             assert_eq!(file_url_path(url, root).as_deref(), Some("/"));
         }
+    }
+
+    #[test]
+    fn file_url_schemes_are_case_insensitive_and_paths_stay_percent_decoded() {
+        let root = Path::new("/repo");
+        for url in [
+            "file:///repo/My%20File.ts",
+            "FILE:///repo/My%20File.ts",
+            "File:///repo/My%20File.ts",
+            "fIlE:///repo/My%20File.ts",
+        ] {
+            assert!(is_file_url(url));
+            assert_eq!(
+                file_url_path(url, root).as_deref(),
+                Some("/repo/My File.ts")
+            );
+        }
+        assert!(!is_file_url("https://example.com/file.ts"));
+        assert_eq!(file_url_path("https://example.com/file.ts", root), None);
     }
 
     #[test]

@@ -61,9 +61,8 @@ impl SourceMap {
         if let Some(data) = strip_scheme(url, "data:") {
             return SourceMap::parse(&data_url(data)?, dir).map(Some);
         }
-        let path = if let Some(rest) = strip_scheme(url, "file://") {
-            let url = format!("file://{rest}");
-            PathBuf::from(crate::walk::file_url_path(&url, dir).unwrap_or_default())
+        let path = if crate::walk::is_file_url(url) {
+            PathBuf::from(crate::walk::file_url_path(url, dir).unwrap_or_default())
         } else if url.contains("://") {
             return Err(format!("its map is at `{url}`, not in a file"));
         } else {
@@ -273,9 +272,8 @@ fn source_path(root: &str, source: &str, base: &Path) -> Option<PathBuf> {
         r if r.ends_with('/') => format!("{r}{source}"),
         r => format!("{r}/{source}"),
     };
-    if let Some(rest) = strip_scheme(&joined, "file://") {
-        let url = format!("file://{rest}");
-        return crate::walk::file_url_path(&url, base).map(|p| normalize(Path::new(&p)));
+    if crate::walk::is_file_url(&joined) {
+        return crate::walk::file_url_path(&joined, base).map(|p| normalize(Path::new(&p)));
     }
     if joined.contains("://") || strip_scheme(&joined, "data:").is_some() {
         return None;
@@ -461,6 +459,25 @@ mod tests {
     }
 
     #[test]
+    fn source_roots_accept_case_insensitive_file_urls() {
+        for root in [
+            "file:///repo/src",
+            "FILE:///repo/src",
+            "File:///repo/src",
+            "fIlE:///repo/src",
+        ] {
+            assert_eq!(
+                source_path(root, "a%20b.ts", Path::new("/repo/dist")),
+                Some(PathBuf::from("/repo/src/a b.ts"))
+            );
+        }
+        assert_eq!(
+            source_path("https://example.com/src", "a.ts", Path::new("/repo/dist")),
+            None
+        );
+    }
+
+    #[test]
     fn maps_this_cannot_read_say_why() {
         let err = |json: &str| SourceMap::parse(json, Path::new("/repo")).unwrap_err();
         assert!(err(r#"{"version":3,"sections":[]}"#).contains("index map"));
@@ -552,6 +569,28 @@ mod tests {
             Some(true),
             "the source is no longer what was built"
         );
+    }
+
+    #[test]
+    fn a_script_reads_a_map_with_an_uppercase_file_scheme() {
+        let dir = crate::app::temp_dir("sourcemap-file-url-case").unwrap();
+        std::fs::create_dir_all(dir.join("dist")).unwrap();
+        std::fs::write(
+            dir.join("dist/a.js"),
+            format!(
+                "//# sourceMappingURL=FILE://{}\n",
+                dir.join("dist/a.js.map").display()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("dist/a.js.map"),
+            r#"{"version":3,"sources":["../src/a.ts"],"mappings":"AAAA"}"#,
+        )
+        .unwrap();
+        let result = SourceMap::for_script(&dir.join("dist/a.js"));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(result.is_ok_and(|map| map.is_some()));
     }
 
     #[test]
