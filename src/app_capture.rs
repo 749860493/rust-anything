@@ -196,14 +196,14 @@ impl Cases {
         http::write_capture(&staging, &name, req, resp, &self.norm)?;
         // Publish a case only after the response body is in place. An interrupted
         // capture must never silently convert a missing body into a status-only test.
-        self.config.recorded.push(name.clone());
-        let pending = self.dir.join("config.pending");
-        fs::write(&pending, serde_json::to_vec(&self.config)?)?;
-        fs::rename(pending, self.dir.join(app::CONFIG_FILE))?;
         for extension in ["body", "toml"] {
             let file = format!("{name}.{extension}");
             fs::rename(staging.join(&file), path.join(&file))?;
         }
+        self.config.recorded.push(name.clone());
+        let pending = self.dir.join("config.pending");
+        fs::write(&pending, serde_json::to_vec(&self.config)?)?;
+        fs::rename(pending, self.dir.join(app::CONFIG_FILE))?;
         Ok(name)
     }
 }
@@ -369,5 +369,37 @@ mod tests {
         assert!(sensitive("ProXY-Authorization"));
         assert!(sensitive(r#"{"password":"x"}"#));
         assert!(!sensitive("/items?page=1"));
+    }
+
+    #[test]
+    fn a_failed_case_move_does_not_publish_the_case_in_config() {
+        let out = app::temp_dir("capture-atomic").unwrap();
+        let mut cases = Cases::new(&out, 30).unwrap();
+        // Make the second file move fail after the body has already moved.
+        let blocked = cases
+            .dir
+            .join(http::HTTP_DIR)
+            .join(format!("capture-{:010}.toml", 1));
+        fs::create_dir(&blocked).unwrap();
+        let req = Req {
+            method: "GET".into(),
+            path: "/".into(),
+            headers: std::collections::BTreeMap::new(),
+            body: None,
+            body_base64: None,
+            body_file: None,
+        };
+        let resp = Resp {
+            status: 200,
+            headers: std::collections::BTreeMap::new(),
+            body: b"ok".to_vec(),
+        };
+        assert!(cases.save(1, &req, &resp).is_err());
+        let config = fs::read_to_string(cases.dir.join(app::CONFIG_FILE));
+        assert!(
+            config.is_err() || !config.unwrap().contains("capture-0000000001"),
+            "a failed save must not list the case in the config"
+        );
+        let _ = fs::remove_dir_all(&out);
     }
 }
