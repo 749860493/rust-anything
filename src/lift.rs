@@ -1270,15 +1270,9 @@ mod exec;
 
 /// Keep the text and syntax scans on the same source lines. Blank the shebang
 /// rather than letting parse_file strip it and shift every subsequent span.
-fn runtime_source(mut source: String) -> (String, exec::Spawns) {
+fn runtime_source(path: PathBuf) -> exec::Source {
     use syn::spanned::Spanned;
-    let check_exec = (source.contains("exec")
-        && (source.contains("CommandExt") || source.contains("process")))
-        || source.contains("macro_rules");
-    let check_tests = source.contains("cfg") && source.contains("test");
-    if !check_exec && !check_tests {
-        return (source, exec::Spawns::new());
-    }
+    let mut source = std::fs::read_to_string(&path).unwrap_or_default();
     if source.starts_with('\u{feff}') {
         source.remove(0);
     }
@@ -1288,7 +1282,7 @@ fn runtime_source(mut source: String) -> (String, exec::Spawns) {
     let Ok(mut file) = syn::parse_str::<syn::File>(&source) else {
         // Without a syntax tree we cannot resolve aliases or prove an argument literal.
         let mut spawns = exec::Spawns::new();
-        if check_exec {
+        if source.contains("exec") {
             let code = code_only(&source);
             if code.contains("CommandExt")
                 && let Some(call) = Regex::new(r"::\s*exec\s*\(")
@@ -1298,38 +1292,41 @@ fn runtime_source(mut source: String) -> (String, exec::Spawns) {
                 spawns.insert((code[..call.end()].lines().count(), None));
             }
         }
-        return (source, spawns);
+        return exec::Source {
+            path,
+            source,
+            items: Vec::new(),
+            spawns,
+        };
     };
-    let mut excluded = Vec::new();
-    if check_tests {
-        file.items.retain(|item| {
-            if let syn::Item::Mod(module) = item
-                && module.attrs.iter().any(|a| {
-                    a.path().is_ident("cfg")
-                        && a.parse_args::<syn::Ident>()
-                            .is_ok_and(|name| name == "test")
-                })
-            {
-                excluded.push(module.span().byte_range());
-                return false;
-            }
-            true
-        });
+    file.items.retain(|item| {
+        if let syn::Item::Mod(module) = item
+            && module.attrs.iter().any(|a| {
+                a.path().is_ident("cfg")
+                    && a.parse_args::<syn::Ident>()
+                        .is_ok_and(|name| name == "test")
+            })
+        {
+            blank_range(&mut source, module.span().byte_range());
+            return false;
+        }
+        true
+    });
+    exec::Source {
+        path,
+        source,
+        items: file.items,
+        spawns: exec::Spawns::new(),
     }
-    let spawns = if check_exec {
-        exec::scan(&file.items, &mut excluded)
-    } else {
-        exec::Spawns::new()
-    };
-    excluded.sort_unstable_by_key(|range| range.start);
-    for range in excluded.into_iter().rev() {
-        let lines = source[range.clone()]
-            .bytes()
-            .filter(|&b| b == b'\n')
-            .count();
-        source.replace_range(range, &"\n".repeat(lines));
-    }
-    (source, spawns)
+}
+
+// Keep both byte offsets and line numbers stable for later spans in the same file.
+fn blank_range(source: &mut String, range: std::ops::Range<usize>) {
+    let blank: String = source[range.clone()]
+        .bytes()
+        .map(|b| if b == b'\n' { '\n' } else { ' ' })
+        .collect();
+    source.replace_range(range, &blank);
 }
 
 /// What the scan of a lifted front door looks for: the recorded command's words and the
@@ -1407,25 +1404,41 @@ impl<'a> EscapeScan<'a> {
             if build.is_file() {
                 files.push(build);
             }
-            for file in files {
-                if file.extension().is_none_or(|e| e != "rs") {
-                    continue;
-                }
+            let sources: Vec<_> = files
+                .into_iter()
+                .filter(|path| path.extension().is_some_and(|e| e == "rs"))
+                .map(runtime_source)
+                .collect();
+            let evidence = exec::scan(&sources);
+            for (file, evidence) in sources.into_iter().zip(evidence) {
                 let rel = file
+                    .path
                     .strip_prefix(dir)
-                    .unwrap_or(&file)
+                    .unwrap_or(&file.path)
                     .display()
                     .to_string();
-                let (source, mut spawns) =
-                    runtime_source(std::fs::read_to_string(&file).unwrap_or_default());
+                let mut spawns = file.spawns;
+                spawns.extend(evidence.spawns);
+                let mut source = file.source;
                 let text = without_comments(&source);
                 let code = code_only(&source);
+                // Unused macros affect process detection only. Paths, original::
+                // and entry words must remain visible to the independent checks.
+                let process_text = if evidence.unused.is_empty() {
+                    None
+                } else {
+                    for range in evidence.unused {
+                        blank_range(&mut source, range);
+                    }
+                    Some(without_comments(&source))
+                };
+                let process_text = process_text.as_deref().unwrap_or(&text);
                 let code: Vec<&str> = code.lines().collect();
                 // The call, with the lines after it: rustfmt puts a long argument on its own line.
-                let all: Vec<&str> = text.lines().collect();
+                let all: Vec<&str> = process_text.lines().collect();
                 // `Command::new` is also clap's: it starts a process only where the file brings
                 // in the standard library's `Command`.
-                let imports_process = import.is_match(&text);
+                let imports_process = import.is_match(process_text);
                 for (n, line) in all.iter().enumerate() {
                     if spawn.is_match(line) || (imports_process && plain_new.is_match(line)) {
                         let chunk = all[n..all.len().min(n + 3)].join(" ");
@@ -2948,6 +2961,134 @@ mod tests {
                 "{name}: {failures:?}"
             );
         }
+    }
+
+    #[test]
+    fn unused_macro_filter_only_affects_process_checks() {
+        let source = r#"macro_rules! unused { () => {{
+            original::run();
+            env!("RUST_ANYTHING_REPO");
+            std::process::Command::new("python3").status();
+        }}; }"#;
+        let (failures, _) = scan_exec_fixture(source);
+        assert!(
+            failures
+                .iter()
+                .any(|s| s.contains("still calls `original::`")),
+            "{failures:?}"
+        );
+        assert!(
+            failures.iter().any(|s| s.contains("builds a path")),
+            "{failures:?}"
+        );
+        assert!(
+            !failures.iter().any(|s| s.contains("starts `python3`")),
+            "{failures:?}"
+        );
+    }
+
+    #[test]
+    fn unix_exec_resolves_module_paths_and_reexported_traits() {
+        for path in ["self::Ext", "crate::api::Run", "api::Run"] {
+            for call in [
+                format!("{path}::exec(c);"),
+                format!("let f = {path}::exec; f(c);"),
+            ] {
+                let source = format!(
+                    "mod api {{ pub use std::os::unix::process::CommandExt as Run; }}
+                    use std::os::unix::process::CommandExt as Ext;
+                    use std::process as p; fn run(c: &mut p::Command) {{ {call} }}"
+                );
+                let (failures, _) = scan_exec_fixture(&source);
+                assert!(
+                    failures.iter().any(|s| s.contains("not a string literal")),
+                    "{call}: {failures:?}"
+                );
+                let (failures, _) =
+                    scan_exec_fixture(&source.replace("std::os::unix::process", "crate::other"));
+                assert!(failures.is_empty(), "{call}: {failures:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn macro_exec_uses_each_invocation_scope_and_body_imports() {
+        for source in [
+            r#"macro_rules! replace { ($c:expr) => { Ext::exec($c) }; }
+               mod child { struct Ext; fn first() { replace!(x); } }
+               use std::os::unix::process::CommandExt as Ext;
+               fn second() { replace!(y); }"#,
+            r#"macro_rules! replace { ($c:expr) => {{
+                use std::os::unix::process::CommandExt as Unix;
+                Unix::exec($c)
+            }}; } fn run() { replace!(cmd); }"#,
+            r#"mod ops { macro_rules! replace { ($c:expr) => { Ext::exec($c) }; }
+               pub(crate) use replace as run; }
+               use std::os::unix::process::CommandExt as Ext;
+               use ops::run as go; fn main() { go!(cmd); }"#,
+            r#"#[macro_use] mod ops { macro_rules! replace { ($c:expr) => { Ext::exec($c) }; } }
+               use std::os::unix::process::CommandExt as Ext; fn main() { replace!(cmd); }"#,
+        ] {
+            let (failures, _) = scan_exec_fixture(source);
+            assert!(
+                failures.iter().any(|s| s.contains("not a string literal")),
+                "{source}: {failures:?}"
+            );
+        }
+        let (failures, _) = scan_exec_fixture(
+            r#"macro_rules! setup { () => {{
+            use std::os::unix::process::CommandExt as Local;
+        }}; } fn run() { setup!(); Local::exec(cmd); }"#,
+        );
+        assert!(failures.is_empty(), "{failures:?}");
+    }
+
+    #[test]
+    fn forward_macro_paths_keep_only_invoked_process_evidence() {
+        let source = r#"fn main() { crate::launch!(); }
+            #[macro_export] macro_rules! launch { () => { std::process::Command::new("python3").status() }; }
+            #[macro_export] macro_rules! unused { () => { std::process::Command::new("node").status() }; }"#;
+        let (failures, _) = scan_exec_fixture(source);
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert!(failures[0].contains("starts `python3`"), "{failures:?}");
+    }
+
+    #[test]
+    fn macro_and_trait_exports_are_visible_across_source_files() {
+        let (root, dir) = crate_with(
+            "lift-cross-file",
+            r#"
+            pub use std::os::unix::process::CommandExt as Run;
+            #[macro_export] macro_rules! launch { () => { std::process::Command::new("python3").status() }; }
+            macro_rules! replace { ($c:expr) => { Ext::exec($c) }; }
+        "#,
+            "",
+        );
+        std::fs::write(
+            dir.join("src/main.rs"),
+            r#"#[macro_use] mod glue;
+            use std::os::unix::process::CommandExt as Ext;
+            fn run() {
+                crate::launch!();
+                replace!(cmd);
+                crate::glue::Run::exec(cmd);
+            }"#,
+        )
+        .unwrap();
+        let (failures, _) = EscapeScan::new(&root, &["python3".into()]).scan(&[dir]);
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(
+            failures.iter().any(|s| s.contains("starts `python3`")),
+            "{failures:?}"
+        );
+        assert_eq!(
+            failures
+                .iter()
+                .filter(|s| s.contains("not a string literal"))
+                .count(),
+            2,
+            "{failures:?}"
+        );
     }
 
     #[test]

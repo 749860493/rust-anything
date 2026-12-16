@@ -1,149 +1,109 @@
 //! Explicit Unix trait calls need lexical scope and their own argument, not nearby text.
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
+use std::ops::Range;
+use std::path::PathBuf;
 use syn::spanned::Spanned;
 use syn::visit::Visit;
-use syn::{Expr, Ident, Item, UseTree};
+use syn::{Expr, Ident, Item};
 
-/// Report literal constructors at their own line so the ordinary process scan can
-/// report the same constructor without producing a second dependency warning.
+mod index;
+use index::{Binding, Index, Names};
+
 pub(super) type Spawns = BTreeSet<(usize, Option<String>)>;
 
-// Resolve only paths relevant to Unix process replacement. A spelling such as
-// `CommandExt` in isolation is not evidence of a standard library import.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Binding {
-    Std,
-    Os,
-    Unix,
-    UnixProcess,
-    Process,
-    Trait,
-    Command,
-    Parent,
-}
-
-type Names = BTreeMap<Ident, Binding>;
-
-fn resolve(prefix: Option<Binding>, id: &Ident, names: &Names, parent: &Names) -> Option<Binding> {
-    use Binding::*;
-    match prefix {
-        None if id == "std" => Some(Std),
-        None if id == "super" => Some(Parent),
-        None => names.get(id).copied(),
-        Some(binding) if id == "self" => Some(binding),
-        Some(Parent) => parent.get(id).copied(),
-        Some(Std) if id == "os" => Some(Os),
-        Some(Std) if id == "process" => Some(Process),
-        Some(Os) if id == "unix" => Some(Unix),
-        Some(Unix) if id == "process" || id == "prelude" => Some(UnixProcess),
-        Some(UnixProcess) if id == "CommandExt" => Some(Trait),
-        Some(Process) if id == "Command" => Some(Command),
-        _ => None,
-    }
-}
-
-fn import(names: &mut Names, parent: &Names, prefix: Option<Binding>, tree: &UseTree) {
-    match tree {
-        UseTree::Group(group) => {
-            for child in &group.items {
-                import(names, parent, prefix, child);
-            }
-        }
-        UseTree::Path(part) => {
-            if let Some(next) = resolve(prefix, &part.ident, names, parent) {
-                import(names, parent, Some(next), &part.tree);
-            }
-        }
-        UseTree::Glob(g) => match prefix {
-            Some(Binding::Parent) => names.extend(parent.clone()),
-            Some(Binding::UnixProcess) => {
-                names.insert(Ident::new("CommandExt", g.span()), Binding::Trait);
-            }
-            Some(Binding::Process) => {
-                names.insert(Ident::new("Command", g.span()), Binding::Command);
-            }
-            _ => {}
-        },
-        UseTree::Name(n) => {
-            if let Some(kind) = resolve(prefix, &n.ident, names, parent) {
-                names.insert(n.ident.clone(), kind);
-            }
-        }
-        UseTree::Rename(r) => {
-            if let Some(kind) = resolve(prefix, &r.ident, names, parent) {
-                names.insert(r.rename.clone(), kind);
-            }
-        }
-    }
+pub(super) struct Source {
+    pub path: PathBuf,
+    pub source: String,
+    pub items: Vec<Item>,
+    pub spawns: Spawns,
 }
 
 #[derive(Default)]
-struct Scanner<'a> {
-    names: Names,
-    parent: Names,
-    macros: Vec<&'a syn::ItemMacro>,
-    unused: BTreeMap<usize, usize>,
-    spawns: Spawns,
+pub(super) struct Evidence {
+    pub spawns: Spawns,
+    pub unused: Vec<Range<usize>>,
 }
 
-impl<'a> Scanner<'a> {
-    fn imports(&mut self, items: impl Iterator<Item = &'a Item> + Clone) {
-        // Imports are order independent. Each productive pass binds another name.
-        loop {
-            let before = self.names.len();
-            for item in items.clone() {
-                if let Item::Use(item) = item {
-                    import(&mut self.names, &self.parent, None, &item.tree);
-                }
-            }
-            if self.names.len() == before {
-                break;
-            }
-        }
-    }
+struct Scanner<'a, 'i> {
+    index: &'i Index<'a>,
+    module: usize,
+    file: usize,
+    names: Names<'a>,
+    evidence: &'i mut [Evidence],
+    reached: &'i mut BTreeSet<(usize, usize)>,
+    active: BTreeSet<(usize, usize)>,
+}
 
+impl Scanner<'_, '_> {
     fn exec_method<'p>(&self, path: &'p syn::Path) -> Option<&'p Ident> {
         let mut parts = path.segments.iter();
         let method = &parts.next_back()?.ident;
         if method != "exec" {
             return None;
         }
-        let mut prefix = None;
-        for part in parts {
-            prefix = Some(resolve(prefix, &part.ident, &self.names, &self.parent)?);
-        }
-        matches!(prefix, Some(Binding::Trait | Binding::Command)).then_some(method)
+        let owner = self.index.path(self.module, &self.names, parts);
+        matches!(owner, Some(Binding::Trait | Binding::Command)).then_some(method)
     }
 
     fn record(&mut self, method: &Ident, arg: Option<&Expr>) {
         let spawn = arg
             .and_then(constructor)
             .unwrap_or_else(|| (method.span().start().line, None));
-        self.spawns.insert(spawn);
+        self.evidence[self.file].spawns.insert(spawn);
     }
 
-    // Macro bodies are opaque to syn's expression visitor. Inspect nested groups
-    // without expanding them; a metavariable is not evidence of a literal program.
-    fn invoke(&mut self, name: &Ident) {
-        if let Some(&definition) = self.macros.iter().rev().find(|m| m.ident.as_ref() == Some(name))
-            // Remove before descending so recursive macros terminate.
-            && self.unused.remove(&definition.span().byte_range().start).is_some()
-        {
-            self.macro_calls(definition.mac.tokens.clone());
+    fn invoke(&mut self, path: &syn::Path) {
+        let Some((owner, def)) = self.index.macro_def(self.module, &self.names, path) else {
+            return;
+        };
+        let module = &self.index.0[owner];
+        let key = (module.file, def.span().byte_range().start);
+        self.reached.insert(key);
+        // Reaching a definition is permanent. Recursion suppression lasts only
+        // for this expansion: another caller may bind the same name differently.
+        if !self.active.insert(key) {
+            return;
         }
+        let file = std::mem::replace(&mut self.file, module.file);
+        self.macro_calls(def.mac.tokens.clone());
+        self.file = file;
+        self.active.remove(&key);
     }
 
+    // Macro metavariables are not Rust expressions. Parse use items separately
+    // and apply them only to this token group and its descendants.
     fn macro_calls(&mut self, stream: TokenStream) {
         let tokens: Vec<_> = stream.into_iter().collect();
+        let mut imports = Vec::new();
+        for (i, token) in tokens.iter().enumerate() {
+            if matches!(token, TokenTree::Ident(id) if id == "use")
+                && let Some(end) = tokens[i..]
+                    .iter()
+                    .position(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == ';'))
+                && let Ok(item) =
+                    syn::parse2::<syn::ItemUse>(tokens[i..=i + end].iter().cloned().collect())
+            {
+                imports.push(item);
+            }
+        }
+        let outer = (!imports.is_empty()).then(|| self.names.clone());
+        if outer.is_some() {
+            self.index.local_imports(
+                self.module,
+                &mut self.names,
+                imports.iter().map(|u| &u.tree),
+            );
+        }
         for (i, token) in tokens.iter().enumerate() {
             let TokenTree::Group(group) = token else {
                 continue;
             };
-            if let [.., TokenTree::Ident(name), TokenTree::Punct(bang)] = &tokens[..i]
+            if let [.., TokenTree::Ident(_), TokenTree::Punct(bang)] = &tokens[..i]
                 && bang.as_char() == '!'
+                && let Some(path) = token_path(&tokens[..i - 1], &[])
             {
-                self.invoke(name);
+                self.invoke(&path);
             }
             if group.delimiter() == Delimiter::Parenthesis
                 && let [
@@ -162,24 +122,9 @@ impl<'a> Scanner<'a> {
                 } else {
                     prefix.len()
                 };
-                let mut start = end.saturating_sub(1);
-                while let [
-                    ..,
-                    TokenTree::Ident(_),
-                    TokenTree::Punct(a),
-                    TokenTree::Punct(b),
-                ] = &tokens[..start]
-                    && a.as_char() == ':'
-                    && b.as_char() == ':'
+                if let Some(path) = token_path(&tokens[..end], &tokens[prefix.len()..i])
+                    && self.exec_method(&path).is_some()
                 {
-                    start -= 3;
-                }
-                let path = tokens[start..end]
-                    .iter()
-                    .chain(&tokens[prefix.len()..i])
-                    .cloned()
-                    .collect();
-                if syn::parse2::<syn::Path>(path).is_ok_and(|p| self.exec_method(&p).is_some()) {
                     use syn::parse::Parser;
                     let args =
                         syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated
@@ -189,7 +134,26 @@ impl<'a> Scanner<'a> {
             }
             self.macro_calls(group.stream());
         }
+        if let Some(names) = outer {
+            self.names = names;
+        }
     }
+}
+
+fn token_path(prefix: &[TokenTree], suffix: &[TokenTree]) -> Option<syn::Path> {
+    let mut start = prefix.len().checked_sub(1)?;
+    while let [
+        ..,
+        TokenTree::Ident(_),
+        TokenTree::Punct(a),
+        TokenTree::Punct(b),
+    ] = &prefix[..start]
+        && a.as_char() == ':'
+        && b.as_char() == ':'
+    {
+        start -= 3;
+    }
+    syn::parse2(prefix[start..].iter().chain(suffix).cloned().collect()).ok()
 }
 
 fn constructor(expr: &Expr) -> Option<(usize, Option<String>)> {
@@ -219,35 +183,41 @@ fn constructor(expr: &Expr) -> Option<(usize, Option<String>)> {
     }
 }
 
-impl<'a> Visit<'a> for Scanner<'a> {
-    fn visit_item_mod(&mut self, module: &'a syn::ItemMod) {
-        if let Some((_, items)) = &module.content {
-            let outer = std::mem::replace(&mut self.parent, std::mem::take(&mut self.names));
-            let macros = self.macros.len();
-            self.imports(items.iter());
-            for item in items {
-                self.visit_item(item);
-            }
-            self.macros.truncate(macros);
-            self.names = std::mem::replace(&mut self.parent, outer);
-        }
-    }
+impl<'a> Visit<'a> for Scanner<'a, '_> {
+    // Inline modules have their own indexed scope and are scanned separately.
+    fn visit_item_mod(&mut self, _: &'a syn::ItemMod) {}
 
     fn visit_block(&mut self, block: &'a syn::Block) {
-        let macros = self.macros.len();
-        let items = block.stmts.iter().filter_map(|s| match s {
-            syn::Stmt::Item(item @ Item::Use(_)) => Some(item),
-            _ => None,
-        });
-        let outer = items.clone().next().map(|_| self.names.clone());
+        let mut outer = None;
+        for stmt in &block.stmts {
+            match stmt {
+                syn::Stmt::Item(Item::Use(_)) => {
+                    outer.get_or_insert_with(|| self.names.clone());
+                }
+                syn::Stmt::Item(Item::Macro(def)) if def.mac.path.is_ident("macro_rules") => {
+                    if let Some(name) = &def.ident {
+                        outer.get_or_insert_with(|| self.names.clone());
+                        self.names
+                            .insert(name.clone(), Binding::Macro(self.module, def));
+                    }
+                }
+                _ => {}
+            }
+        }
         if outer.is_some() {
-            self.imports(items);
+            self.index.local_imports(
+                self.module,
+                &mut self.names,
+                block.stmts.iter().filter_map(|stmt| match stmt {
+                    syn::Stmt::Item(Item::Use(u)) => Some(&u.tree),
+                    _ => None,
+                }),
+            );
         }
         syn::visit::visit_block(self, block);
         if let Some(names) = outer {
             self.names = names;
         }
-        self.macros.truncate(macros);
     }
 
     fn visit_expr_call(&mut self, call: &'a syn::ExprCall) {
@@ -279,29 +249,42 @@ impl<'a> Visit<'a> for Scanner<'a> {
 
     fn visit_item_macro(&mut self, item: &'a syn::ItemMacro) {
         if item.mac.path.is_ident("macro_rules") {
-            let range = item.span().byte_range();
-            self.unused.insert(range.start, range.end);
-            self.macros.push(item);
+            self.evidence[self.file]
+                .unused
+                .push(item.span().byte_range());
         } else {
             self.visit_macro(&item.mac);
         }
     }
 
     fn visit_macro(&mut self, mac: &'a syn::Macro) {
-        if let Some(name) = mac.path.segments.last() {
-            self.invoke(&name.ident);
-        }
+        self.invoke(&mac.path);
         self.macro_calls(mac.tokens.clone());
     }
 }
 
-pub(super) fn scan(items: &[Item], excluded: &mut Vec<std::ops::Range<usize>>) -> Spawns {
-    let mut scanner = Scanner::default();
-    scanner.imports(items.iter());
-    for item in items {
-        scanner.visit_item(item);
+pub(super) fn scan(files: &[Source]) -> Vec<Evidence> {
+    let index = Index::build(files);
+    let mut evidence: Vec<_> = files.iter().map(|_| Evidence::default()).collect();
+    let mut reached = BTreeSet::new();
+    for (module, scope) in index.0.iter().enumerate() {
+        let mut scanner = Scanner {
+            index: &index,
+            module,
+            file: scope.file,
+            names: scope.names.clone(),
+            evidence: &mut evidence,
+            reached: &mut reached,
+            active: BTreeSet::new(),
+        };
+        for item in scope.items {
+            scanner.visit_item(item);
+        }
     }
-    // The text scanner must not rediscover constructors in uninvoked definitions.
-    excluded.extend(scanner.unused.into_iter().map(|(start, end)| start..end));
-    scanner.spawns
+    for (file, result) in evidence.iter_mut().enumerate() {
+        result
+            .unused
+            .retain(|range| !reached.contains(&(file, range.start)));
+    }
+    evidence
 }
