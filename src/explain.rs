@@ -438,16 +438,117 @@ fn brief(crate_dir: &Path) -> Result<String> {
     Ok(out)
 }
 
+/// Spaces out comments and string/char literals, keeping bytes and newlines in place, so
+/// text that only mentions a function in a comment or a string cannot look like its signature.
+fn code_only(source: &str) -> String {
+    let bytes = source.as_bytes();
+    let mut out = bytes.to_vec();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                out[i] = b' ';
+                i += 1;
+            }
+        } else if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            let mut depth = 1;
+            out[i] = b' ';
+            out[i + 1] = b' ';
+            i += 2;
+            while i < bytes.len() && depth > 0 {
+                if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                    out[i] = b' ';
+                    out[i + 1] = b' ';
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                    out[i] = b' ';
+                    out[i + 1] = b' ';
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    if bytes[i] != b'\n' {
+                        out[i] = b' ';
+                    }
+                    i += 1;
+                }
+            }
+        } else if bytes[i] == b'"' {
+            out[i] = b' ';
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    out[i] = b' ';
+                    if i + 1 < bytes.len() {
+                        if bytes[i + 1] != b'\n' {
+                            out[i + 1] = b' ';
+                        }
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                } else if bytes[i] == b'"' {
+                    out[i] = b' ';
+                    i += 1;
+                    break;
+                } else {
+                    if bytes[i] != b'\n' {
+                        out[i] = b' ';
+                    }
+                    i += 1;
+                }
+            }
+        } else if bytes[i] == b'\'' {
+            let mut end = i + 1;
+            if bytes.get(end) == Some(&b'\\') {
+                end += 2;
+            } else if end < bytes.len() {
+                end += 1;
+            }
+            if bytes.get(end) == Some(&b'\'') {
+                for byte in &mut out[i..=end] {
+                    if *byte != b'\n' {
+                        *byte = b' ';
+                    }
+                }
+                i = end + 1;
+            } else {
+                i += 1;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap_or_default()
+}
+
 /// `pub fn name(...) -> T` as written in `port.rs`, on one line.
 fn port_signature(port: &str, name: &str) -> Option<String> {
-    let start = [format!("pub fn {name}("), format!("pub async fn {name}(")]
+    let code = code_only(port);
+    let needles = [
+        format!("pub fn {name}("),
+        format!("pub async fn {name}("),
+        format!("pub fn {name}<"),
+        format!("pub async fn {name}<"),
+    ];
+    let start = needles
         .iter()
-        .chain([format!("pub fn {name}<"), format!("pub async fn {name}<")].iter())
-        .filter_map(|needle| port.find(needle.as_str()))
+        .flat_map(|needle| code.match_indices(needle.as_str()))
+        .filter(|(at, _)| {
+            let line = code[..*at]
+                .rsplit_once('\n')
+                .map_or(&code[..*at], |(_, line)| line);
+            line.trim().is_empty()
+        })
+        .map(|(at, _)| at)
         .min()?;
-    let rest = &port[start..];
-    let end = rest.find('{').unwrap_or(rest.len());
-    Some(rest[..end].split_whitespace().collect::<Vec<_>>().join(" "))
+    let end = code[start..].find('{').unwrap_or(code.len() - start);
+    Some(
+        port[start..start + end]
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
 }
 
 /// The recording: cases and throws per function, whether it is stale, and the last diff.
@@ -637,6 +738,15 @@ mod tests {
         })
         .unwrap();
         (dir, crate_dir)
+    }
+
+    #[test]
+    fn port_signature_ignores_commented_functions() {
+        let port = "// pub fn shout_loud() { }\n/*\npub fn shout_loud() { }\n*/\nconst SAMPLE: &str = \"pub fn shout_loud() { }\";\npub fn shout_loud(input: &str) -> String {\n    input.to_uppercase()\n}\n";
+        assert_eq!(
+            port_signature(port, "shout_loud").as_deref(),
+            Some("pub fn shout_loud(input: &str) -> String")
+        );
     }
 
     #[test]
