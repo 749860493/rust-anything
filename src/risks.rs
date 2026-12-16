@@ -581,18 +581,47 @@ pub fn uses_regex(lang: crate::lang::Lang, source: &str) -> bool {
             ".replaceAll(",
             ".matches(",
             ".split(",
+            ".replaceFirst(",
         ]),
-        Lang::Kotlin => has(&["kotlin.text.Regex", "Regex(", ".toRegex("]),
+        Lang::Kotlin => has(&[
+            "kotlin.text.Regex",
+            "Regex(",
+            ".toRegex(",
+            "java.util.regex",
+            "Pattern.compile",
+        ]),
         Lang::C => has(&["<regex.h>", "pcre", "regcomp("]),
         Lang::Php => has(&["preg_", "mb_ereg"]),
         Lang::Csharp => has(&["Regex", "RegularExpressions"]),
         Lang::Powershell => {
             let lower = source.to_ascii_lowercase();
-            ["-match", "-replace", "-split", "[regex]", "select-string"]
-                .iter()
-                .any(|n| lower.contains(n))
+            [
+                "-match",
+                "-notmatch",
+                "-cmatch",
+                "-imatch",
+                "-cnotmatch",
+                "-inotmatch",
+                "-replace",
+                "-creplace",
+                "-ireplace",
+                "-split",
+                "-csplit",
+                "-isplit",
+                "-regex",
+                "[regex]",
+                "select-string",
+            ]
+            .iter()
+            .any(|n| lower.contains(n))
         }
-        Lang::Swift => has(&["NSRegularExpression", "Regex", "#/", "try /"]),
+        Lang::Swift => has(&[
+            "NSRegularExpression",
+            "Regex",
+            "#/",
+            "try /",
+            ".regularExpression",
+        ]),
     }
 }
 
@@ -816,6 +845,40 @@ mod tests {
         assert!(!regex_folds_differently("abc", "i"));
     }
     use crate::lang::Lang;
+
+    #[test]
+    fn finds_regex_use_in_less_common_spellings() {
+        assert!(uses_regex(Lang::Java, "s.replaceFirst(\"a+\", \"\")"));
+        assert!(!uses_regex(Lang::Java, "s.replace(\"a\", \"b\")"));
+        assert!(uses_regex(
+            Lang::Kotlin,
+            "import java.util.regex.Pattern\nfun f(s: String) = Pattern.compile(\"a+\").matcher(s).find()"
+        ));
+        assert!(uses_regex(
+            Lang::Swift,
+            "s.range(of: \"a+\", options: .regularExpression)"
+        ));
+        assert!(!uses_regex(Lang::Swift, "s.range(of: \"a+\")"));
+        for op in [
+            "-notmatch",
+            "-cmatch",
+            "-imatch",
+            "-cnotmatch",
+            "-inotmatch",
+            "-creplace",
+            "-ireplace",
+            "-csplit",
+            "-isplit",
+        ] {
+            let src = format!("$s {op} '^a+$'");
+            assert!(uses_regex(Lang::Powershell, &src), "{op}");
+        }
+        assert!(uses_regex(
+            Lang::Powershell,
+            "switch -Regex ($s) { '^a' { 1 } }"
+        ));
+        assert!(!uses_regex(Lang::Powershell, "$s -eq 'a'"));
+    }
 
     #[test]
     fn finds_regex_use() {
