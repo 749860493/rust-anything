@@ -11,7 +11,9 @@ pub struct PathAliases {
 }
 
 impl PathAliases {
-    /// The closest tsconfig or jsconfig with usable aliases, preferring tsconfig at each level.
+    /// Walk up from the root-relative directory, checking TypeScript before JavaScript at each level.
+    /// A tsconfig stops the search even with no aliases. A jsconfig stops it when at least one alias
+    /// has a target.
     pub fn nearest(root: &Path, dir: &str) -> Self {
         let mut current = dir.trim_end_matches('/').to_string();
         loop {
