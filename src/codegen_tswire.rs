@@ -729,6 +729,53 @@ fn wire_fns<'m>(m: &'m Manifest, api: &'m PortApi) -> Vec<WireFn<'m>> {
     out
 }
 
+const NAPI_HELPER_JS_NAMES: [&str; 2] = ["rustAnythingWireInit", "rustAnythingWireFlush"];
+const WASM_HELPER_JS_NAMES: [&str; 3] = [
+    "rustAnythingWireMemory",
+    "rustAnythingWireIn",
+    "rustAnythingWireOut",
+];
+
+/// The JS names of the wire runtime helpers, kept apart from every module export: a user export
+/// with the same name would otherwise share the JS export name with the runtime helper.
+fn helper_js_names(m: &Manifest, api: &PortApi) -> Vec<String> {
+    let bases: &[&str] = if m.kind == crate::bridge::Kind::Wasm {
+        &WASM_HELPER_JS_NAMES
+    } else {
+        &NAPI_HELPER_JS_NAMES
+    };
+    let mut taken: Vec<String> = api
+        .functions
+        .iter()
+        .map(|f| f.js_name.clone())
+        .chain(api.classes.iter().map(|c| c.js_name.clone()))
+        .chain(m.exports.iter().map(|e| e.name.clone()))
+        .chain(m.classes.iter().map(|c| c.name.clone()))
+        .collect();
+    bases
+        .iter()
+        .map(|base| {
+            let mut name = (*base).to_string();
+            while taken.iter().any(|t| t == &name) {
+                name.push('_');
+            }
+            taken.push(name.clone());
+            name
+        })
+        .collect()
+}
+
+/// Applies the chosen helper JS names to a runtime template. Only the template is rewritten,
+/// before export wrappers are appended, so export code keeps its own names.
+fn name_runtime(mut runtime: String, bases: &[&str], names: &[String]) -> String {
+    for (base, name) in bases.iter().zip(names) {
+        if base != name {
+            runtime = runtime.replace(base, name);
+        }
+    }
+    runtime
+}
+
 /// Rust code for `lib.rs` (napi): the wire runtime and one function per wire export; empty
 /// when no function uses the wire.
 pub fn napi_rs(m: &Manifest, api: &PortApi) -> String {
@@ -736,11 +783,18 @@ pub fn napi_rs(m: &Manifest, api: &PortApi) -> String {
     if fns.is_empty() {
         return String::new();
     }
-    let mut out = String::from(if m.kind == crate::bridge::Kind::Wasm {
-        WIRE_WASM_RS
+    let wasm = m.kind == crate::bridge::Kind::Wasm;
+    let bases: &[&str] = if wasm {
+        &WASM_HELPER_JS_NAMES
     } else {
-        WIRE_NAPI_RS
-    });
+        &NAPI_HELPER_JS_NAMES
+    };
+    let names = helper_js_names(m, api);
+    let mut out = name_runtime(
+        String::from(if wasm { WIRE_WASM_RS } else { WIRE_NAPI_RS }),
+        bases,
+        &names,
+    );
     for f in fns {
         out.push_str(&f.rust);
     }
@@ -777,11 +831,18 @@ pub fn index_cjs(m: &Manifest, api: &PortApi) -> String {
     if fns.is_empty() {
         return String::new();
     }
-    let mut out = String::from(if m.kind == crate::bridge::Kind::Wasm {
-        WIRE_WASM_CJS
+    let wasm = m.kind == crate::bridge::Kind::Wasm;
+    let bases: &[&str] = if wasm {
+        &WASM_HELPER_JS_NAMES
     } else {
-        WIRE_NAPI_CJS
-    });
+        &NAPI_HELPER_JS_NAMES
+    };
+    let names = helper_js_names(m, api);
+    let mut out = name_runtime(
+        String::from(if wasm { WIRE_WASM_CJS } else { WIRE_NAPI_CJS }),
+        bases,
+        &names,
+    );
     out.push_str(WIRE_CJS);
     for f in &fns {
         let n = f.params.len();
@@ -1152,6 +1213,75 @@ mod tests {
             shape_ty(&shape::parse("Record<string, number>"), &none, 0),
             Ty::Map16(_)
         ));
+    }
+
+    #[test]
+    fn wire_runtime_helper_js_names_do_not_shadow_an_export() {
+        let manifest_with = |kind: crate::bridge::Kind, names: &[&str]| {
+            let mut m = wire_manifest(kind, names[0]);
+            m.exports = names
+                .iter()
+                .map(|name| crate::ts::exports::ExportedFn {
+                    name: (*name).into(),
+                    file: "a.ts".into(),
+                    line: 1,
+                    params: vec![crate::ts::exports::Param {
+                        name: "point".into(),
+                        ts_type: "{ x: number; y: number }".into(),
+                        ..Default::default()
+                    }],
+                    returns: "number".into(),
+                    ..Default::default()
+                })
+                .collect();
+            m
+        };
+        for (kind, bases) in [
+            (
+                crate::bridge::Kind::Napi,
+                &["rustAnythingWireInit", "rustAnythingWireFlush"][..],
+            ),
+            (
+                crate::bridge::Kind::Wasm,
+                &[
+                    "rustAnythingWireMemory",
+                    "rustAnythingWireIn",
+                    "rustAnythingWireOut",
+                ][..],
+            ),
+        ] {
+            let m = manifest_with(kind, bases);
+            let api = crate::codegen::parse_port(&crate::codegen::port_rs(&m));
+            let lib = crate::codegen::lib_rs(
+                &m,
+                &api,
+                &crate::codegen::Modules {
+                    utf16: false,
+                    js: false,
+                },
+            ) + &napi_rs(&m, &api);
+            let js = index_cjs(&m, &api);
+            for base in bases {
+                let helper = format!("{base}_");
+                assert_eq!(
+                    lib.matches(&format!("js_name = \"{base}\"")).count(),
+                    1,
+                    "the export and the helper share the JS name `{base}`:\n{lib}"
+                );
+                assert!(
+                    lib.contains(&format!("js_name = \"{helper}\"")),
+                    "the helper was not renamed to `{helper}`:\n{lib}"
+                );
+                assert!(
+                    js.contains(&format!("native.{helper}(")),
+                    "index.cjs does not call `native.{helper}`:\n{js}"
+                );
+                assert!(
+                    !js.contains(&format!("native.{base}(")),
+                    "index.cjs still calls `native.{base}`:\n{js}"
+                );
+            }
+        }
     }
 
     #[test]
