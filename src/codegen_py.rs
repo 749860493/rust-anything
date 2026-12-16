@@ -27,6 +27,9 @@ fn signature(f: &PortFn, source: &[Param]) -> String {
         // parameter to Python without the `r#`.
         let py_name = name.as_str();
         match param {
+            Some(p) if p.optional && wire(ty) == Wire::Json => {
+                parts.push(format!("{py_name}=None"))
+            }
             Some(p) if p.optional => match p.default.as_deref().and_then(rust_literal) {
                 Some(literal) => {
                     let literal = if ty == "f64"
@@ -2624,6 +2627,17 @@ mod tests {
         assert!(
             lib.contains("Self::wrap_inner(&self.inner, inner).map_err(crate::error)"),
             "{lib}"
+        );
+    }
+
+    #[test]
+    fn structured_defaults_are_not_native_string_arguments() {
+        let mut manifest = verdict_manifest();
+        let params = &mut manifest.exports[0].params;
+        params[1].default = Some(r#""it's""#.into());
+        assert_eq!(
+            signature(&verdict_port(), params),
+            "readings, thresholds=None"
         );
     }
 

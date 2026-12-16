@@ -322,6 +322,8 @@ fn port_param_type(m: &Manifest, p: &crate::ts::exports::Param) -> RType {
             | crate::lang::Lang::Csharp
             | crate::lang::Lang::Powershell
     ) && crate::codegen_py::has_literal_default(p)
+        && !(m.language == crate::lang::Lang::Python
+            && wire(&RType::from_ts(&p.ts_type).rust()) == Wire::Json)
     {
         RType::from_ts(&p.ts_type)
     } else {

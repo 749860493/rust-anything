@@ -375,12 +375,12 @@ pub(crate) fn write(path: &Path, text: &str) -> Result<()> {
 
 /// [`write`] for bytes that need not be text.
 pub(crate) fn write_bytes(path: &Path, text: &[u8]) -> Result<()> {
-    replace_bytes(&write_target(path), text)
+    replace_bytes(&write_target(path)?, text)
 }
 
 /// Resolve symlinks at `path`, including links whose target does not exist yet, so a dotfiles
 /// link stays a link when setup creates its target.
-fn write_target(path: &Path) -> PathBuf {
+fn write_target(path: &Path) -> Result<PathBuf> {
     let mut current = path.to_path_buf();
     for _ in 0..40 {
         match std::fs::symlink_metadata(&current) {
@@ -395,20 +395,26 @@ fn write_target(path: &Path) -> PathBuf {
                             .join(target)
                     };
                 }
-                Err(_) => break,
+                Err(e) => return Err(e.into()),
             },
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
             _ => break,
         }
     }
+    anyhow::ensure!(
+        !current.is_symlink(),
+        "too many symlinks resolving {}",
+        path.display()
+    );
     if let (Some(parent), Some(name)) = (
         current
             .parent()
             .and_then(|parent| std::fs::canonicalize(parent).ok()),
         current.file_name(),
     ) {
-        return parent.join(name);
+        return Ok(parent.join(name));
     }
-    std::fs::canonicalize(&current).unwrap_or(current)
+    Ok(std::fs::canonicalize(&current).unwrap_or(current))
 }
 
 /// Atomically replace the directory entry without resolving a symlink at `path`.
@@ -1510,6 +1516,17 @@ mod tests {
         let mode = std::fs::metadata(&real).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "permissions kept");
         std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_to_replace_a_symlink_cycle() {
+        let home = temp_home("symlink-cycle");
+        let link = home.join("loop");
+        std::os::unix::fs::symlink("loop", &link).unwrap();
+        assert!(write_bytes(&link, b"data").is_err());
+        assert!(link.is_symlink());
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[cfg(unix)]

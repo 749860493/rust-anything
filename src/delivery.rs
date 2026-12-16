@@ -701,7 +701,9 @@ fn select_in(dir: &Path, sel: &Select, budget: &Budget) -> Result<Value> {
             }
             answer["items"] = Value::Array(listed);
         }
-        _ if !sel.matches.is_empty() || sel.offset > 0 || sel.limit.is_some() => {
+        _ if !sel.matches.is_empty()
+            || (!part.is_object() && (sel.offset > 0 || sel.limit.is_some())) =>
+        {
             anyhow::bail!(
                 "`match`, `offset` and `limit` read a list, and {} is not one: select a list with \
                  `pointer`",
@@ -712,19 +714,43 @@ fn select_in(dir: &Path, sel: &Select, budget: &Budget) -> Result<Value> {
                 }
             );
         }
-        Value::Object(_) => {
+        Value::Object(map) => {
             let size = serde_json::to_string(part).map_or(usize::MAX, |t| t.len());
             let envelope = serde_json::to_vec(&answer).map_or(usize::MAX, |t| t.len());
-            if budget
-                .bytes
-                .is_some_and(|bytes| envelope.saturating_add(9).saturating_add(size) > bytes)
+            if sel.offset > 0
+                || sel.limit.is_some()
+                || budget
+                    .bytes
+                    .is_some_and(|bytes| envelope.saturating_add(9).saturating_add(size) > bytes)
             {
                 answer["bytes"] = json!(size);
-                answer["outline"] = outline(part, pointer);
-                answer["note"] = json!(
-                    "Too large to give whole: select one of its keys with `pointer` (each entry's \
-                     `at`)."
-                );
+                anyhow::ensure!(sel.offset <= map.len(), "object offset exceeds key count");
+                answer["note"] = json!("Select a key with pointer or continue with next_offset.");
+                answer["outline"] = json!([]);
+                answer["next_offset"] = json!(usize::MAX);
+                let mut used = serde_json::to_vec(&answer)?.len();
+                let mut entries = Vec::new();
+                for (key, value) in map
+                    .iter()
+                    .skip(sel.offset)
+                    .take(sel.limit.unwrap_or(usize::MAX))
+                {
+                    let entry = outline_entry(key, value, pointer);
+                    used = used.saturating_add(
+                        serde_json::to_vec(&entry)?.len() + usize::from(!entries.is_empty()),
+                    );
+                    if budget.bytes.is_some_and(|cap| used > cap) {
+                        anyhow::ensure!(
+                            !entries.is_empty(),
+                            "increase the result budget to fit this key"
+                        );
+                        break;
+                    }
+                    entries.push(entry);
+                }
+                let next = sel.offset + entries.len();
+                answer["next_offset"] = json!((next < map.len()).then_some(next));
+                answer["outline"] = Value::Array(entries);
             } else {
                 answer["value"] = part.clone();
             }
@@ -757,20 +783,20 @@ fn first_item_with_budget(
 }
 
 /// The keys of an object, or the length of a list, with the size of each part.
+fn outline_entry(key: &str, v: &Value, at: &str) -> Value {
+    let mut entry = json!({"key":key,"at":format!("{at}/{}",escape(key)),"bytes":serde_json::to_vec(v).map_or(0, |t|t.len())});
+    if let Some(items) = v.as_array() {
+        entry["items"] = json!(items.len());
+    }
+    entry
+}
+
 fn outline(value: &Value, at: &str) -> Value {
     let size = |v: &Value| serde_json::to_string(v).map_or(0, |t| t.len());
     match value {
-        Value::Object(map) => json!(
-            map.iter()
-                .map(|(key, v)| {
-                    let mut entry = json!({ "key": key, "at": format!("{at}/{}", escape(key)), "bytes": size(v) });
-                    if let Some(items) = v.as_array() {
-                        entry["items"] = json!(items.len());
-                    }
-                    entry
-                })
-                .collect::<Vec<_>>()
-        ),
+        Value::Object(map) => {
+            Value::Array(map.iter().map(|(k, v)| outline_entry(k, v, at)).collect())
+        }
         Value::Array(items) => json!({ "items": items.len(), "bytes": size(value) }),
         other => json!({ "bytes": size(other) }),
     }
@@ -1384,6 +1410,28 @@ mod tests {
         let id = kept(&dir, &ledger(1));
         assert!(!old.exists());
         assert!(dir.join(format!("{id}.json")).exists());
+    }
+
+    #[test]
+    fn object_outlines_page_without_repeating_unbounded_pointers() {
+        let dir = scratch("outline-page");
+        let key = "k".repeat(1500);
+        let id = kept(
+            &dir,
+            &json!({(key.clone()):{"a":"x".repeat(3000),"b":2,"c":3}}),
+        );
+        let mut sel = Select {
+            id,
+            pointer: format!("/{key}"),
+            ..Default::default()
+        };
+        for i in 0..3 {
+            let page = select_in(&dir, &sel, &budget(4096)).unwrap();
+            assert!(serde_json::to_vec(&page).unwrap().len() <= 4096);
+            assert_eq!(page["outline"][0]["key"], ["a", "b", "c"][i]);
+            assert_eq!(page["next_offset"], json!((i < 2).then_some(i + 1)));
+            sel.offset += 1;
+        }
     }
 
     #[test]

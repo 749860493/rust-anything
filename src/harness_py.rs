@@ -706,7 +706,8 @@ def dec(v, hashable=False, initialized=False, instances=None, snapshot_field=Fal
                     if field.hash is True or field.hash is None and field.compare
                 }
             attrs = {k: child(x, k in hashed) for k, x in v["attrs"].items()}
-            init_fields = {field.name for field in dataclasses.fields(cls) if field.init}
+            # The generated signature includes InitVar parameters, unlike fields().
+            init_fields = set(inspect.signature(cls).parameters)
             instance = cls(**{k: value for k, value in attrs.items() if k in init_fields})
             for k, value in attrs.items():
                 if k not in init_fields:
@@ -1926,6 +1927,15 @@ m.native = lambda *_: types.SimpleNamespace(
 m.NATIVE_REPLAY = True
 m.diff(cases, report, None, "sample", "keep")
 out["legacy_literal_replay"] = json.loads(report.read_text(encoding="utf-8"))["passed"] == 2
+from dataclasses import InitVar
+@dataclass
+class Seeded:
+    seed: InitVar[int]
+    def __post_init__(self, seed):
+        self.value = seed
+seeded = m.enc(Seeded(1))
+seeded["attrs"] = {"seed": 7}
+out["initvar_reaches_constructor"] = m.dec(seeded).value == 7
 @dataclass
 class DerivedFields:
     x: int
