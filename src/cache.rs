@@ -317,7 +317,8 @@ pub(crate) fn clean_in(
     // The one state the text explains in words: `CARGO_TARGET_DIR` names the folder and `--force`
     // was not passed, so the run leaves it alone and asks for `--force`. Said here too, or a
     // caller reading `removed: false` cannot tell it from `--dry-run`.
-    let next = (exists && from_env && !force).then(|| "rust-anything clean --force".to_string());
+    let next = (!dry_run && exists && from_env && !force)
+        .then(|| "rust-anything clean --force".to_string());
     if removed {
         let lock = lock(&dir)?;
         for entry in std::fs::read_dir(&dir)? {
@@ -749,6 +750,11 @@ mod tests {
         assert!(!c.removed);
         assert!(c.from_env);
         assert!(target.exists());
+
+        let c = clean_in(target.clone(), true, true, false).unwrap();
+        assert!(c.dry_run);
+        assert!(!c.removed);
+        assert!(c.next.is_none());
 
         // dry_run with force: not removed, but exists
         let c = clean_in(target.clone(), true, true, true).unwrap();
