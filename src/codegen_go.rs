@@ -1410,7 +1410,9 @@ fn wire_rs_fn(
     result: Option<&Ty>,
 ) -> Option<String> {
     let mut statics = String::new();
-    let prefix = format!("S_{}", f.js_name.to_uppercase());
+    // Use the port's unique snake_case name: uppercasing the Go name directly would make
+    // exports that differ only by case (`Foo` and `FOo`) share one schema static.
+    let prefix = format!("S_{}", f.rust_name.trim_start_matches("r#").to_uppercase());
     let bindings: Vec<_> = f
         .params
         .iter()
@@ -3300,6 +3302,50 @@ func Sum32(xs []float32) float64 {
         assert_eq!(
             lines[10]["ok"],
             serde_json::json!({"a":{"$num":"-Infinity"}})
+        );
+    }
+
+    #[test]
+    fn wire_schema_names_do_not_collide_when_export_names_differ_only_by_case() {
+        let src = r#"package dup
+
+type Row struct { N int }
+
+func Foo(r Row) Row { return r }
+func FOo(r Row) Row { return r }
+"#;
+        let dir = crate::app::temp_dir("go-wire-static-names").unwrap();
+        std::fs::write(dir.join("dup.go"), src).unwrap();
+        let exports = crate::lang::go::exports("dup.go", src);
+        assert_eq!(exports.len(), 2, "{exports:?}");
+        let manifest = Manifest {
+            schema: String::new(),
+            root: dir.clone(),
+            root_written: None,
+            unit: "dup.go".into(),
+            language: crate::lang::Lang::Go,
+            kind: crate::bridge::Kind::Ffi,
+            crate_name: "dup-rs".into(),
+            exports,
+            classes: vec![],
+            js_only: vec![],
+            batches: vec![],
+            allocator: Default::default(),
+            float_tolerance: None,
+            ignore_key_order: false,
+            messages: false,
+            no_messages: false,
+            end_state: None,
+            domain: Default::default(),
+        };
+        let mut api = crate::codegen::parse_port(&crate::codegen::port_rs(&manifest));
+        crate::bridge::match_export_names(&manifest, &mut api);
+        let rs = wire_rs(&manifest, &api);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(rs.contains("static S_FOO_OUT"), "wire output:\n{rs}");
+        assert!(
+            rs.contains("static S_F_OO_OUT"),
+            "wire schemas collide after uppercasing:\n{rs}"
         );
     }
 }
