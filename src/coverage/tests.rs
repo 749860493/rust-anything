@@ -175,6 +175,23 @@ fn diagnoses_errors_no_interior_and_skipped_c_outcomes() {
 }
 
 #[test]
+fn does_not_ask_for_varied_arguments_on_a_function_without_parameters() {
+    let mut m = manifest();
+    m.exports.push(function("ping", &[]));
+    let mut rows = vec![json!({"fn":"ping","args":[],"ok":true}); 20];
+    rows.extend(vec![json!({"fn":"score","args":[1,2],"ok":true}); 19]);
+    rows.push(json!({"fn":"score","args":[3,4],"ok":true}));
+    let report = report(&m, &rows, &[]);
+    let flagged: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.code == "thin_inputs")
+        .map(|f| f.export.as_str())
+        .collect();
+    assert_eq!(flagged, ["score"]);
+}
+
+#[test]
 fn highlights_single_shapes_and_constant_arguments_without_a_domain_guess() {
     let rows = (0..6)
         .map(|i| json!({"fn":"score","args":[[i],3],"ok":true}))
