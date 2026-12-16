@@ -200,6 +200,26 @@ For a CLI or server, `app record` captures real interactions. Include the side e
 
 Run `rust-anything obligations . --check` to find gaps and review any proposed waivers. Once replay passes with zero fallbacks and each unit passes its gate, `app lift` can produce a standalone Rust app. [Whole-app guide](docs/whole-apps.md) · [Rollout and rollback](docs/rollout.md) · [Limits of verification](docs/how-it-works.md#what-it-cant-catch)
 
+## How Anthropic did it
+
+Calling Claude twice with the same prompt can produce two different answers. So how did Anthropic check its Python and Rust versions of the Messages API against each other?
+
+**They ran the model once.** The Python service handled the live request. The Rust version received a replay of the same model output. Comparing intermediate steps let the team pinpoint differences as small as two JSON keys appearing in a different order, without logging the prompt text.
+
+In [Migrating our Messages API to Rust](https://www.anthropic.com/research/migrating-api-to-rust), Anthropic reports **about 70% less CPU per request** and **about 20% lower median time to first token**.
+
+The lesson for your own port is to record the output of anything that can vary between runs. If both versions read the same recorded reply, you can compare how they handle it.
+
+### Our contributions to the Anthropic Rust SDK
+
+Separately from Anthropic’s server migration, we submitted three regression tests to its [public Rust SDK](https://github.com/anthropics/anthropic-sdk-rust). The SDK already passed all three.
+
+| What happens when… | What the test checks |
+| --- | --- |
+| [The connection drops after `message_stop`](https://github.com/anthropics/anthropic-sdk-rust/pull/5) | The text remains available, but finalizing the message reports the incomplete response and keeps the request ID. |
+| [The caller cancels a wait for page two](https://github.com/anthropics/anthropic-sdk-rust/pull/6) | Resuming the iterator returns every item in order and fetches each page only once. |
+| [The last retry fails](https://github.com/anthropics/anthropic-sdk-rust/pull/7) | The error carries the final response’s request ID, or no ID if that response omitted it. |
+
 ## How Shopify did it
 
 Shopify rewrote its Storefront Renderer from Ruby to Rust in about 90 days, in time for Black Friday, with agents writing the Rust and saved examples of the Ruby behavior (they call them specs) judging every change: [90 days to Black Friday](https://shopify.engineering/rust) (Logan Martel, December 2026). In the article's numbers:
