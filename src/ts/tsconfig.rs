@@ -1,4 +1,4 @@
-//! `compilerOptions.paths` from the nearest `tsconfig.json`: import aliases like `~/utils`.
+//! `compilerOptions.paths` from the nearest TypeScript or JavaScript project config.
 
 use std::path::Path;
 
@@ -11,19 +11,31 @@ pub struct PathAliases {
 }
 
 impl PathAliases {
-    /// The tsconfig closest to `dir` (root-relative), walking up to the root.
+    /// Walk up from the root-relative directory, checking TypeScript before JavaScript at each level.
+    /// A tsconfig stops the search even with no aliases. A jsconfig stops it when at least one alias
+    /// has a target.
     pub fn nearest(root: &Path, dir: &str) -> Self {
         let mut current = dir.trim_end_matches('/').to_string();
         loop {
-            let candidate = if current.is_empty() {
-                "tsconfig.json".to_string()
-            } else {
-                format!("{current}/tsconfig.json")
-            };
-            if root.join(&candidate).is_file() {
-                return load(root, &candidate, 0)
-                    .map(Config::into_aliases)
-                    .unwrap_or_default();
+            for file in ["tsconfig.json", "jsconfig.json"] {
+                let candidate = if current.is_empty() {
+                    file.to_string()
+                } else {
+                    format!("{current}/{file}")
+                };
+                if root.join(&candidate).is_file() {
+                    let aliases = load(root, &candidate, 0)
+                        .map(Config::into_aliases)
+                        .unwrap_or_default();
+                    if file == "tsconfig.json"
+                        || aliases
+                            .entries
+                            .iter()
+                            .any(|(_, targets)| !targets.is_empty())
+                    {
+                        return aliases;
+                    }
+                }
             }
             if current.is_empty() {
                 return Self::default();
@@ -190,6 +202,59 @@ fn join(dir: &str, rel: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_nearest_jsconfig_when_tsconfig_is_absent() {
+        let root = std::env::temp_dir().join(format!("ra-jsconfig-aliases-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("web/src")).unwrap();
+        std::fs::write(
+            root.join("web/jsconfig.json"),
+            r#"{"compilerOptions": {"paths": {"@/*": ["src/*"]}}}"#,
+        )
+        .unwrap();
+        let js_aliases = PathAliases::nearest(&root, "web/src");
+
+        std::fs::write(
+            root.join("web/tsconfig.json"),
+            r#"{"compilerOptions": {"paths": {"@/*": ["generated/*"]}}}"#,
+        )
+        .unwrap();
+        let ts_aliases = PathAliases::nearest(&root, "web/src");
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(js_aliases.candidates("@/math"), ["web/src/math"]);
+        assert_eq!(ts_aliases.candidates("@/math"), ["web/generated/math"]);
+    }
+
+    #[test]
+    fn unusable_jsconfig_does_not_hide_an_ancestor_tsconfig() {
+        let root =
+            std::env::temp_dir().join(format!("ra-jsconfig-ancestor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("web/src")).unwrap();
+        std::fs::write(
+            root.join("tsconfig.json"),
+            r#"{"compilerOptions": {"paths": {"@/*": ["shared/*"]}}}"#,
+        )
+        .unwrap();
+        let nested = root.join("web/jsconfig.json");
+        std::fs::write(&nested, "{").unwrap();
+        let malformed = PathAliases::nearest(&root, "web/src");
+        std::fs::write(&nested, r#"{"compilerOptions": {"paths": {"@/*": []}}}"#).unwrap();
+        let empty = PathAliases::nearest(&root, "web/src");
+        std::fs::write(
+            &nested,
+            r#"{"compilerOptions": {"paths": {"@/*": ["src/*"]}}}"#,
+        )
+        .unwrap();
+        std::fs::write(root.join("web/tsconfig.json"), "{}").unwrap();
+        let authoritative = PathAliases::nearest(&root, "web/src");
+        std::fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(malformed.candidates("@/math"), ["shared/math"]);
+        assert_eq!(empty.candidates("@/math"), ["shared/math"]);
+        assert!(authoritative.candidates("@/math").is_empty());
+    }
 
     #[test]
     fn matches_like_typescript() {
