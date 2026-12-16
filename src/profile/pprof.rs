@@ -169,7 +169,7 @@ fn safe_label(label: &str) -> bool {
 fn local(root: &Path, file: &str, prefix: Option<&Path>, lang: Lang) -> Option<String> {
     // Accept only local file URLs. A remote authority must not become a
     // relative directory, or trigger an outbound network filesystem lookup.
-    if file.starts_with("file://") && !file.starts_with("file:///") {
+    if crate::walk::is_file_url(file) && !file.starts_with("file:///") && !file.starts_with("FILE:///") && !file.starts_with("File:///") && !file.starts_with("fIlE:///") {
         return None;
     }
     let decoded = crate::walk::file_url_path(file, prefix.unwrap_or(root));
@@ -606,16 +606,17 @@ mod tests {
         let result = imported(&root, p, Lang::Python, None).unwrap();
         assert_eq!(result.hot[0].file, file);
         assert_eq!(result.repo_pct, 60.);
-        assert_eq!(
-            local(
-                &root,
-                "file:///app/src/a%3Ab.py",
-                Some(Path::new("/app")),
-                Lang::Python
-            )
-            .as_deref(),
-            Some(file)
-        );
+        for url in [
+            "file:///app/src/a%3Ab.py",
+            "FILE:///app/src/a%3Ab.py",
+            "File:///app/src/a%3Ab.py",
+            "fIlE:///app/src/a%3Ab.py",
+        ] {
+            assert_eq!(
+                local(&root, url, Some(Path::new("/app")), Lang::Python).as_deref(),
+                Some(file)
+            );
+        }
         // Canonicalization collapses duplicate slashes. Even if a matching
         // directory exists, a foreign URL or drive must not count as local.
         for other in ["https://host/a.py", "C:/a.py"] {
