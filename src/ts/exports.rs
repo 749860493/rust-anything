@@ -274,8 +274,7 @@ pub(crate) fn classes_with_stdout(path: &str, source: &str) -> Vec<(ExportedClas
                     match m.kind {
                         MethodDefinitionKind::Constructor => {
                             constructor = params_of(source, &m.value.params, &doc);
-                            if let Some(reason) = crate::lang::effects::reason(
-                                crate::lang::Lang::Ts,
+                            if let Some(reason) = crate::lang::effects::constructor_reason(
                                 &effect_names(&constructor, &m.value.params),
                                 &text(m.span),
                             ) {

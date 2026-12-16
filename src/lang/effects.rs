@@ -2657,7 +2657,7 @@ pub fn reason_with_imports(
 }
 
 fn reason_with(lang: Lang, params: &[&str], code: &str, observed: bool) -> Option<String> {
-    check_effects(lang, params, code, observed, false)
+    check_effects(lang, params, code, observed, observed, false)
 }
 
 /// The Python syntax pass resolves import-dependent reads separately. A
@@ -2668,8 +2668,15 @@ pub(super) fn python_text_reason(params: &[&str], code: &str, method: bool) -> O
         params,
         code,
         !method && observes(Lang::Python),
+        !method && observes(Lang::Python),
         true,
     )
+}
+
+/// A TS constructor has a separate stdout review step. Its argument mutations
+/// are still invisible to replay, as are writes to other streams.
+pub(crate) fn constructor_reason(params: &[&str], code: &str) -> Option<String> {
+    check_effects(Lang::Ts, params, code, false, true, false)
 }
 
 fn check_effects(
@@ -2677,6 +2684,7 @@ fn check_effects(
     params: &[&str],
     code: &str,
     observed: bool,
+    review_stdout: bool,
     defer_python_imports: bool,
 ) -> Option<String> {
     let raw = code;
@@ -2748,7 +2756,7 @@ fn check_effects(
     } else {
         &code
     };
-    unobserved_print(lang, hay, observed)
+    unobserved_print(lang, hay, review_stdout)
         .map(|p| format!("prints (`{p}`): the recording only compares return values, not output"))
 }
 
