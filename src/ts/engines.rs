@@ -69,7 +69,7 @@ pub fn wanted(root: &Path) -> Vec<Wanted> {
                 if versions.is_empty() {
                     continue;
                 }
-                if !versions.contains(&"system") {
+                if !versions.contains(&"system") && (versions.len() > 1 || !is_alias(versions[0])) {
                     out.push(Wanted {
                         source: TOOL_VERSIONS_SOURCE.to_string(),
                         range: versions.join(" || "),
@@ -355,6 +355,10 @@ mod tests {
             );
         }
 
+        for alias in ["latest", "lts/*", "node"] {
+            std::fs::write(&versions, format!("nodejs {alias}\n")).unwrap();
+            assert!(mismatches(&root, "v22.1.0").is_empty(), "{alias}");
+        }
         std::fs::write(&versions, "nodejs ref:main\n").unwrap();
         let unknown_only = mismatches(&root, "v22.1.0");
         std::fs::remove_dir_all(&root).unwrap();
