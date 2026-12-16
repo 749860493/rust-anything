@@ -216,6 +216,13 @@ pub fn status_with_input(cmd: &mut Command, input: &[u8], default: Duration) -> 
         let _ = stdin.write_all(&input);
     });
     let status = wait(&mut child, cmd, limit(default));
+    let grace = Instant::now() + Duration::from_millis(500);
+    while !writer.is_finished() && Instant::now() < grace {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    if !writer.is_finished() {
+        kill_group(child.id());
+    }
     let _ = writer.join();
     status
 }
@@ -1260,6 +1267,52 @@ mod tests {
         let out = output(&mut Command::new("cat"), Duration::from_secs(5)).unwrap();
         assert!(out.success());
         assert!(out.stdout.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn status_with_input_does_not_wait_for_a_descendant_holding_stdin() {
+        if !Command::new("python3")
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+        {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("ra-proc-stdin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let pid_file = dir.join("pid");
+        let mut cmd = Command::new("python3");
+        cmd.args([
+            "-c",
+            "import os, subprocess; p = subprocess.Popen(['sleep', '30']); open(os.environ['RA_PARENT_PID_FILE'], 'w').write(str(p.pid))",
+        ])
+        .env("RA_PARENT_PID_FILE", &pid_file);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            let result = status_with_input(&mut cmd, &vec![b'x'; 1 << 20], Duration::from_secs(5));
+            let _ = tx.send(result.map(|status| status.success()));
+        });
+        let outcome = rx.recv_timeout(Duration::from_secs(5));
+        let pid = std::fs::read_to_string(&pid_file)
+            .ok()
+            .and_then(|text| text.trim().parse::<u32>().ok());
+        let reap = pid.map(KillOnDrop);
+        let result = outcome
+            .unwrap_or_else(|_| panic!("status_with_input stayed blocked on a descendant's stdin"));
+        assert!(
+            result.unwrap_or(false),
+            "the child's exit status was not success"
+        );
+        let pid = pid.expect("the descendant pid was not written");
+        assert!(wait_until_gone(pid), "descendant {pid} is still running");
+        drop(reap);
+        let _ = writer.join();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
