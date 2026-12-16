@@ -1075,6 +1075,101 @@ fn is_null_pointer(mut node: Node, source: &str) -> bool {
     }
 }
 
+/// Every expression a `return` can yield, with conditional branches, comma expressions, casts
+/// and parentheses expanded, so each resulting pointer can be traced to its parameter.
+fn returned_expressions<'tree>(body: Node<'tree>) -> Vec<Node<'tree>> {
+    let mut out = Vec::new();
+    syntax::walk(body, |node| {
+        if node.kind() != "return_statement" {
+            return;
+        }
+        let Some(expr) = first_non_comment(node) else {
+            return;
+        };
+        collect_returned_branches(expr, &mut out);
+    });
+    out
+}
+
+fn collect_returned_branches<'tree>(expr: Node<'tree>, out: &mut Vec<Node<'tree>>) {
+    match expr.kind() {
+        "conditional_expression" => {
+            if let Some(branch) = expr.child_by_field_name("consequence") {
+                collect_returned_branches(branch, out);
+            }
+            if let Some(branch) = expr.child_by_field_name("alternative") {
+                collect_returned_branches(branch, out);
+            }
+        }
+        "comma_expression" => {
+            if let Some(value) = expr.child_by_field_name("right") {
+                collect_returned_branches(value, out);
+            }
+        }
+        "cast_expression" => {
+            if let Some(value) = expr.child_by_field_name("value") {
+                collect_returned_branches(value, out);
+            }
+        }
+        "parenthesized_expression" => {
+            if let Some(inner) = first_non_comment(expr) {
+                collect_returned_branches(inner, out);
+            }
+        }
+        _ => out.push(expr),
+    }
+}
+
+/// Which parameter every non-null returned pointer points into. One offset can name a pointer
+/// into one parameter, but a pointer into two different parameters cannot cross this bridge.
+fn returned_pointer_param(
+    body: Node,
+    params: &[Param],
+    candidates: &[usize],
+    source: &str,
+) -> Result<usize, String> {
+    if candidates.is_empty() {
+        return Err("no parameter has its pointee type".into());
+    }
+    let aliases: Vec<(usize, Vec<String>)> = candidates
+        .iter()
+        .map(|&i| (i, locals_from_base(body, &params[i].name, source)))
+        .collect();
+    let mut chosen: Option<usize> = None;
+    for expr in returned_expressions(body) {
+        if is_null_pointer(expr, source) {
+            continue;
+        }
+        let Some(name) = root_name(expr, source) else {
+            return Err(format!(
+                "returns `{}`, which does not trace to one parameter",
+                text(expr, source).trim()
+            ));
+        };
+        let owner = candidates.iter().copied().find(|&i| {
+            params[i].name == name
+                || aliases
+                    .iter()
+                    .any(|(index, locals)| *index == i && locals.iter().any(|l| l == &name))
+        });
+        let Some(i) = owner else {
+            return Err(format!(
+                "returns `{name}`, which is not a parameter it may point into"
+            ));
+        };
+        match chosen {
+            Some(previous) if previous != i => {
+                return Err(format!(
+                    "returns pointers into both `{}` and `{}`",
+                    params[previous].name, params[i].name
+                ));
+            }
+            _ => chosen = Some(i),
+        }
+    }
+    Ok(chosen.unwrap_or(candidates[0]))
+}
+
 /// The identifier a declarator declares, through a pointer or array wrapper (`*p`, `p[4]`).
 fn declarator_name(node: Node, source: &str) -> Option<String> {
     let mut current = Some(node);
@@ -1747,23 +1842,44 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
         let returns = match ret.as_str() {
             "void" => "void".to_string(),
             r if r.contains('*') => {
-                let into = pointee(r).and_then(|(target, _)| {
-                    params.iter().position(|p| {
-                        matches!(p.ts_type.as_str(), "string" | "bytes" | "buffer")
-                            && p.native_type
-                                .as_deref()
-                                .and_then(pointee)
-                                .is_some_and(|(b, _)| b == target)
+                let body = node.child_by_field_name("body");
+                let body_allocates = body.is_some_and(|b| allocates(b, source));
+                let target = pointee(r).map(|(target, _)| target);
+                let candidates: Vec<usize> = target
+                    .as_deref()
+                    .map(|target| {
+                        params
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(i, p)| {
+                                (matches!(p.ts_type.as_str(), "string" | "bytes" | "buffer")
+                                    && p.native_type
+                                        .as_deref()
+                                        .and_then(pointee)
+                                        .is_some_and(|(b, _)| b == target))
+                                .then_some(i)
+                            })
+                            .collect()
                     })
-                });
-                let body_allocates = node
-                    .child_by_field_name("body")
-                    .is_some_and(|b| allocates(b, source));
-                match into {
-                    Some(i) if !body_allocates => format!("ptr:{i}"),
-                    _ => {
+                    .unwrap_or_default();
+                let returned = if body_allocates {
+                    Err("it allocates the returned memory".to_string())
+                } else {
+                    match (body, target.is_some()) {
+                        (Some(body), true) => {
+                            returned_pointer_param(body, &params, &candidates, source)
+                        }
+                        (Some(_), false) => Err("it does not point into a parameter".to_string()),
+                        (None, _) => {
+                            Err("it has no body to trace the returned pointer through".to_string())
+                        }
+                    }
+                };
+                match returned {
+                    Ok(i) => format!("ptr:{i}"),
+                    Err(why) => {
                         blocker.get_or_insert(format!(
-                            "returns a pointer (`{r}`): who frees it must be designed"
+                            "returns a pointer (`{r}`): {why}; who frees it must be designed"
                         ));
                         "unknown".into()
                     }
@@ -2196,6 +2312,43 @@ mod tests {
         assert!(found[7].blocker.is_some());
         assert!(defs.contains_key("Rounding"));
         assert!(in_arch_dir("libavutil/x86/cpu.c") && !in_arch_dir("libavutil/crc.c"));
+    }
+
+    #[test]
+    fn a_returned_pointer_names_the_parameter_it_points_into() {
+        let source = "char *second(const char *a, const char *b) { return (char *)b + 1; }\n\
+            char *first(const char *a, const char *b) { return (char *)a; }\n\
+            char *tail(const char *s, const char *other) { const char *p = s; return (char *)p; }\n\
+            char *same(const char *s, const char *other) { return s[0] ? (char *)s : (char *)s + 1; }\n\
+            char *none(const char *s, const char *other) { return NULL; }\n\
+            char *into_out(const char *a, char *out, int out_size) { return out + 1; }\n\
+            char *choose(int flag, const char *a, const char *b) { return flag ? (char *)a : (char *)b; }\n\
+            char *literal(const char *s) { return \"fallback\"; }\n\
+            char *foreign(const char *s) { return outside; }\n\
+            char *copy(const char *s) { return strdup(s); }\n";
+        let found = exports("r.c", source);
+        let by = |name: &str| found.iter().find(|f| f.name == name).unwrap();
+        assert_eq!(by("second").returns, "ptr:1");
+        assert!(by("second").blocker.is_none(), "{:?}", by("second").blocker);
+        assert_eq!(by("first").returns, "ptr:0");
+        assert_eq!(by("tail").returns, "ptr:0");
+        assert_eq!(by("same").returns, "ptr:0");
+        assert_eq!(by("none").returns, "ptr:0");
+        assert_eq!(by("into_out").returns, "ptr:1");
+        assert!(
+            by("into_out").blocker.is_none(),
+            "{:?}",
+            by("into_out").blocker
+        );
+        assert!(by("choose").blocker.is_some());
+        assert!(by("literal").blocker.is_some());
+        assert!(by("foreign").blocker.is_some());
+        assert!(
+            by("copy")
+                .blocker
+                .as_deref()
+                .is_some_and(|b| b.contains("who frees it"))
+        );
     }
 
     #[test]
