@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `package` ships a napi or wasm unit's adapter guard (`<stem>.guard.js`) as `guard/<file>`.
+  It used to point the package at the original's source, so packaging a guarded napi unit failed
+  and an installed package could not load. A TypeScript guard, or one that imports other modules,
+  is refused with the reason.
 - Convert a saved check report to JUnit XML with `gate --junit-from gate.json`.
   The export includes check names and outcomes and keeps raw inputs and diagnostics private.
 - The gate shares one recording parse between its literal and runtime checks.

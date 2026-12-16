@@ -60,6 +60,7 @@ package/
   native.cjs          picks the binary: ./npm/<key>/ (a local build), then <name>-<key>
   binding.cjs         the crate's index.cjs (codecs, error classes) over that binary
   fallback/           the original, when it is one plain JS file that imports nothing
+  guard/              the unit's adapter guard (<stem>.guard.js), when it has one
   npm/<key>/          one package per platform, each holding <lib>.<key>.node
 ```
 
