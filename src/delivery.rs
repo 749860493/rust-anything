@@ -714,9 +714,10 @@ fn select_in(dir: &Path, sel: &Select, budget: &Budget) -> Result<Value> {
         }
         Value::Object(_) => {
             let size = serde_json::to_string(part).map_or(usize::MAX, |t| t.len());
+            let envelope = serde_json::to_vec(&answer).map_or(usize::MAX, |t| t.len());
             if budget
                 .bytes
-                .is_some_and(|bytes| size > bytes.saturating_sub(ENVELOPE))
+                .is_some_and(|bytes| envelope.saturating_add(9).saturating_add(size) > bytes)
             {
                 answer["bytes"] = json!(size);
                 answer["outline"] = outline(part, pointer);
@@ -1383,5 +1384,28 @@ mod tests {
         let id = kept(&dir, &ledger(1));
         assert!(!old.exists());
         assert!(dir.join(format!("{id}.json")).exists());
+    }
+
+    #[test]
+    fn result_object_outline_counts_a_long_pointer_in_the_budget() {
+        let dir = scratch("object-long-pointer");
+        let key = "k".repeat(1_500);
+        let complete = json!({
+            (key.clone()): { "payload": "x".repeat(2_500) }
+        });
+        let id = kept(&dir, &complete);
+        let got = select_in(
+            &dir,
+            &Select {
+                id,
+                pointer: format!("/{key}"),
+                ..Default::default()
+            },
+            &budget(4_096),
+        )
+        .unwrap();
+        let bytes = serde_json::to_vec(&got).unwrap().len();
+        assert!(bytes <= 4_096, "{bytes} bytes: {got}");
+        assert!(got["outline"].is_array(), "{got}");
     }
 }
