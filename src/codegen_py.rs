@@ -83,11 +83,13 @@ pub fn rust_literal(default: &str) -> Option<String> {
     }
     let quote = d.chars().next().filter(|c| *c == '"' || *c == '\'')?;
     let inner = d.strip_prefix(quote)?.strip_suffix(quote)?;
-    // Plain literals only: escapes and quotes inside would need Python's own parser.
-    if inner.contains('\\') || inner.contains('"') || inner.contains('\'') {
+    // Plain literals only: escapes and the same quote inside would need Python's own parser.
+    // The other quote type is safe, but a double quote needs escaping in the Rust string.
+    if inner.contains('\\') || inner.contains(quote) {
         return None;
     }
-    Some(format!("String::from(\"{inner}\")"))
+    let escaped = inner.replace('"', "\\\"");
+    Some(format!("String::from(\"{escaped}\")"))
 }
 
 /// Whether a parameter keeps Python's literal default (and is a plain, non-`Option` type).
@@ -2423,6 +2425,20 @@ mod tests {
         assert_eq!(rust_literal("None"), None);
         assert_eq!(rust_literal("[]"), None);
         assert_eq!(rust_literal("'a\\nb'"), None);
+    }
+
+    #[test]
+    fn string_defaults_keep_the_other_quote() {
+        assert_eq!(
+            rust_literal(r#""it's""#).as_deref(),
+            Some(r#"String::from("it's")"#)
+        );
+        assert_eq!(
+            rust_literal(r#"'say "hi"'"#).as_deref(),
+            Some(r#"String::from("say \"hi\"")"#)
+        );
+        assert_eq!(rust_literal(r#""a\"b""#), None);
+        assert_eq!(rust_literal(r#"'a\'b'"#), None);
     }
 
     #[test]
