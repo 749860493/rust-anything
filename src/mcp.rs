@@ -2482,6 +2482,17 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             let float_tolerance = opt_f64(args, "float_tolerance")?
                 .map(|t| crate::tolerance::check_bounded(t, allow_large))
                 .transpose()?;
+            let stderr = opt_string(args, "stderr")?;
+            let error_bodies = opt_string(args, "error_bodies")?;
+            for (key, mode) in [
+                ("stderr", stderr.as_deref()),
+                ("error_bodies", error_bodies.as_deref()),
+            ] {
+                if let Some(mode) = mode {
+                    app::ErrorText::parse(mode)
+                        .with_context(|| format!("`{key}` must be \"exact\" or \"status-only\""))?;
+                }
+            }
             let outcome = app::record(&app::RecordOptions {
                 repo: &repo,
                 run: &strings("run")?,
@@ -2502,8 +2513,6 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 effects,
                 sandbox: opt_bool(args, "sandbox")?.unwrap_or(false),
             })?;
-            let stderr = opt_string(args, "stderr")?;
-            let error_bodies = opt_string(args, "error_bodies")?;
             let error_text =
                 app::save_error_text(&repo, stderr.as_deref(), error_bodies.as_deref())?;
             let mut value = serde_json::to_value(outcome)?;
@@ -4984,6 +4993,51 @@ mod tests {
         assert!(call("app_record", &json!({ "repo": ".", "fresh": "data" })).is_err());
         assert!(call("app_record", &json!({ "repo": ".", "args": [42] })).is_err());
         assert!(call("app_record", &json!({ "repo": ".", "args": "db.json" })).is_err());
+    }
+
+    #[test]
+    fn app_record_reads_stderr_and_error_bodies_before_it_records() {
+        // Refused while the arguments are read, before `app::record` runs the command or
+        // creates the recording folder.
+        let base = crate::app::temp_dir("mcp-app-record-stderr").unwrap();
+        let repo = base.join("missing");
+        std::fs::remove_dir_all(&base).unwrap();
+        for key in ["stderr", "error_bodies"] {
+            let mut args = json!({ "repo": repo, "run": ["true"] });
+            args[key] = json!(5);
+            let err = call("app_record", &args).unwrap_err();
+            assert!(
+                format!("{err:#}").contains(&format!("`{key}` must be a string")),
+                "{key}: {err:#}"
+            );
+        }
+        let response = handle(&json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "app_record",
+                "arguments": { "repo": repo, "run": ["true"], "stderr": 5 } }
+        }))
+        .unwrap();
+        assert_eq!(
+            response["result"]["structuredContent"]["code"],
+            "invalid_arguments"
+        );
+        let response = handle(&json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": "app_record",
+                "arguments": { "repo": repo, "run": ["true"], "stderr": "bogus" } }
+        }))
+        .unwrap();
+        assert_eq!(
+            response["result"]["structuredContent"]["code"],
+            "invalid_arguments"
+        );
+        assert!(
+            response["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("`stderr` must be \"exact\" or \"status-only\""),
+            "{response}"
+        );
     }
 
     #[test]
