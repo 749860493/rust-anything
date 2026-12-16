@@ -315,8 +315,9 @@ keeps stdout with U+FFFD as the JS recorder does (#1906).
 **`diff` waited for ever on a port that looped.** `record` stopped a case past its time limit, but
 `diff` ran the port with none, so a port that looped inside a regex on one of 16,256 cases hung
 with nothing to say which. The Node driver now writes each case it starts to a progress file, and a
-case past `RUST_ANYTHING_CASE_TIMEOUT` stops the run with an error naming it. The other
-languages' `diff` drivers still have no such watchdog.
+case past `RUST_ANYTHING_CASE_TIMEOUT` stops the run with an error naming it. The Python, Go,
+Ruby, Java and C drivers do the same; the PHP, C#, PowerShell, Kotlin and Swift `diff` drivers
+still have no such watchdog.
 
 **A Java case failed on a JVM warning.** With many JVMs starting at once, one found its
 `/tmp/hsperfdata_<user>/<pid>` file locked and printed `[warning][perf,memops] Cannot use file`

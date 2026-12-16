@@ -269,7 +269,7 @@ pub(crate) fn diff_from(
     forking(cfg!(windows))?;
     let (driver, sigs) = driver(crate_dir, manifest)?;
     let out = crate::harness::fresh_result(crate_dir, "diff")?;
-    run(
+    let output = crate::harness::watched(
         python()?
             .arg(&driver)
             .arg("diff")
@@ -277,9 +277,10 @@ pub(crate) fn diff_from(
             .arg(&sigs)
             .arg(&cases)
             .arg(&out),
-        "python (ctypes)",
-    )?;
-    crate::harness::read_result(crate_dir, &out, "python (ctypes)")
+        &crate_dir.join(WORK_DIR),
+        &cases,
+    );
+    crate::harness::read_driver_result(crate_dir, &out, "python (ctypes)", output)
 }
 
 pub fn bench(crate_dir: &Path, manifest: &Manifest, min_ms: u64) -> Result<Vec<BenchRow>> {
@@ -944,7 +945,12 @@ def record(lib, sigs, inputs, out_path):
 def diff(lib, sigs, cases_path, out_path):
     functions = bind(lib, json.load(open(sigs)))
     summary = {"total": 0, "passed": 0, "failed": 0, "missing": [], "mismatches": [], "not_rerun": 0}
-    for c in cases_of(cases_path):
+    # The index of each case as it starts, for the watchdog that stops a port looping on one.
+    progress = os.environ.get("RUST_ANYTHING_PROGRESS")
+    progress = os.open(progress, os.O_WRONLY | os.O_APPEND | os.O_CREAT) if progress else None
+    for index, c in enumerate(cases_of(cases_path)):
+        if progress is not None:
+            os.write(progress, b"%d\n" % index)
         summary["total"] += 1
         if c["fn"] not in functions:
             if c["fn"] not in summary["missing"]:
@@ -968,6 +974,8 @@ def diff(lib, sigs, cases_path, out_path):
         else:
             summary["failed"] += 1
             summary["mismatches"].append({"fn": c["fn"], "args": c["args"], "expected": expected, "actual": got})
+    if progress is not None:
+        os.write(progress, b"end\n")
     json.dump(summary, open(out_path, "w", encoding="utf-8"), ensure_ascii=False)
 
 

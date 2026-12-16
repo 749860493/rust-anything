@@ -663,7 +663,11 @@ when "record"
 when "diff"
   wrapper = ENV["RUST_ANYTHING_WRAPPER"]
   summary = { "total" => 0, "passed" => 0, "failed" => 0, "missing" => [], "mismatches" => [], "legacy_cases" => 0 }
-  recorded.each do |c|
+  # The index of each case as it starts, for the watchdog that stops a port looping on one.
+  progress = ENV["RUST_ANYTHING_PROGRESS"] && File.open(ENV["RUST_ANYTHING_PROGRESS"], "a")
+  progress&.sync = true
+  recorded.each_with_index do |c, index|
+    progress&.puts(index)
     summary["total"] += 1
     expected = c.slice("ok", "error", "error_type")
     mismatch = wrapper_error(c["fn"], wrapper)
@@ -689,6 +693,7 @@ when "diff"
       summary["mismatches"] << { "case_number" => summary["total"], "fn" => c["fn"], "args" => shown, "expected" => expected, "actual" => got }
     end
   end
+  progress&.puts("end")
   File.write(out_path, JSON.generate(summary))
 when "bench"
   groups = lines(cases_path).group_by { |c| c["fn"] }

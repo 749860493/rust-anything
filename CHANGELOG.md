@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `diff` stops a Ruby, Java or C port that loops on one recorded case after
+  `RUST_ANYTHING_CASE_TIMEOUT` and names the case, as it already did for TS/JS, Python and Go.
+  It used to wait for ever.
+
 - `package` ships a napi or wasm unit's adapter guard (`<stem>.guard.js`) as `guard/<file>`.
   It used to point the package at the original's source, so packaging a guarded napi unit failed
   and an installed package could not load. A TypeScript guard, or one that imports other modules,
