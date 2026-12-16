@@ -101,6 +101,9 @@ pub fn parse_version(text: &str) -> Option<Version> {
 
 fn partial(text: &str) -> Option<Vec<u64>> {
     let text = text.trim();
+    if text == "-" {
+        return None;
+    }
     let text = text.strip_prefix(['v', 'V']).unwrap_or(text);
     let text = text.split(['+', '-']).next().unwrap_or_default();
     let mut parts = Vec::new();
@@ -261,6 +264,8 @@ mod tests {
     fn hyphen_ranges_allow_extra_whitespace() {
         assert_eq!(satisfies("v2.3.4", "1.2.3  -  2.3.4"), Some(true));
         assert_eq!(satisfies("v2.3.4", "1.2.3\t-\t2.3.4"), Some(true));
+        assert_eq!(satisfies("v2.3.4", "1.2.3\t-\t-"), None);
+        assert_eq!(satisfies("v2.3.4", "1.2.3 - 2.3.4 <3"), None);
     }
 
     #[test]
