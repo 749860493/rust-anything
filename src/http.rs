@@ -1771,7 +1771,7 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
     }
     let url = url?;
     let (scheme, rest) = url.split_once("://").unwrap_or(("http", &url));
-    if !matches!(scheme, "http" | "https") {
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
         return None;
     }
     let rest = rest.split('#').next()?;
@@ -3672,6 +3672,13 @@ binary = true
         assert!(parse_curl("curl ftp://localhost/file", here, here).is_none());
         assert!(parse_curl("curl --unknown x http://localhost/", here, here).is_none());
         assert!(parse_curl("curl http://localhost/ | jq .", here, here).is_none());
+    }
+
+    #[test]
+    fn curl_url_schemes_are_case_insensitive() {
+        let here = Path::new(".");
+        let request = parse_curl("curl HTTP://localhost:8080/health", here, here).unwrap();
+        assert_eq!(request.path, "/health");
     }
 
     #[test]
