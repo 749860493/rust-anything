@@ -42,10 +42,21 @@ pub fn module_path(go_mod: &str) -> Option<String> {
 fn requirements(go_mod: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut in_block = false;
-    for line in super::without_bom(go_mod).lines() {
-        let line = line.trim();
-        if line.starts_with("require (") {
-            in_block = true;
+    for raw in super::without_bom(go_mod).lines() {
+        let (code, comment) = raw
+            .split_once("//")
+            .map_or((raw, None), |(c, r)| (c, Some(r)));
+        let line = code.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if !in_block
+            && let Some(after) = line.strip_prefix("require")
+            && let Some(rest) = after.trim_start().strip_prefix('(')
+        {
+            if !rest.contains(')') {
+                in_block = true;
+            }
             continue;
         }
         if in_block && line == ")" {
@@ -54,16 +65,27 @@ fn requirements(go_mod: &str) -> Vec<String> {
         }
         let spec = if in_block {
             Some(line)
-        } else {
-            line.strip_prefix("require ")
-        };
-        if let Some(spec) = spec
-            && !line.contains("// indirect")
-            && let Some(name) = spec.split_whitespace().next()
-            && !name.is_empty()
-            && !name.starts_with("//")
+        } else if let Some(after) = line.strip_prefix("require")
+            && after.starts_with(char::is_whitespace)
         {
-            out.push(name.to_string());
+            Some(after.trim_start())
+        } else {
+            None
+        };
+        let is_indirect = comment.is_some_and(|c| {
+            c.trim().strip_prefix("indirect").is_some_and(|rest| {
+                rest.is_empty()
+                    || !rest.starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_')
+            })
+        });
+        if let Some(spec) = spec
+            && !is_indirect
+            && let Some(name) = spec.split_whitespace().next()
+        {
+            let name = name.trim_matches('"');
+            if !name.is_empty() {
+                out.push(name.to_string());
+            }
         }
     }
     out
@@ -5071,6 +5093,38 @@ import (
         assert_eq!(
             requirements("\u{feff}require example.com/dep v1.0.0\n"),
             ["example.com/dep"]
+        );
+    }
+
+    #[test]
+    fn requirements_handles_compact_blocks_comments_tabs_and_quoted_paths() {
+        let go_mod = "\
+module example.com/demo
+
+go 1.23
+
+require(
+    example.com/direct v1.0.0
+    \"example.com/quoted\" v1.2.0
+    example.com/skip v0.1.0 //indirect
+    example.com/skip-note v0.2.0 // indirect; pinned for compatibility
+) // end require
+
+require()
+
+replace example.com/direct => ../local
+
+require\texample.com/tabbed v2.0.0
+require \"example.com/single-quoted\" v0.3.0
+";
+        assert_eq!(
+            requirements(go_mod),
+            vec![
+                "example.com/direct",
+                "example.com/quoted",
+                "example.com/tabbed",
+                "example.com/single-quoted",
+            ]
         );
     }
 
