@@ -1520,13 +1520,13 @@ end)";
                 crate::ts::exports::ExportedFn {
                     name: "plain".into(),
                     prototype: Some(format!("Check.plain({})", plain_params.join(", "))),
-                    params: plain_params.iter().map(|n| param(*n)).collect(),
+                    params: plain_params.iter().map(|n| param(n)).collect(),
                     ..Default::default()
                 },
                 crate::ts::exports::ExportedFn {
                     name: "loud".into(),
                     prototype: Some(format!("Check.loud({})", effect_params.join(", "))),
-                    params: effect_params.iter().map(|n| param(*n)).collect(),
+                    params: effect_params.iter().map(|n| param(n)).collect(),
                     prints: true,
                     ..Default::default()
                 },
