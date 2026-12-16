@@ -248,9 +248,10 @@ fn facts_of(source: &str, program: &Program, errors: usize, test_credit: bool) -
             )
         }) {
             for declarator in &vars.declarations {
-                if let oxc_ast::ast::BindingPattern::BindingIdentifier(id) = &declarator.id {
+                declarator.id.any_binding_identifiers(&mut |id| {
                     module_state.insert(id.name.as_str().to_string());
-                }
+                    false
+                });
             }
         }
     }
@@ -1232,6 +1233,23 @@ mod tests {
             "export const a = (h: Registry) => h.process.getuid()",
         ] {
             assert!(scan("t.ts", code).risks.is_empty(), "{code}");
+        }
+    }
+
+    #[test]
+    fn module_state_includes_destructured_bindings() {
+        for source in [
+            "let { count } = { count: 0 }\nexport function bump() { count++ }\n",
+            "let [first] = [0]\nexport function next() { return ++first }\n",
+            "export let { total } = { total: 0 }\nexport const add = (n: number) => (total += n)\n",
+        ] {
+            let facts = scan("t.ts", source);
+            assert_eq!(
+                facts.risks.get(&Risk::SharedState).map(Vec::as_slice),
+                Some(&[2][..]),
+                "{source}: {:?}",
+                facts.risks
+            );
         }
     }
 
