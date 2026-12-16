@@ -927,9 +927,8 @@ pub fn blank(lang: Lang, code: &str) -> String {
             blank_range(&mut out, i, end);
             i = end;
         } else if slash && rest.starts_with(b"/*") {
-            // Swift nests comments too, but its `#"..."#` strings are not read as strings, and a
-            // `/*` inside one would take the code after it for a comment.
-            let nests = lang == Lang::Kotlin;
+            // Kotlin and Swift nest block comments, so an inner `*/` does not end the outer one.
+            let nests = matches!(lang, Lang::Kotlin | Lang::Swift);
             let end = block_comment_end(nests, b, i).unwrap_or(b.len());
             blank_range(&mut out, i, end);
             i = end;
@@ -6091,8 +6090,16 @@ function f(): string {
         // Java does not nest: the first `*/` ends the comment.
         let code = "int f(){ /* a /* b */ System.out.println(1); */ return 2; }";
         assert!(reason(Lang::Java, &[], code).is_some(), "{code}");
-        // Swift nests too, but its `#"..."#` strings are not read as strings here, and a `/*`
-        // inside one would hide the code after it. Its comments end at the first `*/`.
+        // Swift nests too: the print between the inner close and the outer close is still
+        // inside the comment.
+        let code = "func f() -> Int { /* a /* b */ print(1) */ return 2 }";
+        assert_eq!(reason(Lang::Swift, &[], code), None, "{code}");
+        assert_eq!(
+            blank(Lang::Swift, "/* a /* b */ print(1) */").trim(),
+            "",
+            "a nested Swift comment runs to its outer end"
+        );
+        // A raw string containing comment markers does not hide the print after it.
         let code = r##"func f() -> Int { let _ = #""/*", "/*", "*/""#; print(1); return 2 }"##;
         assert!(reason(Lang::Swift, &[], code).is_some(), "{code}");
     }
