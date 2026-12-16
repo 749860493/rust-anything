@@ -35,7 +35,7 @@ pub struct SavedRow {
 
 impl SavedRow {
     fn measured(&self) -> Option<f64> {
-        self.original_ns?;
+        self.original_ns.filter(|t| *t > 0.0)?;
         self.speedup?;
         self.rust_ns.filter(|t| *t > 0.0)
     }
@@ -157,6 +157,26 @@ mod tests {
         let saved = serde_json::to_value(live).unwrap();
         let row: SavedRow = serde_json::from_value(saved.clone()).unwrap();
         assert_eq!(serde_json::to_value(row).unwrap(), saved);
+    }
+
+    #[test]
+    fn invalid_original_times_do_not_get_a_percentage() {
+        let row = |original_ns| SavedRow {
+            cases: 2,
+            rust_ns: Some(5.0),
+            original_ns: Some(original_ns),
+            speedup: Some(2.0),
+            ..Default::default()
+        };
+        let good = BTreeMap::from([("parse".into(), row(10.0))]);
+        for original_ns in [-1.0, 0.0] {
+            let bad = BTreeMap::from([("parse".into(), row(original_ns))]);
+            for (before, after) in [(&good, &bad), (&bad, &good)] {
+                let result = compare(before, after);
+                assert_eq!(result[0].status, "invalid_time");
+                assert!(result[0].change_pct.is_none());
+            }
+        }
     }
 
     #[test]
