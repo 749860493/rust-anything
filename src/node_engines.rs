@@ -101,6 +101,9 @@ pub fn parse_version(text: &str) -> Option<Version> {
 
 fn partial(text: &str) -> Option<Vec<u64>> {
     let text = text.trim();
+    if text == "-" {
+        return None;
+    }
     let text = text.strip_prefix(['v', 'V']).unwrap_or(text);
     let text = text.split(['+', '-']).next().unwrap_or_default();
     let mut parts = Vec::new();
@@ -117,6 +120,17 @@ fn partial(text: &str) -> Option<Vec<u64>> {
         parts.push(part.parse().ok()?);
     }
     Some(parts)
+}
+
+fn hyphen_endpoint(text: &str) -> Option<Vec<u64>> {
+    let text = text.trim();
+    let version = text.strip_prefix(['v', 'V']).unwrap_or(text);
+    if !matches!(version, "x" | "X" | "*")
+        && !version.as_bytes().first().is_some_and(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    partial(text)
 }
 
 fn fill(p: &[u64]) -> Version {
@@ -176,8 +190,11 @@ fn range(text: &str) -> Option<Vec<Bound>> {
     static SPACED: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let spaced = SPACED.get_or_init(|| regex::Regex::new(r"(>=|<=|~>|>|<|=|~|\^)\s+").unwrap());
     let text = spaced.replace_all(text.trim(), "$1");
-    if let Some((low, high)) = text.split_once(" - ") {
-        let (low, high) = (partial(low)?, partial(high)?);
+    let mut words = text.split_whitespace();
+    if let (Some(low), Some("-"), Some(high), None) =
+        (words.next(), words.next(), words.next(), words.next())
+    {
+        let (low, high) = (hyphen_endpoint(low)?, hyphen_endpoint(high)?);
         let mut bounds = vec![Bound::Ge(fill(&low))];
         match high.len() {
             0 => {}
@@ -252,6 +269,21 @@ mod tests {
         assert_eq!(satisfies("v24.0.0", "lts/iron"), None);
         assert_eq!(satisfies("v24.0.0", "node"), None);
         assert_eq!(satisfies("not a version", "24"), None);
+    }
+
+    #[test]
+    fn hyphen_ranges_allow_extra_whitespace() {
+        assert_eq!(satisfies("v2.3.4", "1.2.3  -  2.3.4"), Some(true));
+        assert_eq!(satisfies("v2.3.4", "1.2.3\t-\t2.3.4"), Some(true));
+        assert_eq!(satisfies("v2.3.4", "1.2.3\t-\t-"), None);
+        assert_eq!(satisfies("v20.0.0", "1.2.3\t-\t-bogus"), None);
+        assert_eq!(satisfies("v20.0.0", "-bogus\t-\t999"), None);
+        assert_eq!(satisfies("v20.0.0", "1.2.3\t-\t--"), None);
+        assert_eq!(satisfies("v20.0.0", "1.2.3\t-\t-1"), None);
+        assert_eq!(satisfies("v20.0.0", "1.2.3\t-\t*"), Some(true));
+        assert_eq!(satisfies("v20.0.0", "1.2.3\t-\tx"), Some(true));
+        assert_eq!(satisfies("v20.0.0", "1.2.3\t-\tX"), Some(true));
+        assert_eq!(satisfies("v2.3.4", "1.2.3 - 2.3.4 <3"), None);
     }
 
     #[test]
