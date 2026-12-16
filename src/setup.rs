@@ -375,8 +375,40 @@ pub(crate) fn write(path: &Path, text: &str) -> Result<()> {
 
 /// [`write`] for bytes that need not be text.
 pub(crate) fn write_bytes(path: &Path, text: &[u8]) -> Result<()> {
-    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    replace_bytes(&path, text)
+    replace_bytes(&write_target(path), text)
+}
+
+/// Resolve symlinks at `path`, including links whose target does not exist yet, so a dotfiles
+/// link stays a link when setup creates its target.
+fn write_target(path: &Path) -> PathBuf {
+    let mut current = path.to_path_buf();
+    for _ in 0..40 {
+        match std::fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() => match std::fs::read_link(&current) {
+                Ok(target) => {
+                    current = if target.is_absolute() {
+                        target
+                    } else {
+                        current
+                            .parent()
+                            .unwrap_or_else(|| Path::new("."))
+                            .join(target)
+                    };
+                }
+                Err(_) => break,
+            },
+            _ => break,
+        }
+    }
+    if let (Some(parent), Some(name)) = (
+        current
+            .parent()
+            .and_then(|parent| std::fs::canonicalize(parent).ok()),
+        current.file_name(),
+    ) {
+        return parent.join(name);
+    }
+    std::fs::canonicalize(&current).unwrap_or(current)
 }
 
 /// Atomically replace the directory entry without resolving a symlink at `path`.
@@ -1477,6 +1509,33 @@ mod tests {
         assert!(text.contains("rust-anything"), "{text}");
         let mode = std::fs::metadata(&real).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "permissions kept");
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writes_through_a_symlink_whose_target_does_not_exist_yet() {
+        let home = temp_home("dangling-link");
+        let dotfiles = home.join("dotfiles");
+        let cursor_dir = home.join(".cursor");
+        std::fs::create_dir_all(&dotfiles).unwrap();
+        std::fs::create_dir_all(&cursor_dir).unwrap();
+        let target = dotfiles.join("mcp.json");
+        let link = cursor_dir.join("mcp.json");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        let r = setup(&opts(&home, vec![Agent::Cursor])).unwrap();
+        assert!(r.failed.is_empty(), "{:?}", r.failed);
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "the link is kept"
+        );
+        let text = std::fs::read_to_string(&target).unwrap();
+        let doc: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(doc["mcpServers"][NAME]["command"], "/opt/bin/rust-anything");
         std::fs::remove_dir_all(&home).unwrap();
     }
 
