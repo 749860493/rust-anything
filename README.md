@@ -19,32 +19,7 @@
 
 Rust Anything records what a program does, replays the same inputs against Rust and shows you where the two differ. Run it locally with or without a coding agent. No account or telemetry.
 
-[Install](#install) · [Try it](#try-it) · [Three-rs](#three-rs) · [Results](#results) · [Languages](#languages) · [Commands](#commands) · [Privacy](#security-and-privacy) · [Activity](#project-activity) · [Translations](docs/translations.md)
-
-## Three-rs
-
-**A broken animation curve passed 4,308 checks.** We used [Thomas O’Neill](https://github.com/oneilltomhq)’s [three-rs](https://github.com/oneilltomhq/three-rs), a Rust port of [Three.js](https://github.com/mrdoob/three.js), to test whether our recordings would catch a bad rewrite.
-
-We planted a shortcut in a copy of the Rust code. When the two Bézier handles coincided inside a segment, it returned the input time. Only 33 of the first 449 curve calls sampled a time between the endpoints. None triggered the shortcut.
-
-We added 504 inputs. Here’s one curve sample at time `0.015625` with handles `[0, 1, 0, 1]`.
-
-```diff
-- Three.js          0.5781250002259539
-+ Rust shortcut     0.015625
-```
-
-The shortcut now failed **63 times**. The unchanged Rust implementation matched **4,812 of 4,812** calls across 15 functions. Eight exports were outside the adapter.
-
-**The same problem showed up in a real scene.** The lights in the Rust port moved twice as fast. At time zero, both versions put them in exactly the same place. Two seconds later, 4,346 pixels crossed the comparison threshold.
-
-[![Three.js and three-rs lighting before and after correcting the orbit speed](docs/examples/three-rs/lights.gif)](https://github.com/oneilltomhq/three-rs/pull/382)
-
-Three.js’s image comparator caught the drift. Separately, Rust Anything replayed [four CPU checks](docs/examples/three-rs/README.md#four-workloads-on-apple-m4) covering scene visibility, cloth motion and two model loads. All four matched.
-
-[Read the case study](docs/examples/three-rs/README.md) · [Inspect three replay reports](docs/examples/three-rs/README.md#what-rust-anything-checked) · [See the upstream benchmarks](https://github.com/oneilltomhq/three-rs/pull/383)
-
-**What a pass means.** `diff` compares the port with the recording under the selected rules. A passing `gate` means the port cleared the configured checks for behavior, build quality and tests. Where supported, `gate` also tries new inputs. Check the report for [accepted differences, known failures and skipped inputs](docs/how-it-works.md#what-loosens-a-verdict). Untested inputs can still behave differently.
+[Install](#install) · [Try it](#try-it) · [Results](#results) · [Three-rs](#three-rs) · [Languages](#languages) · [Commands](#commands) · [Privacy](#security-and-privacy) · [Activity](#project-activity) · [Translations](docs/translations.md)
 
 ## Install
 
@@ -98,6 +73,8 @@ Gate passed.
 ```
 
 [Run the example from scratch](docs/examples/first-port.md) without an agent. The excerpts above show the two recorded calls and the 100 additional comparisons from one gate run.
+
+**What a pass means.** `diff` compares the port with the recording under the selected rules. A passing `gate` means the port cleared the configured checks for behavior, build quality and tests. Where supported, `gate` also tries new inputs. Check the report for [accepted differences, known failures and skipped inputs](docs/how-it-works.md#what-loosens-a-verdict). Untested inputs can still behave differently.
 
 [Check what the recording missed](docs/verification-confidence.md) with `rust-anything coverage rust/check-rs`. Run `rust-anything confidence rust/check-rs` to review the evidence.
 
@@ -159,6 +136,32 @@ recorded responses. The standalone build was verified separately.
 | [Maskito](docs/real-world.md#maskito) | 16,256 / 16,256 | Another 964 held-out inputs matched. A number mask was **7.6×** faster per call. A phone pattern (0.52×) and `parseDate` (0.72×) were slower than JavaScript. |
 
 Use `bench` to measure the cost of crossing the language boundary. For small functions, batching calls can matter more than the speed of one call. [Full runs, commands and limitations](docs/real-world.md)
+
+## Three-rs
+
+[![Three.js and three-rs lighting before and after correcting the orbit speed](docs/examples/three-rs/lights.gif)](https://github.com/oneilltomhq/three-rs/pull/382)
+
+[Thomas O’Neill](https://github.com/oneilltomhq) created [three-rs](https://github.com/oneilltomhq/three-rs), a Rust port of [Three.js](https://github.com/mrdoob/three.js). In this scene, the lights started in the right place but moved twice as fast in Rust. Two seconds in, Three.js’s image comparator flagged **4,346 pixels**. [See the fix](https://github.com/oneilltomhq/three-rs/pull/382).
+
+Rust Anything replayed [four CPU workloads](docs/examples/three-rs/README.md#four-workloads-on-apple-m4) covering scene visibility, cloth motion and two model loads. **All four matched.**
+
+<details>
+<summary>How a deliberately broken animation curve passed 4,308 checks</summary>
+
+We planted a shortcut in a copy of the Rust code. When the two Bézier handles coincided inside a segment, it returned the input time. Only 33 of the first 449 curve calls sampled a time between the endpoints. None triggered the shortcut.
+
+We added 504 inputs. Here’s one curve sample at time `0.015625` with handles `[0, 1, 0, 1]`.
+
+```diff
+- Three.js          0.5781250002259539
++ Rust shortcut     0.015625
+```
+
+The shortcut now failed **63 times**. The unchanged Rust implementation matched **4,812 of 4,812** calls across 15 functions. Eight exports were outside the adapter.
+
+</details>
+
+[Read the case study](docs/examples/three-rs/README.md) · [Inspect three replay reports](docs/examples/three-rs/README.md#what-rust-anything-checked) · [See the upstream benchmarks](https://github.com/oneilltomhq/three-rs/pull/383)
 
 ## How it works
 
