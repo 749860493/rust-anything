@@ -2014,14 +2014,14 @@ fn napi_adapter_guard_runs_before_rust() {
                 r#"{"name":"guarded","version":"0.1.0","type":"module"}"#,
             ),
             (
-                "src/fmt.guard.js",
+                "src/it's.guard.js",
                 "export function pad(s, n) {\n  \
                  if (typeof s !== 'string') throw new TypeError(`pad: s must be a string, got ${typeof s}`)\n  \
                  if (!Number.isInteger(n) || n < 0 || n > 64) throw new RangeError(`pad: n must be a whole number from 0 to 64, got ${n}`)\n}\n",
             ),
             (
-                "src/fmt.ts",
-                "import * as guard from './fmt.guard.js'\n\
+                "src/it's.ts",
+                "import * as guard from \"./it's.guard.js\"\n\
                  export function pad(s: string, n: number): string {\n  guard.pad(s, n)\n  return s.padStart(n, '*')\n}\n",
             ),
         ],
@@ -2029,7 +2029,7 @@ fn napi_adapter_guard_runs_before_rust() {
     let dir = root.join("port");
     let outcome = bridge::bridge(&bridge::Options {
         root: &root,
-        unit: "src/fmt.ts",
+        unit: "src/it's.ts",
         kind: Some(Kind::Napi),
         out: Some(dir.clone()),
         name: Some("guarded-rs".into()),
@@ -2045,7 +2045,7 @@ fn napi_adapter_guard_runs_before_rust() {
         outcome
             .notes
             .iter()
-            .any(|n| n.starts_with("src/fmt.guard.js runs in JS")),
+            .any(|n| n.starts_with("src/it's.guard.js runs in JS")),
         "{:?}",
         outcome.notes
     );
@@ -2068,7 +2068,7 @@ fn napi_adapter_guard_runs_before_rust() {
     let cases = std::fs::read_to_string(dir.join(harness::CASES)).unwrap();
     assert!(cases.contains("pad: n must be a whole number"), "{cases}");
     let port = std::fs::read_to_string(dir.join("src/port.rs")).unwrap();
-    let stub = "unimplemented!(\"port `pad` from src/fmt.ts\")";
+    let stub = "unimplemented!(\"port `pad` from src/it's.ts\")";
     assert!(port.contains(stub), "{port}");
     let body = "let width = n as usize;\n    \
                 let len = s.encode_utf16().count();\n    \
@@ -2076,7 +2076,7 @@ fn napi_adapter_guard_runs_before_rust() {
     std::fs::write(dir.join("src/port.rs"), port.replacen(stub, body, 1)).unwrap();
     harness::build(&dir).unwrap();
     let index = std::fs::read_to_string(dir.join("index.cjs")).unwrap();
-    assert!(index.contains("src/fmt.guard.js"), "{index}");
+    assert!(index.contains("src/it's.guard.js"), "{index}");
     let outcome = harness::diff(&DiffOptions {
         crate_dir: &dir,
         module: None,
@@ -2106,11 +2106,17 @@ fn napi_adapter_guard_runs_before_rust() {
     })
     .unwrap();
     assert!(
-        packaged.files.iter().any(|f| f == "guard/fmt.guard.js"),
+        packaged.files.iter().any(|f| f == "guard/it's.guard.js"),
         "{:?}",
         packaged.files
     );
-    std::fs::remove_file(root.join("src/fmt.guard.js")).unwrap();
+    // Only the guard ships, and a quote in its name does not break the loader.
+    let manifest = std::fs::read_to_string(packaged.out.join("package.json")).unwrap();
+    assert!(
+        manifest.contains(r#""guard/it's.guard.js""#) && !manifest.contains(r#""guard/""#),
+        "{manifest}"
+    );
+    std::fs::remove_file(root.join("src/it's.guard.js")).unwrap();
     let called = Command::new("node")
         .args([
             "-e",

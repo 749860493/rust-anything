@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `package` no longer fails on a guarded TS unit whose port has no functions, ships only the
+  unit's guard file rather than everything under `guard/`, and quotes the guard's file name
+  properly in the generated loader (a name with `'` broke it).
 - Add `app shadow-replay` and a bounded capture API to check requests before replaying recorded dependency replies. The [offline example](docs/shadow-replay.md) includes a deliberately broken port.
 - Add `app client-check` plans for event streams, retries, cancellation, schema changes, credential handling, memory and HTTP across three platforms.
 
