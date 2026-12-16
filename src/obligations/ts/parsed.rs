@@ -251,9 +251,17 @@ fn declared(c: &Collector, aliases: &[Vec<String>]) -> HashSet<String> {
         }
     }
     // `.alias("p", "port")`: a group of which one name is declared is declared as a whole.
-    for group in aliases {
-        if group.iter().any(|n| names.contains(&canonical(n))) {
-            names.extend(group.iter().map(|n| canonical(n)));
+    // Alias groups can chain, and their order depends on the syntax traversal, so repeat until
+    // no group adds another name.
+    loop {
+        let before = names.len();
+        for group in aliases {
+            if group.iter().any(|n| names.contains(&canonical(n))) {
+                names.extend(group.iter().map(|n| canonical(n)));
+            }
+        }
+        if names.len() == before {
+            break;
         }
     }
     names
@@ -638,5 +646,26 @@ impl<'a> Finder<'a, '_> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::surface;
+    use crate::obligations::Family;
+
+    #[test]
+    fn alias_groups_chain_regardless_of_call_order() {
+        let s = surface(
+            "src/app.ts",
+            "import yargs from 'yargs'; const argv = yargs(process.argv.slice(2)).alias('a', 'b').alias('b', 'c').option('a', {}).argv; console.log(argv.a, argv.b, argv.c);",
+        );
+        let unresolved: Vec<_> = s
+            .unresolved
+            .iter()
+            .filter(|u| u.family == Family::Flag)
+            .map(|u| u.reason.as_str())
+            .collect();
+        assert!(unresolved.is_empty(), "{unresolved:?}");
     }
 }
