@@ -754,13 +754,66 @@ fn has_default_export(path: &std::path::Path) -> bool {
     let Ok(src) = std::fs::read_to_string(path) else {
         return false;
     };
-    src.lines().any(|line| {
+    let code = mask_comments_and_strings(&src);
+    code.lines().any(|line| {
         let trimmed = line.trim_start();
         trimmed.starts_with("export default ")
             || trimmed.starts_with("export default{")
             || trimmed.starts_with("export default(")
             || (trimmed.starts_with("export {") && trimmed.contains("as default"))
     })
+}
+
+/// Replaces comments and string or template literal contents with spaces, keeping line breaks,
+/// so declaration scans do not mistake commented-out or quoted text for real code.
+fn mask_comments_and_strings(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut chars = source.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '/' && chars.peek() == Some(&'/') {
+            out.push_str("  ");
+            chars.next();
+            for d in chars.by_ref() {
+                if d == '\n' {
+                    out.push('\n');
+                    break;
+                }
+                out.push(' ');
+            }
+            continue;
+        }
+        if c == '/' && chars.peek() == Some(&'*') {
+            out.push_str("  ");
+            chars.next();
+            let mut previous = '\0';
+            for d in chars.by_ref() {
+                out.push(if d == '\n' { '\n' } else { ' ' });
+                if previous == '*' && d == '/' {
+                    break;
+                }
+                previous = d;
+            }
+            continue;
+        }
+        if matches!(c, '\'' | '"' | '`') {
+            let quote = c;
+            out.push(' ');
+            let mut escaped = false;
+            for d in chars.by_ref() {
+                out.push(if d == '\n' { '\n' } else { ' ' });
+                if escaped {
+                    escaped = false;
+                } else if d == '\\' {
+                    escaped = true;
+                } else if d == quote {
+                    break;
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
 }
 
 fn with_kill_switch(text: &str, crate_name: &str) -> String {
@@ -1540,6 +1593,64 @@ mod tests {
             String::from_utf8_lossy(&out.stderr)
         );
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "2 0");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn default_export_detection_ignores_comments_and_literals() {
+        let root = std::env::temp_dir().join(format!(
+            "rust-anything-shadow-default-export-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("ghost.ts");
+        std::fs::write(
+            &path,
+            "// export default 1\n\
+             const text = 'export default function nope() {}'\n\
+             const other = \"export { x as default }\"\n\
+             /*\nexport { y as default }\n*/\n\
+             export function plus1(n: number): number { return n + 1 }\n",
+        )
+        .unwrap();
+        assert!(!super::has_default_export(&path));
+        std::fs::write(&path, "export default function real() {}\n").unwrap();
+        assert!(super::has_default_export(&path));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn typescript_shadow_ignores_a_default_export_inside_a_block_comment() {
+        if !std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return;
+        }
+        let source = "/*\nexport default function ghost(): void {}\n*/\n\
+                      export function plus1(n: number): number { return n + 1 }\n";
+        let (root, crate_dir) = bridged("commented-default-ts", "commented.ts", source);
+        let shadow = super::shadow(&crate_dir, None).unwrap();
+        let out = std::process::Command::new("node")
+            .args(["--no-warnings", "--input-type=module", "-e"])
+            .arg(
+                "import { pathToFileURL } from 'node:url'\n\
+                 const mod = await import(pathToFileURL(process.argv[1]).href)\n\
+                 console.log(mod.plus1(1))",
+            )
+            .arg(&shadow.path)
+            .current_dir(&root)
+            .env("RUST_ANYTHING_MODE", "old")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "2");
         let _ = std::fs::remove_dir_all(root);
     }
 
