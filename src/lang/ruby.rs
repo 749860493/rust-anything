@@ -375,7 +375,25 @@ fn gem_names(text: &str) -> (Vec<String>, Vec<String>) {
             let Some(argument) = node
                 .child_by_field_name("arguments")
                 .and_then(|args| named_children(args).into_iter().find(|arg| !arg.is_extra()))
-                .filter(|arg| arg.kind() == "string")
+                .and_then(|arg| {
+                    if arg.kind() == "string" {
+                        return Some(arg);
+                    }
+                    if arg.kind() == "call"
+                        && arg.child_by_field_name("block").is_none()
+                        && arg
+                            .child_by_field_name("method")
+                            .is_some_and(|method| syntax::text(method, text) == "freeze")
+                        && arg.child_by_field_name("arguments").is_none_or(|args| {
+                            named_children(args).into_iter().all(|arg| arg.is_extra())
+                        })
+                    {
+                        return arg
+                            .child_by_field_name("receiver")
+                            .filter(|receiver| receiver.kind() == "string");
+                    }
+                    None
+                })
             else {
                 return;
             };
@@ -1476,7 +1494,9 @@ Gem::Specification.new do |spec|
   spec.add_dependency(
     "rack"
   )
-  spec.add_runtime_dependency("webrick"); spec.add_development_dependency "rake"
+  spec.add_runtime_dependency("webrick".freeze); spec.add_development_dependency "rake".freeze()
+  spec.add_dependency("computed".reverse)
+  spec.add_dependency("with_block".freeze { "returned" })
 end
 "#;
         let (deps, dev) = gem_names(source);
