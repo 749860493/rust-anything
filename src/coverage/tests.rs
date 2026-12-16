@@ -481,6 +481,21 @@ fn interprets_integral_float_markers_only_in_python_recordings() {
 }
 
 #[test]
+fn fractional_float_markers_are_not_python_numbers() {
+    let rows = [
+        json!({"fn":"score","args":[{"$float":"2.5"}],"ok":1}),
+        json!({"fn":"score","args":[{"$float":"-0.5"}],"ok":{"$float":"2.0"}}),
+    ];
+    let mut m = manifest();
+    m.language = Lang::Python;
+    let r = report(&m, &rows, &["score:0:0:3"]);
+    let range = &r.functions[0].intervals[0];
+    assert_eq!(range.non_numeric, rows.len());
+    assert_eq!(range.finite_returns_inside, 0);
+    assert_eq!(shape(&json!({"$float":"2.5"}), Lang::Python), "marker");
+}
+
+#[test]
 fn interprets_int_markers_only_in_python_recordings() {
     let rows = [
         json!({"fn":"score","args":[{"$int":"18014398509481984"}],"ok":{"$int":"18014398509481984"}}),

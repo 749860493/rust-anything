@@ -225,7 +225,11 @@ fn number(v: &Value, lang: Lang) -> Option<f64> {
     // object in a JS recording is ordinary data.
     if lang == Lang::Python {
         if let Some(text) = v["$float"].as_str() {
-            return text.parse::<f64>().ok().filter(|n| n.is_finite());
+            // The recorder writes `$float` only for whole-valued floats, such as `2.0`.
+            return text
+                .parse::<f64>()
+                .ok()
+                .filter(|n| n.is_finite() && n.fract() == 0.0);
         }
         if let Some(text) = v["$int"].as_str() {
             return exact_integer(text);
