@@ -125,10 +125,14 @@ fn partial(text: &str) -> Option<Vec<u64>> {
 fn hyphen_endpoint(text: &str) -> Option<Vec<u64>> {
     let text = text.trim();
     let version = text.strip_prefix(['v', 'V']).unwrap_or(text);
-    if !matches!(version, "x" | "X" | "*")
-        && !version.as_bytes().first().is_some_and(u8::is_ascii_digit)
-    {
-        return None;
+    let core = version.split(['+', '-']).next()?;
+    for (index, part) in core.split('.').enumerate() {
+        if index >= 3
+            || part.is_empty()
+            || !(matches!(part, "x" | "X" | "*") || part.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return None;
+        }
     }
     partial(text)
 }
@@ -273,6 +277,9 @@ mod tests {
 
     #[test]
     fn hyphen_ranges_allow_extra_whitespace() {
+        assert_eq!(satisfies("v2.3.4", "1.2.3 - x.x"), Some(true));
+        assert_eq!(satisfies("v2.3.4", "1.2.3 - 2.x.bad"), None);
+        assert_eq!(satisfies("v2.3.4", "1.2.3 - 2.x.4.5"), None);
         assert_eq!(satisfies("v2.3.4", "1.2.3  -  2.3.4"), Some(true));
         assert_eq!(satisfies("v2.3.4", "1.2.3\t-\t2.3.4"), Some(true));
         assert_eq!(satisfies("v2.3.4", "1.2.3\t-\t-"), None);

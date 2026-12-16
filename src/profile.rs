@@ -524,6 +524,9 @@ fn work_dir() -> Result<crate::harness::Scratch> {
 /// A frame's file: repository-relative, or absolute for user code elsewhere (a workload
 /// script); `None` for the runtime and installed libraries.
 fn relative(root: &Path, file: &str) -> Option<String> {
+    if crate::walk::is_file_url(file) && !crate::walk::is_local_file_url(file) {
+        return None;
+    }
     let decoded = crate::walk::file_url_path(file, root);
     let path = decoded.as_deref().unwrap_or(file);
     if !path.starts_with('/') && !crate::walk::has_drive(path) && !path.contains(":\\") {

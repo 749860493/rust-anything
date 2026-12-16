@@ -180,7 +180,7 @@ pub fn is_local_file_url(url: &str) -> bool {
 /// drive letter is dropped so the path compares with it. Under a Unix root `/C:/repo` the slash is
 /// part of the path and stays.
 pub fn file_url_path(url: &str, root: &Path) -> Option<String> {
-    if !is_file_url(url) {
+    if !is_local_file_url(url) {
         return None;
     }
     let path = &url[7..];
@@ -363,6 +363,7 @@ mod tests {
                 Some("/repo/My File.ts")
             );
         }
+        assert_eq!(file_url_path("FILE://remote/path", root), None);
         assert!(!is_file_url("https://example.com/file.ts"));
         assert_eq!(file_url_path("https://example.com/file.ts", root), None);
     }

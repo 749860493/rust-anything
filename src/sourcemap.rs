@@ -62,7 +62,10 @@ impl SourceMap {
             return SourceMap::parse(&data_url(data)?, dir).map(Some);
         }
         let path = if crate::walk::is_file_url(url) {
-            PathBuf::from(crate::walk::file_url_path(url, dir).unwrap_or_default())
+            PathBuf::from(
+                crate::walk::file_url_path(url, dir)
+                    .ok_or_else(|| format!("its map is at `{url}`, not in a file"))?,
+            )
         } else if url.contains("://") {
             return Err(format!("its map is at `{url}`, not in a file"));
         } else {
@@ -267,6 +270,12 @@ fn base64(text: &str) -> Result<Vec<u8>, String> {
 /// Joins the map's `sourceRoot` and a source, and resolves it against the map's folder. `None`
 /// for a source that is not a file (`webpack://`, `http://`).
 fn source_path(root: &str, source: &str, base: &Path) -> Option<PathBuf> {
+    if crate::walk::is_file_url(source) {
+        return crate::walk::file_url_path(source, base).map(|p| normalize(Path::new(&p)));
+    }
+    if source.contains("://") || strip_scheme(source, "data:").is_some() {
+        return None;
+    }
     let joined = match root {
         "" => source.to_string(),
         r if r.ends_with('/') => format!("{r}{source}"),
@@ -460,6 +469,12 @@ mod tests {
 
     #[test]
     fn source_roots_accept_case_insensitive_file_urls() {
+        for remote in ["FILE://server/a.ts", "https://example.org/a.ts", "DATA:abc"] {
+            assert_eq!(
+                source_path("FILE:///repo/src", remote, Path::new("/repo")),
+                None
+            );
+        }
         for root in [
             "file:///repo/src",
             "FILE:///repo/src",
