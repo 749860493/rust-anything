@@ -1379,12 +1379,13 @@ mod tests {
 
     #[test]
     fn discovery_reads_a_utf16_manifest() {
+        static NEXT_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let root = std::env::temp_dir().join(format!(
-            "rust-anything-powershell-utf16-manifest-{}",
-            std::process::id()
+            "rust-anything-powershell-utf16-manifest-{}-{}",
+            std::process::id(),
+            NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir(&root).unwrap();
         let manifest = "@{ ModuleVersion = '1.0'; RequiredModules = @('PSReadLine', 'Pester') }";
         let mut bytes = vec![0xff, 0xfe];
         bytes.extend(manifest.encode_utf16().flat_map(u16::to_le_bytes));
