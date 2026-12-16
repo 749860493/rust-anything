@@ -357,10 +357,12 @@ fn requirements_from(
         // Pip treats a bare archive argument as a file, even without a directory prefix.
         // An explicit project requirement such as `local.whl==1.0` still names a package.
         let candidate = line
-            .split_once(" #")
-            .map_or(line, |(prefix, _)| prefix.trim_end())
+            .match_indices('#')
+            .find(|(index, _)| line[..*index].ends_with(char::is_whitespace))
+            .map_or(line, |(index, _)| line[..index].trim_end())
             .to_ascii_lowercase();
         if !candidate.contains(char::is_whitespace)
+            && !candidate.contains('@')
             && [
                 ".zip",
                 ".whl",
@@ -5921,8 +5923,12 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
             concat!(
                 "local_demo-1.0-py3-none-any.whl\n",
                 "local-demo-1.0.tar.gz # built locally\n",
+                "local-tab-1.0.tar.gz\t# built locally\n",
+                "local#hash-1.0.whl\n",
                 "local.whl==1.0\n",
                 "demo @ file:///tmp/demo.whl\n",
+                "compact@file:///tmp/compact.whl\n",
+                "fragment@https://example.com/fragment.whl#sha256=1234\n",
             ),
         )
         .unwrap();
@@ -5935,7 +5941,7 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
         );
         std::fs::remove_file(&path).unwrap();
         std::fs::remove_dir(&dir).unwrap();
-        assert_eq!(deps, ["local-whl", "demo"]);
+        assert_eq!(deps, ["local-whl", "demo", "compact", "fragment"]);
     }
 
     #[test]
