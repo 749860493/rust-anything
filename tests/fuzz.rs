@@ -96,6 +96,20 @@ fn record(dir: &Path, count: usize) -> harness::RecordOutcome {
     .unwrap()
 }
 
+/// Starts `process.argv[1]` with its arguments in the same process group and passes its
+/// exit status on. Node starts with SIGINT at its default, even when the test runner inherits
+/// SIGINT ignored (as a runner started in the background does); the CLI would otherwise
+/// inherit the ignored signal and outlive Ctrl-C.
+#[cfg(unix)]
+const SIGINT_LAUNCHER: &str = r#"const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const child = spawn(process.argv[1], process.argv.slice(2), { stdio: 'ignore' });
+if (process.env.FUZZ_CHILD_PID_FILE) fs.writeFileSync(process.env.FUZZ_CHILD_PID_FILE, String(child.pid));
+child.on('exit', (code, signal) => {
+  if (signal) process.kill(process.pid, signal);
+  else process.exit(code ?? 1);
+});"#;
+
 #[cfg(unix)]
 struct ChildGuard(Option<Child>);
 
@@ -105,12 +119,18 @@ impl ChildGuard {
         self.0.as_mut().unwrap()
     }
 
-    fn wait(mut self) -> std::io::Result<ExitStatus> {
-        let status = self.child().wait();
-        if status.is_ok() {
-            drop(self.0.take());
+    /// Waits up to `limit` for the child to exit. `None` when it is still running; the guard
+    /// then kills and reaps it when dropped.
+    fn wait_for(mut self, limit: std::time::Duration) -> std::io::Result<Option<ExitStatus>> {
+        let deadline = std::time::Instant::now() + limit;
+        while std::time::Instant::now() < deadline {
+            if let Some(status) = self.child().try_wait()? {
+                drop(self.0.take());
+                return Ok(Some(status));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        status
+        Ok(None)
     }
 }
 
@@ -1156,6 +1176,7 @@ fn record_and_fuzz_vary_a_date_inside_a_base64url_json_argument() {
 #[test]
 fn ctrl_c_during_fuzz_leaves_the_recording_as_it_was() {
     use std::os::unix::process::CommandExt as _;
+    use std::os::unix::process::ExitStatusExt as _;
     use std::time::{Duration, Instant};
 
     if !common::have("node") {
@@ -1171,17 +1192,44 @@ fn ctrl_c_during_fuzz_leaves_the_recording_as_it_was() {
     harness::build(&dir).unwrap();
     let before = std::fs::read(dir.join(harness::CASES)).unwrap();
 
+    // A test runner started in the background ignores SIGINT, and a child inherits that.
+    // Node starts with SIGINT at its default, so launch fuzz through a small Node launcher in
+    // the same process group: Ctrl-C then stops the CLI as it does in a terminal. The launcher
+    // writes the CLI's pid so the test can signal the CLI itself, not only the launcher.
+    let pid_file = repo.join("fuzz-child.pid");
+    let _ = std::fs::remove_file(&pid_file);
+    let mut fuzz = Command::new("node");
+    fuzz.args([
+        "-e",
+        SIGINT_LAUNCHER,
+        env!("CARGO_BIN_EXE_rust-anything"),
+        "fuzz",
+        "--time",
+        "600",
+        "--cases",
+        "100",
+        "--seed",
+        "7",
+    ])
+    .arg(&dir);
+    fuzz.env("FUZZ_CHILD_PID_FILE", &pid_file);
+    for (key, _) in std::env::vars_os() {
+        if key
+            .to_str()
+            .is_some_and(|k| k.starts_with("RUST_ANYTHING_") && k != "RUST_ANYTHING_REQUIRE")
+        {
+            fuzz.env_remove(key);
+        }
+    }
     let mut child = ChildGuard(Some(
-        common::cli()
-            .args(["fuzz", "--time", "600", "--cases", "100", "--seed", "7"])
-            .arg(&dir)
-            .stdout(std::process::Stdio::null())
+        fuzz.stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .process_group(0)
             .spawn()
             .unwrap(),
     ));
     let group = format!("-{}", child.child().id());
+    let _cleanup = GroupCleanup(group.clone());
     let started = Instant::now();
     // Wait until a round has written its fresh cases over the recording.
     while std::fs::read(dir.join(harness::CASES)).unwrap() == before {
@@ -1195,16 +1243,41 @@ fn ctrl_c_during_fuzz_leaves_the_recording_as_it_was() {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
+    let fuzz_pid =
+        std::fs::read_to_string(&pid_file).expect("the launcher did not write the fuzz CLI's pid");
     let status = Command::new("kill")
-        .args(["-INT", "--", &group])
+        .args(["-INT", "--", fuzz_pid.trim()])
         .status()
         .unwrap();
     assert!(status.success());
-    child.wait().unwrap();
+    let status = child
+        .wait_for(Duration::from_secs(30))
+        .expect("waiting for fuzz after SIGINT")
+        .expect("fuzz did not stop after SIGINT");
+    // The launcher re-raises the CLI's exit signal, and the launcher itself was not signalled:
+    // signal 2 proves that the fuzz CLI died from SIGINT.
+    assert_eq!(
+        status.signal(),
+        Some(2),
+        "fuzz was not killed by SIGINT (status {status:?})"
+    );
     let _ = Command::new("kill")
         .args(["-KILL", "--", &group])
         .stderr(std::process::Stdio::null())
         .status();
+
+    // Regression check: the interrupt must land mid-round, with fresh cases in place and the
+    // snapshot still there for the next command to restore.
+    let restore = dir.join(".rust-anything").join("fuzz-restore");
+    assert!(
+        restore.is_dir(),
+        "fuzz did not leave a restore snapshot: it was not interrupted mid-round"
+    );
+    assert_ne!(
+        std::fs::read(dir.join(harness::CASES)).unwrap(),
+        before,
+        "fuzz was not interrupted after writing fresh cases"
+    );
 
     // The next command that reads the recording puts it back, and says so.
     let out = common::cli().arg("diff").arg(&dir).output().unwrap();
@@ -1214,8 +1287,56 @@ fn ctrl_c_during_fuzz_leaves_the_recording_as_it_was() {
         before,
         "cases.jsonl was not put back after an interrupted fuzz round: {stderr}"
     );
+    assert!(
+        out.status.success(),
+        "diff failed after restoring the recording: {stderr}"
+    );
     assert!(stderr.contains("restored"), "{stderr}");
     std::fs::remove_dir_all(&repo).unwrap();
+}
+
+#[cfg(unix)]
+struct GroupCleanup(String);
+
+#[cfg(unix)]
+impl Drop for GroupCleanup {
+    fn drop(&mut self) {
+        let _ = Command::new("kill")
+            .args(["-KILL", "--", &self.0])
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
+/// Regression check for the launcher above: a shell that ignores SIGINT (like a test runner
+/// started in the background) starts Node, and Node's child must still die from SIGINT.
+#[cfg(unix)]
+#[test]
+fn sigint_launcher_restores_default_sigint_for_a_background_runner() {
+    use std::os::unix::process::ExitStatusExt as _;
+
+    if !common::have("node") {
+        return;
+    }
+    let status = Command::new("sh")
+        .args([
+            "-c",
+            r#"trap '' INT; exec "$@""#,
+            "sh",
+            "node",
+            "-e",
+            SIGINT_LAUNCHER,
+            "sh",
+            "-c",
+            "kill -INT $$",
+        ])
+        .status()
+        .unwrap();
+    assert_eq!(
+        status.signal(),
+        Some(2),
+        "the launcher did not restore SIGINT for its child (status {status:?})"
+    );
 }
 
 /// A generator that prints `count` calls of `tag` on strings shaped like `ID-<n>`, a domain the
