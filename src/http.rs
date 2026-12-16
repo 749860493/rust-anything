@@ -3706,6 +3706,19 @@ binary = true
     }
 
     #[test]
+    fn curl_localhost_hostname_is_case_insensitive() {
+        let here = Path::new(".");
+        for hostname in ["localhost", "LOCALHOST", "LocalHost"] {
+            let request = parse_curl(&format!("curl http://{hostname}:8080/health"), here, here);
+            assert!(
+                request.is_some(),
+                "expected localhost hostname to be accepted: {hostname}"
+            );
+            assert_eq!(request.unwrap().path, "/health");
+        }
+    }
+
+    #[test]
     fn a_curl_example_wrapped_over_lines_is_one_request() {
         let repo = std::env::temp_dir().join(format!("ra-curl-wrapped-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&repo);
