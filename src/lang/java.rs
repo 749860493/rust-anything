@@ -124,7 +124,7 @@ pub(crate) fn dependencies(text: &str) -> (Vec<String>, Vec<String>) {
     static GRADLE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let gradle = GRADLE.get_or_init(|| {
         regex::Regex::new(
-            r#"\b(implementation|api|compile|compileOnly|runtimeOnly|testImplementation|testCompile|testRuntimeOnly|androidTestImplementation)\s*\(?\s*['"]([^:'"\s]+:[^:'"\s]+)"#,
+            r#"\b(implementation|api|compile|compileOnly|compileOnlyApi|runtimeOnly|testImplementation|testCompile|testCompileOnly|testRuntimeOnly|androidTestImplementation)\s*\(?\s*['"]([^:'"\s]+:[^:'"\s]+)"#,
         )
         .expect("valid regex")
     });
@@ -2519,6 +2519,19 @@ import com.acme.BigDecimal;
         let src = "public class C {}\n";
         let tree = syntax::parse(&language(), src).unwrap();
         assert_eq!(package_name_in(tree.root_node(), src), None);
+    }
+
+    #[test]
+    fn keeps_gradle_compile_only_dependencies_in_their_scope() {
+        let (deps, dev) = dependencies(
+            r#"dependencies {
+                compileOnlyApi("demo:api-annotations:1")
+                testCompileOnly("demo:test-annotations:1")
+                testRuntimeOnly("demo:test-runtime:1")
+            }"#,
+        );
+        assert_eq!(deps, ["demo:api-annotations"]);
+        assert_eq!(dev, ["demo:test-annotations", "demo:test-runtime"]);
     }
 
     #[test]
