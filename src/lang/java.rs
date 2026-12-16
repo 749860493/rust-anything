@@ -279,13 +279,7 @@ pub fn scan(source: &str) -> FileFacts {
     };
     syntax::walk(root, |node| match node.kind() {
         "import_declaration" => {
-            let spec = text(node, source)
-                .trim_start_matches("import")
-                .trim()
-                .trim_start_matches("static ")
-                .trim_end_matches(';')
-                .trim()
-                .to_string();
+            let spec = import_spec(node, source);
             match spec.as_str() {
                 s if s.starts_with("java.lang.reflect") => add(&mut facts, Risk::Reflection, node),
                 s if s.starts_with("java.util.concurrent") => {
@@ -648,6 +642,23 @@ fn imports_own_class(imports: &[(String, bool)], name: &str) -> bool {
             class == name && package != "java.math" && (!*is_static || !has_single_type_import)
         })
     })
+}
+
+/// The imported name, built from the identifier tokens so whitespace and comments between
+/// them do not become part of the specifier.
+fn import_spec(node: Node<'_>, source: &str) -> String {
+    let mut parts = Vec::new();
+    let mut wildcard = false;
+    syntax::walk(node, |part| match part.kind() {
+        "identifier" => parts.push(text(part, source)),
+        "asterisk" => wildcard = true,
+        _ => {}
+    });
+    let mut spec = parts.join(".");
+    if wildcard {
+        spec.push_str(".*");
+    }
+    spec
 }
 
 fn imported_names(root: Node<'_>, source: &str) -> Vec<(String, bool)> {
@@ -1811,6 +1822,33 @@ public class Totals {
                 .unwrap_or("")
                 .contains("values of any type")
         );
+    }
+
+    #[test]
+    fn import_specifiers_ignore_comments_and_whitespace() {
+        let source = "package a;\n\
+             import /* reflection */ java . lang . reflect . Method;\n\
+             import java.util./* concurrent */concurrent.CopyOnWriteArrayList;\n\
+             import java . util . regex . Pattern;\n\
+             import java.util./* map */HashMap;\n\
+             import static java.util.Collections.emptyList;\n\
+             public class A {}\n";
+        let facts = scan(source);
+        let specs: Vec<&str> = facts.imports.iter().map(|i| i.specifier.as_str()).collect();
+        assert_eq!(
+            specs,
+            [
+                "java.lang.reflect.Method",
+                "java.util.concurrent.CopyOnWriteArrayList",
+                "java.util.regex.Pattern",
+                "java.util.HashMap",
+                "java.util.Collections.emptyList",
+            ]
+        );
+        assert!(facts.risks.contains_key(&Risk::Reflection));
+        assert!(facts.risks.contains_key(&Risk::Concurrency));
+        assert!(facts.risks.contains_key(&Risk::RegexSyntax));
+        assert!(facts.risks.contains_key(&Risk::UnorderedIteration));
     }
 
     #[test]
