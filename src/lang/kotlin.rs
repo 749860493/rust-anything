@@ -620,12 +620,65 @@ fn kotlin_type_packages(head: &str) -> Option<&'static [&'static [&'static str]]
 }
 
 /// Accept an unqualified name, or compare every package segment after trimming edge trivia.
+/// A backticked segment (`` `kotlin` ``) names the same package as the plain identifier.
 fn in_kotlin_type_package(qualified: &str, packages: &'static [&'static [&'static str]]) -> bool {
     qualified.rsplit_once('.').is_none_or(|(prefix, _)| {
-        packages
-            .iter()
-            .any(|package| prefix.split('.').map(str::trim).eq(package.iter().copied()))
+        let prefix = without_type_comments(prefix);
+        packages.iter().any(|package| {
+            prefix
+                .split('.')
+                .map(package_segment)
+                .eq(package.iter().copied())
+        })
     })
+}
+
+/// Type text with its comments replaced by a space: `kotlin/* note */.String` keeps the
+/// package `kotlin`. Kotlin block comments nest; a `//` comment runs to the end of the line.
+fn without_type_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (c, chars.peek()) {
+            ('/', Some('*')) => {
+                chars.next();
+                let mut depth = 1usize;
+                while depth > 0 {
+                    match (chars.next(), chars.peek()) {
+                        (Some('/'), Some('*')) => {
+                            chars.next();
+                            depth += 1;
+                        }
+                        (Some('*'), Some('/')) => {
+                            chars.next();
+                            depth -= 1;
+                        }
+                        (None, _) => break,
+                        _ => {}
+                    }
+                }
+                out.push(' ');
+            }
+            ('/', Some('/')) => {
+                for c in chars.by_ref() {
+                    if matches!(c, '\n' | '\r') {
+                        break;
+                    }
+                }
+                out.push(' ');
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// One package segment without edge trivia or its Kotlin backtick escape.
+fn package_segment(s: &str) -> &str {
+    let s = s.trim();
+    s.strip_prefix('`')
+        .and_then(|inner| inner.strip_suffix('`'))
+        .unwrap_or(s)
 }
 
 fn package_name_in(root: Node<'_>, source: &str) -> Option<String> {
@@ -3157,13 +3210,50 @@ fun target(n: UInt, x: Widget): Int = 0
             ("com.acme.String[]", "String"),
             ("kotlin.Array<com.acme.String>", "String"),
             ("java.util.Map<java.lang.String, com.acme.Int>", "Int"),
-            ("`kotlin`.String", "String"),
+            ("`com`.acme.String", "String"),
         ] {
             assert_eq!(
                 kotlin_to_ts(ty).unwrap_err(),
                 super::super::uses_class(class),
                 "{ty}"
             );
+        }
+        for ty in [
+            "`kotlin`.String",
+            "`kotlin` . String",
+            "`kotlin`.`collections`.List<String>",
+        ] {
+            let plain = ty.replace('`', "");
+            assert!(kotlin_to_ts(ty).is_ok(), "{ty}");
+            assert_eq!(kotlin_to_ts(ty), kotlin_to_ts(&plain), "{ty}");
+            assert_eq!(kotlin_to_java(ty), kotlin_to_java(&plain), "{ty}");
+        }
+        assert_eq!(kotlin_to_java("`com`.acme.String"), None);
+        for ty in [
+            "kotlin/* note */.String",
+            "kotlin /* a /* nested */ note */ . String",
+            "kotlin// note\n.String",
+            "kotlin.collections/* note */.List<String>",
+        ] {
+            let plain = if ty.starts_with("kotlin.collections") {
+                "kotlin.collections.List<String>"
+            } else {
+                "kotlin.String"
+            };
+            assert!(kotlin_to_ts(ty).is_ok(), "{ty}");
+            assert_eq!(kotlin_to_ts(ty), kotlin_to_ts(plain), "{ty}");
+            assert_eq!(kotlin_to_java(ty), kotlin_to_java(plain), "{ty}");
+        }
+        assert_eq!(without_type_comments("kotlin/* unterminated"), "kotlin ");
+        assert_eq!(without_type_comments("kotlin// unterminated"), "kotlin ");
+        assert_eq!(without_type_comments("kotlin/* a */.x"), "kotlin .x");
+        for ty in ["com/* note */.acme.String", "com.acme/* kotlin */.String"] {
+            assert_eq!(
+                kotlin_to_ts(ty).unwrap_err(),
+                super::super::uses_class("String"),
+                "{ty}"
+            );
+            assert_eq!(kotlin_to_java(ty), None, "{ty}");
         }
         assert_eq!(
             kotlin_to_ts("kotlin . String?").unwrap(),
