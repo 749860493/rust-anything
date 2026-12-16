@@ -239,14 +239,14 @@ fn need_cases(crate_dir: &Path) -> Result<PathBuf> {
 
 pub fn built_file(crate_dir: &Path, m: &Manifest) -> Option<PathBuf> {
     let lib = m.lib_name();
-    [
-        format!("lib{lib}.dylib"),
-        format!("lib{lib}.so"),
-        format!("{lib}.dll"),
-    ]
-    .into_iter()
-    .map(|n| crate_dir.join("cs").join(n))
-    .find(|p| p.exists())
+    let name = if cfg!(target_os = "macos") {
+        format!("lib{lib}.dylib")
+    } else if cfg!(windows) {
+        format!("{lib}.dll")
+    } else {
+        format!("lib{lib}.so")
+    };
+    Some(crate_dir.join("cs").join(name)).filter(|p| p.exists())
 }
 
 pub fn diff(crate_dir: &Path, m: &Manifest) -> Result<DiffOutcome> {
@@ -431,5 +431,31 @@ mod tests {
         std::fs::remove_dir_all(&root).ok();
         assert_eq!(files, vec![root.join("Text.cs"), root.join("Zed.cs")]);
         assert_eq!(project, None);
+    }
+
+    #[test]
+    fn built_file_uses_only_the_current_platforms_library_name() {
+        let root = crate::app::temp_dir("cs-built-file-platform").unwrap();
+        let m = manifest(&root, &[]);
+        std::fs::create_dir_all(root.join("cs")).unwrap();
+        let lib = m.lib_name();
+        let names = [
+            format!("lib{lib}.dylib"),
+            format!("lib{lib}.so"),
+            format!("{lib}.dll"),
+        ];
+        for name in &names {
+            write(&root, &format!("cs/{name}"), "x");
+        }
+        let expected = if cfg!(target_os = "macos") {
+            &names[0]
+        } else if cfg!(windows) {
+            &names[2]
+        } else {
+            &names[1]
+        };
+        let got = built_file(&root, &m);
+        std::fs::remove_dir_all(&root).ok();
+        assert_eq!(got, Some(root.join("cs").join(expected)));
     }
 }
