@@ -199,12 +199,25 @@ pub(crate) fn string_cause(expected: &str, actual: &str) -> Option<&'static str>
 fn number_marker(value: &Value) -> Option<(&'static str, f64)> {
     let map = value.as_object().filter(|m| m.len() == 1)?;
     let (key, text) = map.iter().next()?;
-    let kind = match key.as_str() {
-        "$float" | "$num" => "float",
-        "$int" => "int",
-        _ => return None,
-    };
-    Some((kind, text.as_str()?.parse().ok()?))
+    let text = text.as_str()?;
+    match key.as_str() {
+        // The Python driver writes `$float` only for a float with a whole value; any other
+        // text under that key is a dictionary of the original's own.
+        "$float" => {
+            let x: f64 = text.parse().ok()?;
+            (x.fract() == 0.0).then_some(("float", x))
+        }
+        // `$num` holds only the values JSON cannot: NaN, the infinities and -0.
+        "$num" => match text {
+            "NaN" => Some(("float", f64::NAN)),
+            "Infinity" => Some(("float", f64::INFINITY)),
+            "-Infinity" => Some(("float", f64::NEG_INFINITY)),
+            "-0" => Some(("float", -0.0)),
+            _ => None,
+        },
+        "$int" => Some(("int", text.parse().ok()?)),
+        _ => None,
+    }
 }
 
 /// `{"$num": ...}`: NaN, an infinity or -0. Against another number it differs in value, never by
@@ -1754,6 +1767,30 @@ mod tests {
             &json!({ "error": "Rust panic: index out of bounds", "error_type": "TypeError" }),
         );
         assert_eq!(panic.cause.as_deref(), Some("Rust panic"));
+    }
+
+    #[test]
+    fn marker_shaped_user_objects_are_not_numbers() {
+        // `$float` is a Python marker only for a whole float, and `$num` only for NaN, the
+        // infinities and -0. Other text under those keys is user data, so a difference in it
+        // is a string difference at the key, not a number difference at the object.
+        let at = locate_value(
+            &json!({ "ok": { "$float": "1.5" } }),
+            &json!({ "ok": { "$float": "1.6" } }),
+        );
+        assert_eq!(at.path.as_deref(), Some("$.$float"));
+        assert_eq!(at.kind, "value");
+        assert_eq!(at.expected_type.as_deref(), Some("string"));
+        assert_eq!(at.actual_type.as_deref(), Some("string"));
+        let at = locate_value(
+            &json!({ "ok": { "$num": "1.5" } }),
+            &json!({ "ok": { "$num": "1.6" } }),
+        );
+        assert_eq!(at.path.as_deref(), Some("$.$num"));
+        assert_eq!(at.expected_type.as_deref(), Some("string"));
+        // A non-whole `$float` is not a number, so infinity does not look like rounding.
+        assert_eq!(cause(json!({ "$float": "inf" }), json!(1.5)), None);
+        assert_eq!(cause(json!({ "$num": "1.5" }), json!(1.6)), None);
     }
 
     #[test]
