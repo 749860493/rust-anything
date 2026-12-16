@@ -531,8 +531,16 @@ fn relative(root: &Path, file: &str) -> Option<String> {
         return (!rel.starts_with(['<', '~']) && !rel.contains(':') && root.join(rel).is_file())
             .then(|| rel.replace('\\', "/")); // node:internal/..., <frozen ...>, ~
     }
+    let p = PathBuf::from(path);
+    let inside = p.strip_prefix(root).ok();
     // Installed libraries and runtimes: npm, Python, Ruby gems and stdlib, Go modules and GOROOT.
-    if path.split(['/', '\\']).any(|p| {
+    // Check the path below the repository root, so a checkout under a folder named `vendor` or
+    // `gems` keeps its own sources.
+    let library = inside
+        .as_ref()
+        .map(|rel| rel.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string());
+    if library.split(['/', '\\']).any(|p| {
         matches!(
             p,
             "node_modules"
@@ -543,16 +551,17 @@ fn relative(root: &Path, file: &str) -> Option<String> {
                 | "gems"
                 | "vendor"
         )
-    }) || python_runtime(path)
-        || ["/lib/ruby/", "/pkg/mod/"].iter().any(|d| path.contains(d))
-        || goroot().is_some_and(|g| path.starts_with(g))
+    }) || python_runtime(&library)
+        || ["/lib/ruby/", "/pkg/mod/"]
+            .iter()
+            .any(|d| library.contains(d))
+        || (inside.is_none() && goroot().is_some_and(|g| path.starts_with(g)))
     {
         return None;
     }
-    let p = PathBuf::from(path);
-    Some(match p.strip_prefix(root) {
-        Ok(rel) => rel.to_string_lossy().replace('\\', "/"),
-        Err(_) => path.to_string(),
+    Some(match inside {
+        Some(rel) => rel.to_string_lossy().replace('\\', "/"),
+        None => path.to_string(),
     })
 }
 
@@ -3254,6 +3263,24 @@ mod tests {
             Some("/tmp/bench.ts")
         );
         assert!(in_repo(root, "src/fuzzy.ts") && !in_repo(root, "/tmp/bench.ts"));
+    }
+
+    #[test]
+    fn repository_under_a_library_named_folder_is_not_treated_as_a_library() {
+        let base = std::env::temp_dir().join(format!("ra-profile-vendor-{}", std::process::id()));
+        let root = base.join("vendor").join("app");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/main.ts"), "export {};\n").unwrap();
+        let file = root.join("src/main.ts");
+        assert_eq!(
+            relative(&root, file.to_str().unwrap()).as_deref(),
+            Some("src/main.ts")
+        );
+        std::fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
+        std::fs::write(root.join("node_modules/pkg/index.js"), "").unwrap();
+        let module = root.join("node_modules/pkg/index.js");
+        assert_eq!(relative(&root, module.to_str().unwrap()), None);
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
