@@ -396,8 +396,26 @@ pub fn exports_judged(
     file: &str,
     text: &str,
 ) -> Vec<(crate::ts::exports::ExportedFn, Option<String>)> {
+    exports_judged_with(
+        root,
+        lang,
+        file,
+        text,
+        &mut crate::bridge::TypeCache::default(),
+    )
+}
+
+/// [`exports_judged`] with a shared [`crate::bridge::TypeCache`], so a caller that judges
+/// several files parses a types file they both import once.
+fn exports_judged_with(
+    root: &Path,
+    lang: Lang,
+    file: &str,
+    text: &str,
+    types_cache: &mut crate::bridge::TypeCache,
+) -> Vec<(crate::ts::exports::ExportedFn, Option<String>)> {
     if lang == Lang::Ts {
-        let types = crate::bridge::types_in_scope(root, file, text);
+        let types = crate::bridge::types_in_scope_cached(root, file, text, types_cache);
         crate::bridge::ts_functions(root, file, text, &types)
             .into_iter()
             .map(|f| {
@@ -2258,14 +2276,24 @@ fn report(
     use_project_types(root, lang);
     let mut judged: HashMap<String, Vec<(crate::ts::exports::ExportedFn, Option<String>)>> =
         HashMap::new();
+    // One cache for the run: hot files importing the same types file share its parse.
+    let mut types_cache = crate::bridge::TypeCache::default();
     for ((file, _, _), a) in &functions {
         if in_repo(root, file)
             && total_ms > 0.0
             && a.total_ms / total_ms >= 0.01
             && !judged.contains_key(file)
         {
-            let exports = std::fs::read_to_string(root.join(file))
-                .map(|text| exports_judged(root, lang, file, &text))
+            // TS only: the shared `TypeCache` reads a file it did not get text for with
+            // `original_text`, so a TS hot file is judged from the same text. Other languages
+            // keep `read_to_string`, whose line numbers are the file's own (enable blocks and all).
+            let text = if lang == Lang::Ts {
+                crate::recording::original_text(&root.join(file))
+            } else {
+                std::fs::read_to_string(root.join(file)).ok()
+            };
+            let exports = text
+                .map(|text| exports_judged_with(root, lang, file, &text, &mut types_cache))
                 .unwrap_or_default();
             judged.insert(file.clone(), exports);
         }
@@ -3385,6 +3413,62 @@ mod tests {
         let result = super::node(&root, &command, &root, "profile");
         std::fs::remove_dir_all(dir).unwrap();
         assert!(result.unwrap().0.2 > 0.0);
+    }
+
+    #[test]
+    fn hot_files_importing_one_types_file_parse_it_once() {
+        let root = crate::app::temp_dir("profile-shared-types").unwrap();
+        std::fs::write(
+            root.join("package.json"),
+            r#"{"name":"demo","type":"module"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("shared.ts"),
+            "export interface Shared { n: number }\n",
+        )
+        .unwrap();
+        let mut functions = HashMap::new();
+        for name in ["a", "b"] {
+            std::fs::write(
+                root.join(format!("{name}.ts")),
+                format!(
+                    "import type {{ Shared }} from \"./shared\";\n\
+                     export function {name}(x: Shared): number {{ return x.n; }}\n"
+                ),
+            )
+            .unwrap();
+            functions.insert(
+                (format!("{name}.ts"), name.to_string(), 1),
+                Acc {
+                    self_ms: 50.0,
+                    total_ms: 50.0,
+                    ..Acc::default()
+                },
+            );
+        }
+        // Count what judging the hot files costs, not what the analysis pass parses: measure the
+        // analysis alone first and subtract it.
+        let before_analysis = crate::bridge::TYPES_PARSED.with(|c| c.get());
+        crate::analyze::analyze_lang(&root, Lang::Ts).unwrap();
+        let analysis_parses = crate::bridge::TYPES_PARSED.with(|c| c.get()) - before_analysis;
+        let before = crate::bridge::TYPES_PARSED.with(|c| c.get());
+        let r = report(
+            &root,
+            Lang::Ts,
+            &["node".into(), "bench.mjs".into()],
+            functions,
+            0.0,
+            100.0,
+        );
+        let after = crate::bridge::TYPES_PARSED.with(|c| c.get());
+        assert_eq!(r.hot.len(), 2);
+        assert_eq!(
+            after - before - analysis_parses,
+            3,
+            "a, shared and b are parsed once each when the hot files are judged"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
