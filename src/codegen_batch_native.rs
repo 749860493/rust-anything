@@ -30,14 +30,17 @@ fn split_params(sig: &str) -> Vec<String> {
     let mut out = vec![String::new()];
     let mut depth = 0i32;
     let mut quote: Option<char> = None;
+    let mut escaped = false;
     for c in sig.chars() {
-        match (quote, c) {
-            (Some(q), c) if c == q => quote = None,
-            (Some(_), _) => {}
-            (None, '"' | '\'') => quote = Some(c),
-            (None, '(' | '[' | '{') => depth += 1,
-            (None, ')' | ']' | '}') => depth -= 1,
-            (None, ',') if depth == 0 => {
+        match (quote, escaped, c) {
+            (Some(_), true, _) => escaped = false,
+            (Some(_), false, '\\') => escaped = true,
+            (Some(q), false, ch) if ch == q => quote = None,
+            (Some(_), false, _) => {}
+            (None, _, '"' | '\'') => quote = Some(c),
+            (None, _, '(' | '[' | '{') => depth += 1,
+            (None, _, ')' | ']' | '}') => depth -= 1,
+            (None, _, ',') if depth == 0 => {
                 out.push(String::new());
                 continue;
             }
@@ -1581,6 +1584,14 @@ mod tests {
         assert_eq!(param_name("max: nil"), "max");
         assert_eq!(param_name("*rest"), "rest");
         assert_eq!(param_name("sep = \"-\""), "sep");
+    }
+
+    #[test]
+    fn split_params_keeps_escaped_quotes_and_commas() {
+        assert_eq!(
+            split_params("text, sep = \"a\\\",b\", quote = 'it\\'s, ok'"),
+            ["text", "sep = \"a\\\",b\"", "quote = 'it\\'s, ok'"]
+        );
     }
 
     #[test]
