@@ -1790,6 +1790,9 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
     }
     let rest = rest.split('#').next()?;
     let (host, path) = split_authority(rest);
+    if host.contains('@') {
+        return None;
+    }
     let host = if host.starts_with('[') {
         host.split_inclusive(']').next().unwrap_or(host)
     } else {
@@ -3716,6 +3719,28 @@ binary = true
             );
             assert_eq!(request.unwrap().path, "/health");
         }
+    }
+
+    #[test]
+    fn curl_localhost_names_are_ascii_case_insensitive() {
+        let here = Path::new(".");
+        for host in ["localhost", "LOCALHOST", "LocalHost"] {
+            assert!(
+                parse_curl(&format!("curl http://{host}/health"), here, here).is_some(),
+                "{host}"
+            );
+        }
+        assert!(parse_curl("curl http://example.com/health", here, here).is_none());
+    }
+
+    #[test]
+    fn curl_urls_reject_userinfo_before_checking_the_host() {
+        let here = Path::new(".");
+        assert!(parse_curl("curl http://LOCALHOST:pw@example.com/health", here, here).is_none());
+        assert!(parse_curl("curl http://user:pw@localhost/health", here, here).is_none());
+
+        let request = parse_curl("curl http://localhost/users/@me", here, here).unwrap();
+        assert_eq!(request.path, "/users/@me");
     }
 
     #[test]
