@@ -364,7 +364,7 @@ fn size(path: &Path) -> u64 {
 }
 
 pub fn human(bytes: u64) -> String {
-    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    const UNITS: [&str; 7] = ["B", "KB", "MB", "GB", "TB", "PB", "EB"];
     let mut value = bytes as f64;
     let mut unit = 0;
     // One decimal of the unit below reads `1024.0` from `1023.95` up, so a value that rounds to it
@@ -729,6 +729,13 @@ mod tests {
         assert_eq!(c.bytes, 2048 + link_bytes);
         assert!(!c.removed);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn sizes_promote_through_the_largest_supported_byte_count() {
+        assert_eq!(human((1 << 40) - 1), "1.0 TB");
+        assert_eq!(human(1 << 50), "1.0 PB");
+        assert_eq!(human(u64::MAX), "16.0 EB");
     }
 
     #[test]
