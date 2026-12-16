@@ -203,6 +203,8 @@ container. While you work, and when a port you are making needs a fix in rust-an
   - `tests/held_out.rs`: fresh gate inputs and ports that only match their recordings.
   - `tests/known_failures.rs`: `known-failures.txt` in `diff` and `gate`, the ratchet when a listed
     case starts passing, and `gate`'s progress.
+  - `tests/gate_junit.rs`: conversion of validated gate JSON reports into JUnit XML, including
+    malformed or contradictory reports and replay-summary consistency.
   - `tests/go_contract.rs` checks agent isolation, retry limits and independent contract replay.
   - `tests/json_output.rs`: the CLI's JSON schemas, metadata and errors.
   - `tests/obligations.rs`: the obligation ledger built from the original's source, and
