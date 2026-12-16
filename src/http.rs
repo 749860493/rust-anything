@@ -1781,7 +1781,10 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
     } else {
         host.split(':').next().unwrap_or(host)
     };
-    if !LOCAL_HOSTS.contains(&host) {
+    if !LOCAL_HOSTS
+        .iter()
+        .any(|local| host.eq_ignore_ascii_case(local))
+    {
         return None;
     }
     let (body, body_base64) = if !form_parts.is_empty() {
@@ -3679,6 +3682,13 @@ binary = true
         let here = Path::new(".");
         let request = parse_curl("curl HTTP://localhost:8080/health", here, here).unwrap();
         assert_eq!(request.path, "/health");
+    }
+
+    #[test]
+    fn curl_local_hosts_are_case_insensitive() {
+        let here = Path::new(".");
+        let request = parse_curl("curl http://LOCALHOST:8080/health?full=1", here, here).unwrap();
+        assert_eq!(request.path, "/health?full=1");
     }
 
     #[test]
