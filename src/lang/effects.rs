@@ -888,6 +888,9 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             // or folder under that name, so one recorded case is one name (#2229).
             "mkstemp(",
             "mkdtemp(",
+            "mktemp(",
+            "tmpnam(",
+            "tempnam(",
         ],
     }
 }
@@ -4962,12 +4965,23 @@ function f(): string {
             // #2229
             "mkstemp(name)",
             "mkdtemp(name)",
+            "mktemp(name)",
+            "tmpnam(NULL)",
+            "tempnam(0, 0)",
         ] {
             let code = format!(
                 "unsigned int seed(void) {{\n    unsigned int s = 0;\n    {call};\n    return s;\n}}\n"
             );
             assert!(reason(Lang::C, &[], &code).is_some(), "{call}");
         }
+        assert_eq!(
+            reason(
+                Lang::C,
+                &[],
+                "int f(int n) {\n    return my_tmpnam_len(n);\n}\n"
+            ),
+            None
+        );
         assert_eq!(
             reason(
                 Lang::Python,
