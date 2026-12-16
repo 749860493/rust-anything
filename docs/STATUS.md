@@ -213,6 +213,8 @@ CMake is read only as part of C project discovery. Requested in #200, where the 
 
 ## Where the tests run
 
+The `linux-sandbox` job installs bubblewrap on Ubuntu, requires it and Python, and runs `tests/sandbox.rs` so the Linux sandbox cases cannot silently skip. It also runs the memory-limit probe with a 64 MiB limit; the probe must reject a 128 MiB allocation. The regular sandbox integration tests cover `record --sandbox` and `app record --sandbox`, including filesystem and network isolation.
+
 CI installs Node, Python, Go, Ruby and Java on macOS and Windows, and runs the PowerShell tests
 with `pwsh` on Linux, macOS and Windows (installed when the runner image lacks it). The macOS job
 also installs PHP, the .NET SDK and Kotlin when the image lacks them and lists `php`, `dotnet` and
