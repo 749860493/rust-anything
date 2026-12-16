@@ -43,8 +43,10 @@ fn whole_app(out: &mut String, w: &crate::whole_app::WholeApp) -> std::fmt::Resu
     for e in &w.entry_points {
         let name = e
             .name
-            .as_ref()
-            .map_or(String::new(), |n| format!("{}: ", table_cell(n)));
+            .as_deref()
+            .filter(|name| !name.is_empty())
+            .map(|name| format!("{}: ", crate::app::code_span(&table_cell(name))))
+            .unwrap_or_default();
         let path = crate::app::code_span(&table_cell(&e.path));
         writeln!(
             out,
@@ -607,7 +609,7 @@ mod tests {
             entry_points: vec![EntryPoint {
                 kind: "cli",
                 path: "src/tasks|`local.js".into(),
-                name: Some("run|local".into()),
+                name: Some("run|`local`".into()),
                 evidence: "package name\nscript|command".into(),
             }],
             dependencies: Vec::new(),
@@ -618,7 +620,7 @@ mod tests {
         super::whole_app(&mut output, &app).unwrap();
         assert!(
             output.contains(
-                r"| run\|local: `` src/tasks\|`local.js `` | cli | package name script\|command |"
+                r"| `` run\|`local` ``: `` src/tasks\|`local.js `` | cli | package name script\|command |"
             ),
             "{output}"
         );
