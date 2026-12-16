@@ -2174,6 +2174,42 @@ fn loop_variables(body: &str) -> (Vec<String>, Vec<String>) {
     (items, indexes)
 }
 
+#[cfg(test)]
+thread_local! {
+    // Unit files looked at while indexing them for a report, on this thread.
+    pub(crate) static UNIT_FILE_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The unit owning `file` (first match, as the old scan found it) and whether it is portable.
+fn unit_of_file(a: &crate::analyze::Report, file: &str) -> Option<(String, bool)> {
+    let u = a.units.iter().find(|u| u.files.iter().any(|f| f == file))?;
+    let portable = !matches!(
+        u.status,
+        crate::analyze::Status::Keep | crate::analyze::Status::Blocked
+    );
+    Some((u.id.clone(), portable))
+}
+
+/// Which unit owns each file, and whether that unit is portable. First unit wins, as the
+/// former `units.iter().find(..)` scan did.
+fn unit_index(a: &crate::analyze::Report) -> HashMap<String, (String, bool)> {
+    let mut index = HashMap::new();
+    for u in &a.units {
+        let portable = !matches!(
+            u.status,
+            crate::analyze::Status::Keep | crate::analyze::Status::Blocked
+        );
+        for file in &u.files {
+            #[cfg(test)]
+            UNIT_FILE_LOOKUPS.with(|c| c.set(c.get() + 1));
+            index
+                .entry(file.clone())
+                .or_insert_with(|| (u.id.clone(), portable));
+        }
+    }
+    index
+}
+
 fn report(
     root: &Path,
     lang: Lang,
@@ -2184,14 +2220,26 @@ fn report(
 ) -> Report {
     let total_ms = if total_ms > 0.0 { total_ms } else { 0.0 };
     let analysis = crate::analyze::analyze_lang(root, lang).ok();
+    // One table over every unit's files, built the first time a hot row asks: a row's file
+    // answers with its unit instead of scanning every unit's file list. With no hot row nothing
+    // is scanned; with a single hot row one scan (which may stop at the first file) answers it,
+    // and the table is only worth building for the rest.
+    let hot_rows = functions
+        .iter()
+        .filter(|((file, _, _), a)| {
+            in_repo(root, file) && total_ms > 0.0 && a.total_ms / total_ms >= 0.01
+        })
+        .count();
+    let index = std::cell::OnceCell::new();
     let unit_of = |file: &str| -> Option<(String, bool)> {
-        let a = analysis.as_ref()?;
-        let u = a.units.iter().find(|u| u.files.iter().any(|f| f == file))?;
-        let portable = !matches!(
-            u.status,
-            crate::analyze::Status::Keep | crate::analyze::Status::Blocked
-        );
-        Some((u.id.clone(), portable))
+        let analysis = analysis.as_ref()?;
+        if hot_rows <= 1 {
+            return unit_of_file(analysis, file);
+        }
+        index
+            .get_or_init(|| unit_index(analysis))
+            .get(file)
+            .cloned()
     };
     // Each hot file's exported functions, read and judged once, as `bridge` reads and judges
     // them.
@@ -3303,6 +3351,106 @@ mod tests {
         let result = super::node(&root, &command, &root, "profile");
         std::fs::remove_dir_all(dir).unwrap();
         assert!(result.unwrap().0.2 > 0.0);
+    }
+
+    #[test]
+    fn each_hot_file_looks_up_its_unit_once() {
+        let root = crate::app::temp_dir("profile-unit-index").unwrap();
+        std::fs::write(
+            root.join("package.json"),
+            r#"{"name":"demo","type":"module"}"#,
+        )
+        .unwrap();
+        let mut functions = HashMap::new();
+        for i in 0..8 {
+            let name = format!("f{i}");
+            let file = format!("{name}.ts");
+            std::fs::write(
+                root.join(&file),
+                format!("export function {name}(n: number): number {{ return n + {i}; }}\n"),
+            )
+            .unwrap();
+            functions.insert(
+                (file, name, 1),
+                Acc {
+                    self_ms: 10.0,
+                    total_ms: 10.0,
+                    ..Acc::default()
+                },
+            );
+        }
+        let before = super::UNIT_FILE_LOOKUPS.with(|c| c.get());
+        let r = report(
+            &root,
+            Lang::Ts,
+            &["node".into(), "bench.mjs".into()],
+            functions,
+            0.0,
+            80.0,
+        );
+        let after = super::UNIT_FILE_LOOKUPS.with(|c| c.get());
+        assert_eq!(r.hot.len(), 8);
+        assert_eq!(
+            after - before,
+            8,
+            "each unit file is indexed once, not scanned per hot row"
+        );
+        // A report with no hot row (every function below 1%) must not build the index at all.
+        let mut cold = HashMap::new();
+        for i in 0..8 {
+            let name = format!("f{i}");
+            cold.insert(
+                (format!("{name}.ts"), name, 1),
+                Acc {
+                    self_ms: 0.1,
+                    total_ms: 0.1,
+                    ..Acc::default()
+                },
+            );
+        }
+        let before = super::UNIT_FILE_LOOKUPS.with(|c| c.get());
+        let r = report(
+            &root,
+            Lang::Ts,
+            &["node".into(), "bench.mjs".into()],
+            cold,
+            0.0,
+            1000.0,
+        );
+        let after = super::UNIT_FILE_LOOKUPS.with(|c| c.get());
+        assert!(r.hot.is_empty(), "{:?}", r.hot);
+        assert_eq!(after, before, "no hot row: no unit file is visited");
+        // One hot row: one scan answers it; the index is not built.
+        let mut one = HashMap::new();
+        for i in 0..8 {
+            let name = format!("f{i}");
+            let ms = if i == 0 { 10.0 } else { 0.1 };
+            one.insert(
+                (format!("{name}.ts"), name, 1),
+                Acc {
+                    self_ms: ms,
+                    total_ms: ms,
+                    ..Acc::default()
+                },
+            );
+        }
+        let before = super::UNIT_FILE_LOOKUPS.with(|c| c.get());
+        let r = report(
+            &root,
+            Lang::Ts,
+            &["node".into(), "bench.mjs".into()],
+            one,
+            0.0,
+            80.0,
+        );
+        let after = super::UNIT_FILE_LOOKUPS.with(|c| c.get());
+        assert_eq!(r.hot.len(), 1, "{:?}", r.hot);
+        assert_eq!(r.hot[0].unit.as_deref(), Some("f0.ts"));
+        assert_eq!(
+            after, before,
+            "one hot row scans for its unit, not the index"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
