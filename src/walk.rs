@@ -160,12 +160,17 @@ pub fn resolve_workload_root(root: &Path, command: &str) -> anyhow::Result<PathB
     Ok(resolved)
 }
 
-/// The path a `file://` URL names, percent-decoded. On Windows the URL is `file:///C:/...`; when
-/// `root` is a drive path the slash before the drive letter is dropped so the path compares with
-/// it. Under a Unix root `/C:/repo` the slash is part of the path and stays.
+/// The path a local `file://` URL names, percent-decoded. An empty authority and `localhost` are
+/// local. On Windows the URL is `file:///C:/...`; when `root` is a drive path the slash before the
+/// drive letter is dropped so the path compares with it. Under a Unix root `/C:/repo` the slash is
+/// part of the path and stays.
 pub fn file_url_path(url: &str, root: &Path) -> Option<String> {
-    let path =
-        percent_encoding::percent_decode_str(url.strip_prefix("file://")?).decode_utf8_lossy();
+    let path = url.strip_prefix("file://")?;
+    let path = match path.split_once('/') {
+        Some((host, _)) if host.eq_ignore_ascii_case("localhost") => &path[host.len()..],
+        _ => path,
+    };
+    let path = percent_encoding::percent_decode_str(path).decode_utf8_lossy();
     Some(match path.strip_prefix('/') {
         Some(rest) if has_drive(rest) && has_drive(&root.to_string_lossy()) => rest.to_string(),
         _ => path.into_owned(),
@@ -302,6 +307,19 @@ pub fn ignored_files(root: &Path, extensions: &[&str]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn localhost_file_urls_name_local_paths() {
+        let root = Path::new("/repo");
+        assert_eq!(
+            file_url_path("file://localhost/tmp/My%20App/a.ts", root).as_deref(),
+            Some("/tmp/My App/a.ts")
+        );
+        assert_eq!(
+            file_url_path("file://LOCALHOST/tmp/a.ts", root).as_deref(),
+            Some("/tmp/a.ts")
+        );
+    }
 
     #[test]
     fn a_walk_yields_entries_in_name_order_whatever_the_file_system_order() {
