@@ -5,6 +5,9 @@
 - Convert a saved check report to JUnit XML with `gate --junit-from gate.json`.
   The export includes check names and outcomes and keeps raw inputs and diagnostics private.
 - The gate shares one recording parse between its literal and runtime checks.
+- Java, Kotlin and C# functions that change an argument with `map.merge`, `computeIfAbsent`,
+  `replaceAll`, `UnionWith` and similar collection methods now get a `&mut` parameter. So do
+  Kotlin `xs += 1` and calls with only a lambda, such as `xs.removeAll { it > 1 }`.
 - Track changes from Go map and slice helpers, respect Ruby singleton visibility,
   and replay Python integral floats when profiling. Go profiles retain paths with spaces.
 - Compare Rust time per call across two saved runs with

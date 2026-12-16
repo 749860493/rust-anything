@@ -2176,6 +2176,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn collection_methods_that_change_a_parameter_mutate_it() {
+        for (param, call) in [
+            ("List<int>", "xs.InsertRange(0, new[] { 1 })"),
+            ("Dictionary<string, int>", "xs.TryAdd(\"a\", 1)"),
+            ("HashSet<int>", "xs.UnionWith(new[] { 1 })"),
+            ("HashSet<int>", "xs.ExceptWith(new[] { 1 })"),
+            ("HashSet<int>", "xs.IntersectWith(new[] { 1 })"),
+            ("HashSet<int>", "xs.SymmetricExceptWith(new[] { 1 })"),
+            ("HashSet<int>", "xs.RemoveWhere(x => x > 1)"),
+        ] {
+            let src = format!(
+                "using System.Collections.Generic; public static class M {{ public static int Run({param} xs) {{ {call}; return xs.Count; }} }}"
+            );
+            assert_eq!(exports("M.cs", &src)[0].mutates, ["xs"], "{src}");
+        }
+        let src = "using System.Collections.Generic; public static class M { public static int Run(List<int> xs) { new List<int>(xs).InsertRange(0, xs); return xs.Count; } }";
+        assert!(exports("M.cs", src)[0].mutates.is_empty(), "{src}");
+    }
+
+    #[test]
     fn same_file_using_aliases_map_like_their_targets() {
         let src = "global using Row = System.Collections.Generic.List<int>;\n\
                    using System.Collections.Generic;\n\

@@ -78,6 +78,51 @@ const MUTATORS: &[&str] = &[
     "write",
 ];
 
+/// More mutating methods of the collections each library has, as written. Their names are too
+/// general for [`MUTATORS`]: `replaceAll` on a Java `String` returns a new one.
+fn library_mutators(lang: Lang) -> &'static [&'static str] {
+    match lang {
+        Lang::Java => JVM_MUTATORS,
+        Lang::Kotlin => &[
+            "getOrPut",
+            "minusAssign",
+            "plusAssign",
+            "removeFirstOrNull",
+            "removeLastOrNull",
+            "sortByDescending",
+            "sortDescending",
+        ],
+        Lang::Csharp => &[
+            "ExceptWith",
+            "InsertRange",
+            "IntersectWith",
+            "RemoveWhere",
+            "SymmetricExceptWith",
+            "TryAdd",
+            "UnionWith",
+        ],
+        _ => &[],
+    }
+}
+
+/// Methods of the `java.util` collections, which Kotlin calls too.
+const JVM_MUTATORS: &[&str] = &[
+    "compute",
+    "computeIfAbsent",
+    "computeIfPresent",
+    "merge",
+    "offerFirst",
+    "offerLast",
+    "pollFirst",
+    "pollFirstEntry",
+    "pollLast",
+    "pollLastEntry",
+    "removeFirstOccurrence",
+    "removeLastOccurrence",
+    "replace",
+    "replaceAll",
+];
+
 /// Print calls: output the recording does not capture.
 fn prints(lang: Lang) -> &'static [&'static str] {
     match lang {
@@ -1854,7 +1899,9 @@ fn mutation(
                 let end = m.find(|c: char| !is_ident(c)).unwrap_or(m.len());
                 let method = &m[..end];
                 let tail = m[end..].trim_start_matches([' ', '\t']);
-                if call_args(tail).is_some() || tail.starts_with('!') {
+                // Kotlin calls with a lambda alone have no parentheses: `xs.removeAll { it > 1 }`.
+                let lambda = lang == Lang::Kotlin && tail.starts_with('{');
+                if call_args(tail).is_some() || lambda || tail.starts_with('!') {
                     let lower = method.to_ascii_lowercase();
                     let ruby_pure = lang == Lang::Ruby
                         && matches!(
@@ -1869,6 +1916,8 @@ fn mutation(
                                 | "remove"
                         );
                     if (MUTATORS.contains(&lower.as_str()) && !ruby_pure)
+                        || library_mutators(lang).contains(&method)
+                        || (lang == Lang::Kotlin && JVM_MUTATORS.contains(&method))
                         || (lang == Lang::Ruby && tail.starts_with('!'))
                         || (lower.starts_with("set") && method.len() > 3 && lang != Lang::Ts)
                         || (lang == Lang::Ts
@@ -1910,6 +1959,13 @@ fn mutation(
                 && after.trim_start().starts_with("<<")
             {
                 return found("`<<`".into());
+            // A Kotlin parameter cannot be reassigned: these call `plusAssign` and `minusAssign`.
+            } else if lang == Lang::Kotlin
+                && let Some(op) = ["+=", "-="]
+                    .into_iter()
+                    .find(|op| after.trim_start_matches([' ', '\t']).starts_with(op))
+            {
+                return found(format!("`{op}`"));
             }
         }
         // `del p[0]`, `delete p.x`, `unset($p[0])`

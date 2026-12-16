@@ -2602,6 +2602,55 @@ import com.acme.BigDecimal;
     }
 
     #[test]
+    fn jdk_collection_methods_that_change_a_parameter_mutate_it() {
+        for (params, call) in [
+            (
+                "Map<String, Integer> xs",
+                "xs.merge(\"a\", 1, Integer::sum)",
+            ),
+            ("Map<String, Integer> xs", "xs.compute(\"a\", (k, v) -> 1)"),
+            (
+                "Map<String, Integer> xs",
+                "xs.computeIfAbsent(\"a\", k -> 1)",
+            ),
+            (
+                "Map<String, Integer> xs",
+                "xs.computeIfPresent(\"a\", (k, v) -> 1)",
+            ),
+            ("Map<String, Integer> xs", "xs.replace(\"a\", 1)"),
+            ("Map<String, Integer> xs", "xs.replaceAll((k, v) -> v + 1)"),
+            ("TreeMap<String, Integer> xs", "xs.pollFirstEntry()"),
+            ("TreeMap<String, Integer> xs", "xs.pollLastEntry()"),
+            ("List<String> xs", "xs.replaceAll(String::trim)"),
+            ("LinkedList<String> xs", "xs.pollFirst()"),
+            ("LinkedList<String> xs", "xs.pollLast()"),
+            ("LinkedList<String> xs", "xs.offerFirst(\"a\")"),
+            ("LinkedList<String> xs", "xs.offerLast(\"a\")"),
+            ("LinkedList<String> xs", "xs.removeFirstOccurrence(\"a\")"),
+            ("LinkedList<String> xs", "xs.removeLastOccurrence(\"a\")"),
+        ] {
+            let src = format!(
+                "import java.util.*; public class M {{ public static int run({params}) {{ {call}; return xs.size(); }} }}"
+            );
+            assert_eq!(exports("M.java", &src)[0].mutates, ["xs"], "{src}");
+        }
+        for (params, call) in [
+            ("String xs", "xs.replaceAll(\"a\", \"b\")"),
+            ("String xs", "xs.replace(\"a\", \"b\")"),
+            (
+                "Map<String, Integer> xs",
+                "new HashMap<>(xs).merge(\"a\", 1, Integer::sum)",
+            ),
+            ("Map<String, Integer> xs", "xs.getOrDefault(\"a\", 1)"),
+        ] {
+            let src = format!(
+                "import java.util.*; public class M {{ public static void run({params}) {{ {call}; }} }}"
+            );
+            assert!(exports("M.java", &src)[0].mutates.is_empty(), "{src}");
+        }
+    }
+
+    #[test]
     fn only_imported_or_qualified_jdk_helpers_mark_mutations() {
         for (imports, call, expected) in [
             (
