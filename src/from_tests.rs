@@ -567,6 +567,40 @@ fn restore(file: &Path) -> Result<()> {
     std::fs::remove_file(&backup).with_context(|| format!("removing {}", backup.display()))
 }
 
+/// Whether `source` declares a top-level function with a body named `name`. Only such a binding
+/// can be reassigned at the end of the module. A comment, a named function expression or a
+/// `declare function` is not a declaration this hook can wrap.
+fn top_level_function_declaration(source: &str, file: &str, name: &str) -> bool {
+    use oxc_allocator::Allocator;
+    use oxc_ast::ast::{Declaration, ExportDefaultDeclarationKind, Statement};
+    use oxc_parser::Parser;
+    use oxc_span::SourceType;
+    let source_type = SourceType::from_path(file).unwrap_or_else(|_| SourceType::ts());
+    let allocator = Allocator::default();
+    let ret = Parser::new(&allocator, source, source_type).parse();
+    ret.program.body.iter().any(|statement| {
+        let function = match statement {
+            Statement::FunctionDeclaration(function) => Some(function),
+            Statement::ExportDeclaration(export) => match &export.declaration {
+                Declaration::FunctionDeclaration(function) => Some(function),
+                _ => None,
+            },
+            Statement::ExportDefaultDeclaration(export) => match &export.declaration {
+                ExportDefaultDeclarationKind::FunctionDeclaration(function) => Some(function),
+                _ => None,
+            },
+            _ => None,
+        };
+        function.is_some_and(|function| {
+            function.body.is_some()
+                && function
+                    .id
+                    .as_ref()
+                    .is_some_and(|id| id.name.as_str() == name)
+        })
+    })
+}
+
 fn instrument_js(m: &Manifest, skipped: &mut Vec<String>) -> Result<Restore> {
     let mut by_file: BTreeMap<PathBuf, (&str, Vec<&str>)> = BTreeMap::new();
     for f in &m.exports {
@@ -603,11 +637,7 @@ fn instrument_js(m: &Manifest, skipped: &mut Vec<String>) -> Result<Restore> {
         let wrappable: Vec<&str> = names
             .into_iter()
             .filter(|name| {
-                let declared = regex::Regex::new(&format!(
-                    r"\bfunction\s*\*?\s*{}\s*[<(]",
-                    regex::escape(name)
-                ))
-                .is_ok_and(|re| re.is_match(&text));
+                let declared = top_level_function_declaration(&text, file, name);
                 if !declared {
                     skipped.push(format!(
                         "{name} ({file}): not a function declaration, so its binding cannot be wrapped"
@@ -1281,6 +1311,34 @@ mod tests {
         assert_eq!(read(&path), edited);
         assert_eq!(read(&backup_of(&path)), LIB);
         let _ = std::fs::remove_dir_all(m.root);
+    }
+
+    #[test]
+    fn const_functions_are_not_wrapped_from_a_comment_or_expression() {
+        for (tag, source) in [
+            (
+                "const-expression",
+                "export const add = function add(a: number, b: number): number {\n  return a + b\n}\n",
+            ),
+            (
+                "comment",
+                "// old: function add(a: number, b: number): number { return a + b }\nexport const add = (a: number, b: number): number => a + b\n",
+            ),
+        ] {
+            let (path, m) = unit(tag, source);
+            let mut skipped = Vec::new();
+            let run = instrument_js(&m, &mut skipped).unwrap();
+            let after = read(&path);
+            drop(run);
+            let _ = std::fs::remove_dir_all(m.root);
+            assert_eq!(after, source, "{tag}");
+            assert!(
+                skipped
+                    .iter()
+                    .any(|s| s.contains("add") && s.contains("not a function declaration")),
+                "{tag}: {skipped:?}"
+            );
+        }
     }
 
     #[test]
