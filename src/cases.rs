@@ -242,6 +242,13 @@ fn kind(v: &Value) -> String {
 fn count_markers(v: &Value, found: &mut BTreeMap<String, usize>) {
     if let Some(m) = marker(v) {
         *found.entry(m.to_string()).or_default() += 1;
+        if m == "$object"
+            && let Some(fields) = v["$object"].as_object()
+        {
+            // The immediate object is escaped data. Its values are still wire values.
+            fields.values().for_each(|x| count_markers(x, found));
+            return;
+        }
     }
     match v {
         Value::Array(items) => items.iter().for_each(|x| count_markers(x, found)),
@@ -993,6 +1000,17 @@ mod tests {
         assert_eq!(s[0].top_errors[0].error.chars().count(), MESSAGE_CHARS + 3);
         let s = summaries(&[json!({"fn": "f", "args": [], "error": "first\nsecond"})]);
         assert_eq!(s[0].top_errors[0].error, "first...");
+    }
+
+    #[test]
+    fn stats_distinguish_escaped_object_keys_from_nested_markers() {
+        let cases =
+            [json!({"fn": "f", "args": [{"$object": {"$set": {"$bigint": "123"}}}], "ok": null})];
+        let summaries = summaries(&cases);
+        let stats = stats(&cases, &summaries);
+        assert_eq!(stats[0].markers["$object"].args, 1);
+        assert_eq!(stats[0].markers["$bigint"].args, 1);
+        assert!(!stats[0].markers.contains_key("$set"));
     }
 
     #[test]
