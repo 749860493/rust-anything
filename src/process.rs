@@ -220,10 +220,13 @@ pub fn status_with_input(cmd: &mut Command, input: &[u8], default: Duration) -> 
     while !writer.is_finished() && Instant::now() < grace {
         std::thread::sleep(Duration::from_millis(5));
     }
-    if !writer.is_finished() {
+    if writer.is_finished() {
+        let _ = writer.join();
+    } else {
         kill_group(child.id());
+        // A descendant may have left the group while retaining the read end.
+        // The writer owns its buffer and exits when the last reader closes.
     }
-    let _ = writer.join();
     status
 }
 

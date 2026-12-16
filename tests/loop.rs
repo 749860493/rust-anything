@@ -3371,9 +3371,15 @@ fn go_diff_stops_a_port_that_loops_on_one_case_and_names_it() {
     std::fs::write(&port_path, replace_port(&port, true)).unwrap();
     harness::build(&dir).unwrap();
     let started = std::time::Instant::now();
-    let error = harness::diff(&options).unwrap_err();
+    let output = common::cli()
+        .arg("diff")
+        .arg(&dir)
+        .env("RUST_ANYTHING_CASE_TIMEOUT", "2")
+        .output()
+        .unwrap();
     let elapsed = started.elapsed();
-    let message = format!("{error:#}");
+    assert!(!output.status.success());
+    let message = String::from_utf8_lossy(&output.stderr);
     assert!(
         elapsed < std::time::Duration::from_secs(20),
         "{elapsed:?}: {message}"

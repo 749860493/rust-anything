@@ -5459,7 +5459,7 @@ pub(crate) fn watched(
             let text = std::fs::read_to_string(cases).unwrap_or_default();
             let line = text
                 .lines()
-                .filter(|l| !l.is_empty())
+                .filter(|l| !l.trim().is_empty())
                 .nth(index)
                 .unwrap_or("");
             let case: Value = serde_json::from_str(line).unwrap_or(Value::Null);
