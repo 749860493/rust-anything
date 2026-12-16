@@ -7,7 +7,7 @@
   "type": "module",
   "scripts": {
     "dev": "vp dev",
-    "test": "playwright test",
+    "test": "node --test scripts/downloads.test.mjs && playwright test",
     "build": "vp build",
     "postbuild": "node scripts/asset-bypass.mjs",
     "preview": "vp preview",
