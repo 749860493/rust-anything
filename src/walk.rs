@@ -160,12 +160,18 @@ pub fn resolve_workload_root(root: &Path, command: &str) -> anyhow::Result<PathB
     Ok(resolved)
 }
 
+/// Whether a URL uses the case-insensitive `file://` scheme.
+pub fn is_file_url(url: &str) -> bool {
+    url.get(..7)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file://"))
+}
+
 /// The path a `file://` URL names, percent-decoded. On Windows the URL is `file:///C:/...`; when
 /// `root` is a drive path the slash before the drive letter is dropped so the path compares with
 /// it. Under a Unix root `/C:/repo` the slash is part of the path and stays.
 pub fn file_url_path(url: &str, root: &Path) -> Option<String> {
-    let path =
-        percent_encoding::percent_decode_str(url.strip_prefix("file://")?).decode_utf8_lossy();
+    let path = percent_encoding::percent_decode_str(url.get(7..).filter(|_| is_file_url(url))?)
+        .decode_utf8_lossy();
     Some(match path.strip_prefix('/') {
         Some(rest) if has_drive(rest) && has_drive(&root.to_string_lossy()) => rest.to_string(),
         _ => path.into_owned(),
@@ -302,6 +308,25 @@ pub fn ignored_files(root: &Path, extensions: &[&str]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_url_schemes_are_case_insensitive_and_paths_stay_percent_decoded() {
+        let root = Path::new("/repo");
+        for url in [
+            "file:///repo/My%20File.ts",
+            "FILE:///repo/My%20File.ts",
+            "File:///repo/My%20File.ts",
+            "fIlE:///repo/My%20File.ts",
+        ] {
+            assert!(is_file_url(url));
+            assert_eq!(
+                file_url_path(url, root).as_deref(),
+                Some("/repo/My File.ts")
+            );
+        }
+        assert!(!is_file_url("https://example.com/file.ts"));
+        assert_eq!(file_url_path("https://example.com/file.ts", root), None);
+    }
 
     #[test]
     fn a_walk_yields_entries_in_name_order_whatever_the_file_system_order() {
