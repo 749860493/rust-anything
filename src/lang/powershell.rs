@@ -517,11 +517,20 @@ pub fn scan(source: &str) -> FileFacts {
         }
         "comparison_operator" => {
             let op = text(node, source).to_ascii_lowercase();
-            if COMPARISONS.contains(&op.as_str()) {
+            let marker = op.strip_prefix('-').and_then(|o| o.chars().next());
+            let bare = match marker {
+                Some('c' | 'i') => format!("-{}", &op[2..]),
+                _ => op.clone(),
+            };
+            if COMPARISONS.contains(&op.as_str())
+                || (marker == Some('i') && COMPARISONS.contains(&bare.as_str()))
+            {
                 add(&mut facts, Risk::CaseInsensitive, node);
             }
-            if matches!(op.as_str(), "-match" | "-notmatch" | "-replace" | "-split")
-                && let Some(pattern) = node.next_named_sibling()
+            if matches!(
+                bare.as_str(),
+                "-match" | "-notmatch" | "-replace" | "-split"
+            ) && let Some(pattern) = node.next_named_sibling()
             {
                 let mut literal = None;
                 syntax::walk(pattern, |n| {
@@ -1440,6 +1449,27 @@ mod tests {
                 "{risk:?}: {:?}",
                 facts.risks
             );
+        }
+    }
+
+    #[test]
+    fn marked_operator_variants_keep_their_regex_and_case_risks() {
+        let risks = |body: &str| scan(&format!("function F($s, $p) {{ {body} }}\n")).risks;
+        for op in ["-cmatch", "-imatch", "-cnotmatch", "-inotmatch"] {
+            let r = risks(&format!("$s {op} '(?<=a)b'"));
+            assert!(r.contains_key(&Risk::RegexSyntax), "{op}: {r:?}");
+        }
+        for op in ["-creplace", "-ireplace", "-csplit", "-isplit"] {
+            let r = risks(&format!("$s {op} $p"));
+            assert!(r.contains_key(&Risk::DynamicRegex), "{op}: {r:?}");
+        }
+        for op in ["-ieq", "-ilike", "-icontains"] {
+            let r = risks(&format!("$s {op} 'a'"));
+            assert!(r.contains_key(&Risk::CaseInsensitive), "{op}: {r:?}");
+        }
+        for op in ["-ceq", "-clike", "-ccontains"] {
+            let r = risks(&format!("$s {op} 'a'"));
+            assert!(!r.contains_key(&Risk::CaseInsensitive), "{op}: {r:?}");
         }
     }
 
