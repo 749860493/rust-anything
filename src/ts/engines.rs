@@ -171,14 +171,15 @@ fn partial(text: &str) -> Option<Vec<u64>> {
     if text.is_empty() {
         return Some(parts);
     }
-    for part in text.split('.') {
+    let components = text.split('.');
+    if components.clone().count() > 3 {
+        return None;
+    }
+    for part in components {
         if matches!(part, "x" | "X" | "*") {
             break;
         }
         parts.push(part.parse().ok()?);
-        if parts.len() == 3 {
-            break;
-        }
     }
     Some(parts)
 }
@@ -248,6 +249,14 @@ mod tests {
 
     fn holds(v: &str, range: &str) -> Option<bool> {
         satisfies(parse_version(v).unwrap(), range)
+    }
+
+    #[test]
+    fn rejects_extra_version_components() {
+        assert_eq!(parse_version("v22.1.0.4"), None);
+        assert_eq!(holds("v22.1.0", ">=22.1.0.4"), None);
+        assert_eq!(holds("v22.1.0", "22.x.x.x"), None);
+        assert_eq!(holds("v22.1.0", "22.x.x"), Some(true));
     }
 
     #[test]
