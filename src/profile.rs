@@ -3196,10 +3196,14 @@ mod tests {
         assert_eq!(relative(root, "node:internal/main"), None);
         assert_eq!(relative(root, "file:///repo/node_modules/x/index.js"), None);
         assert_eq!(relative(root, "/usr/lib/python3.13/json/__init__.py"), None);
-        assert_eq!(
-            relative(root, "file:///repo/src/fuzzy.ts").as_deref(),
-            Some("src/fuzzy.ts")
-        );
+        for url in [
+            "file:///repo/src/fuzzy.ts",
+            "FILE:///repo/src/fuzzy.ts",
+            "File:///repo/src/fuzzy.ts",
+            "fIlE:///repo/src/fuzzy.ts",
+        ] {
+            assert_eq!(relative(root, url).as_deref(), Some("src/fuzzy.ts"));
+        }
         // A workload script elsewhere is user code, shown with its full path.
         assert_eq!(
             relative(root, "/tmp/bench.ts").as_deref(),
