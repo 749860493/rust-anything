@@ -91,6 +91,75 @@ fn block_balance(line: &str) -> i32 {
     balance
 }
 
+/// The byte offset of the `end` that closes a `do` opened on this line, or `None` when the
+/// line leaves its block open. A one-line `group :test do gem "rspec" end` groups only the
+/// code before its `end`, not a trailing statement or the lines that follow.
+fn inline_do_close(line: &str) -> Option<usize> {
+    let mut quote = None;
+    let mut chars = line.char_indices().peekable();
+    let mut balance = 0i32;
+    let mut seen_do = false;
+    let mut statement_start = true;
+    let mut in_loop = false;
+    while let Some((start, c)) = chars.next() {
+        if let Some(q) = quote {
+            if c == '\\' {
+                chars.next();
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '\'' | '"' => {
+                quote = Some(c);
+                continue;
+            }
+            '#' => break,
+            ';' | '(' => {
+                statement_start = true;
+                in_loop = false;
+                continue;
+            }
+            c if c.is_alphanumeric() || matches!(c, '_' | '?' | '!') => {
+                let mut end = start + c.len_utf8();
+                while let Some(&(next, ch)) = chars.peek() {
+                    if ch.is_alphanumeric() || matches!(ch, '_' | '?' | '!') {
+                        end = next + ch.len_utf8();
+                        chars.next();
+                    } else {
+                        break;
+                    }
+                }
+                let word = &line[start..end];
+                match word {
+                    "if" | "unless" | "case" | "begin" if statement_start => balance += 1,
+                    "while" | "until" if statement_start => {
+                        balance += 1;
+                        in_loop = true;
+                    }
+                    "do" if in_loop => in_loop = false,
+                    "do" => {
+                        balance += 1;
+                        seen_do = true;
+                    }
+                    "end" => {
+                        balance -= 1;
+                        if seen_do && balance == 0 {
+                            return Some(start);
+                        }
+                    }
+                    _ => {}
+                }
+                statement_start = matches!(word, "then" | "else" | "do" | "begin");
+                continue;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Whether the trailing options on a `gem` line assign it to a Bundler group (`group:`,
 /// `groups:`, `:group =>`, `:groups =>`) outside string literals and `#` comments.
 fn has_inline_group(rest: &str) -> bool {
@@ -326,40 +395,54 @@ fn gem_names(text: &str) -> (Vec<String>, Vec<String>) {
         }
         let events = brace_events(t);
         let group_line = t.starts_with("group ") || t.starts_with("group(");
+        let code = code_before_comment(t).trim_end();
         // The actual delimiter decides the frame: a group whose line carries a trailing
         // options hash and a `do` is a `do` group, and its balanced hash braces are
-        // ordinary frames that open and close on the same line.
-        let do_block = opens_a_block(code_before_comment(t).trim_end());
+        // ordinary frames that open and close on the same line. A block that closes on the
+        // same line leaves no frame open.
+        let do_block = opens_a_block(code) && block_balance(code) > 0;
         if t == "end" || t.starts_with("end ") {
             do_frames.pop();
         }
         if do_block {
             do_frames.push(group_line);
         }
+        let inline_end = if group_line && !do_block {
+            inline_do_close(code)
+        } else {
+            None
+        };
         // Walk the delimiters in source order: a `}` closes the active group before a
         // later `{` on the same line opens a new frame. The gems in each stretch of code
         // are read with the group context of that stretch, so a one-line group's body is
         // development-only while a statement after its `}` (`gem "rack"`) is a runtime
         // dependency, and a second group on the line keeps its own body in its frame.
+        let mut cuts: Vec<(usize, Option<char>)> = events
+            .iter()
+            .map(|&(pos, brace)| (pos, Some(brace)))
+            .collect();
+        if let Some(end) = inline_end {
+            cuts.push((end, None));
+            cuts.sort_by_key(|(pos, _)| *pos);
+        }
         let mut cursor = 0usize;
-        for (pos, brace) in &events {
-            let segment = &t[cursor..*pos];
-            add_segment_gems(
-                segment,
-                any_group(&do_frames, &brace_frames),
-                &mut deps,
-                &mut dev,
-            );
-            if *brace == '{' {
-                brace_frames.push(is_group_opener(segment, do_block));
-            } else {
-                brace_frames.pop();
+        for (pos, brace) in cuts {
+            let segment = &t[cursor..pos];
+            let in_group =
+                any_group(&do_frames, &brace_frames) || inline_end.is_some_and(|end| cursor < end);
+            add_segment_gems(segment, in_group, &mut deps, &mut dev);
+            match brace {
+                Some('{') => brace_frames.push(is_group_opener(segment, do_block)),
+                Some('}') => {
+                    brace_frames.pop();
+                }
+                _ => {}
             }
-            cursor = *pos + 1;
+            cursor = pos + usize::from(brace.is_some());
         }
         add_segment_gems(
             &t[cursor..],
-            any_group(&do_frames, &brace_frames),
+            any_group(&do_frames, &brace_frames) || inline_end.is_some_and(|end| cursor < end),
             &mut deps,
             &mut dev,
         );
@@ -1189,8 +1272,22 @@ fn namespace(
                 private_names.retain(|n| !public.contains(n));
             }
             "call" if is_module && bare_method(item, source) == Some("module_function") => {
+                let args = visibility_arguments(item);
                 // Exact symbols: `:soundex_str` must not also name `soundex`.
-                let named = visibility_names(&visibility_arguments(item), source);
+                let named = visibility_names(&args, source);
+                // `module_function def area ... end` defines and exports the method in one
+                // statement; the definition is the call's argument, not an earlier item in the
+                // module body.
+                for &arg in &args {
+                    if arg.kind() == "method" {
+                        define_singleton(
+                            &mut found,
+                            &mut hidden,
+                            method_fn(path, &receiver, arg, source, lines),
+                            false,
+                        );
+                    }
+                }
                 for m in &instance {
                     let name = m
                         .child_by_field_name("name")
@@ -1489,6 +1586,20 @@ gem "faraday", my_group: :test
     }
 
     #[test]
+    fn one_line_group_do_blocks_keep_their_gems_in_dev() {
+        let gemfile = r#"source "https://rubygems.org"
+group :test do gem "rspec" end
+group(:development) do |g| gem "rubocop" end
+group :test do gem "minitest" end; gem "rack"
+group :test do gem "ci_only" if ENV["CI"] end
+gem "puma"
+"#;
+        let (deps, dev) = gem_names(gemfile);
+        assert_eq!(deps, ["rack", "puma"]);
+        assert_eq!(dev, ["rspec", "rubocop", "minitest", "ci_only"]);
+    }
+
+    #[test]
     fn grouped_gems_in_brace_group_go_to_dev_deps() {
         let gemfile = r#"source "https://rubygems.org"
 group :test {
@@ -1638,6 +1749,22 @@ group :test {
         let fns = exports("lib/soundex.rb", src);
         let names: Vec<&str> = fns.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["soundex"]);
+    }
+
+    #[test]
+    fn module_function_with_an_inline_definition_exports_it() {
+        let src = r#"
+module Shapes
+  module_function def area(width, height)
+    width * height
+  end
+
+  module_function def perimeter(width, height) = width * 2 + height * 2
+end
+"#;
+        let fns = exports("lib/shapes.rb", src);
+        let names: Vec<&str> = fns.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["area", "perimeter"]);
     }
 
     #[test]
