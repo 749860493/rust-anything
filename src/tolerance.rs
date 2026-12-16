@@ -109,16 +109,27 @@ pub(crate) fn split_numbers(line: &str) -> (Vec<&str>, Vec<&str>) {
     let (mut numbers, mut text) = (Vec::new(), Vec::new());
     let (mut i, mut last) = (0, 0);
     while i < bytes.len() {
-        let starts = bytes[i].is_ascii_digit()
-            || (bytes[i] == b'-'
-                && bytes.get(i + 1).is_some_and(u8::is_ascii_digit)
-                && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric()));
+        let starts_digit = bytes[i].is_ascii_digit();
+        let starts_leading_dot = bytes[i] == b'.'
+            && bytes.get(i + 1).is_some_and(u8::is_ascii_digit)
+            && (i == 0
+                || !(bytes[i - 1].is_ascii_alphanumeric()
+                    || bytes[i - 1] == b'_'
+                    || bytes[i - 1] == b'.'));
+        let starts_signed = bytes[i] == b'-'
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+            && (bytes.get(i + 1).is_some_and(u8::is_ascii_digit)
+                || (bytes.get(i + 1) == Some(&b'.')
+                    && bytes.get(i + 2).is_some_and(u8::is_ascii_digit)));
+        let starts = starts_digit || starts_leading_dot || starts_signed;
         if !starts || (i > 0 && (bytes[i - 1].is_ascii_alphabetic() || bytes[i - 1] == b'_')) {
             i += 1;
             continue;
         }
         let start = i;
-        i += 1;
+        if bytes[i] == b'-' {
+            i += 1;
+        }
         while i < bytes.len() && bytes[i].is_ascii_digit() {
             i += 1;
         }
@@ -345,6 +356,16 @@ mod tests {
             "step-2 at 0.10000000000000002",
             t
         ));
+    }
+
+    #[test]
+    fn leading_dot_floats_within_tolerance() {
+        let t = 1e-9;
+        assert!(line_close("x=.12345", "x=.1234500000000004", t));
+        assert!(line_close("x=-.23456", "x=-.2345600000000001", t));
+        assert!(line_close("x=.5e2", "x=50.0000000001", t));
+        assert!(!line_close("x=.12345", "x=.12346", t));
+        assert!(!line_close("v1.2", "v1.3", t));
     }
 
     #[test]
