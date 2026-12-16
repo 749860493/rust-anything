@@ -274,11 +274,21 @@ pub(crate) fn driver_source_files(workspace: &Workspace, unit_files: &[String]) 
 
 // ---- risks and imports -----------------------------------------------------------------------
 
+/// The node's text with comments and whitespace removed, so a qualified name or member call
+/// stays recognizable when it is split over lines or has comments around its punctuation.
+fn compact_text(node: Node, source: &str) -> String {
+    syntax::text_without_comments(node, source)
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect()
+}
+
 fn regex_call(node: Node, source: &str) -> bool {
-    let callee = node
-        .child_by_field_name("function")
-        .map_or("", |f| text(f, source));
-    let callee = callee.strip_prefix("global::").unwrap_or(callee);
+    let Some(function) = node.child_by_field_name("function") else {
+        return false;
+    };
+    let callee = compact_text(function, source);
+    let callee = callee.strip_prefix("global::").unwrap_or(&callee);
     let callee = callee
         .strip_prefix("System.Text.RegularExpressions.")
         .unwrap_or(callee);
@@ -329,7 +339,8 @@ fn type_arguments(ty: Node) -> Vec<Node> {
 
 fn collection_type_argument<'t>(ty: Node<'t>, index: usize, source: &str) -> Option<Node<'t>> {
     let args = type_arguments(ty);
-    let name = strip_collection_namespace(text(ty, source));
+    let compact = compact_text(ty, source);
+    let name = strip_collection_namespace(&compact);
     if name.starts_with("Dictionary<") {
         args.get(index).copied()
     } else if name.starts_with("HashSet<") {
@@ -403,10 +414,6 @@ fn target_typed_creation_type_node<'t>(node: Node<'t>, source: &str) -> Option<N
         parent = ancestor.parent();
     }
     None
-}
-
-fn target_typed_creation_type<'a>(node: Node<'a>, source: &'a str) -> Option<&'a str> {
-    target_typed_creation_type_node(node, source).map(|ty| text(ty, source))
 }
 
 pub fn scan(source: &str) -> FileFacts {
@@ -492,9 +499,9 @@ pub fn scan(source: &str) -> FileFacts {
         "object_creation_expression" => {
             let ty = node
                 .child_by_field_name("type")
-                .map_or("", |t| text(t, source));
-            let plain = ty.trim();
-            let plain = plain.strip_prefix("global::").unwrap_or(plain);
+                .map(|t| compact_text(t, source))
+                .unwrap_or_default();
+            let plain = ty.strip_prefix("global::").unwrap_or(&ty);
             if plain
                 .strip_prefix("System.Text.RegularExpressions.")
                 .unwrap_or(plain)
@@ -507,12 +514,14 @@ pub fn scan(source: &str) -> FileFacts {
                 if let Some(risk) = pattern_risk(pattern, source) {
                     add(&mut facts, risk, node);
                 }
-            } else if unordered_collection_type(ty) {
+            } else if unordered_collection_type(&ty) {
                 add(&mut facts, Risk::UnorderedIteration, node);
             }
         }
         "implicit_object_creation_expression" => {
-            if target_typed_creation_type(node, source).is_some_and(unordered_collection_type) {
+            if target_typed_creation_type_node(node, source)
+                .is_some_and(|ty| unordered_collection_type(&compact_text(ty, source)))
+            {
                 add(&mut facts, Risk::UnorderedIteration, node);
             }
         }
@@ -529,8 +538,8 @@ pub fn scan(source: &str) -> FileFacts {
             }
             let callee = node
                 .child_by_field_name("function")
-                .map_or("", |f| text(f, source));
-            let method = callee.rsplit('.').next().unwrap_or(callee);
+                .map_or_else(String::new, |f| compact_text(f, source));
+            let method = callee.rsplit('.').next().unwrap_or(&callee);
             match method {
                 "Substring" | "IndexOf" | "LastIndexOf" | "Remove" | "Insert" | "PadLeft"
                 | "PadRight" => add(&mut facts, Risk::StringOffsets, node),
@@ -3861,6 +3870,58 @@ mod tests {
             resolve("Acme.Missing", &ws, &folders),
             crate::lang::Resolution::External(_)
         ));
+    }
+
+    #[test]
+    fn formatted_member_access_keeps_its_risks() {
+        let facts = scan(
+            r#"
+class Demo {
+    bool Check(string s, string p, object o) {
+        var re = new System.Text.RegularExpressions.
+            Regex(p);
+        var seen = new System.Collections.Generic.
+            HashSet<int>();
+        return System.Text.RegularExpressions
+            .Regex
+            /* why the line break */
+            .IsMatch(s, p)
+            && s
+                .Substring(1)
+                .Length > 0
+            && o
+                .GetType() != null;
+    }
+}
+"#,
+        );
+        assert_eq!(
+            facts.risks.get(&Risk::DynamicRegex).map(Vec::as_slice),
+            Some(&[4, 8][..]),
+            "{:?}",
+            facts.risks
+        );
+        assert_eq!(
+            facts
+                .risks
+                .get(&Risk::UnorderedIteration)
+                .map(Vec::as_slice),
+            Some(&[6][..]),
+            "{:?}",
+            facts.risks
+        );
+        assert_eq!(
+            facts.risks.get(&Risk::StringOffsets).map(Vec::as_slice),
+            Some(&[12][..]),
+            "{:?}",
+            facts.risks
+        );
+        assert_eq!(
+            facts.risks.get(&Risk::Reflection).map(Vec::as_slice),
+            Some(&[15][..]),
+            "{:?}",
+            facts.risks
+        );
     }
 
     #[test]
