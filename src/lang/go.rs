@@ -551,7 +551,14 @@ pub fn discover(root: &Path) -> Result<Workspace> {
             files.push((rel, kind));
         }
     }
-    if modules.is_empty() {
+    // A nested module owns its own files, but cannot own loose files outside it.
+    if modules.is_empty()
+        || files.iter().any(|(path, _)| {
+            !modules.iter().any(|module| {
+                module.dir.is_empty() || path.starts_with(&format!("{}/", module.dir))
+            })
+        })
+    {
         modules.push(Package {
             name: root
                 .file_name()
@@ -3526,6 +3533,33 @@ fn unquote_go_literal(raw: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loose_go_files_are_not_owned_by_a_nested_module() {
+        let root = std::env::temp_dir().join(format!(
+            "rust-anything-loose-go-module-{}",
+            std::process::id()
+        ));
+        let child = root.join("examples");
+        std::fs::create_dir_all(&child).unwrap();
+        std::fs::write(root.join("main.go"), "package main\nfunc main() {}\n").unwrap();
+        std::fs::write(child.join("go.mod"), "module example.com/samples\n").unwrap();
+        std::fs::write(child.join("demo.go"), "package samples\n").unwrap();
+        let workspace = discover(&root).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        let main = workspace
+            .files
+            .iter()
+            .find(|file| file.path == "main.go")
+            .unwrap();
+        let demo = workspace
+            .files
+            .iter()
+            .find(|file| file.path == "examples/demo.go")
+            .unwrap();
+        assert_eq!(workspace.packages[main.package].dir, "");
+        assert_eq!(workspace.packages[demo.package].name, "example.com/samples");
+    }
 
     #[test]
     fn target_probes_are_shared_and_retried_after_the_scope_ends() {
