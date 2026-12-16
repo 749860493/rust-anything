@@ -1781,7 +1781,7 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
     } else {
         host.split(':').next().unwrap_or(host)
     };
-    if !LOCAL_HOSTS.contains(&host) {
+    if !LOCAL_HOSTS.iter().any(|local| host.eq_ignore_ascii_case(local)) {
         return None;
     }
     let (body, body_base64) = if !form_parts.is_empty() {
@@ -3672,6 +3672,23 @@ binary = true
         assert!(parse_curl("curl ftp://localhost/file", here, here).is_none());
         assert!(parse_curl("curl --unknown x http://localhost/", here, here).is_none());
         assert!(parse_curl("curl http://localhost/ | jq .", here, here).is_none());
+    }
+
+    #[test]
+    fn curl_localhost_hostname_is_case_insensitive() {
+        let here = Path::new(".");
+        for hostname in ["localhost", "LOCALHOST", "LocalHost"] {
+            let request = parse_curl(
+                &format!("curl http://{hostname}:8080/health"),
+                here,
+                here,
+            );
+            assert!(
+                request.is_some(),
+                "expected localhost hostname to be accepted: {hostname}"
+            );
+            assert_eq!(request.unwrap().path, "/health");
+        }
     }
 
     #[test]
