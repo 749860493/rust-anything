@@ -167,6 +167,20 @@ fn wrappers_have_swapped_arguments_without_changing_the_real_dependency() {
 }
 
 #[test]
+fn qualified_test_attributes_are_skipped() {
+    let src = r#"
+#[tokio::test]
+async fn async_test() { let _ = 1 + 2; }
+#[tokio::test(flavor = "multi_thread")]
+async fn flavored() { let _ = 3 - 4; }
+fn production(x: i32) -> i32 { x + 1 }
+"#;
+    let changes = edits::plan(src, 64, &[]).unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].apply(src), src.replace("x + 1", "x - 1"));
+}
+
+#[test]
 fn string_contains_mutates_only_literal_character_or_string_patterns() {
     for needle in ["'@'", r#""abc""#, r#"r"🌿""#] {
         let src = format!(

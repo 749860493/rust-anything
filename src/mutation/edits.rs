@@ -139,7 +139,10 @@ fn possible_in_release(meta: &syn::Meta, wanted: bool) -> bool {
 
 fn tests(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|a| {
-        a.path().is_ident("test")
+        a.path()
+            .segments
+            .last()
+            .is_some_and(|segment| segment.ident == "test")
             || (a.path().is_ident("cfg")
                 && a.parse_args::<syn::Meta>()
                     .is_ok_and(|cfg| !possible_in_release(&cfg, true)))
