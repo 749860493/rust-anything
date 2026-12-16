@@ -337,12 +337,28 @@ fn requirements_from(
             .strip_prefix("--requirement")
             .or_else(|| line.strip_prefix("-r"))
         {
+            let rest = rest.trim_start_matches(['=', ' ', '\t']);
+            // Pip starts an inline comment only when whitespace precedes the hash.
             let included = rest
-                .trim_start_matches(['=', ' ', '\t'])
-                .split('#')
-                .next()
-                .unwrap_or("")
+                .match_indices('#')
+                .find(|(index, _)| *index == 0 || rest[..*index].ends_with(char::is_whitespace))
+                .map_or(rest, |(index, _)| &rest[..index])
                 .trim();
+            // Only send quoted paths through the shell lexer. Plain paths retain
+            // their original spelling, including Windows path separators.
+            let quoted;
+            let included = if let Some(quote @ ('\'' | '"')) = included.chars().next() {
+                quoted = crate::app::shell_split(included).ok();
+                if let Some([path]) = quoted.as_deref() {
+                    path
+                } else {
+                    // The command lexer rejects shell syntax even in some quoted
+                    // literals. Keep the simple quoted spelling for those filenames.
+                    included[1..].strip_suffix(quote).unwrap_or("")
+                }
+            } else {
+                included
+            };
             if !included.is_empty() && !Path::new(included).is_absolute() {
                 requirements_from(root_canon, &dir.join(included), out, seen);
             }
@@ -9425,5 +9441,59 @@ def nested_shadow() -> str:
         assert_eq!(row.params[0].ts_type, "int[]");
         assert_eq!(row.params[1].ts_type, "Record<string, int>");
         assert_eq!(row.returns, "int[]");
+    }
+
+    #[test]
+    fn follows_quoted_requirements_includes() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "rust-anything-python-quoted-include-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("requirements.txt");
+        std::fs::write(
+            &path,
+            concat!(
+                "-r \"local deps.txt\" # pins\n",
+                "--requirement='extra deps.txt'\n",
+                "-r \"more#deps.txt\"\t# additional pins\n",
+                "-r \"adjacent\"deps.txt\n",
+            ),
+        )
+        .unwrap();
+        std::fs::write(dir.join("local deps.txt"), "requests>=2.32\n").unwrap();
+        std::fs::write(dir.join("extra deps.txt"), "httpx>=0.25\n").unwrap();
+        std::fs::write(dir.join("more#deps.txt"), "click>=8\n").unwrap();
+        std::fs::write(dir.join("adjacentdeps.txt"), "rich>=13\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::io::Write;
+            writeln!(
+                std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(&path)
+                    .unwrap(),
+                r#"-r "escaped\"quote.txt""#
+            )
+            .unwrap();
+            std::fs::write(dir.join("escaped\"quote.txt"), "tox>=4\n").unwrap();
+        }
+        let mut deps = Vec::new();
+        requirements_from(
+            &dir.canonicalize().unwrap(),
+            &path,
+            &mut deps,
+            &mut BTreeSet::new(),
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+        let mut expected = vec!["requests", "httpx", "click", "rich"];
+        if cfg!(unix) {
+            expected.push("tox");
+        }
+        assert_eq!(deps, expected);
     }
 }
