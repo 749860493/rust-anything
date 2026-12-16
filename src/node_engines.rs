@@ -176,7 +176,10 @@ fn range(text: &str) -> Option<Vec<Bound>> {
     static SPACED: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let spaced = SPACED.get_or_init(|| regex::Regex::new(r"(>=|<=|~>|>|<|=|~|\^)\s+").unwrap());
     let text = spaced.replace_all(text.trim(), "$1");
-    if let Some((low, high)) = text.split_once(" - ") {
+    let mut words = text.split_whitespace();
+    if let (Some(low), Some("-"), Some(high), None) =
+        (words.next(), words.next(), words.next(), words.next())
+    {
         let (low, high) = (partial(low)?, partial(high)?);
         let mut bounds = vec![Bound::Ge(fill(&low))];
         match high.len() {
@@ -252,6 +255,12 @@ mod tests {
         assert_eq!(satisfies("v24.0.0", "lts/iron"), None);
         assert_eq!(satisfies("v24.0.0", "node"), None);
         assert_eq!(satisfies("not a version", "24"), None);
+    }
+
+    #[test]
+    fn hyphen_ranges_allow_extra_whitespace() {
+        assert_eq!(satisfies("v2.3.4", "1.2.3  -  2.3.4"), Some(true));
+        assert_eq!(satisfies("v2.3.4", "1.2.3\t-\t2.3.4"), Some(true));
     }
 
     #[test]
