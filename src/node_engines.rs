@@ -39,8 +39,8 @@ pub fn requirements(dir: &Path) -> Vec<Requirement> {
     found
 }
 
-fn engines_node(text: &str) -> Option<String> {
-    let package: Value = serde_json::from_str(text).ok()?;
+pub(crate) fn engines_node(text: &str) -> Option<String> {
+    let package: Value = serde_json::from_str(crate::lang::without_bom(text)).ok()?;
     Some(package["engines"]["node"].as_str()?.trim().to_string())
 }
 
