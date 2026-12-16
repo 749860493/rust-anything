@@ -201,7 +201,7 @@ pub(crate) fn write(path: &Path) -> Result<()> {
     ensure!(input.len() as u64 <= LIMIT, "gate JSON exceeds 8 MiB");
 
     // Validate the entire report before emitting even a partial test suite.
-    let checks = checks(&input)?;
+    let checks = checks(rust_anything::lang::without_bom(&input))?;
     let failures = checks.iter().filter(|c| !c.passed).count();
     let mut out = std::io::stdout().lock();
     writeln!(out, r#"<?xml version="1.0" encoding="UTF-8"?>"#)?;

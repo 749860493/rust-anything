@@ -52,6 +52,16 @@ fn convert(input: &str) -> Output {
 }
 
 #[test]
+fn accepts_a_gate_report_saved_with_a_utf8_bom() {
+    let input = report(&["lifted"], &[]).to_string();
+    let plain = convert(&input);
+    assert!(plain.status.success());
+    let marked = convert(&format!("\u{feff}{input}"));
+    assert!(marked.status.success(), "{:?}", marked.stderr);
+    assert_eq!(marked.stdout, plain.stdout);
+}
+
+#[test]
 fn reports_failure_by_name_without_replaying_or_leaking_details() {
     let value = report(
         &[PORT, &["recording", "api", "behavior"]].concat(),
