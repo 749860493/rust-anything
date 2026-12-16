@@ -287,6 +287,15 @@ fn manifest_entries(root: &Path, lang: Lang) -> Vec<EntryPoint> {
     out
 }
 
+/// The first match that starts in real code, not inside a comment or string literal.
+fn match_in_code<'a>(re: &Regex, text: &'a str, code: &str) -> Option<regex::Match<'a>> {
+    re.find_iter(text).find(|m| {
+        let matched = &text[m.start()..m.end()];
+        let at = m.start() + matched.len() - matched.trim_start().len();
+        code.as_bytes().get(at) == text.as_bytes().get(at) || (at == 0 && text.starts_with("#!"))
+    })
+}
+
 /// Entry points found in the code: a `main`, or a server starting.
 fn code_entries(root: &Path, report: &Report) -> Vec<EntryPoint> {
     let server = Regex::new(SERVER).expect("valid regex");
@@ -302,18 +311,22 @@ fn code_entries(root: &Path, report: &Report) -> Vec<EntryPoint> {
     let mut out = Vec::new();
     for file in files {
         let text = read(root, file);
+        // Blank comments and string contents while keeping byte offsets and line breaks, then
+        // reject a regex match that starts in a blanked region. The raw text still supplies the
+        // match, so patterns that name a string literal (`if __name__ == "__main__"`) still work.
+        let code = crate::lang::effects::blank(report.language, &text);
         let line_of = |at: usize| text[..at].matches('\n').count() + 1;
-        if report.language == Lang::Go && !text.contains("package main") {
+        if report.language == Lang::Go && !code.contains("package main") {
             continue;
         }
-        if let Some(m) = server.find(&text) {
+        if let Some(m) = match_in_code(&server, &text, &code) {
             out.push(EntryPoint {
                 kind: "server",
                 path: file.clone(),
                 name: None,
                 evidence: format!("`{}` at {file}:{}", m.as_str().trim(), line_of(m.start())),
             });
-        } else if let Some(m) = main.as_ref().and_then(|re| re.find(&text)) {
+        } else if let Some(m) = main.as_ref().and_then(|re| match_in_code(re, &text, &code)) {
             out.push(EntryPoint {
                 kind: "cli",
                 path: file.clone(),
@@ -905,6 +918,28 @@ mod tests {
         let found: Vec<String> = declared(&dir, Lang::Kotlin).into_iter().collect();
         assert_eq!(found, ["com.google.code.gson:gson"]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn words_in_comments_and_strings_are_not_entry_points() {
+        let dir = repo(&[
+            ("package.json", r#"{"name":"demo"}"#),
+            (
+                "src/index.ts",
+                "// app.listen(3000)\nexport const note = \"http.createServer(() => {})\"\nexport const value = 1\n",
+            ),
+        ]);
+        let report = crate::analyze::analyze(&dir).unwrap();
+        let plan = whole_app(&dir, &report);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(plan.shape, "library", "{:?}", plan.entry_points);
+        assert!(
+            plan.entry_points
+                .iter()
+                .all(|e| e.kind != "server" && e.kind != "cli"),
+            "{:?}",
+            plan.entry_points
+        );
     }
 
     #[test]
