@@ -811,6 +811,7 @@ pub(crate) fn read_request<S: TimedRead + Write>(stream: &mut S) -> Result<Incom
     );
     let mut fields = BTreeMap::<String, (&str, String)>::new();
     let mut framing = BTreeMap::new();
+    let mut content_lengths = Vec::new();
     let mut nominated = BTreeSet::new();
     for line in lines {
         let Some((k, v)) = line.split_once(':') else {
@@ -823,7 +824,8 @@ pub(crate) fn read_request<S: TimedRead + Write>(stream: &mut S) -> Result<Incom
                 nominated.extend(v.split(',').map(|name| name.trim().to_ascii_lowercase()))
             }
             "keep-alive" => continue,
-            "transfer-encoding" | "content-length" | "expect" => {
+            "content-length" => content_lengths.push(v.to_string()),
+            "transfer-encoding" | "expect" => {
                 framing.insert(lower, v);
             }
             _ => {
@@ -865,8 +867,20 @@ pub(crate) fn read_request<S: TimedRead + Write>(stream: &mut S) -> Result<Incom
         .is_some_and(|t| t.to_ascii_lowercase().contains("chunked"));
     let body = if chunked {
         Some(read_chunked(stream, rest, None)?)
-    } else if let Some(len) = framing.get("content-length") {
-        let len: usize = len.parse().context("invalid Content-Length")?;
+    } else if !content_lengths.is_empty() {
+        let parse = |value: &str| -> Result<usize> {
+            let value = value.trim();
+            ensure!(
+                !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()),
+                "invalid Content-Length"
+            );
+            value.parse().context("invalid Content-Length")
+        };
+        let mut values = content_lengths.iter().flat_map(|value| value.split(','));
+        let len = parse(values.next().unwrap_or_default())?;
+        for other in values {
+            ensure!(parse(other)? == len, "conflicting Content-Length headers");
+        }
         let mut rest = rest;
         fill(stream, &mut rest, len, None)?;
         rest.truncate(len);
@@ -3902,6 +3916,21 @@ binary = true
         assert!(response("Content-Length: 3\r\nContent-Length: 4").is_err());
         let matching = response("Content-Length: 3\r\nContent-Length: 03").unwrap();
         assert_eq!(matching.body, b"abc");
+    }
+
+    #[test]
+    fn request_fixed_body_rejects_malformed_lengths_and_accepts_equal_duplicates() {
+        let request = |lengths: &str| {
+            let msg = format!("POST /x HTTP/1.1\r\n{lengths}\r\n\r\nabc trailing");
+            read_request(&mut client(msg.as_bytes())).map(|r| r.req.body)
+        };
+        assert!(request("Content-Length: invalid").is_err());
+        assert!(request("Content-Length: +3").is_err());
+        assert!(request("Content-Length: 3\r\nContent-Length: 4").is_err());
+        let matching = request("Content-Length: 3\r\nContent-Length: 03").unwrap();
+        assert_eq!(matching.as_deref(), Some("abc"));
+        let listed = request("Content-Length: 3, 3").unwrap();
+        assert_eq!(listed.as_deref(), Some("abc"));
     }
 
     #[test]
