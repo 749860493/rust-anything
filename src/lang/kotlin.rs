@@ -426,7 +426,12 @@ fn kotlin_to_ts_inner(t: &str, in_param: bool) -> Result<String, String> {
         _ => (t, Vec::new()),
     };
     let qualified = head.trim();
-    let head = qualified.rsplit('.').next().unwrap_or(qualified);
+    let head = qualified.rsplit('.').next().unwrap_or(qualified).trim();
+    if let Some(packages) = kotlin_type_packages(head)
+        && !in_kotlin_type_package(qualified, packages)
+    {
+        return Err(super::uses_class(head));
+    }
     let arg = |i: usize| -> Result<String, String> {
         args.get(i).map_or_else(
             || Err(format!("raw `{head}`")),
@@ -541,7 +546,13 @@ fn kotlin_to_java_inner(t: &str, in_param: bool) -> Option<String> {
         Some(i) if t.ends_with('>') => (&t[..i], split_top(&t[i + 1..t.len() - 1])),
         _ => (t, Vec::new()),
     };
-    let head = head.trim().rsplit('.').next().unwrap_or(head);
+    let qualified = head.trim();
+    let head = qualified.rsplit('.').next().unwrap_or(qualified).trim();
+    if let Some(packages) = kotlin_type_packages(head)
+        && !in_kotlin_type_package(qualified, packages)
+    {
+        return None;
+    }
     let arg = |i: usize| -> Option<String> {
         args.get(i)
             .and_then(|a| kotlin_to_java_inner(a, in_param))
@@ -585,6 +596,50 @@ fn kotlin_to_java_inner(t: &str, in_param: bool) -> Option<String> {
     })
 }
 
+/// Packages that Kotlin or its JVM type mappings use for types carried as JSON values.
+/// Refused types are deliberately absent so their more specific reasons remain unchanged.
+fn kotlin_type_packages(head: &str) -> Option<&'static [&'static [&'static str]]> {
+    const KOTLIN: &[&[&str]] = &[&["kotlin"]];
+    const KOTLIN_OR_JAVA_LANG: &[&[&str]] = &[&["kotlin"], &["java", "lang"]];
+    const COLLECTIONS: &[&[&str]] = &[&["kotlin", "collections"]];
+    const COLLECTIONS_OR_JAVA_LANG: &[&[&str]] = &[&["kotlin", "collections"], &["java", "lang"]];
+    const COLLECTIONS_OR_JAVA_UTIL: &[&[&str]] = &[&["kotlin", "collections"], &["java", "util"]];
+
+    match head {
+        "String" | "CharSequence" | "Long" | "Short" | "Byte" | "Float" | "Double" | "Boolean" => {
+            Some(KOTLIN_OR_JAVA_LANG)
+        }
+        "Int" | "Unit" | "Nothing" | "Array" | "IntArray" | "LongArray" | "DoubleArray"
+        | "BooleanArray" => Some(KOTLIN),
+        "MutableList" | "MutableMap" => Some(COLLECTIONS),
+        "Iterable" => Some(COLLECTIONS_OR_JAVA_LANG),
+        "List" | "Collection" | "Map" | "ArrayList" | "LinkedHashSet" | "LinkedHashMap"
+        | "HashMap" => Some(COLLECTIONS_OR_JAVA_UTIL),
+        _ => None,
+    }
+}
+
+/// Accept an unqualified name, or compare every package segment after trimming edge trivia.
+/// A backticked segment (`` `kotlin` ``) names the same package as the plain identifier.
+fn in_kotlin_type_package(qualified: &str, packages: &'static [&'static [&'static str]]) -> bool {
+    qualified.rsplit_once('.').is_none_or(|(prefix, _)| {
+        packages.iter().any(|package| {
+            prefix
+                .split('.')
+                .map(package_segment)
+                .eq(package.iter().copied())
+        })
+    })
+}
+
+/// One package segment without edge trivia or its Kotlin backtick escape.
+fn package_segment(s: &str) -> &str {
+    let s = s.trim();
+    s.strip_prefix('`')
+        .and_then(|inner| inner.strip_suffix('`'))
+        .unwrap_or(s)
+}
+
 fn package_name_in(root: Node<'_>, source: &str) -> Option<String> {
     let header = named_children(root)
         .into_iter()
@@ -626,12 +681,37 @@ fn modifier_words(mods: &str) -> impl Iterator<Item = &str> {
     .filter(|w| !w.is_empty())
 }
 
+/// The text of `node` with each comment node inside it replaced by a space, so
+/// `kotlin/* note */.String` reads as `kotlin .String`. A line comment's node ends before its
+/// line break, so the break stays and the comment cannot swallow the next line; string
+/// contents are never comments in the tree, so they are kept as written.
+fn without_comments(node: Node<'_>, source: &str) -> String {
+    let mut comments = Vec::new();
+    syntax::walk(node, |c| {
+        if matches!(c.kind(), "line_comment" | "block_comment") {
+            comments.push(c.byte_range());
+        }
+    });
+    let mut out = String::new();
+    let mut at = node.start_byte();
+    for span in comments {
+        if span.start < at {
+            continue;
+        }
+        out.push_str(&source[at..span.start]);
+        out.push(' ');
+        at = span.end;
+    }
+    out.push_str(&source[at..node.end_byte()]);
+    out
+}
+
 fn type_text(node: Node<'_>, source: &str) -> String {
     // Collapse whitespace runs while keeping spaces between words (`out T`, `in T`, `->`),
     // dropping spaces next to punctuation (`<`, `>`, `,`, `.`, `?`, `[`, `]`, `(`, `)`).
     let mut out = String::new();
     let mut pending_space = false;
-    for ch in text(node, source).chars() {
+    for ch in without_comments(node, source).chars() {
         if ch.is_whitespace() {
             pending_space = !out.is_empty();
             continue;
@@ -2549,6 +2629,81 @@ fun writtenTop(value: demo.Thing): demo.Thing = value
     }
 
     #[test]
+    fn package_qualified_written_builtin_spellings_bridge_only_from_builtin_packages() {
+        let written = exports(
+            "src/demo/Names.kt",
+            r#"fun projectName(): com.acme.String? = null
+fun kotlinName(): kotlin.String? = null
+fun plainName(): String? = null
+"#,
+        );
+        let find = |name: &str| written.iter().find(|f| f.name == name).unwrap();
+        assert_eq!(
+            find("projectName").blocker.as_deref(),
+            Some("uses the class `String`")
+        );
+        for name in ["kotlinName", "plainName"] {
+            let export = find(name);
+            assert_eq!(export.blocker, None, "{name}: {written:?}");
+            assert_eq!(export.returns, "string | undefined", "{name}");
+            assert_eq!(export.native_return.as_deref(), Some("String"), "{name}");
+        }
+    }
+
+    #[test]
+    fn commented_qualified_builtin_types_keep_their_packages() {
+        let written = exports(
+            "src/demo/Names.kt",
+            "fun lineNote(x: java// note\n.lang.String): kotlin/* a /* nested */ note */.String = x\n\
+             fun listNote(x: kotlin.collections/* note */.List<String>): Int = 0\n\
+             fun project(x: com// note\n.acme.String): Int = 0\n\
+             fun blockProject(x: com/* note */.acme.String): Int = 0\n\
+             fun hiddenProject(x: com.acme/* kotlin */.String): Int = 0\n",
+        );
+        let find = |name: &str| written.iter().find(|f| f.name == name).unwrap();
+        let note = find("lineNote");
+        assert_eq!(note.blocker, None, "{written:?}");
+        assert_eq!(note.returns, "string");
+        assert_eq!(note.native_return.as_deref(), Some("String"));
+        assert_eq!(find("listNote").blocker, None, "{written:?}");
+        for name in ["project", "blockProject", "hiddenProject"] {
+            assert_eq!(
+                find(name).blocker.as_deref(),
+                Some("uses the class `String`"),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn package_qualified_alias_targets_bridge_only_from_builtin_packages() {
+        let project_alias = exports(
+            "src/demo/ProjectName.kt",
+            "typealias Name = com.acme.String\nfun name(): Name = error(\"missing\")\n",
+        );
+        let widget_alias = exports(
+            "src/demo/WidgetName.kt",
+            "typealias Name = com.acme.Widget\nfun name(): Name = error(\"missing\")\n",
+        );
+        assert_eq!(
+            project_alias[0].blocker.as_deref(),
+            Some("type alias `Name` resolves to `com.acme.String`: uses the class `String`")
+        );
+        assert_eq!(
+            widget_alias[0].blocker.as_deref(),
+            Some("type alias `Name` resolves to `com.acme.Widget`: uses the class `Widget`")
+        );
+
+        let builtin_alias = exports(
+            "src/demo/BuiltinName.kt",
+            "typealias Name = kotlin.String\nfun name(): Name = \"ok\"\n",
+        );
+        assert_eq!(builtin_alias[0].blocker, None, "{builtin_alias:?}");
+        assert_eq!(builtin_alias[0].returns, "string");
+        assert_eq!(builtin_alias[0].native_return.as_deref(), Some("String"));
+    }
+
+    #[test]
     fn omitted_return_does_not_resolve_a_unit_alias() {
         let source = "typealias Unit = Int\n\n\
                       fun implicit() {}\n\
@@ -2970,6 +3125,130 @@ fun target(n: UInt, x: Widget): Int = 0
     }
 
     #[test]
+    fn qualified_project_types_do_not_map_as_kotlin_or_jdk_types() {
+        let actual = [
+            "com.acme.String",
+            "com.acme.List<String>",
+            "com.acme.Map<String, Int>",
+        ]
+        .map(kotlin_to_ts);
+        let expected = ["String", "List", "Map"].map(|name| Err(super::super::uses_class(name)));
+        assert_eq!(actual, expected);
+
+        for ty in [
+            "com.acme.String",
+            "com.acme.List<String>",
+            "com.acme.Map<String, Int>",
+            "java.lang.Int",
+            "com.acme.Long",
+        ] {
+            assert_eq!(kotlin_to_java(ty), None, "{ty}");
+        }
+        for (ty, class) in [("java.lang.Int", "Int"), ("com.acme.Long", "Long")] {
+            assert_eq!(
+                kotlin_to_ts(ty),
+                Err(super::super::uses_class(class)),
+                "{ty}"
+            );
+        }
+    }
+
+    #[test]
+    fn qualified_kotlin_and_jdk_types_map_in_their_packages() {
+        for (ty, expected) in [
+            ("kotlin.String", "string"),
+            ("kotlin.collections.List<kotlin.String>", "string[]"),
+            ("java.util.ArrayList<String>", "string[]"),
+            ("kotlin.collections.Map<String, Int>", "Record<string, int>"),
+            ("kotlin.String?", "string | undefined"),
+            ("java.lang.Long", "int"),
+            ("java.lang.Boolean", "boolean"),
+            ("String", "string"),
+            ("List<String>", "string[]"),
+            ("Map<String, Int>", "Record<string, int>"),
+        ] {
+            assert_eq!(kotlin_to_ts(ty).unwrap(), expected, "{ty}");
+        }
+    }
+
+    #[test]
+    fn mutable_and_iterable_types_map_only_from_their_packages() {
+        for (ty, ts, java) in [
+            (
+                "kotlin.collections.MutableList<String>",
+                "string[]",
+                "List<String>",
+            ),
+            (
+                "kotlin.collections.MutableMap<String, Int>",
+                "Record<string, int>",
+                "Map<String, Integer>",
+            ),
+            (
+                "kotlin.collections.Iterable<String>",
+                "string[]",
+                "List<String>",
+            ),
+            ("java.lang.Iterable<String>", "string[]", "List<String>"),
+        ] {
+            assert_eq!(kotlin_to_ts(ty).unwrap(), ts, "{ty}");
+            assert_eq!(kotlin_to_java(ty).unwrap(), java, "{ty}");
+        }
+        for (ty, class) in [
+            ("java.util.MutableList<String>", "MutableList"),
+            ("com.acme.MutableMap<String, Int>", "MutableMap"),
+            ("java.util.Iterable<String>", "Iterable"),
+            ("com.acme.Iterable<String>", "Iterable"),
+        ] {
+            assert_eq!(
+                kotlin_to_ts(ty).unwrap_err(),
+                super::super::uses_class(class),
+                "{ty}"
+            );
+            assert_eq!(kotlin_to_java(ty), None, "{ty}");
+        }
+    }
+
+    #[test]
+    fn qualified_type_mapping_handles_adversarial_spelling() {
+        for (ty, class) in [
+            ("com . acme . String", "String"),
+            ("com.acme.List<kotlin.String>", "List"),
+            ("kotlin.collections.List<com.acme.String>", "String"),
+            ("com.acme.String?", "String"),
+            ("com.acme.String[]", "String"),
+            ("kotlin.Array<com.acme.String>", "String"),
+            ("java.util.Map<java.lang.String, com.acme.Int>", "Int"),
+            ("`com`.acme.String", "String"),
+        ] {
+            assert_eq!(
+                kotlin_to_ts(ty).unwrap_err(),
+                super::super::uses_class(class),
+                "{ty}"
+            );
+        }
+        for ty in [
+            "`kotlin`.String",
+            "`kotlin` . String",
+            "`kotlin`.`collections`.List<String>",
+        ] {
+            let plain = ty.replace('`', "");
+            assert!(kotlin_to_ts(ty).is_ok(), "{ty}");
+            assert_eq!(kotlin_to_ts(ty), kotlin_to_ts(&plain), "{ty}");
+            assert_eq!(kotlin_to_java(ty), kotlin_to_java(&plain), "{ty}");
+        }
+        assert_eq!(kotlin_to_java("`com`.acme.String"), None);
+        assert_eq!(
+            kotlin_to_ts("kotlin . String?").unwrap(),
+            "string | undefined"
+        );
+        assert_eq!(
+            kotlin_to_ts("kotlin . collections . Map< kotlin . String , kotlin . Int >").unwrap(),
+            "Record<string, int>"
+        );
+    }
+
+    #[test]
     fn maps_java_types() {
         assert_eq!(kotlin_to_java("Int").unwrap(), "int");
         assert_eq!(kotlin_to_java("String?").unwrap(), "String");
@@ -2995,6 +3274,26 @@ fun target(n: UInt, x: Widget): Int = 0
             "LinkedHashSet<String>"
         );
         assert!(kotlin_to_java("HashSet<String>").is_none());
+
+        for (qualified, base) in [("java.lang.Long", "Long"), ("java.lang.Boolean", "Boolean")] {
+            assert_eq!(kotlin_to_ts(qualified), kotlin_to_ts(base), "{qualified}");
+            assert_eq!(
+                kotlin_to_java(qualified),
+                kotlin_to_java(base),
+                "{qualified}"
+            );
+        }
+        for (ty, expected) in [
+            ("java.util.ArrayList<String>", "ArrayList<String>"),
+            (
+                "kotlin.collections.Map<String, Int>",
+                "Map<String, Integer>",
+            ),
+            ("java.lang.String", "String"),
+        ] {
+            assert_eq!(kotlin_to_java(ty).as_deref(), Some(expected), "{ty}");
+        }
+        assert_eq!(kotlin_to_java("kotlin.String?"), kotlin_to_java("String?"));
     }
 
     #[test]
