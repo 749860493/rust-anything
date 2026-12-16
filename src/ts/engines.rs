@@ -61,11 +61,15 @@ pub fn wanted(root: &Path) -> Vec<Wanted> {
     }
     if let Ok(text) = std::fs::read_to_string(root.join(".tool-versions")) {
         for line in text.lines() {
-            let mut words = line.split_whitespace();
-            if matches!(words.next(), Some("nodejs" | "node"))
-                && let Some(version) = words.next()
-            {
-                add("`.tool-versions`", version);
+            let mut words = line.split('#').next().unwrap_or("").split_whitespace();
+            if matches!(words.next(), Some("nodejs" | "node")) {
+                let versions: Vec<_> = words.collect();
+                if versions.is_empty() {
+                    continue;
+                }
+                if !versions.contains(&"system") {
+                    add("`.tool-versions`", &versions.join(" || "));
+                }
                 break;
             }
         }
@@ -274,6 +278,32 @@ mod tests {
         assert_eq!(holds("v24.1.0", "v24.1.0"), Some(true));
         assert_eq!(holds("v24.1.1", "24.1.0"), Some(false));
         assert_eq!(holds("v24.1.0", "banana"), None);
+    }
+
+    #[test]
+    fn respects_tool_versions_fallbacks() {
+        let root =
+            std::env::temp_dir().join(format!("ra-node-asdf-fallbacks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let versions = root.join(".tool-versions");
+        std::fs::write(&versions, "nodejs 22.1.0 24.1.0 # no system fallback\n").unwrap();
+        let primary = mismatches(&root, "v22.1.0");
+        let fallback = mismatches(&root, "v24.1.0");
+        let mismatch = mismatches(&root, "v20.1.0");
+
+        std::fs::write(&versions, "nodejs 22.1.0 system\n").unwrap();
+        let system = mismatches(&root, "v20.1.0");
+        std::fs::write(root.join(".node-version"), "22.1.0").unwrap();
+        let independent = mismatches(&root, "v20.1.0");
+        std::fs::remove_dir_all(&root).unwrap();
+
+        assert!(primary.is_empty(), "{primary:?}");
+        assert!(fallback.is_empty(), "{fallback:?}");
+        assert_eq!(mismatch.len(), 1, "{mismatch:?}");
+        assert!(mismatch[0].contains("`22.1.0 || 24.1.0`"), "{mismatch:?}");
+        assert!(system.is_empty(), "{system:?}");
+        assert_eq!(independent.len(), 1, "{independent:?}");
     }
 
     #[test]
