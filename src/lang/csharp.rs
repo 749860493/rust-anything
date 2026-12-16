@@ -341,6 +341,7 @@ fn regex_call(node: Node, source: &str) -> bool {
 fn pattern_risk(pattern: Option<Node>, source: &str) -> Option<Risk> {
     let literal = match pattern.map(|p| (p.kind(), text(p, source))) {
         Some(("string_literal", p)) => p.trim_matches('"').replace("\\\\", "\\"),
+        Some(("raw_string_literal", p)) => p.trim_matches('"').into(),
         Some(("verbatim_string_literal", p)) => p.trim_start_matches('@').trim_matches('"').into(),
         _ => return Some(Risk::DynamicRegex),
     };
@@ -2222,6 +2223,15 @@ fn exports_in(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn raw_regex_is_static() {
+        let f = scan(
+            r####"using System.Text.RegularExpressions; class A {bool F(string s)=>Regex.IsMatch(s,"""[a-z]+""");}"####,
+        );
+        assert_eq!(f.parse_errors, 0);
+        assert!(!f.risks.contains_key(&Risk::DynamicRegex));
+    }
+
     use super::*;
 
     #[test]

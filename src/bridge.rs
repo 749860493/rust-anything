@@ -3040,7 +3040,7 @@ fn bridge_selected(opts: &Options, batch_flag: &str, function: Option<&str>) -> 
             } else if lang == crate::lang::Lang::Go {
                 (go_exports.remove(file).unwrap_or_default(), Vec::new())
             } else {
-                crate::lang::exports(lang, file, &text)
+                crate::lang::project_exports(&root, lang, file, &text)
             };
             if lang == crate::lang::Lang::Php {
                 php_functions.extend(functions);

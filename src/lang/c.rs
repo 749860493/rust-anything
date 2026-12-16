@@ -598,12 +598,6 @@ fn collect_typedefs_in(root: Node, source: &str, out: &mut HashMap<String, Strin
         if node.kind() != "type_definition" {
             return;
         }
-        let Some(declarator) = node.child_by_field_name("declarator") else {
-            return;
-        };
-        if declarator.kind() != "type_identifier" {
-            return;
-        }
         let Some(ty) = node.child_by_field_name("type") else {
             return;
         };
@@ -615,7 +609,12 @@ fn collect_typedefs_in(root: Node, source: &str, out: &mut HashMap<String, Strin
                 .join(" "),
             _ => return,
         };
-        out.insert(text(declarator, source).to_string(), underlying);
+        let mut cursor = node.walk();
+        for decl in node.children_by_field_name("declarator", &mut cursor) {
+            if decl.kind() == "type_identifier" {
+                out.insert(text(decl, source).to_string(), underlying.clone());
+            }
+        }
     });
 }
 
@@ -1791,6 +1790,15 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
                 }
                 let base = base_type(p, source);
                 let (c_type, param_name) = match p.child_by_field_name("declarator") {
+                    Some(d)
+                        if d.kind() == "array_declarator"
+                            && d.child_by_field_name("size").is_none()
+                            && d.child_by_field_name("declarator")
+                                .is_some_and(|n| n.kind() == "identifier")
+                            && matches!(base.as_str(), "const char" | "char const" | "char") =>
+                    {
+                        (format!("{base}*"), declarator_name(d, source))
+                    }
                     Some(d) => declared(d, &base, source),
                     None => (base.clone(), None),
                 };
@@ -2061,6 +2069,17 @@ pub fn defines_main(source: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scalar_aliases_and_adjusted_char_arrays() {
+        let mut defs = HashMap::new();
+        collect_typedefs("typedef unsigned int Count, *Pointer, Size;", &mut defs);
+        assert_eq!(defs["Size"], "unsigned int");
+        assert!(!defs.contains_key("Pointer"));
+        let f = exports("demo.c", "int first(const char text[]) {return text[0];}");
+        assert_eq!(f[0].params[0].ts_type, "string");
+        assert!(f[0].blocker.is_none());
+    }
 
     #[test]
     fn a_volatile_byte_buffer_is_still_a_buffer() {

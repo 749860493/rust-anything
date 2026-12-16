@@ -145,6 +145,29 @@ fn read_package(root: &Path, dir: &str) -> Package {
                     .filter_map(requirement_name),
             );
         }
+        if doc
+            .get("project")
+            .and_then(|p| p.get("dynamic"))
+            .and_then(|d| d.as_array())
+            .is_some_and(|items| items.iter().any(|i| i.as_str() == Some("dependencies")))
+            && let Some(file) = doc
+                .get("tool")
+                .and_then(|t| t.get("setuptools"))
+                .and_then(|s| s.get("dynamic"))
+                .and_then(|d| d.get("dependencies"))
+                .and_then(|d| d.get("file"))
+            && let Ok(canon) = root.canonicalize()
+        {
+            let mut seen = BTreeSet::new();
+            let paths = file.as_str().into_iter().chain(
+                file.as_array()
+                    .into_iter()
+                    .flat_map(|a| a.iter().filter_map(|v| v.as_str())),
+            );
+            for path in paths.filter(|p| !Path::new(p).is_absolute()) {
+                requirements_from(&canon, &root.join(dir).join(path), &mut deps, &mut seen);
+            }
+        }
         if let Some(t) = doc
             .get("tool")
             .and_then(|t| t.get("poetry"))
@@ -3970,6 +3993,13 @@ pub(crate) fn dunder_all(root: Node, source: &str) -> Option<Vec<String>> {
 }
 
 fn plain_string_literal(item: Node, source: &str) -> Option<String> {
+    if item.kind() == "concatenated_string" {
+        return named_children(item)
+            .into_iter()
+            .filter(|n| n.kind() != "comment")
+            .map(|n| plain_string_literal(n, source))
+            .collect::<Option<String>>();
+    }
     if item.kind() != "string" {
         return None;
     }
@@ -3997,7 +4027,7 @@ fn string_literals(node: Node, source: &str) -> Option<Vec<String>> {
     for item in named_children(node) {
         match item.kind() {
             "comment" => {}
-            "string" => out.push(plain_string_literal(item, source)?),
+            "string" | "concatenated_string" => out.push(plain_string_literal(item, source)?),
             _ => return None,
         }
     }
@@ -5029,7 +5059,28 @@ fn split_top(text: &str, sep: char) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn adjacent_all_literals_form_one_name() {
+        let (f, _) = exports(
+            "api.py",
+            "__all__=['keep' '_me']\ndef keep_me(): pass\ndef extra(): pass\n",
+        );
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].name, "keep_me");
+    }
+
     use super::*;
+
+    #[test]
+    fn dynamic_setuptools_files() {
+        let root = crate::app::temp_dir("setuptools").unwrap();
+        std::fs::write(root.join("deps.txt"), "Flask==3.1.3\n").unwrap();
+        for value in ["'deps.txt'", "['deps.txt', 'deps.txt']"] {
+            std::fs::write(root.join("pyproject.toml"),format!("[project]\ndynamic=['dependencies']\n[tool.setuptools.dynamic]\ndependencies={{file={value}}}")).unwrap();
+            assert_eq!(read_package(&root, "").deps, ["flask"]);
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn same_file_aliases_substitute_and_name_refusals() {

@@ -160,6 +160,17 @@ fn inline_do_close(line: &str) -> Option<usize> {
     None
 }
 
+fn runtime_group(line: &str) -> bool {
+    static RUNTIME: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let pattern = RUNTIME.get_or_init(|| {
+        regex::Regex::new(
+            r#"^group[\s(]+(?::(?:production|default)\b|['"](?:production|default)['"])"#,
+        )
+        .unwrap()
+    });
+    pattern.is_match(line.trim_start())
+}
+
 /// Whether the trailing options on a `gem` line assign it to a Bundler group (`group:`,
 /// `groups:`, `:group =>`, `:groups =>`) outside string literals and `#` comments.
 fn has_inline_group(rest: &str) -> bool {
@@ -376,6 +387,12 @@ fn any_group(do_frames: &[bool], brace_frames: &[bool]) -> bool {
 /// dependency. A group written with braces ends at its matching `}` instead.
 fn gem_names(text: &str) -> (Vec<String>, Vec<String>) {
     let text = super::without_bom(text);
+    // Join only a bare gem call before its first argument, preserving group scope.
+    static GEM_START: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let joined = GEM_START
+        .get_or_init(|| regex::Regex::new(r"(?m)^[ \t]*gem[ \t]*\(\s*\n\s*").unwrap())
+        .replace_all(text, "gem(");
+    let text = joined.as_ref();
     let (mut deps, mut dev) = (Vec::new(), Vec::new());
     // One frame per open block, `true` for a `group` frame: `do`/`end` frames and brace
     // frames are separate stacks, since each closer ends only its own kind. A stack, not a
@@ -389,7 +406,7 @@ fn gem_names(text: &str) -> (Vec<String>, Vec<String>) {
             continue;
         }
         let events = brace_events(t);
-        let group_line = t.starts_with("group ") || t.starts_with("group(");
+        let group_line = (t.starts_with("group ") || t.starts_with("group(")) && !runtime_group(t);
         let code = code_before_comment(t).trim_end();
         // The actual delimiter decides the frame: a group whose line carries a trailing
         // options hash and a `do` is a `do` group, and its balanced hash braces are
@@ -427,7 +444,9 @@ fn gem_names(text: &str) -> (Vec<String>, Vec<String>) {
                 any_group(&do_frames, &brace_frames) || inline_end.is_some_and(|end| cursor < end);
             add_segment_gems(segment, in_group, &mut deps, &mut dev);
             match brace {
-                Some('{') => brace_frames.push(is_group_opener(segment, do_block)),
+                Some('{') => {
+                    brace_frames.push(is_group_opener(segment, do_block) && !runtime_group(segment))
+                }
                 Some('}') => {
                     brace_frames.pop();
                 }
@@ -1300,6 +1319,10 @@ fn namespace(
                 }
                 set_visibility(&mut hidden, visibility_names(&args, source), hide);
             }
+            "call" if changes_default_visibility(item, source) => {
+                private = bare_method(item, source) != Some("public");
+                module_function = false;
+            }
             "call" if matches!(bare_method(item, source), Some("private" | "protected")) => {
                 private_names.extend(visibility_names(&visibility_arguments(item), source));
             }
@@ -1368,6 +1391,9 @@ fn namespace(
                             "public" => private_here = false,
                             _ => {}
                         },
+                        "call" if changes_default_visibility(m, source) => {
+                            private_here = bare_method(m, source) != Some("public");
+                        }
                         // Here private_class_method targets the singleton class's
                         // own singleton methods, one level higher.
                         "call"
@@ -1413,6 +1439,15 @@ fn namespace(
     found.sort_by_key(|f| f.line);
     out.extend(found);
     scope.pop();
+}
+
+fn changes_default_visibility(call: Node, source: &str) -> bool {
+    matches!(
+        bare_method(call, source),
+        Some("private" | "protected" | "public")
+    ) && call
+        .child_by_field_name("arguments")
+        .is_some_and(|args| named_children(args).iter().all(|n| n.is_extra()))
 }
 
 fn bare_method<'a>(call: Node<'_>, source: &'a str) -> Option<&'a str> {
@@ -1581,6 +1616,21 @@ pub fn signature(f: &ExportedFn) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn production_gems_and_parenthesized_visibility() {
+        let (deps, dev) = gem_names(
+            "group :production do\ngem(\n 'rack'\n)\nend\ngroup :test do\ngem(\n 'rspec'\n)\nend",
+        );
+        assert_eq!(deps, ["rack"]);
+        assert_eq!(dev, ["rspec"]);
+        let f = exports(
+            "m.rb",
+            "module Demo\nextend self\nprivate()\ndef hidden(v); v; end\npublic()\ndef visible(v); v; end\nend",
+        );
+        assert_eq!(f.len(), 1);
+        assert!(f[0].name.contains("visible"));
+    }
 
     #[test]
     fn gemspec_dependencies_only_come_from_calls() {

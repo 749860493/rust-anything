@@ -804,6 +804,22 @@ pub fn resolve_cached<'a>(
     }
 }
 
+pub(crate) fn project_exports(
+    root: &std::path::Path,
+    lang: Lang,
+    path: &str,
+    text: &str,
+) -> (
+    Vec<crate::ts::exports::ExportedFn>,
+    Vec<crate::ts::exports::ExportedClass>,
+) {
+    let (mut functions, classes) = exports(lang, path, text);
+    if lang == Lang::Powershell {
+        powershell::filter_manifest(root, path, &mut functions);
+    }
+    (functions, classes)
+}
+
 pub fn exports(
     lang: Lang,
     path: &str,

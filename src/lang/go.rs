@@ -26,7 +26,7 @@ pub(crate) const SKIP_DIRS: &[&str] = &["vendor", "testdata", "node_modules", "t
 /// The first value on a single-line go.mod directive.
 pub(crate) fn mod_directive<'a>(go_mod: &'a str, directive: &str) -> Option<&'a str> {
     super::without_bom(go_mod).lines().find_map(|line| {
-        let mut words = line.split_whitespace();
+        let mut words = line.split("//").next()?.split_whitespace();
         if words.next()? != directive {
             return None;
         }
@@ -663,9 +663,23 @@ pub fn scan(source: &str) -> FileFacts {
     // Names declared with a map type: `m := map[..]..{}`, `make(map[..]..)`, `var m map[..]..`,
     // a parameter or struct field of type `map[..]..`.
     let mut maps: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut named_maps = std::collections::HashSet::new();
+    syntax::walk(root, |node| {
+        if matches!(node.kind(), "type_spec" | "type_alias")
+            && node
+                .child_by_field_name("type")
+                .is_some_and(|t| t.kind() == "map_type")
+            && let Some(n) = node.child_by_field_name("name")
+        {
+            named_maps.insert(text(n, source));
+        }
+    });
     let map_value = |t: &str| {
         let t = t.trim();
-        t.starts_with("map[") || t.starts_with("make(map[") || t.starts_with("maps.")
+        named_maps.contains(t)
+            || t.starts_with("map[")
+            || t.starts_with("make(map[")
+            || t.starts_with("maps.")
     };
     syntax::walk(root, |node| match node.kind() {
         "short_var_declaration" => {
@@ -3568,6 +3582,10 @@ mod tests {
 
     #[test]
     fn escaped_go_paths() {
+        assert_eq!(
+            module_path(r#"module "example.test/quoted"//comment"#).as_deref(),
+            Some("example.test/quoted")
+        );
         let input = r#"module "example.test/\x71uoted"
 require "test.invalid/\u0061" v1.0.0"#;
         assert_eq!(module_path(input).as_deref(), Some("example.test/quoted"));
@@ -4755,6 +4773,7 @@ func Local(xs Rows) int { n := 0; for _, row := range xs { n += row[0] }; row :=
             assert!(!unordered(&src), "range over a slice named {slice}");
         }
         for map in [
+            "package x\ntype Counts map[string]int\nfunc F(m Counts) {for k := range m {println(k)}}\n",
             "package x\nfunc F() int {\n\tcounts := map[string]int{}\n\tn := 0\n\tfor k, v := range counts {\n\t\tn += len(k) + v\n\t}\n\treturn n\n}\n",
             "package x\nfunc F() int {\n\tn := 0\n\tfor k := range map[string]int{\"a\": 1} {\n\t\tn += len(k)\n\t}\n\treturn n\n}\n",
             "package x\nfunc F() int {\n\tn := 0\n\tfor k := range (map[string]int{\"a\": 1}) {\n\t\tn += len(k)\n\t}\n\treturn n\n}\n",

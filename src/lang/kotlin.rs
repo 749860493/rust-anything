@@ -229,6 +229,9 @@ pub fn scan(source: &str) -> FileFacts {
             add(&mut facts, Risk::DynamicTyping, node)
         }
         "lambda_parameters" => add(&mut facts, Risk::Callbacks, node),
+        "lambda_literal" if implicit_argument(node, source) => {
+            add(&mut facts, Risk::Callbacks, node)
+        }
         "delegation_specifiers" => add(&mut facts, Risk::ClassInheritance, node),
         "annotation" => {
             let a = text(node, source);
@@ -2253,6 +2256,15 @@ pub fn receiver(f: &ExportedFn) -> (String, String) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn implicit_map_parameter_is_a_callback() {
+        assert!(
+            scan("fun increment(xs: List<Int>) = xs.map { it + 1 }")
+                .risks
+                .contains_key(&Risk::Callbacks)
+        );
+    }
+
     use super::*;
 
     #[test]

@@ -121,16 +121,66 @@ fn parse_pom(text: &str) -> (Option<String>, Vec<String>, Vec<String>) {
 pub(crate) fn dependencies(text: &str) -> (Vec<String>, Vec<String>) {
     let text = super::without_bom(text);
     let (_, mut deps, mut dev) = parse_pom(text);
-    static GRADLE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let gradle = GRADLE.get_or_init(|| {
-        regex::Regex::new(
-            r#"\b(implementation|api|compile|compileOnly|compileOnlyApi|runtimeOnly|testImplementation|testCompile|testCompileOnly|testRuntimeOnly|androidTestImplementation)\s*\(?\s*['"]([^:'"\s]+:[^:'"\s]+)"#,
-        )
-        .expect("valid regex")
+    static GRADLE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"\b(implementation|api|compile|compileOnly|compileOnlyApi|runtimeOnly|testImplementation|testCompile|testCompileOnly|testRuntimeOnly|androidTestImplementation)\s*(?:\(?\s*['"]([^:'"\s]+:[^:'"\s]+)|\(([^()]*)\))"#).expect("valid Gradle dependency pattern")
     });
-    for c in gradle.captures_iter(&syntax::without_slash_comments(text)) {
-        let name = c[2].to_string();
-        if c[1].starts_with("test") || c[1].starts_with("androidTest") {
+    let clean = syntax::without_slash_comments(text);
+    let code = super::effects::blank(super::Lang::Java, &clean);
+    // A constraint pins a version only if some other declaration brings in the module.
+    static BLOCK: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\bconstraints\s*\{").unwrap());
+    let mut excluded = Vec::new();
+    let mut end = 0;
+    for block in BLOCK.find_iter(&code) {
+        if block.start() < end {
+            continue;
+        }
+        let mut depth = 1;
+        end = code.len();
+        for (offset, b) in code.as_bytes()[block.end()..].iter().enumerate() {
+            match b {
+                b'{' => depth += 1,
+                b'}' => depth -= 1,
+                _ => continue,
+            }
+            if depth == 0 {
+                end = block.end() + offset + 1;
+                break;
+            }
+        }
+        excluded.push(block.start()..end);
+    }
+    static ARG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"(?:^|,)\s*(group|name)\s*=\s*"([^"$\s]+)""#).unwrap()
+    });
+    for c in GRADLE.captures_iter(&clean) {
+        let at = c.get(0).expect("full match").start();
+        if code.as_bytes()[at] == b' '
+            || excluded
+                .get(excluded.partition_point(|r| r.end <= at))
+                .is_some_and(|r| r.contains(&at))
+        {
+            continue;
+        }
+        let kind = &c[1];
+        let name = if let Some(coordinates) = c.get(2) {
+            coordinates.as_str().to_owned()
+        } else {
+            let (mut group, mut artifact) = (None, None);
+            for arg in ARG.captures_iter(&c[3]) {
+                let value = arg.get(2).map(|m| m.as_str());
+                if &arg[1] == "group" {
+                    group = value;
+                } else {
+                    artifact = value;
+                }
+            }
+            let (Some(g), Some(a)) = (group, artifact) else {
+                continue;
+            };
+            format!("{g}:{a}")
+        };
+        if kind.starts_with("test") || kind.starts_with("androidTest") {
             dev.push(name);
         } else {
             deps.push(name);
@@ -276,6 +326,19 @@ pub fn scan(source: &str) -> FileFacts {
         return facts;
     };
     let root = tree.root_node();
+    let static_compile = named_children(root)
+        .into_iter()
+        .filter(|n| n.kind() == "import_declaration")
+        .any(|n| {
+            matches!(
+                text(n, source)
+                    .split_whitespace()
+                    .collect::<String>()
+                    .as_str(),
+                "importstaticjava.util.regex.Pattern.compile;"
+                    | "importstaticjava.util.regex.Pattern.*;"
+            )
+        });
     facts.parse_errors = usize::from(root.has_error());
     let add = |facts: &mut FileFacts, risk: Risk, node: Node| {
         facts
@@ -352,6 +415,12 @@ pub fn scan(source: &str) -> FileFacts {
                 "getClass" | "forName" | "getDeclaredMethod" | "invoke" | "newInstance" => {
                     add(&mut facts, Risk::Reflection, node)
                 }
+                "compile"
+                    if !node
+                        .child_by_field_name("object")
+                        .map_or(static_compile, |n| {
+                            matches!(text(n, source), "Pattern" | "java.util.regex.Pattern")
+                        }) => {}
                 "matches" | "replaceAll" | "replaceFirst" | "split" | "compile" => {
                     // Java regex is close to the `regex` crate; lookaround and backreferences are not.
                     let pattern = node
@@ -1677,6 +1746,37 @@ fn ordered_map_supplier(node: Node, source: &str, name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn gradle_constraints_do_not_add_modules() {
+        let (d, t) = dependencies(
+            r#"dependencies { constraints { implementation("a:b:1") { because("}") } } api("a:c:1")
+testImplementation(name="d",group="a",version="1") }"#,
+        );
+        assert_eq!(d, ["a:c"]);
+        assert_eq!(t, ["a:d"]);
+    }
+    #[test]
+    fn only_regex_compile_calls_are_dynamic() {
+        for (prefix, call, expected) in [
+            ("", "compile", false),
+            ("", "Pattern.compile", true),
+            (
+                "import static java.util.regex.Pattern.compile;",
+                "compile",
+                true,
+            ),
+        ] {
+            assert_eq!(
+                scan(&format!(
+                    "{prefix} class A {{ void f(String x){{ {call}(x); }} }}"
+                ))
+                .risks
+                .contains_key(&Risk::DynamicRegex),
+                expected
+            );
+        }
+    }
+
     use super::*;
 
     #[test]

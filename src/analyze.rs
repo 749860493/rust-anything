@@ -776,7 +776,7 @@ fn check_bridgeable(
             .unwrap_or(0);
         par_map(&files, crate::obligations::stack_for(biggest), |file| {
             let (text, _) = read_source(&root.join(file))?;
-            Some(crate::lang::exports(lang, file, &text))
+            Some(crate::lang::project_exports(root, lang, file, &text))
         })
     } else {
         Vec::new()
@@ -870,7 +870,7 @@ fn check_bridgeable(
                 } else {
                     python_exports.next().unwrap_or_else(|| {
                         let (text, _) = read_source(&root.join(file))?;
-                        Some(crate::lang::exports(lang, file, &text))
+                        Some(crate::lang::project_exports(root, lang, file, &text))
                     })
                 };
                 let Some((functions, classes)) = found else {

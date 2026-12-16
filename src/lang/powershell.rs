@@ -89,6 +89,10 @@ fn module_name(content: &str, single: bool) -> String {
 /// Read only the manifest's RequiredModules entry. Using the parser keeps comments,
 /// here-strings, and even a sample assignment in Description out of the result.
 fn required_modules(source: &str) -> Vec<String> {
+    manifest_values(source, "RequiredModules").unwrap_or_default()
+}
+
+fn manifest_values(source: &str, key: &str) -> Option<Vec<String>> {
     // The grammar expects ASCII delimiters and LF/CRLF. PowerShell also accepts
     // typographic quotation marks and old manifests with CR-only line endings.
     let mut original = super::without_bom(source)
@@ -114,9 +118,7 @@ fn required_modules(source: &str) -> Vec<String> {
     }
     // Each quote above takes three UTF-8 bytes in the original.
     let original_offset = |byte: usize| byte + 2 * replacements.partition_point(|&at| at < byte);
-    let Some(tree) = syntax::parse(&language(), &source) else {
-        return Vec::new();
-    };
+    let tree = syntax::parse(&language(), &source)?;
     let mut body = None;
     syntax::walk(tree.root_node(), |n| {
         if body.is_none() && n.kind() == "hash_literal_body" {
@@ -133,19 +135,17 @@ fn required_modules(source: &str) -> Vec<String> {
                         .eq_ignore_ascii_case(key)
             })
     };
-    let Some(required) = body.and_then(|b| {
-        named_children(b)
-            .into_iter()
-            .find(|&e| key_is(e, "RequiredModules"))
-    }) else {
-        return Vec::new();
-    };
+    let required = body.and_then(|b| named_children(b).into_iter().find(|&e| key_is(e, key)))?;
+    if key != "RequiredModules" && required.has_error() {
+        return None;
+    }
     // An entry can be a quoted name or a module specification. In the latter
     // case only ModuleName is a dependency, never a version or a GUID.
     let mut names = Vec::new();
     let mut stack = vec![required];
     while let Some(n) = stack.pop() {
         match n.kind() {
+            "variable" | "script_block_expression" if key != "RequiredModules" => return None,
             "key_expression" | "comment" => continue,
             "hash_entry" if n != required && !key_is(n, "ModuleName") => continue,
             "string_literal" => {
@@ -180,7 +180,42 @@ fn required_modules(source: &str) -> Vec<String> {
         }
     }
     names.dedup();
-    names
+    Some(names)
+}
+
+pub(super) fn filter_manifest(root: &Path, path: &str, functions: &mut Vec<ExportedFn>) {
+    let file = Path::new(path);
+    if !file
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("psm1"))
+    {
+        return;
+    }
+    let Ok(manifest) = root.join(file).with_extension("psd1").canonicalize() else {
+        return;
+    };
+    if !root.canonicalize().is_ok_and(|r| manifest.starts_with(r)) || !manifest.is_file() {
+        return;
+    }
+    let Ok(bytes) = std::fs::read(manifest) else {
+        return;
+    };
+    let Ok(source) = decode_source(&bytes) else {
+        return;
+    };
+    if let Some(modules) = manifest_values(&source, "RootModule")
+        && !modules.iter().any(|m| {
+            file.file_name().is_some_and(|f| {
+                f.to_string_lossy()
+                    .eq_ignore_ascii_case(m.trim_start_matches("./").trim_start_matches(".\\"))
+            })
+        })
+    {
+        return;
+    }
+    if let Some(patterns) = manifest_values(&source, "FunctionsToExport") {
+        functions.retain(|f| patterns.iter().any(|p| wildcard(p, &f.name)));
+    }
 }
 
 fn is_test(rel: &str, name: &str) -> bool {
@@ -304,11 +339,19 @@ fn command_words<'s>(node: Node, source: &'s str) -> Vec<&'s str> {
         return Vec::new();
     };
     let mut words = Vec::new();
+    let mut named = false;
     for child in named_children(elements) {
         match child.kind() {
-            "command_argument_sep" | "command_parameter" | "redirection" => {}
+            "command_parameter" => named = text(child, source).eq_ignore_ascii_case("-Name"),
+            "command_argument_sep" | "redirection" => {}
             "generic_token" | "string_literal" | "array_literal_expression" => {
+                if named {
+                    words.clear();
+                }
                 words.push(text(child, source).trim().trim_matches(['\'', '"']));
+                if named {
+                    break;
+                }
             }
             _ => {}
         }
@@ -990,12 +1033,20 @@ fn function_fn(path: &str, node: Node, source: &str) -> Option<ExportedFn> {
             let Some(aname) = attribute_name(*a, source) else {
                 continue;
             };
-            let atext = text(*a, source).to_ascii_lowercase().replace(' ', "");
+            let atext = text(*a, source)
+                .to_ascii_lowercase()
+                .replace(char::is_whitespace, "");
             if aname == "parameter" {
                 if atext.contains("mandatory") && !atext.contains("mandatory=$false") {
                     mandatory = true;
                 }
-                if atext.contains("valuefrompipeline") {
+                if atext.split(['(', ',', ')']).any(|arg| {
+                    let (flag, value) = arg.split_once('=').unwrap_or((arg, "$true"));
+                    matches!(
+                        flag,
+                        "valuefrompipeline" | "valuefrompipelinebypropertyname"
+                    ) && value != "$false"
+                }) {
                     blocker.get_or_insert_with(|| format!("takes pipeline input `${pname}`"));
                 }
             }
@@ -1150,6 +1201,47 @@ pub fn param_text(f: &ExportedFn) -> &str {
 mod tests {
     use super::*;
 
+    #[test]
+    fn manifest_limits_public_functions() {
+        let root = std::env::temp_dir().join(format!("ra-powershell-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        for (expr, n) in [("@('Get-Pub*')", 1), ("@()", 0), ("'*'", 2)] {
+            std::fs::write(
+                root.join("Demo.psd1"),
+                format!("@{{ RootModule='Demo.psm1'\nFunctionsToExport={expr}\n}}"),
+            )
+            .unwrap();
+            let mut f = exports(
+                "Demo.psm1",
+                "function Get-Public { 1 }\nfunction Get-Other { 2 }",
+            );
+            filter_manifest(&root, "Demo.psm1", &mut f);
+            assert_eq!(f.len(), n, "{expr}");
+        }
+        std::fs::remove_file(root.join("Demo.psd1")).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+    #[test]
+    fn named_module_and_pipeline_flags() {
+        assert_eq!(
+            scan("Import-Module -RequiredVersion 5.0.0 -Name Pester").imports[0].specifier,
+            "Pester"
+        );
+        for (v, enabled) in [("$false", false), ("$true", true)] {
+            let f = exports(
+                "Demo.psm1",
+                &format!(
+                    "function Test-X {{ param([Parameter(ValueFromPipeline = {v})][string]$x) $x }}"
+                ),
+            );
+            assert_eq!(
+                f[0].blocker
+                    .as_deref()
+                    .is_some_and(|b| b.contains("pipeline")),
+                enabled
+            );
+        }
+    }
     const MODULE: &str = include_str!("../../tests/fixtures/powershell-module/TextTools.psm1");
 
     fn find<'a>(fns: &'a [ExportedFn], name: &str) -> &'a ExportedFn {

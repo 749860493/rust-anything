@@ -398,6 +398,12 @@ fn redaction_hides_fixed_case_arguments_and_keeps_known_failure_marks() {
         }
         let out = cmd.output().unwrap();
         assert!(out.status.success(), "{out:?}");
+        if redact {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                !stderr.contains("private-fixed-case") && !stderr.contains("private-failing-case")
+            );
+        }
         String::from_utf8(out.stdout).unwrap()
     };
     let unredacted: Value = serde_json::from_str(&run(false, true)).unwrap();
@@ -430,6 +436,10 @@ fn redaction_hides_fixed_case_arguments_and_keeps_known_failure_marks() {
         "params": { "name": "diff", "arguments": { "crate": dir, "redact": true } }
     }))
     .unwrap();
+    // Clients can display the text response even when structuredContent is redacted.
+    for secret in ["private-fixed-case", "private-failing-case"] {
+        assert!(!response.to_string().contains(secret));
+    }
     assert_redacted(&response["result"]["structuredContent"]);
     assert_eq!(
         std::fs::read_to_string(dir.join(known_failures::FILE)).unwrap(),

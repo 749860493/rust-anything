@@ -527,6 +527,16 @@ pub fn resolve(
     // unknown here, so try each tail of the namespace under each package's source root.
     let parts: Vec<&str> = spec.split('\\').filter(|p| !p.is_empty()).collect();
     for p in &ws.packages {
+        if parts.len() > 1
+            && !p.namespaces.is_empty()
+            && !p.namespaces.iter().any(|ns| {
+                spec.trim_start_matches('\\')
+                    .strip_prefix(ns)
+                    .is_some_and(|s| s.starts_with('\\'))
+            })
+        {
+            continue;
+        }
         for skip in 0..parts.len() {
             let candidate = join(&p.src_root, &format!("{}.php", parts[skip..].join("/")));
             if let Some(i) = index.get(candidate.as_str()) {
@@ -1712,6 +1722,30 @@ pub fn qualify_clashing_methods(exports: &mut [ExportedFn]) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn foreign_namespace_does_not_resolve_by_basename() {
+        let ws = Workspace {
+            files: vec![],
+            packages: vec![Package {
+                name: "app".into(),
+                dir: String::new(),
+                src_root: "src".into(),
+                deps: vec![],
+                dev_deps: vec![],
+                namespaces: vec!["App".into()],
+            }],
+        };
+        let files = HashMap::from([("src/Client.php", 0)]);
+        assert!(matches!(
+            resolve("src/Fetch.php", r"GuzzleHttp\Client", &files, &ws),
+            crate::lang::Resolution::External(_)
+        ));
+        assert!(matches!(
+            resolve("src/Fetch.php", r"App\Client", &files, &ws),
+            crate::lang::Resolution::File(0)
+        ));
+    }
+
     use super::*;
 
     #[test]
