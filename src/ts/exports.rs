@@ -274,6 +274,13 @@ pub(crate) fn classes_with_stdout(path: &str, source: &str) -> Vec<(ExportedClas
                     match m.kind {
                         MethodDefinitionKind::Constructor => {
                             constructor = params_of(source, &m.value.params, &doc);
+                            if let Some(reason) = crate::lang::effects::reason(
+                                crate::lang::Lang::Ts,
+                                &effect_names(&constructor, &m.value.params),
+                                &text(m.span),
+                            ) {
+                                blockers.push(format!("constructor: {reason}"));
+                            }
                             if stdout.is_none()
                                 && (m.value.params.items.iter().any(|p| {
                                     p.initializer.as_ref().is_some_and(|e| prints(e.span()))
@@ -1740,6 +1747,21 @@ mod tests {
                 .blocker
                 .as_deref()
                 .is_some_and(|s| s.contains("environment"))
+        );
+    }
+
+    #[test]
+    fn declare_fields_do_not_hide_constructor_mutations() {
+        let classes = exported_classes(
+            "a.ts",
+            "export class Cache { declare value: number; constructor(a: number[]) { a.push(1) } read(): number { return 0 } }",
+        );
+        assert!(
+            classes[0]
+                .blocker
+                .as_deref()
+                .unwrap()
+                .contains("constructor")
         );
     }
 

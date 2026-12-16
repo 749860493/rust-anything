@@ -41,7 +41,7 @@ impl<'a> Scanner<'a> {
     }
 
     fn is_trait(&self, owner: &Ident) -> bool {
-        owner == "CommandExt" || self.aliases.contains(&owner)
+        owner == "Command" || owner == "CommandExt" || self.aliases.contains(&owner)
     }
 
     fn record(&mut self, method: &Ident, arg: Option<&Expr>) {
@@ -121,6 +121,23 @@ impl<'a> Visit<'a> for Scanner<'a> {
     fn visit_item_mod(&mut self, module: &'a syn::ItemMod) {
         if let Some((_, items)) = &module.content {
             let outer = std::mem::take(&mut self.aliases);
+            for item in items {
+                if let Item::Use(import) = item
+                    && let UseTree::Path(parent) = &import.tree
+                    && parent.ident == "super"
+                {
+                    match &*parent.tree {
+                        UseTree::Name(n) if outer.contains(&&n.ident) => {
+                            self.aliases.push(&n.ident)
+                        }
+                        UseTree::Rename(r) if outer.contains(&&r.ident) => {
+                            self.aliases.push(&r.rename)
+                        }
+                        UseTree::Glob(_) => self.aliases.extend_from_slice(&outer),
+                        _ => {}
+                    }
+                }
+            }
             self.imports(items.iter());
             for item in items {
                 self.visit_item(item);
@@ -147,9 +164,32 @@ impl<'a> Visit<'a> for Scanner<'a> {
                 && self.is_trait(&owner.ident)
             {
                 self.record(&method.ident, call.args.first());
+                // The callee is classified. Still visit nested calls in its arguments.
+                for arg in &call.args {
+                    self.visit_expr(arg);
+                }
+                return;
             }
         }
         syn::visit::visit_expr_call(self, call);
+    }
+
+    fn visit_expr_path(&mut self, expr: &'a syn::ExprPath) {
+        let mut path = expr.path.segments.iter().rev();
+        if let (Some(method), Some(owner)) = (path.next(), path.next())
+            && method.ident == "exec"
+            && self.is_trait(&owner.ident)
+        {
+            self.record(&method.ident, None);
+        }
+        syn::visit::visit_expr_path(self, expr);
+    }
+
+    fn visit_expr_method_call(&mut self, call: &'a syn::ExprMethodCall) {
+        if call.method == "exec" && call.args.is_empty() {
+            self.record(&call.method, Some(&call.receiver));
+        }
+        syn::visit::visit_expr_method_call(self, call);
     }
 
     fn visit_macro(&mut self, mac: &'a syn::Macro) {

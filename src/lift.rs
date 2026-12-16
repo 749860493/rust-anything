@@ -2899,6 +2899,10 @@ mod tests {
                 "{imports}\nfn replace(cmd: &mut p::Command) {{ let _ = (Ext::exec(cmd), p::Command::new(\"git\")); }}"
             ),
             format!("{imports}\nmacro_rules! replace {{ ($cmd:expr) => {{ Ext::exec($cmd) }}; }}"),
+            format!("{imports} fn replace(c: &mut p::Command) {{ p::Command::exec(c); }}"),
+            format!("{imports} fn replace(c: &mut p::Command) {{ let run=Ext::exec; run(c); }}"),
+            format!("{imports} mod child {{ use super::Ext; {call} }}"),
+            format!("{imports} fn replace(c: &mut p::Command) {{ c.exec(\n); }}"),
             format!("#!/usr/bin/env rust-script\n{imports}\n{call}"),
             format!("{imports}\n{call}\nfn incomplete("),
         ] {

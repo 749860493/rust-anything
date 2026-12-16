@@ -340,6 +340,8 @@ struct Ctx<'t> {
     libs: libs::State,
     /// The current depth of `value_of`: a chain of calls thousands of levels deep stops.
     depth: Cell<usize>,
+    // Visit a factory at most once per independent resolution, including cycles.
+    factories: std::cell::RefCell<std::collections::HashSet<usize>>,
     click: click::State,
     typer: typer::State,
     /// The names that hold a route method (`route = app.route`), by scope key.
@@ -387,6 +389,7 @@ impl<'t> Ctx<'t> {
             hand: hand::State::default(),
             libs: libs::State::default(),
             depth: Cell::new(0),
+            factories: Default::default(),
             click: click::State::default(),
             typer: typer::State::default(),
             route_aliases: HashMap::new(),
@@ -929,6 +932,9 @@ impl<'t> Ctx<'t> {
     }
 
     fn value_of(&self, node: Node<'t>) -> Value {
+        if self.depth.get() == 0 {
+            self.factories.borrow_mut().clear();
+        }
         if self.depth.get() >= ast::MAX_DEPTH {
             return Value::Unknown;
         }
@@ -987,6 +993,11 @@ impl<'t> Ctx<'t> {
         let Some(returned) = self.returns.get(self.text(function)) else {
             return Value::Unknown;
         };
+        if let Some(first) = returned.first()
+            && !self.factories.borrow_mut().insert(first.id())
+        {
+            return Value::Unknown;
+        }
         for value in returned {
             if let Value::Known(var) = self.value_of(*value)
                 && !matches!(var, Var::Web(_))
@@ -1169,6 +1180,15 @@ fn clip(text: &str) -> String {
 mod regression_tests {
     use super::surface;
     use crate::obligations::Family;
+
+    #[test]
+    fn branching_recursion_still_reaches_a_parser_return() {
+        let result = surface(
+            "app.py",
+            "import argparse\ndef build(n):\n    if n > 1: return build(n-1)\n    if n: return build(0)\n    return argparse.ArgumentParser()\np = build(2)\np.add_argument('--color')\np.parse_args()\n",
+        );
+        assert!(result.found.iter().any(|f| f.name == "--color"));
+    }
 
     #[test]
     fn parser_factory_returning_its_constructor_is_followed() {
