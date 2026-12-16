@@ -46,10 +46,13 @@ const CODEC_PHP: &str = r#"namespace RustAnything {
                 if (!\is_array($v)) {
                     return $v;
                 }
-                if (\count($v) === 1 && \array_key_exists('$num', $v)) {
-                    return ['NaN' => \NAN, 'Infinity' => \INF, '-Infinity' => -\INF, '-0' => -0.0][$v['$num']];
+                if (\count($v) === 1 && \array_key_exists('$num', $v) && \is_string($v['$num'])) {
+                    $special = ['NaN' => \NAN, 'Infinity' => \INF, '-Infinity' => -\INF, '-0' => -0.0];
+                    if (\array_key_exists($v['$num'], $special)) {
+                        return $special[$v['$num']];
+                    }
                 }
-                if (\count($v) === 1 && \array_key_exists('$undefined', $v)) {
+                if (\count($v) === 1 && \array_key_exists('$undefined', $v) && $v['$undefined'] === true) {
                     return null;
                 }
                 $out = [];
@@ -459,11 +462,16 @@ const DRIVER_PHP: &str = r#"namespace {
         return (new \ReflectionFunction($target))->getParameters();
     }
 
+    function rust_anything_undefined($v): bool
+    {
+        return \is_array($v) && \count($v) === 1 && \array_key_exists('$undefined', $v) && $v['$undefined'] === true;
+    }
+
     function rust_anything_args(string $target, array $c): array
     {
         $args = \array_values($c['args'] ?? []);
         $params = null;
-        while ($args && \is_array(\end($args)) && \array_key_exists('$undefined', \end($args))) {
+        while ($args && rust_anything_undefined(\end($args))) {
             $params ??= rust_anything_params($target);
             $param = $params[\count($args) - 1] ?? null;
             if ($param !== null && !$param->isOptional()) {
@@ -474,7 +482,7 @@ const DRIVER_PHP: &str = r#"namespace {
         $out = [];
         $named = false;
         foreach ($args as $i => $arg) {
-            if (\is_array($arg) && \count($arg) === 1 && \array_key_exists('$undefined', $arg)) {
+            if (rust_anything_undefined($arg)) {
                 $params ??= rust_anything_params($target);
                 if (!isset($params[$i]) || $params[$i]->isOptional()) {
                     $named = true;
@@ -1113,6 +1121,25 @@ mod tests {
         assert!(
             fallback.contains("$c = $__response['after'][1];"),
             "{fallback}"
+        );
+    }
+
+    #[test]
+    fn marker_shaped_user_values_are_not_treated_as_markers() {
+        let code = driver();
+        assert!(code.contains("is_string($v['$num'])"), "{code}");
+        assert!(
+            code.contains("array_key_exists($v['$num'], $special)"),
+            "{code}"
+        );
+        assert!(
+            code.contains("function rust_anything_undefined($v): bool"),
+            "{code}"
+        );
+        assert!(code.contains("$v['$undefined'] === true"), "{code}");
+        assert!(
+            code.contains("if (rust_anything_undefined($arg))"),
+            "{code}"
         );
     }
 
