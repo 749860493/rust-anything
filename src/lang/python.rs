@@ -2143,13 +2143,39 @@ fn bindings(root: Node<'_>, source: &str, out: &mut Vec<String>) {
         if let Some(target) = target {
             target_names(target, source, out);
         }
+        if matches!(node.kind(), "import_statement" | "import_from_statement") {
+            // Only the local bound names count: `import a.b` binds `a`, and
+            // `from a.b import c` binds `c`, not the module path parts.
+            let items: Vec<Node> = if node.kind() == "import_statement" {
+                named_children(node)
+            } else {
+                let mut cursor = node.walk();
+                node.children_by_field_name("name", &mut cursor).collect()
+            };
+            for item in items {
+                let local = match item.kind() {
+                    "aliased_import" => item
+                        .child_by_field_name("alias")
+                        .map(|alias| text(alias, source).to_string()),
+                    "dotted_name" | "identifier" => {
+                        let written = text(item, source);
+                        let local = if node.kind() == "import_statement" {
+                            written.split('.').next().unwrap_or(written)
+                        } else {
+                            written
+                        };
+                        let local = local.trim();
+                        (!local.is_empty()).then(|| local.to_string())
+                    }
+                    _ => None,
+                };
+                out.extend(local);
+            }
+            continue;
+        }
         if matches!(
             node.kind(),
-            "import_statement"
-                | "import_from_statement"
-                | "delete_statement"
-                | "global_statement"
-                | "case_pattern"
+            "delete_statement" | "global_statement" | "case_pattern"
         ) {
             target_names(node, source, out);
             continue;
@@ -9307,5 +9333,20 @@ def nested_shadow() -> str:
             def f(n: int) -> int:\n    lg.warning('n')\n    w.warn('n')\n    return n\n";
         let (fns, _) = exports("conf.py", source);
         assert!(fns[0].warnings.is_empty());
+    }
+
+    #[test]
+    fn dotted_imports_do_not_hide_type_aliases_named_like_module_parts() {
+        let source = "from typing import TypeAlias\n\
+                      import collections.abc\n\
+                      from xml.etree import ElementTree\n\
+                      abc: TypeAlias = list[int]\n\
+                      etree: TypeAlias = dict[str, int]\n\
+                      def row(x: abc, node: etree) -> abc:\n    return x\n";
+        let (fns, _) = exports("m.py", source);
+        let row = fns.iter().find(|f| f.name == "row").unwrap();
+        assert_eq!(row.params[0].ts_type, "int[]");
+        assert_eq!(row.params[1].ts_type, "Record<string, int>");
+        assert_eq!(row.returns, "int[]");
     }
 }
