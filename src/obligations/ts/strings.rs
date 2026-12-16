@@ -269,7 +269,12 @@ fn command_text(c: &Collector, expr: &Expression<'_>, depth: usize) -> (String, 
 fn template_text(t: &TemplateLiteral<'_>) -> String {
     t.quasis
         .iter()
-        .map(|q| q.value.raw.as_str())
+        .map(|q| {
+            q.value
+                .cooked
+                .and_then(|text| text.as_str())
+                .unwrap_or(q.value.raw.as_str())
+        })
         .collect::<Vec<_>>()
         .join("\u{1}")
 }
@@ -635,5 +640,32 @@ impl<'a> Visit<'a> for Finder<'_> {
     fn visit_tagged_template_expression(&mut self, it: &TaggedTemplateExpression<'a>) {
         self.tagged(it);
         walk::walk_tagged_template_expression(self, it);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::obligations::Family;
+
+    use super::super::surface;
+
+    fn env_names(source: &str) -> Vec<String> {
+        let mut names: Vec<String> = surface("src/app.ts", source)
+            .found
+            .into_iter()
+            .filter(|f| f.family == Family::Env)
+            .map(|f| f.name)
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn template_cooked_text_controls_shell_expansion() {
+        let source = r#"import { execSync } from "child_process";
+execSync(`echo \$HOME ${suffix}`);
+execSync(`echo \\$LITERAL ${suffix}`);
+"#;
+        assert_eq!(env_names(source), ["HOME"]);
     }
 }
