@@ -169,7 +169,7 @@ fn safe_label(label: &str) -> bool {
 fn local(root: &Path, file: &str, prefix: Option<&Path>, lang: Lang) -> Option<String> {
     // Accept only local file URLs. A remote authority must not become a
     // relative directory, or trigger an outbound network filesystem lookup.
-    if crate::walk::is_file_url(file) && !file.starts_with("file:///") && !file.starts_with("FILE:///") && !file.starts_with("File:///") && !file.starts_with("fIlE:///") {
+    if crate::walk::is_file_url(file) && !crate::walk::is_local_file_url(file) {
         return None;
     }
     let decoded = crate::walk::file_url_path(file, prefix.unwrap_or(root));
