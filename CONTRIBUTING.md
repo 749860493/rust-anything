@@ -122,6 +122,8 @@ container. While you work, and when a port you are making needs a fix in rust-an
   - `tests/switch.rs`: `enable` and `disable` on real source files.
   - `tests/package.rs`: `package` layouts and an installed napi port.
   - `tests/doctor.rs`: `doctor --json` and its exit code.
+  - `tests/gate_junit.rs`: `gate --junit-from` converts a saved gate report into JUnit XML
+    without replaying or leaking recorded details.
   - `tests/report.rs`: what the plan says about units you cannot start with.
   - `tests/card.rs`: `report` (`card::report`) end to end on a built N-API crate.
   - `tests/port_map.rs`: the port map, upstream changes, unreadable manifests and `--write` in a
