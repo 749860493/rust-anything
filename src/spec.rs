@@ -606,6 +606,27 @@ impl RustScanner {
     }
 }
 
+/// Whether `code` calls the `todo!` or `unimplemented!` macro. A longer macro name
+/// such as `mytodo!` is not a placeholder.
+fn has_placeholder(code: &str) -> bool {
+    ["todo", "unimplemented"].iter().any(|name| {
+        let needle = format!("{name}!");
+        let mut rest = code;
+        while let Some(at) = rest.find(needle.as_str()) {
+            let preceded_by_ident = rest[..at]
+                .chars()
+                .next_back()
+                .is_some_and(is_rust_ident_continue);
+            let after = &rest[at + needle.len()..];
+            if !preceded_by_ident && after.starts_with('(') {
+                return true;
+            }
+            rest = after;
+        }
+        false
+    })
+}
+
 fn placeholders_check(dir: &Path) -> Check {
     let mut files = Vec::new();
     files_in(&dir.join("src"), &mut files);
@@ -619,7 +640,7 @@ fn placeholders_check(dir: &Path) -> Check {
         let mut scanner = RustScanner::default();
         for (i, line) in text.lines().enumerate() {
             let code = scanner.line(line);
-            if code.contains("todo!(") || code.contains("unimplemented!(") {
+            if has_placeholder(&code) {
                 found.push(format!("{}:{}", rel.replace('\\', "/"), i + 1));
             }
         }
@@ -1186,6 +1207,23 @@ fn real() {
         std::fs::remove_dir_all(&root).unwrap();
         assert!(!check.passed, "{check:?}");
         assert_eq!(check.detail, "todo! or unimplemented! at src/main.rs:10");
+    }
+
+    #[test]
+    fn placeholder_scan_ignores_longer_macro_names_that_end_in_todo_or_unimplemented() {
+        let root = crate::app::temp_dir("spec-placeholder-prefix").unwrap();
+        let app = root.join("demo");
+        new_app(&app, Some("demo")).unwrap();
+        std::fs::write(
+            app.join("src/main.rs"),
+            "macro_rules! mytodo { () => {}; }\n\
+             macro_rules! myunimplemented { () => {}; }\n\
+             fn main() { mytodo!(); myunimplemented!(); }\n",
+        )
+        .unwrap();
+        let check = placeholders_check(&app);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(check.passed, "{check:?}");
     }
 
     /// A `spec/approved.json` that is there but cannot be read is not "no approvals yet": reading
