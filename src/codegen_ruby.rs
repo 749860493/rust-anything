@@ -223,6 +223,15 @@ fn answer(visible: usize, taken: &[&str], slot: usize) -> String {
     name
 }
 
+/// A local name in a shadow method, with underscores added while a parameter has that name.
+fn shadow_local(base: &str, taken: &[&str]) -> String {
+    let mut name = base.to_string();
+    while taken.contains(&name.as_str()) {
+        name.push('_');
+    }
+    name
+}
+
 fn module_functions(m: &Manifest, lib: &str, api: &crate::codegen::PortApi) -> String {
     let mut out = String::new();
     let mut by_module: Vec<(String, Vec<String>)> = Vec::new();
@@ -389,6 +398,12 @@ end
                 answer(f.params.len(), &taken, 2),
                 answer(f.params.len(), &taken, 3),
             );
+            let copies = shadow_local("ra_copies", &taken);
+            let printed = shadow_local("ra_printed", &taken);
+            let raised = shadow_local("ra_raised", &taken);
+            let expected = shadow_local("ra_expected", &taken);
+            let want_var = shadow_local("want", &taken);
+            let got_var = shadow_local("got", &taken);
             let writes: String = changed
                 .iter()
                 .enumerate()
@@ -414,41 +429,53 @@ end
       return {ret}
     end
 
-    ra_copies = begin
+    {copies} = begin
       Marshal.load(Marshal.dump([{args}]))
     rescue StandardError
       nil
     end
-    ra_printed = StringIO.new
-    ra_raised = nil
-    ra_expected = nil
+    {printed} = StringIO.new
+    {raised} = nil
+    {expected} = nil
     begin
-      ra_expected = RustAnythingStdout.printed(ra_printed, true) {{ super }}
+      {expected} = RustAnythingStdout.printed({printed}, true) {{ super }}
     rescue StandardError => e
-      ra_raised = e
+      {raised} = e
     end
-    if ra_copies && RustAnythingShadow::MODE != \"old\"
+    if {copies} && RustAnythingShadow::MODE != \"old\"
       {ret}, {after}, {text}, {failure} = begin
-        {call}.{fname}(*ra_copies)
+        {call}.{fname}(*{copies})
       rescue StandardError => e
         [nil, [], \"\", e]
       end
-      want = [ra_raised ? RustAnythingShadow.error(ra_raised) : {{ \"ok\" => ra_expected }}, [{wanted}], ra_printed.string]
-      got = [{failure} ? RustAnythingShadow.error(RustAnythingEffects.error_of({failure})) : {{ \"ok\" => {ret} }}, [{got}], {text}]
-      RustAnythingShadow.compare(\"{recv}.{name}\", want, got)
+      {want_var} = [{raised} ? RustAnythingShadow.error({raised}) : {{ \"ok\" => {expected} }}, [{wanted}], {printed}.string]
+      {got_var} = [{failure} ? RustAnythingShadow.error(RustAnythingEffects.error_of({failure})) : {{ \"ok\" => {ret} }}, [{got}], {text}]
+      RustAnythingShadow.compare(\"{recv}.{name}\", {want_var}, {got_var})
     end
-    raise ra_raised if ra_raised
+    raise {raised} if {raised}
 
-    ra_expected
+    {expected}
   end
 end)
 ",
                 wanted = wanted.join(", "),
                 got = got.join(", "),
                 fname = f.name,
+                copies = copies,
+                printed = printed,
+                raised = raised,
+                expected = expected,
+                want_var = want_var,
+                got_var = got_var,
             );
             continue;
         }
+        let taken: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
+        let raised = shadow_local("ra_raised", &taken);
+        let expected = shadow_local("ra_expected", &taken);
+        let actual = shadow_local("ra_actual", &taken);
+        let want_var = shadow_local("ra_want", &taken);
+        let got_var = shadow_local("ra_got", &taken);
         let _ = write!(
             out,
             "
@@ -456,29 +483,34 @@ end)
   def {name}({sig})
     return {call}.{fname}({args}) if RustAnythingShadow::MODE == \"new\"
 
-    ra_raised = nil
+    {raised} = nil
     begin
-      ra_expected = super
+      {expected} = super
     rescue StandardError => e
-      ra_raised = e
+      {raised} = e
     end
     unless RustAnythingShadow::MODE == \"old\"
-      ra_actual = begin
+      {actual} = begin
         {call}.{fname}({args})
       rescue StandardError => e
         e
       end
-      ra_want = ra_raised ? RustAnythingShadow.error(ra_raised) : ra_expected
-      ra_got = ra_actual.is_a?(Exception) ? RustAnythingShadow.error(ra_actual) : ra_actual
-      RustAnythingShadow.compare(\"{recv}.{name}\", ra_want, ra_got)
+      {want_var} = {raised} ? RustAnythingShadow.error({raised}) : {expected}
+      {got_var} = {actual}.is_a?(Exception) ? RustAnythingShadow.error({actual}) : {actual}
+      RustAnythingShadow.compare(\"{recv}.{name}\", {want_var}, {got_var})
     end
-    raise ra_raised if ra_raised
+    raise {raised} if {raised}
 
-    ra_expected
+    {expected}
   end
 end)
 ",
             fname = f.name,
+            raised = raised,
+            expected = expected,
+            actual = actual,
+            want_var = want_var,
+            got_var = got_var,
         );
     }
     out
@@ -1458,6 +1490,73 @@ end)";
             );
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shadow_locals_never_take_a_parameter_name() {
+        let param = |name: &str| crate::ts::exports::Param {
+            name: name.into(),
+            ..Default::default()
+        };
+        let plain_params = ["ra_raised", "ra_expected", "ra_actual", "ra_want", "ra_got"];
+        let effect_params = [
+            "ra_copies",
+            "ra_copies_",
+            "ra_printed",
+            "ra_raised",
+            "ra_expected",
+            "want",
+            "got",
+        ];
+        let m = Manifest {
+            schema: String::new(),
+            root: std::path::PathBuf::new(),
+            root_written: None,
+            unit: "lib/check.rb".into(),
+            language: crate::lang::Lang::Ruby,
+            kind: crate::bridge::Kind::Ffi,
+            crate_name: "check-rs".into(),
+            exports: vec![
+                crate::ts::exports::ExportedFn {
+                    name: "plain".into(),
+                    prototype: Some(format!("Check.plain({})", plain_params.join(", "))),
+                    params: plain_params.iter().map(|n| param(*n)).collect(),
+                    ..Default::default()
+                },
+                crate::ts::exports::ExportedFn {
+                    name: "loud".into(),
+                    prototype: Some(format!("Check.loud({})", effect_params.join(", "))),
+                    params: effect_params.iter().map(|n| param(*n)).collect(),
+                    prints: true,
+                    ..Default::default()
+                },
+            ],
+            classes: Vec::new(),
+            js_only: Vec::new(),
+            batches: Vec::new(),
+            allocator: Default::default(),
+            float_tolerance: None,
+            ignore_key_order: false,
+            messages: false,
+            no_messages: false,
+            end_state: None,
+            domain: Default::default(),
+        };
+        let rb = shadow(&m, "check_native");
+        for (fn_name, params) in [("plain", &plain_params[..]), ("loud", &effect_params[..])] {
+            let start = rb.find(&format!("def {fn_name}(")).unwrap();
+            let end = start + rb[start..].find("\nend)\n").unwrap();
+            let block = &rb[start..end];
+            for line in block.lines() {
+                let trimmed = line.trim();
+                if let Some((lhs, _)) = trimmed.split_once(" = ") {
+                    assert!(
+                        !params.contains(&lhs),
+                        "shadow {fn_name} overwrites parameter {lhs}: {line}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
