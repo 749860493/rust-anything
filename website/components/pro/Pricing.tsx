@@ -1,10 +1,10 @@
 import { securityChecks } from '../../lib/proSecurity'
 import { proSkills } from '../../lib/proSkills'
-import { CHECKOUT_URL, LAUNCH, PRO } from '../../lib/pro'
+import { CHECKOUT_URL, LAUNCH, PRO, TEAM_SEAT } from '../../lib/pro'
 import { CheckIcon } from '../site/icons'
 
-const secondary = 'mt-auto block rounded-md border border-line px-3 py-3 text-center text-sm font-semibold hover:bg-brand-soft'
-const plan = 'flex min-w-0 flex-col gap-4 bg-card p-5 sm:p-6 md:row-span-5 md:grid md:grid-rows-subgrid md:p-4 lg:p-7'
+const secondary = 'mt-auto rounded-md border border-line px-3 py-3 text-center text-sm font-semibold hover:bg-brand-soft'
+const plan = 'flex min-w-0 flex-col gap-4 bg-card p-5 sm:p-6 md:row-span-5 md:grid md:grid-rows-subgrid md:p-4 xl:p-6'
 const amount = 'font-display text-4xl font-semibold tracking-tight tabular-nums text-fg lg:text-5xl'
 const link = 'font-medium text-fg underline underline-offset-4 hover:text-rust'
 
@@ -72,13 +72,13 @@ export default function Pricing() {
         </fieldset>
       </div>
       <div className="mt-4 overflow-hidden rounded-xl border border-line bg-card">
-        <div className="grid gap-px bg-line md:grid-cols-3">
+        <div className="grid gap-px bg-line md:grid-cols-2 lg:grid-cols-4">
           <section aria-labelledby="plan-free" className={plan}>
             <h3 id="plan-free" className="text-xl font-semibold">Free</h3>
             <p className="text-sm text-muted">
               <span className={amount}>$0</span> <span className="ms-1">MIT license</span>
             </p>
-            <a className={secondary} href="/docs/introduction/quick-start">
+            <a className={`${secondary} block`} href="/docs/introduction/quick-start">
               Start with the CLI
             </a>
             <Benefits items={[
@@ -126,22 +126,61 @@ export default function Pricing() {
               </p>
             </div>
           </section>
+          <section aria-labelledby="plan-team" className={plan}>
+            <div className="flex flex-wrap items-center gap-3">
+              <h3 id="plan-team" className="text-xl font-semibold">Team</h3>
+              <span className="rounded-full bg-brand-soft px-2.5 py-1 text-xs font-semibold">2–25 seats</span>
+            </div>
+            <div className="text-sm text-muted">
+              <p className="group-has-[#yearly:checked]:hidden">
+                <span className="sr-only">Regular price </span>
+                <s className="me-2 text-xl">${TEAM_SEAT.monthly}</s>
+                <span className={amount}>${TEAM_SEAT.launch}</span>
+                <span className="ms-1 inline-block">/ seat / month</span>
+                <span className="mt-1 block text-good">Launch price · 2 seats for ${2 * TEAM_SEAT.launch}/month</span>
+              </p>
+              <p className="hidden group-has-[#yearly:checked]:block">Ask for annual pricing based on your seat count.</p>
+            </div>
+            <a
+              href={CHECKOUT_URL.team}
+              className={`${secondary} block group-has-[#yearly:checked]:hidden`}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Get Team on Polar <span aria-hidden="true">↗</span>
+              <span className="sr-only"> (opens in a new tab)</span>
+            </a>
+            <a
+              href="mailto:hello@rustanything.ai?subject=Rust%20Anything%20Team%20annual%20pricing"
+              className={`${secondary} hidden group-has-[#yearly:checked]:block`}
+            >
+              Request annual pricing
+            </a>
+            <Benefits items={[
+              'Everything in Pro for each developer',
+              'One invoice for the team',
+              'Add or remove seats as your team changes',
+              'Priority email support',
+            ]} />
+          </section>
           <section aria-labelledby="plan-enterprise" className={plan}>
-            <h3 id="plan-enterprise" className="text-xl font-semibold">Enterprise</h3>
+            <div className="flex flex-wrap items-center gap-3">
+              <h3 id="plan-enterprise" className="text-xl font-semibold">Enterprise</h3>
+              <span className="rounded-full bg-brand-soft px-2.5 py-1 text-xs font-semibold">26+ seats</span>
+            </div>
             <p className="self-center text-base font-medium leading-snug">
-              For teams that need one invoice and flexible seats.
+              For larger organizations that need a tailored plan.
             </p>
             <a
               href="mailto:hello@rustanything.ai?subject=Rust%20Anything%20Enterprise"
-              className={secondary}
+              className={`${secondary} block`}
             >
               Contact sales
             </a>
             <Benefits items={[
-              'Everything in Pro for each developer',
-              'Add or remove seats as your team changes',
-              'Priority email support',
-              'Tailored plans for 26+ developers',
+              'Everything in Team',
+              'Pricing based on your developer count',
+              'Flexible seat changes across teams',
             ]} />
           </section>
         </div>

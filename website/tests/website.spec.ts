@@ -57,7 +57,7 @@ for (const width of [320, 1360]) {
   })
 }
 
-for (const width of [320, 390, 768, 1360]) {
+for (const width of [320, 390, 768, 1024, 1360]) {
   test(`compare free, monthly and yearly plans at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 850 })
     await page.goto('/pro')
@@ -67,16 +67,22 @@ for (const width of [320, 390, 768, 1360]) {
     await expect(intro).toBeInViewport()
     expect(await intro.evaluate(el => el.getBoundingClientRect().bottom <=
       document.getElementById('pricing-title')!.getBoundingClientRect().top)).toBe(true)
-    await expect(pricing.getByRole('heading', { level: 3 })).toHaveText(['Free', 'Pro', 'Enterprise'])
-    await expect(pricing.locator('s')).toHaveText(`$${PRO.monthly}`)
+    await expect(pricing.getByRole('heading', { level: 3 })).toHaveText(['Free', 'Pro', 'Team', 'Enterprise'])
+    await expect(pricing.getByRole('region', { name: 'Pro', exact: true }).locator('s')).toHaveText(`$${PRO.monthly}`)
     await expect(pricing.getByText(`$${LAUNCH.monthly}`, { exact: true })).toBeVisible()
+    const team = pricing.getByRole('region', { name: 'Team' })
+    await expect(team.locator('s')).toHaveText('$25')
+    await expect(team.getByText('$15', { exact: true })).toBeVisible()
+    await expect(team.getByRole('link')).toHaveAttribute('href', CHECKOUT_URL.team)
+    await expect(team).toContainText('2 seats for $30/month')
+    expect(CHECKOUT_URL.team).not.toEqual(CHECKOUT_URL.monthly)
     const checkout = pricing.getByRole('link', { name: /Continue to Polar/ })
     await expect(checkout).toHaveAttribute('href', CHECKOUT_URL.monthly)
     await expect(pricing.getByText('$0', { exact: true })).toBeInViewport()
     expect(await pricing.evaluate((el) => ['security', 'lookup', 'case-study', 'skills'].every((id) =>
       el.getBoundingClientRect().bottom <= document.getElementById(id)!.getBoundingClientRect().top,
     ))).toBe(true)
-    if (width >= 768) {
+    if (width >= 1024) {
       await expect(pricing.getByRole('link', { name: 'Contact sales' })).toBeInViewport()
       await expect(checkout).toBeInViewport()
     }
@@ -87,13 +93,18 @@ for (const width of [320, 390, 768, 1360]) {
     await monthly.press('ArrowRight')
     await expect(page.getByRole('radio', { name: 'Yearly' })).toBeChecked()
     await expect(coupon).toBeHidden()
+    await expect(team.getByText('$15', { exact: true })).toBeHidden()
+    await expect(team.getByRole('link')).toHaveAttribute('href', /^mailto:hello@rustanything.ai/)
+    await expect(team.getByText(/Ask for annual pricing/)).toBeVisible()
     await expect(page.getByText('Billed $190 annually.', { exact: false })).toBeVisible()
     await expect(page.getByText(`$${PRO.yearly}`, { exact: true })).toBeVisible()
     await expect(page.getByText(`$${PRO.monthly}`, { exact: true })).toBeHidden()
     if (width >= 768) {
       const tops = await pricing.locator('section > a:visible').evaluateAll((links) => links.map((link) => link.getBoundingClientRect().top))
-      expect(tops).toHaveLength(3)
-      expect(Math.max(...tops) - Math.min(...tops)).toBeLessThan(1)
+      expect(tops).toHaveLength(4)
+      expect(Math.abs(tops[0] - tops[1])).toBeLessThan(1)
+      expect(Math.abs(tops[2] - tops[3])).toBeLessThan(1)
+      if (width >= 1024) expect(Math.max(...tops) - Math.min(...tops)).toBeLessThan(1)
     }
     await expect(checkout).toHaveAttribute('href', CHECKOUT_URL.yearly)
     await checkout.scrollIntoViewIfNeeded()
@@ -112,7 +123,7 @@ test('Enterprise requests go to sales and checkout periods have distinct destina
     'href', 'mailto:hello@rustanything.ai?subject=Rust%20Anything%20Enterprise',
   )
   const enterprise = page.getByRole('region', { name: 'Enterprise' })
-  await expect(enterprise).toContainText('For teams that need one invoice')
+  await expect(enterprise).toContainText('26+ seats')
   await expect(enterprise.locator('a + ul')).toBeVisible()
   expect(CHECKOUT_URL.monthly).not.toEqual(CHECKOUT_URL.yearly)
 })
