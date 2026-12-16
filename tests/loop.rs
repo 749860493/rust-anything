@@ -3337,7 +3337,6 @@ fn go_diff_stops_a_port_that_loops_on_one_case_and_names_it() {
     })
     .unwrap();
     assert_eq!(recorded.cases, 3);
-    harness::build(&dir).unwrap();
 
     let port_path = dir.join("src/port.rs");
     let port = std::fs::read_to_string(&port_path).unwrap();
