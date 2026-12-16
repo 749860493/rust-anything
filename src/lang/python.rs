@@ -229,37 +229,37 @@ fn requirement_name(spec: &str) -> Option<String> {
 fn setup_cfg_requirements(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut in_options = false;
-    let mut install_requires_indent = None;
+    let mut option = None;
     for raw in super::without_bom(text).lines() {
         let trimmed = raw.trim();
         if trimmed.is_empty() || trimmed.starts_with(['#', ';']) {
             continue;
         }
         let indent = raw.len() - raw.trim_start().len();
-        if install_requires_indent.is_some_and(|start| indent > start) {
-            out.extend(requirement_name(trimmed));
+        if let Some((start, is_install_requires)) = option
+            && indent > start
+        {
+            if is_install_requires {
+                out.extend(requirement_name(trimmed));
+            }
             continue;
         }
         if trimmed.starts_with('[')
             && let Some(end) = trimmed.find(']')
         {
             in_options = trimmed[1..end].trim() == "options";
-            install_requires_indent = None;
+            option = None;
             continue;
         }
-        if !in_options {
-            continue;
-        }
-        if let Some((key, value)) = raw.split_once(['=', ':'])
-            && key.trim() == "install_requires"
-        {
-            install_requires_indent = Some(indent);
+        if let Some((key, value)) = trimmed.split_once(['=', ':']) {
+            let is_install_requires = in_options && key.trim() == "install_requires";
+            option = Some((indent, is_install_requires));
             let value = value.trim();
-            if !value.is_empty() && !value.starts_with(['#', ';']) {
+            if is_install_requires && !value.starts_with(['#', ';']) {
                 out.extend(requirement_name(value));
             }
         } else {
-            install_requires_indent = None;
+            option = None;
         }
     }
     out
@@ -8978,6 +8978,10 @@ def nested_shadow() -> str:
     fn setup_cfg_options_may_be_indented() {
         let config = concat!(
             "  [options]\n",
+            "  package_dir =\n",
+            "    install_requires = src\n",
+            "  description =\n",
+            "    [still a description]\n",
             "  install_requires = httpx>=0.25\n",
             "    click>=8\n",
             "  python_requires = >=3.11\n",
