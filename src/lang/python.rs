@@ -340,11 +340,12 @@ fn requirements_from(
             .strip_prefix("--requirement")
             .or_else(|| line.strip_prefix("-r"))
         {
+            let rest = rest.trim_start_matches(['=', ' ', '\t']);
+            // Pip starts an inline comment only when whitespace precedes the hash.
             let included = rest
-                .trim_start_matches(['=', ' ', '\t'])
-                .split('#')
-                .next()
-                .unwrap_or("")
+                .match_indices('#')
+                .find(|(index, _)| *index == 0 || rest[..*index].ends_with(char::is_whitespace))
+                .map_or(rest, |(index, _)| &rest[..index])
                 .trim();
             let included = match included.chars().next() {
                 Some(quote @ ('\'' | '"')) => included[1..].strip_suffix(quote).unwrap_or(""),
@@ -9315,19 +9316,28 @@ def nested_shadow() -> str:
 
     #[test]
     fn follows_quoted_requirements_includes() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let dir = std::env::temp_dir().join(format!(
-            "rust-anything-python-quoted-include-{}",
+            "rust-anything-python-quoted-include-{}-{nanos}",
             std::process::id()
         ));
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir(&dir).unwrap();
         let path = dir.join("requirements.txt");
         std::fs::write(
             &path,
-            "-r \"local deps.txt\" # pins\n--requirement='extra deps.txt'\n",
+            concat!(
+                "-r \"local deps.txt\" # pins\n",
+                "--requirement='extra deps.txt'\n",
+                "-r \"more#deps.txt\"\t# additional pins\n",
+            ),
         )
         .unwrap();
         std::fs::write(dir.join("local deps.txt"), "requests>=2.32\n").unwrap();
         std::fs::write(dir.join("extra deps.txt"), "httpx>=0.25\n").unwrap();
+        std::fs::write(dir.join("more#deps.txt"), "click>=8\n").unwrap();
         let mut deps = Vec::new();
         requirements_from(
             &dir.canonicalize().unwrap(),
@@ -9336,6 +9346,6 @@ def nested_shadow() -> str:
             &mut BTreeSet::new(),
         );
         std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(deps, ["requests", "httpx"]);
+        assert_eq!(deps, ["requests", "httpx", "click"]);
     }
 }
