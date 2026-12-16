@@ -203,7 +203,10 @@ pub fn discover(root: &Path) -> Result<Workspace> {
             ));
         }
     }
-    if packages.is_empty() {
+    let unowned_source = files
+        .iter()
+        .any(|(path, _)| !packages.iter().any(|p| owns_source(p, path)));
+    if packages.is_empty() || unowned_source {
         packages.push(Package {
             name: root
                 .file_name()
@@ -237,7 +240,7 @@ pub fn discover(root: &Path) -> Result<Workspace> {
             let package = packages
                 .iter()
                 .enumerate()
-                .filter(|(_, p)| p.dir.is_empty() || path.starts_with(&format!("{}/", p.dir)))
+                .filter(|(_, p)| owns_source(p, &path))
                 .max_by_key(|(_, p)| p.dir.len())
                 .map_or(0, |(i, _)| i);
             SourceFile {
@@ -248,6 +251,10 @@ pub fn discover(root: &Path) -> Result<Workspace> {
         })
         .collect();
     Ok(Workspace { packages, files })
+}
+
+fn owns_source(package: &Package, path: &str) -> bool {
+    package.dir.is_empty() || Path::new(path).starts_with(&package.dir)
 }
 
 fn join(dir: &str, rest: &str) -> String {
@@ -2519,6 +2526,25 @@ import com.acme.BigDecimal;
         let src = "public class C {}\n";
         let tree = syntax::parse(&language(), src).unwrap();
         assert_eq!(package_name_in(tree.root_node(), src), None);
+    }
+
+    #[test]
+    fn java_sources_outside_modules_keep_root_ownership() {
+        let root =
+            std::env::temp_dir().join(format!("ra-java-unowned-module-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("module")).unwrap();
+        std::fs::write(
+            root.join("module/pom.xml"),
+            "<artifactId>nested</artifactId>",
+        )
+        .unwrap();
+        std::fs::write(root.join("module/Nested.java"), "class Nested {}").unwrap();
+        std::fs::write(root.join("Standalone.java"), "class Standalone {}").unwrap();
+        let ws = discover(&root).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(ws.packages[ws.files[0].package].dir, "");
+        assert_eq!(ws.packages[ws.files[1].package].dir, "module");
     }
 
     #[test]
