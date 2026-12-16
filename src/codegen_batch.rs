@@ -43,14 +43,19 @@ pub fn pascal(name: &str) -> String {
     let mut out = String::new();
     let mut up = true;
     for c in name.chars() {
-        if c == '_' || c == '-' {
-            up = true;
-        } else if up {
-            out.extend(c.to_uppercase());
-            up = false;
+        if c.is_alphanumeric() {
+            if up {
+                out.extend(c.to_uppercase());
+                up = false;
+            } else {
+                out.push(c);
+            }
         } else {
-            out.push(c);
+            up = true;
         }
+    }
+    if out.chars().next().is_some_and(char::is_numeric) {
+        out.insert(0, '_');
     }
     out
 }
@@ -1265,5 +1270,23 @@ mod tests {
                 .contains("map(|item| Ok::<_, String>(port::echo(item.clone(), count)))"),
             "{idx_batched_item}"
         );
+    }
+
+    #[test]
+    fn dollar_named_exports_get_valid_batch_type_names() {
+        assert_eq!(pascal("$price"), "Price");
+        assert_eq!(pascal("foo$bar"), "FooBar");
+        assert_eq!(pascal("1price"), "_1price");
+        let api = crate::codegen::parse_port(
+            "/// Port of `$price`\npub fn _price(text: String, rate: f64) -> f64 {\n    rate + text.len() as f64\n}\n",
+        );
+        assert_eq!(api.functions[0].js_name, "$price");
+        let m = manifest(vec![Batch::parse("$price:text").unwrap()]);
+        let js = js_rs(&m, &api).unwrap();
+        assert!(js.contains("pub struct PriceBatch"), "{js}");
+        assert!(!js.contains("$priceBatch"), "{js}");
+        let py = py_rs(&m, &api).unwrap().0;
+        assert!(py.contains("pub struct PriceBatch"), "{py}");
+        assert!(!py.contains("$priceBatch"), "{py}");
     }
 }
