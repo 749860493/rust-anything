@@ -1795,18 +1795,93 @@ pub fn substitute_json(f: &mut ExportedFn, names: &[String]) {
 }
 
 fn replace_word(text: &str, word: &str, with: &str) -> String {
-    let mut out = String::new();
-    let mut current = String::new();
-    for c in text.chars().chain(std::iter::once(' ')) {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        // Keep string literal types (`"T"`, `'T'`, template literals) intact.
+        if matches!(c, '\'' | '"' | '`') {
+            out.push(c);
+            while let Some(d) = chars.next() {
+                out.push(d);
+                if d == '\\' {
+                    if let Some(escaped) = chars.next() {
+                        out.push(escaped);
+                    }
+                } else if d == c {
+                    break;
+                }
+            }
+            continue;
+        }
+        // Keep comments intact too.
+        if c == '/' {
+            match chars.peek().copied() {
+                Some('/') => {
+                    out.push(c);
+                    while let Some(d) = chars.next() {
+                        out.push(d);
+                        if d == '\n' {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                Some('*') => {
+                    out.push(c);
+                    if let Some(d) = chars.next() {
+                        out.push(d);
+                    }
+                    while let Some(d) = chars.next() {
+                        out.push(d);
+                        if d == '*' && chars.peek() == Some(&'/') {
+                            out.push(chars.next().unwrap());
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+        }
         if c.is_alphanumeric() || c == '_' || c == '$' {
+            let mut current = String::new();
             current.push(c);
+            while let Some(&d) = chars.peek() {
+                if d.is_alphanumeric() || d == '_' || d == '$' {
+                    current.push(d);
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            if current == word {
+                // A property key, method key, tuple label or parameter label
+                // (`T: string`, `T?: string`, `T(x): void`) is not a type reference.
+                let mut look = chars.clone();
+                let mut next_non_space = || {
+                    for ch in look.by_ref() {
+                        if !ch.is_whitespace() {
+                            return Some(ch);
+                        }
+                    }
+                    None
+                };
+                let first = next_non_space();
+                let after_optional = if first == Some('?') {
+                    next_non_space()
+                } else {
+                    first
+                };
+                if !matches!(after_optional, Some(':' | '(')) {
+                    out.push_str(with);
+                    continue;
+                }
+            }
+            out.push_str(&current);
         } else {
-            out.push_str(if current == word { with } else { &current });
-            current.clear();
             out.push(c);
         }
     }
-    out.pop();
     out
 }
 
@@ -5317,6 +5392,29 @@ mod tests {
             err,
             "--as-json `T` is not a type parameter of `src/a.ts` (it has none)"
         );
+    }
+
+    #[test]
+    fn type_parameter_substitution_keeps_literals_and_keys() {
+        let mut fns = exported_functions(
+            "a.ts",
+            "export function pick<T>(x: T, tag: \"T\", bag: { T: string }, cb: (T: string) => void): T { return x }\n",
+        );
+        substitute_json(&mut fns[0], &["T".to_string()]);
+        assert_eq!(fns[0].params[0].ts_type, "unknown");
+        assert_eq!(fns[0].params[1].ts_type, "\"T\"");
+        assert_eq!(fns[0].params[2].ts_type, "{ T: string }");
+        assert_eq!(fns[0].params[3].ts_type, "(T: string) => void");
+        assert_eq!(fns[0].returns, "unknown");
+
+        let mut bounded = exported_functions(
+            "a.ts",
+            "export function size<T extends string>(tag: \"T\", bag: { T: string }, value: T): T { return value }\n",
+        );
+        substitute_constraints(&mut bounded[0], &[]);
+        assert_eq!(bounded[0].params[0].ts_type, "\"T\"");
+        assert_eq!(bounded[0].params[1].ts_type, "{ T: string }");
+        assert_eq!(bounded[0].params[2].ts_type, "(string)");
     }
 
     #[test]
