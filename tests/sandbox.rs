@@ -12,6 +12,15 @@ fn sandbox_runs() -> bool {
     match rust_anything::process::sandbox_ready() {
         Ok(_) => true,
         Err(why) => {
+            let required = cfg!(target_os = "linux")
+                && std::env::var("RUST_ANYTHING_REQUIRE").is_ok_and(|list| {
+                    list.split(',')
+                        .any(|runtime| runtime.trim().eq_ignore_ascii_case("bubblewrap"))
+                });
+            assert!(
+                !required,
+                "bubblewrap is required in this CI job but cannot run: {why}"
+            );
             eprintln!("skipped: no sandbox here ({why})");
             false
         }
@@ -314,4 +323,39 @@ fn a_sandboxed_server_still_answers_on_loopback_or_says_why_not() {
         ok(out);
         assert_eq!(hello.unwrap(), r#"{"message":"hello"}"#);
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_memory_limit_is_enforced() {
+    if std::env::var("RUST_ANYTHING_SANDBOX_MEMORY_MB").as_deref() != Ok("64") {
+        eprintln!("skipped: set RUST_ANYTHING_SANDBOX_MEMORY_MB=64 to run the memory-limit probe");
+        return;
+    }
+    if !common::have("python3") || !sandbox_runs() {
+        return;
+    }
+
+    let root = project("memory", &[("probe.py", "")]);
+    let sandbox = rust_anything::process::Sandbox {
+        read_only: &root,
+        scratch: &root,
+        writable: &[],
+        loopback: false,
+    };
+    let script = "try:\n data = bytearray(128 * 1024 * 1024)\n for i in range(0, len(data), 4096): data[i] = 1\nexcept MemoryError:\n raise SystemExit(42)\nraise SystemExit(0)";
+    let mut command = std::process::Command::new("python3");
+    command.args(["-c", script]);
+    let mut command = sandbox.wrap(&command, true).unwrap();
+    let output =
+        rust_anything::process::output(&mut command, std::time::Duration::from_secs(30)).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+
+    assert_eq!(
+        output.status.code(),
+        Some(42),
+        "expected the sandbox memory limit to reject a 128 MiB allocation; status: {}, stderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

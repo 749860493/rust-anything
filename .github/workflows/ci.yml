@@ -203,6 +203,29 @@ jobs:
       - run: cargo test --locked --test powershell -- --nocapture
       - run: cargo test --locked --lib lang::powershell
 
+  linux-sandbox:
+    runs-on: ubuntu-latest
+    env:
+      RUST_ANYTHING_REQUIRE: bubblewrap,python3
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - uses: Swatinem/rust-cache@v2
+      - name: Install and verify bubblewrap
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes bubblewrap
+          bwrap --version
+      - name: Run Linux sandbox integration tests
+        run: cargo test --locked --test sandbox -- --nocapture
+      - name: Verify the configured memory limit
+        env:
+          RUST_ANYTHING_SANDBOX_MEMORY_MB: 64
+        run: cargo test --locked --test sandbox linux_memory_limit_is_enforced -- --exact --nocapture
+
   # The whole loop on a real port: build both bridges and pass the gate.
   demo:
     runs-on: ubuntu-latest
