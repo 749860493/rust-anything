@@ -439,14 +439,24 @@ pub fn resolve(
         return super::Resolution::Stdlib;
     }
     let path = spec.trim_end_matches(".*").replace('.', "/");
-    for p in &ws.packages {
+    for (package, p) in ws.packages.iter().enumerate() {
+        // A root package can contain nested builds whose files belong to those builds.
+        let owns_candidate = |i: usize| {
+            !p.dir.is_empty()
+                || ws.packages.len() == 1
+                || ws.files.get(i).is_some_and(|file| file.package == package)
+        };
         // `import a.b.C` names a file; `import a.b.*` a folder.
         let file = join(&p.src_root, &format!("{path}.java"));
-        if let Some(i) = index.get(file.as_str()) {
-            return super::Resolution::File(*i);
+        if let Some(&i) = index.get(file.as_str())
+            && owns_candidate(i)
+        {
+            return super::Resolution::File(i);
         }
         let dir = join(&p.src_root, &path);
-        if let Some(&(_, i)) = dirs.0.get(dir.as_str()) {
+        if let Some(&(_, i)) = dirs.0.get(dir.as_str())
+            && owns_candidate(i)
+        {
             return super::Resolution::File(i);
         }
     }
@@ -2545,6 +2555,58 @@ import com.acme.BigDecimal;
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(ws.packages[ws.files[0].package].dir, "");
         assert_eq!(ws.packages[ws.files[1].package].dir, "module");
+    }
+
+    #[test]
+    fn fallback_root_does_not_resolve_files_owned_by_nested_builds() {
+        let root = std::env::temp_dir().join(format!("ra-java-root-import-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let source = "com/src/main/java/com/acme";
+        std::fs::create_dir_all(root.join(source)).unwrap();
+        std::fs::create_dir_all(root.join("com/acme")).unwrap();
+        std::fs::write(root.join("com/pom.xml"), "<artifactId>nested</artifactId>").unwrap();
+        std::fs::write(
+            root.join("com/acme/Widget.java"),
+            "package elsewhere; class Widget {}",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join(format!("{source}/Widget.java")),
+            "package com.acme; class Widget {}",
+        )
+        .unwrap();
+
+        let resolve_widgets = |ws: &Workspace| {
+            let index: HashMap<&str, usize> = ws
+                .files
+                .iter()
+                .enumerate()
+                .map(|(i, f)| (f.path.as_str(), i))
+                .collect();
+            let dirs = DirIndex::new(&index);
+            ["com.acme.Widget", "com.acme.*"].map(|specifier| {
+                match resolve(specifier, &index, ws, &dirs) {
+                    super::super::Resolution::File(i) => Some(ws.files[i].path.clone()),
+                    _ => None,
+                }
+            })
+        };
+
+        let before = resolve_widgets(&discover(&root).unwrap());
+        std::fs::write(root.join("Standalone.java"), "class Standalone {}").unwrap();
+        let ws = discover(&root).unwrap();
+        let after = resolve_widgets(&ws);
+        std::fs::remove_dir_all(&root).unwrap();
+        let target = format!("{source}/Widget.java");
+        let expected = [Some(target.clone()), Some(target)];
+        assert_eq!(before, expected);
+        assert_eq!(after, expected);
+        let standalone = ws
+            .files
+            .iter()
+            .find(|f| f.path == "Standalone.java")
+            .unwrap();
+        assert!(ws.packages[standalone.package].dir.is_empty());
     }
 
     #[test]
