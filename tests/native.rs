@@ -2085,12 +2085,48 @@ fn napi_adapter_guard_runs_before_rust() {
         float_tolerance: None,
     })
     .unwrap();
-    std::fs::remove_dir_all(&root).unwrap();
     assert_eq!(
         (outcome.failed, outcome.passed),
         (0, outcome.total),
         "{:#?}",
         outcome.mismatches
+    );
+
+    // The package carries the guard: it still runs once the original's source is gone, as it is
+    // wherever the package is installed.
+    let packaged = rust_anything::package::package(&rust_anything::package::Options {
+        crate_dir: &dir,
+        name: None,
+        version: None,
+        out: None,
+        dry_run: false,
+        fallback: None,
+        bin: Vec::new(),
+        original: None,
+    })
+    .unwrap();
+    assert!(
+        packaged.files.iter().any(|f| f == "guard/fmt.guard.js"),
+        "{:?}",
+        packaged.files
+    );
+    std::fs::remove_file(root.join("src/fmt.guard.js")).unwrap();
+    let called = Command::new("node")
+        .args([
+            "-e",
+            "try { require(process.argv[1]).pad('a', 99); console.log('unguarded') } \
+             catch (e) { console.log(e.message) }",
+        ])
+        .arg(packaged.out.join("index.cjs"))
+        .env("RUST_ANYTHING_MODE", "new")
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    let said = String::from_utf8_lossy(&called.stdout);
+    assert!(
+        said.contains("pad: n must be a whole number from 0 to 64, got 99"),
+        "{said}{}",
+        String::from_utf8_lossy(&called.stderr)
     );
 }
 

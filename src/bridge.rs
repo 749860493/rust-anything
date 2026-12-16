@@ -2596,7 +2596,7 @@ pub fn adapter_guard(m: &Manifest) -> Option<String> {
     })
 }
 
-fn guard_require(m: &Manifest, file: &str) -> String {
+pub(crate) fn guard_require(m: &Manifest, file: &str) -> String {
     let text = |s: &str| serde_json::to_string(s).unwrap_or_default();
     match &m.root_written {
         Some(root) => format!(
