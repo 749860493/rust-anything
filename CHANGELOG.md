@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `diff` for Ruby, Java and C now fails when the port writes to stdout outside the per-call
+  capture (a Rust `println!`, a C `printf`), as it already did for TS/JS, Python and Go: that
+  output was never compared.
 - Add `app shadow-replay` and a bounded capture API to check requests before replaying recorded dependency replies. The [offline example](docs/shadow-replay.md) includes a deliberately broken port.
 - Add `app client-check` plans for event streams, retries, cancellation, schema changes, credential handling, memory and HTTP across three platforms.
 
