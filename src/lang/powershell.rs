@@ -1378,6 +1378,32 @@ mod tests {
     }
 
     #[test]
+    fn discovery_reads_a_utf16_manifest() {
+        static NEXT_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "rust-anything-powershell-utf16-manifest-{}-{}",
+            std::process::id(),
+            NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let manifest = "@{ ModuleVersion = '1.0'; RequiredModules = @('PSReadLine', 'Pester') }";
+        let mut bytes = vec![0xff, 0xfe];
+        bytes.extend(manifest.encode_utf16().flat_map(u16::to_le_bytes));
+        std::fs::write(root.join("TextTools.psd1"), bytes).unwrap();
+
+        let workspace = discover(&root).unwrap();
+        let package = workspace
+            .packages
+            .iter()
+            .find(|p| p.dir.is_empty())
+            .unwrap();
+        assert_eq!(package.name, "TextTools");
+        assert_eq!(package.deps, ["PSReadLine", "Pester"]);
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn a_commented_manifest_line_does_not_replace_the_real_list() {
         let text = "@{\n    ModuleVersion = '1.0'\n    # RequiredModules = @('OldModule')\n    <# RequiredModules = @('BlockModule') #>\n    RequiredModules = @('Pester')\n}\n";
         assert_eq!(required_modules(text), ["Pester"]);
