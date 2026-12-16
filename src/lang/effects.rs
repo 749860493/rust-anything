@@ -1705,6 +1705,15 @@ fn assigns(after: &str, lang: Lang) -> bool {
     }
 }
 
+/// Whether Kotlin `code` declares a local called `name`.
+fn declares_local(code: &str, name: &str) -> bool {
+    ["val ", "var "].iter().any(|keyword| {
+        let declaration = format!("{keyword}{name}");
+        find_all(Lang::Kotlin, code, &declaration)
+            .any(|at| !code[at + declaration.len()..].starts_with(is_ident))
+    })
+}
+
 /// The part of `s` after a balanced `[ ... ]` that starts at `s[0]`.
 fn after_brackets(s: &str) -> Option<&str> {
     let mut depth = 0usize;
@@ -1900,7 +1909,7 @@ fn mutation(
                 let method = &m[..end];
                 let tail = m[end..].trim_start_matches([' ', '\t']);
                 // Kotlin calls with a lambda alone have no parentheses: `xs.removeAll { it > 1 }`.
-                let lambda = lang == Lang::Kotlin && tail.starts_with('{');
+                let lambda = lang == Lang::Kotlin && tail.trim_start().starts_with('{');
                 if call_args(tail).is_some() || lambda || tail.starts_with('!') {
                     let lower = method.to_ascii_lowercase();
                     let ruby_pure = lang == Lang::Ruby
@@ -1960,7 +1969,9 @@ fn mutation(
             {
                 return found("`<<`".into());
             // A Kotlin parameter cannot be reassigned: these call `plusAssign` and `minusAssign`.
+            // A local of the same name can be, or holds a copy (`val xs = xs.toMutableList()`).
             } else if lang == Lang::Kotlin
+                && !declares_local(&hay, name)
                 && let Some(op) = ["+=", "-="]
                     .into_iter()
                     .find(|op| after.trim_start_matches([' ', '\t']).starts_with(op))

@@ -2198,6 +2198,8 @@ mod tests {
             ("MutableList<Int>", "xs.minusAssign(1)"),
             ("MutableList<Int>", "xs.replaceAll { it + 1 }"),
             ("MutableList<Int>", "xs.removeAll { it > 1 }"),
+            ("MutableList<Int>", "xs.removeAll\n{ it > 1 }"),
+            ("MutableList<Int>", "val xsCopy = xs; xs += 1"),
             ("MutableList<Int>", "xs.sortBy { it }"),
             ("MutableList<Int>", "xs.sortDescending()"),
             ("MutableList<Int>", "xs.sortByDescending { it }"),
@@ -2212,6 +2214,8 @@ mod tests {
             "xs + 1",
             "xs.sortedDescending()",
             "xs.filter { it > 1 }",
+            "var xs = xs; xs += 1",
+            "val xs = xs.toMutableList(); xs += 1",
         ] {
             let src = format!("fun run(xs: List<Int>): Int {{ {call}; return xs.size }}");
             assert!(exports("M.kt", &src)[0].mutates.is_empty(), "{src}");
