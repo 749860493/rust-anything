@@ -166,6 +166,12 @@ pub fn is_file_url(url: &str) -> bool {
         .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file://"))
 }
 
+/// Whether a URL uses the local `file:///` form rather than a file URL with an authority.
+pub fn is_local_file_url(url: &str) -> bool {
+    url.get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file:///"))
+}
+
 /// The path a `file://` URL names, percent-decoded. On Windows the URL is `file:///C:/...`; when
 /// `root` is a drive path the slash before the drive letter is dropped so the path compares with
 /// it. Under a Unix root `/C:/repo` the slash is part of the path and stays.
