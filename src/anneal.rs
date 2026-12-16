@@ -162,9 +162,9 @@ fn run(crate_dir: &Path, program: &OsStr) -> Outcome {
     }
     let mut cmd = Command::new(program);
     cmd.args(["anneal", "verify", "--request"])
-        .arg(crate_dir.join(REQUEST))
+        .arg(REQUEST)
         .arg("--receipt-out")
-        .arg(&receipt)
+        .arg(RECEIPT)
         .current_dir(crate_dir);
     let out = match crate::process::output(&mut cmd, crate::process::BUILD) {
         Ok(out) => out,
@@ -676,5 +676,24 @@ mod tests {
                 "tainted_crate_verified: passed only with relaxed checks (sorry_in_proof)".into()
             )
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_relative_crate_path_passes_paths_relative_to_the_crate() {
+        let dir = PathBuf::from("target").join(format!("anneal-relative-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("anneal")).unwrap();
+        std::fs::write(dir.join(REQUEST), "{}").unwrap();
+        let abs_dir = std::env::current_dir().unwrap().join(&dir);
+        let program = fake(&abs_dir, 0, Some(r#"{"status":"selected_unit_verified"}"#));
+        let outcome = run(&dir, &program.path);
+        assert_eq!(
+            outcome,
+            Outcome::Verified(format!(
+                "verified (selected_unit_verified); receipt in {RECEIPT}"
+            ))
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
