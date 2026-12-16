@@ -162,15 +162,14 @@ const CODEC_PS1: &str = r#"if ($null -eq $script:RustAnythingCodec) {
         param($Value)
         if ($null -eq $Value) { return }
         if ($Value -is [System.Collections.IDictionary]) {
-            if ($Value.Count -eq 1 -and $Value.Contains('$num')) {
-                switch ($Value['$num']) {
-                    'NaN' { return [double]::NaN }
-                    'Infinity' { return [double]::PositiveInfinity }
-                    '-Infinity' { return [double]::NegativeInfinity }
-                    '-0' { return [BitConverter]::Int64BitsToDouble([long]::MinValue) }
-                }
+            if ($Value.Count -eq 1 -and $Value.Contains('$num') -and $Value['$num'] -is [string]) {
+                $marker = $Value['$num']
+                if ($marker -ceq 'NaN') { return [double]::NaN }
+                if ($marker -ceq 'Infinity') { return [double]::PositiveInfinity }
+                if ($marker -ceq '-Infinity') { return [double]::NegativeInfinity }
+                if ($marker -ceq '-0') { return [BitConverter]::Int64BitsToDouble([long]::MinValue) }
             }
-            if ($Value.Count -eq 1 -and $Value.Contains('$undefined')) { return }
+            if ($Value.Count -eq 1 -and $Value.Contains('$undefined') -and $Value['$undefined'] -is [bool] -and $Value['$undefined']) { return }
             foreach ($k in @($Value.Keys)) { $Value[$k] = & $script:RustAnythingCodec.Unmark $Value[$k] }
             return , $Value
         }
@@ -367,7 +366,7 @@ function RustAnythingSplat($Target, $Arguments) {
     $params = $Target['params']
     for ($i = 0; $i -lt $Arguments.Count -and $i -lt $params.Count; $i++) {
         $a = $Arguments[$i]
-        if ($a -is [System.Collections.IDictionary] -and $a.Count -eq 1 -and $a.Contains('$undefined')) { continue }
+        if ($a -is [System.Collections.IDictionary] -and $a.Count -eq 1 -and $a.Contains('$undefined') -and $a['$undefined'] -is [bool] -and $a['$undefined']) { continue }
         $splat[$params[$i]] = & $codec.Unmark $a
     }
     $splat
@@ -701,5 +700,25 @@ mod tests {
             ),
             "{ps}"
         );
+    }
+
+    #[test]
+    fn marker_shaped_user_values_are_not_treated_as_markers() {
+        let script = driver();
+        assert!(script.contains("$Value['$num'] -is [string]"), "{script}");
+        assert!(script.contains("if ($marker -ceq 'NaN')"), "{script}");
+        assert!(
+            script.contains(
+                "$Value.Contains('$undefined') -and $Value['$undefined'] -is [bool] -and $Value['$undefined']"
+            ),
+            "{script}"
+        );
+        assert!(
+            script.contains(
+                "$a.Contains('$undefined') -and $a['$undefined'] -is [bool] -and $a['$undefined']"
+            ),
+            "{script}"
+        );
+        assert!(!script.contains("switch ($Value['$num'])"), "{script}");
     }
 }
