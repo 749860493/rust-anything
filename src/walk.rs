@@ -168,11 +168,20 @@ pub fn is_file_url(url: &str) -> bool {
 
 /// Local file URLs have an empty authority or an explicit localhost.
 pub fn is_local_file_url(url: &str) -> bool {
-    is_file_url(url)
-        && url[7..]
-            .split('/')
-            .next()
-            .is_some_and(|host| host.is_empty() || host.eq_ignore_ascii_case("localhost"))
+    if !is_file_url(url) {
+        return false;
+    }
+    let rest = &url[7..];
+    let host = rest.split('/').next().unwrap_or_default();
+    if host.is_empty() || host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    // Some V8 coverage reports percent-encode the entire absolute path.
+    if rest.contains('/') || !rest.contains('%') {
+        return false;
+    }
+    let decoded = percent_encoding::percent_decode_str(rest).decode_utf8_lossy();
+    (decoded.starts_with('/') && !decoded.starts_with("//")) || has_drive(&decoded)
 }
 
 /// The path a local `file://` URL names, percent-decoded. An empty authority and `localhost` are

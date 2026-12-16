@@ -384,19 +384,17 @@ fn write_target(path: &Path) -> Result<PathBuf> {
     let mut current = path.to_path_buf();
     for _ in 0..40 {
         match std::fs::symlink_metadata(&current) {
-            Ok(meta) if meta.file_type().is_symlink() => match std::fs::read_link(&current) {
-                Ok(target) => {
-                    current = if target.is_absolute() {
-                        target
-                    } else {
-                        current
-                            .parent()
-                            .unwrap_or_else(|| Path::new("."))
-                            .join(target)
-                    };
-                }
-                Err(e) => return Err(e.into()),
-            },
+            Ok(meta) if meta.file_type().is_symlink() => {
+                let target = std::fs::read_link(&current)?;
+                current = if target.is_absolute() {
+                    target
+                } else {
+                    current
+                        .parent()
+                        .unwrap_or_else(|| Path::new("."))
+                        .join(target)
+                };
+            }
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
             _ => break,
         }
