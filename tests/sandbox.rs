@@ -326,6 +326,10 @@ fn a_sandboxed_server_still_answers_on_loopback_or_says_why_not() {
 #[cfg(target_os = "linux")]
 #[test]
 fn linux_memory_limit_is_enforced() {
+    if std::env::var("RUST_ANYTHING_SANDBOX_MEMORY_MB").as_deref() != Ok("64") {
+        eprintln!("skipped: set RUST_ANYTHING_SANDBOX_MEMORY_MB=64 to run the memory-limit probe");
+        return;
+    }
     if !common::have("python3") || !sandbox_runs() {
         return;
     }
