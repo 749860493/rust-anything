@@ -229,40 +229,37 @@ fn requirement_name(spec: &str) -> Option<String> {
 fn setup_cfg_requirements(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut in_options = false;
-    let mut in_install_requires = false;
+    let mut install_requires_indent = None;
     for raw in super::without_bom(text).lines() {
         let trimmed = raw.trim();
         if trimmed.is_empty() || trimmed.starts_with(['#', ';']) {
             continue;
         }
-        let indented = raw.starts_with([' ', '\t']);
-        if !indented
-            && trimmed.starts_with('[')
+        let indent = raw.len() - raw.trim_start().len();
+        if install_requires_indent.is_some_and(|start| indent > start) {
+            out.extend(requirement_name(trimmed));
+            continue;
+        }
+        if trimmed.starts_with('[')
             && let Some(end) = trimmed.find(']')
         {
             in_options = trimmed[1..end].trim() == "options";
-            in_install_requires = false;
+            install_requires_indent = None;
             continue;
         }
         if !in_options {
             continue;
         }
-        if indented {
-            if in_install_requires {
-                out.extend(requirement_name(trimmed));
-            }
-            continue;
-        }
         if let Some((key, value)) = raw.split_once(['=', ':'])
             && key.trim() == "install_requires"
         {
-            in_install_requires = true;
+            install_requires_indent = Some(indent);
             let value = value.trim();
             if !value.is_empty() && !value.starts_with(['#', ';']) {
                 out.extend(requirement_name(value));
             }
         } else {
-            in_install_requires = false;
+            install_requires_indent = None;
         }
     }
     out
@@ -8975,6 +8972,20 @@ def nested_shadow() -> str:
         assert_eq!(to_ts_type("list[Path]"), "pypath[]");
         // A project's own class that only ends in `Path` is still a named class.
         assert_eq!(to_ts_type("DataPath"), "DataPath");
+    }
+
+    #[test]
+    fn setup_cfg_options_may_be_indented() {
+        let config = concat!(
+            "  [options]\n",
+            "  install_requires = httpx>=0.25\n",
+            "    click>=8\n",
+            "  python_requires = >=3.11\n",
+            "  [options.extras_require]\n",
+            "  dev = pytest\n",
+            "    tox\n",
+        );
+        assert_eq!(setup_cfg_requirements(config), vec!["httpx", "click"]);
     }
 
     #[test]
