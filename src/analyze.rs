@@ -2151,7 +2151,11 @@ fn resolve_base(base: &str, index: &HashMap<&str, usize>) -> Option<usize> {
         "ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "vue", "svelte", "astro",
     ];
     candidates.extend(extensions.iter().map(|ext| format!("{base}.{ext}")));
-    candidates.extend(extensions.iter().map(|ext| format!("{base}/index.{ext}")));
+    if base.is_empty() {
+        candidates.extend(extensions.iter().map(|ext| format!("index.{ext}")));
+    } else {
+        candidates.extend(extensions.iter().map(|ext| format!("{base}/index.{ext}")));
+    }
     candidates
         .iter()
         .find_map(|c| index.get(c.as_str()).copied())
@@ -2846,5 +2850,13 @@ mod tests {
             "{:?}",
             from_plain.units
         );
+    }
+
+    #[test]
+    fn resolves_directory_imports_from_root_files() {
+        let index = HashMap::from([("index.ts", 0)]);
+        assert_eq!(resolve_relative("main.ts", ".", &index), Some(0));
+        assert_eq!(resolve_relative("main.ts", "./", &index), Some(0));
+        assert_eq!(resolve_relative("main.ts", "./sub/..", &index), Some(0));
     }
 }
