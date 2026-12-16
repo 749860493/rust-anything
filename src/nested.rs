@@ -43,7 +43,7 @@ fn base64_encode(bytes: &[u8], url: bool, pad: bool) -> String {
 fn base64_decode(s: &str) -> Option<(Vec<u8>, bool, bool)> {
     let pad = s.ends_with('=');
     let body = s.trim_end_matches('=');
-    if body.len() < 4 || s.len() - body.len() > 2 || (pad && !s.len().is_multiple_of(4)) {
+    if body.len() < 2 || s.len() - body.len() > 2 || (pad && !s.len().is_multiple_of(4)) {
         return None;
     }
     let has = |set: &[u8]| body.bytes().any(|b| set.contains(&b));
@@ -524,6 +524,49 @@ mod tests {
             "ünï",
         ] {
             assert!(decode(plain).is_none(), "{plain}");
+        }
+    }
+
+    #[test]
+    fn short_base64_json_payloads_decode_and_encode_back_the_same_way() {
+        for (text, codec, value) in [
+            (
+                "e30",
+                Codec::Base64 {
+                    url: true,
+                    pad: false,
+                },
+                json!({}),
+            ),
+            (
+                "e30=",
+                Codec::Base64 {
+                    url: false,
+                    pad: true,
+                },
+                json!({}),
+            ),
+            (
+                "W10",
+                Codec::Base64 {
+                    url: true,
+                    pad: false,
+                },
+                json!([]),
+            ),
+            (
+                "W10=",
+                Codec::Base64 {
+                    url: false,
+                    pad: true,
+                },
+                json!([]),
+            ),
+        ] {
+            let (decoded_codec, decoded) = decode(text).unwrap_or_else(|| panic!("{text}"));
+            assert_eq!(decoded_codec, codec, "{text}");
+            assert_eq!(decoded, value, "{text}");
+            assert_eq!(encode(&value, codec), text, "{text}");
         }
     }
 
