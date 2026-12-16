@@ -312,21 +312,41 @@ fn valid_ndk(path: &Path) -> Result<PathBuf> {
     }
 }
 
+/// Orders SDK and NDK directory names by version. A final release sorts above a release
+/// candidate of the same numeric version, while a newer numeric version still wins.
+pub(crate) fn version_key(name: &str) -> (Vec<u32>, bool) {
+    let mut numbers: Vec<u32> = Vec::new();
+    let mut prerelease = false;
+    for part in name.split(['-', '_', '.']) {
+        let lower = part.to_ascii_lowercase();
+        if lower.starts_with("alpha")
+            || lower.starts_with("beta")
+            || lower.starts_with("rc")
+            || lower.starts_with("preview")
+        {
+            prerelease = true;
+            break;
+        }
+        numbers.extend(
+            part.split(|c: char| !c.is_ascii_digit())
+                .filter_map(|part| part.parse::<u32>().ok()),
+        );
+    }
+    (numbers, !prerelease)
+}
+
 fn newest_ndk(dir: PathBuf) -> Option<PathBuf> {
-    let mut found: Vec<(Vec<u32>, PathBuf)> = std::fs::read_dir(dir)
+    let mut found: Vec<((Vec<u32>, bool), PathBuf)> = std::fs::read_dir(dir)
         .ok()?
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.join("source.properties").is_file() && valid_ndk(p).is_ok())
         .map(|p| {
-            let key = p
+            let name = p
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default()
-                .split(|c: char| !c.is_ascii_digit())
-                .filter_map(|part| part.parse().ok())
-                .collect();
-            (key, p)
+                .unwrap_or_default();
+            (version_key(&name), p)
         })
         .collect();
     found.sort_by(|a, b| a.0.cmp(&b.0));
@@ -854,6 +874,27 @@ mod tests {
         }
         let found = newest_ndk(dir.clone()).unwrap();
         assert_eq!(found.file_name().unwrap(), "30.0.16248370");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_release_candidate_does_not_beat_its_final_ndk() {
+        let dir = std::env::temp_dir().join(format!("ra-ndk-prerelease-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for version in ["30.0.16248370", "30.0.16248370-rc1"] {
+            let root = dir.join(version);
+            std::fs::create_dir_all(
+                root.join("toolchains/llvm/prebuilt")
+                    .join(host_tag())
+                    .join("bin"),
+            )
+            .unwrap();
+            std::fs::write(root.join("source.properties"), "").unwrap();
+        }
+        let found = newest_ndk(dir.clone()).unwrap();
+        assert_eq!(found.file_name().unwrap(), "30.0.16248370");
+        assert!(version_key("35.0.0") > version_key("35.0.0-rc4"));
+        assert!(version_key("36.0.0-rc1") > version_key("35.0.0"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
