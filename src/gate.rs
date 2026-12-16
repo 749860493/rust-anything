@@ -722,7 +722,8 @@ fn expression_keyword_before(chars: &[char], end: usize, lang: crate::lang::Lang
 
 /// A number literal at `start`, as `(past_the_token, normalized_value)`. Type suffixes are
 /// consumed but left out of the value; radix integers become decimal. Original-language scans
-/// can recognize keywords that introduce an expression; Rust port scans keep their old rules.
+/// also read leading-dot floats and can recognize keywords that introduce an expression; Rust
+/// port scans keep their old rules.
 fn number_token(
     chars: &[char],
     start: usize,
@@ -732,7 +733,13 @@ fn number_token(
     let c = *chars.get(start)?;
     let free = start == 0 || !ident(chars[start - 1]);
     let after_range = start >= 2 && chars[start - 1] == '.' && chars[start - 2] == '.';
-    if !c.is_ascii_digit() || !free || (start > 0 && chars[start - 1] == '.' && !after_range) {
+    let leading_dot = original_lang.is_some()
+        && c == '.'
+        && chars.get(start + 1).is_some_and(char::is_ascii_digit);
+    if (!c.is_ascii_digit() && !leading_dot)
+        || !free
+        || (start > 0 && chars[start - 1] == '.' && (!after_range || leading_dot))
+    {
         return None;
     }
     let negative = {
@@ -7084,6 +7091,25 @@ mod guard_tests {
             "{absent:?}"
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn python_leading_dot_floats_match_port_values() {
+        assert_eq!(
+            super::numbers_in_blanked(
+                crate::lang::Lang::Python,
+                "a = .12345; b = -.23456; c = (.34567); d = obj.45678; e = 1..5"
+            ),
+            [".12345", "-.23456", ".34567", "1", "5"]
+        );
+        let check = python_original_literals(
+            "guard-original-leading-dot-floats",
+            "VALUES = [.12345, .23456, .34567]\n",
+            "[0.12345,0.23456,0.34567]",
+            "pub fn values() -> [f64; 3] { [0.12345, 0.23456, 0.34567] }\n",
+        );
+        assert!(check.passed, "{check:?}");
+        assert_eq!(check.detail, "no recorded values written into the port");
     }
 
     #[test]
