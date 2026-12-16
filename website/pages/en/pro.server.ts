@@ -1,7 +1,7 @@
 import { securityChecks } from '../../lib/proSecurity'
 import { proSkills } from '../../lib/proSkills'
 import { defineHead } from 'void'
-import { PRO } from '../../lib/pro'
+import { LAUNCH, PRO } from '../../lib/pro'
 
 export const head = defineHead(() => ({
   title: 'Pro',

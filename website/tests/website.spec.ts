@@ -67,34 +67,35 @@ for (const width of [320, 390, 768, 1360]) {
     await expect(intro).toBeInViewport()
     expect(await intro.evaluate(el => el.getBoundingClientRect().bottom <=
       document.getElementById('pricing-title')!.getBoundingClientRect().top)).toBe(true)
-    await expect(pricing.getByRole('heading', { level: 3 })).toHaveText(['Pro', 'Team', 'Free CLI'])
-    await expect(pricing.getByText(`$${PRO.monthly}`, { exact: true })).toBeInViewport()
-    await expect(pricing.getByRole('link', { name: /Continue to Polar/ })).toBeInViewport()
-    await expect(pricing.getByText('$0', { exact: true })).toBeVisible()
+    await expect(pricing.getByRole('heading', { level: 3 })).toHaveText(['Free', 'Pro', 'Enterprise'])
+    await expect(pricing.locator('s')).toHaveText(`$${PRO.monthly}`)
+    await expect(pricing.getByText(`$${LAUNCH.monthly}`, { exact: true })).toBeVisible()
+    const checkout = pricing.getByRole('link', { name: /Continue to Polar/ })
+    await expect(checkout).toHaveAttribute('href', CHECKOUT_URL.monthly)
+    await expect(pricing.getByText('$0', { exact: true })).toBeInViewport()
     expect(await pricing.evaluate((el) => ['security', 'lookup', 'case-study', 'skills'].every((id) =>
       el.getBoundingClientRect().bottom <= document.getElementById(id)!.getBoundingClientRect().top,
     ))).toBe(true)
     if (width >= 768) {
-      await expect(pricing.getByText('Custom', { exact: true })).toBeInViewport()
-      await expect(pricing.getByText('$0', { exact: true })).toBeInViewport()
+      await expect(pricing.getByText('By quote', { exact: true })).toBeInViewport()
+      await expect(checkout).toBeInViewport()
     }
     const coupon = page.getByText(LAUNCH.code, { exact: true })
     await expect(coupon).toBeVisible()
-    if (width >= 390) await expect(coupon).toBeInViewport()
+    await expect(checkout).toHaveAccessibleDescription(/automatically for the first 100/)
     const monthly = page.getByRole('radio', { name: 'Monthly' })
     await monthly.press('ArrowRight')
     await expect(page.getByRole('radio', { name: 'Yearly' })).toBeChecked()
     await expect(coupon).toBeHidden()
-    await expect(page.getByText('Polar opens on monthly.', { exact: false })).toBeVisible()
+    await expect(page.getByText('Billed $190 annually.', { exact: false })).toBeVisible()
     await expect(page.getByText(`$${PRO.yearly}`, { exact: true })).toBeVisible()
     await expect(page.getByText(`$${PRO.monthly}`, { exact: true })).toBeHidden()
     if (width >= 768) {
-      const tops = await pricing.locator('section > a').evaluateAll((links) => links.map((link) => link.getBoundingClientRect().top))
+      const tops = await pricing.locator('section > a:visible').evaluateAll((links) => links.map((link) => link.getBoundingClientRect().top))
       expect(tops).toHaveLength(3)
       expect(Math.max(...tops) - Math.min(...tops)).toBeLessThan(1)
     }
-    const checkout = page.getByRole('link', { name: /Continue to Polar/ })
-    await expect(checkout).toHaveAttribute('href', CHECKOUT_URL)
+    await expect(checkout).toHaveAttribute('href', CHECKOUT_URL.yearly)
     await checkout.scrollIntoViewIfNeeded()
     await expect(checkout).toBeInViewport()
     const box = await checkout.boundingBox()
@@ -105,13 +106,12 @@ for (const width of [320, 390, 768, 1360]) {
   })
 }
 
-test('a blocked clipboard leaves the coupon available to select', async ({ page }) => {
-  await page.addInitScript(() => Object.defineProperty(navigator, 'clipboard', { value: undefined }))
+test('Enterprise requests go to sales and checkout periods have distinct destinations', async ({ page }) => {
   await page.goto('/pro')
-  await expect(page.locator('[data-hydrated="true"] #monthly')).toHaveCount(1)
-  await page.getByRole('button', { name: 'Copy code' }).click()
-  await expect(page.getByText('Select and copy manually')).toBeVisible()
-  await expect(page.getByText(LAUNCH.code, { exact: true })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Contact sales' })).toHaveAttribute(
+    'href', 'mailto:hello@rustanything.ai?subject=Rust%20Anything%20Enterprise',
+  )
+  expect(CHECKOUT_URL.monthly).not.toEqual(CHECKOUT_URL.yearly)
 })
 
 test('setup never asks for a key or copies one into a prompt', async ({ page }) => {
@@ -233,7 +233,10 @@ test('plans, setup and replay evidence are usable without client JavaScript', as
     await expect(page.locator('#lookup pre').first()).toContainText('crate_lookup')
     await page.getByText('See each result and rerun').click()
     await expect(page.getByRole('table', { name: 'HTTP status decisions' })).toBeVisible()
+    const checkout = page.getByRole('link', { name: /Continue to Polar/ })
+    await expect(checkout).toHaveAttribute('href', CHECKOUT_URL.monthly)
     await page.getByText('Yearly', { exact: true }).click()
+    await expect(checkout).toHaveAttribute('href', CHECKOUT_URL.yearly)
     await expect(page.getByText(LAUNCH.code, { exact: true })).toBeHidden()
     await expect(page.getByText('$190', { exact: true })).toBeVisible()
     await page.locator('#sell summary').click()

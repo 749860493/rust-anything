@@ -139,7 +139,7 @@ export default function SecurityChecks() {
         </a>
       </div>
       <p className="mt-3 max-w-3xl leading-relaxed text-muted">
-        Included with Pro and Team. Run a check locally with Python 3.11+, apply the suggested fix in your code and rerun the check.
+        Included with Pro and Enterprise. Run a check locally with Python 3.11+, apply the suggested fix in your code and rerun the check.
       </p>
       <div className="mt-6 grid overflow-hidden rounded-xl border border-line bg-card md:grid-cols-[15rem_1fr] lg:grid-cols-[19rem_1fr]">
         <fieldset className="grid min-w-0 grid-cols-2 content-start gap-1 border-b border-line bg-bg-soft p-2 md:grid-cols-1 md:border-r md:border-b-0 md:p-4">

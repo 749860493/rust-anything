@@ -1,11 +1,10 @@
 import { securityChecks } from '../../lib/proSecurity'
 import { proSkills } from '../../lib/proSkills'
-import { CHECKOUT_URL, LAUNCH, PRO, annualSaving } from '../../lib/pro'
+import { CHECKOUT_URL, LAUNCH, PRO } from '../../lib/pro'
 import { CheckIcon } from '../site/icons'
-import CopyButton from './CopyButton'
 
 const secondary = 'mt-auto block rounded-md border border-line px-3 py-3 text-center text-sm font-semibold hover:bg-brand-soft'
-const plan = 'flex min-w-0 flex-col gap-4 bg-card p-5 sm:p-6 md:row-span-4 md:grid md:grid-rows-subgrid md:p-4 lg:p-7'
+const plan = 'flex min-w-0 flex-col gap-4 bg-card p-5 sm:p-6 md:row-span-5 md:grid md:grid-rows-subgrid md:p-4 lg:p-7'
 const amount = 'font-display text-4xl font-semibold tracking-tight tabular-nums text-fg lg:text-5xl'
 const link = 'font-medium text-fg underline underline-offset-4 hover:text-rust'
 
@@ -13,15 +12,15 @@ function Rate({ rate }: { rate: typeof PRO }) {
   return (
     <div className="text-sm text-muted">
       <p className="group-has-[#yearly:checked]:hidden">
-        <span className={amount}>${rate.monthly}</span>
+        <span className="sr-only">Regular price </span>
+        <s className="me-2 text-xl">${rate.monthly}</s>
+        <span className="sr-only">Launch price </span>
+        <span className={amount}>${LAUNCH.monthly}</span>
         <span className="ms-1 inline-block whitespace-nowrap md:max-lg:text-xs">/ month</span>
       </p>
       <p className="hidden group-has-[#yearly:checked]:block">
         <span className={amount}>${rate.yearly}</span>
         <span className="ms-1 inline-block whitespace-nowrap md:max-lg:text-xs">/ year</span>
-        <span className="mt-1 block text-good">
-          Save ${annualSaving(rate)} vs. 12 standard monthly payments.
-        </span>
       </p>
     </div>
   )
@@ -74,64 +73,8 @@ export default function Pricing() {
       </div>
       <div className="mt-4 overflow-hidden rounded-xl border border-line bg-card">
         <div className="grid gap-px bg-line md:grid-cols-3">
-          <section aria-labelledby="plan-pro" className={`${plan} shadow-[inset_0_3px_var(--rust)]`}>
-            <h3 id="plan-pro" className="text-xl font-semibold text-rust">Pro</h3>
-            <Rate rate={PRO} />
-            <Benefits items={[
-              'One developer license for hosted MCP',
-              `${securityChecks.length} security checks with suggested fixes`,
-              `All ${proSkills.length} migration skills`,
-              'Unlimited crate lookups and porting recipes',
-              'Claude Code, Codex, Cursor and VS Code',
-            ]} />
-            <a
-              href={CHECKOUT_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-describedby="checkout-terms"
-              className="mt-auto block rounded-md border border-transparent bg-rust px-3 py-3 text-center text-sm font-semibold text-white hover:underline dark:text-[#160a04]"
-            >
-              Continue to Polar <span aria-hidden="true">↗</span>
-              <span className="sr-only"> (opens in a new tab)</span>
-            </a>
-          </section>
-          <div className="bg-card md:order-last md:col-span-3">
-            <div id="checkout-terms" className="bg-brand-soft px-5 py-4 text-sm leading-relaxed sm:px-6 lg:px-7">
-              <div className="flex flex-wrap items-center gap-x-6 gap-y-2 group-has-[#yearly:checked]:hidden">
-                <div className="flex flex-wrap items-center gap-x-2 rounded-md border border-line bg-card ps-3">
-                  <code className="font-semibold">{LAUNCH.code}</code>
-                  <CopyButton text={LAUNCH.code} label="Copy code" />
-                </div>
-                <p className="flex-1 basis-96 text-muted">
-                  For the first 100 monthly Pro subscribers. If accepted, pay <strong className="text-fg">${LAUNCH.monthly}/month</strong> while subscribed.
-                  Confirm the discount on Polar before paying.
-                </p>
-              </div>
-              <p className="hidden group-has-[#yearly:checked]:block">
-                Polar opens on monthly. Select <strong>Rust Anything Pro (yearly)</strong> and confirm ${PRO.yearly} per year before paying.
-              </p>
-            </div>
-          </div>
-          <section aria-labelledby="plan-team" className={plan}>
-            <h3 id="plan-team" className="text-xl font-semibold">Team</h3>
-            <p className="text-sm text-muted">
-              <span className={amount}>Custom</span> <span className="ms-1">Email for a quote</span>
-            </p>
-            <Benefits items={[
-              'Pro access with Security for each developer',
-              'One invoice and flexible seat changes',
-              'Priority email support',
-              'Custom plans above 25 developers',
-            ]} />
-            <a
-              href="mailto:hello@rustanything.ai?subject=Rust%20Anything%20Pro%20for%20teams"
-              className={secondary}
-            >
-              Email about Team
-            </a>
-          </section>
           <section aria-labelledby="plan-free" className={plan}>
-            <h3 id="plan-free" className="text-xl font-semibold">Free CLI</h3>
+            <h3 id="plan-free" className="text-xl font-semibold">Free</h3>
             <p className="text-sm text-muted">
               <span className={amount}>$0</span> <span className="ms-1">MIT license</span>
             </p>
@@ -143,6 +86,62 @@ export default function Pricing() {
             ]} />
             <a className={secondary} href="/docs/introduction/quick-start">
               Start with the CLI
+            </a>
+          </section>
+          <section aria-labelledby="plan-pro" className={`${plan} shadow-[inset_0_3px_var(--rust)]`}>
+            <div className="flex flex-wrap items-center gap-3">
+              <h3 id="plan-pro" className="text-xl font-semibold text-rust">Pro</h3>
+              <span className="rounded-full bg-brand-soft px-2.5 py-1 text-xs font-semibold group-has-[#yearly:checked]:hidden">Launch price</span>
+            </div>
+            <Rate rate={PRO} />
+            <Benefits items={[
+              'One developer license for hosted MCP',
+              `${securityChecks.length} security checks with suggested fixes`,
+              `All ${proSkills.length} migration skills`,
+              'Unlimited crate lookups and porting recipes',
+              'Claude Code, Codex, Cursor and VS Code',
+            ]} />
+            {(['monthly', 'yearly'] as const).map((period) => (
+              <a
+                key={period}
+                href={CHECKOUT_URL[period]}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-describedby="checkout-terms"
+                className={`mt-auto rounded-md border border-transparent bg-rust px-3 py-3 text-center text-sm font-semibold text-white hover:underline dark:text-[#160a04] ${
+                  period === 'monthly' ? 'block group-has-[#yearly:checked]:hidden' : 'hidden group-has-[#yearly:checked]:block'
+                }`}
+              >
+                Continue to Polar <span aria-hidden="true">↗</span>
+                <span className="sr-only"> (opens in a new tab)</span>
+              </a>
+            ))}
+            <div id="checkout-terms" className="text-sm leading-relaxed text-muted">
+              <p className="group-has-[#yearly:checked]:hidden">
+                Polar applies <strong>{LAUNCH.code}</strong> automatically for the first 100 monthly subscribers.
+                Keep ${LAUNCH.monthly}/month while subscribed. Check your total before paying.
+              </p>
+              <p className="hidden group-has-[#yearly:checked]:block">
+                Billed ${PRO.yearly} annually. The launch offer is monthly only.
+              </p>
+            </div>
+          </section>
+          <section aria-labelledby="plan-enterprise" className={plan}>
+            <h3 id="plan-enterprise" className="text-xl font-semibold">Enterprise</h3>
+            <p className="text-sm text-muted">
+              <span className={amount}>By quote</span>
+            </p>
+            <Benefits items={[
+              'Pro access with Security for each developer',
+              'One invoice and flexible seat changes',
+              'Priority email support',
+              'Custom plans above 25 developers',
+            ]} />
+            <a
+              href="mailto:hello@rustanything.ai?subject=Rust%20Anything%20Enterprise"
+              className={secondary}
+            >
+              Contact sales
             </a>
           </section>
         </div>
