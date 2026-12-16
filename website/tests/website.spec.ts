@@ -361,14 +361,14 @@ test('the install guide links to seven files from one verified release', async (
 
 test('Pro shows all hosted skills and links to installation', async ({ page }) => {
   await page.goto('/pro')
-  await page.getByRole('link', { name: 'Explore all 42 skills' }).click()
+  await page.getByRole('link', { name: 'Explore all 43 skills' }).click()
   await expect(page.locator('#skills dt code')).toHaveText([
     'migration-review', 'port-pitfalls', 'verify-ownership', 'fix-diff-mismatches',
     'verify-backend-execution', 'verify-benchmark-evidence', 'verify-port-coverage', 'verify-upstream-drift',
     'verify-session-restore', 'verify-profile-isolation', 'verify-idle-work', 'verify-child-processes',
     'port-web-server', 'port-partial-updates', 'port-database-layer', 'port-erp-reports',
     'port-cli', 'verify-native-install', 'port-python-bindings',
-    'port-protobuf-relay', 'verify-message-streams', 'verify-agent-effects',
+    'port-protobuf-relay', 'verify-message-streams', 'verify-client-recovery', 'verify-agent-effects',
     'verify-stream-boundaries', 'port-async-writes', 'verify-json-ids',
     'verify-job-retries', 'verify-kafka-recovery', 'port-daily-schedules',
     'verify-file-identity', 'verify-save-outcomes', 'verify-state-upgrades',
@@ -376,7 +376,7 @@ test('Pro shows all hosted skills and links to installation', async ({ page }) =
     'verify-audio-cuts', 'verify-frame-reuse', 'verify-keyframe-seeks',
     'verify-parallel-exports', 'verify-thumbnail-refresh', 'verify-track-selection',
   ])
-  await expect(page.locator('#skills details')).toHaveCount(27)
+  await expect(page.locator('#skills details')).toHaveCount(28)
   const ownership = page.locator('#verify-ownership')
   await expect(ownership).toContainText('E0382')
   await ownership.locator('summary').click()

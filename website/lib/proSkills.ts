@@ -179,6 +179,12 @@ export const skillGroups: { id: string; title: string; skills: ProSkill[] }[] = 
         source: 'Anthropic Rust SDK',
       },
       {
+        id: 'verify-client-recovery',
+        title: 'Catch duplicate page requests and stale error IDs',
+        description: 'Pause a page request, resume it and count every fetch. Check the final error ID after a retry and look for synthetic secrets in diagnostics.',
+        example: 'The offline demo returned all five items in order, but requested the second page twice. It passed 4 of 5 cases. Reusing the pending request passed all 5.',
+      },
+      {
         id: 'verify-agent-effects',
         title: 'Catch duplicate tool calls',
         description: 'Test incomplete arguments, cancellations and retries against an offline receiver. Count both requests and saved orders.',
