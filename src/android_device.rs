@@ -224,20 +224,17 @@ pub fn sdk_tools() -> Result<(PathBuf, PathBuf)> {
         .find(|p| p.join("build-tools").is_dir() && p.join("platforms").is_dir())
         .context("Android SDK not found; set ANDROID_HOME")?;
     let newest = |dir: PathBuf, file: &str| -> Option<PathBuf> {
-        let mut versions: Vec<(Vec<u32>, PathBuf)> = std::fs::read_dir(dir)
+        let mut versions: Vec<((Vec<u32>, bool), PathBuf)> = std::fs::read_dir(dir)
             .ok()?
             .flatten()
             .map(|e| e.path())
             .filter(|p| p.join(file).is_file())
             .map(|p| {
-                let key = p
+                let name = p
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default()
-                    .split(|c: char| !c.is_ascii_digit())
-                    .filter_map(|part| part.parse().ok())
-                    .collect();
-                (key, p)
+                    .unwrap_or_default();
+                (crate::android::version_key(&name), p)
             })
             .collect();
         versions.sort_by(|a, b| a.0.cmp(&b.0));
