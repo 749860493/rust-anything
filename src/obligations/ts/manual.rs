@@ -93,7 +93,7 @@ pub(super) fn file_convention(path: &str, imports: &Imports) -> Option<&'static 
 
 /// Does the file import a server (framework, `http`, koa, or a framework without a detector)?
 pub(super) fn serves(imports: &Imports) -> bool {
-    imports.all().iter().any(|i| {
+    imports.runtime().any(|i| {
         let package = i.package.as_str();
         FRAMEWORKS.contains(&package)
             || HTTP_MODULES.contains(&package)
