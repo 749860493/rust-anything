@@ -705,7 +705,12 @@ def dec(v, hashable=False, initialized=False, instances=None, snapshot_field=Fal
                     for field in dataclasses.fields(hash_owner)
                     if field.hash is True or field.hash is None and field.compare
                 }
-            instance = cls(**{k: child(x, k in hashed) for k, x in v["attrs"].items()})
+            attrs = {k: child(x, k in hashed) for k, x in v["attrs"].items()}
+            init_fields = {field.name for field in dataclasses.fields(cls) if field.init}
+            instance = cls(**{k: value for k, value in attrs.items() if k in init_fields})
+            for k, value in attrs.items():
+                if k not in init_fields:
+                    object.__setattr__(instance, k, value)
             if instances is not None and module is not None:
                 instances[id(v)] = instance
             return instance
@@ -1921,6 +1926,21 @@ m.native = lambda *_: types.SimpleNamespace(
 m.NATIVE_REPLAY = True
 m.diff(cases, report, None, "sample", "keep")
 out["legacy_literal_replay"] = json.loads(report.read_text(encoding="utf-8"))["passed"] == 2
+@dataclass
+class DerivedFields:
+    x: int
+    doubled: int = field(init=False)
+    def __post_init__(self):
+        self.doubled = self.x * 2
+        self.extra = "kept"
+derived = DerivedFields(3)
+decoded_derived = m.dec(m.enc(derived))
+out["init_false_and_extra_fields_round_trip"] = (
+    type(decoded_derived) is DerivedFields
+    and decoded_derived == derived
+    and decoded_derived.doubled == 6
+    and decoded_derived.extra == "kept"
+)
 print(json.dumps(out))
 "#;
         let output = Command::new(python().unwrap())
