@@ -2188,6 +2188,42 @@ mod tests {
     }
 
     #[test]
+    fn collection_calls_that_change_a_parameter_mutate_it() {
+        for (param, call) in [
+            ("MutableMap<String, Int>", "xs.getOrPut(\"a\") { 1 }"),
+            ("MutableMap<String, Int>", "xs.merge(\"a\", 1, Int::plus)"),
+            ("MutableMap<String, Int>", "xs += \"a\" to 1"),
+            ("MutableList<Int>", "xs += 1"),
+            ("MutableList<Int>", "xs -= 1"),
+            ("MutableList<Int>", "xs.plusAssign(1)"),
+            ("MutableList<Int>", "xs.minusAssign(1)"),
+            ("MutableList<Int>", "xs.replaceAll { it + 1 }"),
+            ("MutableList<Int>", "xs.removeAll { it > 1 }"),
+            ("MutableList<Int>", "xs.removeAll\n{ it > 1 }"),
+            ("MutableList<Int>", "val xsCopy = xs; xs += 1"),
+            ("MutableList<Int>", "xs.sortBy { it }"),
+            ("MutableList<Int>", "xs.sortDescending()"),
+            ("MutableList<Int>", "xs.sortByDescending { it }"),
+            ("MutableList<Int>", "xs.removeFirstOrNull()"),
+            ("MutableList<Int>", "xs.removeLastOrNull()"),
+        ] {
+            let src = format!("fun run(xs: {param}): Int {{ {call}; return xs.size }}");
+            assert_eq!(exports("M.kt", &src)[0].mutates, ["xs"], "{src}");
+        }
+        for call in [
+            "var n = 0; n += xs.size",
+            "xs + 1",
+            "xs.sortedDescending()",
+            "xs.filter { it > 1 }",
+            "var xs = xs; xs += 1",
+            "val xs = xs.toMutableList(); xs += 1",
+        ] {
+            let src = format!("fun run(xs: List<Int>): Int {{ {call}; return xs.size }}");
+            assert!(exports("M.kt", &src)[0].mutates.is_empty(), "{src}");
+        }
+    }
+
+    #[test]
     fn array_helpers_respect_imports_aliases_and_local_bindings() {
         for (imports, call, expected) in [
             ("import java.util.Arrays", "Arrays.parallelSort(xs!!)", true),
