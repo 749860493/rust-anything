@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `diff` stops a Ruby, Java or C port that loops on one recorded case after
+  `RUST_ANYTHING_CASE_TIMEOUT` and names the case, as it already did for TS/JS, Python and Go.
+  It used to wait for ever.
 - Convert a saved check report to JUnit XML with `gate --junit-from gate.json`.
   The export includes check names and outcomes and keeps raw inputs and diagnostics private.
 - The gate shares one recording parse between its literal and runtime checks.

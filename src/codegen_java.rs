@@ -1078,7 +1078,14 @@ public final class RustAnythingDriver {
             int total = 0, passed = 0, failed = 0, legacy = 0;
             List<Object> missing = new ArrayList<>();
             List<Object> mismatches = new ArrayList<>();
-            for (Map<String, Object> c : lines(casesPath)) {
+            // The index of each case as it starts, for the watchdog that stops a port looping on one.
+            String progress = System.getenv("RUST_ANYTHING_PROGRESS");
+            List<Map<String, Object>> recorded = lines(casesPath);
+            for (int index = 0; index < recorded.size(); index++) {
+                if (progress != null) {
+                    append(Paths.get(progress), index + "\n");
+                }
+                Map<String, Object> c = recorded.get(index);
                 total++;
                 Map<String, Object> got = call(c);
                 if (got.containsKey("missing")) {
@@ -1133,6 +1140,9 @@ public final class RustAnythingDriver {
                     m.put("actual", got);
                     mismatches.add(m);
                 }
+            }
+            if (progress != null) {
+                append(Paths.get(progress), "end\n");
             }
             Map<String, Object> summary = new LinkedHashMap<>();
             summary.put("total", total);

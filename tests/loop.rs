@@ -3398,6 +3398,168 @@ fn go_diff_stops_a_port_that_loops_on_one_case_and_names_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Bridges `unit` of the fixture, records the three `inputs` (the second one `"hang"`) and builds
+/// the port that `port(stub, true)` writes, which loops on `hang`: `diff` must stop on case 2 and
+/// name `function`. The port `port(stub, false)` then passes all three cases.
+fn diff_stops_a_port_that_loops_on_hang(
+    fixture: &str,
+    unit: &str,
+    inputs: &str,
+    function: &str,
+    port: impl Fn(&str, bool) -> String,
+) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(fixture);
+    let dir = std::env::temp_dir().join(format!(
+        "rust-anything-{fixture}-diff-timeout-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    bridge::bridge(&bridge::Options {
+        root: &root,
+        unit,
+        kind: None,
+        out: Some(dir.clone()),
+        name: None,
+        force: false,
+        keep: Vec::new(),
+        lang: None,
+        batch: Vec::new(),
+        as_json: Vec::new(),
+        allocator: Default::default(),
+    })
+    .unwrap();
+    let inputs_path = dir.join("inputs.jsonl");
+    std::fs::write(&inputs_path, inputs).unwrap();
+    let recorded = harness::record(&RecordOptions {
+        crate_dir: &dir,
+        count: 0,
+        inputs: Some(&inputs_path),
+        module: None,
+        resolve_from: None,
+        node_args: &[],
+        sandbox: false,
+    })
+    .unwrap();
+    assert_eq!(recorded.cases, 3, "{recorded:?}");
+    let port_path = dir.join("src/port.rs");
+    let stub = std::fs::read_to_string(&port_path).unwrap();
+
+    std::fs::write(&port_path, port(&stub, true)).unwrap();
+    harness::build(&dir).unwrap();
+    let output = common::cli()
+        .arg("diff")
+        .arg(&dir)
+        .env("RUST_ANYTHING_CASE_TIMEOUT", "2")
+        .output()
+        .unwrap();
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{message}");
+    assert!(message.contains("case 2 of cases"), "{message}");
+    assert!(
+        message.contains(function) && message.contains("hang"),
+        "{message}"
+    );
+    assert!(message.contains("RUST_ANYTHING_CASE_TIMEOUT"), "{message}");
+
+    std::fs::write(&port_path, port(&stub, false)).unwrap();
+    harness::build(&dir).unwrap();
+    let diff = harness::diff(&DiffOptions {
+        crate_dir: &dir,
+        module: None,
+        ignore_key_order: false,
+        float_tolerance: None,
+        node_args: &[],
+    })
+    .unwrap();
+    assert_eq!((diff.failed, diff.passed), (0, 3), "{diff:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The `digit` stub of a Ruby or Java fixture replaced by a port that raises `error`, and loops
+/// first on `hang` when `hangs`.
+fn digit_port(stub: &str, from: &str, error: &str, hangs: bool) -> String {
+    let loops = if hangs {
+        "if text == \"hang\" { loop { std::hint::spin_loop() } } "
+    } else {
+        ""
+    };
+    let body = format!(
+        "{loops}if text.len() == 1 && text.as_bytes()[0].is_ascii_digit() {{ \
+         Ok(i64::from(text.as_bytes()[0] - b'0')) }} else {{ Err(\"{error}: not a digit\".into()) }}"
+    );
+    let stub_call = format!("unimplemented!(\"port `digit` from {from}\")");
+    assert!(stub.contains(&stub_call), "{stub}");
+    stub.replace(&stub_call, &body)
+}
+
+#[test]
+fn ruby_diff_stops_a_port_that_loops_on_one_case_and_names_it() {
+    if !common::have_ruby_3() {
+        return;
+    }
+    diff_stops_a_port_that_loops_on_hang(
+        "ruby",
+        "lib/textkit/",
+        "{\"fn\":\"digit\",\"args\":[\"7\"]}\n\
+         {\"fn\":\"digit\",\"args\":[\"hang\"]}\n\
+         {\"fn\":\"digit\",\"args\":[\"x\"]}\n",
+        "digit",
+        |stub, hangs| digit_port(stub, "lib/textkit/nums.rb", "Textkit::ParseError", hangs),
+    );
+}
+
+#[test]
+fn java_diff_stops_a_port_that_loops_on_one_case_and_names_it() {
+    if !common::have("javac") {
+        return;
+    }
+    diff_stops_a_port_that_loops_on_hang(
+        "java",
+        "src/main/java/com/example/text/",
+        "{\"fn\":\"digit\",\"args\":[\"7\"]}\n\
+         {\"fn\":\"digit\",\"args\":[\"hang\"]}\n\
+         {\"fn\":\"digit\",\"args\":[\"x\"]}\n",
+        "digit",
+        |stub, hangs| {
+            digit_port(
+                stub,
+                "src/main/java/com/example/text/Strings.java",
+                "com.example.text.ParseException",
+                hangs,
+            )
+        },
+    );
+}
+
+#[test]
+fn c_diff_stops_a_port_that_loops_on_one_case_and_names_it() {
+    if !(common::have("cc") && common::have("python3")) {
+        return;
+    }
+    diff_stops_a_port_that_loops_on_hang(
+        "c",
+        "src/text.c",
+        "{\"fn\":\"count_words\",\"args\":[\"one two\"]}\n\
+         {\"fn\":\"count_words\",\"args\":[\"hang\"]}\n\
+         {\"fn\":\"count_words\",\"args\":[\"a b c\"]}\n",
+        "count_words",
+        |_, hangs| {
+            let loops = if hangs {
+                "    if s == Some(b\"hang\".as_slice()) { loop { std::hint::spin_loop() } }\n"
+            } else {
+                ""
+            };
+            format!(
+                "pub fn count_words(s: Option<&[u8]>) -> usize {{\n{loops}    s.map_or(0, |s| s.split(|b| b.is_ascii_whitespace() || *b == 0x0b).filter(|w| !w.is_empty()).count())\n}}\n\
+                 pub fn vowels(_s: Option<&[u8]>) -> std::ffi::c_int {{\n    unimplemented!()\n}}\n\
+                 pub fn is_palindrome(_s: Option<&[u8]>) -> bool {{\n    unimplemented!()\n}}\n"
+            )
+        },
+    );
+}
+
 /// `[4]int` and `[32]byte` cross like slices, and a list of another length is refused by the
 /// driver instead of padded or cut by encoding/json (#1044).
 #[test]
