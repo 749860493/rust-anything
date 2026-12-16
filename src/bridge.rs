@@ -1818,7 +1818,7 @@ fn replace_word(text: &str, word: &str, with: &str) -> String {
             match chars.peek().copied() {
                 Some('/') => {
                     out.push(c);
-                    while let Some(d) = chars.next() {
+                    for d in chars.by_ref() {
                         out.push(d);
                         if d == '\n' {
                             break;
@@ -1858,14 +1858,7 @@ fn replace_word(text: &str, word: &str, with: &str) -> String {
                 // A property key, method key, tuple label or parameter label
                 // (`T: string`, `T?: string`, `T(x): void`) is not a type reference.
                 let mut look = chars.clone();
-                let mut next_non_space = || {
-                    for ch in look.by_ref() {
-                        if !ch.is_whitespace() {
-                            return Some(ch);
-                        }
-                    }
-                    None
-                };
+                let mut next_non_space = || look.by_ref().find(|&ch| !ch.is_whitespace());
                 let first = next_non_space();
                 let after_optional = if first == Some('?') {
                     next_non_space()
