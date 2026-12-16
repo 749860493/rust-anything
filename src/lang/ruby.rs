@@ -376,11 +376,6 @@ fn any_group(do_frames: &[bool], brace_frames: &[bool]) -> bool {
 /// dependency. A group written with braces ends at its matching `}` instead.
 fn gem_names(text: &str) -> (Vec<String>, Vec<String>) {
     let text = super::without_bom(text);
-    static SPEC: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let spec = SPEC.get_or_init(|| {
-        regex::Regex::new(r#"\badd_(runtime_|development_)?dependency\s*\(?\s*['"]([^'"]+)['"]"#)
-            .expect("valid regex")
-    });
     let (mut deps, mut dev) = (Vec::new(), Vec::new());
     // One frame per open block, `true` for a `group` frame: `do`/`end` frames and brace
     // frames are separate stacks, since each closer ends only its own kind. A stack, not a
@@ -446,13 +441,54 @@ fn gem_names(text: &str) -> (Vec<String>, Vec<String>) {
             &mut deps,
             &mut dev,
         );
-        if let Some(c) = spec.captures(t) {
-            if c.get(1).is_some_and(|m| m.as_str() == "development_") {
-                dev.push(c[2].to_string());
-            } else {
-                deps.push(c[2].to_string());
+    }
+    if let Some(tree) = syntax::parse(&language(), text) {
+        syntax::walk(tree.root_node(), |node| {
+            if node.kind() != "call" {
+                return;
             }
-        }
+            let Some(method) = node.child_by_field_name("method") else {
+                return;
+            };
+            let dependencies = match syntax::text(method, text) {
+                "add_dependency" | "add_runtime_dependency" => &mut deps,
+                "add_development_dependency" => &mut dev,
+                _ => return,
+            };
+            let Some(argument) = node
+                .child_by_field_name("arguments")
+                .and_then(|args| named_children(args).into_iter().find(|arg| !arg.is_extra()))
+                .and_then(|arg| {
+                    if arg.kind() == "string" {
+                        return Some(arg);
+                    }
+                    if arg.kind() == "call"
+                        && arg.child_by_field_name("block").is_none()
+                        && arg
+                            .child_by_field_name("method")
+                            .is_some_and(|method| syntax::text(method, text) == "freeze")
+                        && arg.child_by_field_name("arguments").is_none_or(|args| {
+                            named_children(args).into_iter().all(|arg| arg.is_extra())
+                        })
+                    {
+                        return arg
+                            .child_by_field_name("receiver")
+                            .filter(|receiver| receiver.kind() == "string");
+                    }
+                    None
+                })
+            else {
+                return;
+            };
+            let name = syntax::text(argument, text).trim_matches(['\'', '"']);
+            if !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+            {
+                dependencies.push(name.to_string());
+            }
+        });
     }
     (deps, dev)
 }
@@ -1545,6 +1581,25 @@ pub fn signature(f: &ExportedFn) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gemspec_dependencies_only_come_from_calls() {
+        let source = r#"
+Gem::Specification.new do |spec|
+  # spec.add_dependency "comment"
+  spec.description = "docs can say add_dependency 'example'"
+  spec.add_dependency(
+    "rack"
+  )
+  spec.add_runtime_dependency("webrick".freeze); spec.add_development_dependency "rake".freeze()
+  spec.add_dependency("computed".reverse)
+  spec.add_dependency("with_block".freeze { "returned" })
+end
+"#;
+        let (deps, dev) = gem_names(source);
+        assert_eq!(deps, ["rack", "webrick"]);
+        assert_eq!(dev, ["rake"]);
+    }
 
     #[test]
     fn grouped_gems_in_parenthesized_group_go_to_dev_deps() {
