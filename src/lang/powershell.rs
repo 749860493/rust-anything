@@ -216,7 +216,10 @@ pub fn discover(root: &Path) -> Result<Workspace> {
             .map_or(String::new(), |(d, _)| d.to_string());
         let lower = name.to_ascii_lowercase();
         if lower.ends_with(".psd1") {
-            let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
+            let text = std::fs::read(entry.path())
+                .ok()
+                .and_then(|bytes| decode_source(&bytes).ok().map(|text| text.into_owned()))
+                .unwrap_or_default();
             if !text.to_ascii_lowercase().contains("moduleversion") {
                 continue;
             }
@@ -1372,6 +1375,31 @@ mod tests {
     fn a_manifest_names_its_required_modules() {
         let text = "@{\n    ModuleVersion = '1.0'\n    RequiredModules = @('PSReadLine', @{ ModuleName = 'Pester'; ModuleVersion = '5.0' })\n}\n";
         assert_eq!(required_modules(text), ["PSReadLine", "Pester"]);
+    }
+
+    #[test]
+    fn discovery_reads_a_utf16_manifest() {
+        let root = std::env::temp_dir().join(format!(
+            "rust-anything-powershell-utf16-manifest-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let manifest = "@{ ModuleVersion = '1.0'; RequiredModules = @('PSReadLine', 'Pester') }";
+        let mut bytes = vec![0xff, 0xfe];
+        bytes.extend(manifest.encode_utf16().flat_map(u16::to_le_bytes));
+        std::fs::write(root.join("TextTools.psd1"), bytes).unwrap();
+
+        let workspace = discover(&root).unwrap();
+        let package = workspace
+            .packages
+            .iter()
+            .find(|p| p.dir.is_empty())
+            .unwrap();
+        assert_eq!(package.name, "TextTools");
+        assert_eq!(package.deps, ["PSReadLine", "Pester"]);
+
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
