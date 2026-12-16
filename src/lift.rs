@@ -1266,18 +1266,50 @@ const EMBEDDED_RUNTIMES: [&str; 18] = [
     "cmd_lib",
 ];
 
-/// Only exact `#[cfg(test)]` modules are absent from the shipped binary.
-/// Preserve line numbers and scan the entire source if syntax is ambiguous.
-fn runtime_source(mut source: String) -> String {
+/// Collect aliases and calls separately: a `use` can follow the call it affects.
+#[derive(Default)]
+struct TraitExec<'ast> {
+    aliases: BTreeSet<&'ast syn::Ident>,
+    calls: Vec<(&'ast syn::Ident, usize)>,
+}
+
+impl<'ast> syn::visit::Visit<'ast> for TraitExec<'ast> {
+    fn visit_use_rename(&mut self, import: &'ast syn::UseRename) {
+        if import.ident == "CommandExt" {
+            self.aliases.insert(&import.rename);
+        }
+    }
+
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        if let syn::Expr::Path(callee) = &*call.func {
+            // Both `Trait::exec` and `<T as Trait>::exec` end in the same segments.
+            let mut path = callee.path.segments.iter().rev();
+            if let (Some(method), Some(owner)) = (path.next(), path.next())
+                && method.ident == "exec"
+            {
+                self.calls
+                    .push((&owner.ident, method.ident.span().start().line));
+            }
+        }
+        syn::visit::visit_expr_call(self, call);
+    }
+}
+
+/// Exclude exact `#[cfg(test)]` modules and retain original line numbers for the scan.
+fn runtime_source(mut source: String) -> (String, BTreeSet<usize>) {
     use syn::spanned::Spanned;
-    if !source.contains("cfg") || !source.contains("test") {
-        return source;
+    use syn::visit::Visit;
+    let mut exec = TraitExec::default();
+    let check_exec = source.contains("CommandExt") && source.contains("exec");
+    let check_tests = source.contains("cfg") && source.contains("test");
+    if !check_exec && !check_tests {
+        return (source, BTreeSet::new());
     }
     // parse_file strips a shebang and BOM, shifting byte offsets in `source`.
     let Ok(file) = syn::parse_str::<syn::File>(&source) else {
-        return source;
+        return (source, BTreeSet::new());
     };
-    for item in file.items.into_iter().rev() {
+    for item in file.items.iter().rev() {
         if let syn::Item::Mod(module) = item
             && module.attrs.iter().any(|a| {
                 a.path().is_ident("cfg")
@@ -1291,9 +1323,17 @@ fn runtime_source(mut source: String) -> String {
                 .filter(|&b| b == b'\n')
                 .count();
             source.replace_range(range, &"\n".repeat(lines));
+        } else if check_exec {
+            exec.visit_item(item);
         }
     }
-    source
+    let lines = exec
+        .calls
+        .into_iter()
+        .filter(|(owner, _)| *owner == "CommandExt" || exec.aliases.contains(owner))
+        .map(|(_, line)| line)
+        .collect();
+    (source, lines)
 }
 
 /// What the scan of a lifted front door looks for: the recorded command's words and the
@@ -1380,7 +1420,8 @@ impl<'a> EscapeScan<'a> {
                     .unwrap_or(&file)
                     .display()
                     .to_string();
-                let source = runtime_source(std::fs::read_to_string(&file).unwrap_or_default());
+                let (source, trait_exec) =
+                    runtime_source(std::fs::read_to_string(&file).unwrap_or_default());
                 let text = without_comments(&source);
                 let code = code_only(&source);
                 let code: Vec<&str> = code.lines().collect();
@@ -1391,7 +1432,11 @@ impl<'a> EscapeScan<'a> {
                 // in the standard library's `Command`.
                 let imports_process = import.is_match(&text);
                 for (n, line) in all.iter().enumerate() {
-                    if spawn.is_match(line) || (imports_process && plain_new.is_match(line)) {
+                    if trait_exec.contains(&(n + 1)) {
+                        // A constructor on a subsequent line does not identify this command.
+                        spawns.push((n + 1, (*line).to_owned()));
+                    } else if spawn.is_match(line) || (imports_process && plain_new.is_match(line))
+                    {
                         spawns.push((n + 1, all[n..all.len().min(n + 3)].join(" ")));
                     }
                 }
@@ -2783,6 +2828,30 @@ mod tests {
             assert!(
                 failures.iter().any(|f| f.contains(diagnostic)),
                 "{failures:?}"
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn trait_exec_on_a_caller_supplied_command_blocks_lift() {
+        let (root, dir) = crate_with("lift-scan-trait-exec", "", "");
+        let run = vec!["python3".into()];
+        let scan = EscapeScan::new(&root, &run);
+        for (import, call) in [
+            ("CommandExt as UnixCommandExt", "UnixCommandExt::exec"),
+            ("CommandExt", "<_ as CommandExt>::exec"),
+            ("{CommandExt as Ext}", "<p::Command as Ext>::exec"),
+        ] {
+            let source = format!(
+                "use std::process as p;\nuse std::os::unix::process::{import};\n\
+                 fn replace(cmd: &mut p::Command) {{ {call}(cmd); }}"
+            );
+            std::fs::write(dir.join("src/glue.rs"), source).unwrap();
+            let (failures, _) = scan.scan(std::slice::from_ref(&dir));
+            assert!(
+                failures.iter().any(|f| f.contains("not a string literal")),
+                "{call}: {failures:?}"
             );
         }
         std::fs::remove_dir_all(root).unwrap();
