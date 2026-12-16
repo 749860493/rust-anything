@@ -2056,8 +2056,22 @@ func diff(cases, out string) {
 	legacy := 0
 	missing := []string{}
 	mismatches := []any{}
+	var progress *os.File
+	if path := os.Getenv("RUST_ANYTHING_PROGRESS"); path != "" {
+		var err error
+		progress, err = os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+		if err != nil {
+			panic(err)
+		}
+		defer progress.Close()
+	}
 	total, passed, failed := 0, 0, 0
-	for _, c := range readCases(cases) {
+	for index, c := range readCases(cases) {
+		if progress != nil {
+			if _, err := fmt.Fprintln(progress, index); err != nil {
+				panic(err)
+			}
+		}
 		total++
 		name, args := argsOf(c)
 		got := call(name, args)
@@ -2137,6 +2151,11 @@ func diff(cases, out string) {
 		} else {
 			failed++
 			mismatches = append(mismatches, map[string]any{"fn": name, "args": args, "expected": expected, "actual": got})
+		}
+	}
+	if progress != nil {
+		if _, err := fmt.Fprintln(progress, "end"); err != nil {
+			panic(err)
 		}
 	}
 	summary["total"], summary["passed"], summary["failed"] = total, passed, failed
