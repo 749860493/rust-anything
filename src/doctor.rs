@@ -225,10 +225,11 @@ pub fn skill_state(installed: &[Option<String>]) -> Install {
             Install::Outdated
         };
     };
-    if installed
-        .iter()
-        .zip(SKILL_FILES)
-        .all(|(have, (_, want))| have.as_deref() == Some(*want))
+    if installed.len() == SKILL_FILES.len()
+        && installed
+            .iter()
+            .zip(SKILL_FILES)
+            .all(|(have, (_, want))| have.as_deref() == Some(*want))
     {
         Install::Current
     } else if main
@@ -2771,6 +2772,17 @@ mod tests {
         let mut foreign = ours;
         foreign[0] = Some("---\nname: something-else\n---\n".into());
         assert_eq!(skill_state(&foreign), Install::Foreign);
+    }
+
+    #[test]
+    fn missing_skill_files_are_not_current() {
+        let all: Vec<Option<String>> = SKILL_FILES
+            .iter()
+            .map(|(_, t)| Some(t.to_string()))
+            .collect();
+        let mut short = all;
+        short.pop();
+        assert_eq!(skill_state(&short), Install::Outdated);
     }
 
     #[test]
