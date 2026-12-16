@@ -102,7 +102,9 @@ fn record(dir: &Path, count: usize) -> harness::RecordOutcome {
 /// inherit the ignored signal and outlive Ctrl-C.
 #[cfg(unix)]
 const SIGINT_LAUNCHER: &str = r#"const { spawn } = require('node:child_process');
+const fs = require('node:fs');
 const child = spawn(process.argv[1], process.argv.slice(2), { stdio: 'ignore' });
+if (process.env.FUZZ_CHILD_PID_FILE) fs.writeFileSync(process.env.FUZZ_CHILD_PID_FILE, String(child.pid));
 child.on('exit', (code, signal) => {
   if (signal) process.kill(process.pid, signal);
   else process.exit(code ?? 1);
@@ -1192,7 +1194,10 @@ fn ctrl_c_during_fuzz_leaves_the_recording_as_it_was() {
 
     // A test runner started in the background ignores SIGINT, and a child inherits that.
     // Node starts with SIGINT at its default, so launch fuzz through a small Node launcher in
-    // the same process group: Ctrl-C then stops the CLI as it does in a terminal.
+    // the same process group: Ctrl-C then stops the CLI as it does in a terminal. The launcher
+    // writes the CLI's pid so the test can signal the CLI itself, not only the launcher.
+    let pid_file = repo.join("fuzz-child.pid");
+    let _ = std::fs::remove_file(&pid_file);
     let mut fuzz = Command::new("node");
     fuzz.args([
         "-e",
@@ -1207,6 +1212,7 @@ fn ctrl_c_during_fuzz_leaves_the_recording_as_it_was() {
         "7",
     ])
     .arg(&dir);
+    fuzz.env("FUZZ_CHILD_PID_FILE", &pid_file);
     for (key, _) in std::env::vars_os() {
         if key
             .to_str()
@@ -1223,6 +1229,7 @@ fn ctrl_c_during_fuzz_leaves_the_recording_as_it_was() {
             .unwrap(),
     ));
     let group = format!("-{}", child.child().id());
+    let _cleanup = GroupCleanup(group.clone());
     let started = Instant::now();
     // Wait until a round has written its fresh cases over the recording.
     while std::fs::read(dir.join(harness::CASES)).unwrap() == before {
@@ -1236,8 +1243,10 @@ fn ctrl_c_during_fuzz_leaves_the_recording_as_it_was() {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
+    let fuzz_pid =
+        std::fs::read_to_string(&pid_file).expect("the launcher did not write the fuzz CLI's pid");
     let status = Command::new("kill")
-        .args(["-INT", "--", &group])
+        .args(["-INT", "--", fuzz_pid.trim()])
         .status()
         .unwrap();
     assert!(status.success());
@@ -1245,6 +1254,8 @@ fn ctrl_c_during_fuzz_leaves_the_recording_as_it_was() {
         .wait_for(Duration::from_secs(30))
         .expect("waiting for fuzz after SIGINT")
         .expect("fuzz did not stop after SIGINT");
+    // The launcher re-raises the CLI's exit signal, and the launcher itself was not signalled:
+    // signal 2 proves that the fuzz CLI died from SIGINT.
     assert_eq!(
         status.signal(),
         Some(2),
@@ -1282,6 +1293,19 @@ fn ctrl_c_during_fuzz_leaves_the_recording_as_it_was() {
     );
     assert!(stderr.contains("restored"), "{stderr}");
     std::fs::remove_dir_all(&repo).unwrap();
+}
+
+#[cfg(unix)]
+struct GroupCleanup(String);
+
+#[cfg(unix)]
+impl Drop for GroupCleanup {
+    fn drop(&mut self) {
+        let _ = Command::new("kill")
+            .args(["-KILL", "--", &self.0])
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
 }
 
 /// Regression check for the launcher above: a shell that ignores SIGINT (like a test runner
