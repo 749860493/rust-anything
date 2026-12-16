@@ -17,7 +17,10 @@ fn sandbox_runs() -> bool {
                     list.split(',')
                         .any(|runtime| runtime.trim().eq_ignore_ascii_case("bubblewrap"))
                 });
-            assert!(!required, "bubblewrap is required in this CI job but cannot run: {why}");
+            assert!(
+                !required,
+                "bubblewrap is required in this CI job but cannot run: {why}"
+            );
             eprintln!("skipped: no sandbox here ({why})");
             false
         }
@@ -322,7 +325,6 @@ fn a_sandboxed_server_still_answers_on_loopback_or_says_why_not() {
     }
 }
 
-
 #[cfg(target_os = "linux")]
 #[test]
 fn linux_memory_limit_is_enforced() {
@@ -344,7 +346,12 @@ fn linux_memory_limit_is_enforced() {
     let script = "try:\n data = bytearray(128 * 1024 * 1024)\n for i in range(0, len(data), 4096): data[i] = 1\nexcept MemoryError:\n raise SystemExit(42)\nraise SystemExit(0)";
     let mut command = std::process::Command::new("python3");
     command.args(["-c", script]);
-    let output = sandbox.wrap(&command, true).unwrap().output().unwrap();
+    let mut command = sandbox.wrap(&command, true).unwrap();
+    let output = rust_anything::process::output(
+        &mut command,
+        std::time::Duration::from_secs(30),
+    )
+    .unwrap();
     std::fs::remove_dir_all(&root).unwrap();
 
     assert_eq!(
