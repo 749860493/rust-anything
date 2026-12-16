@@ -185,10 +185,9 @@ fn engines_node(m: &Manifest) -> Option<String> {
     loop {
         let package = dir.join("package.json");
         if let Ok(text) = std::fs::read_to_string(&package)
-            && let Ok(json) = serde_json::from_str::<Value>(&text)
-            && let Some(range) = json["engines"]["node"].as_str()
+            && let Some(range) = crate::node_engines::engines_node(&text)
         {
-            return Some(range.trim().to_string());
+            return Some(range);
         }
         if dir == root || !dir.pop() || !dir.starts_with(&root) {
             return None;
@@ -1061,6 +1060,39 @@ mod tests {
         assert!(!is_busy(1.2, 1));
         assert!(is_busy(6.0, 10));
         assert!(!is_busy(4.0, 10));
+    }
+
+    #[test]
+    fn bench_and_doctor_keep_the_nearest_package_with_a_utf8_bom() {
+        let root = crate::app::temp_dir("bench-engines-bom").unwrap();
+        let unit = "packages/example";
+        std::fs::create_dir_all(root.join(unit)).unwrap();
+        std::fs::write(root.join("package.json"), r#"{"engines":{"node":">=20"}}"#).unwrap();
+        let manifest: Manifest = serde_json::from_value(serde_json::json!({
+            "schema": "bridge",
+            "root": root,
+            "unit": unit,
+            "kind": "napi",
+            "crate_name": "example",
+            "exports": [],
+        }))
+        .unwrap();
+        assert_eq!(engines_node(&manifest).as_deref(), Some(">=20"));
+
+        std::fs::write(
+            root.join(unit).join("package.json"),
+            "\u{feff}{\"engines\":{\"node\":\">=22\"}}",
+        )
+        .unwrap();
+        let range = engines_node(&manifest);
+        let requirements = crate::node_engines::requirements(&root.join(unit));
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(range.as_deref(), Some(">=22"));
+        assert!(requirements.iter().any(|r| {
+            r.source == "engines.node"
+                && r.file == root.join(unit).join("package.json")
+                && r.spec == ">=22"
+        }));
     }
 
     #[test]
