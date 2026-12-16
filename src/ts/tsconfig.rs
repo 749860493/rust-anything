@@ -11,7 +11,7 @@ pub struct PathAliases {
 }
 
 impl PathAliases {
-    /// The project config closest to `dir` (root-relative), preferring tsconfig at each level.
+    /// The closest tsconfig or jsconfig with usable aliases, preferring tsconfig at each level.
     pub fn nearest(root: &Path, dir: &str) -> Self {
         let mut current = dir.trim_end_matches('/').to_string();
         loop {
@@ -22,9 +22,17 @@ impl PathAliases {
                     format!("{current}/{file}")
                 };
                 if root.join(&candidate).is_file() {
-                    return load(root, &candidate, 0)
+                    let aliases = load(root, &candidate, 0)
                         .map(Config::into_aliases)
                         .unwrap_or_default();
+                    if file == "tsconfig.json"
+                        || aliases
+                            .entries
+                            .iter()
+                            .any(|(_, targets)| !targets.is_empty())
+                    {
+                        return aliases;
+                    }
                 }
             }
             if current.is_empty() {
@@ -214,6 +222,36 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(js_aliases.candidates("@/math"), ["web/src/math"]);
         assert_eq!(ts_aliases.candidates("@/math"), ["web/generated/math"]);
+    }
+
+    #[test]
+    fn unusable_jsconfig_does_not_hide_an_ancestor_tsconfig() {
+        let root =
+            std::env::temp_dir().join(format!("ra-jsconfig-ancestor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("web/src")).unwrap();
+        std::fs::write(
+            root.join("tsconfig.json"),
+            r#"{"compilerOptions": {"paths": {"@/*": ["shared/*"]}}}"#,
+        )
+        .unwrap();
+        let nested = root.join("web/jsconfig.json");
+        std::fs::write(&nested, "{").unwrap();
+        let malformed = PathAliases::nearest(&root, "web/src");
+        std::fs::write(&nested, r#"{"compilerOptions": {"paths": {"@/*": []}}}"#).unwrap();
+        let empty = PathAliases::nearest(&root, "web/src");
+        std::fs::write(
+            &nested,
+            r#"{"compilerOptions": {"paths": {"@/*": ["src/*"]}}}"#,
+        )
+        .unwrap();
+        std::fs::write(root.join("web/tsconfig.json"), "{}").unwrap();
+        let authoritative = PathAliases::nearest(&root, "web/src");
+        std::fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(malformed.candidates("@/math"), ["shared/math"]);
+        assert_eq!(empty.candidates("@/math"), ["shared/math"]);
+        assert!(authoritative.candidates("@/math").is_empty());
     }
 
     #[test]
