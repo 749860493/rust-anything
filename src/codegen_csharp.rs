@@ -82,6 +82,15 @@ fn alias_example(m: &Manifest) -> Option<String> {
     })
 }
 
+/// The name the CLR uses for a C# identifier path: `@class` compiles to `class`, and each
+/// namespace segment is a separate identifier.
+fn reflection_name(name: &str) -> String {
+    name.split('.')
+        .map(|part| part.strip_prefix('@').unwrap_or(part))
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
 /// `{ name: { original: "Ns.Class", rust: "Ns.Rust.Class", method } }` for the driver.
 pub fn targets(m: &Manifest) -> serde_json::Value {
     serde_json::Value::Object(
@@ -89,7 +98,9 @@ pub fn targets(m: &Manifest) -> serde_json::Value {
             .iter()
             .map(|f| {
                 let (ns, class, method) = qualified(f);
+                let class = reflection_name(&class);
                 let join = |ns: &str| {
+                    let ns = reflection_name(ns);
                     if ns.is_empty() {
                         class.clone()
                     } else {
@@ -101,7 +112,7 @@ pub fn targets(m: &Manifest) -> serde_json::Value {
                     serde_json::json!({
                         "original": join(&ns),
                         "rust": join(&rust_namespace(&ns)),
-                        "method": method,
+                        "method": reflection_name(&method),
                     }),
                 )
             })
@@ -1521,5 +1532,47 @@ mod tests {
             "{cs}"
         );
         assert!(cs.contains("Failure(_error.GetString() ?? \"\")"), "{cs}");
+    }
+
+    #[test]
+    fn escaped_method_names_are_unescaped_in_driver_targets() {
+        let source = "namespace Acme.Tools;\n\
+            public static class Runner\n\
+            {\n\
+                public static int @class(string @event = \"x\") => @event.Length;\n\
+            }\n";
+        let fns = crate::lang::csharp::exports("Runner.cs", source);
+        assert_eq!(fns.len(), 1);
+        assert_eq!(fns[0].name, "@class");
+        assert!(fns[0].blocker.is_none(), "{:?}", fns[0].blocker);
+        let m = Manifest {
+            schema: String::new(),
+            root: std::path::PathBuf::new(),
+            root_written: None,
+            unit: "Runner.cs".into(),
+            language: crate::lang::Lang::Csharp,
+            kind: crate::bridge::Kind::Ffi,
+            crate_name: "runner-rs".into(),
+            exports: fns,
+            classes: Vec::new(),
+            js_only: Vec::new(),
+            batches: Vec::new(),
+            allocator: Default::default(),
+            float_tolerance: None,
+            ignore_key_order: false,
+            messages: false,
+            no_messages: false,
+            end_state: None,
+            domain: Default::default(),
+        };
+        let t = &targets(&m)["@class"];
+        assert_eq!(t["original"], "Acme.Tools.Runner");
+        assert_eq!(t["rust"], "Acme.Tools.Rust.Runner");
+        assert_eq!(t["method"], "class");
+        let cs = wrapper(&m, &Default::default());
+        assert!(
+            cs.contains("public static int @class(string @event = \"x\")"),
+            "{cs}"
+        );
     }
 }
