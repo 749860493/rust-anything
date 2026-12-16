@@ -4,6 +4,11 @@
   </a>
 </p>
 
+<p align="center">
+<a href="https://trendshift.io/repositories/363468" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/363468/daily?language=Rust" alt="Daily Rust ranking on Trendshift" width="250" height="55"/></a>
+<a href="https://trendshift.io/repositories/363468" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/363468/weekly?language=Rust" alt="Weekly Rust ranking on Trendshift" width="250" height="55"/></a>
+</p>
+
 <h1 align="center">Rust Anything</h1>
 
 <p align="center"><b>Check a Rust port against the program it replaces.</b></p>
@@ -381,8 +386,3 @@ Each dot marks the date of every thousandth GitHub star still present when sampl
 Questions and ideas on [Discord](https://discord.gg/FXhUEA8eBR). Bugs and requests in [issues](https://github.com/erkamyaman/rust-anything/issues).
 
 Every contributor gets a badge and share cards in their own language: [find yours](https://github.com/erkamyaman/rust-anything/discussions/1508).
-
-<p align="center">
-<a href="https://trendshift.io/repositories/363468" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/363468/daily?language=Rust" alt="Daily Rust ranking on Trendshift" width="250" height="55"/></a>
-<a href="https://trendshift.io/repositories/363468" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/363468/weekly?language=Rust" alt="Weekly Rust ranking on Trendshift" width="250" height="55"/></a>
-</p>
