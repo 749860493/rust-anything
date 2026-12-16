@@ -560,7 +560,7 @@ pub fn uses_regex(lang: crate::lang::Lang, source: &str) -> bool {
                 || JS_LITERAL
                     .get_or_init(|| {
                         regex::Regex::new(
-                            r"(?:^|[=(,:!&|?{;]|return)\s*/[^/*\s\n][^/\n]*/[dgimsuyv]*",
+                            r"(?:^|[=(,:!&|?{;]|\[|=>|return)\s*/[^/*\s\n][^/\n]*/[dgimsuyv]*",
                         )
                         .expect("valid regex")
                     })
@@ -822,6 +822,8 @@ mod tests {
         assert!(uses_regex(Lang::Ts, "const re = /\\w+/gu;"));
         assert!(uses_regex(Lang::Ts, "return s.replace(/[^a-z]/g, '')"));
         assert!(uses_regex(Lang::Ts, "new RegExp(p, 'i')"));
+        assert!(uses_regex(Lang::Ts, "const f = s => /\\d+/.test(s);"));
+        assert!(uses_regex(Lang::Ts, "const all = [/\\d+/];"));
         assert!(!uses_regex(Lang::Ts, "const half = a / b / 2;"));
         assert!(!uses_regex(Lang::Ts, "// a comment\nconst x = 1;"));
         for src in [
