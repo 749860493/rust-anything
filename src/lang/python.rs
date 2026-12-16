@@ -354,6 +354,32 @@ fn requirements_from(
         if line.is_empty() || line.starts_with(['#', '-']) {
             continue;
         }
+        // Pip treats a bare archive argument as a file, even without a directory prefix.
+        // An explicit project requirement such as `local.whl==1.0` still names a package.
+        let candidate = line
+            .split_once(" #")
+            .map_or(line, |(prefix, _)| prefix.trim_end())
+            .to_ascii_lowercase();
+        if !candidate.contains(char::is_whitespace)
+            && [
+                ".zip",
+                ".whl",
+                ".tar.bz2",
+                ".tbz",
+                ".tar.gz",
+                ".tgz",
+                ".tar",
+                ".tar.xz",
+                ".txz",
+                ".tlz",
+                ".tar.lz",
+                ".tar.lzma",
+            ]
+            .iter()
+            .any(|ext| candidate.ends_with(ext))
+        {
+            continue;
+        }
         out.extend(requirement_name(line));
     }
 }
@@ -5880,6 +5906,36 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
             Some(vec![1, 2])
         );
         assert_eq!(literal_ints("Literal[1] | int"), None);
+    }
+
+    #[test]
+    fn bare_python_archives_are_not_registry_packages() {
+        let dir = std::env::temp_dir().join(format!(
+            "rust-anything-python-archive-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("requirements.txt");
+        std::fs::write(
+            &path,
+            concat!(
+                "local_demo-1.0-py3-none-any.whl\n",
+                "local-demo-1.0.tar.gz # built locally\n",
+                "local.whl==1.0\n",
+                "demo @ file:///tmp/demo.whl\n",
+            ),
+        )
+        .unwrap();
+        let mut deps = Vec::new();
+        requirements_from(
+            &dir.canonicalize().unwrap(),
+            &path,
+            &mut deps,
+            &mut BTreeSet::new(),
+        );
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+        assert_eq!(deps, ["local-whl", "demo"]);
     }
 
     #[test]
