@@ -457,7 +457,7 @@ impl Collect<'_> {
                     site,
                     format!("{field} lists `{path}`, which is not in the repository: the command it installs is not read"),
                 );
-            } else if path.ends_with(".py") || python_shebang(self.root, &path) {
+            } else if path.ends_with(".py") || path.ends_with(".pyw") || python_shebang(self.root, &path) {
                 read.insert(path);
             } else {
                 self.gap(
