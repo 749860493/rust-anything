@@ -247,12 +247,14 @@ fn base64_digit(b: u8) -> Option<u8> {
 fn base64(text: &str) -> Result<Vec<u8>, String> {
     let mut out = Vec::with_capacity(text.len() / 4 * 3);
     let (mut acc, mut bits) = (0u32, 0u32);
-    for b in text.bytes() {
-        if b == b'=' {
-            break;
-        }
-        if b.is_ascii_whitespace() {
+    let mut padding = 0;
+    for b in text.bytes().filter(|c| !c.is_ascii_whitespace()) {
+        if b == b'=' && padding < 2 {
+            padding += 1;
             continue;
+        }
+        if padding != 0 {
+            return Err("unexpected data after inline map padding".into());
         }
         let digit = base64_digit(b)
             .ok_or_else(|| format!("its inline map holds `{}`, not base64", char::from(b)))?;
@@ -263,6 +265,10 @@ fn base64(text: &str) -> Result<Vec<u8>, String> {
             out.push(u8::try_from((acc >> bits) & 0xff).unwrap_or(0));
             acc &= (1 << bits) - 1;
         }
+    }
+    // Unpadded encodings are valid too. One residual sextet is never a complete byte.
+    if bits == 6 || acc != 0 || (padding != 0 && bits != padding * 2) {
+        return Err("invalid final base64 group in inline map".into());
     }
     Ok(out)
 }
@@ -405,6 +411,17 @@ mod tests {
 
     fn map(json: &str) -> SourceMap {
         SourceMap::parse(json, Path::new("/repo/dist")).unwrap()
+    }
+
+    #[test]
+    fn inline_map_requires_complete_base64() {
+        for invalid in ["Zg==extra", "Zg=", "Zg===", "Z", "Zm9v=", "Zh==", "=a"] {
+            assert!(base64(invalid).is_err(), "{invalid}");
+        }
+        for valid in ["Zg", "Zg==", "Zg= \n="] {
+            assert_eq!(base64(valid).unwrap(), b"f");
+        }
+        assert_eq!(base64("Zm8=").unwrap(), b"fo");
     }
 
     #[test]

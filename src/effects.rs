@@ -847,12 +847,12 @@ fn serve_http(mut stream: TcpStream, events: &Mutex<Vec<String>>, rules: &[HttpR
                 // The trailer section must run to its final empty line; EOF
                 // before that line is an incomplete body, not a complete one.
                 loop {
-                    let mut trailer = String::new();
-                    if reader.read_line(&mut trailer).unwrap_or(0) == 0 {
+                    let mut trailer = Vec::new();
+                    if reader.read_until(b'\n', &mut trailer).unwrap_or(0) == 0 {
                         complete = false;
                         break;
                     }
-                    if trailer == "\r\n" || trailer == "\n" {
+                    if trailer == b"\r\n" || trailer == b"\n" {
                         break;
                     }
                 }
@@ -886,16 +886,23 @@ fn serve_http(mut stream: TcpStream, events: &Mutex<Vec<String>>, rules: &[HttpR
             chunk.truncate(n);
             body.extend(chunk);
         }
-    } else if let Some(n) = header("content-length").and_then(|v| v.parse::<usize>().ok()) {
-        if n > MAX_BODY {
-            let _ = stream.write_all(
-                b"HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            );
-            return;
-        }
-        let _ = (&mut reader).take(n as u64).read_to_end(&mut body);
-        if body.len() < n {
-            body.clear();
+    } else if let Some(length) = header("content-length") {
+        let n = length
+            .parse::<usize>()
+            .ok()
+            .filter(|_| length.bytes().all(|b| b.is_ascii_digit()));
+        if let Some(n) = n {
+            if n > MAX_BODY {
+                let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+                let _ = stream.write_all(
+                    b"HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+                return;
+            }
+            let _ = (&mut reader).take(n as u64).read_to_end(&mut body);
+            complete = body.len() == n;
+        } else {
+            complete = false;
         }
     }
     if !complete {
@@ -1589,6 +1596,13 @@ mod tests {
             let _ = s.read_to_string(&mut out);
             out
         };
+        for length in ["5", "bad", "+3", "18446744073709551616"] {
+            let reply = send_eof(&format!(
+                "POST / HTTP/1.1\r\nHost: sink\r\nContent-Length: {length}\r\n\r\nabc"
+            ));
+            assert!(reply.starts_with("HTTP/1.1 400"), "{reply}");
+            assert!(sinks.take(Path::new("."), Path::new(".")).is_empty());
+        }
         // The stream ends before the terminator chunk: nothing is recorded.
         let reply = send_eof(
             "POST http://sink/upload HTTP/1.1\r\nHost: sink\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nabc",

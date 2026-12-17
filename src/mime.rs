@@ -237,6 +237,7 @@ fn parse_header_params(raw: &str) -> (String, BTreeMap<String, String>) {
     let mut ext_single: BTreeMap<String, String> = BTreeMap::new();
     let mut cont: BTreeMap<String, BTreeMap<usize, (bool, String)>> = BTreeMap::new();
 
+    let mut invalid = std::collections::BTreeSet::new();
     for seg in segments.iter().skip(1) {
         let Some((k, v)) = seg.split_once('=') else {
             continue;
@@ -245,12 +246,26 @@ fn parse_header_params(raw: &str) -> (String, BTreeMap<String, String>) {
         let val = unquote_param(v.trim());
         if let Some(base) = key.strip_suffix('*') {
             if let Some((name, idx)) = split_continuation(base) {
-                cont.entry(name).or_default().insert(idx, (true, val));
+                if cont
+                    .entry(name.clone())
+                    .or_default()
+                    .insert(idx, (true, val))
+                    .is_some()
+                {
+                    invalid.insert(name);
+                }
             } else {
                 ext_single.insert(base.to_string(), decode_rfc2231(&val));
             }
         } else if let Some((name, idx)) = split_continuation(&key) {
-            cont.entry(name).or_default().insert(idx, (false, val));
+            if cont
+                .entry(name.clone())
+                .or_default()
+                .insert(idx, (false, val))
+                .is_some()
+            {
+                invalid.insert(name);
+            }
         } else {
             plain.insert(key, decode_header_value(&val));
         }
@@ -258,6 +273,10 @@ fn parse_header_params(raw: &str) -> (String, BTreeMap<String, String>) {
 
     let mut params = plain;
     for (name, pieces) in cont {
+        // Unique, ordered indices must cover exactly 0..len. Keep a plain fallback otherwise.
+        if invalid.contains(&name) || pieces.keys().copied().ne(0..pieces.len()) {
+            continue;
+        }
         let mut combined = Vec::new();
         let mut charset = None;
         for (&idx, (is_ext, piece)) in &pieces {
@@ -835,6 +854,20 @@ JVBERi0xLjQ=\r\n\
     }
 
     #[test]
+    fn broken_filename_parts_do_not_manufacture_a_name() {
+        for suffix in [
+            "filename*10=b; filename*2=a",
+            "filename*0=a; filename*2=c",
+            "filename*0=a; filename*0*=b",
+        ] {
+            let (_, params) = parse_header_params(&format!("attachment; {suffix}"));
+            assert!(!params.contains_key("filename"));
+            let (_, params) = parse_header_params(&format!("attachment; filename=old; {suffix}"));
+            assert_eq!(params["filename"], "old");
+        }
+    }
+
+    #[test]
     fn rfc2231_filename_continuations() {
         for (header, expected) in [
             (
@@ -849,7 +882,7 @@ JVBERi0xLjQ=\r\n\
                 r#"attachment; filename*0*=UTF-8''a%20b; filename*1="_50%41.txt""#,
                 "a b_50%41.txt",
             ),
-            (r#"attachment; filename*10="b"; filename*2="a""#, "ab"),
+            (r#"attachment; filename*1="b"; filename*0="a""#, "ab"),
             (
                 "attachment; filename*0*=UTF-8''caf%C3; filename*1*=%A9.pdf",
                 "café.pdf",
