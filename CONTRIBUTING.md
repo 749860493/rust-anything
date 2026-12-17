@@ -94,6 +94,7 @@ container. While you work, and when a port you are making needs a fix in rust-an
     flag.
   - `tests/state_through_calls.rs`: a function that reaches app state through another stays in the
     original, while the pure rest is bridged.
+  - `tests/shadow_replay.rs` checks replay, adapter failures and native HTTP behavior.
   - `tests/app_capture.rs` covers HTTP forwarding, capture choices and redaction.
   - `tests/app.rs` and `tests/http.rs`: whole-app record, replay, front door and lift, for CLIs and
     servers.

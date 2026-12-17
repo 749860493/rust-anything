@@ -586,7 +586,15 @@ fn a_csharp_crate_missing_its_wrapper_names_the_file_and_the_crate() {
     std::fs::remove_file(dir.join("cs").join("CalcRs.cs")).unwrap();
     // The library is checked before the wrapper; any file with the library's name passes that check.
     std::fs::create_dir_all(dir.join("cs")).unwrap();
-    std::fs::write(dir.join("cs").join("libcalc_rs.so"), b"").unwrap();
+    std::fs::write(
+        dir.join("cs").join(format!(
+            "{}calc_rs{}",
+            std::env::consts::DLL_PREFIX,
+            std::env::consts::DLL_SUFFIX
+        )),
+        b"",
+    )
+    .unwrap();
 
     let err = harness::diff(&DiffOptions {
         crate_dir: &dir,
