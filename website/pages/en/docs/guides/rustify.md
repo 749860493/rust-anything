@@ -5,13 +5,13 @@ description: "Port a function, CLI or HTTP server to Rust and replay recorded ca
 
 # Rustify
 
-[![Rustify for Apple Silicon](/brand/rustify-mac.svg)](https://github.com/erkamyaman/rustify/releases/tag/v0.1.0)
+[![Rustify for Apple Silicon](/brand/rustify-mac.svg)](https://github.com/erkamyaman/rustify/releases/tag/v0.2.0)
 
 Rustify brings Rust Anything to the Mac desktop. Choose a Git project and a command. You can prepare a task for review or let your coding tool write Rust in a copy of the project.
 
 ## Whole app migration
 
-[Build Rustify from source](https://github.com/erkamyaman/rustify#build-and-test) for these modes. The v0.1.0 release only ports individual functions.
+[Rustify 0.2.0](https://github.com/erkamyaman/rustify/releases/tag/v0.2.0) includes whole CLI and HTTP server migration alongside Function mode.
 
 ![Rustify migrating a Python CLI and matching 12 recorded cases](/brand/rustify-cli.gif)
 
@@ -58,7 +58,7 @@ Rustify is available for **macOS on Apple Silicon**. Windows and Linux versions 
 
 ## Install on Mac
 
-[Download Rustify for Apple Silicon](https://github.com/erkamyaman/rustify/releases/tag/v0.1.0). Compare the zip with SHA256SUMS, unzip it and move Rustify.app into Applications. This build is ad hoc signed and has no Apple notarization. If macOS blocks it, build from the repository with Cargo.
+[Download Rustify 0.2.0 for Apple Silicon](https://github.com/erkamyaman/rustify/releases/download/v0.2.0/Rustify-0.2.0-macOS-arm64.zip). Compare the zip with [SHA256SUMS](https://github.com/erkamyaman/rustify/releases/download/v0.2.0/SHA256SUMS), unzip it and move Rustify.app into Applications. This build is ad hoc signed and has no Apple notarization. If macOS blocks it, build from the repository with Cargo.
 
 The app includes Rust Anything 6.1.0. Install Git, Rust with Cargo, Clippy and rustfmt, and the runtime for your project. Start with Python 3 for the example below.
 
