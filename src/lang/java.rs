@@ -372,10 +372,8 @@ pub fn scan(source: &str) -> FileFacts {
             if node.child_by_field_name("type").is_some_and(|t| {
                 // The name without its type arguments, then its last path component: the dots of
                 // `HashMap<String, java.lang.Integer>` are not part of the name.
-                let t = text(t, source);
-                let t = t.split('<').next().unwrap_or(t);
-                let t = t.rsplit('.').next().unwrap_or(t);
-                t.starts_with("HashMap") || t.starts_with("HashSet") || t.starts_with("Hashtable")
+                terminal_type_identifier(t)
+                    .is_some_and(|t| matches!(text(t, source), "HashMap" | "HashSet" | "Hashtable"))
             }) =>
         {
             add(&mut facts, Risk::UnorderedIteration, node)
@@ -470,6 +468,23 @@ pub fn scan(source: &str) -> FileFacts {
         _ => {}
     });
     facts
+}
+
+fn terminal_type_identifier(node: Node<'_>) -> Option<Node<'_>> {
+    match node.kind() {
+        "type_identifier" => Some(node),
+        "generic_type" | "scoped_type_identifier" => named_children(node)
+            .into_iter()
+            .rev()
+            .find(|child| {
+                matches!(
+                    child.kind(),
+                    "type_identifier" | "generic_type" | "scoped_type_identifier"
+                )
+            })
+            .and_then(terminal_type_identifier),
+        _ => None,
+    }
 }
 
 /// The first file (by path) of every folder, worked out once for a run: without it every
@@ -1989,6 +2004,103 @@ public class Totals {
             "package a;\npublic class A {\n  void f() { Object m = new TreeMap<String, java.lang.Integer>(); }\n}\n",
         );
         assert!(!ordered.risks.contains_key(&Risk::UnorderedIteration));
+    }
+
+    #[test]
+    fn hash_collection_prefix_names_do_not_imply_unordered_iteration() {
+        for creation in [
+            "new HashMapOrdered()",
+            "new HashSetView()",
+            "new HashtableCache()",
+            "new a.HashMapOrdered<String, java.lang.Integer>()",
+            "new a.HashSetView<java.util.List<String>>()",
+            "new a.HashtableCache<String, java.lang.Integer>()",
+        ] {
+            let source = format!(
+                "public class Demo {{\n    static final class HashMapOrdered {{}}\n    public static int build() {{\n        {creation};\n        return 1;\n    }}\n}}\n"
+            );
+            let facts = scan(&source);
+            assert_eq!(facts.parse_errors, 0, "{creation}");
+            assert!(
+                !facts.risks.contains_key(&Risk::UnorderedIteration),
+                "{creation}: {:?}",
+                facts.risks
+            );
+        }
+    }
+
+    #[test]
+    fn hash_collections_with_whitespace_before_type_arguments_are_found() {
+        for creation in [
+            "new HashMap <String, java.lang.Integer>()",
+            "new java.util.HashMap <>()",
+            "new HashSet <java.util.List<String>>()",
+            "new java.util.HashSet <>()",
+            "new Hashtable <String, java.lang.Integer>()",
+            "new java.util.Hashtable <>()",
+            "new HashMap()",
+            "new java.util.HashMap()",
+            "new HashSet()",
+            "new java.util.HashSet()",
+            "new Hashtable()",
+            "new java.util.Hashtable()",
+        ] {
+            let source =
+                format!("public class A {{\n  void f() {{ Object m = {creation}; }}\n}}\n");
+            let facts = scan(&source);
+            assert_eq!(facts.parse_errors, 0, "{creation}");
+            assert!(
+                facts.risks.contains_key(&Risk::UnorderedIteration),
+                "{creation}: {:?}",
+                facts.risks
+            );
+        }
+    }
+
+    #[test]
+    fn hash_collections_with_comments_before_type_arguments_are_found() {
+        for creation in [
+            "new HashMap /* comment */<String, Integer>()",
+            "new java.util.HashMap /* comment */<String, Integer>()",
+            "new java.util.HashMap /* comment.with.dots */<String, Integer>()",
+            "new HashSet /* comment.with.dots */<java.util.List<String>>()",
+            "new java.util.HashSet /* comment.with.dots */<>()",
+            "new Hashtable /* comment.with.dots */<String, Integer>()",
+            "new java.util.Hashtable /* comment.with.dots */<>()",
+            "new java.util.HashMap // comment.with.dots\n<String, Integer>()",
+        ] {
+            let source = format!("public class A {{ void f() {{ Object m = {creation}; }} }}");
+            let facts = scan(&source);
+            assert_eq!(facts.parse_errors, 0, "{creation}");
+            assert!(
+                facts.risks.contains_key(&Risk::UnorderedIteration),
+                "{creation}: {:?}",
+                facts.risks
+            );
+        }
+    }
+
+    #[test]
+    fn hash_collection_prefix_names_with_comments_are_not_unordered() {
+        for creation in [
+            "new HashMapOrdered /* comment */<String, Integer>()",
+            "new a.HashMapOrdered /* comment.with.dots */<String, Integer>()",
+            "new a.HashSetView /* comment.with.dots */<String>()",
+            "new a.HashtableCache /* comment.with.dots */<String, Integer>()",
+            "new a.HashMapOrdered /* .HashMap */<String, Integer>()",
+            "new a.HashSetView /* .HashSet */<String>()",
+            "new a.HashtableCache /* .Hashtable */<String, Integer>()",
+            "new a.HashMapOrdered // comment.with.dots\n<String, Integer>()",
+        ] {
+            let source = format!("public class A {{ void f() {{ Object m = {creation}; }} }}");
+            let facts = scan(&source);
+            assert_eq!(facts.parse_errors, 0, "{creation}");
+            assert!(
+                !facts.risks.contains_key(&Risk::UnorderedIteration),
+                "{creation}: {:?}",
+                facts.risks
+            );
+        }
     }
 
     #[test]

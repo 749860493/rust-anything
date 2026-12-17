@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Avoid Java unordered-iteration warnings for constructor names that only start with `HashMap`, `HashSet` or `Hashtable`.
 - Add `app shadow-replay` and a bounded capture API to check requests before replaying recorded dependency replies. The [offline example](docs/shadow-replay.md) includes a deliberately broken port.
 - Add `app client-check` plans for event streams, retries, cancellation, schema changes, credential handling, memory and HTTP across three platforms.
 
