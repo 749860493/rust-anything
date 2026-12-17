@@ -26,9 +26,9 @@
 Rust Anything records what a program does, replays the same inputs against Rust and shows you where the two differ. Run it locally with or without a coding agent. No account or telemetry.
 
 <h3 align="center">
-  <a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" alt="Rustify logo" width="48" height="48" align="middle"></a>
+  <sup><a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" alt="Rustify logo" width="48" height="48" align="middle"></a></sup>
   <a href="https://github.com/erkamyaman/rustify">Rustify</a> · The Rust Anything desktop app
-  <img src="https://img.shields.io/badge/NEW-b34a1a?style=flat-square" alt="New" align="middle">
+  <sup><img src="https://img.shields.io/badge/NEW-b34a1a?style=flat-square" alt="New" align="middle"></sup>
 </h3>
 
 <p align="center">
