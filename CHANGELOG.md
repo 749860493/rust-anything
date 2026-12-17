@@ -7,6 +7,9 @@
 - `package` no longer fails on a guarded TS unit whose port has no functions, ships only the
   unit's guard file rather than everything under `guard/`, and quotes the guard's file name
   properly in the generated loader (a name with `'` broke it).
+- `diff` for Ruby, Java and C now fails when the port writes to stdout outside the per-call
+  capture (a Rust `println!`, a C `printf`), as it already did for TS/JS, Python and Go: that
+  output was never compared.
 - Add `app shadow-replay` and a bounded capture API to check requests before replaying recorded dependency replies. The [offline example](docs/shadow-replay.md) includes a deliberately broken port.
 - Add `app client-check` plans for event streams, retries, cancellation, schema changes, credential handling, memory and HTTP across three platforms.
 - Recognize parenthesized Python main guards when finding CLI entry functions and classifying whole apps.

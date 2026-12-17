@@ -3448,12 +3448,15 @@ fn diff_stops_a_port_that_loops_on_hang(
 
     std::fs::write(&port_path, port(&stub, true)).unwrap();
     harness::build(&dir).unwrap();
-    let output = common::cli()
-        .arg("diff")
-        .arg(&dir)
-        .env("RUST_ANYTHING_CASE_TIMEOUT", "2")
-        .output()
-        .unwrap();
+    // Its own deadline, so a broken watchdog fails the test instead of hanging it.
+    let output = process::output(
+        common::cli()
+            .arg("diff")
+            .arg(&dir)
+            .env("RUST_ANYTHING_CASE_TIMEOUT", "2"),
+        std::time::Duration::from_secs(120),
+    )
+    .unwrap();
     let message = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "{message}");
     assert!(message.contains("case 2 of cases"), "{message}");
@@ -3535,7 +3538,8 @@ fn java_diff_stops_a_port_that_loops_on_one_case_and_names_it() {
 
 #[test]
 fn c_diff_stops_a_port_that_loops_on_one_case_and_names_it() {
-    if !(common::have("cc") && common::have("python3")) {
+    // The C driver needs fork, so C diff does not run on Windows.
+    if cfg!(windows) || !(common::have("cc") && common::have("python3")) {
         return;
     }
     diff_stops_a_port_that_loops_on_hang(
