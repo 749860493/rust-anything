@@ -35,7 +35,11 @@ const TEST_PACKAGES: &[&str] = &[
     "NUnit",
     "NUnit3TestAdapter",
     "NUnitLite",
+    "MSTest",
+    "MSTest.TestAdapter",
     "MSTest.TestFramework",
+    "TUnit",
+    "TUnit.Core",
     "Microsoft.NET.Test.Sdk",
 ];
 
@@ -3863,6 +3867,16 @@ mod tests {
         assert!(!is_test_project(
             r#"<Project><IsTestProject>true</IsTestProject><IsTestProject Condition="true">false</IsTestProject ></Project>"#
         ));
+    }
+
+    #[test]
+    fn mstest_and_tunit_packages_mark_test_projects() {
+        for pkg in ["MSTest", "MSTest.TestAdapter", "TUnit", "TUnit.Core"] {
+            let csproj = format!(
+                r#"<Project><ItemGroup><PackageReference Include="{pkg}" Version="1.0.0" /></ItemGroup></Project>"#
+            );
+            assert!(is_test_project(&csproj), "{pkg} should mark test project");
+        }
     }
 
     #[test]
