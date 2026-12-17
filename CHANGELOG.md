@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The HTTP effects sink answers `413` for a `Content-Length` over `MAX_BODY` instead of recording a truncated body.
 - Add `app shadow-replay` and a bounded capture API to check requests before replaying recorded dependency replies. The [offline example](docs/shadow-replay.md) includes a deliberately broken port.
 - Add `app client-check` plans for event streams, retries, cancellation, schema changes, credential handling, memory and HTTP across three platforms.
 
