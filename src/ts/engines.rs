@@ -127,7 +127,11 @@ fn alternative_holds(v: [u64; 3], text: &str) -> Option<bool> {
                     3 if prerelease => v < pad(&high),
                     3 => v <= pad(&high),
                     0 => true,
-                    _ => v < bump(&high),
+                    _ => match bump(&high) {
+                        Some(b) => v < b,
+                        // No next version: nothing lies beyond the bound.
+                        None => true,
+                    },
                 },
         );
     }
@@ -176,13 +180,15 @@ fn comparator_holds(v: [u64; 3], token: &str) -> Option<bool> {
     Some(match op {
         ">=" => v >= low,
         ">" if p.len() == 3 => v > low,
-        ">" => !p.is_empty() && v >= bump(&p),
+        ">" => !p.is_empty() && bump(&p).is_some_and(|b| v >= b),
         "<" => !p.is_empty() && v < low,
         "<=" if p.len() == 3 => v <= low,
-        "<=" => p.is_empty() || v < bump(&p),
+        "<=" => p.is_empty() || bump(&p).is_none_or(|b| v < b),
         "" | "=" if p.len() == 3 => v == low,
-        "" | "=" => p.is_empty() || (v >= low && v < bump(&p)),
-        "~" | "~>" => p.is_empty() || (v >= low && v < bump(&p[..p.len().min(2)])),
+        "" | "=" => p.is_empty() || (v >= low && bump(&p).is_none_or(|b| v < b)),
+        "~" | "~>" => {
+            p.is_empty() || (v >= low && bump(&p[..p.len().min(2)]).is_none_or(|b| v < b))
+        }
         "^" => {
             if p.is_empty() {
                 true
@@ -192,7 +198,7 @@ fn comparator_holds(v: [u64; 3], token: &str) -> Option<bool> {
                     .position(|&n| n != 0)
                     .map_or(p.len(), |i| i + 1)
                     .min(p.len());
-                v >= low && v < bump(&p[..keep])
+                v >= low && bump(&p[..keep]).is_none_or(|b| v < b)
             }
         }
         _ => return None,
@@ -227,18 +233,40 @@ fn pad(p: &[u64]) -> [u64; 3] {
     ]
 }
 
-fn bump(p: &[u64]) -> [u64; 3] {
+/// The next version at the given partial's granularity, or `None` when the
+/// boundary is unrepresentable (a `u64::MAX` component has no successor).
+fn bump(p: &[u64]) -> Option<[u64; 3]> {
     let mut out = pad(p);
     match p.len() {
-        0 => out = [u64::MAX; 3],
+        0 => Some([u64::MAX; 3]),
+        // The successor of a partial walks its last component up; when that
+        // component is full the successor lives in an earlier one (`1.2.MAX`
+        // is followed by `1.3.0`). A fully saturated prefix has no successor.
         n => {
-            out[n - 1] += 1;
+            if out[n - 1] == u64::MAX {
+                let mut carried = false;
+                for i in (0..n - 1).rev() {
+                    if out[i] != u64::MAX {
+                        out[i] += 1;
+                        for slot in out.iter_mut().skip(i + 1) {
+                            *slot = 0;
+                        }
+                        carried = true;
+                        break;
+                    }
+                }
+                if !carried {
+                    return None;
+                }
+            } else {
+                out[n - 1] += 1;
+            }
             for slot in out.iter_mut().skip(n) {
                 *slot = 0;
             }
+            Some(out)
         }
     }
-    out
 }
 
 pub fn mismatches(root: &Path, running: &str) -> Vec<String> {
@@ -404,6 +432,86 @@ mod tests {
         assert!(
             unknown_only[0].contains("which this check cannot read"),
             "{unknown_only:?}"
+        );
+    }
+
+    #[test]
+    fn a_maximum_sized_component_does_not_overflow_the_exclusive_bound() {
+        // `bump()` used `+= 1`, which overflowed on a `u64::MAX` component and
+        // panicked the checker on a range like `>18446744073709551615`.
+        assert_eq!(
+            holds("18446744073709551615.0.0", ">18446744073709551615"),
+            Some(false)
+        );
+        assert_eq!(
+            holds("22.23.1", ">18446744073709551615"),
+            Some(false),
+            "a real runtime sits below the unrepresentable bound"
+        );
+        assert_eq!(
+            holds("18446744073709551615.0.0", ">=18446744073709551615"),
+            Some(true)
+        );
+        assert_eq!(
+            holds("18446744073709551615.0.0", "18446744073709551615"),
+            Some(true),
+            "the partial range keeps its floor when no next major exists"
+        );
+    }
+
+    #[test]
+    fn an_overflowing_component_carries_into_the_earlier_one() {
+        // A partial whose bound overflows in a minor or patch slot still has
+        // a successor: it lives one up in an earlier component, so versions
+        // below that successor stay inside the range and above it fall out.
+        assert_eq!(
+            holds("1.18446744073709551615.0", ">1.18446744073709551615"),
+            Some(false),
+            "the bound itself is excluded"
+        );
+        assert_eq!(
+            holds("2.0.0", ">1.18446744073709551615"),
+            Some(true),
+            "2.0.0 is past the successor 2.0.0 of 1.MAX"
+        );
+        assert_eq!(
+            holds("1.18446744073709551615.9", "<=1.18446744073709551615"),
+            Some(true),
+            "a version inside 1.MAX stays under <=1.MAX"
+        );
+        assert_eq!(holds("2.0.0", "<=1.18446744073709551615"), Some(false));
+        assert_eq!(
+            holds("1.18446744073709551615.0", "~1.18446744073709551615.0"),
+            Some(true),
+            "the tilde successor of 1.MAX.0 is 2.0.0, so 1.MAX.0 itself is inside"
+        );
+        assert_eq!(holds("2.0.0", "~1.18446744073709551615.0"), Some(false));
+        assert_eq!(
+            holds("0.18446744073709551615.0", "^0.18446744073709551615"),
+            Some(true),
+            "the caret successor of 0.MAX is 1.0.0"
+        );
+        assert_eq!(holds("1.0.0", "^0.18446744073709551615"), Some(false));
+        assert_eq!(
+            holds(
+                "1.18446744073709551615.9",
+                "1.18446744073709551615 - 1.18446744073709551615"
+            ),
+            Some(true),
+            "the hyphen successor of 1.MAX is 2.0.0, so 1.MAX.9 is inside"
+        );
+        assert_eq!(
+            holds("2.0.0", "1.18446744073709551615 - 1.18446744073709551615"),
+            Some(false)
+        );
+        // A fully saturated prefix genuinely has no successor: everything
+        // remaining stays inside the bound, as before.
+        assert_eq!(
+            holds(
+                "18446744073709551615.18446744073709551615.18446744073709551615",
+                "<=18446744073709551615"
+            ),
+            Some(true)
         );
     }
 
