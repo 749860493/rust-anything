@@ -242,8 +242,10 @@ fn original_calls(files: &[PathBuf], root: &Path, lang: Lang) -> Vec<Option<(Str
         let raw = script.as_deref().unwrap_or(&text);
         let imported_names = imported_stdlib_names(raw);
         let code = crate::lang::effects::blank(lang, raw);
-        for (n, (raw_line, line)) in raw.lines().zip(code.lines()).enumerate() {
-            if is_comment(raw_line) {
+        for (n, ((raw_line, line), original_line)) in
+            raw.lines().zip(code.lines()).zip(text.lines()).enumerate()
+        {
+            if is_comment(original_line) {
                 continue;
             }
             for (i, (original, _)) in COMPILED.iter().enumerate() {
@@ -480,11 +482,7 @@ mod tests {
                 "file basename split",
             ),
         ] {
-            assert_eq!(
-                hits_in(Lang::Python, original, port),
-                [expected],
-                "{original}"
-            );
+            assert_eq!(hits_in(Lang::Ts, original, port), [expected], "{original}");
         }
     }
 
@@ -507,7 +505,11 @@ mod tests {
                 "path join",
             ),
         ] {
-            assert_eq!(hits(original, port), [expected], "{original}");
+            assert_eq!(
+                hits_in(Lang::Python, original, port),
+                [expected],
+                "{original}"
+            );
         }
     }
 
@@ -729,6 +731,19 @@ mod tests {
             Lang::Ts,
             "original.vue",
             "Don't<script lang=\"ts\">import * as path from \"node:path\"; export function ext(name: string) { return path.extname(name); }</script>",
+            "name.rsplit_once('.')",
+        );
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].what, "file extension split");
+        assert_eq!(found[0].original_at, "original.vue:1");
+    }
+
+    #[test]
+    fn component_script_leading_block_comment_does_not_hide_a_call() {
+        let found = findings_in_file(
+            Lang::Ts,
+            "original.vue",
+            "<script lang=\"ts\">/* c */ const e = path.extname(x)</script>",
             "name.rsplit_once('.')",
         );
         assert_eq!(found.len(), 1);
