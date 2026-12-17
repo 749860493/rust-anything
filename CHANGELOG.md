@@ -20,6 +20,9 @@
 - `gate` reads a `gate-settings.json` that starts with a UTF-8 byte-order mark, and refuses one
   saved as UTF-16 (PowerShell's `>`). It used to ignore a UTF-16 file, so no budget was checked.
 - Swift whole-app analysis now recognizes `import Local` as declared by a literal `.package(path: "../Local")`, with explicit names still taking priority.
+- A Python port's `Err("struct.error: ...")` raises `struct.error` when the original imports
+  `struct`, even if nothing has loaded it yet. It used to be a `ValueError`, so `diff` failed every
+  case where the original raised it. The bindings import only modules the original itself imports.
 
 ## 6.2.0 (2026-12-16)
 

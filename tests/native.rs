@@ -3965,6 +3965,94 @@ print("\n".join(out))
 }
 
 #[test]
+fn python_errors_of_a_module_the_original_imports_keep_their_class() {
+    // Nothing loads `struct` before the port fails: the bindings import it because the original
+    // does, so `struct.error` is not raised as a ValueError.
+    let Some(python) = common::python() else {
+        return;
+    };
+    let root = project(
+        "pyo3-imported-errors",
+        &[(
+            "packing.py",
+            "import struct\n\n\ndef pack_u16(n: int) -> bytes:\n    return struct.pack(\"!H\", n)\n",
+        )],
+    );
+    let dir = root.join("port");
+    bridge::bridge(&bridge::Options {
+        root: &root,
+        unit: "packing.py",
+        kind: Some(Kind::Pyo3),
+        out: Some(dir.clone()),
+        name: Some("packing-rs".to_string()),
+        force: false,
+        keep: Vec::new(),
+        lang: None,
+        batch: Vec::new(),
+        as_json: Vec::new(),
+        allocator: Default::default(),
+    })
+    .unwrap();
+    let inputs = dir.join("inputs.jsonl");
+    std::fs::write(
+        &inputs,
+        "{\"fn\": \"pack_u16\", \"args\": [-1]}\n{\"fn\": \"pack_u16\", \"args\": [65536]}\n\
+         {\"fn\": \"pack_u16\", \"args\": [258]}\n",
+    )
+    .unwrap();
+    harness::record(&RecordOptions {
+        crate_dir: &dir,
+        count: 30,
+        inputs: Some(&inputs),
+        module: None,
+        resolve_from: None,
+        node_args: &[],
+        sandbox: false,
+    })
+    .unwrap();
+    let port_path = dir.join("src/port.rs");
+    let port = std::fs::read_to_string(&port_path).unwrap().replacen(
+        "unimplemented!(\"port `pack_u16` from packing.py\")",
+        "let n = u16::try_from(n)\n        \
+         .map_err(|_| \"struct.error: 'H' format requires 0 <= number <= 65535\".to_owned())?;\n    \
+         Ok(n.to_be_bytes().to_vec())",
+        1,
+    );
+    assert!(port.contains("struct.error"), "{port}");
+    std::fs::write(&port_path, port).unwrap();
+    harness::build(&dir).unwrap();
+    let outcome = harness::diff(&DiffOptions {
+        crate_dir: &dir,
+        module: None,
+        ignore_key_order: false,
+        node_args: &[],
+        float_tolerance: None,
+    })
+    .unwrap();
+    assert_eq!(
+        (outcome.failed, outcome.passed),
+        (0, outcome.total),
+        "{:#?}",
+        outcome.mismatches
+    );
+    let script = "import sys\nsys.path.insert(0, sys.argv[1] + '/python')\n\
+                  from packing_rs import pack_u16\ntry:\n    pack_u16(-1)\n\
+                  except Exception as e:\n    print(type(e).__module__, type(e).__name__)\n";
+    let output = Command::new(python)
+        .args(["-c", script])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "struct error",
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn napi_none_answers_null_where_the_source_declares_null() {
     // A call the binary wire refuses (`null` for an optional array, which is not `T | null`) takes the JSON path, and
     // async calls always do: `None` must still reach JS as the `null` the source declares,

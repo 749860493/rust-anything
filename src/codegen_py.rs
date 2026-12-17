@@ -384,8 +384,9 @@ fn fresh_local(taken: &mut Vec<String>, want: &str) -> String {
 
 /// A port's `Err("KeyError: missing")` raises that built-in exception type with the message, and
 /// so does any other built-in exception's name (`Err("FileNotFoundError: x")`). The original's own
-/// classes go by their dotted path, `Err("sqlparse.exceptions.SQLParseError: x")`: the module is
-/// imported and the class raised, so the caller (and `diff`) sees the class the original raises,
+/// classes go by their dotted path, `Err("sqlparse.exceptions.SQLParseError: x")`, and so do those
+/// of a module the original imports (`Err("struct.error: x")`): the module is imported and the
+/// class raised, so the caller (and `diff`) sees the class the original raises,
 /// also when its constructor takes other arguments than the message (`ParseError(position, token)`).
 /// Anything else, or a name that is not an `Exception` subclass, is a `ValueError` with the whole
 /// message. Panics become `PanicException`.
@@ -920,6 +921,36 @@ fn original_modules(m: &Manifest) -> Vec<String> {
     modules.into_iter().collect()
 }
 
+/// The top packages the original's files import (`import struct`, `from json import loads`).
+/// Running the original loads them, so the bindings may import them too, to raise one of their
+/// classes (`struct.error`) before anything else has. A relative import names none.
+fn imported_packages(m: &Manifest) -> std::collections::BTreeSet<String> {
+    let files = m
+        .exports
+        .iter()
+        .map(|f| &f.file)
+        .chain(m.classes.iter().map(|c| &c.file))
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut packages = std::collections::BTreeSet::new();
+    for file in files {
+        let Ok(source) = std::fs::read_to_string(m.root.join(file)) else {
+            continue;
+        };
+        for import in crate::lang::python::scan(&source).imports {
+            let top = import
+                .specifier
+                .split('.')
+                .next()
+                .unwrap_or_default()
+                .trim();
+            if !top.is_empty() {
+                packages.insert(top.to_string());
+            }
+        }
+    }
+    packages
+}
+
 pub fn lib_rs(m: &Manifest, api: &PortApi, modules: &Modules) -> Result<String, String> {
     let mut out = format!(
         "//! Python bindings for `{}`: generated from the signatures in `port.rs` by rust-anything.\n\
@@ -949,9 +980,11 @@ pub fn lib_rs(m: &Manifest, api: &PortApi, modules: &Modules) -> Result<String, 
         out.push_str("}\n");
     }
     let modules = original_modules(m);
+    let imported = imported_packages(m);
     let packages = modules
         .iter()
         .filter_map(|name| name.split('.').next())
+        .chain(imported.iter().map(String::as_str))
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect::<Vec<_>>();
@@ -2404,6 +2437,41 @@ mod tests {
             "{lib}"
         );
         assert!(lib.contains("not(feature = \"python-module\")"), "{lib}");
+    }
+
+    #[test]
+    fn errors_may_come_from_the_modules_the_original_imports() {
+        let root = std::env::temp_dir().join(format!(
+            "rust-anything-imported-errors-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("codec")).unwrap();
+        std::fs::write(root.join("codec/__init__.py"), "").unwrap();
+        std::fs::write(
+            root.join("codec/packing.py"),
+            "import struct\nfrom json.decoder import JSONDecodeError\nfrom . import helpers\n\
+             from .helpers import pad\n",
+        )
+        .unwrap();
+        let mut manifest = verdict_manifest();
+        manifest.root = root.clone();
+        manifest.exports[0].file = "codec/packing.py".into();
+        let api = PortApi {
+            functions: vec![verdict_port()],
+            ..Default::default()
+        };
+        let modules = Modules {
+            utf16: false,
+            js: false,
+        };
+        let lib = lib_rs(&manifest, &api, &modules);
+        let _ = std::fs::remove_dir_all(&root);
+        let lib = lib.unwrap();
+        assert!(
+            lib.contains("const ORIGINAL_PACKAGES: &[&str] = &[\"codec\", \"json\", \"struct\"];"),
+            "{lib}"
+        );
     }
 
     #[test]
