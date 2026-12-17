@@ -98,7 +98,7 @@ const SERVER: &str = r#"WebApplication\.Create(?:Slim)?Builder|\bHttpListener\(|
 fn main_pattern(lang: Lang) -> Option<&'static str> {
     Some(match lang {
         Lang::Ts => r"^#!.*\bnode\b",
-        Lang::Python => r#"if\s+__name__\s*==\s*['"]__main__['"]"#,
+        Lang::Python => return None,
         Lang::Go => r"^func\s+main\s*\(\s*\)",
         Lang::C => r"\bint\s+main\s*\(",
         Lang::Ruby => r"^#!.*\bruby\b|\bARGV\b|__FILE__\s*==\s*\$0",
@@ -296,6 +296,84 @@ fn match_in_code<'a>(re: &Regex, text: &'a str, code: &str) -> Option<regex::Mat
     })
 }
 
+fn python_guard_expression(mut node: tree_sitter::Node<'_>) -> Option<tree_sitter::Node<'_>> {
+    while node.kind() == "parenthesized_expression" {
+        let mut cursor = node.walk();
+        node = node
+            .named_children(&mut cursor)
+            .find(|child| !child.is_extra())?;
+    }
+    Some(node)
+}
+
+fn python_main_condition(node: tree_sitter::Node<'_>, text: &str) -> bool {
+    let Some(node) = python_guard_expression(node) else {
+        return false;
+    };
+    if node.kind() == "boolean_operator" {
+        return node
+            .child_by_field_name("left")
+            .is_some_and(|left| python_main_condition(left, text));
+    }
+    if node.kind() != "comparison_operator" {
+        return false;
+    }
+    let mut cursor = node.walk();
+    let parts: Vec<_> = node
+        .children(&mut cursor)
+        .filter(|child| !child.is_extra())
+        .collect();
+    let [left, operator, right] = parts.as_slice() else {
+        return false;
+    };
+    if operator.kind() != "==" {
+        return false;
+    }
+    let (Some(left), Some(right)) = (
+        python_guard_expression(*left),
+        python_guard_expression(*right),
+    ) else {
+        return false;
+    };
+    matches!(
+        (&text[left.byte_range()], &text[right.byte_range()]),
+        ("__name__", "\"__main__\"" | "'__main__'") | ("\"__main__\"" | "'__main__'", "__name__")
+    )
+}
+
+fn python_main_in_node<'a>(node: tree_sitter::Node<'_>, text: &'a str) -> Option<(usize, &'a str)> {
+    if node.kind() == "function_definition" {
+        return None;
+    }
+    if matches!(node.kind(), "if_statement" | "elif_clause") {
+        let condition = node.child_by_field_name("condition")?;
+        if python_main_condition(condition, text) {
+            return Some((
+                node.start_byte(),
+                &text[node.start_byte()..condition.end_byte()],
+            ));
+        }
+    }
+    let mut cursor = node.walk();
+    node.named_children(&mut cursor)
+        .filter(|child| !child.is_extra())
+        .find_map(|child| python_main_in_node(child, text))
+}
+
+fn main_in_code<'a>(
+    lang: Lang,
+    re: Option<&Regex>,
+    text: &'a str,
+    code: &str,
+) -> Option<(usize, &'a str)> {
+    if lang == Lang::Python {
+        let tree = crate::lang::python::parse(text)?;
+        return python_main_in_node(tree.root_node(), text);
+    }
+    let found = match_in_code(re?, text, code)?;
+    Some((found.start(), found.as_str()))
+}
+
 /// Entry points found in the code: a `main`, or a server starting.
 fn code_entries(root: &Path, report: &Report) -> Vec<EntryPoint> {
     let server = Regex::new(SERVER).expect("valid regex");
@@ -326,12 +404,14 @@ fn code_entries(root: &Path, report: &Report) -> Vec<EntryPoint> {
                 name: None,
                 evidence: format!("`{}` at {file}:{}", m.as_str().trim(), line_of(m.start())),
             });
-        } else if let Some(m) = main.as_ref().and_then(|re| match_in_code(re, &text, &code)) {
+        } else if let Some((at, matched)) =
+            main_in_code(report.language, main.as_ref(), &text, &code)
+        {
             out.push(EntryPoint {
                 kind: "cli",
                 path: file.clone(),
                 name: None,
-                evidence: format!("`{}` at {file}:{}", m.as_str().trim(), line_of(m.start())),
+                evidence: format!("`{}` at {file}:{}", matched.trim(), line_of(at)),
             });
         }
     }
@@ -708,6 +788,197 @@ pub fn whole_app(root: &Path, report: &Report) -> WholeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn python_main_guards_classify_scripts_without_literal_decoys() {
+        for (tail, shape) in [
+            ("if __name__ == (\"__main__\"):\n    main()\n", "cli"),
+            ("if ('__main__') == __name__:\n    main()\n", "cli"),
+            ("if ((__name__)) == (('__main__')):\n    main()\n", "cli"),
+            ("if (('__main__') == (__name__)):\n    main()\n", "cli"),
+            ("if __name__ == '__main__':\n    main()\n", "cli"),
+            ("if __name__ == '(__main__)':\n    main()\n", "library"),
+            ("if __name__ == ('(__main__)'):\n    main()\n", "library"),
+            ("if __name__ == b'__main__':\n    main()\n", "library"),
+            ("if __name__ == 42:\n    main()\n", "library"),
+            (
+                "if __name__ == '__main__' + suffix:\n    main()\n",
+                "library",
+            ),
+            (
+                "if '__main__' == __name__.upper():\n    main()\n",
+                "library",
+            ),
+            (
+                "if (__name__ == '__main__') == False:\n    main()\n",
+                "library",
+            ),
+            (
+                "if __name__ == ('__main__' and other):\n    main()\n",
+                "library",
+            ),
+            (
+                "if '__main__' == (__name__ and other):\n    main()\n",
+                "library",
+            ),
+            (
+                "note = \"if __name__ == ('__main__'): main()\"\n",
+                "library",
+            ),
+            ("# if __name__ == ('__main__'): main()\n", "library"),
+            ("if __name__ != ('__main__'):\n    main()\n", "library"),
+            ("app.run()\n", "server"),
+        ] {
+            let source = format!("def main() -> int:\n    return 0\n{tail}");
+            let dir = repo(&[("app.py", &source)]);
+            let report = crate::analyze::analyze(&dir).unwrap();
+            let plan = whole_app(&dir, &report);
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(plan.shape, shape, "{tail}");
+        }
+    }
+
+    #[test]
+    fn python_main_guards_in_class_bodies_execute_at_import() {
+        for (tail, shape) in [
+            (
+                "class Runner:\n    if __name__ == '__main__':\n        main()\n",
+                "cli",
+            ),
+            (
+                "@decorate\nclass Runner:\n    if __name__ == '__main__':\n        main()\n",
+                "cli",
+            ),
+            (
+                "class Runner:\n    if ((__name__)) == (('__main__')):\n        main()\n",
+                "cli",
+            ),
+            (
+                "@decorate\nclass Runner:\n    if (('__main__') == (__name__)):\n        main()\n",
+                "cli",
+            ),
+            (
+                "def helper():\n    if __name__ == '__main__':\n        main()\n",
+                "library",
+            ),
+            (
+                "@decorate\ndef helper():\n    if (__name__ == ('__main__')):\n        main()\n",
+                "library",
+            ),
+            (
+                "class Runner:\n    def run(self):\n        if __name__ == '__main__':\n            main()\n",
+                "library",
+            ),
+            (
+                "@decorate\nclass Runner:\n    @decorate\n    def run(self):\n        if ('__main__') == (__name__):\n            main()\n",
+                "library",
+            ),
+        ] {
+            let source = format!(
+                "def main() -> int:\n    return 0\ndef decorate(value):\n    return value\n{tail}"
+            );
+            let tree = crate::lang::python::parse(&source).unwrap();
+            assert!(!tree.root_node().has_error(), "{tail}");
+            let dir = repo(&[("app.py", &source)]);
+            let report = crate::analyze::analyze(&dir).unwrap();
+            let plan = whole_app(&dir, &report);
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(plan.shape, shape, "{tail}");
+        }
+    }
+
+    #[test]
+    fn python_main_guards_in_module_blocks_and_conjunctions_are_cli() {
+        for tail in [
+            "try:\n    if __name__ == \"__main__\":\n        main()\nexcept KeyboardInterrupt:\n    pass\n",
+            "if __name__ == \"__main__\" and len(sys.argv) > 1:\n    main()\n",
+            "if ((__name__ == ('__main__')) and len(sys.argv) > 1):\n    main()\n",
+            "if __name__ == '__main__' or ready:\n    main()\n",
+        ] {
+            let source = format!("import sys\ndef main() -> int:\n    return 0\n{tail}");
+            let dir = repo(&[("app.py", &source)]);
+            let report = crate::analyze::analyze(&dir).unwrap();
+            let plan = whole_app(&dir, &report);
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(plan.shape, "cli", "{tail}");
+        }
+    }
+
+    #[test]
+    fn python_main_guards_handle_elif_and_parenthesized_comments() {
+        for (tail, shape) in [
+            (
+                "if False:\n    pass\nelif __name__ == \"__main__\":\n    main()\n",
+                "cli",
+            ),
+            (
+                "if ready:\n    pass\nelif False:\n    pass\nelif ('__main__') == (__name__):\n    main()\n",
+                "cli",
+            ),
+            (
+                "if ready:\n    if False:\n        pass\n    elif __name__ == '__main__':\n        main()\n",
+                "cli",
+            ),
+            (
+                "if (  # script entry\n    __name__ == \"__main__\"\n):\n    main()\n",
+                "cli",
+            ),
+            (
+                "if (  # outer\n    (  # name\n        __name__\n    ) == (  # literal\n        '__main__'\n    )\n):\n    main()\n",
+                "cli",
+            ),
+            (
+                "if (  # reversed\n    (  # literal\n        '__main__'\n    ) == (  # name\n        __name__\n    )\n):\n    main()\n",
+                "cli",
+            ),
+            (
+                "if (__name__  # left\n    ==  # operator\n    '__main__'  # right\n):\n    main()\n",
+                "cli",
+            ),
+            ("if __name__ \\\n    == '__main__':\n    main()\n", "cli"),
+            (
+                "if (  # conjunction\n    (  # guard\n        __name__ == '__main__'\n    ) and ready\n):\n    main()\n",
+                "cli",
+            ),
+            (
+                "if False:\n    pass\nelif (  # disjunction\n    '__main__' == __name__ or ready\n):\n    main()\n",
+                "cli",
+            ),
+            (
+                "try:\n    if False:\n        pass\n    elif (  # script entry\n        __name__ == '__main__'\n    ):\n        main()\nexcept KeyboardInterrupt:\n    pass\n",
+                "cli",
+            ),
+            (
+                "if (  # literal decoy\n    __name__ == ('(__main__)')\n):\n    main()\n",
+                "library",
+            ),
+            (
+                "if False:\n    pass\nelif (  # inequality\n    __name__ != '__main__'\n):\n    main()\n",
+                "library",
+            ),
+            (
+                "if (__name__  # chained comparison\n    == '__main__' == other\n):\n    main()\n",
+                "library",
+            ),
+            (
+                "if (  # __name__ == '__main__'\n    ready\n):\n    main()\n",
+                "library",
+            ),
+            (
+                "def helper():\n    if False:\n        pass\n    elif (  # nested function\n        __name__ == '__main__'\n    ):\n        main()\n",
+                "library",
+            ),
+        ] {
+            let source = format!("def main() -> int:\n    return 0\n{tail}");
+            let tree = crate::lang::python::parse(&source).unwrap();
+            assert!(!tree.root_node().has_error(), "{tail}");
+            let dir = repo(&[("app.py", &source)]);
+            let report = crate::analyze::analyze(&dir).unwrap();
+            let plan = whole_app(&dir, &report);
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(plan.shape, shape, "{tail}");
+        }
+    }
 
     fn repo(files: &[(&str, &str)]) -> std::path::PathBuf {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);

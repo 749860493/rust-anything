@@ -4,6 +4,7 @@
 
 - Add `app shadow-replay` and a bounded capture API to check requests before replaying recorded dependency replies. The [offline example](docs/shadow-replay.md) includes a deliberately broken port.
 - Add `app client-check` plans for event streams, retries, cancellation, schema changes, credential handling, memory and HTTP across three platforms.
+- Recognize parenthesized Python main guards when finding CLI entry functions and classifying whole apps.
 
 - `diff` stops a Ruby, Java or C port that loops on one recorded case after
   `RUST_ANYTHING_CASE_TIMEOUT` and names the case, as it already did for TS/JS, Python and Go.
