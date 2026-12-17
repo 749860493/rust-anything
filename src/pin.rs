@@ -70,7 +70,7 @@ pub fn load(crate_dir: &Path) -> Result<Option<Pin>> {
         ),
         Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
     };
-    serde_json::from_str(&text)
+    serde_json::from_str(crate::lang::without_bom(&text))
         .map(Some)
         .with_context(|| format!("reading {} (`now_ms`, `seed`)", path.display()))
 }
@@ -471,5 +471,14 @@ mod tests {
             Some(Pin::default()),
             "the setting still reads"
         );
+    }
+
+    #[test]
+    fn a_utf8_byte_order_mark_does_not_stop_the_file_reading() {
+        let dir = crate::app::temp_dir("pin-bom").unwrap();
+        std::fs::write(dir.join(FILE), "\u{feff}{\"now_ms\":1,\"seed\":2}").unwrap();
+        let got = load(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(got.unwrap(), Some(Pin { now_ms: 1, seed: 2 }));
     }
 }
