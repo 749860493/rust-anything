@@ -15,6 +15,9 @@
   and an installed package could not load. A TypeScript guard, or one that imports other modules,
   is refused with the reason.
 
+- `gate` reads a `gate-settings.json` that starts with a UTF-8 byte-order mark, and refuses one
+  saved as UTF-16 (PowerShell's `>`). It used to ignore a UTF-16 file, so no budget was checked.
+
 ## 6.2.0 (2026-12-16)
 
 - Preserve duplicate JSON members during app replay and reject ambiguous response bindings.

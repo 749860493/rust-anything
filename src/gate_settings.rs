@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::bridge::Manifest;
@@ -50,14 +50,20 @@ pub struct Budget {
 
 impl Settings {
     /// The crate's settings, `None` without a file. A field it does not know is an error, so a
-    /// misspelled budget is never skipped.
+    /// misspelled budget is never skipped, and neither is a file that cannot be read (UTF-16 as
+    /// PowerShell's `>` writes it): reading that as absent let a gate that should fail pass.
     pub fn load(crate_dir: &Path) -> Result<Option<Settings>> {
         let path = crate_dir.join(FILE);
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            return Ok(None);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                bail!("{FILE} is not UTF-8 (UTF-16 from PowerShell?): save it as UTF-8")
+            }
+            Err(e) => return Err(e).with_context(|| format!("reading {FILE}")),
         };
-        let settings: Settings =
-            serde_json::from_str(&text).with_context(|| format!("reading {FILE}"))?;
+        let settings: Settings = serde_json::from_str(crate::lang::without_bom(&text))
+            .with_context(|| format!("reading {FILE}"))?;
         for (name, budget) in &settings.budgets {
             for (field, value) in [
                 ("max_times_original", budget.max_times_original),
@@ -467,5 +473,30 @@ mod tests {
         std::fs::write(crate_dir.join(FILE), r#"{ "block_stdlib_copies": true }"#).unwrap();
         assert!(budgets_check(&crate_dir, &manifest).is_none());
         let _ = std::fs::remove_dir_all(crate_dir.parent().unwrap().parent().unwrap());
+    }
+
+    #[test]
+    fn load_accepts_a_bom_and_rejects_an_unreadable_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "rust-anything-settings-load-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(Settings::load(&dir).unwrap().is_none());
+
+        let json = r#"{"budgets":{"f":{"max_ms":5}}}"#;
+        std::fs::write(dir.join(FILE), format!("\u{feff}{json}")).unwrap();
+        let loaded = Settings::load(&dir).unwrap().unwrap();
+        assert_eq!(loaded.budgets["f"].max_ms, Some(5.0));
+
+        let utf16: Vec<u8> = std::iter::once(0xfeff_u16)
+            .chain(json.encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        std::fs::write(dir.join(FILE), utf16).unwrap();
+        let err = Settings::load(&dir).unwrap_err().to_string();
+        assert!(err.contains("not UTF-8"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
