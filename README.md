@@ -25,6 +25,8 @@
 
 Rust Anything records what a program does, replays the same inputs against Rust and shows you where the two differ. Run it locally with or without a coding agent. No account or telemetry.
 
+**[Rustify](https://github.com/erkamyaman/rustify) is the Rust Anything desktop app.** Pick a repo, port a function, a whole CLI app or an HTTP server to Rust, then compare the results with the original. [Download for Mac (Apple Silicon)](https://github.com/erkamyaman/rustify/releases/latest)
+
 [Install](#install) · [Try it](#try-it) · [Results](#results) · [Three-rs](#three-rs) · [Languages](#languages) · [Commands](#commands) · [Privacy](#security-and-privacy) · [Activity](#project-activity) · [Translations](docs/translations.md)
 
 ## Install
