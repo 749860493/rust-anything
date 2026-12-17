@@ -775,6 +775,8 @@ fn body_text(body: &[u8]) -> String {
     }
 }
 
+const MAX_BODY: usize = 16 * 1024 * 1024;
+
 fn serve_http(mut stream: TcpStream, events: &Mutex<Vec<String>>, rules: &[HttpResponseRule]) {
     let mut reader = BufReader::new(match stream.try_clone() {
         Ok(s) => s,
@@ -814,7 +816,6 @@ fn serve_http(mut stream: TcpStream, events: &Mutex<Vec<String>>, rules: &[HttpR
         );
         return;
     }
-    const MAX_BODY: usize = 16 * 1024 * 1024;
     let mut body = Vec::new();
     if header("transfer-encoding").is_some_and(|t| t.eq_ignore_ascii_case("chunked")) {
         loop {
@@ -846,9 +847,14 @@ fn serve_http(mut stream: TcpStream, events: &Mutex<Vec<String>>, rules: &[HttpR
             body.extend(chunk);
         }
     } else if let Some(n) = header("content-length").and_then(|v| v.parse::<usize>().ok()) {
-        let capped = n.min(MAX_BODY);
-        let _ = (&mut reader).take(capped as u64).read_to_end(&mut body);
-        if body.len() < capped {
+        if n > MAX_BODY {
+            let _ = stream.write_all(
+                b"HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+            return;
+        }
+        let _ = (&mut reader).take(n as u64).read_to_end(&mut body);
+        if body.len() < n {
             body.clear();
         }
     }
@@ -1406,6 +1412,48 @@ mod tests {
         let mut out = String::new();
         let _ = s.read_to_string(&mut out);
         out
+    }
+
+    #[test]
+    fn a_content_length_over_the_body_limit_is_rejected_instead_of_recorded_truncated() {
+        let config =
+            EffectsConfig::from_args(&["http".into()], &["HOOK=http-url".into()], None, None)
+                .unwrap()
+                .unwrap();
+        let sinks = Sinks::start(&config).unwrap();
+        let env: BTreeMap<String, String> = sinks.env().into_iter().collect();
+        let http: u16 = env["HOOK"].rsplit(':').next().unwrap().parse().unwrap();
+
+        // A body larger than the sink accepts must not be stored short and answered 200.
+        let reply = send(
+            http,
+            &format!(
+                "POST http://sink/upload HTTP/1.1\r\nHost: sink\r\nContent-Length: {}\r\n\r\nabc",
+                MAX_BODY + 1
+            ),
+        );
+        assert!(reply.starts_with("HTTP/1.1 413"), "{reply}");
+        assert!(sinks.take(Path::new("."), Path::new(".")).is_empty());
+
+        // A body exactly at the limit is still accepted whole.
+        let body = "a".repeat(MAX_BODY);
+        let reply = send(
+            http,
+            &format!(
+                "POST http://sink/upload HTTP/1.1\r\nHost: sink\r\nContent-Length: {MAX_BODY}\r\n\r\n{body}"
+            ),
+        );
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+        let text = String::from_utf8(sinks.take(Path::new("."), Path::new("."))).unwrap();
+        assert!(
+            text.starts_with("http POST http://sink/upload\n\n"),
+            "{}",
+            &text[..80.min(text.len())]
+        );
+        assert_eq!(
+            text.trim_end().len(),
+            "http POST http://sink/upload\n\n".len() + MAX_BODY
+        );
     }
 
     #[test]
