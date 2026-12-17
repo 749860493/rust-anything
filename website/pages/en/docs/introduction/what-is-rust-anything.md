@@ -13,7 +13,7 @@ It works on CLIs, HTTP servers and libraries. Your coding agent (Claude Code, Co
 
 [![Rustify for Apple Silicon](/brand/rustify-mac.svg)](/docs/guides/rustify)
 
-[Open the Rustify guide](/docs/guides/rustify) to try one function in a copy of your Git project. Rustify runs on Apple Silicon Macs today. Windows and Linux versions are planned.
+[Open the Rustify guide](/docs/guides/rustify) to port a function with the Mac download or build from source to migrate a CLI or HTTP server. Rustify runs on Apple Silicon Macs today. Windows and Linux versions are planned.
 
 ## What it does, and what it doesn't
 

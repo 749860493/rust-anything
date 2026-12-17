@@ -119,7 +119,7 @@ export default function Hero({ t, locale = 'en' }: { t: Messages['hero']; locale
           {locale === 'en' && (
             <a className="announce" href="/docs/guides/rustify">
               <span className="announce-tag">Rustify</span>
-              <span className="announce-text">Mac desktop app</span>
+              <span className="announce-text">CLI and HTTP ports in source builds</span>
             </a>
           )}
           <h1 id="hero-title">

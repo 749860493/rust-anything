@@ -1,17 +1,51 @@
 ---
 title: Rustify
-description: "Try one Rust port in a copy of your Git project with the Rust Anything desktop app for Apple Silicon."
+description: "Port a function, CLI or HTTP server to Rust and replay recorded cases on Apple Silicon."
 ---
 
 # Rustify
 
 [![Rustify for Apple Silicon](/brand/rustify-mac.svg)](https://github.com/erkamyaman/rustify/releases/tag/v0.1.0)
 
-Rustify is the desktop app for Rust Anything. Choose a Git folder and run a command you already use. Rust Anything profiles the command, picks one function and records its behavior. You decide whether to prepare a task or let your coding tool write the Rust.
+Rustify brings Rust Anything to the Mac desktop. Choose a Git project and a command. You can prepare a task for review or let your coding tool write Rust in a copy of the project.
+
+## Whole app migration
+
+[Build Rustify from source](https://github.com/erkamyaman/rustify#build-and-test) for these modes. The v0.1.0 release only ports individual functions.
+
+![Rustify migrating a Python CLI and matching 12 recorded cases](/brand/rustify-cli.gif)
+
+The demo uses a deterministic local adapter. Playback timing is edited.
+
+1. Choose **Whole CLI app** or **HTTP server** and a trusted Git project. Rustify clones the latest commit. Make sure the command works in a fresh clone without an install step.
+2. Enter the entry point, such as `python3 main.py` or `python3 server.py`. The HTTP server must listen on the port specified by the `PORT` environment variable.
+3. Optionally enter a committed path like `cases.jsonl` relative to the project root. Add examples of normal operations and failures. Without examples, coverage may be as narrow as one invocation.
+4. Choose a coding tool, approve the command and click **Migrate app and replay**. **Task only** stops after recording and writing the plan and task.
+5. Click **Open run folder**. Inspect `work/rust-port`, the numbered replay folders and the report before integrating anything.
+
+For a CLI, put one object per line in the cases file.
+
+```jsonl
+{"name":"two-words","args":["hello","world"]}
+{"name":"empty","args":[],"stdin":""}
+```
+
+For a server, use request cases.
+
+```jsonl
+{"name":"health","method":"GET","path":"/health"}
+{"name":"missing","method":"GET","path":"/missing"}
+```
+
+Rustify checks the recording against the original before handing the application to your tool in a separate checkout. The tool reads a prompt on stdin and creates a Cargo binary named `rustify-app` under `rust-port`. Rustify builds it in release mode and replays the recorded cases in a fresh folder containing the binary and cases. It can send build errors or replay differences back for up to two repairs. Check `record.json`, `baseline.json`, `run.log` and each replay's `result.json` for details.
+
+A match covers the recorded cases for one entry point. Review the code for missing features, runtime dependencies and side effects. Test your database, external services, static assets and other entry points separately. GUI automation and automatic replacement of the original application are outside this workflow.
+
+Use disposable data. Clones are not security sandboxes. The original command runs repeatedly, and generated code, dependencies and build scripts run with your permissions. Your coding tool may send source, command arguments and replay differences to its provider. Keep credentials and production data out of the run.
 
 ## Source languages
 
-Rustify uses the command you enter to identify the source language. Install the matching runtime before running your project.
+In Function mode, Rustify uses the command you enter to identify the source language. Install the matching runtime before running your project.
 
 | Source languages | After verification |
 | --- | --- |
@@ -28,7 +62,7 @@ Rustify is available for **macOS on Apple Silicon**. Windows and Linux versions 
 
 The app includes Rust Anything 6.1.0. Install Git, Rust with Cargo, Clippy and rustfmt, and the runtime for your project. Start with Python 3 for the example below.
 
-## Try a project
+## Try a function
 
 From the Rustify source folder, create a tiny standalone Git project.
 
@@ -51,7 +85,7 @@ Select DeepSeek to prepare a task for manual sharing. No DeepSeek request is mad
 
 Open **Settings** to show or hide the workflow stages and live log for this session. The tool list checks for files on PATH. It does not verify sign-in or run commands.
 
-## Read the result
+## Read a function result
 
 **Verified and enabled in the copy** means the port passed the recorded cases and the checks for that run. Review the changes before bringing them into your project. A match only covers the inputs tested.
 

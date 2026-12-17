@@ -165,6 +165,13 @@ export default function Navbar({
           >
             Pro
           </a>
+          <a
+            href="/docs/guides/rustify"
+            className="me-2 whitespace-nowrap rounded-md border-2 border-rust px-2 py-0.5 text-sm font-semibold leading-tight text-rust hover:bg-rust/10"
+            aria-current={path === '/docs/guides/rustify' ? 'page' : undefined}
+          >
+            Rustify
+          </a>
           {LINKS.map((l) => (
             <a
               key={l.href}
@@ -252,6 +259,12 @@ export default function Navbar({
                     className="mb-1 self-start rounded-md border-2 border-rust px-2 py-0.5 text-sm font-semibold text-rust"
                   >
                     Pro
+                  </a>
+                  <a
+                    href="/docs/guides/rustify"
+                    className="mb-1 self-start rounded-md border-2 border-rust px-2 py-0.5 text-sm font-semibold text-rust"
+                  >
+                    Rustify
                   </a>
                   {LINKS.map((l) => (
                     <a key={l.href} href={l.href} className="rounded-md px-2 py-1.5 text-sm font-semibold">
