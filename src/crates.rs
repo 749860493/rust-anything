@@ -24,37 +24,66 @@ fn table() -> &'static BTreeMap<String, Vec<Entry>> {
 
 fn parse(text: &str) -> Result<BTreeMap<String, Vec<Entry>>, String> {
     let doc: toml_edit::DocumentMut = text.parse().map_err(|e| format!("crates.toml: {e}"))?;
-    let strings = |t: &toml_edit::Table, key: &str| -> Vec<String> {
-        t.get(key)
-            .and_then(|v| v.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|v| v.as_str().map(String::from))
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
     let mut out = BTreeMap::new();
     for (lang, item) in doc.iter() {
         let tables = item
             .as_array_of_tables()
             .ok_or_else(|| format!("crates.toml: `{lang}` must be a list of [[{lang}]] entries"))?;
         let mut entries = Vec::new();
-        for t in tables.iter() {
-            let text = |key: &str| t.get(key).and_then(|v| v.as_str()).unwrap_or_default();
-            let fit = match text("fit") {
+        for (index, t) in tables.iter().enumerate() {
+            let entry = index + 1;
+            let field_error = |field: &str, expected: &str| {
+                format!("crates.toml: [[{lang}]] entry {entry}: `{field}` must be {expected}")
+            };
+            let strings = |key: &str| -> Result<Vec<String>, String> {
+                let Some(value) = t.get(key) else {
+                    return Ok(Vec::new());
+                };
+                let array = value
+                    .as_array()
+                    .ok_or_else(|| field_error(key, "an array of strings"))?;
+                array
+                    .iter()
+                    .map(|value| {
+                        value
+                            .as_str()
+                            .map(String::from)
+                            .ok_or_else(|| field_error(key, "an array of strings"))
+                    })
+                    .collect()
+            };
+            let required_text = |key: &str| -> Result<&str, String> {
+                t.get(key)
+                    .and_then(|value| value.as_str())
+                    .ok_or_else(|| field_error(key, "a string"))
+            };
+            let optional_text = |key: &str| -> Result<&str, String> {
+                t.get(key).map_or(Ok(""), |value| {
+                    value.as_str().ok_or_else(|| field_error(key, "a string"))
+                })
+            };
+            let fit = match required_text("fit")? {
                 "good" => Fit::Good,
                 "partial" => Fit::Partial,
                 "none" => Fit::None,
-                other => return Err(format!("crates.toml: [[{lang}]] fit `{other}`")),
+                other => {
+                    return Err(format!(
+                        "{}; got `{other}`",
+                        field_error("fit", "`good`, `partial`, or `none`")
+                    ));
+                }
             };
             entries.push(Entry {
-                names: strings(t, "names"),
-                prefixes: strings(t, "prefixes"),
-                crates: text("crates").to_string(),
+                names: strings("names")?,
+                prefixes: strings("prefixes")?,
+                crates: required_text("crates")?.to_string(),
                 fit,
-                note: text("note").to_string(),
-                tooling: t.get("tooling").and_then(|v| v.as_bool()).unwrap_or(false),
+                note: optional_text("note")?.to_string(),
+                tooling: t.get("tooling").map_or(Ok(false), |value| {
+                    value
+                        .as_bool()
+                        .ok_or_else(|| field_error("tooling", "a boolean"))
+                })?,
             });
         }
         out.insert(lang.to_string(), entries);
@@ -95,6 +124,15 @@ pub fn longest_prefix(lang: &str, name: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn assert_field_error(text: &str, lang: &str, entry: usize, field: &str) {
+        let error = parse(text).err().expect("malformed table must fail");
+        let context = format!("crates.toml: [[{lang}]] entry {entry}: `{field}`");
+        assert!(
+            error.contains(&context),
+            "{error:?} does not contain {context:?}"
+        );
+    }
 
     /// A row that says "a maintained crate does the same job" must not hedge in its own note, and
     /// no row may name a crate that is deprecated.
@@ -138,6 +176,88 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn rejects_non_string_names() {
+        assert_field_error(
+            "[[test_lang]]\nnames = [\"valid\", 1]\ncrates = \"crate\"\nfit = \"good\"\n",
+            "test_lang",
+            1,
+            "names",
+        );
+    }
+
+    #[test]
+    fn rejects_non_string_prefixes() {
+        assert_field_error(
+            "[[test_lang]]\nprefixes = [\"valid.\", false]\ncrates = \"crate\"\nfit = \"good\"\n",
+            "test_lang",
+            1,
+            "prefixes",
+        );
+    }
+
+    #[test]
+    fn rejects_missing_crates() {
+        assert_field_error(
+            "[[test_lang]]\nnames = [\"name\"]\nfit = \"good\"\n",
+            "test_lang",
+            1,
+            "crates",
+        );
+    }
+
+    #[test]
+    fn rejects_non_string_crates() {
+        assert_field_error(
+            "[[test_lang]]\nnames = [\"name\"]\ncrates = 1\nfit = \"good\"\n",
+            "test_lang",
+            1,
+            "crates",
+        );
+    }
+
+    #[test]
+    fn rejects_non_boolean_tooling() {
+        assert_field_error(
+            "[[test_lang]]\nnames = [\"name\"]\ncrates = \"crate\"\nfit = \"good\"\ntooling = \"yes\"\n",
+            "test_lang",
+            1,
+            "tooling",
+        );
+    }
+
+    #[test]
+    fn rejects_non_string_note() {
+        assert_field_error(
+            "[[test_lang]]\nnames = [\"name\"]\ncrates = \"crate\"\nfit = \"good\"\nnote = false\n",
+            "test_lang",
+            1,
+            "note",
+        );
+    }
+
+    #[test]
+    fn rejects_an_unknown_fit_with_entry_context() {
+        assert_field_error(
+            "[[test_lang]]\nnames = [\"name\"]\ncrates = \"crate\"\nfit = \"close\"\n",
+            "test_lang",
+            1,
+            "fit",
+        );
+    }
+
+    #[test]
+    fn a_minimal_entry_keeps_absent_optional_field_defaults() {
+        let parsed = parse("[[test_lang]]\ncrates = \"crate\"\nfit = \"partial\"\n").unwrap();
+        let entry = &parsed["test_lang"][0];
+        assert!(entry.names.is_empty());
+        assert!(entry.prefixes.is_empty());
+        assert_eq!(entry.crates, "crate");
+        assert_eq!(entry.fit, Fit::Partial);
+        assert!(entry.note.is_empty());
+        assert!(!entry.tooling);
     }
 
     #[test]
