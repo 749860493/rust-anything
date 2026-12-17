@@ -19,6 +19,7 @@
 
 - `gate` reads a `gate-settings.json` that starts with a UTF-8 byte-order mark, and refuses one
   saved as UTF-16 (PowerShell's `>`). It used to ignore a UTF-16 file, so no budget was checked.
+- Swift whole-app analysis now recognizes `import Local` as declared by a literal `.package(path: "../Local")`, with explicit names still taking priority.
 
 ## 6.2.0 (2026-12-16)
 

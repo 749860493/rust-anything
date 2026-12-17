@@ -106,11 +106,16 @@ fn package_name(call: &str) -> Option<String> {
         }
         Some(value.to_owned())
     };
-    quoted("name").or_else(|| {
-        let url = quoted("url")?;
-        let last = url.trim_end_matches('/').rsplit('/').next()?;
-        Some(last.trim_end_matches(".git").to_string())
-    })
+    quoted("name")
+        .or_else(|| {
+            let url = quoted("url")?;
+            let last = url.trim_end_matches('/').rsplit('/').next()?;
+            Some(last.trim_end_matches(".git").to_string())
+        })
+        .or_else(|| {
+            let path = quoted("path")?;
+            Path::new(&path).file_name()?.to_str().map(str::to_owned)
+        })
 }
 
 fn is_test(rel: &str, name: &str) -> bool {
@@ -1844,6 +1849,44 @@ func rawGreet(_ name: String, note: String = #"hi \#(defaultWidth)"#) -> String 
                 facts.risks
             );
         }
+    }
+
+    #[test]
+    fn package_dependencies_infer_local_path_names_like_named_packages() {
+        for (path, expected) in [
+            ("Local", "Local"),
+            ("../Local", "Local"),
+            ("../Local/", "Local"),
+            ("/opt/packages/Local", "Local"),
+            ("../Local.git", "Local.git"),
+            ("../Local.v2", "Local.v2"),
+        ] {
+            let named = format!(
+                r#"let package = Package(name: "Demo", dependencies: [.package(name: "{expected}", path: "{path}")])"#
+            );
+            let unnamed = format!(
+                r#"let package = Package(name: "Demo", dependencies: [.package(path: "{path}")])"#
+            );
+            let declared = package_dependencies(&named);
+            assert_eq!(declared, [expected], "{named}");
+            assert_eq!(package_dependencies(&unnamed), declared, "{unnamed}");
+        }
+    }
+
+    #[test]
+    fn package_dependencies_preserve_explicit_names_and_url_names() {
+        let manifest = r#"let package = Package(
+    name: "Demo",
+    dependencies: [
+        .package(name: "Alias", path: "../Local"),
+        .package(name: "NamedRemote", url: "https://example.com/Remote.git", from: "1.0.0"),
+        .package(url: "https://example.com/Remote.git/", from: "1.0.0"),
+    ]
+)"#;
+        assert_eq!(
+            package_dependencies(manifest),
+            ["Alias", "NamedRemote", "Remote"]
+        );
     }
 
     #[test]
