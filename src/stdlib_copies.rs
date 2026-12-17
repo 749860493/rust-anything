@@ -12,6 +12,7 @@ use serde::Serialize;
 
 use crate::bridge::Manifest;
 use crate::gate::Check;
+use crate::lang::Lang;
 
 pub struct Routine {
     /// What the routine does, as a finding names it.
@@ -230,14 +231,21 @@ fn imported_original_call(
 }
 
 /// The first call of each routine in the original's files: its place and text.
-fn original_calls(files: &[PathBuf], root: &Path) -> Vec<Option<(String, String)>> {
+fn original_calls(files: &[PathBuf], root: &Path, lang: Lang) -> Vec<Option<(String, String)>> {
     let mut found: Vec<Option<(String, String)>> = vec![None; ROUTINES.len()];
     for file in files {
         let Ok(text) = std::fs::read_to_string(file) else {
             continue;
         };
-        let imported_names = imported_stdlib_names(&text);
-        for (n, line) in text.lines().enumerate().filter(|(_, l)| !is_comment(l)) {
+        let path_string = file.to_string_lossy();
+        let script = (lang == Lang::Ts).then(|| crate::ts::script_of(path_string.as_ref(), &text));
+        let raw = script.as_deref().unwrap_or(&text);
+        let imported_names = imported_stdlib_names(raw);
+        let code = crate::lang::effects::blank(lang, raw);
+        for (n, (raw_line, line)) in raw.lines().zip(code.lines()).enumerate() {
+            if is_comment(raw_line) {
+                continue;
+            }
             for (i, (original, _)) in COMPILED.iter().enumerate() {
                 if found[i].is_some() {
                     continue;
@@ -245,7 +253,9 @@ fn original_calls(files: &[PathBuf], root: &Path) -> Vec<Option<(String, String)
                 let call = original
                     .find(line)
                     .map(|m| {
-                        m.as_str()
+                        raw_line
+                            .get(m.start()..m.end())
+                            .unwrap_or_else(|| m.as_str())
                             .trim_end_matches(['(', ' '])
                             .trim_start_matches('.')
                             .to_string()
@@ -266,8 +276,9 @@ pub fn find(
     port_files: &[PathBuf],
     root: &Path,
     original_files: &[PathBuf],
+    lang: Lang,
 ) -> Vec<Finding> {
-    let calls = original_calls(original_files, root);
+    let calls = original_calls(original_files, root, lang);
     if calls.iter().all(Option::is_none) {
         return Vec::new();
     }
@@ -305,7 +316,13 @@ pub fn check(
     original_files: &[PathBuf],
     notes: &mut Vec<String>,
 ) -> Option<Check> {
-    let findings = find(crate_dir, port_files, &manifest.root, original_files);
+    let findings = find(
+        crate_dir,
+        port_files,
+        &manifest.root,
+        original_files,
+        manifest.language,
+    );
     if findings.is_empty() {
         return None;
     }
@@ -338,6 +355,26 @@ mod tests {
     use super::*;
 
     fn hits(original: &str, port: &str) -> Vec<&'static str> {
+        hits_in(Lang::Ts, original, port)
+    }
+
+    fn hits_in(lang: Lang, original: &str, port: &str) -> Vec<&'static str> {
+        findings_in(lang, original, port)
+            .into_iter()
+            .map(|f| f.what)
+            .collect()
+    }
+
+    fn findings_in(lang: Lang, original: &str, port: &str) -> Vec<Finding> {
+        findings_in_file(lang, "orig.src", original, port)
+    }
+
+    fn findings_in_file(
+        lang: Lang,
+        original_file: &str,
+        original: &str,
+        port: &str,
+    ) -> Vec<Finding> {
         let dir = std::env::temp_dir().join(format!(
             "rust-anything-stdlib-copies-{}-{}",
             std::process::id(),
@@ -348,69 +385,79 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("src")).unwrap();
-        std::fs::write(dir.join("orig.src"), original).unwrap();
+        std::fs::write(dir.join(original_file), original).unwrap();
         std::fs::write(dir.join("src/port.rs"), port).unwrap();
         let found = find(
             &dir,
             &[dir.join("src/port.rs")],
             &dir,
-            &[dir.join("orig.src")],
+            &[dir.join(original_file)],
+            lang,
         );
         let _ = std::fs::remove_dir_all(&dir);
-        found.into_iter().map(|f| f.what).collect()
+        found
     }
 
     #[test]
     fn every_routine_is_found_where_the_original_calls_it_and_the_port_writes_it() {
         let pairs = [
             (
+                Lang::Ts,
                 "const ext = path.extname(name)",
                 "let ext = name.rsplit_once('.').map(|(_, e)| e);",
                 "file extension split",
             ),
             (
+                Lang::Python,
                 "stem, ext = os.path.splitext(name)",
                 "let dot = name.rfind(\".\");",
                 "file extension split",
             ),
             (
+                Lang::Ruby,
                 "base = File.basename(path)",
                 "let base = path.split('/').last().unwrap_or(\"\");",
                 "file basename split",
             ),
             (
+                Lang::Go,
                 "return filepath.Join(dir, name)",
                 "format!(\"{dir}/{name}\")",
                 "path join",
             ),
             (
+                Lang::Python,
                 "name = s.strip",
                 "s.trim_matches(&[' ', '\\t'][..])",
                 "whitespace trim",
             ),
             (
+                Lang::Ts,
                 "return s.trim()",
                 "s.trim_start_matches(|c: char| c == ' ' || c == '\\n')",
                 "whitespace trim",
             ),
             (
+                Lang::Go,
                 "if strings.EqualFold(a, b) {",
                 "if a.to_lowercase() == b.to_lowercase() {",
                 "case-insensitive compare",
             ),
             (
+                Lang::Ts,
                 "return encodeURIComponent(s)",
                 "out.push_str(&format!(\"%{:02X}\", b));",
                 "URL encoding",
             ),
             (
+                Lang::Python,
                 "n = int(text, 16)",
                 "let d = c.to_digit(16)?;",
                 "integer parsing with a radix",
             ),
         ];
-        for (original, port, what) in pairs {
-            assert_eq!(hits(original, port), [what], "{original} / {port}");
+        for (lang, original, port, what) in pairs {
+            assert_eq!(hits_in(lang, original, port), [what], "{original} / {port}");
         }
     }
 
@@ -433,7 +480,11 @@ mod tests {
                 "file basename split",
             ),
         ] {
-            assert_eq!(hits(original, port), [expected], "{original}");
+            assert_eq!(
+                hits_in(Lang::Python, original, port),
+                [expected],
+                "{original}"
+            );
         }
     }
 
@@ -463,7 +514,8 @@ mod tests {
     #[test]
     fn named_python_url_quote_import_is_detected() {
         assert_eq!(
-            hits(
+            hits_in(
+                Lang::Python,
                 "from urllib.parse import quote\nencoded = quote(value)",
                 "format!(\"%{value:02x}\")",
             ),
@@ -485,14 +537,16 @@ mod tests {
     #[test]
     fn aliased_and_multiline_python_imports_are_detected() {
         assert_eq!(
-            hits(
+            hits_in(
+                Lang::Python,
                 "from os.path import (\n    splitext as split_ext,\n)\nstem, ext = split_ext(name)",
                 "name.rfind('.')",
             ),
             ["file extension split"]
         );
         assert_eq!(
-            hits(
+            hits_in(
+                Lang::Python,
                 "from urllib.parse import (\n    quote as url_quote,\n)\nencoded = url_quote(value)",
                 "format!(\"%{value:02x}\")",
             ),
@@ -503,14 +557,16 @@ mod tests {
     #[test]
     fn python_imports_with_trailing_comments_are_detected() {
         assert_eq!(
-            hits(
+            hits_in(
+                Lang::Python,
                 "from os.path import splitext  # noqa: F401\nstem, ext = splitext(name)",
                 "name.rfind('.')",
             ),
             ["file extension split"]
         );
         assert_eq!(
-            hits(
+            hits_in(
+                Lang::Python,
                 "from urllib.parse import (\n    quote as url_quote,  # noqa: F401\n)\nencoded = url_quote(value)",
                 "format!(\"%{value:02x}\")",
             ),
@@ -520,31 +576,35 @@ mod tests {
 
     #[test]
     fn module_prefixed_basename_and_quote_are_still_detected() {
-        for (original, port, expected) in [
+        for (lang, original, port, expected) in [
             (
+                Lang::Python,
                 "base = os.path.basename(name)",
                 "name.split('/').last()",
                 "file basename split",
             ),
             (
+                Lang::Ts,
                 "const base = path.basename(name)",
                 "name.split('/').last()",
                 "file basename split",
             ),
             (
+                Lang::Python,
                 "encoded = urllib.parse.quote(value)",
                 "format!(\"%{value:02x}\")",
                 "URL encoding",
             ),
         ] {
-            assert_eq!(hits(original, port), [expected], "{original}");
+            assert_eq!(hits_in(lang, original, port), [expected], "{original}");
         }
     }
 
     #[test]
     fn a_bare_join_imported_from_elsewhere_is_not_detected() {
         assert!(
-            hits(
+            hits_in(
+                Lang::Python,
                 "from pathlib import Path\nfull = join(dir, name)",
                 "format!(\"{dir}/{name}\")",
             )
@@ -566,27 +626,259 @@ mod tests {
 
     #[test]
     fn nothing_is_found_unless_both_sides_are_there() {
-        for (original, port) in [
+        for (lang, original, port) in [
             (
+                Lang::Ts,
                 "const ext = name.slice(name.lastIndexOf('.'))",
                 "name.rsplit_once('.')",
             ),
             (
+                Lang::Ts,
                 "const ext = path.extname(name)",
                 "Path::new(&name).extension()",
             ),
-            ("// path.extname(name)", "name.rsplit_once('.')"),
-            ("const ext = path.extname(name)", "// name.rsplit_once('.')"),
-            ("s = s.strip('\"')", "s.trim_matches('\"')"),
-            ("return s.trim()", "s.trim_matches(|c| c == '\"')"),
+            (Lang::Ts, "// path.extname(name)", "name.rsplit_once('.')"),
             (
+                Lang::Ts,
+                "const ext = path.extname(name)",
+                "// name.rsplit_once('.')",
+            ),
+            (Lang::Python, "s = s.strip('\"')", "s.trim_matches('\"')"),
+            (Lang::Ts, "return s.trim()", "s.trim_matches(|c| c == '\"')"),
+            (
+                Lang::Python,
                 "a.lower() == b.lower()",
                 "a.to_lowercase() == b.to_lowercase()",
             ),
-            ("return parseInt(s)", "c.to_digit(10)"),
+            (Lang::Ts, "return parseInt(s)", "c.to_digit(10)"),
         ] {
-            assert!(hits(original, port).is_empty(), "{original} / {port}");
+            assert!(
+                hits_in(lang, original, port).is_empty(),
+                "{original} / {port}"
+            );
         }
+    }
+
+    #[test]
+    fn routine_names_in_python_and_typescript_strings_are_not_calls() {
+        assert!(
+            hits_in(
+                Lang::Python,
+                r#"description = "Use os.path.splitext(name) to extract a file extension""#,
+                "name.rsplit_once('.')",
+            )
+            .is_empty()
+        );
+        for original in [
+            r#"const description = "Use path.extname(name)";"#,
+            "const description = `Use path.extname(name)`;",
+        ] {
+            assert!(
+                hits_in(Lang::Ts, original, "name.rsplit_once('.')").is_empty(),
+                "{original}"
+            );
+        }
+    }
+
+    #[test]
+    fn routine_names_in_trailing_and_multiline_comments_are_not_calls() {
+        for original in [
+            "x = 1  # os.path.splitext(name)",
+            "\"\"\"Use os.path.splitext(name) to get an extension.\nDo not call it here.\"\"\"",
+        ] {
+            assert!(
+                hits_in(Lang::Python, original, "name.rsplit_once('.')").is_empty(),
+                "{original}"
+            );
+        }
+        for original in [
+            "const x = 1; // path.extname(x)",
+            "/* Use path.extname(x) to get an extension.\nDo not call it here. */",
+        ] {
+            assert!(
+                hits_in(Lang::Ts, original, "name.rsplit_once('.')").is_empty(),
+                "{original}"
+            );
+        }
+    }
+
+    #[test]
+    fn genuine_calls_around_strings_and_comments_keep_their_line_numbers() {
+        let found = findings_in(
+            Lang::Python,
+            r#"description = "Use os.path.splitext(name)"; ext = os.path.splitext(name)"#,
+            "name.rsplit_once('.')",
+        );
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].original_at, "orig.src:1");
+        assert_eq!(found[0].original_call, "os.path.splitext");
+
+        let found = findings_in(
+            Lang::Ts,
+            "// path.extname(fake)\nconst ext = path.extname(name)",
+            "name.rsplit_once('.')",
+        );
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].original_at, "orig.src:2");
+        assert_eq!(found[0].original_call, "path.extname");
+    }
+
+    #[test]
+    fn component_template_text_does_not_hide_script_calls() {
+        let found = findings_in_file(
+            Lang::Ts,
+            "original.vue",
+            "Don't<script lang=\"ts\">import * as path from \"node:path\"; export function ext(name: string) { return path.extname(name); }</script>",
+            "name.rsplit_once('.')",
+        );
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].what, "file extension split");
+        assert_eq!(found[0].original_at, "original.vue:1");
+    }
+
+    #[test]
+    fn component_template_only_calls_are_not_found() {
+        assert!(
+            findings_in_file(
+                Lang::Ts,
+                "original.vue",
+                "<template>path.extname(x)</template>\n<script lang=\"ts\">export const a = 1;</script>",
+                "name.rsplit_once('.')",
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn component_template_imports_do_not_apply_to_script_calls() {
+        assert!(
+            findings_in_file(
+                Lang::Ts,
+                "original.vue",
+                "<template>import { extname as ext } from \"path\"</template>\n\
+                 <script lang=\"ts\">function ext(x: string) { return x; } ext(x);</script>",
+                "name.rsplit_once('.')",
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn c_preprocessor_lines_are_skipped_but_real_calls_are_found() {
+        let port = "a.to_lowercase() == b.to_lowercase()";
+        let define = "#define strcasecmp(a, b) _stricmp(a, b)\n\
+                      int main(void) { return 0; }";
+        assert!(hits_in(Lang::C, define, port).is_empty());
+
+        let with_call = format!("{define}\nint result = strcasecmp(a, b);");
+        assert_eq!(
+            hits_in(Lang::C, &with_call, port),
+            ["case-insensitive compare"]
+        );
+    }
+
+    #[test]
+    fn original_call_preserves_string_literals_from_the_raw_line() {
+        for literal in ["ff", "é1"] {
+            let original = format!("n = int(\"{literal}\", 16)");
+            let found = findings_in(Lang::Python, &original, "c.to_digit(16)");
+            assert_eq!(found.len(), 1);
+            assert!(
+                found[0].original_call.contains(&format!("\"{literal}\"")),
+                "{:?}",
+                found[0].original_call
+            );
+        }
+    }
+
+    #[test]
+    fn imported_alias_calls_are_found_but_alias_names_in_strings_are_not() {
+        let python = "from os.path import splitext as sx\nstem, ext = sx(p)";
+        let found = findings_in(Lang::Python, python, "name.rsplit_once('.')");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].original_at, "orig.src:2");
+        assert_eq!(found[0].original_call, "splitext");
+        assert!(
+            hits_in(
+                Lang::Python,
+                "from os.path import splitext as sx\ndescription = 'Call sx(p)'",
+                "name.rsplit_once('.')",
+            )
+            .is_empty()
+        );
+
+        let typescript = "import { extname as ext } from \"path\";\nconst suffix = ext(p)";
+        let found = findings_in(Lang::Ts, typescript, "name.rsplit_once('.')");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].original_at, "orig.src:2");
+        assert_eq!(found[0].original_call, "extname");
+        assert!(
+            hits_in(
+                Lang::Ts,
+                "import { extname as ext } from \"path\";\nconst description = 'Call ext(p)';",
+                "name.rsplit_once('.')",
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn python_f_string_interpolation_remains_a_call() {
+        let found = findings_in(
+            Lang::Python,
+            r#"suffix = f"{os.path.splitext(p)[1]}""#,
+            "name.rsplit_once('.')",
+        );
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].original_at, "orig.src:1");
+        assert_eq!(found[0].original_call, "os.path.splitext");
+    }
+
+    #[test]
+    fn adversarial_original_syntax_uses_the_existing_language_blanker() {
+        let negative = [
+            (Lang::Python, r#"help = r"Use os.path.splitext(name)""#),
+            (
+                Lang::Python,
+                r#"help = "quoted \"os.path.splitext(name)\" text""#,
+            ),
+            (Lang::Go, "help := `Use filepath.Ext(name)`"),
+            (Lang::Php, "$x = 1; # pathinfo($name)\r\n$y = 2;"),
+            (Lang::Ts, r#"const matcher = /path\.extname\(/;"#),
+            (Lang::Ts, "const x = 1; // path.extname(x)\r\nconst y = 2;"),
+            (Lang::Ts, "const help = 'path.extname(x)';"),
+        ];
+        for (lang, original) in negative {
+            assert!(
+                hits_in(lang, original, "name.rsplit_once('.')").is_empty(),
+                "{lang:?}: {original:?}"
+            );
+        }
+
+        assert_eq!(
+            hits_in(
+                Lang::Php,
+                "#[Route('/file')]\n$extension = pathinfo($name);",
+                "name.rsplit_once('.')",
+            ),
+            ["file extension split"]
+        );
+        assert_eq!(
+            hits_in(
+                Lang::Ruby,
+                r##"description = "extension: #{File.extname(path)}""##,
+                "name.rsplit_once('.')",
+            ),
+            ["file extension split"]
+        );
+        assert!(
+            hits_in(
+                Lang::Ts,
+                "const help = `path.extname(x)`;",
+                "name.rsplit_once('.')",
+            )
+            .is_empty()
+        );
     }
 
     #[test]
