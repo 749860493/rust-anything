@@ -69,21 +69,21 @@ pub(crate) fn is_unknown_route_trap(args: &[String]) -> bool {
 
 /// Whether two `Content-Type` values name the same media type: the type, the subtype and the
 /// parameter names in any letter case, the charset's value too, spaces around `;` and `=` and the
-/// order of the parameters ignored, quotes around a value dropped, and `charset=utf-8` on JSON
-/// the same as no charset (JSON is UTF-8).
+/// order of the parameters ignored, a quoted value unescaped (a `;` inside quotes is part of the
+/// value), and `charset=utf-8` on JSON the same as no charset (JSON is UTF-8).
 pub(crate) fn same_media_type(expected: &str, actual: &str) -> bool {
     fn parse(value: &str) -> (String, BTreeMap<String, String>) {
-        let mut parts = value.split(';');
+        let mut parts = split_form_segments(value).into_iter();
         let essence = parts.next().unwrap_or_default().trim().to_ascii_lowercase();
         let mut params = BTreeMap::new();
         for part in parts.map(str::trim).filter(|p| !p.is_empty()) {
             let (name, val) = part.split_once('=').unwrap_or((part, ""));
             let name = name.trim().to_ascii_lowercase();
-            let val = val.trim().trim_matches('"');
+            let val = unquote_form_value(val.trim());
             let val = if name == "charset" {
                 val.to_ascii_lowercase()
             } else {
-                val.to_string()
+                val
             };
             params.insert(name, val);
         }
@@ -3284,6 +3284,23 @@ mod tests {
         assert!(!same(
             "application/json; charset=latin1",
             "application/json"
+        ));
+        // A `;` or an escaped quote inside a quoted value belongs to the value.
+        assert!(!same(
+            r#"text/plain; profile="a; charset=utf-8""#,
+            r#"text/plain; profile="a"; charset=utf-8"#
+        ));
+        assert!(!same(
+            r#"text/plain; profile="a\"; charset=utf-8""#,
+            r#"text/plain; profile="a\\"; charset=utf-8"#
+        ));
+        assert!(same(
+            r#"text/plain; profile="a\"b"; charset=utf-8"#,
+            r#"text/plain;charset=UTF-8;profile="a\"b""#
+        ));
+        assert!(same(
+            r#"text/plain; profile="a\\b""#,
+            r#"text/plain; profile="a\\b" "#
         ));
         assert!(is_unknown_route_trap(&["GET".into(), UNKNOWN_ROUTE.into()]));
         assert!(!is_unknown_route_trap(&["GET".into(), "/nope".into()]));
