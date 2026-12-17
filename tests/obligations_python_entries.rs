@@ -478,3 +478,23 @@ fn an_extensionless_script_with_a_python_shebang_is_read() {
     assert_eq!(ids(&ledger, Family::Flag), ["flag:tool#--zz"]);
     assert!(ids(&ledger, Family::Env).is_empty());
 }
+
+#[test]
+fn a_pyw_script_without_a_shebang_is_read() {
+    let repo = Repo::new(
+        "pyw-script",
+        &[
+            (
+                "setup.py",
+                "from setuptools import setup\nsetup(name=\"w\", scripts=[\"scripts/launcher.pyw\", \"scripts/notes.txt\"])\n",
+            ),
+            (
+                "scripts/launcher.pyw",
+                "import os\nos.environ[\"PYW_HOME\"]\n",
+            ),
+            ("scripts/notes.txt", "import os\nos.environ[\"TXT_HOME\"]\n"),
+        ],
+    );
+    let ledger = repo.ledger();
+    assert_eq!(ids(&ledger, Family::Env), ["env:PYW_HOME"]);
+}
