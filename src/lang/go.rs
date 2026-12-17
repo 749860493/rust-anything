@@ -58,20 +58,22 @@ fn requirements(go_mod: &str) -> Vec<String> {
         if line.is_empty() {
             continue;
         }
-        if !in_block
+        let spec = if !in_block
             && let Some(after) = line.strip_prefix("require")
             && let Some(rest) = after.trim_start().strip_prefix('(')
         {
-            if !rest.contains(')') {
+            if let Some((inside, _)) = rest.split_once(')') {
+                let trimmed = inside.trim();
+                (!trimmed.is_empty()).then_some(trimmed)
+            } else {
                 in_block = true;
+                let trimmed = rest.trim();
+                (!trimmed.is_empty()).then_some(trimmed)
             }
-            continue;
-        }
-        if in_block && line == ")" {
+        } else if in_block && line == ")" {
             in_block = false;
             continue;
-        }
-        let spec = if in_block {
+        } else if in_block {
             Some(line)
         } else if let Some(after) = line.strip_prefix("require")
             && after.starts_with(char::is_whitespace)
@@ -5200,6 +5202,15 @@ require \"example.com/single-quoted\" v0.3.0
                 "example.com/single-quoted",
             ]
         );
+    }
+
+    #[test]
+    fn single_line_parenthesized_require_is_parsed() {
+        let go_mod = "module example.com/app\n\
+require ( example.com/inline v1.0.0 )\n\
+require ( example.com/skip v1.0.0 ) // indirect\n\
+require ()\n";
+        assert_eq!(requirements(go_mod), vec!["example.com/inline"]);
     }
 
     #[test]
