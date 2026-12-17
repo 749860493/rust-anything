@@ -2494,6 +2494,7 @@ import com.acme.BigDecimal;
              public static int day(int o) { return MonthDay.now().getDayOfMonth() + o; }\n\
              public static long since(long t) { return Clock.systemDefaultZone().millis() - t; }\n\
              public static long zoned(long t) { return Clock.system(ZoneOffset.UTC).millis() - t; }\n\
+             public static int greg() { return new GregorianCalendar().get(1); }\n\
              public static long plain() { return 1L; }\n\
              }\n";
         let fns = exports("src/a/Clock.java", source);
@@ -2520,6 +2521,10 @@ import com.acme.BigDecimal;
                 "{name}: {fns:?}"
             );
         }
+        assert!(
+            reason("greg").is_some_and(|r| r.contains("GregorianCalendar()")),
+            "{fns:?}"
+        );
         assert_eq!(
             reason("upper").as_deref(),
             Some("reads the default locale (`Locale.getDefault`)"),

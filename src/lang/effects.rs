@@ -699,6 +699,8 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             // a method named `Date` on an object (`Stamp.Date()`) does not match.
             "Date()",
             "java.util.Date()",
+            // A `GregorianCalendar` built with no date is the current time.
+            "GregorianCalendar()",
             "new Random(",
             "Math.random(",
             "UUID.randomUUID(",
@@ -1664,6 +1666,7 @@ const JVM_PACKAGES: &[(&str, &str)] = &[
     ("Locale.", "java.util."),
     ("TimeZone.", "java.util."),
     ("UUID.", "java.util."),
+    ("GregorianCalendar()", "java.util."),
     ("Collections.", "java.util."),
     ("ThreadLocalRandom.", "java.util.concurrent."),
     ("SecureRandom(", "java.security."),
@@ -4824,6 +4827,17 @@ mod tests {
             let code = format!("def self.f\n  {body}\nend\n");
             assert_eq!(reason(Lang::Ruby, &[], &code), None, "{body}");
         }
+        // A `GregorianCalendar` with no date is the current time; one with a date is not.
+        for body in [
+            "new GregorianCalendar()",
+            "new java.util.GregorianCalendar()",
+        ] {
+            let code = format!("class Stamp {{ static Object f() {{ return {body}; }} }}");
+            assert!(reason(Lang::Java, &[], &code).is_some(), "{body}");
+        }
+        let fixed =
+            "class Stamp { static Object f() { return new GregorianCalendar(2024, 0, 1); } }";
+        assert_eq!(reason(Lang::Java, &[], fixed), None);
         // `java.util.Date` with no argument is the current time (#1446).
         for (lang, file, code) in [
             (
