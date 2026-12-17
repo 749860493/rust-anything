@@ -14,6 +14,8 @@
   and an installed package could not load. A TypeScript guard, or one that imports other modules,
   is refused with the reason.
 
+- Swift whole-app analysis now recognizes `import Local` as declared by a literal `.package(path: "../Local")`, with explicit names still taking priority.
+
 ## 6.2.0 (2026-12-16)
 
 - Preserve duplicate JSON members during app replay and reject ambiguous response bindings.
