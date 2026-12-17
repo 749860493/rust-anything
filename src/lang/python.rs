@@ -3916,11 +3916,32 @@ fn walk_imported_uses(
 }
 
 pub(crate) fn is_main_guard(statement: Node, source: &str) -> bool {
-    statement.kind() == "if_statement"
-        && statement.child_by_field_name("condition").is_some_and(|c| {
-            let c = text(c, source).replace(' ', "").replace('\'', "\"");
-            c == "__name__==\"__main__\"" || c == "\"__main__\"==__name__"
-        })
+    if statement.kind() != "if_statement" {
+        return false;
+    }
+    let Some(condition) = statement.child_by_field_name("condition") else {
+        return false;
+    };
+    let condition = unwrap_parens(condition);
+    if condition.kind() != "comparison_operator" {
+        return false;
+    }
+    let mut cursor = condition.walk();
+    let parts: Vec<_> = condition
+        .children(&mut cursor)
+        .filter(|n| !n.is_extra())
+        .collect();
+    let [left, operator, right] = parts.as_slice() else {
+        return false;
+    };
+    if operator.kind() != "==" {
+        return false;
+    }
+    let operand = |node| text(unwrap_parens(node), source);
+    matches!(
+        (operand(*left), operand(*right)),
+        ("__name__", "\"__main__\"" | "'__main__'") | ("\"__main__\"" | "'__main__'", "__name__")
+    )
 }
 
 /// Functions the file runs as a program: the calls inside `if __name__ == "__main__":`, or
@@ -5059,6 +5080,39 @@ fn split_top(text: &str, sep: char) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn main_guards_unwrap_operands_without_changing_literals() {
+        for condition in [
+            "__name__ == (\"__main__\")",
+            "('__main__') == __name__",
+            "__name__ == '__main__'",
+            "\"__main__\" == __name__",
+            "((__name__) == ((\"__main__\")))",
+        ] {
+            let source = format!("def main() -> int:\n    return 0\nif {condition}:\n    main()\n");
+            let (functions, _) = exports("app.py", &source);
+            assert!(
+                functions[0]
+                    .blocker
+                    .as_deref()
+                    .unwrap()
+                    .contains("command-line entry point"),
+                "{condition}"
+            );
+        }
+        for condition in [
+            "__name__ == '( __main__ )'",
+            "__name__ == '(__main__)'",
+            "__name__ != ('__main__')",
+            "__name__ == ('__main__') == other",
+            "\"__name__ == ('__main__')\"",
+        ] {
+            let source = format!("def main() -> int:\n    return 0\nif {condition}:\n    main()\n");
+            let (functions, _) = exports("app.py", &source);
+            assert_eq!(functions[0].blocker, None, "{condition}");
+        }
+    }
+
     #[test]
     fn adjacent_all_literals_form_one_name() {
         let (f, _) = exports(
