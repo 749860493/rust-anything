@@ -151,7 +151,7 @@ pub(crate) fn dependencies(text: &str) -> (Vec<String>, Vec<String>) {
         excluded.push(block.start()..end);
     }
     static ARG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r#"(?:^|,)\s*(group|name)\s*=\s*"([^"$\s]+)""#).unwrap()
+        regex::Regex::new(r#"^\s*(group|name)\s*[:=]\s*(?:"([^"$\s]+)"|'([^'$\s]+)')\s*$"#).unwrap()
     });
     for c in GRADLE.captures_iter(&clean) {
         let at = c.get(0).expect("full match").start();
@@ -167,8 +167,11 @@ pub(crate) fn dependencies(text: &str) -> (Vec<String>, Vec<String>) {
             coordinates.as_str().to_owned()
         } else {
             let (mut group, mut artifact) = (None, None);
-            for arg in ARG.captures_iter(&c[3]) {
-                let value = arg.get(2).map(|m| m.as_str());
+            for part in c[3].split(',') {
+                let Some(arg) = ARG.captures(part) else {
+                    continue;
+                };
+                let value = arg.get(2).or_else(|| arg.get(3)).map(|m| m.as_str());
                 if &arg[1] == "group" {
                     group = value;
                 } else {
@@ -1769,6 +1772,18 @@ testImplementation(name="d",group="a",version="1") }"#,
         );
         assert_eq!(d, ["a:c"]);
         assert_eq!(t, ["a:d"]);
+    }
+    #[test]
+    fn gradle_groovy_map_notation_is_parsed() {
+        let (d, t) = dependencies(
+            r#"dependencies {
+                implementation(group: 'com.google.guava', name: 'guava', version: '33.0.0-jre')
+                implementation(group: 'com.example' + '.tools', name: 'lib')
+                testImplementation(group: "org.junit.jupiter", name: "junit-jupiter", version: "5.10.0")
+            }"#,
+        );
+        assert_eq!(d, ["com.google.guava:guava"]);
+        assert_eq!(t, ["org.junit.jupiter:junit-jupiter"]);
     }
     #[test]
     fn only_regex_compile_calls_are_dynamic() {
