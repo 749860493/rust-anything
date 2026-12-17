@@ -45,7 +45,8 @@ pub(crate) fn engines_node(text: &str) -> Option<String> {
 }
 
 fn version_file(text: &str) -> Option<String> {
-    text.lines()
+    crate::lang::without_bom(text)
+        .lines()
         .map(|l| l.split('#').next().unwrap_or_default().trim())
         .find(|l| !l.is_empty())
         .map(str::to_string)
@@ -337,5 +338,23 @@ mod tests {
             Some("23")
         );
         assert_eq!(mise_node("[tools]\npython = \"3\"\n"), None);
+    }
+
+    #[test]
+    fn version_files_saved_with_a_byte_order_mark_are_read() {
+        let root = std::env::temp_dir().join(format!("ra-node-bom-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join(".nvmrc"), "\u{feff}v18.0.0\n").unwrap();
+        let found = requirements(&root);
+        std::fs::remove_dir_all(&root).unwrap();
+        let spec = found
+            .iter()
+            .find(|r| r.source == ".nvmrc")
+            .unwrap()
+            .spec
+            .as_str();
+        assert_eq!(spec, "v18.0.0");
+        assert_eq!(satisfies("v18.0.0", spec), Some(true));
     }
 }
