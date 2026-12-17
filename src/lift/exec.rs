@@ -17,6 +17,11 @@ use syn::visit::Visit;
 const CONFIG: &str = r#"disallowed-methods = [
     { path = "std::process::Command::new", reason = "lift-command" },
     { path = "std::os::unix::process::CommandExt::exec", reason = "lift-exec" },
+    { path = "std::os::unix::process::CommandExt::process_group", reason = "lift-builder" },
+    { path = "std::os::unix::process::CommandExt::uid", reason = "lift-builder" },
+    { path = "std::os::unix::process::CommandExt::gid", reason = "lift-builder" },
+    { path = "std::os::unix::process::CommandExt::arg0", reason = "lift-builder" },
+    { path = "std::os::unix::process::CommandExt::pre_exec", reason = "lift-builder" },
     { path = "std::process::Command::arg", reason = "lift-builder" },
     { path = "std::process::Command::args", reason = "lift-builder" },
     { path = "std::process::Command::env", reason = "lift-builder" },
@@ -39,61 +44,92 @@ type Features = BTreeSet<String>;
 #[derive(Default)]
 pub(super) struct HostGraph {
     dependencies: BTreeMap<PathBuf, BTreeSet<Features>>,
-    conditions: Conditions,
+    tools: Option<ProbeTools>,
 }
 
 impl HostGraph {
-    pub(super) fn check_conditions(&self) -> Result<()> {
-        self.conditions.finish()
-    }
-
-    pub(super) fn unscanned(self) -> impl Iterator<Item = PathBuf> {
-        self.dependencies.into_keys()
+    pub(super) fn unscanned(&self) -> impl Iterator<Item = &PathBuf> {
+        self.dependencies.keys()
     }
 
     pub(super) fn scan(&mut self, dir: &Path, target: &Path, app: bool) -> Result<Spawns> {
         let manifest = dir.join("Cargo.toml").canonicalize()?;
-        let scratch = crate::app::temp_dir("lift-clippy")?;
-        let result = (|| {
-            std::fs::write(scratch.join("clippy.toml"), CONFIG)?;
-            let mut probe = Probe {
-                manifest: &manifest,
-                target,
-                scratch: &scratch,
-            };
-            let mut spawns = Spawns::new();
-            let defaults = probe.run(None, app, self, &mut spawns)?;
-            if let Some(variants) = self.dependencies.remove(&manifest) {
-                for features in variants.difference(&defaults) {
-                    let observed = probe.run(Some(features), false, self, &mut spawns)?;
-                    ensure!(
-                        observed.contains(features),
-                        "could not reproduce app dependency features {features:?}"
-                    );
-                }
+        let tools = match &self.tools {
+            Some(tools) => tools,
+            None => self.tools.insert(ProbeTools::new()?),
+        };
+        let probe = Probe {
+            manifest: &manifest,
+            target,
+            tools,
+        };
+        let mut spawns = Spawns::new();
+        let defaults = probe.run(None, app.then_some(&mut self.dependencies), &mut spawns)?;
+        if let Some(variants) = self.dependencies.remove(&manifest) {
+            for features in variants.difference(&defaults) {
+                let observed = probe.run(Some(features), None, &mut spawns)?;
+                ensure!(
+                    observed.contains(features),
+                    "could not reproduce app dependency features {features:?}"
+                );
             }
-            Ok(spawns)
-        })();
-        let _ = std::fs::remove_dir_all(scratch);
-        result
+        }
+        Ok(spawns)
+    }
+}
+
+// One temporary tool per lift, built with the host rustc already required
+// by Cargo. No shell quoting, persistent installation or nightly APIs.
+struct ProbeTools {
+    dir: PathBuf,
+    wrapper: PathBuf,
+}
+
+impl ProbeTools {
+    fn new() -> Result<Self> {
+        let dir = crate::app::temp_dir("lift-clippy")?;
+        let wrapper = dir.join(format!("probe-wrapper{}", std::env::consts::EXE_SUFFIX));
+        let tools = Self { dir, wrapper };
+        let source = tools.dir.join("probe_wrapper.rs");
+        std::fs::write(&source, include_str!("probe_wrapper.rs.in"))?;
+        std::fs::write(tools.dir.join("clippy.toml"), CONFIG)?;
+        let output = crate::process::output(
+            Command::new("rustc")
+                .arg("--edition=2024")
+                .arg(source)
+                .arg("-o")
+                .arg(&tools.wrapper),
+            crate::process::BUILD,
+        )?;
+        ensure!(
+            output.status.success(),
+            "cannot build process probe: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(tools)
+    }
+}
+
+impl Drop for ProbeTools {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
 struct Probe<'a> {
     manifest: &'a Path,
     target: &'a Path,
-    scratch: &'a Path,
+    tools: &'a ProbeTools,
 }
 
 impl Probe<'_> {
     fn run(
-        &mut self,
+        &self,
         features: Option<&Features>,
-        app: bool,
-        graph: &mut HostGraph,
+        mut dependencies: Option<&mut BTreeMap<PathBuf, BTreeSet<Features>>>,
         spawns: &mut Spawns,
     ) -> Result<BTreeSet<Features>> {
-        let scratch = self.scratch;
+        let scratch = &self.tools.dir;
         let dir = self
             .manifest
             .parent()
@@ -118,15 +154,30 @@ impl Probe<'_> {
                 cmd.arg("--features").arg(feature);
             }
         }
-        cmd.args(["--", "--force-warn", "clippy::disallowed_methods"])
-            .env("CLIPPY_CONF_DIR", scratch)
-            .env("CARGO_TARGET_DIR", self.target)
-            // The usual tail capture could drop the first finding in a large crate.
-            .stdout(File::create(&report)?)
-            .stderr(File::create(&errors)?);
+        // The driver sets bare `--cfg clippy`. Declare only a named value
+        // as expected so rustc reports actual uses of the bare predicate,
+        // including those expanded from macros, not strings or data inputs.
+        cmd.args([
+            "--",
+            "--force-warn",
+            "clippy::disallowed_methods",
+            "--force-warn",
+            "unexpected_cfgs",
+            "--check-cfg",
+            "cfg(any())",
+            "--check-cfg",
+            "cfg(feature,values(any()))",
+            "--check-cfg",
+            r#"cfg(clippy,values("lift-host-probe"))"#,
+        ])
+        .env("RUSTC_WRAPPER", &self.tools.wrapper)
+        .env("CLIPPY_CONF_DIR", scratch)
+        .env("CARGO_TARGET_DIR", self.target)
+        // The usual tail capture could drop the first finding in a large crate.
+        .stdout(File::create(&report)?)
+        .stderr(File::create(&errors)?);
         let status = crate::process::status(&mut cmd, crate::process::BUILD)?;
         let mut files = BTreeMap::<PathBuf, BTreeMap<_, Sites>>::new();
-        let mut inputs = BTreeSet::new();
         let mut observed = BTreeSet::new();
         let mut workspace = None;
         let mut complete = false;
@@ -148,10 +199,6 @@ impl Probe<'_> {
                         .context("missing artifact manifest")?,
                 )
                 .canonicalize()?;
-                if path == self.manifest {
-                    let root = workspace_root(self.manifest, &mut workspace)?;
-                    compiled_inputs(&event, root, &mut inputs)?;
-                }
                 if matches!(
                     event["target"]["kind"][0].as_str(),
                     Some("custom-build" | "bin")
@@ -161,8 +208,8 @@ impl Probe<'_> {
                 let enabled: Features = serde_json::from_value(event["features"].take())?;
                 if path == self.manifest {
                     observed.insert(enabled);
-                } else if app {
-                    graph.dependencies.entry(path).or_default().insert(enabled);
+                } else if let Some(deps) = dependencies.as_deref_mut() {
+                    deps.entry(path).or_default().insert(enabled);
                 }
                 continue;
             }
@@ -172,6 +219,22 @@ impl Probe<'_> {
             let msg = &event["message"];
             if msg["level"] == "error" {
                 bail!("{}", msg["message"].as_str().unwrap_or("compiler error"));
+            }
+            if msg["code"]["code"] == "unexpected_cfgs"
+                && msg["children"].as_array().is_some_and(|notes| {
+                    notes.iter().any(|note| {
+                        note["message"]
+                            .as_str()
+                            .is_some_and(|s| s.contains("lift-host-probe"))
+                    })
+                })
+            {
+                let span = primary_span(msg)?;
+                bail!(
+                    "{}:{}: cfg(clippy) can change the host build",
+                    span["file_name"].as_str().context("missing cfg source")?,
+                    span["line_start"]
+                );
             }
             if msg["code"]["code"] != "clippy::disallowed_methods" {
                 continue;
@@ -189,10 +252,7 @@ impl Probe<'_> {
                         })
                 })
                 .context("unrecognized process diagnostic")?;
-            let span = msg["spans"]
-                .as_array()
-                .and_then(|spans| spans.iter().find(|s| s["is_primary"] == true))
-                .context("process diagnostic missing its primary span")?;
+            let span = primary_span(msg)?;
             let path = Path::new(span["file_name"].as_str().context("missing source path")?);
             let path = workspace_root(self.manifest, &mut workspace)?
                 .join(path)
@@ -223,22 +283,10 @@ impl Probe<'_> {
             "cargo clippy did not complete: {}",
             std::fs::read_to_string(errors)?.trim()
         );
-        inputs.extend(files.keys().cloned());
-        for path in inputs {
+        for (path, groups) in files {
             let bytes =
                 std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-            // include_bytes! can also add binary data to dep-info.
-            let Ok(source) = std::str::from_utf8(&bytes) else {
-                continue;
-            };
-            let groups = files.remove(&path);
-            if groups.is_none()
-                && !source.contains("clippy")
-                && !source.contains("cfg")
-                && !source.contains('$')
-            {
-                continue;
-            }
+            let source = std::str::from_utf8(&bytes)?;
             // Rustc reports offsets in the original bytes, including the BOM
             // and shebang. Blank them rather than shifting every later span.
             let body = source.strip_prefix('\u{feff}').unwrap_or(source);
@@ -253,26 +301,12 @@ impl Probe<'_> {
             bytes[..skip].fill(b' ');
             let source = std::str::from_utf8(&bytes)?;
             let path = path.strip_prefix(dir).unwrap_or(&path);
-            // Dep-info also lists include_str! and include_bytes! data. A
-            // non-Rust asset need not lex, but an include!d expression does.
-            let tokens = match source.parse::<TokenStream>() {
-                Ok(tokens) => tokens,
-                Err(_) if groups.is_none() => continue,
-                Err(_) => bail!("cannot inspect {}", path.display()),
-            };
-            if groups.is_none()
-                && path.extension().is_none_or(|e| e != "rs")
-                && syn::Block::parse_within.parse2(tokens.clone()).is_err()
-                && syn::parse2::<syn::File>(tokens.clone()).is_err()
-            {
-                continue;
-            }
-            graph.conditions.inspect(tokens.clone(), path)?;
-            if let Some(groups) = groups {
-                let syntax = Syntax::parse(tokens);
-                for sites in groups.values() {
-                    syntax.classify(path, sites, spawns);
-                }
+            let tokens = source
+                .parse::<TokenStream>()
+                .map_err(|_| anyhow::anyhow!("cannot inspect {}", path.display()))?;
+            let syntax = Syntax::parse(tokens);
+            for sites in groups.values() {
+                syntax.classify(path, sites, spawns);
             }
         }
         Ok(observed)
@@ -300,193 +334,11 @@ fn workspace_root<'a>(manifest: &Path, workspace: &'a mut Option<PathBuf>) -> Re
     workspace.as_deref().context("missing workspace root")
 }
 
-// Rustc emits a phony rule for each input, including #[path] modules and
-// include! files outside src/. Use the exact artifact, never stale siblings.
-fn compiled_inputs(event: &Value, workspace: &Path, inputs: &mut BTreeSet<PathBuf>) -> Result<()> {
-    let artifact = Path::new(
-        event["filenames"][0]
-            .as_str()
-            .context("missing artifact path")?,
-    );
-    let parent = artifact.parent().context("missing artifact directory")?;
-    let info = if event["target"]["kind"][0] == "custom-build" {
-        // The executable is an un-hashed hardlink in its own hashed directory.
-        let hash = parent
-            .file_name()
-            .and_then(|s| s.to_str())
-            .and_then(|s| s.rsplit_once('-'))
-            .context("missing build hash")?
-            .1;
-        let name = event["target"]["name"]
-            .as_str()
-            .context("missing build name")?
-            .replace('-', "_");
-        parent.join(format!("{name}-{hash}.d"))
-    } else {
-        let stem = artifact
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .context("missing artifact stem")?;
-        // Cargo normally prefixes even bin metadata with `lib`. Match the
-        // target name so that the name's own `lib` is never stripped.
-        let name = event["target"]["name"]
-            .as_str()
-            .context("missing target name")?
-            .replace('-', "_");
-        let stem = stem
-            .strip_prefix("lib")
-            .filter(|s| s.starts_with(&name))
-            .unwrap_or(stem);
-        parent.join(format!("{stem}.d"))
-    };
-    let text = std::fs::read_to_string(&info)
-        .with_context(|| format!("reading compiler inputs {}", info.display()))?;
-    let root = Path::new(
-        event["target"]["src_path"]
-            .as_str()
-            .context("missing target source")?,
-    )
-    .canonicalize()?;
-    let mut found = false;
-    for name in text.lines().filter_map(|s| s.strip_suffix(':')) {
-        if name.starts_with("# ") {
-            continue;
-        }
-        let path = workspace.join(name.replace("\\ ", " "));
-        if matches!(
-            path.file_name().and_then(|n| n.to_str()),
-            Some("Cargo.toml" | "clippy.toml" | ".clippy.toml")
-        ) {
-            continue;
-        }
-        let path = path
-            .canonicalize()
-            .with_context(|| format!("resolving compiler input {}", path.display()))?;
-        found |= path == root;
-        inputs.insert(path);
-    }
-    ensure!(found, "missing compiler inputs for {}", root.display());
-    Ok(())
-}
-
-// Clippy adds --cfg clippy. Inspect predicates, not comments, strings or
-// namespaced lint names. A macro parameter can come from another source file.
-#[derive(Default)]
-struct Conditions {
-    parameter: Option<PathBuf>,
-    clippy: bool,
-}
-
-impl Conditions {
-    fn inspect(&mut self, tokens: TokenStream, path: &Path) -> Result<()> {
-        use syn::ext::IdentExt;
-        let mut tokens = tokens.into_iter().peekable();
-        while let Some(token) = tokens.next() {
-            match token {
-                TokenTree::Punct(p) if p.as_char() == '#' => {
-                    if matches!(tokens.peek(), Some(TokenTree::Punct(p)) if p.as_char() == '!') {
-                        tokens.next();
-                    }
-                    if let Some(TokenTree::Group(g)) = tokens.peek()
-                        && g.delimiter() == proc_macro2::Delimiter::Bracket
-                    {
-                        self.attribute(g.stream(), path)?;
-                        tokens.next();
-                    }
-                }
-                TokenTree::Ident(i) => {
-                    let name = i.unraw();
-                    self.clippy |= name == "clippy";
-                    if name == "cfg"
-                        && matches!(tokens.peek(), Some(TokenTree::Punct(p)) if p.as_char() == '!')
-                    {
-                        tokens.next();
-                        if let Some(TokenTree::Group(g)) = tokens.peek() {
-                            self.predicate(g.stream().into_iter(), path)?;
-                        }
-                    }
-                }
-                TokenTree::Group(g) => self.inspect(g.stream(), path)?,
-                _ => {}
-            }
-        }
-        Ok(())
-    }
-
-    fn attribute(&mut self, attr: TokenStream, path: &Path) -> Result<()> {
-        use syn::ext::IdentExt;
-        let mut tokens = attr.clone().into_iter();
-        let first = tokens.next();
-        let variable = matches!(&first, Some(TokenTree::Punct(p)) if p.as_char() == '$');
-        let name = if variable { tokens.next() } else { first };
-        if let Some(TokenTree::Ident(i)) = name
-            && let Some(TokenTree::Group(g)) = tokens.next()
-        {
-            let name = i.unraw();
-            // `clippy::...` is a lint path here, but can be arbitrary input
-            // to a macro elsewhere, including across package boundaries.
-            if !variable
-                && ["allow", "warn", "deny", "forbid", "expect"]
-                    .iter()
-                    .any(|lint| name == *lint)
-            {
-                return Ok(());
-            }
-            if variable || name == "cfg" || name == "cfg_attr" {
-                let mut args = g.stream().into_iter();
-                self.predicate(
-                    args.by_ref()
-                        .take_while(|t| !matches!(t, TokenTree::Punct(p) if p.as_char() == ',')),
-                    path,
-                )?;
-                if variable || name == "cfg_attr" {
-                    let mut nested = TokenStream::new();
-                    for token in args {
-                        if matches!(&token, TokenTree::Punct(p) if p.as_char() == ',') {
-                            self.attribute(std::mem::take(&mut nested), path)?;
-                        } else {
-                            nested.extend([token]);
-                        }
-                    }
-                    self.attribute(nested, path)?;
-                }
-                return Ok(());
-            }
-        }
-        if variable {
-            self.parameter.get_or_insert_with(|| path.to_owned());
-        }
-        self.inspect(attr, path)
-    }
-
-    fn predicate(&mut self, tokens: impl Iterator<Item = TokenTree>, path: &Path) -> Result<()> {
-        use syn::ext::IdentExt;
-        for token in tokens {
-            match token {
-                TokenTree::Ident(i) if i.unraw() == "clippy" => {
-                    bail!("{}: cfg(clippy) can change the host build", path.display())
-                }
-                TokenTree::Punct(p) if p.as_char() == '$' => {
-                    self.parameter.get_or_insert_with(|| path.to_owned());
-                }
-                TokenTree::Group(g) => self.predicate(g.stream().into_iter(), path)?,
-                _ => {}
-            }
-        }
-        Ok(())
-    }
-
-    fn finish(&self) -> Result<()> {
-        if let Some(path) = &self.parameter
-            && self.clippy
-        {
-            bail!(
-                "{}: cannot exclude cfg(clippy) through a macro parameter",
-                path.display()
-            );
-        }
-        Ok(())
-    }
+fn primary_span(msg: &Value) -> Result<&Value> {
+    msg["spans"]
+        .as_array()
+        .and_then(|spans| spans.iter().find(|s| s["is_primary"] == true))
+        .context("compiler diagnostic missing its primary span")
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -567,15 +419,7 @@ impl<'ast> Visit<'ast> for Syntax {
         let end = call.func.span().byte_range().end;
         if let Some(arg) = call.args.first() {
             self.receiver(end, arg);
-            let mut arg = arg;
-            while let Expr::Reference(r) = arg {
-                arg = &r.expr;
-            }
-            if let Expr::Lit(lit) = arg
-                && let syn::Lit::Str(s) = &lit.lit
-            {
-                self.literals.insert(end, s.value());
-            }
+            self.literal(end, arg);
         }
         syn::visit::visit_expr_call(self, call);
     }
@@ -590,35 +434,83 @@ impl<'ast> Visit<'ast> for Syntax {
         while let Some(token) = tokens.next() {
             if matches!(token, TokenTree::Punct(p) if p.as_char() == '>')
                 && let Some(TokenTree::Group(body)) = tokens.next()
-                && let Ok(stmts) = syn::Block::parse_within.parse2(transcriber(body.stream()))
             {
-                for stmt in &stmts {
-                    self.visit_stmt(stmt);
+                if let Ok(stmts) = syn::Block::parse_within.parse2(transcriber(body.stream())) {
+                    for stmt in &stmts {
+                        self.visit_stmt(stmt);
+                    }
+                } else {
+                    self.literal_arguments(body.stream());
                 }
             }
         }
     }
 }
 
-// Parse simple $arguments as opaque identifiers, preserving all original
-// spans. They can never establish a literal, constructor or builder site.
-fn transcriber(tokens: TokenStream) -> TokenStream {
-    let mut tokens = tokens.into_iter().peekable();
-    let mut out = TokenStream::new();
-    while let Some(token) = tokens.next() {
-        match token {
-            TokenTree::Punct(p)
-                if p.as_char() == '$' && matches!(tokens.peek(), Some(TokenTree::Ident(_))) =>
-            {
-                continue;
-            }
-            TokenTree::Group(g) => {
-                let mut group = proc_macro2::Group::new(g.delimiter(), transcriber(g.stream()));
-                group.set_span(g.span());
-                out.extend([TokenTree::Group(group)]);
-            }
-            other => out.extend([other]),
+impl Syntax {
+    fn literal(&mut self, end: usize, mut arg: &Expr) {
+        while let Expr::Reference(r) = arg {
+            arg = &r.expr;
+        }
+        if let Expr::Lit(lit) = arg
+            && let syn::Lit::Str(s) = &lit.lit
+        {
+            self.literals.insert(end, s.value());
         }
     }
-    out
+
+    // A repetition can make the enclosing arm invalid as unexpanded Rust.
+    // Recover only self-contained literal arguments keyed by callee span;
+    // only a compiler-confirmed constructor can consume them. Neither macro
+    // invocation arguments nor this fallback establish receiver identity.
+    fn literal_arguments(&mut self, tokens: TokenStream) {
+        let mut previous = None;
+        let mut statement_start = true;
+        for token in tokens {
+            if let TokenTree::Group(group) = &token {
+                if let Some(end) = previous
+                    && group.delimiter() == proc_macro2::Delimiter::Parenthesis
+                    && let Ok(arg) = syn::parse2::<Expr>(group.stream())
+                {
+                    self.literal(end, &arg);
+                } else if statement_start && group.delimiter() == proc_macro2::Delimiter::Brace {
+                    // Descend only into standalone blocks. A metavariable or
+                    // repetition can supply the `!` before an invocation group.
+                    self.literal_arguments(group.stream());
+                }
+            }
+            statement_start = matches!(&token, TokenTree::Punct(p) if p.as_char() == ';');
+            previous = match token {
+                TokenTree::Ident(i) => Some(i.span().byte_range().end),
+                _ => None,
+            };
+        }
+    }
+}
+
+// A sole argument like `.arg($a)` is opaque but does not obscure the
+// receiver. Never remove `$` between tokens: it can supply the `!` in a
+// nested invocation, where apparent calls are really arbitrary macro input.
+fn transcriber(tokens: TokenStream) -> TokenStream {
+    tokens
+        .into_iter()
+        .map(|token| {
+            let TokenTree::Group(g) = token else {
+                return token;
+            };
+            let mut inner = g.stream().into_iter();
+            let body = if g.delimiter() == proc_macro2::Delimiter::Parenthesis
+                && matches!(inner.next(), Some(TokenTree::Punct(p)) if p.as_char() == '$')
+                && let Some(TokenTree::Ident(arg)) = inner.next()
+                && inner.next().is_none()
+            {
+                TokenStream::from(TokenTree::Ident(arg))
+            } else {
+                transcriber(g.stream())
+            };
+            let mut group = proc_macro2::Group::new(g.delimiter(), body);
+            group.set_span(g.span());
+            TokenTree::Group(group)
+        })
+        .collect()
 }

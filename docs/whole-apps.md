@@ -239,7 +239,10 @@ rust-anything app lift .
   asks Clippy to resolve calls in each staged package's default library and binary targets.
   It also checks staged libraries with the feature sets Cargo selected for the app, including
   builds without default features. It does not check unrelated feature combinations or platforms.
-  An incomplete scan or a `cfg(clippy)` condition that can change the code blocks lift.
+  Lift builds a temporary compiler wrapper to isolate the scan's lint settings from the
+  project's settings. It does not change the normal build. An incomplete scan, a rustc
+  response file (`@file`) in the probe, or a `cfg(clippy)` condition that can change the
+  code blocks lift.
   A process that runs the original's interpreter or
   program, or whose program is not a literal, blocks the lift, and any other program is listed. Then
   the final replay runs with the files the recorded command names (their top-level folder) moved
