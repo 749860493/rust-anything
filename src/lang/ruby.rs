@@ -534,16 +534,28 @@ pub fn discover(root: &Path) -> Result<Workspace> {
         let dir = rel
             .rsplit_once('/')
             .map_or(String::new(), |(d, _)| d.to_string());
-        if name.ends_with(".gemspec") || name == "Gemfile" {
+        let is_bundler_gems_rb = name == "gems.rb"
+            && (dir.is_empty() || entry.path().with_file_name("gems.locked").is_file());
+        if name.ends_with(".gemspec") || name == "Gemfile" || is_bundler_gems_rb {
             let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
             let (deps, dev) = gem_names(&text);
+            let push_unique = |target: &mut Vec<String>, items: Vec<String>| {
+                for dep in items {
+                    if !target.contains(&dep) {
+                        target.push(dep);
+                    }
+                }
+            };
             if let Some(p) = packages.iter_mut().find(|p| p.dir == dir) {
-                p.deps.extend(deps);
-                p.dev_deps.extend(dev);
+                push_unique(&mut p.deps, deps);
+                push_unique(&mut p.dev_deps, dev);
                 if name.ends_with(".gemspec") {
                     p.name = name.trim_end_matches(".gemspec").to_string();
                 }
             } else {
+                let (mut unique_deps, mut unique_dev) = (Vec::new(), Vec::new());
+                push_unique(&mut unique_deps, deps);
+                push_unique(&mut unique_dev, dev);
                 packages.push(Package {
                     name: if name.ends_with(".gemspec") {
                         name.trim_end_matches(".gemspec").to_string()
@@ -559,8 +571,8 @@ pub fn discover(root: &Path) -> Result<Workspace> {
                         dir.clone()
                     },
                     dir,
-                    deps,
-                    dev_deps: dev,
+                    deps: unique_deps,
+                    dev_deps: unique_dev,
                     namespaces: Vec::new(),
                 });
             }
@@ -2322,5 +2334,31 @@ end
         assert_eq!(fns.len(), 1);
         assert_eq!(fns[0].name, "shown");
         assert_eq!(signature(&fns[0]), "direct");
+    }
+
+    #[test]
+    fn discover_reads_gems_rb_and_deduplicates_manifest_deps() {
+        let root = crate::app::temp_dir("ruby-gems-rb").unwrap();
+        std::fs::create_dir_all(root.join("lib")).unwrap();
+        std::fs::write(root.join("lib/gems.rb"), "module Gems; end\n").unwrap();
+        std::fs::write(
+            root.join("gems.rb"),
+            "gem \"puma\"\ngem \"rack\"\ngroup :test do\n  gem \"rspec\"\nend\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("demo.gemspec"),
+            "Gem::Specification.new do |s|\n  s.add_dependency \"rack\"\n  s.add_dependency \"rack\"\n  s.add_development_dependency \"rspec\"\nend\n",
+        )
+        .unwrap();
+        let ws = discover(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(ws.packages.len(), 1);
+        assert_eq!(ws.packages[0].name, "demo");
+        assert!(ws.packages[0].deps.contains(&"puma".to_string()));
+        assert!(ws.packages[0].deps.contains(&"rack".to_string()));
+        assert_eq!(ws.packages[0].deps.len(), 2);
+        assert_eq!(ws.packages[0].dev_deps, vec!["rspec"]);
+        assert!(ws.files.iter().any(|f| f.path == "lib/gems.rb"));
     }
 }
