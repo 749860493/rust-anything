@@ -184,9 +184,10 @@ fn read_package(root: &Path, rel: &str) -> Result<Package> {
             .unwrap_or_default()
     };
     let mut deps = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
     for field in ["dependencies", "peerDependencies", "optionalDependencies"] {
         for dep in keys(field) {
-            if !deps.contains(&dep) {
+            if seen.insert(dep.clone()) {
                 deps.push(dep);
             }
         }

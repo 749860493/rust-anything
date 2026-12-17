@@ -104,7 +104,28 @@ fn package_name(call: &str) -> Option<String> {
         if tail.starts_with('#') {
             return None;
         }
-        Some(value.to_owned())
+        let marker = format!("\\{}", &after[..hashes]);
+        let mut rest = value;
+        let mut decoded = String::new();
+        while let Some((prefix, tail)) = rest.split_once(&marker) {
+            decoded.push_str(prefix);
+            if let Some(hex) = tail.strip_prefix("u{") {
+                let (digits, suffix) = hex.split_once('}')?;
+                decoded.push(char::from_u32(u32::from_str_radix(digits, 16).ok()?)?);
+                rest = suffix;
+            } else {
+                decoded.push(match tail.as_bytes().first()? {
+                    b'\\' => '\\',
+                    b't' => '\t',
+                    b'n' => '\n',
+                    b'r' => '\r',
+                    _ => return None,
+                });
+                rest = &tail[1..];
+            }
+        }
+        decoded.push_str(rest);
+        Some(decoded)
     };
     quoted("name")
         .or_else(|| {
@@ -114,7 +135,17 @@ fn package_name(call: &str) -> Option<String> {
         })
         .or_else(|| {
             let path = quoted("path")?;
-            Path::new(&path).file_name()?.to_str().map(str::to_owned)
+            let mut names = Vec::new();
+            for component in Path::new(&path).components() {
+                match component {
+                    std::path::Component::ParentDir => {
+                        names.pop();
+                    }
+                    std::path::Component::Normal(name) => names.push(name),
+                    _ => {}
+                }
+            }
+            names.last()?.to_str().map(str::to_owned)
         })
 }
 
@@ -1860,6 +1891,8 @@ func rawGreet(_ name: String, note: String = #"hi \#(defaultWidth)"#) -> String 
             ("/opt/packages/Local", "Local"),
             ("../Local.git", "Local.git"),
             ("../Local.v2", "Local.v2"),
+            ("../Local/Inner/..", "Local"),
+            (r"../Loc\u{61}l", "Local"),
         ] {
             let named = format!(
                 r#"let package = Package(name: "Demo", dependencies: [.package(name: "{expected}", path: "{path}")])"#

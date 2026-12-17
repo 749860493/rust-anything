@@ -464,7 +464,8 @@ fn encoded_error(message: &str) -> Option<PyErr> {
     Python::attach(|py| {
         use pyo3::types::{PyList, PyString, PyType};
 
-        const ORIGINAL_PACKAGES: &[&str] = &ORIGINAL_PACKAGES_LIST;
+        const IMPORTED_MODULES: &[&str] = &IMPORTED_MODULES_LIST;
+    const ORIGINAL_PACKAGES: &[&str] = &ORIGINAL_PACKAGES_LIST;
         let builtins = py.import("builtins").ok()?;
         let text = pyconv::to_py(py, encoded).ok()?.into_bound(py).cast_into::<PyString>().ok()?;
         let class = match kind.rsplit_once('.') {
@@ -473,7 +474,7 @@ fn encoded_error(message: &str) -> Option<PyErr> {
                 let top = module.split('.').next().unwrap_or(module);
                 let target = match loaded.get_item(module) {
                     Ok(module) => module,
-                    Err(_) if ORIGINAL_PACKAGES.contains(&top) => {
+                    Err(_) if ORIGINAL_PACKAGES.contains(&top) || IMPORTED_MODULES.contains(&module) => {
                         py.import(module).ok()?.into_any()
                     }
                     Err(_) => return None,
@@ -577,6 +578,7 @@ fn error(message: String) -> PyErr {
         return error;
     }
     use pyo3::exceptions as e;
+    const IMPORTED_MODULES: &[&str] = &IMPORTED_MODULES_LIST;
     const ORIGINAL_PACKAGES: &[&str] = &ORIGINAL_PACKAGES_LIST;
     /// The class made without running its `__init__`, for a constructor that takes other arguments
     /// than the message (or none): `__new__` keeps the message as the exception's `args`. A class
@@ -633,7 +635,7 @@ fn error(message: String) -> PyErr {
                 let top = module.split('.').next().unwrap_or(module);
                 match sys_modules.get_item(module) {
                     Ok(loaded) => loaded,
-                    Err(_) if ORIGINAL_PACKAGES.contains(&top) => py.import(module).ok()?.into_any(),
+                    Err(_) if ORIGINAL_PACKAGES.contains(&top) || IMPORTED_MODULES.contains(&module) => py.import(module).ok()?.into_any(),
                     Err(_) => return None,
                 }
             };
@@ -921,7 +923,7 @@ fn original_modules(m: &Manifest) -> Vec<String> {
     modules.into_iter().collect()
 }
 
-/// The top packages the original's files import (`import struct`, `from json import loads`).
+/// The exact modules the original's files import (`import struct`, `from json import loads`).
 /// Running the original loads them, so the bindings may import them too, to raise one of their
 /// classes (`struct.error`) before anything else has. A relative import names none.
 fn imported_packages(m: &Manifest) -> std::collections::BTreeSet<String> {
@@ -937,14 +939,9 @@ fn imported_packages(m: &Manifest) -> std::collections::BTreeSet<String> {
             continue;
         };
         for import in crate::lang::python::scan(&source).imports {
-            let top = import
-                .specifier
-                .split('.')
-                .next()
-                .unwrap_or_default()
-                .trim();
-            if !top.is_empty() {
-                packages.insert(top.to_string());
+            let name = import.specifier.trim();
+            if !import.type_only && !name.is_empty() && !name.starts_with('.') {
+                packages.insert(name.to_string());
             }
         }
     }
@@ -984,11 +981,20 @@ pub fn lib_rs(m: &Manifest, api: &PortApi, modules: &Modules) -> Result<String, 
     let packages = modules
         .iter()
         .filter_map(|name| name.split('.').next())
-        .chain(imported.iter().map(String::as_str))
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect::<Vec<_>>();
-    out.push_str(&PY_ERROR.replace("ORIGINAL_PACKAGES_LIST", &format!("{packages:?}")));
+    out.push_str(
+        &PY_ERROR
+            .replace(
+                "IMPORTED_MODULES_LIST",
+                &format!(
+                    "{imported_vec:?}",
+                    imported_vec = imported.into_iter().collect::<Vec<_>>()
+                ),
+            )
+            .replace("ORIGINAL_PACKAGES_LIST", &format!("{packages:?}")),
+    );
     if let Some(module) = py_str_module(api) {
         out.push_str(&module);
     }
@@ -2469,7 +2475,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let lib = lib.unwrap();
         assert!(
-            lib.contains("const ORIGINAL_PACKAGES: &[&str] = &[\"codec\", \"json\", \"struct\"];"),
+            lib.contains("const IMPORTED_MODULES: &[&str] = &[\"json.decoder\", \"struct\"];"),
             "{lib}"
         );
     }
