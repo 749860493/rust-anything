@@ -14,6 +14,10 @@
   and an installed package could not load. A TypeScript guard, or one that imports other modules,
   is refused with the reason.
 
+- A Python port's `Err("struct.error: ...")` raises `struct.error` when the original imports
+  `struct`, even if nothing has loaded it yet. It used to be a `ValueError`, so `diff` failed every
+  case where the original raised it. The bindings import only modules the original itself imports.
+
 ## 6.2.0 (2026-12-16)
 
 - Preserve duplicate JSON members during app replay and reject ambiguous response bindings.
