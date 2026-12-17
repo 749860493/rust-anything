@@ -25,7 +25,16 @@
 
 Rust Anything records what a program does, replays the same inputs against Rust and shows you where the two differ. Run it locally with or without a coding agent. No account or telemetry.
 
-**[Rustify](https://github.com/erkamyaman/rustify) is the Rust Anything desktop app.** Pick a repo, port a function, a whole CLI app or an HTTP server to Rust, then compare the results with the original. [Download for Mac (Apple Silicon)](https://github.com/erkamyaman/rustify/releases/latest)
+<h3 align="center">
+  <a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" alt="Rustify logo" width="48" height="48" align="middle"></a>
+  <a href="https://github.com/erkamyaman/rustify">Rustify</a> · The Rust Anything desktop app
+  <img src="https://img.shields.io/badge/NEW-b34a1a?style=flat-square" alt="New" align="middle">
+</h3>
+
+<p align="center">
+  Port a function, a whole CLI app or an HTTP server to Rust. Compare its output with the original.<br>
+  <strong><a href="https://github.com/erkamyaman/rustify/releases/latest">Download for Mac (Apple Silicon)</a></strong> · <a href="https://rustanything.ai/docs/guides/rustify">Desktop guide</a>
+</p>
 
 [Install](#install) · [Try it](#try-it) · [Results](#results) · [Three-rs](#three-rs) · [Languages](#languages) · [Commands](#commands) · [Privacy](#security-and-privacy) · [Activity](#project-activity) · [Translations](docs/translations.md)
 
