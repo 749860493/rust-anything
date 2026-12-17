@@ -512,6 +512,26 @@ fn gem_names(text: &str) -> (Vec<String>, Vec<String>) {
     (deps, dev)
 }
 
+fn is_bundler_gems_rb(path: &Path, text: &str) -> bool {
+    if path.with_file_name("gems.locked").is_file() {
+        return true;
+    }
+    let (deps, dev) = gem_names(text);
+    if !deps.is_empty() || !dev.is_empty() {
+        return true;
+    }
+    text.lines().any(|line| {
+        let trimmed = line.trim_start();
+        trimmed == "gemspec"
+            || trimmed.starts_with("source ")
+            || trimmed.starts_with("source(")
+            || trimmed.starts_with("gemspec ")
+            || trimmed.starts_with("gemspec(")
+            || trimmed.starts_with("git_source ")
+            || trimmed.starts_with("git_source(")
+    })
+}
+
 pub fn discover(root: &Path) -> Result<Workspace> {
     let mut packages: Vec<Package> = Vec::new();
     let mut files = Vec::new();
@@ -534,10 +554,15 @@ pub fn discover(root: &Path) -> Result<Workspace> {
         let dir = rel
             .rsplit_once('/')
             .map_or(String::new(), |(d, _)| d.to_string());
-        let is_bundler_gems_rb = name == "gems.rb"
-            && (dir.is_empty() || entry.path().with_file_name("gems.locked").is_file());
-        if name.ends_with(".gemspec") || name == "Gemfile" || is_bundler_gems_rb {
+        let manifest_text = if name.ends_with(".gemspec") || name == "Gemfile" {
+            Some(std::fs::read_to_string(entry.path()).unwrap_or_default())
+        } else if name == "gems.rb" {
             let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
+            is_bundler_gems_rb(entry.path(), &text).then_some(text)
+        } else {
+            None
+        };
+        if let Some(text) = manifest_text {
             let (deps, dev) = gem_names(&text);
             let push_unique = |target: &mut Vec<String>, items: Vec<String>| {
                 for dep in items {
@@ -2340,10 +2365,16 @@ end
     fn discover_reads_gems_rb_and_deduplicates_manifest_deps() {
         let root = crate::app::temp_dir("ruby-gems-rb").unwrap();
         std::fs::create_dir_all(root.join("lib")).unwrap();
+        std::fs::create_dir_all(root.join("svc")).unwrap();
         std::fs::write(root.join("lib/gems.rb"), "module Gems; end\n").unwrap();
         std::fs::write(
             root.join("gems.rb"),
             "gem \"puma\"\ngem \"rack\"\ngroup :test do\n  gem \"rspec\"\nend\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("svc/gems.rb"),
+            "source \"https://rubygems.org\"\ngem \"sinatra\"\n",
         )
         .unwrap();
         std::fs::write(
@@ -2353,12 +2384,28 @@ end
         .unwrap();
         let ws = discover(&root).unwrap();
         let _ = std::fs::remove_dir_all(&root);
-        assert_eq!(ws.packages.len(), 1);
-        assert_eq!(ws.packages[0].name, "demo");
-        assert!(ws.packages[0].deps.contains(&"puma".to_string()));
-        assert!(ws.packages[0].deps.contains(&"rack".to_string()));
-        assert_eq!(ws.packages[0].deps.len(), 2);
-        assert_eq!(ws.packages[0].dev_deps, vec!["rspec"]);
+        assert_eq!(ws.packages.len(), 2);
+        let root_pkg = ws.packages.iter().find(|p| p.dir.is_empty()).unwrap();
+        assert_eq!(root_pkg.name, "demo");
+        assert!(root_pkg.deps.contains(&"puma".to_string()));
+        assert!(root_pkg.deps.contains(&"rack".to_string()));
+        assert_eq!(root_pkg.deps.len(), 2);
+        assert_eq!(root_pkg.dev_deps, vec!["rspec"]);
+        let svc_pkg = ws.packages.iter().find(|p| p.dir == "svc").unwrap();
+        assert_eq!(svc_pkg.deps, vec!["sinatra"]);
         assert!(ws.files.iter().any(|f| f.path == "lib/gems.rb"));
+        assert!(!ws.files.iter().any(|f| f.path == "svc/gems.rb"));
+    }
+
+    #[test]
+    fn discover_keeps_ordinary_root_gems_rb_as_source() {
+        let root = crate::app::temp_dir("ruby-root-gems-source").unwrap();
+        std::fs::write(root.join("Gemfile"), "gem \"rack\"\n").unwrap();
+        std::fs::write(root.join("gems.rb"), "module Gems; end\n").unwrap();
+        let ws = discover(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(ws.packages.len(), 1);
+        assert_eq!(ws.packages[0].deps, vec!["rack"]);
+        assert!(ws.files.iter().any(|f| f.path == "gems.rb"));
     }
 }
