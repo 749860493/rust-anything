@@ -116,12 +116,6 @@ export default function Hero({ t, locale = 'en' }: { t: Messages['hero']; locale
               </svg>
             </span>
           </a>
-          {locale === 'en' && (
-            <a className="announce" href="/docs/guides/rustify">
-              <span className="announce-tag">Rustify</span>
-              <span className="announce-text">0.2.0 · Port a CLI or HTTP server</span>
-            </a>
-          )}
           <h1 id="hero-title">
             {t.title1}
             <span className="line2">{t.title2}</span>
@@ -136,6 +130,16 @@ export default function Hero({ t, locale = 'en' }: { t: Messages['hero']; locale
               {t.source}
             </a>
           </div>
+          {locale === 'en' && (
+            <a className="rustify-link" href="/docs/guides/rustify">
+              <img src="/brand/rustify.svg" width={44} height={44} alt="" />
+              <span>
+                <strong>Rustify</strong> <span className="text-muted">Desktop app for Mac</span>
+                <span className="block text-sm">Port a CLI or HTTP server to Rust.</span>
+              </span>
+              <span aria-hidden="true" className="text-rust">→</span>
+            </a>
+          )}
           <div className="agent-prompt">
             <span className="agent-trail" aria-hidden>
               <svg>

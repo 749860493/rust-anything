@@ -206,6 +206,26 @@
   margin-top: 32px;
 }
 
+.hero .rustify-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 22px;
+  font-size: 16px;
+  line-height: 1.5;
+}
+.hero .rustify-link img {
+  flex: none;
+}
+.hero .rustify-link strong {
+  margin-inline-end: 4px;
+}
+.hero .rustify-link:hover strong,
+.hero .rustify-link:focus-visible strong {
+  color: var(--rust);
+  text-decoration: underline;
+}
+
 .flow {
   min-width: 0;
   padding: 16px;

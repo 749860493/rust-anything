@@ -9,6 +9,22 @@ import type { Messages } from '../../lib/messages/en'
 import { LOCALES, hasTranslation, stripLocale, withLocale } from '../../lib/locales'
 import { REPO_URL } from '../../lib/site'
 
+function RustifyLink({ current }: { current: boolean }) {
+  return (
+    <a
+      href="/docs/guides/rustify"
+      className="flex shrink-0 items-center gap-2 rounded-md px-2 py-1 text-fg hover:bg-bg-soft"
+      aria-current={current ? 'page' : undefined}
+    >
+      <img src="/brand/rustify.svg" width={32} height={32} alt="" />
+      <span className="flex flex-col leading-tight">
+        <strong className="text-sm font-semibold leading-tight">Rustify</strong>
+        <span className="whitespace-nowrap text-xs text-muted">Desktop app</span>
+      </span>
+    </a>
+  )
+}
+
 function LanguageMenu({ currentPath, locale, label }: { currentPath: string; locale: string; label: string }) {
   const rest = stripLocale(currentPath)
   const choices = LOCALES.filter((l) => hasTranslation(rest, l.code))
@@ -165,13 +181,7 @@ export default function Navbar({
           >
             Pro
           </a>
-          <a
-            href="/docs/guides/rustify"
-            className="me-2 whitespace-nowrap rounded-md border-2 border-rust px-2 py-0.5 text-sm font-semibold leading-tight text-rust hover:bg-rust/10"
-            aria-current={path === '/docs/guides/rustify' ? 'page' : undefined}
-          >
-            Rustify
-          </a>
+          <RustifyLink current={path === '/docs/guides/rustify'} />
           {LINKS.map((l) => (
             <a
               key={l.href}
@@ -260,12 +270,7 @@ export default function Navbar({
                   >
                     Pro
                   </a>
-                  <a
-                    href="/docs/guides/rustify"
-                    className="mb-1 self-start rounded-md border-2 border-rust px-2 py-0.5 text-sm font-semibold text-rust"
-                  >
-                    Rustify
-                  </a>
+                  <RustifyLink current={path === '/docs/guides/rustify'} />
                   {LINKS.map((l) => (
                     <a key={l.href} href={l.href} className="rounded-md px-2 py-1.5 text-sm font-semibold">
                       {l.title}
