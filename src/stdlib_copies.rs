@@ -237,9 +237,15 @@ fn original_calls(files: &[PathBuf], root: &Path, lang: Lang) -> Vec<Option<(Str
         let Ok(text) = std::fs::read_to_string(file) else {
             continue;
         };
-        let imported_names = imported_stdlib_names(&text);
-        let code = crate::lang::effects::blank(lang, &text);
-        for (n, line) in code.lines().enumerate() {
+        let path_string = file.to_string_lossy();
+        let script = (lang == Lang::Ts).then(|| crate::ts::script_of(path_string.as_ref(), &text));
+        let raw = script.as_deref().unwrap_or(&text);
+        let imported_names = imported_stdlib_names(raw);
+        let code = crate::lang::effects::blank(lang, raw);
+        for (n, (raw_line, line)) in raw.lines().zip(code.lines()).enumerate() {
+            if is_comment(raw_line) {
+                continue;
+            }
             for (i, (original, _)) in COMPILED.iter().enumerate() {
                 if found[i].is_some() {
                     continue;
@@ -247,7 +253,9 @@ fn original_calls(files: &[PathBuf], root: &Path, lang: Lang) -> Vec<Option<(Str
                 let call = original
                     .find(line)
                     .map(|m| {
-                        m.as_str()
+                        raw_line
+                            .get(m.start()..m.end())
+                            .unwrap_or_else(|| m.as_str())
                             .trim_end_matches(['(', ' '])
                             .trim_start_matches('.')
                             .to_string()
@@ -358,6 +366,15 @@ mod tests {
     }
 
     fn findings_in(lang: Lang, original: &str, port: &str) -> Vec<Finding> {
+        findings_in_file(lang, "orig.src", original, port)
+    }
+
+    fn findings_in_file(
+        lang: Lang,
+        original_file: &str,
+        original: &str,
+        port: &str,
+    ) -> Vec<Finding> {
         let dir = std::env::temp_dir().join(format!(
             "rust-anything-stdlib-copies-{}-{}",
             std::process::id(),
@@ -368,13 +385,13 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("src")).unwrap();
-        std::fs::write(dir.join("orig.src"), original).unwrap();
+        std::fs::write(dir.join(original_file), original).unwrap();
         std::fs::write(dir.join("src/port.rs"), port).unwrap();
         let found = find(
             &dir,
             &[dir.join("src/port.rs")],
             &dir,
-            &[dir.join("orig.src")],
+            &[dir.join(original_file)],
             lang,
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -704,6 +721,74 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].original_at, "orig.src:2");
         assert_eq!(found[0].original_call, "path.extname");
+    }
+
+    #[test]
+    fn component_template_text_does_not_hide_script_calls() {
+        let found = findings_in_file(
+            Lang::Ts,
+            "original.vue",
+            "Don't<script lang=\"ts\">import * as path from \"node:path\"; export function ext(name: string) { return path.extname(name); }</script>",
+            "name.rsplit_once('.')",
+        );
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].what, "file extension split");
+        assert_eq!(found[0].original_at, "original.vue:1");
+    }
+
+    #[test]
+    fn component_template_only_calls_are_not_found() {
+        assert!(
+            findings_in_file(
+                Lang::Ts,
+                "original.vue",
+                "<template>path.extname(x)</template>\n<script lang=\"ts\">export const a = 1;</script>",
+                "name.rsplit_once('.')",
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn component_template_imports_do_not_apply_to_script_calls() {
+        assert!(
+            findings_in_file(
+                Lang::Ts,
+                "original.vue",
+                "<template>import { extname as ext } from \"path\"</template>\n\
+                 <script lang=\"ts\">function ext(x: string) { return x; } ext(x);</script>",
+                "name.rsplit_once('.')",
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn c_preprocessor_lines_are_skipped_but_real_calls_are_found() {
+        let port = "a.to_lowercase() == b.to_lowercase()";
+        let define = "#define strcasecmp(a, b) _stricmp(a, b)\n\
+                      int main(void) { return 0; }";
+        assert!(hits_in(Lang::C, define, port).is_empty());
+
+        let with_call = format!("{define}\nint result = strcasecmp(a, b);");
+        assert_eq!(
+            hits_in(Lang::C, &with_call, port),
+            ["case-insensitive compare"]
+        );
+    }
+
+    #[test]
+    fn original_call_preserves_string_literals_from_the_raw_line() {
+        for literal in ["ff", "é1"] {
+            let original = format!("n = int(\"{literal}\", 16)");
+            let found = findings_in(Lang::Python, &original, "c.to_digit(16)");
+            assert_eq!(found.len(), 1);
+            assert!(
+                found[0].original_call.contains(&format!("\"{literal}\"")),
+                "{:?}",
+                found[0].original_call
+            );
+        }
     }
 
     #[test]
