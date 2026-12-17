@@ -816,21 +816,53 @@ fn serve_http(mut stream: TcpStream, events: &Mutex<Vec<String>>, rules: &[HttpR
     }
     const MAX_BODY: usize = 16 * 1024 * 1024;
     let mut body = Vec::new();
+    // A malformed chunked body must not be recorded as a received request.
+    let mut complete = true;
     if header("transfer-encoding").is_some_and(|t| t.eq_ignore_ascii_case("chunked")) {
         loop {
             let mut size = String::new();
             if reader.read_line(&mut size).unwrap_or(0) == 0 {
+                complete = false;
                 break;
             }
-            let n = usize::from_str_radix(size.trim().split(';').next().unwrap_or("0"), 16)
-                .unwrap_or(0);
+            // Only a genuine hexadecimal `0` ends the body; a size that cannot
+            // be read is malformed framing, not an empty terminating chunk.
+            let Some(n) = size.strip_suffix("\r\n").and_then(|line| {
+                // The size is one or more hex digits plus, where the chunk
+                // extension may follow, only spaces and tabs (RFC 9112 7.1).
+                let digits = match line.split_once(';') {
+                    Some((digits, _ext)) => digits.trim_end_matches([' ', '\t']),
+                    None => line,
+                };
+                if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return None;
+                }
+                usize::from_str_radix(digits, 16).ok()
+            }) else {
+                complete = false;
+                break;
+            };
             if n == 0 {
+                // The trailer section must run to its final empty line; EOF
+                // before that line is an incomplete body, not a complete one.
+                loop {
+                    let mut trailer = String::new();
+                    if reader.read_line(&mut trailer).unwrap_or(0) == 0 {
+                        complete = false;
+                        break;
+                    }
+                    if trailer == "\r\n" || trailer == "\n" {
+                        break;
+                    }
+                }
                 break;
             }
             let Some(with_crlf) = n.checked_add(2) else {
+                complete = false;
                 break;
             };
             if body.len().saturating_add(n) > MAX_BODY {
+                complete = false;
                 break;
             }
             let mut chunk = Vec::new();
@@ -840,6 +872,14 @@ fn serve_http(mut stream: TcpStream, events: &Mutex<Vec<String>>, rules: &[HttpR
                 .is_err()
                 || chunk.len() < with_crlf
             {
+                complete = false;
+                break;
+            }
+            // The two bytes past the data are the delimiter; anything but
+            // CRLF there means the framing is broken and the body cannot be
+            // split into data, so nothing gets recorded.
+            if chunk[chunk.len() - 2..] != *b"\r\n" {
+                complete = false;
                 break;
             }
             chunk.truncate(n);
@@ -851,6 +891,13 @@ fn serve_http(mut stream: TcpStream, events: &Mutex<Vec<String>>, rules: &[HttpR
         if body.len() < capped {
             body.clear();
         }
+    }
+    if !complete {
+        let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+        let _ = stream.write_all(
+            b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+        return;
     }
     let matched = rules.iter().find(|r| r.matches(&method, &target));
     let url = if strip_http_scheme(&target).is_some() {
@@ -1443,6 +1490,132 @@ mod tests {
              smtp from <a@x.test> to <b@y.test>\nSubject: hi\npart text/plain\n.dot\n"
         );
         assert!(sinks.take(Path::new("."), Path::new(".")).is_empty());
+    }
+
+    #[test]
+    fn a_malformed_chunk_size_rejects_the_request_instead_of_ending_the_body() {
+        let config =
+            EffectsConfig::from_args(&["http".into()], &["HOOK=http-url".into()], None, None)
+                .unwrap()
+                .unwrap();
+        let sinks = Sinks::start(&config).unwrap();
+        let env: BTreeMap<String, String> = sinks.env().into_iter().collect();
+        let http: u16 = env["HOOK"].rsplit(':').next().unwrap().parse().unwrap();
+        // `XYZ` used to parse as 0 -- the terminator -- and the partial body was recorded.
+        let reply = send(
+            http,
+            "POST http://sink/upload HTTP/1.1\r\nHost: sink\r\nTransfer-Encoding: chunked\r\n\r\nXYZ\r\n",
+        );
+        assert!(reply.starts_with("HTTP/1.1 400"), "{reply}");
+        assert!(sinks.take(Path::new("."), Path::new(".")).is_empty());
+
+        // A valid chunked request with an extension still records and answers.
+        let reply = send(
+            http,
+            "POST http://sink/upload HTTP/1.1\r\nHost: sink\r\nTransfer-Encoding: chunked\r\n\r\n4;ext=1\r\nabcd\r\n0\r\n\r\n",
+        );
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+        assert_eq!(
+            String::from_utf8(sinks.take(Path::new("."), Path::new("."))).unwrap(),
+            "http POST http://sink/upload\n\nabcd\n"
+        );
+    }
+
+    #[test]
+    fn truncated_chunked_bodies_are_not_recorded_as_complete() {
+        let config =
+            EffectsConfig::from_args(&["http".into()], &["HOOK=http-url".into()], None, None)
+                .unwrap()
+                .unwrap();
+        let sinks = Sinks::start(&config).unwrap();
+        let env: BTreeMap<String, String> = sinks.env().into_iter().collect();
+        let http: u16 = env["HOOK"].rsplit(':').next().unwrap().parse().unwrap();
+        // Half-close after writing: the sink can only tell a truncated chunk
+        // from a slow one once the stream ends.
+        let send_eof = |text: &str| {
+            let mut s = TcpStream::connect(("127.0.0.1", http)).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            s.write_all(text.as_bytes()).unwrap();
+            s.shutdown(std::net::Shutdown::Write).unwrap();
+            let mut out = String::new();
+            let _ = s.read_to_string(&mut out);
+            out
+        };
+        // The stream ends before the terminator chunk: nothing is recorded.
+        let reply = send_eof(
+            "POST http://sink/upload HTTP/1.1\r\nHost: sink\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nabc",
+        );
+        assert!(reply.starts_with("HTTP/1.1 400"), "{reply}");
+        assert!(sinks.take(Path::new("."), Path::new(".")).is_empty());
+
+        // Chunks arrive but a terminator never does: the same story.
+        let reply = send_eof(
+            "POST http://sink/upload HTTP/1.1\r\nHost: sink\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n",
+        );
+        assert!(reply.starts_with("HTTP/1.1 400"), "{reply}");
+        assert!(sinks.take(Path::new("."), Path::new(".")).is_empty());
+    }
+
+    #[test]
+    fn malformed_chunk_framing_is_rejected_without_recording() {
+        let config =
+            EffectsConfig::from_args(&["http".into()], &["HOOK=http-url".into()], None, None)
+                .unwrap()
+                .unwrap();
+        let sinks = Sinks::start(&config).unwrap();
+        let env: BTreeMap<String, String> = sinks.env().into_iter().collect();
+        let http: u16 = env["HOOK"].rsplit(':').next().unwrap().parse().unwrap();
+        // `+0` used to read as the terminator, so the body was recorded and
+        // answered 200; a size is hex digits, not a signed number.
+        let reply = send(
+            http,
+            "POST http://sink/upload HTTP/1.1\r\nHost: sink\r\nTransfer-Encoding: chunked\r\n\r\n+0\r\n",
+        );
+        assert!(reply.starts_with("HTTP/1.1 400"), "{reply}");
+        assert!(sinks.take(Path::new("."), Path::new(".")).is_empty());
+
+        // A form feed between the digits and the extension is not chunk
+        // extension whitespace: the size line is malformed, not a 4-byte chunk.
+        let reply = send(
+            http,
+            "POST http://sink/upload HTTP/1.1\r\nHost: sink\r\nTransfer-Encoding: chunked\r\n\r\n4\u{000c};ext=1\r\nabcd\r\n0\r\n\r\n",
+        );
+        assert!(reply.starts_with("HTTP/1.1 400"), "{reply}");
+        assert!(sinks.take(Path::new("."), Path::new(".")).is_empty());
+
+        // `1\r\naXX0\r\n\r\n`: the bytes past the data must be CRLF, else the
+        // data cannot be told apart from a broken delimiter.
+        let reply = send(
+            http,
+            "POST http://sink/upload HTTP/1.1\r\nHost: sink\r\nTransfer-Encoding: chunked\r\n\r\n1\r\naXX0\r\n\r\n",
+        );
+        assert!(reply.starts_with("HTTP/1.1 400"), "{reply}");
+        assert!(sinks.take(Path::new("."), Path::new(".")).is_empty());
+
+        // A terminator whose trailer never ends is an incomplete body, even
+        // when the client half-closes right after it.
+        let mut late = TcpStream::connect(("127.0.0.1", http)).unwrap();
+        late.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        late.write_all(
+            b"POST http://sink/upload HTTP/1.1\r\nHost: sink\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nX",
+        )
+        .unwrap();
+        late.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut out = String::new();
+        let _ = late.read_to_string(&mut out);
+        assert!(out.starts_with("HTTP/1.1 400"), "{out}");
+        assert!(sinks.take(Path::new("."), Path::new(".")).is_empty());
+
+        // A complete trailer still records and answers normally.
+        let reply = send(
+            http,
+            "POST http://sink/upload HTTP/1.1\r\nHost: sink\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nX-Trailer: v\r\n\r\n",
+        );
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+        assert_eq!(
+            String::from_utf8(sinks.take(Path::new("."), Path::new("."))).unwrap(),
+            "http POST http://sink/upload\n"
+        );
     }
 
     #[test]
