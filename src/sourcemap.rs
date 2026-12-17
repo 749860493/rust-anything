@@ -329,7 +329,7 @@ fn decode(mappings: &str, sources: usize) -> Result<Vec<Vec<Segment>>, String> {
     // Every field but the generated column runs on across lines.
     let (mut source, mut line, mut column) = (0i64, 0i64, 0i64);
     for text in mappings.split(';') {
-        let mut segments = Vec::new();
+        let mut segments: Vec<Segment> = Vec::new();
         let mut generated = 0i64;
         for segment in text.split(',').filter(|s| !s.is_empty()) {
             let mut fields = [0i64; 5];
@@ -364,9 +364,13 @@ fn decode(mappings: &str, sources: usize) -> Result<Vec<Vec<Segment>>, String> {
                 _ => return Err(bad(&format!("hold a segment with {n} fields"))),
             };
             let column = u32::try_from(generated).map_err(|_| bad("go below zero"))?;
+            if let Some(last) = segments.last()
+                && column < last.column
+            {
+                return Err(bad("hold segments whose generated columns go backwards"));
+            }
             segments.push(Segment { column, original });
         }
-        segments.sort_by_key(|s| s.column);
         lines.push(segments);
     }
     Ok(lines)
@@ -505,6 +509,21 @@ mod tests {
                 .contains("source 1 of a list of 1")
         );
         assert!(err("not json").contains("not JSON"));
+    }
+
+    #[test]
+    fn mappings_whose_generated_columns_go_backwards_are_refused() {
+        // `CAAA,DAAA` walks column 1 then column 0; the decoder used to sort
+        // the segments instead of refusing the malformed map.
+        let err = SourceMap::parse(
+            r#"{"version":3,"sources":["a.ts"],"mappings":"CAAA,DAAA"}"#,
+            Path::new("/repo"),
+        )
+        .unwrap_err();
+        assert!(err.contains("go backwards"), "{err}");
+        // A valid map still decodes, in its original order.
+        let m = map(r#"{"version":3,"sources":["a.ts"],"mappings":"AAAA,SAEI;;E"}"#);
+        assert_eq!(m.original(0, 9).map(|o| (o.line, o.column)), Some((2, 4)));
     }
 
     #[test]
