@@ -52,7 +52,10 @@ pub fn discover(root: &Path) -> Result<Workspace> {
         };
         let rel = rel.to_string_lossy().replace('\\', "/");
         let name = rel.rsplit('/').next().unwrap_or(&rel);
-        if matches!(name, "Makefile" | "CMakeLists.txt" | "meson.build") {
+        if matches!(
+            name,
+            "Makefile" | "GNUmakefile" | "makefile" | "CMakeLists.txt" | "meson.build"
+        ) {
             let dir = rel
                 .rsplit_once('/')
                 .map_or(String::new(), |(d, _)| d.to_string());
@@ -2827,5 +2830,21 @@ int same(struct T p) { struct T { int x; }; return p.x; }
         assert_eq!(fns.len(), 1);
         assert_eq!(fns[0].name, "add");
         assert_eq!(fns[0].blocker, None);
+    }
+
+    #[test]
+    fn discover_recognizes_gnumakefile_and_lowercase_makefile_manifests() {
+        let root = crate::app::temp_dir("c-gnumakefile").unwrap();
+        std::fs::create_dir_all(root.join("sub_gnu")).unwrap();
+        std::fs::create_dir_all(root.join("sub_lower")).unwrap();
+        std::fs::write(root.join("sub_gnu/GNUmakefile"), "all:\n").unwrap();
+        std::fs::write(root.join("sub_gnu/a.c"), "int a(void) { return 1; }\n").unwrap();
+        std::fs::write(root.join("sub_lower/makefile"), "all:\n").unwrap();
+        std::fs::write(root.join("sub_lower/b.c"), "int b(void) { return 2; }\n").unwrap();
+        let ws = discover(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let dirs: Vec<&str> = ws.packages.iter().map(|p| p.dir.as_str()).collect();
+        assert!(dirs.contains(&"sub_gnu"), "missing sub_gnu in {dirs:?}");
+        assert!(dirs.contains(&"sub_lower"), "missing sub_lower in {dirs:?}");
     }
 }
