@@ -534,7 +534,12 @@ pub fn scan(source: &str) -> FileFacts {
             {
                 let mut literal = None;
                 syntax::walk(pattern, |n| {
-                    if literal.is_none() && n.kind() == "string_literal" {
+                    if literal.is_none()
+                        && n.kind() == "string_literal"
+                        && source[pattern.start_byte()..n.start_byte()]
+                            .trim()
+                            .is_empty()
+                    {
                         literal = Some(text(n, source));
                     }
                 });
@@ -1463,6 +1468,7 @@ mod tests {
             let r = risks(&format!("$s {op} $p"));
             assert!(r.contains_key(&Risk::DynamicRegex), "{op}: {r:?}");
         }
+        assert!(risks("$s -creplace $p, 'replacement'").contains_key(&Risk::DynamicRegex));
         for op in ["-ieq", "-ilike", "-icontains"] {
             let r = risks(&format!("$s {op} 'a'"));
             assert!(r.contains_key(&Risk::CaseInsensitive), "{op}: {r:?}");

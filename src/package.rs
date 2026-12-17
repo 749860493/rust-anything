@@ -865,7 +865,7 @@ fn ship_adapter_guard(
         return Ok(None);
     };
     let path = manifest.root.join(&file);
-    let name = standalone_js(&path).map_err(|why| {
+    standalone_js(&path).map_err(|why| {
         anyhow::anyhow!(
             "the adapter guard {file} cannot ship in the package: {why}. Make it one JS file \
              that imports nothing, then package again"
@@ -883,7 +883,8 @@ fn ship_adapter_guard(
             crate::app::cli_path(crate_dir)
         );
     }
-    let shipped = format!("guard/{name}");
+    // npm treats entries in files as globs. Never use the source name as a pattern.
+    let shipped = String::from("guard/adapter.guard.js");
     *loader = loader.replacen(
         &from,
         &format!("require({})", js_string(&format!("./{shipped}"))),

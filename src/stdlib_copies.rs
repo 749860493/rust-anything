@@ -230,6 +230,50 @@ fn imported_original_call(
     None
 }
 
+// Ruby percent literals and regexes can contain both comments-as-text and live interpolation.
+fn original_code(lang: Lang, raw: &str) -> String {
+    if lang == Lang::Ruby
+        && let Some(tree) = crate::lang::syntax::parse(&tree_sitter_ruby::LANGUAGE.into(), raw)
+    {
+        let mut code = raw.as_bytes().to_vec();
+        crate::lang::syntax::walk(tree.root_node(), |node| {
+            if matches!(
+                node.kind(),
+                "string_content" | "comment" | "heredoc_content"
+            ) {
+                for byte in &mut code[node.byte_range()] {
+                    if !matches!(*byte, b'\n' | b'\r') {
+                        *byte = b' ';
+                    }
+                }
+            }
+        });
+        return String::from_utf8(code).expect("tree-sitter spans end at character boundaries");
+    }
+    crate::lang::effects::blank(lang, raw)
+}
+
+fn component_code(path: &str, text: &str) -> String {
+    if path.ends_with(".astro") {
+        let mut lines = text.split_inclusive('\n');
+        if lines.next().is_some_and(|l| l.trim() == "---") {
+            let start = text.find('\n').map_or(text.len(), |i| i + 1);
+            let mut end = start;
+            for line in lines {
+                if line.trim() == "---" {
+                    return format!(
+                        "\n{}{}",
+                        &text[start..end],
+                        crate::ts::script_of(path, &text[end..])
+                    );
+                }
+                end += line.len();
+            }
+        }
+    }
+    crate::ts::script_of(path, text)
+}
+
 /// The first call of each routine in the original's files: its place and text.
 fn original_calls(files: &[PathBuf], root: &Path, lang: Lang) -> Vec<Option<(String, String)>> {
     let mut found: Vec<Option<(String, String)>> = vec![None; ROUTINES.len()];
@@ -238,10 +282,10 @@ fn original_calls(files: &[PathBuf], root: &Path, lang: Lang) -> Vec<Option<(Str
             continue;
         };
         let path_string = file.to_string_lossy();
-        let script = (lang == Lang::Ts).then(|| crate::ts::script_of(path_string.as_ref(), &text));
+        let script = (lang == Lang::Ts).then(|| component_code(path_string.as_ref(), &text));
         let raw = script.as_deref().unwrap_or(&text);
         let imported_names = imported_stdlib_names(raw);
-        let code = crate::lang::effects::blank(lang, raw);
+        let code = original_code(lang, raw);
         for (n, (raw_line, line)) in raw.lines().zip(code.lines()).enumerate() {
             if is_comment(raw_line) {
                 continue;
@@ -721,6 +765,26 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].original_at, "orig.src:2");
         assert_eq!(found[0].original_call, "path.extname");
+    }
+
+    #[test]
+    fn ruby_interpolation_and_astro_frontmatter_remain_executable() {
+        for source in [
+            "s = %Q{ext #{File.extname(path)}}",
+            "rx = /#/; ext = File.extname(path)",
+        ] {
+            assert_eq!(
+                hits_in(Lang::Ruby, source, "name.rsplit_once('.')"),
+                ["file extension split"]
+            );
+        }
+        let found = findings_in_file(
+            Lang::Ts,
+            "page.astro",
+            "---\nconst ext = path.extname(x);\n---\n<p>Hello</p>",
+            "name.rsplit_once('.')",
+        );
+        assert_eq!(found[0].original_at, "page.astro:2");
     }
 
     #[test]

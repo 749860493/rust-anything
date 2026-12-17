@@ -1484,6 +1484,16 @@ fn find_all_in_prefix<'a>(
     hay[..prefix_len]
         .match_indices(search)
         .filter_map(move |(i, _)| {
+            if lang == Lang::Java && needle == "GregorianCalendar()" {
+                let prefix = hay[..i].strip_suffix("java.util.").unwrap_or(&hay[..i]);
+                if !prefix
+                    .trim_end()
+                    .strip_suffix("new")
+                    .is_some_and(|s| !s.ends_with(is_ident))
+                {
+                    return None;
+                }
+            }
             let before = hay[..i].chars().next_back();
             let first = needle.chars().next().unwrap_or(' ');
             // `pprint(` is not `print(`, `x.print(` is not a global print, and neither are
@@ -4827,6 +4837,14 @@ mod tests {
             let code = format!("def self.f\n  {body}\nend\n");
             assert_eq!(reason(Lang::Ruby, &[], &code), None, "{body}");
         }
+        assert_eq!(
+            reason(
+                Lang::Java,
+                &[],
+                "class X { static int GregorianCalendar() { return 1; } }"
+            ),
+            None
+        );
         // A `GregorianCalendar` with no date is the current time; one with a date is not.
         for body in [
             "new GregorianCalendar()",
