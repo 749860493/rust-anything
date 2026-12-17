@@ -13,6 +13,8 @@
   It used to point the package at the original's source, so packaging a guarded napi unit failed
   and an installed package could not load. A TypeScript guard, or one that imports other modules,
   is refused with the reason.
+- `gate` no longer reports a hand-written copy of a standard-library routine when the original
+  only names that routine inside a string or a comment.
 
 ## 6.2.0 (2026-12-16)
 
