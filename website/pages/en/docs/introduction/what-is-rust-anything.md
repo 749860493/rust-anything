@@ -9,6 +9,12 @@ description: rust-anything records what your app does today and checks every pie
 
 It works on CLIs, HTTP servers and libraries. Your coding agent (Claude Code, Codex, Cursor, Gemini CLI, OpenCode) or you write the Rust. How far each language has been checked is on the [languages overview](/docs/languages/overview).
 
+## Desktop app
+
+[![Rustify for Apple Silicon](/brand/rustify-mac.svg)](/docs/guides/rustify)
+
+[Open the Rustify guide](/docs/guides/rustify) to try one function in a copy of your Git project. Rustify runs on Apple Silicon Macs today. Windows and Linux versions are planned.
+
 ## What it does, and what it doesn't
 
 rust-anything does not translate code. It supplies what an agent cannot guess reliably:

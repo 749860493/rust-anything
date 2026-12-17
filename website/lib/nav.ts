@@ -24,6 +24,11 @@ export const docsNav: NavGroup[] = [
     ],
   },
   {
+    key: 'desktop',
+    title: 'Desktop app',
+    items: [{ title: 'Rustify for Mac', path: '/docs/guides/rustify' }],
+  },
+  {
     key: 'concepts',
     title: 'Concepts',
     items: [
@@ -78,7 +83,6 @@ export const docsNav: NavGroup[] = [
     key: 'guides',
     title: 'Guides',
     items: [
-      { title: 'Rustify', path: '/docs/guides/rustify' },
       { title: 'Porting guide', path: '/docs/guides/porting' },
       { title: 'Rollout', path: '/docs/guides/rollout' },
     ],

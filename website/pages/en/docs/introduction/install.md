@@ -5,6 +5,12 @@ description: Install rust-anything from crates.io, npm, Homebrew, Scoop, a .deb,
 
 # Install
 
+## Desktop app
+
+[![Rustify for Apple Silicon](/brand/rustify-mac.svg)](/docs/guides/rustify)
+
+[Open the Rustify guide](/docs/guides/rustify) to try one function in a copy of your Git project. Rustify runs on Apple Silicon Macs today. Windows and Linux versions are planned.
+
 ## From crates.io, npm or a release
 
 ::: tabs
