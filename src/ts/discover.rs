@@ -183,21 +183,31 @@ fn read_package(root: &Path, rel: &str) -> Result<Package> {
             .map(|o| o.keys().cloned().collect())
             .unwrap_or_default()
     };
-    let mut deps = keys("dependencies");
-    deps.extend(keys("peerDependencies"));
-    deps.extend(keys("optionalDependencies"));
+    let mut deps = Vec::new();
+    for field in ["dependencies", "peerDependencies", "optionalDependencies"] {
+        for dep in keys(field) {
+            if !deps.contains(&dep) {
+                deps.push(dep);
+            }
+        }
+    }
     let src = join(&dir, "src");
     Ok(Package {
-        name: json.get("name").and_then(|v| v.as_str()).map_or_else(
-            || {
-                if dir.is_empty() {
-                    "root".into()
-                } else {
-                    dir.clone()
-                }
-            },
-            str::to_owned,
-        ),
+        name: json
+            .get("name")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map_or_else(
+                || {
+                    if dir.is_empty() {
+                        "root".into()
+                    } else {
+                        dir.clone()
+                    }
+                },
+                str::to_owned,
+            ),
         src_root: if root.join(&src).is_dir() {
             src
         } else {
@@ -356,5 +366,23 @@ mod tests {
             ]
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn empty_package_name_falls_back_and_deps_are_deduplicated() {
+        let root = tree(
+            "empty-name-dedup",
+            &[
+                (
+                    "package.json",
+                    r#"{"name":"  ","dependencies":{"zod":"^3","chalk":"^5"},"peerDependencies":{"zod":"^3"},"optionalDependencies":{"chalk":"^5"}}"#,
+                ),
+                ("src/index.ts", "export const x = 1\n"),
+            ],
+        );
+        let ws = discover(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(ws.packages[0].name, "root");
+        assert_eq!(ws.packages[0].deps.len(), 2);
     }
 }
