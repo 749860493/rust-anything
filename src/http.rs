@@ -69,21 +69,21 @@ pub(crate) fn is_unknown_route_trap(args: &[String]) -> bool {
 
 /// Whether two `Content-Type` values name the same media type: the type, the subtype and the
 /// parameter names in any letter case, the charset's value too, spaces around `;` and `=` and the
-/// order of the parameters ignored, quotes around a value dropped, and `charset=utf-8` on JSON
-/// the same as no charset (JSON is UTF-8).
+/// order of the parameters ignored, a quoted value read as RFC 9110 reads it (a `;` inside quotes
+/// is part of the value, `\x` is `x`), and `charset=utf-8` on JSON the same as no charset (JSON is UTF-8).
 pub(crate) fn same_media_type(expected: &str, actual: &str) -> bool {
     fn parse(value: &str) -> (String, BTreeMap<String, String>) {
-        let mut parts = value.split(';');
+        let mut parts = split_form_segments(value).into_iter();
         let essence = parts.next().unwrap_or_default().trim().to_ascii_lowercase();
         let mut params = BTreeMap::new();
         for part in parts.map(str::trim).filter(|p| !p.is_empty()) {
             let (name, val) = part.split_once('=').unwrap_or((part, ""));
             let name = name.trim().to_ascii_lowercase();
-            let val = val.trim().trim_matches('"');
+            let val = unquote_http_value(val.trim());
             let val = if name == "charset" {
                 val.to_ascii_lowercase()
             } else {
-                val.to_string()
+                val
             };
             params.insert(name, val);
         }
@@ -94,6 +94,30 @@ pub(crate) fn same_media_type(expected: &str, actual: &str) -> bool {
         (essence, params)
     }
     expected == actual || parse(expected) == parse(actual)
+}
+
+/// A parameter value as RFC 9110 reads it: a quoted string loses its quotes and each
+/// quoted-pair (`\` and any character) stands for that character, so `"a\b"` is `ab` and
+/// `"a\\b"` is `a\b`. Unlike `unquote_form_value` (curl's `-F` rules), no backslash is kept.
+/// A value that is not one whole quoted string is kept as written.
+fn unquote_http_value(s: &str) -> String {
+    let Some(rest) = s.strip_prefix('"') else {
+        return s.to_string();
+    };
+    let mut out = String::with_capacity(rest.len());
+    let mut chars = rest.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                Some(next) => out.push(next),
+                None => return s.to_string(),
+            },
+            '"' if chars.next().is_none() => return out,
+            '"' => return s.to_string(),
+            _ => out.push(c),
+        }
+    }
+    s.to_string()
 }
 
 /// `http` in `rust/app-cases/rust-anything.json`: the app is a server.
@@ -3284,6 +3308,36 @@ mod tests {
         assert!(!same(
             "application/json; charset=latin1",
             "application/json"
+        ));
+        // A `;` or an escaped quote inside a quoted value belongs to the value.
+        assert!(!same(
+            r#"text/plain; profile="a; charset=utf-8""#,
+            r#"text/plain; profile="a"; charset=utf-8"#
+        ));
+        assert!(!same(
+            r#"text/plain; profile="a\"; charset=utf-8""#,
+            r#"text/plain; profile="a\\"; charset=utf-8"#
+        ));
+        assert!(same(
+            r#"text/plain; profile="a\"b"; charset=utf-8"#,
+            r#"text/plain;charset=UTF-8;profile="a\"b""#
+        ));
+        assert!(same(
+            r#"text/plain; profile="a\\b""#,
+            r#"text/plain; profile="a\\b" "#
+        ));
+        // RFC 9110 quoted-pair: `\b` is `b`, `\\` is one backslash.
+        assert!(!same(
+            r#"text/plain; profile="a\b""#,
+            r#"text/plain; profile="a\\b""#
+        ));
+        assert!(same(
+            r#"text/plain; profile="a\b""#,
+            r#"text/plain; profile=ab"#
+        ));
+        assert!(same(
+            r#"text/plain; profile="a\\b""#,
+            r"text/plain; profile=a\b"
         ));
         assert!(is_unknown_route_trap(&["GET".into(), UNKNOWN_ROUTE.into()]));
         assert!(!is_unknown_route_trap(&["GET".into(), "/nope".into()]));
