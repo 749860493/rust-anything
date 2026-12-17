@@ -37,6 +37,28 @@ pub(crate) const SKIP_DIRS: &[&str] = &[
 
 // ---- discovery -------------------------------------------------------------------------------
 
+fn detect_src_root(root: &Path, dir: &str) -> String {
+    for candidate in [
+        "src/main/kotlin",
+        "src/main/java",
+        "src/commonMain/kotlin",
+        "src/jvmMain/kotlin",
+        "src",
+    ] {
+        if root.join(dir).join(candidate).is_dir() {
+            return join(dir, candidate);
+        }
+    }
+    dir.to_string()
+}
+
+fn is_test_source_dir(rel: &str) -> bool {
+    let parts: Vec<&str> = rel.split('/').collect();
+    parts
+        .windows(2)
+        .any(|w| w[0] == "src" && matches!(w[1], "test" | "androidTest" | "commonTest" | "jvmTest"))
+}
+
 pub fn discover(root: &Path) -> Result<Workspace> {
     let mut packages: Vec<Package> = Vec::new();
     let mut files = Vec::new();
@@ -80,23 +102,15 @@ pub fn discover(root: &Path) -> Result<Workspace> {
                 } else {
                     dir.clone()
                 },
-                src_root: if root.join(&dir).join("src/main/kotlin").is_dir() {
-                    join(&dir, "src/main/kotlin")
-                } else if root.join(&dir).join("src/main/java").is_dir() {
-                    join(&dir, "src/main/java")
-                } else {
-                    dir.clone()
-                },
+                src_root: detect_src_root(root, &dir),
                 dir,
                 deps,
                 dev_deps: dev,
                 namespaces: Vec::new(),
             });
         } else if name.ends_with(".kt") {
-            let is_test = rel.contains("src/test/")
-                || rel.contains("src/androidTest/")
-                || name.ends_with("Test.kt")
-                || name.ends_with("Tests.kt");
+            let is_test =
+                is_test_source_dir(&rel) || name.ends_with("Test.kt") || name.ends_with("Tests.kt");
             files.push((
                 rel,
                 if is_test {
@@ -113,13 +127,7 @@ pub fn discover(root: &Path) -> Result<Workspace> {
                 .file_name()
                 .map_or_else(|| "root".into(), |n| n.to_string_lossy().into_owned()),
             dir: String::new(),
-            src_root: if root.join("src/main/kotlin").is_dir() {
-                "src/main/kotlin".into()
-            } else if root.join("src").is_dir() {
-                "src".into()
-            } else {
-                String::new()
-            },
+            src_root: detect_src_root(root, ""),
             deps: Vec::new(),
             dev_deps: Vec::new(),
             namespaces: Vec::new(),
@@ -3855,5 +3863,40 @@ fun global(key: String): String = Env.getenv(key)
         assert_eq!(kind("GreetingTest.kt"), Some(FileKind::Test));
         assert_eq!(kind("GreetingTests.kt"), Some(FileKind::Test));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn kmp_source_roots_and_test_directories_are_detected() {
+        let root = crate::app::temp_dir("kotlin-kmp-discover").unwrap();
+        std::fs::write(root.join("build.gradle.kts"), "").unwrap();
+        std::fs::create_dir_all(root.join("src/commonMain/kotlin/demo")).unwrap();
+        std::fs::create_dir_all(root.join("src/commonMain/kotlin/mysrc/commonTest")).unwrap();
+        std::fs::create_dir_all(root.join("src/commonTest/kotlin/demo")).unwrap();
+        std::fs::create_dir_all(root.join("src/jvmTest/kotlin/demo")).unwrap();
+        std::fs::write(root.join("src/commonMain/kotlin/demo/App.kt"), "fun a() {}").unwrap();
+        std::fs::write(
+            root.join("src/commonMain/kotlin/mysrc/commonTest/Prod.kt"),
+            "fun d() {}",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("src/commonTest/kotlin/demo/Helper.kt"),
+            "fun b() {}",
+        )
+        .unwrap();
+        std::fs::write(root.join("src/jvmTest/kotlin/demo/Spec.kt"), "fun c() {}").unwrap();
+        let ws = discover(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(ws.packages[0].src_root, "src/commonMain/kotlin");
+        let kind = |name: &str| {
+            ws.files
+                .iter()
+                .find(|f| f.path.ends_with(name))
+                .map(|f| f.kind)
+        };
+        assert_eq!(kind("App.kt"), Some(FileKind::Source));
+        assert_eq!(kind("Prod.kt"), Some(FileKind::Source));
+        assert_eq!(kind("Helper.kt"), Some(FileKind::Test));
+        assert_eq!(kind("Spec.kt"), Some(FileKind::Test));
     }
 }
