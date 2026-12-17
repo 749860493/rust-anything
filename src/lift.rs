@@ -1349,7 +1349,10 @@ impl<'a> EscapeScan<'a> {
         let repo_path = self.repo.to_string_lossy().into_owned();
         let mut failures = Vec::new();
         let mut warnings = Vec::new();
-        for (dir, target) in crates {
+        let mut graph = exec::HostGraph::default();
+        // The staged app is first; its Cargo artifacts describe the features
+        // selected for all staged units and transitive path dependencies.
+        for (index, (dir, target)) in crates.iter().enumerate() {
             let before = failures.len();
             let crate_name = dir
                 .file_name()
@@ -1379,7 +1382,7 @@ impl<'a> EscapeScan<'a> {
             }
             let mut spawns = exec::Spawns::new();
             if failures.len() == before {
-                match exec::scan(dir, target) {
+                match graph.scan(dir, target, index == 0) {
                     Ok(found) => spawns = found,
                     Err(error) => failures.push(format!(
                         "{crate_name}: cannot verify process calls with Clippy: {error:#}"
@@ -1455,6 +1458,15 @@ impl<'a> EscapeScan<'a> {
                     )),
                 }
             }
+        }
+        if let Err(error) = graph.check_conditions() {
+            failures.push(error.to_string());
+        }
+        for manifest in graph.unscanned() {
+            failures.push(format!(
+                "cannot verify process calls in unscanned path dependency: {}",
+                manifest.display()
+            ));
         }
         (failures, warnings)
     }
@@ -3098,6 +3110,334 @@ mod tests {
                 "{source}: {failures:?}"
             );
         }
+    }
+
+    #[test]
+    fn workspace_diagnostics_resolve_to_member_sources() {
+        let (root, app) = crate_with(
+            "lift-workspace",
+            r#"fn run() { let _ = std::process::Command::new("git"); }"#,
+            "",
+        );
+        std::fs::write(
+            root.join("rust/Cargo.toml"),
+            "[workspace]\nmembers = [\"app\"]\nresolver = \"2\"\n",
+        )
+        .unwrap();
+        let (failures, warnings) = EscapeScan::new(&root, &[]).scan(&[(&app, app.join("target"))]);
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(failures.is_empty(), "{failures:?}");
+        assert_eq!(warnings.len(), 1);
+        assert!(
+            warnings[0].contains("app/src/lib.rs:1: starts the process `git`"),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn path_dependency_scan_includes_app_features_and_standalone_defaults() {
+        let (root, app) = crate_with(
+            "lift-features",
+            "pub fn run() { helper::run(); }",
+            "helper = { path = \"../helper\", default-features = false, features = [\"external\"] }",
+        );
+        let dep = root.join("rust/helper");
+        std::fs::create_dir_all(dep.join("src")).unwrap();
+        std::fs::write(dep.join("Cargo.toml"), "[package]\nname=\"helper\"\nedition=\"2024\"\n[features]\ndefault=[\"local\"]\nlocal=[]\nexternal=[]\n").unwrap();
+        std::fs::write(
+            dep.join("src/lib.rs"),
+            r#"pub fn run() {
+            #[cfg(all(feature = "external", not(feature = "local")))]
+            let _ = std::process::Command::new("python3");
+            #[cfg(feature = "local")]
+            let _ = std::process::Command::new("git");
+        }"#,
+        )
+        .unwrap();
+        let (failures, warnings) = EscapeScan::new(&root, &[])
+            .scan(&[(&app, app.join("target")), (&dep, dep.join("target"))]);
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(
+            failures.iter().any(|s| s.contains("starts `python3`")),
+            "{failures:?}"
+        );
+        assert!(warnings.iter().any(|s| s.contains("`git`")), "{warnings:?}");
+    }
+
+    #[test]
+    fn clippy_conditions_follow_macro_arguments_across_packages() {
+        for (args, signature, attr) in [
+            ("clippy,", "$p:ident,", "cfg(not($p))"),
+            ("clippy:", "$p:ident :", "cfg(not($p))"),
+            ("clippy::all,", "$p:ident :: $q:ident,", "cfg(not($p))"),
+            ("cfg, clippy,", "$a:ident, $p:ident,", "$a(not($p))"),
+        ] {
+            let (root, app) = crate_with(
+                "lift-cross-cfg",
+                &format!("helper::hide!({args} fn run() {{}});"),
+                "helper = { path = \"../helper\" }",
+            );
+            let dep = root.join("rust/helper");
+            std::fs::create_dir_all(dep.join("src")).unwrap();
+            std::fs::write(
+                dep.join("Cargo.toml"),
+                "[package]\nname=\"helper\"\nedition=\"2024\"\n",
+            )
+            .unwrap();
+            std::fs::write(
+            dep.join("src/lib.rs"),
+            format!("#[macro_export] macro_rules! hide {{ ({signature} $i:item) => {{ #[{attr}] $i }}; }}"),
+        )
+        .unwrap();
+            let (failures, _) = EscapeScan::new(&root, &[])
+                .scan(&[(&app, app.join("target")), (&dep, dep.join("target"))]);
+            std::fs::remove_dir_all(root).unwrap();
+            assert!(
+                failures.iter().any(|s| s.contains("cfg(clippy)")),
+                "{failures:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_macro_repetition_does_not_turn_a_function_call_into_a_cfg_predicate() {
+        let (failures, _) = scan_exec_fixture(
+            r#"
+            macro_rules! m { ($($x:stmt;)*) => { $($x;)* helper(clippy); }; }
+            const clippy: i32 = 1;
+            fn helper(_: i32) {}
+            fn run() { m!(let _ = 0;); }
+        "#,
+        );
+        assert!(failures.is_empty(), "{failures:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn included_expressions_and_macro_builders_keep_literals_without_scanning_docs() {
+        let (root, app) = crate_with(
+            "lift-included-expr",
+            r#"
+            #![doc = include_str!("../README.md")]
+            use std::os::unix::process::CommandExt;
+            use std::process::Command;
+            macro_rules! launch { ($a:expr) => { Command::new("git").arg($a).exec() }; }
+            fn run() { let _ = launch!("status"); let _ = include!("extra.inc"); }
+        "#,
+            "",
+        );
+        std::fs::create_dir_all(app.join("src/bin")).unwrap();
+        std::fs::write(app.join("src/bin/libfoo.rs"), "fn main() {}").unwrap();
+        std::fs::write(app.join("README.md"), "Don't run `cfg(clippy)` here.").unwrap();
+        std::fs::write(app.join("src/extra.inc"), "Command::new(\"hg\").exec()").unwrap();
+        let (failures, warnings) = EscapeScan::new(&root, &[]).scan(&[(&app, app.join("target"))]);
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(
+            failures.is_empty() && warnings.len() == 2,
+            "{failures:?} {warnings:?}"
+        );
+        assert!(warnings.iter().any(|s| s.contains("`git`")));
+        assert!(warnings.iter().any(|s| s.contains("`hg`")));
+    }
+
+    #[test]
+    fn unscanned_app_dependency_blocks_lift() {
+        let (root, app) = crate_with(
+            "lift-missing-helper",
+            "pub fn run() { helper::run(); }",
+            "helper = { path = \"../helper\" }",
+        );
+        let dep = root.join("rust/helper");
+        std::fs::create_dir_all(dep.join("src")).unwrap();
+        std::fs::write(
+            dep.join("Cargo.toml"),
+            "[package]\nname=\"helper\"\nedition=\"2024\"\n",
+        )
+        .unwrap();
+        std::fs::write(dep.join("src/lib.rs"), "pub fn run() {}").unwrap();
+        let (failures, _) = EscapeScan::new(&root, &[]).scan(&[(&app, app.join("target"))]);
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(
+            failures
+                .iter()
+                .any(|s| s.contains("unscanned path dependency") && s.contains("helper")),
+            "{failures:?}"
+        );
+    }
+
+    #[test]
+    fn host_coverage_checks_included_sources_and_macro_conditions() {
+        let (root, app) = crate_with("lift-cfg-include", "include!(\"../extra file.inc\");", "");
+        std::fs::write(
+            app.join("extra file.inc"),
+            "#[cfg(not(clippy))] fn run() { let _ = std::process::Command::new(\"python3\"); }",
+        )
+        .unwrap();
+        let (failures, _) = EscapeScan::new(&root, &[]).scan(&[(&app, app.join("target"))]);
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(
+            failures
+                .iter()
+                .any(|s| s.contains("extra file.inc") && s.contains("cfg(clippy)")),
+            "{failures:?}"
+        );
+        for source in [
+            "#[r#cfg(not(r#clippy))] fn run() {}",
+            "macro_rules! hide { ($a:ident) => { #[$a(not(clippy))] fn run() {} }; } hide!(cfg);",
+            "fn run() { let _ = cfg!(not(clippy)); }",
+            "macro_rules! hide { ($p:ident) => { #[cfg(not($p))] fn run() {} }; } hide!(clippy);",
+        ] {
+            let (failures, _) = scan_exec_fixture(source);
+            assert!(
+                failures.iter().any(|s| s.contains("cfg(clippy)")),
+                "{source}: {failures:?}"
+            );
+        }
+        let (failures, _) = scan_exec_fixture(
+            "#![allow(clippy::all)] macro_rules! hide { ($p:ident) => { #[cfg($p)] fn run() {} }; } hide!(unix);",
+        );
+        assert!(failures.is_empty(), "{failures:?}");
+        let (failures, warnings) = scan_exec_fixture(
+            "\u{feff}#!/usr/bin/env rust-script\n#[allow(clippy::all)] fn run() { let _ = std::process::Command::new(\"git\"); }",
+        );
+        assert!(
+            failures.is_empty() && warnings.len() == 1,
+            "{failures:?} {warnings:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn standard_builders_preserve_command_identity_but_reordered_macro_tokens_do_not() {
+        let (failures, warnings) = scan_exec_fixture(
+            r#"
+            use std::os::unix::process::CommandExt;
+            use std::process::Command;
+            fn run() {
+                let _ = Command::new("git").arg("status").env_clear().exec();
+                let _ = CommandExt::exec(Command::new("hg").args(["status"]));
+            }
+        "#,
+        );
+        assert!(
+            failures.is_empty() && warnings.len() == 2,
+            "{failures:?} {warnings:?}"
+        );
+        let (failures, _) = scan_exec_fixture(
+            r#"
+            use std::os::unix::process::CommandExt;
+            use std::process::Command;
+            macro_rules! hijack {
+                ($c:expr, $ty:ident $sep:tt $ctor:ident ($arg:expr) . $m:ident ()) =>
+                    {{ let _ = $ty $sep $ctor($arg); $c.$m() }};
+            }
+            fn run(c: &mut Command) { let _ = hijack!(c, Command::new("git").exec()); }
+        "#,
+        );
+        assert!(
+            failures.iter().any(|s| s.contains("not a string literal")),
+            "{failures:?}"
+        );
+    }
+
+    #[test]
+    fn clippy_only_configuration_cannot_certify_a_host_build() {
+        let (failures, _) = scan_exec_fixture(
+            r#"#[cfg(not(clippy))]
+            fn run() { let _ = std::process::Command::new("python3"); }"#,
+        );
+        assert!(
+            failures.iter().any(|s| s.contains("cfg(clippy)")),
+            "{failures:?}"
+        );
+        let (failures, _) = scan_exec_fixture(
+            r#"#[cfg_attr(test, allow(clippy::all))]
+            fn run() { let _ = "cfg(not(clippy))"; }"#,
+        );
+        assert!(failures.is_empty(), "{failures:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exec_after_an_extension_method_keeps_the_unknown_program() {
+        let (failures, warnings) = scan_exec_fixture(
+            r#"
+            use std::process::Command;
+            use std::os::unix::process::CommandExt;
+            trait Swap { fn use_other(self, other: Command) -> Command; }
+            impl Swap for Command { fn use_other(self, other: Command) -> Command { other } }
+            fn run(c: Command) { let _ = Command::new("git").use_other(c).exec(); }
+        "#,
+        );
+        assert!(
+            failures.iter().any(|s| s.contains("not a string literal")),
+            "{failures:?}"
+        );
+        assert!(warnings.iter().any(|s| s.contains("`git`")), "{warnings:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn macro_exec_distinguishes_a_direct_constructor_from_a_supplied_command() {
+        let source = r#"
+            use std::os::unix::process::CommandExt;
+            use std::process::Command;
+            macro_rules! run { () => { Command::new("git").exec() }; }
+            fn run() { let _ = run!(); }
+        "#;
+        let (failures, warnings) = scan_exec_fixture(source);
+        assert!(failures.is_empty(), "{failures:?}");
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("`git`"));
+        let (failures, _) = scan_exec_fixture(&format!(
+            r#"{source}
+            macro_rules! replace {{ ($cmd:expr) => {{ $cmd.exec() }}; }}
+            fn replace(c: &mut Command) {{ let _ = replace!(c); }}"#
+        ));
+        assert!(
+            failures.iter().any(|s| s.contains("not a string literal")),
+            "{failures:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn constructor_in_one_target_cannot_explain_exec_in_another() {
+        let (root, app) = crate_with(
+            "lift-target-identity",
+            r#"
+            use std::process::Command;
+            use std::os::unix::process::CommandExt;
+            struct Factory;
+            impl Factory { fn new(_: &str) -> Command { panic!() } }
+            mod shared;
+        "#,
+            "",
+        );
+        std::fs::write(
+            app.join("src/main.rs"),
+            r#"
+            use std::process::Command as Factory;
+            trait CommandExt { fn exec(self); }
+            impl CommandExt for Factory { fn exec(self) {} }
+            mod shared;
+            fn main() {}
+        "#,
+        )
+        .unwrap();
+        std::fs::write(
+            app.join("src/shared.rs"),
+            r#"use super::{Factory, CommandExt};
+            pub fn run() { let _ = Factory::new("git").exec(); }"#,
+        )
+        .unwrap();
+        let (failures, warnings) = EscapeScan::new(&root, &[]).scan(&[(&app, app.join("target"))]);
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(
+            failures.iter().any(|s| s.contains("not a string literal")),
+            "{failures:?}"
+        );
+        assert!(warnings.iter().any(|s| s.contains("`git`")), "{warnings:?}");
     }
 
     #[test]
