@@ -329,7 +329,10 @@ mod tests {
             &[
                 ("package.json", r#"{ "name": "root" }"#),
                 ("packages/broken/package.json", r#"{ "name": "broken", "#),
-                (\n                    "packages/broken/src/index.ts",\n                    "export const broken = true;\n",\n                ),
+                (
+                    "packages/broken/src/index.ts",
+                    "export const broken = true;\n",
+                ),
             ],
         );
 
