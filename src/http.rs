@@ -74,10 +74,10 @@ pub(crate) fn is_unknown_route_trap(args: &[String]) -> bool {
 pub(crate) fn same_media_type(expected: &str, actual: &str) -> bool {
     fn parse(value: &str) -> Option<(String, BTreeMap<String, String>)> {
         let mut parts = split_form_segments(value).into_iter();
-        let essence = parts.next()?.trim().to_ascii_lowercase();
+        let essence = parts.next().unwrap_or_default().trim().to_ascii_lowercase();
         let mut params = BTreeMap::new();
         for part in parts.map(str::trim).filter(|p| !p.is_empty()) {
-            let (name, val) = part.split_once('=')?;
+            let (name, val) = part.split_once('=').unwrap_or((part, ""));
             let name = name.trim().to_ascii_lowercase();
             let val = unquote_http_value(val.trim());
             let val = if name == "charset" {
