@@ -1093,6 +1093,50 @@ fn decode_base64(input: &[u8]) -> Vec<u8> {
     out
 }
 
+const MAX_SMTP_DATA_BYTES: usize = 16 * 1024 * 1024;
+
+enum SmtpDataError {
+    TooLarge,
+    Io(std::io::Error),
+}
+
+fn read_smtp_data(
+    reader: &mut impl BufRead,
+) -> std::result::Result<Option<String>, SmtpDataError> {
+    let mut data = String::new();
+    loop {
+        let remaining = MAX_SMTP_DATA_BYTES.saturating_sub(data.len());
+        // Allow room for dot-stuffing, CRLF, and the normalized newline appended below.
+        // The limited reader also bounds a single unterminated DATA line.
+        let limit = remaining.saturating_add(4) as u64;
+        let mut line = String::new();
+        let read = reader
+            .take(limit)
+            .read_line(&mut line)
+            .map_err(SmtpDataError::Io)?;
+        if read == 0 {
+            return Ok(None);
+        }
+        if read > remaining.saturating_add(3) {
+            return Err(SmtpDataError::TooLarge);
+        }
+        let text = line.trim_end_matches(['\r', '\n']);
+        if text == "." {
+            return Ok(Some(data));
+        }
+        let text = text
+            .strip_prefix('.')
+            .filter(|_| text.starts_with(".."))
+            .unwrap_or(text);
+        let added = text.len().saturating_add(1);
+        if added > remaining {
+            return Err(SmtpDataError::TooLarge);
+        }
+        data.push_str(text);
+        data.push('\n');
+    }
+}
+
 fn serve_smtp(stream: TcpStream, events: &Mutex<Vec<String>>) {
     serve_smtp_mode(stream, events, false);
 }
@@ -1132,23 +1176,14 @@ fn serve_smtp_mode(stream: TcpStream, events: &Mutex<Vec<String>>, raw: bool) {
             if !say("354 End data with <CR><LF>.<CR><LF>") {
                 return;
             }
-            let mut data = String::new();
-            loop {
-                let mut l = String::new();
-                if reader.read_line(&mut l).unwrap_or(0) == 0 {
+            let data = match read_smtp_data(&mut reader) {
+                Ok(Some(data)) => data,
+                Ok(None) | Err(SmtpDataError::Io(_)) => return,
+                Err(SmtpDataError::TooLarge) => {
+                    let _ = say("552 Message size exceeds fixed maximum message size");
                     return;
                 }
-                let t = l.trim_end_matches(['\r', '\n']);
-                if t == "." {
-                    break;
-                }
-                data.push_str(
-                    t.strip_prefix('.')
-                        .filter(|_| t.starts_with(".."))
-                        .unwrap_or(t),
-                );
-                data.push('\n');
-            }
+            };
             let body = if raw {
                 data
             } else {
@@ -1678,6 +1713,26 @@ mod tests {
             String::from_utf8(sinks.take(Path::new("."), Path::new("."))).unwrap(),
             "http POST http://sink/upload\n"
         );
+    }
+
+    #[test]
+    fn smtp_data_accepts_the_configured_limit() {
+        let payload = "a".repeat(MAX_SMTP_DATA_BYTES - 1);
+        let input = format!("{payload}\r\n.\r\n");
+        let data = read_smtp_data(&mut std::io::Cursor::new(input))
+            .expect("a message at the limit is valid")
+            .expect("the DATA terminator is present");
+        assert_eq!(data.len(), MAX_SMTP_DATA_BYTES);
+    }
+
+    #[test]
+    fn smtp_data_rejects_oversized_single_lines_without_unbounded_reads() {
+        let payload = "a".repeat(MAX_SMTP_DATA_BYTES);
+        let input = format!("{payload}\r\n.\r\n");
+        assert!(matches!(
+            read_smtp_data(&mut std::io::Cursor::new(input)),
+            Err(SmtpDataError::TooLarge)
+        ));
     }
 
     #[test]
