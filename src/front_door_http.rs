@@ -610,7 +610,7 @@ pub async fn proxy(State(original): State<Original>, req: Request) -> Response {
                 ) || conn_headers.iter().any(|h| h == name.as_str());
                 if !hop {{
                     response = response.header(name, value);
-                }
+                }}
             }}
             // The body is streamed through, so the journal notes the status the original
             // announced: a body that breaks off later reaches the client under that status too.
