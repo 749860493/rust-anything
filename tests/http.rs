@@ -1684,6 +1684,7 @@ fn a_server_listening_only_on_ipv6_loopback_is_recorded_and_replayed() {
         eprintln!("skipping: this machine has no IPv6 loopback");
         return;
     }
+    let port = common::fixed_port();
     let repo = std::env::temp_dir().join(format!("rust-anything-http-v6-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&repo);
     std::fs::create_dir_all(&repo).unwrap();
@@ -1707,7 +1708,7 @@ fn a_server_listening_only_on_ipv6_loopback_is_recorded_and_replayed() {
         server_args: None,
         fresh: None,
         pace_ms: None,
-        port: None,
+        port: Some(port),
         float_tolerance: None,
         float_files: &[],
         effects: None,
