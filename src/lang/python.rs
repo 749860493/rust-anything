@@ -4885,7 +4885,16 @@ pub fn literal_ints(hint: &str) -> Option<Vec<i64>> {
         let normalized = quoted.trim_matches(['"', '\'']).trim();
         let normalized = normalized.strip_prefix("typing.").unwrap_or(normalized);
         let mut members = split_top(quoted, '|');
+        let mut inner = quoted;
+        while members.len() < 2 {
+            let Some(unquoted) = matching_enclosing_quotes(inner) else {
+                break;
+            };
+            inner = unquoted.trim();
+            members = split_top(inner, '|');
+        }
         if members.len() < 2 {
+            // Quotes that don't pair up (`"int | None`): taken off as before.
             members = split_top(normalized, '|');
         }
         if members.len() > 1 {
@@ -4946,7 +4955,16 @@ fn map_type(hint: &str, assume_typing_names: bool) -> String {
         let quoted = hint.trim();
         let normalized = quoted.trim_matches(|c| c == '"' || c == '\'');
         let mut top = split_top(quoted, '|');
+        let mut inner = quoted;
+        while top.len() < 2 {
+            let Some(unquoted) = matching_enclosing_quotes(inner) else {
+                break;
+            };
+            inner = unquoted.trim();
+            top = split_top(inner, '|');
+        }
         if top.len() < 2 {
+            // Quotes that don't pair up (`"int | None`): taken off as before.
             top = split_top(normalized, '|');
         }
         if top.len() > 1 {
@@ -5066,6 +5084,18 @@ fn wrap(ts: &str) -> String {
     }
 }
 
+/// `text` without one quote pair that encloses all of it, as `"'int' | str"` -> `'int' | str`.
+fn matching_enclosing_quotes(text: &str) -> Option<&str> {
+    if text.len() < 2 {
+        return None;
+    }
+    let quote = text.chars().next()?;
+    if !matches!(quote, '\'' | '"') {
+        return None;
+    }
+    text.strip_prefix(quote)?.strip_suffix(quote)
+}
+
 fn split_top(text: &str, sep: char) -> Vec<String> {
     let mut out = Vec::new();
     let mut depth = 0i32;
@@ -5082,6 +5112,14 @@ fn split_top(text: &str, sep: char) -> Vec<String> {
             } else if c == quoted {
                 quote = None;
             }
+            continue;
+        }
+        // An escaped quote of a forward reference whose outer quotes were taken off
+        // (`'Literal[\'a\'] | None'`) is text, not the start of a string.
+        let escaping = escaped;
+        escaped = c == '\\' && !escaping;
+        if escaping && matches!(c, '\'' | '"') {
+            current.push(c);
             continue;
         }
         if matches!(c, '\'' | '"') {
@@ -6090,6 +6128,16 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
         assert_eq!(to_ts_type(r#""int" | None"#), "int | undefined");
         assert_eq!(to_ts_type("'int' | str"), "int | string");
         assert_eq!(to_ts_type(r#""int | None""#), "int | undefined");
+        assert_eq!(to_ts_type(r#""'int' | str""#), "int | string");
+        assert_eq!(to_ts_type(r#"'"int" | None'"#), "int | undefined");
+        assert_eq!(literal_ints(r#""'Literal[1]' | None""#), Some(vec![1]));
+        assert_eq!(to_ts_type(r#""'int | None'""#), "int | undefined");
+        assert_eq!(literal_ints(r#""'Literal[1] | None'""#), Some(vec![1]));
+        assert_eq!(to_ts_type(r"'Literal[\'a\'] | None'"), r"\'a\' | undefined");
+        assert_eq!(to_ts_type(r#""int | None"#), "int | undefined");
+        assert_eq!(to_ts_type(r"'int \| None'"), r"int \ | undefined");
+        assert_eq!(to_ts_type(r"'list\[int] | None'"), r"list\ | undefined");
+        assert_eq!(literal_ints(r#""Literal[1] | None"#), Some(vec![1]));
         assert_eq!(
             to_ts_type(r#"Annotated["int" | None, "meta"]"#),
             "int | undefined"
