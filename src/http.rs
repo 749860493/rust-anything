@@ -842,7 +842,10 @@ fn transfer_codings(values: &[String]) -> Result<Vec<String>> {
         let bytes = value.as_bytes();
         let mut i = 0;
         loop {
-            while bytes.get(i).is_some_and(|byte| matches!(*byte, b' ' | b'\t')) {
+            while bytes
+                .get(i)
+                .is_some_and(|byte| matches!(*byte, b' ' | b'\t'))
+            {
                 i += 1;
             }
             let start = i;
@@ -853,7 +856,10 @@ fn transfer_codings(values: &[String]) -> Result<Vec<String>> {
             let coding = std::str::from_utf8(&bytes[start..i])?.to_ascii_lowercase();
             let mut has_parameters = false;
             loop {
-                while bytes.get(i).is_some_and(|byte| matches!(*byte, b' ' | b'\t')) {
+                while bytes
+                .get(i)
+                .is_some_and(|byte| matches!(*byte, b' ' | b'\t'))
+            {
                     i += 1;
                 }
                 if bytes.get(i) != Some(&b';') {
@@ -861,7 +867,10 @@ fn transfer_codings(values: &[String]) -> Result<Vec<String>> {
                 }
                 has_parameters = true;
                 i += 1;
-                while bytes.get(i).is_some_and(|byte| matches!(*byte, b' ' | b'\t')) {
+                while bytes
+                .get(i)
+                .is_some_and(|byte| matches!(*byte, b' ' | b'\t'))
+            {
                     i += 1;
                 }
                 let parameter = i;
@@ -869,12 +878,18 @@ fn transfer_codings(values: &[String]) -> Result<Vec<String>> {
                     i += 1;
                 }
                 ensure!(i > parameter, "invalid Transfer-Encoding parameter");
-                while bytes.get(i).is_some_and(|byte| matches!(*byte, b' ' | b'\t')) {
+                while bytes
+                .get(i)
+                .is_some_and(|byte| matches!(*byte, b' ' | b'\t'))
+            {
                     i += 1;
                 }
                 ensure!(bytes.get(i) == Some(&b'='), "invalid Transfer-Encoding parameter");
                 i += 1;
-                while bytes.get(i).is_some_and(|byte| matches!(*byte, b' ' | b'\t')) {
+                while bytes
+                .get(i)
+                .is_some_and(|byte| matches!(*byte, b' ' | b'\t'))
+            {
                     i += 1;
                 }
                 if bytes.get(i) == Some(&b'"') {
@@ -917,7 +932,10 @@ fn transfer_codings(values: &[String]) -> Result<Vec<String>> {
                 "chunked transfer coding cannot have parameters"
             );
             codings.push(coding);
-            while bytes.get(i).is_some_and(|byte| matches!(*byte, b' ' | b'\t')) {
+            while bytes
+                .get(i)
+                .is_some_and(|byte| matches!(*byte, b' ' | b'\t'))
+            {
                 i += 1;
             }
             if i == bytes.len() {
@@ -925,7 +943,10 @@ fn transfer_codings(values: &[String]) -> Result<Vec<String>> {
             }
             ensure!(bytes[i] == b',', "invalid Transfer-Encoding list");
             i += 1;
-            while bytes.get(i).is_some_and(|byte| matches!(*byte, b' ' | b'\t')) {
+            while bytes
+                .get(i)
+                .is_some_and(|byte| matches!(*byte, b' ' | b'\t'))
+            {
                 i += 1;
             }
             ensure!(i < bytes.len(), "empty Transfer-Encoding value");
