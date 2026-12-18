@@ -67,6 +67,20 @@ pub struct Hot {
     /// Keep this decision separate from the measured waiting time.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub profile_separately: bool,
+    /// The most the whole run could speed up if this function took no time at all
+    /// (Amdahl's law), with time spent waiting on child processes left in place. Capped at 100.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ceiling: Option<f64>,
+}
+
+/// `1 / (1 - p)` for the movable share `p` of the run, rounded to 2 decimals and capped at 100.
+pub fn ceiling(total_pct: f64, child_pct: Option<f64>) -> Option<f64> {
+    let p = (total_pct / 100.0) * (1.0 - child_pct.unwrap_or(0.0) / 100.0);
+    if !p.is_finite() || p <= 0.0 {
+        return None;
+    }
+    let x = 1.0 / (1.0 - p.min(0.99));
+    Some(((x * 100.0).round() / 100.0).min(100.0))
 }
 
 impl Hot {
@@ -2492,6 +2506,7 @@ fn report(
                 line,
                 self_ms: a.self_ms,
                 total_ms: a.total_ms,
+                ceiling: ceiling(total_pct, child_pct),
                 total_pct,
                 calls: a.calls,
                 ns_per_call,
@@ -2902,13 +2917,13 @@ pub fn markdown(r: &Report) -> String {
         );
     } else {
         out.push_str(
-            "| Function | File | Total | Self | Calls | Unit |\n\
-             | --- | --- | ---: | ---: | ---: | --- |\n",
+            "| Function | File | Total | Self | Calls | Unit | Ceiling |\n\
+             | --- | --- | ---: | ---: | ---: | --- | ---: |\n",
         );
         for h in r.hot.iter().take(SHOWN) {
             let _ = writeln!(
                 out,
-                "| `{}` | `{}:{}` | {:.0}% ({:.0} ms) | {:.0} ms | {} | {} |",
+                "| `{}` | `{}:{}` | {:.0}% ({:.0} ms) | {:.0} ms | {} | {} | {} |",
                 h.name,
                 h.file,
                 h.line,
@@ -2918,9 +2933,21 @@ pub fn markdown(r: &Report) -> String {
                 h.calls.map_or_else(|| "-".into(), |c| c.to_string()),
                 h.unit
                     .as_deref()
-                    .map_or_else(|| "-".into(), |u| format!("`{u}`"))
+                    .map_or_else(|| "-".into(), |u| format!("`{u}`")),
+                h.ceiling.map_or_else(
+                    || "-".into(),
+                    |c| if c >= 100.0 {
+                        "100x+".into()
+                    } else {
+                        format!("{c:.2}x")
+                    }
+                )
             );
         }
+        out.push_str(
+            "\nCeiling: how much faster the whole run could get if that function took no time at all \
+             (Amdahl's law, child-process waits excluded). A port lands below it, never above.\n",
+        );
     }
     let notes = r.notes();
     if !notes.is_empty() {
@@ -3048,6 +3075,7 @@ mod tests {
             ("step", 4, "numba")
         );
         let hot = |name: &str, line: u32| Hot {
+            ceiling: None,
             name: name.into(),
             file: "sim/physics.py".into(),
             line,
@@ -5038,6 +5066,15 @@ assert not in_stdlib(r"D:\Python\Lib\subprocess.py")
     }
 
     #[test]
+    fn ceiling_follows_amdahl_and_ignores_child_waits() {
+        assert_eq!(ceiling(44.0, None), Some(1.79));
+        assert_eq!(ceiling(50.0, Some(100.0)), None);
+        assert_eq!(ceiling(50.0, Some(50.0)), Some(1.33));
+        assert_eq!(ceiling(0.0, None), None);
+        assert_eq!(ceiling(100.0, None), Some(100.0));
+    }
+
+    #[test]
     fn repo_pct_is_never_negative_zero() {
         let root = Path::new("/nonexistent-rust-anything-repo-pct");
         let cmd = vec!["node".into(), "-e".into(), "1".into()];
@@ -5107,6 +5144,7 @@ assert not in_stdlib(r"D:\Python\Lib\subprocess.py")
     #[test]
     fn markdown_what_to_port_deduplicates_by_function_identity() {
         let hot = |file: &str, name: &str, line, advice: &str| Hot {
+            ceiling: None,
             name: name.into(),
             file: file.into(),
             line,

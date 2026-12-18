@@ -1688,6 +1688,7 @@ mod tests {
 
     fn hot(name: &str, pct: f64, unit: bool, params: &[&str], batch: Option<&str>) -> Hot {
         Hot {
+            ceiling: None,
             name: name.into(),
             file: "app.py".into(),
             line: 1,
