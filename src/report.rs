@@ -69,12 +69,12 @@ fn whole_app(out: &mut String, w: &crate::whole_app::WholeApp) -> std::fmt::Resu
                 .names
                 .iter()
                 .filter(|n| **n != d.name)
-                .map(|n| format!("`{n}`"))
+                .map(|n| format!("`{}`", table_cell(n)))
                 .collect();
             writeln!(
                 out,
                 "| `{}`{} | {} | {} | {} | {} | {} |",
-                d.name,
+                table_cell(&d.name),
                 if others.is_empty() {
                     String::new()
                 } else {
@@ -253,7 +253,7 @@ fn render(out: &mut String, r: &Report, title: &str) -> std::fmt::Result {
                 out,
                 "| {} | `{}` | {} | {} | {} | {} | {} | {} | {} | {} |",
                 i + 1,
-                u.id,
+                table_cell(&u.id),
                 u.status.label(),
                 action,
                 u.loc,
@@ -313,7 +313,7 @@ fn render(out: &mut String, r: &Report, title: &str) -> std::fmt::Result {
                     out,
                     "| {} | `{}` | {} | {} | {} | {} | {} |",
                     u.wave,
-                    u.id,
+                    table_cell(&u.id),
                     status_label(u.status),
                     u.loc,
                     u.readiness,
@@ -333,7 +333,7 @@ fn render(out: &mut String, r: &Report, title: &str) -> std::fmt::Result {
             writeln!(
                 out,
                 "| `{}` | {} | {} | {} | {} |",
-                d.name,
+                table_cell(&d.name),
                 d.used_by,
                 d.crates.unwrap_or("?"),
                 d.fit,
@@ -602,7 +602,7 @@ mod tests {
 
     #[test]
     fn whole_app_entry_paths_keep_their_markdown_table_columns() {
-        use crate::whole_app::{EntryPoint, WholeApp};
+        use crate::whole_app::{Dependency, EntryPoint, WholeApp};
 
         let app = WholeApp {
             shape: "cli",
@@ -612,7 +612,16 @@ mod tests {
                 name: Some("run|`local`".into()),
                 evidence: "package name\nscript|command".into(),
             }],
-            dependencies: Vec::new(),
+            dependencies: vec![Dependency {
+                name: "left|right".into(),
+                names: vec!["left|right".into(), "alias|name".into()],
+                declared: true,
+                used_by: 1,
+                crates: Some("x"),
+                fit: "good",
+                note: "n",
+                tooling: false,
+            }],
             pieces: Vec::new(),
             decisions: Vec::new(),
         };
@@ -622,6 +631,10 @@ mod tests {
             output.contains(
                 r"| `` run\|`local` ``: `` src/tasks\|`local.js `` | cli | package name script\|command |"
             ),
+            "{output}"
+        );
+        assert!(
+            output.contains(r"| `left\|right` (also `alias\|name`) | yes | 1 | x | good | n |"),
             "{output}"
         );
     }
@@ -637,6 +650,29 @@ mod tests {
 
     /// `## Start here` when nothing can be bridged: one kept unit is named in the singular, two in
     /// the plural, as `map`'s "1 of these units has" already is (#1839).
+    #[test]
+    fn a_unit_id_with_a_pipe_keeps_its_markdown_table_columns() {
+        let root = crate::app::temp_dir("report-pipe-id").unwrap();
+        std::fs::write(
+            root.join("a|b.ts"),
+            "export function f(x: number): number { return x + 1; }\n",
+        )
+        .unwrap();
+        let report = crate::analyze::analyze_lang(&root, Lang::Ts).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        let plan = markdown(&report, "pipe");
+        let row = plan
+            .lines()
+            .find(|l| l.contains("a\\|b.ts"))
+            .unwrap_or_else(|| panic!("no escaped row in {plan}"));
+        assert!(row.contains("`a\\|b.ts`"), "{row}");
+        assert_eq!(
+            row.matches('|').count() - row.matches("\\|").count(),
+            11,
+            "{row}"
+        );
+    }
+
     #[test]
     fn start_here_names_a_single_kept_unit_in_the_singular() {
         // A function that takes a function is the reason `bridge` keeps every export of a unit.
