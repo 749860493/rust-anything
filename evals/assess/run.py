@@ -61,7 +61,9 @@ def port(args, case, fn, model, repeat, ledger):
     if ws.exists():
         shutil.rmtree(ws)
     shutil.copytree((HERE / case["source"]).resolve(), ws)
-    shutil.copy(HERE / case["workload_file"], ws / Path(case["workload_file"]).name)
+    dest = ws / case.get("workload_dest", Path(case["workload_file"]).name)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(HERE / case["workload_file"], dest)
     env = dict(os.environ, ASSESS_LEDGER=str(ledger), ASSESS_RUN=run, ASSESS_MODEL=model, ASSESS_SOURCE=str(ws))
     cmd = [args.rust_anything, "go", "--json", "--lang", case["lang"], "--function", fn,
            "--rounds", str(args.rounds), "--agent", str(HERE / "agent.sh"), "--", *case["workload"]]
@@ -102,7 +104,7 @@ def main():
 
     plan = [(c, f, m.strip(), r) for c, f in units(args.manifest)
             for m in args.models.split(",") for r in range(1, args.repeats + 1)
-            if not args.only or f"{c['name']}:{f}".startswith(args.only)]
+            if not args.only or f"{c['name']}:{f}".startswith(tuple(args.only.split(",")))]
     if args.dry_run:
         for c, f, m, r in plan:
             print(f"{c['name']}:{f} model={m} repeat={r}")
