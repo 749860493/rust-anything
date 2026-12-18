@@ -929,7 +929,7 @@ fn ship_adapter_guard(
 fn index_cjs(name: &str, fallback: Option<&str>) -> String {
     let no_build = |extra: &str| {
         format!(
-            "throw new Error(\n      `{name} has no Rust build for ${{key}}{extra} (built for: ${{supported.join(', ')}})` +\n        (errors.length ? `:\n${{errors.join('\n')}}` : '')\n    )"
+            "throw new Error(\n      `{name} has no Rust build for ${{key}}{extra} (built for: ${{supported.join(', ')}})` +\n        (errors.length ? `:\\n${{errors.join('\\n')}}` : '')\n    )"
         )
     };
     let otherwise = match fallback {
