@@ -1095,6 +1095,7 @@ fn decode_base64(input: &[u8]) -> Vec<u8> {
 
 const MAX_SMTP_DATA_BYTES: usize = 16 * 1024 * 1024;
 
+#[derive(Debug)]
 enum SmtpDataError {
     TooLarge,
     Io,
