@@ -341,7 +341,7 @@ fn verdict_failed(name: &str, value: &Value) -> Option<bool> {
         "app_drift" => value["drifted"] == true,
         "go" => matches!(
             value["stage"].as_str(),
-            Some("mismatch" | "gate_failed" | "slower" | "thin")
+            Some("mismatch" | "gate_failed" | "slower" | "thin" | "setup")
         ),
         _ => return None,
     })
@@ -2848,6 +2848,7 @@ mod tests {
             ("app_drift", json!({ "drifted": true })),
             ("go", json!({ "stage": "gate_failed" })),
             ("go", json!({ "stage": "thin" })),
+            ("go", json!({ "stage": "setup" })),
         ] {
             let res = tool_result(tool, value);
             assert_eq!(res["isError"], true, "{tool}: {res}");
