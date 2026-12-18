@@ -1431,8 +1431,9 @@ fn known_diffs_stop(
         ("are", "known differences")
     };
     let krate = crate::app::cli_path(crate_dir);
+    let cases = crate::report::count(total, "case");
     format!(
-        "{accepted} of {total} cases {are} accepted as {a_known} ({}{batch_note}), not matches: \
+        "{accepted} of {cases} {are} accepted as {a_known} ({}{batch_note}), not matches: \
          `go` does not switch a unit on over them. Make the port match, or read the entries and \
          run `rust-anything gate {krate} --accept-known-diffs {accept}` and \
          `rust-anything enable {krate}` yourself. Do not create or edit {}.",
@@ -1443,6 +1444,7 @@ fn known_diffs_stop(
 
 /// The diff's own line: accepted cases are counted apart from the cases that match.
 fn diff_line(diff: &crate::harness::DiffOutcome) -> String {
+    let matches = if diff.total == 1 { "matches" } else { "match" };
     if diff.accepted > 0 {
         let known = if diff.accepted == 1 {
             "a known difference"
@@ -1450,14 +1452,18 @@ fn diff_line(diff: &crate::harness::DiffOutcome) -> String {
             "known differences"
         };
         format!(
-            "diff: {}/{} cases match exactly, {} accepted as {known} ({})",
+            "diff: {}/{} {matches} exactly, {} accepted as {known} ({})",
             diff.passed - diff.accepted.min(diff.passed),
-            diff.total,
+            crate::report::count(diff.total, "case"),
             diff.accepted,
             crate::recording::KNOWN_DIFFS
         )
     } else {
-        format!("diff: {}/{} cases match", diff.passed, diff.total)
+        format!(
+            "diff: {}/{} {matches}",
+            diff.passed,
+            crate::report::count(diff.total, "case")
+        )
     }
 }
 
@@ -1488,9 +1494,14 @@ fn differences(diff: &crate::harness::DiffOutcome) -> String {
         return batch_notes.join("\n");
     }
     let head = format!(
-        "{} of {} recorded cases differ{}.",
+        "{} of {}{}{}.",
         diff.total - diff.passed,
-        diff.total,
+        crate::report::count(diff.total, "recorded case"),
+        if diff.total == 1 {
+            " differs"
+        } else {
+            " differ"
+        },
         if diff.missing.is_empty() {
             String::new()
         } else {
@@ -2269,6 +2280,45 @@ mod tests {
         );
         diff.accepted = 0;
         assert_eq!(diff_line(&diff), "diff: 13/13 cases match");
+    }
+
+    #[test]
+    fn one_case_diff_messages_read_singular() {
+        let passing = crate::harness::DiffOutcome {
+            total: 1,
+            passed: 1,
+            ..crate::harness::DiffOutcome::default()
+        };
+        assert_eq!(diff_line(&passing), "diff: 1/1 case matches");
+
+        let accepted = crate::harness::DiffOutcome {
+            total: 1,
+            passed: 1,
+            accepted: 1,
+            ..crate::harness::DiffOutcome::default()
+        };
+        assert_eq!(
+            diff_line(&accepted),
+            "diff: 0/1 case matches exactly, 1 accepted as a known difference (known-diffs.jsonl)"
+        );
+
+        let failing = crate::harness::DiffOutcome {
+            total: 1,
+            passed: 0,
+            failed: 1,
+            mismatches: vec![
+                serde_json::json!({ "fn": "f", "args": [], "expected": 1, "actual": 2 }),
+            ],
+            ..crate::harness::DiffOutcome::default()
+        };
+        let text = differences(&failing);
+        assert!(text.starts_with("1 of 1 recorded case differs."), "{text}");
+
+        let stop = known_diffs_stop(1, 1, "", 1, Path::new("rust/score-rs"));
+        assert!(
+            stop.starts_with("1 of 1 case is accepted as a known difference ("),
+            "{stop}"
+        );
     }
 
     #[test]
