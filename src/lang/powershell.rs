@@ -1160,6 +1160,8 @@ fn function_fn(path: &str, node: Node, source: &str) -> Option<ExportedFn> {
             if v.starts_with("${") && v.ends_with('}') {
                 v.remove(1);
                 v.pop();
+            } else if v.starts_with('@') {
+                v.replace_range(..1, "$");
             }
             if v == "$input" {
                 pipeline_input = true;
@@ -1532,9 +1534,16 @@ mod tests {
              function Test-Braced { param([Nullable[int]]$Value) ${PSBoundParameters}.ContainsKey('Value') }\n\
              function Test-Copy { param([Nullable[int]]$Value) $PSBoundParametersCopy.ContainsKey('Value') }\n\
              function Test-Braced-Copy { param([Nullable[int]]$Value) ${PSBoundParametersX}.ContainsKey('Value') }\n\
-             function Test-Args { ${args} }",
+             function Test-Args { ${args} }\n\
+             function Test-Splat { param([Nullable[int]]$Value) Forward @PSBoundParameters }\n\
+             function Test-Args-Splat { Forward @args }",
         );
-        for name in ["Test-Unbraced", "Test-Braced"] {
+        for name in [
+            "Test-Unbraced",
+            "Test-Braced",
+            "Test-Splat",
+            "Test-Args-Splat",
+        ] {
             assert_eq!(
                 find(&fns, name).blocker.as_deref(),
                 Some("reads `$PSCmdlet`, `$args` or `$PSBoundParameters`"),
