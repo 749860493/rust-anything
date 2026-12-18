@@ -100,11 +100,13 @@ pub fn discover(root: &Path) -> Result<Workspace> {
         }
     }
 
-    let mut packages: Vec<Package> = manifests
-        .iter()
-        .filter_map(|rel| read_package(root, rel).ok())
-        .collect();
-    if !packages.iter().any(|p| p.dir.is_empty()) {
+    let mut packages = Vec::new();
+    for rel in &manifests {
+        if let Some(package) = read_package(root, rel)? {
+            packages.push(package);
+        }
+    }
+    if !packages.iter().any(|p: &Package| p.dir.is_empty()) {
         let name = root
             .canonical()
             .ok()
@@ -168,11 +170,16 @@ fn classify(rel: &str) -> Option<FileKind> {
     }
 }
 
-fn read_package(root: &Path, rel: &str) -> Result<Package> {
+/// Read a package manifest. An EJS template is not a workspace manifest until rendered;
+/// other read or parse failures must not silently remove a package from discovery.
+fn read_package(root: &Path, rel: &str) -> Result<Option<Package>> {
     let text = std::fs::read_to_string(root.join(rel)).with_context(|| format!("reading {rel}"))?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    let json: serde_json::Value =
-        serde_json::from_str(text).with_context(|| format!("parsing {rel}"))?;
+    let json: serde_json::Value = match serde_json::from_str(text) {
+        Ok(json) => json,
+        Err(_) if text.contains("<%") && text.contains("%>") => return Ok(None),
+        Err(error) => return Err(error).with_context(|| format!("parsing {rel}")),
+    };
     let dir = rel
         .strip_suffix("package.json")
         .unwrap_or("")
@@ -194,7 +201,7 @@ fn read_package(root: &Path, rel: &str) -> Result<Package> {
         }
     }
     let src = join(&dir, "src");
-    Ok(Package {
+    Ok(Some(Package {
         name: json
             .get("name")
             .and_then(|v| v.as_str())
@@ -219,7 +226,7 @@ fn read_package(root: &Path, rel: &str) -> Result<Package> {
         deps,
         dev_deps: keys("devDependencies"),
         namespaces: Vec::new(),
-    })
+    }))
 }
 
 /// The package whose folder is the longest prefix of `path`.
@@ -302,7 +309,7 @@ mod tests {
         )
         .unwrap();
 
-        let pkg = read_package(&root, "package.json").unwrap();
+        let pkg = read_package(&root, "package.json").unwrap().unwrap();
         assert_eq!(pkg.name, "demo");
         let ws = discover(&root).unwrap();
         assert_eq!(ws.packages.len(), 1);
@@ -332,7 +339,7 @@ mod tests {
         let root = tree(
             "template",
             &[
-                ("package.json", r#"{"name":"a"}"#),
+                ("package.json", r#"{ "name": "a" }"#),
                 ("src/index.ts", "export const f = (a: number) => a + 1\n"),
                 (
                     "templates/app/package.json",
@@ -347,6 +354,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn malformed_nested_package_manifest_is_reported() {
+        let root = tree(
+            "malformed-nested-manifest",
+            &[
+                ("package.json", r#"{ "name": "root" }"#),
+                ("packages/broken/package.json", r#"{ "name": "broken", "#),
+                (
+                    "packages/broken/src/index.ts",
+                    "export const broken = true;\n",
+                ),
+            ],
+        );
+
+        let error = discover(&root).unwrap_err().to_string();
+        assert!(error.contains("parsing packages/broken/package.json"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[cfg(unix)]
     #[test]
     fn an_unreadable_folder_does_not_stop_the_walk() {
@@ -354,7 +380,7 @@ mod tests {
         let root = tree(
             "unreadable",
             &[
-                ("package.json", r#"{"name":"b"}"#),
+                ("package.json", r#"{ "name": "b" }"#),
                 ("src/index.ts", "export const f = (a: number) => a + 1\n"),
                 ("secret/x.ts", "export const g = 1\n"),
             ],
@@ -376,13 +402,13 @@ mod tests {
         let root = tree(
             "nested-build",
             &[
-                ("package.json", r#"{"name":"cli"}"#),
+                ("package.json", r#"{ "name": "cli" }"#),
                 ("src/commands/build/index.ts", "export const b = 1\n"),
                 ("src/commands/serve/index.ts", "export const s = 1\n"),
                 ("src/out/index.ts", "export const o = 1\n"),
                 ("build/index.js", "exports.b = 1\n"),
                 ("dist/index.js", "exports.d = 1\n"),
-                ("packages/x/package.json", r#"{"name":"x"}"#),
+                ("packages/x/package.json", r#"{ "name": "x" }"#),
                 ("packages/x/dist/index.js", "exports.d = 1\n"),
                 ("packages/x/lib/index.ts", "export const x = 1\n"),
                 ("src/node_modules/y/index.js", "exports.y = 1\n"),
@@ -408,7 +434,7 @@ mod tests {
             &[
                 (
                     "package.json",
-                    r#"{"name":"  ","dependencies":{"zod":"^3","chalk":"^5"},"peerDependencies":{"zod":"^3"},"optionalDependencies":{"chalk":"^5"}}"#,
+                    r#"{ "name": "  ", "dependencies": { "zod": "^3", "chalk": "^5" }, "peerDependencies": { "zod": "^3" }, "optionalDependencies": { "chalk": "^5" } }"#,
                 ),
                 ("src/index.ts", "export const x = 1\n"),
             ],
