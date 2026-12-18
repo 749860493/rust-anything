@@ -13,7 +13,6 @@
 <a href="https://www.npmjs.com/package/rust-anything"><img src="https://img.shields.io/npm/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=npm" alt="npm 버전"></a>
 <a href="#프로젝트-활동"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="GitHub 스타"></a>
 <a href="#라이선스"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat&colorA=111111&colorB=b34a1a" alt="MIT 라이선스"></a>
-<a href="https://rustanything.ai/"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Frustanything.ai%2Fbadge-downloads.json&style=flat" alt="crates.io와 npm 합계 다운로드 수"></a>
 </p>
 
 Rust Anything은 프로그램이 하는 일을 기록하고, 같은 입력을 Rust에 대고 재생한 뒤, 둘이 어디서 다른지 보여 줍니다. 코딩 에이전트가 있든 없든 로컬에서 실행하세요. 계정도 텔레메트리도 없습니다.

@@ -13,7 +13,6 @@
 <a href="https://www.npmjs.com/package/rust-anything"><img src="https://img.shields.io/npm/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=npm" alt="npm のバージョン"></a>
 <a href="#プロジェクトの動き"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="GitHub のスター"></a>
 <a href="#ライセンス"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat&colorA=111111&colorB=b34a1a" alt="MIT ライセンス"></a>
-<a href="https://rustanything.ai/"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Frustanything.ai%2Fbadge-downloads.json&style=flat" alt="crates.io と npm の合計ダウンロード数"></a>
 </p>
 
 Rust Anything は、プログラムの動作を記録し、同じ入力を Rust 側で再生して、両者が食い違う箇所を示します。コーディングエージェントの有無にかかわらず、ローカルで実行できます。アカウントもテレメトリもありません。

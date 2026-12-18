@@ -13,7 +13,6 @@
 <a href="https://www.npmjs.com/package/rust-anything"><img src="https://img.shields.io/npm/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=npm" alt="npm version"></a>
 <a href="#hoạt-động-của-dự-án"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="GitHub stars"></a>
 <a href="#giấy-phép"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat&colorA=111111&colorB=b34a1a" alt="MIT license"></a>
-<a href="https://rustanything.ai/"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Frustanything.ai%2Fbadge-downloads.json&style=flat" alt="Total downloads, crates.io and npm"></a>
 </p>
 
 Rust Anything ghi lại những gì một chương trình làm, phát lại cùng các đầu vào đó trên Rust và cho bạn thấy hai bên khác nhau ở đâu. Chạy cục bộ, có hoặc không có coding agent. Không cần tài khoản, không có telemetry.

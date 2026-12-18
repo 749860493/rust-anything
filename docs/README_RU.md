@@ -13,7 +13,6 @@
 <a href="https://www.npmjs.com/package/rust-anything"><img src="https://img.shields.io/npm/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=npm" alt="Версия на npm"></a>
 <a href="#активность-проекта"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="Звёзды на GitHub"></a>
 <a href="#лицензия"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat&colorA=111111&colorB=b34a1a" alt="Лицензия MIT"></a>
-<a href="https://rustanything.ai/"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Frustanything.ai%2Fbadge-downloads.json&style=flat" alt="Всего загрузок, crates.io и npm"></a>
 </p>
 
 Rust Anything записывает, что делает программа, воспроизводит те же входные данные на Rust и показывает, где они расходятся. Запускайте его локально, с агентом для программирования или без него. Без аккаунта и телеметрии.

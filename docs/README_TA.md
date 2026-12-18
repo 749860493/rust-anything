@@ -13,7 +13,6 @@
 <a href="https://www.npmjs.com/package/rust-anything"><img src="https://img.shields.io/npm/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=npm" alt="npm version"></a>
 <a href="#project-activity"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="GitHub stars"></a>
 <a href="#license"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat&colorA=111111&colorB=b34a1a" alt="MIT license"></a>
-<a href="https://rustanything.ai/"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Frustanything.ai%2Fbadge-downloads.json&style=flat" alt="மொத்த downloads, crates.io மற்றும் npm"></a>
 </p>
 
 Rust Anything ஒரு program என்ன செய்யுதுன்னு record பண்ணி, அதே inputs-ஐ Rust மேல replay பண்ணி, ரெண்டும் எங்க வேறுபடுதுன்னு காட்டும். Coding agent-ஓடவோ இல்லாமலோ local-ஆ run பண்ணுங்க. Account-உம் இல்ல, telemetry-உம் இல்ல.

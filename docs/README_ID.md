@@ -13,7 +13,6 @@
 <a href="https://www.npmjs.com/package/rust-anything"><img src="https://img.shields.io/npm/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=npm" alt="Versi npm"></a>
 <a href="#aktivitas-proyek"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="Bintang GitHub"></a>
 <a href="#lisensi"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat&colorA=111111&colorB=b34a1a" alt="Lisensi MIT"></a>
-<a href="https://rustanything.ai/"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Frustanything.ai%2Fbadge-downloads.json&style=flat" alt="Total unduhan, crates.io dan npm"></a>
 </p>
 
 Rust Anything merekam apa yang dilakukan sebuah program, memutar ulang input yang sama terhadap Rust, dan menunjukkan di mana keduanya berbeda. Jalankan secara lokal, dengan atau tanpa coding agent. Tanpa akun dan tanpa telemetri.

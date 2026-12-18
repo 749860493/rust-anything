@@ -13,7 +13,6 @@
 <a href="https://www.npmjs.com/package/rust-anything"><img src="https://img.shields.io/npm/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=npm" alt="npm нұсқасы"></a>
 <a href="#жоба-белсенділігі"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="GitHub жұлдыздары"></a>
 <a href="#лицензия"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat&colorA=111111&colorB=b34a1a" alt="MIT лицензиясы"></a>
-<a href="https://rustanything.ai/"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Frustanything.ai%2Fbadge-downloads.json&style=flat" alt="Жалпы жүктеп алулар, crates.io және npm"></a>
 </p>
 
 Rust Anything бағдарламаның не істейтінін жазып алады, сол кіріс деректерін Rust-қа қарсы қайта ойнатады және екеуі қай жерде ерекшеленетінін көрсетеді. Оны кодтау агентімен немесе агентсіз жергілікті түрде іске қосыңыз. Тіркелгі де, телеметрия да жоқ.
