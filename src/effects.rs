@@ -1237,7 +1237,13 @@ mod tests {
             line.trim_end().to_string()
         }
 
-        for command in ["EHLO-invalid", "HELOinvalid", "AUTHENTICATE PLAIN", "STARTTLS-now", "NOOP"] {
+        for command in [
+            "EHLO-invalid",
+            "HELOinvalid",
+            "AUTHENTICATE PLAIN",
+            "STARTTLS-now",
+            "NOOP",
+        ] {
             assert_eq!(
                 response(command),
                 "500 5.5.1 Command unrecognized",
