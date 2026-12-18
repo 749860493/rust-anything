@@ -143,8 +143,8 @@ fn load_inner(
             } else {
                 resolve_package_config(root, dir, parent)
             };
-            if let Some(parent) = target
-                .and_then(|target| load_inner(root, &target, depth + 1, visited, active))
+            if let Some(parent) =
+                target.and_then(|target| load_inner(root, &target, depth + 1, visited, active))
             {
                 config.overlay(parent);
             }
@@ -207,7 +207,11 @@ fn resolve_package_config(root: &Path, dir: &str, specifier: &str) -> Option<Str
         return None;
     }
     let parts: Vec<&str> = specifier.split('/').collect();
-    let package_len = if parts.first()?.starts_with('@') { 2 } else { 1 };
+    let package_len = if parts.first()?.starts_with('@') {
+        2
+    } else {
+        1
+    };
     if parts.len() < package_len || parts[..package_len].iter().any(|part| part.is_empty()) {
         return None;
     }
@@ -424,10 +428,7 @@ mod tests {
 
         let aliases = PathAliases::nearest(&root, "");
         std::fs::remove_dir_all(root).unwrap();
-        assert_eq!(
-            aliases.candidates("@shared/date"),
-            ["configs/src/date"]
-        );
+        assert_eq!(aliases.candidates("@shared/date"), ["configs/src/date"]);
     }
 
     #[cfg(unix)]
@@ -468,11 +469,7 @@ mod tests {
     fn resolves_package_root_using_package_json_tsconfig_field() {
         let root = crate::app::temp_dir("package-tsconfig-field").unwrap();
         std::fs::create_dir_all(root.join("node_modules/shared-config/config")).unwrap();
-        std::fs::write(
-            root.join("tsconfig.json"),
-            r#"{"extends":"shared-config"}"#,
-        )
-        .unwrap();
+        std::fs::write(root.join("tsconfig.json"), r#"{"extends":"shared-config"}"#).unwrap();
         std::fs::write(
             root.join("node_modules/shared-config/package.json"),
             r#"{"name":"shared-config","tsconfig":"config/base.json"}"#,
@@ -519,8 +516,11 @@ mod tests {
     #[test]
     fn package_extends_cannot_escape_project_root() {
         let root = crate::app::temp_dir("package-tsconfig-boundary").unwrap();
-        std::fs::write(root.join("tsconfig.json"), r#"{"extends":"../../outside-config"}"#)
-            .unwrap();
+        std::fs::write(
+            root.join("tsconfig.json"),
+            r#"{"extends":"../../outside-config"}"#,
+        )
+        .unwrap();
         let aliases = PathAliases::nearest(&root, "");
         std::fs::remove_dir_all(root).unwrap();
         assert!(aliases.entries.is_empty());
