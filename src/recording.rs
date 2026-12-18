@@ -184,9 +184,12 @@ fn node_reports(dir: &Path) -> Result<Vec<Value>> {
         let entry = entry
             .with_context(|| format!("listing Node.js coverage directory {}", dir.display()))?;
         let path = entry.path();
-        if !entry.file_type()?.is_file()
-            || !path.extension().is_some_and(|extension| extension == "json")
-        {
+        if !path.extension().is_some_and(|extension| extension == "json") {
+            continue;
+        }
+        let metadata = std::fs::metadata(&path)
+            .with_context(|| format!("inspecting Node.js coverage report {}", path.display()))?;
+        if !metadata.is_file() {
             continue;
         }
         reports.push(read_report(&path)?);
