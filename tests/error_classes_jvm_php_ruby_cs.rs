@@ -1160,6 +1160,7 @@ else:
 }
 
 
+
 #[test]
 fn php_diff_stops_a_port_that_never_returns_on_a_case() {
     if !common::have("php") {
@@ -1169,14 +1170,14 @@ fn php_diff_stops_a_port_that_never_returns_on_a_case() {
         "php-diff-timeout",
         &[(
             "unit.php",
-            "<?php\\nfunction spin(int $n): int { return $n; }\\n",
+            "<?php\nfunction spin(int $n): int { return $n; }\n",
         )],
     );
     let dir = bridged(&root, "unit.php", None, "php-diff-timeout-rs", false);
     port_with(&dir, "loop { std::hint::spin_loop(); }");
 
     let inputs = dir.join("inputs.jsonl");
-    std::fs::write(&inputs, "{\\\"fn\\\":\\\"spin\\\",\\\"args\\\":[1]}\\n").unwrap();
+    std::fs::write(&inputs, "{\"fn\":\"spin\",\"args\":[1]}\n").unwrap();
     let recorded = common::cli()
         .arg("record")
         .arg(&dir)
@@ -1193,7 +1194,7 @@ fn php_diff_stops_a_port_that_never_returns_on_a_case() {
         .output()
         .unwrap();
     let message = format!(
-        "{}\\n{}",
+        "{}\n{}",
         String::from_utf8_lossy(&diff.stdout),
         String::from_utf8_lossy(&diff.stderr)
     );
@@ -1202,10 +1203,10 @@ fn php_diff_stops_a_port_that_never_returns_on_a_case() {
     assert!(!diff.status.success(), "diff unexpectedly passed");
     assert!(
         message.contains("case 1 of cases.jsonl") && message.contains("spin"),
-        "timeout did not identify the stuck PHP case:\\n{message}"
+        "timeout did not identify the stuck PHP case:\n{message}"
     );
     assert!(
         message.contains("RUST_ANYTHING_CASE_TIMEOUT"),
-        "timeout did not explain how to change the limit:\\n{message}"
+        "timeout did not explain how to change the limit:\n{message}"
     );
 }
