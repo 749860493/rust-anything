@@ -737,8 +737,19 @@ fn only_tested(set: Node) -> bool {
 
 /// Parses a Python file; `None` only when the grammar cannot be loaded.
 pub fn parse(source: &str) -> Option<tree_sitter::Tree> {
+    #[cfg(test)]
+    if source.contains(COUNTED_PARSE) {
+        COUNTED_PARSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
     syntax::parse(&language(), source)
 }
+
+#[cfg(test)]
+pub(crate) const COUNTED_PARSE: &str = "# count the parses of this file";
+
+#[cfg(test)]
+pub(crate) static COUNTED_PARSES: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 
 pub fn scan(source: &str) -> FileFacts {
     scan_in(source, parse(source).as_ref())

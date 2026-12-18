@@ -516,7 +516,9 @@ fn analyze_inner(
         Lang::Ts => discover::discover(root)?,
         _ => crate::lang::discover(lang, root)?,
     };
-    let scan_file = |file: &discover::SourceFile| -> Option<(FileFacts, bool)> {
+    let exports_early =
+        lang == Lang::Python && scope.packages.is_empty() && scope.include.is_empty();
+    let scan_file = |file: &discover::SourceFile| -> Option<(FileFacts, bool, Option<Exports>)> {
         // Go requires UTF-8. Parsing a transcoded or lossy source here can
         // report a different file from the one the package pass will read.
         let (text, lossy) = if lang == Lang::Go && file.kind == FileKind::Source {
@@ -531,10 +533,14 @@ fn analyze_inner(
                     .imports
                     .extend(crate::lang::scan(lang, &header.0, &header.1).imports);
             }
-            return Some((facts, lossy));
+            return Some((facts, lossy, None));
+        }
+        if exports_early && file.kind != FileKind::Test {
+            let (facts, exports) = crate::lang::scan_python_with_exports(&file.path, &text);
+            return Some((facts, lossy, Some(exports)));
         }
         if lang != Lang::Ts {
-            return Some((crate::lang::scan(lang, &file.path, &text), lossy));
+            return Some((crate::lang::scan(lang, &file.path, &text), lossy, None));
         }
         let code = crate::ts::script_of(&file.path, &text);
         let is_sfc = [".vue", ".svelte", ".astro"]
@@ -546,7 +552,7 @@ fn analyze_inner(
         } else {
             scan::scan(parse_as, &code)
         };
-        Some((facts, lossy))
+        Some((facts, lossy, None))
     };
     let biggest = ws
         .files
@@ -561,7 +567,15 @@ fn analyze_inner(
     let mut not_utf8 = Vec::<String>::new();
     let mut unreadable_go = Vec::new();
     let mut facts: Vec<Option<FileFacts>> = Vec::with_capacity(scanned.len());
+    let mut exports = Vec::with_capacity(if exports_early { scanned.len() } else { 0 });
     for (file, scan) in ws.files.iter().zip(scanned) {
+        let (scan, early) = match scan {
+            Some((f, lossy, e)) => (Some((f, lossy)), e),
+            None => (None, None),
+        };
+        if exports_early {
+            exports.push(early);
+        }
         if lang == Lang::Go && scan.is_none() && file.kind == FileKind::Source {
             facts.push(Some(FileFacts {
                 parse_errors: 1,
@@ -644,7 +658,16 @@ fn analyze_inner(
             detected.name()
         );
     }
-    check_bridgeable(root, &ws, &facts, &mut report, lang, seam_input, &mut steps);
+    check_bridgeable(
+        root,
+        &ws,
+        &facts,
+        exports,
+        &mut report,
+        lang,
+        seam_input,
+        &mut steps,
+    );
     if lang == Lang::Go {
         // The package pass insists on UTF-8. Include its strict read failures
         // alongside the initial scan, once per path even for scoped siblings.
@@ -768,6 +791,11 @@ fn own_header(root: &Path, unit: &str) -> Option<(String, String)> {
         .find_map(|h| Some((h.clone(), std::fs::read_to_string(root.join(&h)).ok()?)))
 }
 
+type Exports = (
+    Vec<crate::ts::exports::ExportedFn>,
+    Vec<crate::ts::exports::ExportedClass>,
+);
+
 /// An export `bridge` keeps in the original, and why.
 struct Kept {
     name: String,
@@ -781,10 +809,12 @@ struct Kept {
 /// Counts each unit's exports that can cross a bridge, with the rules `bridge` applies. A unit
 /// whose exports are all JS-shaped (plugin objects, callbacks) cannot be ported without an API
 /// change: it is marked `caution` and left out of `start_here`.
+#[allow(clippy::too_many_arguments)]
 fn check_bridgeable(
     root: &Path,
     workspace: &discover::Workspace,
     facts: &[Option<FileFacts>],
+    mut early_exports: Vec<Option<Exports>>,
     report: &mut Report,
     lang: Lang,
     seam_input: Option<seam::Input>,
@@ -799,16 +829,41 @@ fn check_bridgeable(
     // Only Python: C and C# keep project types in thread-local state the workers would not see.
     let mut python_exports = if lang == Lang::Python {
         let files: Vec<&String> = report.units.iter().flat_map(|u| &u.files).collect();
-        let biggest = files
+        let index: HashMap<&str, usize> = workspace
+            .files
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (f.path.as_str(), i))
+            .collect();
+        let early: Vec<Option<Exports>> = files
+            .iter()
+            .map(|f| {
+                let &i = index.get(f.as_str())?;
+                early_exports.get_mut(i)?.take()
+            })
+            .collect();
+        drop(early_exports);
+        let unread: Vec<&String> = files
+            .iter()
+            .zip(&early)
+            .filter(|(_, e)| e.is_none())
+            .map(|(f, _)| *f)
+            .collect();
+        let biggest = unread
             .iter()
             .filter_map(|f| std::fs::metadata(root.join(f)).ok())
             .map(|m| usize::try_from(m.len()).unwrap_or(usize::MAX))
             .max()
             .unwrap_or(0);
-        par_map(&files, crate::obligations::stack_for(biggest), |file| {
+        let mut read = par_map(&unread, crate::obligations::stack_for(biggest), |file| {
             let (text, _) = read_source(&root.join(file))?;
             Some(crate::lang::project_exports(root, lang, file, &text))
         })
+        .into_iter();
+        early
+            .into_iter()
+            .map(|e| e.or_else(|| read.next().flatten()))
+            .collect::<Vec<_>>()
     } else {
         Vec::new()
     }
@@ -2868,6 +2923,62 @@ mod tests {
         );
         let note = report.units[1].notes.first().cloned().unwrap_or_default();
         assert!(note.contains("`home` stays in Python"), "{note}");
+    }
+
+    #[test]
+    fn python_analyze_parses_each_source_file_once_and_scoped_runs_keep_the_exports() {
+        use crate::lang::python::{COUNTED_PARSE, COUNTED_PARSES};
+        let root = std::env::temp_dir().join(format!("ra-py-one-parse-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src/pkg/alpha")).unwrap();
+        std::fs::create_dir_all(root.join("src/pkg/beta")).unwrap();
+        std::fs::write(root.join("pyproject.toml"), "[project]\nname = \"pkg\"\n").unwrap();
+        let files = [
+            ("src/pkg/__init__.py", String::new()),
+            ("src/pkg/alpha/__init__.py", String::new()),
+            (
+                "src/pkg/alpha/a.py",
+                format!("{COUNTED_PARSE}\ndef add(a, b):\n    return a + b\n"),
+            ),
+            ("src/pkg/beta/__init__.py", String::new()),
+            (
+                "src/pkg/beta/b.py",
+                format!(
+                    "{COUNTED_PARSE}\ndef mul(a, b):\n    return a * b\n\nclass Box:\n    pass\n"
+                ),
+            ),
+        ];
+        for (path, text) in &files {
+            std::fs::write(root.join(path), text).unwrap();
+        }
+        let exports = |report: &Report| -> Vec<(String, usize)> {
+            report
+                .units
+                .iter()
+                .map(|u| (u.id.clone(), u.exports))
+                .collect()
+        };
+        let before = COUNTED_PARSES.load(Ordering::Relaxed);
+        let whole = analyze_lang(&root, Lang::Python).unwrap();
+        let parses = COUNTED_PARSES.load(Ordering::Relaxed) - before;
+        let scope = Scope::for_plan(
+            Vec::new(),
+            vec!["src/pkg/beta".to_string()],
+            Vec::new(),
+            false,
+        );
+        let scoped = analyze_scoped(&root, Some(Lang::Python), &scope).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(parses, 2);
+        assert_eq!(
+            exports(&whole),
+            [
+                ("src/pkg/".to_string(), 0),
+                ("src/pkg/alpha/".to_string(), 1),
+                ("src/pkg/beta/".to_string(), 2)
+            ]
+        );
+        assert_eq!(exports(&scoped), [("src/pkg/beta/".to_string(), 2)]);
     }
 
     #[test]

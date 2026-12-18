@@ -719,6 +719,22 @@ pub fn scan(lang: Lang, _path: &str, text: &str) -> crate::ts::scan::FileFacts {
     facts
 }
 
+pub(crate) fn scan_python_with_exports(
+    path: &str,
+    text: &str,
+) -> (
+    crate::ts::scan::FileFacts,
+    (
+        Vec<crate::ts::exports::ExportedFn>,
+        Vec<crate::ts::exports::ExportedClass>,
+    ),
+) {
+    let tree = python::parse(text);
+    let mut facts = python::scan_in(text, tree.as_ref());
+    effects::scan_risks(Lang::Python, text, &mut facts);
+    (facts, python::exports_in(path, text, tree.as_ref()))
+}
+
 pub(crate) fn scan_syntax(lang: Lang, text: &str) -> crate::ts::scan::FileFacts {
     match lang {
         Lang::Python => python::scan(text),
