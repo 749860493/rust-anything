@@ -43,6 +43,20 @@ A match covers the recorded cases for one entry point. Review the code for missi
 
 Use disposable data. Clones are not security sandboxes. The original command runs repeatedly, and generated code, dependencies and build scripts run with your permissions. Your coding tool may send source, command arguments and replay differences to its provider. Keep credentials and production data out of the run.
 
+## Assess a project
+
+![Rustify measuring a Python project, scoring it with Pro, then assessing it as a whole CLI app](/brand/rustify-assess.gif)
+
+The frames are rendered from Rustify's own views with sample data.
+
+1. Open **Assess** (⌘5) and choose a trusted project folder.
+2. Enter the command that runs a realistic workload, such as `python3 bench.py`, and a target speedup, such as 1.3.
+3. Pick **Hot functions**, **Whole CLI app** or **HTTP server**, then click **Measure**. Rustify runs the workload once with `rust-anything profile`. It lists each portable function's share of the run and its ceiling. For a whole app it also counts the source files and lines, times the runtime's own startup and measures peak memory.
+4. With a [Pro](/pro#worth-it) key, click **Score with Pro** for the verdict, a realistic speedup range and the token cost of each plan. **Show what is sent** prints the request first: refs, numbers and public package names only.
+5. Click **Copy report** to keep the result with real function names.
+
+Without Pro, run `rust-anything worth-it . -- <workload>` in a terminal for the [free answer](/docs/concepts/worth-it).
+
 ## Source languages
 
 In Function mode, Rustify uses the command you enter to identify the source language. Install the matching runtime before running your project.

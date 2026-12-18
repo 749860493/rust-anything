@@ -111,6 +111,7 @@ export default function Pricing() {
             ))}
             <Benefits items={[
               'One developer license for hosted MCP',
+              'Is Rust worth it? Verdicts with speedup range and token cost',
               `${securityChecks.length} security checks with suggested fixes`,
               `All ${proSkills.length} migration skills`,
               'Unlimited crate lookups and porting recipes',
