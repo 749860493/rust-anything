@@ -485,27 +485,50 @@ fn http_replay_compares_the_headers_the_original_sent_and_those_it_did_not() {
         "{\"name\":\"a\",\"path\":\"/a\"}\n",
     )
     .unwrap();
-    let out = app::record(&RecordOptions {
-        repo: &repo,
-        run: &[python.to_string(), "server.py".to_string()],
-        inputs: Some(&repo.join("inputs.jsonl")),
-        normalize: &[],
-        name: None,
-        traps: false,
-        timeout_secs: None,
-        http: Some(true),
-        server_args: None,
-        fresh: None,
-        pace_ms: None,
-        port: None,
-        float_tolerance: None,
-        float_files: &[],
-        effects: None,
-        ready_secs: None,
-        ready_request: None,
-        sandbox: false,
-    })
-    .unwrap();
+    // The port is selected afresh for each run. If another process wins the brief
+    // free-port-to-bind race on one run, the recorder deliberately refuses to save the
+    // inconsistent pair and reports that nothing was written. Retry only that explicit
+    // transient-port diagnostic; all other errors still fail the test immediately.
+    let mut out = None;
+    for attempt in 0..3 {
+        let result = app::record(&RecordOptions {
+            repo: &repo,
+            run: &[python.to_string(), "server.py".to_string()],
+            inputs: Some(&repo.join("inputs.jsonl")),
+            normalize: &[],
+            name: None,
+            traps: false,
+            timeout_secs: None,
+            http: Some(true),
+            server_args: None,
+            fresh: None,
+            pace_ms: None,
+            port: None,
+            float_tolerance: None,
+            float_files: &[],
+            effects: None,
+            ready_secs: None,
+            ready_request: None,
+            sandbox: false,
+        });
+        match result {
+            Ok(recorded) => {
+                out = Some(recorded);
+                break;
+            }
+            Err(error)
+                if attempt < 2
+                    && format!("{error:#}").contains(
+                        "two runs answered hello with bodies that have nothing in common",
+                    )
+                    && format!("{error:#}").contains("Nothing was written") =>
+            {
+                eprintln!("retrying IPv6-only recording after a transient port collision");
+            }
+            Err(error) => panic!("recording IPv6-only server: {error:#}"),
+        }
+    }
+    let out = out.expect("IPv6-only recording should succeed after transient port retries");
     assert_eq!(out.cases, 1, "{out:?}");
     let build = |mode: &str| format!("{python} server.py {mode}");
     let same = replay(&repo, Some(&build("")));
