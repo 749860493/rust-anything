@@ -1100,9 +1100,7 @@ enum SmtpDataError {
     Io,
 }
 
-fn read_smtp_data(
-    reader: &mut impl BufRead,
-) -> std::result::Result<Option<String>, SmtpDataError> {
+fn read_smtp_data(reader: &mut impl BufRead) -> std::result::Result<Option<String>, SmtpDataError> {
     let mut data = String::new();
     loop {
         let remaining = MAX_SMTP_DATA_BYTES.saturating_sub(data.len());
@@ -1178,7 +1176,7 @@ fn serve_smtp_mode(stream: TcpStream, events: &Mutex<Vec<String>>, raw: bool) {
             }
             let data = match read_smtp_data(&mut reader) {
                 Ok(Some(data)) => data,
-                Ok(None) | Err(SmtpDataError::Io(_)) => return,
+                Ok(None) | Err(SmtpDataError::Io) => return,
                 Err(SmtpDataError::TooLarge) => {
                     let _ = say("552 Message size exceeds fixed maximum message size");
                     return;
