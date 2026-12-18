@@ -1086,7 +1086,7 @@ fn function_fn(path: &str, node: Node, source: &str) -> Option<ExportedFn> {
             let atext = text(*a, source)
                 .to_ascii_lowercase()
                 .replace(char::is_whitespace, "");
-            if aname == "parameter" {
+            if aname.rsplit('.').next() == Some("parameter") {
                 if atext.contains("mandatory") && !atext.contains("mandatory=$false") {
                     mandatory = true;
                 }
@@ -1099,7 +1099,7 @@ fn function_fn(path: &str, node: Node, source: &str) -> Option<ExportedFn> {
                 }) {
                     blocker.get_or_insert_with(|| format!("takes pipeline input `${pname}`"));
                 }
-            } else if aname == "allownull" {
+            } else if aname.rsplit('.').next() == Some("allownull") {
                 allow_null = true;
             }
         }
@@ -1162,6 +1162,12 @@ fn function_fn(path: &str, node: Node, source: &str) -> Option<ExportedFn> {
                 v.pop();
             } else if v.starts_with('@') {
                 v.replace_range(..1, "$");
+            }
+            if let Some(rest) = v
+                .strip_prefix("$local:")
+                .or_else(|| v.strip_prefix("$private:"))
+            {
+                v = format!("${rest}");
             }
             if v == "$input" {
                 pipeline_input = true;
@@ -1454,6 +1460,8 @@ mod tests {
              function Null-Default { param([Nullable[double]]$Value = $null) $Value }\n\
              function Mandatory { param([Parameter(Mandatory)][Nullable[bool]]$Value) $Value }\n\
              function Mandatory-AllowNull { param([Parameter(Mandatory)][AllowNull()][Nullable[bool]]$Value) $Value }\n\
+             function Qualified-System { param([System.Management.Automation.Parameter(Mandatory)][System.Management.Automation.AllowNull()][Nullable[int]]$Value) $Value }\n\
+             function Qualified-Short { param([Management.Automation.Parameter(Mandatory)][Management.Automation.AllowNull()][Nullable[int]]$Value) $Value }\n\
              function Concrete-Default { param([Nullable[int]]$Value = 5) $Value }",
         );
         for name in ["No-Default", "Null-Default"] {
@@ -1479,6 +1487,11 @@ mod tests {
             find(&fns, "Mandatory-AllowNull").params[0].ts_type,
             "boolean | undefined"
         );
+        for name in ["Qualified-System", "Qualified-Short"] {
+            let param = &find(&fns, name).params[0];
+            assert!(!param.optional, "{name}");
+            assert_eq!(param.ts_type, "int | undefined", "{name}");
+        }
     }
 
     #[test]
@@ -1535,12 +1548,20 @@ mod tests {
              function Test-Copy { param([Nullable[int]]$Value) $PSBoundParametersCopy.ContainsKey('Value') }\n\
              function Test-Braced-Copy { param([Nullable[int]]$Value) ${PSBoundParametersX}.ContainsKey('Value') }\n\
              function Test-Args { ${args} }\n\
+             function Test-Local { $local:PSBoundParameters.ContainsKey('Value') }\n\
+             function Test-Local-Braced-Args { ${LOCAL:args} }\n\
+             function Test-Private { $PrIvAtE:PSCmdlet }\n\
+             function Test-Global-Args { $global:args }\n\
+             function Test-Script-Args { $script:args }\n\
              function Test-Splat { param([Nullable[int]]$Value) Forward @PSBoundParameters }\n\
              function Test-Args-Splat { Forward @args }",
         );
         for name in [
             "Test-Unbraced",
             "Test-Braced",
+            "Test-Local",
+            "Test-Local-Braced-Args",
+            "Test-Private",
             "Test-Splat",
             "Test-Args-Splat",
         ] {
@@ -1552,6 +1573,18 @@ mod tests {
         }
         for name in ["Test-Copy", "Test-Braced-Copy"] {
             assert_eq!(find(&fns, name).blocker, None, "{name}");
+        }
+        for (name, reason) in [
+            (
+                "Test-Global-Args",
+                "uses state outside its arguments (`$global:`): a port would own a second copy",
+            ),
+            (
+                "Test-Script-Args",
+                "uses state outside its arguments (`$script:`): a port would own a second copy",
+            ),
+        ] {
+            assert_eq!(find(&fns, name).blocker.as_deref(), Some(reason), "{name}");
         }
         assert_eq!(
             find(&fns, "Test-Args").blocker.as_deref(),
