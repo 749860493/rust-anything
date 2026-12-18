@@ -1160,7 +1160,7 @@ fn function_fn(path: &str, node: Node, source: &str) -> Option<ExportedFn> {
             if v == "$input" {
                 pipeline_input = true;
             }
-            if v == "$pscmdlet" || v == "$args" {
+            if matches!(v.as_str(), "$pscmdlet" | "$args" | "$psboundparameters") {
                 dynamic = true;
             }
         }
@@ -1174,7 +1174,7 @@ fn function_fn(path: &str, node: Node, source: &str) -> Option<ExportedFn> {
         blocker.get_or_insert_with(|| "reads pipeline input (`$input`)".into());
     }
     if dynamic {
-        blocker.get_or_insert_with(|| "reads `$PSCmdlet` or `$args`".into());
+        blocker.get_or_insert_with(|| "reads `$PSCmdlet`, `$args` or `$PSBoundParameters`".into());
     }
     if blocker.is_none() {
         let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
@@ -1518,6 +1518,18 @@ mod tests {
         ] {
             assert_eq!(ps_to_ts(ty).as_deref(), expected, "{ty}");
         }
+    }
+
+    #[test]
+    fn functions_reading_psboundparameters_stay_in_powershell() {
+        let fns = exports(
+            "Values.psm1",
+            "function Test-Bound { param([Nullable[int]]$Value) $PSBoundParameters.ContainsKey('Value') }",
+        );
+        assert_eq!(
+            find(&fns, "Test-Bound").blocker.as_deref(),
+            Some("reads `$PSCmdlet`, `$args` or `$PSBoundParameters`")
+        );
     }
 
     #[test]
