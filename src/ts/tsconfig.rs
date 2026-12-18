@@ -430,6 +430,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn package_json_symlinks_cannot_escape_project_root() {
         let root = crate::app::temp_dir("package-tsconfig-symlink").unwrap();
