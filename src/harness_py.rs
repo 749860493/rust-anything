@@ -223,22 +223,25 @@ impl Drop for RunFile {
 }
 
 /// The unit's source files, written as a JSON list for the driver (a file, not an argument: any path
-/// survives, and a large unit cannot outgrow the command line): their packages stay importable during
-/// `diff`, and `record` measures which of their lines the cases ran.
+/// survives, and a large unit cannot outgrow the command line): `record` measures which of their lines
+/// the cases ran, and their packages stay importable during `diff`, which gets the list in its settings.
 fn source_files(crate_dir: &Path, manifest: &Manifest, stem: &str) -> Result<RunFile> {
+    let path = RunFile::new(crate_dir, stem, "json")?;
+    std::fs::write(&path.0, serde_json::to_string(&source_paths(manifest))?)?;
+    Ok(path)
+}
+
+fn source_paths(manifest: &Manifest) -> Vec<String> {
     let files: std::collections::BTreeSet<&str> = manifest
         .exports
         .iter()
         .map(|f| f.file.as_str())
         .chain(manifest.classes.iter().map(|c| c.file.as_str()))
         .collect();
-    let paths: Vec<String> = files
+    files
         .into_iter()
         .map(|f| manifest.root.join(f).to_string_lossy().into_owned())
-        .collect();
-    let path = RunFile::new(crate_dir, stem, "json")?;
-    std::fs::write(&path.0, serde_json::to_string(&paths)?)?;
-    Ok(path)
+        .collect()
 }
 
 /// The folder the wrapper package lives in, and the package name.
@@ -369,8 +372,8 @@ pub(crate) fn native_file(crate_dir: &Path, manifest: &Manifest) -> PathBuf {
 }
 
 pub fn diff(crate_dir: &Path, manifest: &Manifest, ignore_key_order: bool) -> Result<DiffOutcome> {
-    crate::harness::with_recording(crate_dir, |input| {
-        diff_from(crate_dir, manifest, ignore_key_order, input)
+    crate::harness::with_recording_text(crate_dir, |text| {
+        diff_from(crate_dir, manifest, ignore_key_order, text)
     })
     .map(|(result, _)| result)
 }
@@ -379,14 +382,14 @@ pub(crate) fn diff_from(
     crate_dir: &Path,
     manifest: &Manifest,
     ignore_key_order: bool,
-    cases: std::path::PathBuf,
+    text: Option<&str>,
 ) -> Result<DiffOutcome> {
-    if !cases.exists() {
+    let Some(text) = text else {
         bail!(
             "no {CASES} in {} (run `rust-anything record` first)",
             crate_dir.display()
         );
-    }
+    };
     let native = native_file(crate_dir, manifest);
     if !native.exists() {
         let dir = native.parent().unwrap_or(crate_dir);
@@ -399,23 +402,27 @@ pub(crate) fn diff_from(
     let driver = driver(crate_dir)?;
     let (dir, name) = package(crate_dir, manifest);
     let out = crate::harness::fresh_result(crate_dir, "diff")?;
-    let sources = source_files(crate_dir, manifest, "diff-sources")?;
+    let input = crate::harness::driver_input(
+        &serde_json::json!({
+            "out_path": crate::harness::utf8(&out)?,
+            "package_dir": crate::harness::utf8(&dir)?,
+            "name": name,
+            "key_order": if ignore_key_order { "sort" } else { "keep" },
+            "sources": source_paths(manifest),
+            "error_text": crate::harness::error_text(crate_dir),
+        }),
+        text,
+    );
     let mut cmd = Command::new(python()?);
     cmd.arg(&driver)
         .arg("diff")
-        .arg(&cases)
-        .arg(&out)
-        .arg(dir)
-        .arg(name)
-        .arg(if ignore_key_order { "sort" } else { "keep" })
-        .arg(&sources.0)
-        .arg(crate::harness::error_text(crate_dir))
         .env("PYTHONHASHSEED", "0")
         // Recording must not leave `__pycache__` folders in the source tree.
         .env("PYTHONDONTWRITEBYTECODE", "1");
     crate::pin::apply(&mut cmd, crate_dir)?;
     crate::enable::original_only(&mut cmd, &Manifest::load(crate_dir)?);
-    let output = crate::harness::watched(&mut cmd, &crate_dir.join(WORK_DIR), &cases);
+    let output =
+        crate::harness::watched_with_input(&mut cmd, &crate_dir.join(WORK_DIR), input, text);
     crate::harness::read_driver_result(crate_dir, &out, "python", output)
 }
 
@@ -1392,14 +1399,16 @@ def same_effects(expected, actual, before, now, sort):
     return expected.get("stdout", "") == actual.get("stdout", "")
 
 
-def diff(cases_path, out_path, package_dir, name, key_order, sources_path=None, error_text="classes"):
+def read_input():
     # Read the whole input before loading the port, including module initialization.
-    with open(cases_path, encoding="utf-8") as stream:
-        recorded = stream.readlines()
+    settings = json.loads(sys.stdin.buffer.readline())
+    return {**settings, "recorded": sys.stdin.buffer.read().decode("utf-8").split("\n")}
+
+
+def diff(recorded, out_path, package_dir, name, key_order, sources=(), error_text="classes"):
     mod = native(package_dir, name)
     # The original's packages stay importable, as they are in the app: a port raises the
     # original's own exception classes by importing them (`Err("pkg.errors.Bad: ...")`).
-    sources = json.load(open(sources_path, encoding="utf-8")) if sources_path else []
     for source in sources:
         directory = import_root(source)[0]
         if directory not in sys.path:
@@ -1527,7 +1536,7 @@ if __name__ == "__main__":
         record(*rest)
     elif mode == "diff":
         NATIVE_REPLAY = True
-        diff(*rest)
+        diff(**read_input())
     elif mode == "batch-errors":
         batch_errors()
     elif mode == "bench":
@@ -1996,24 +2005,21 @@ both = m.run_case(module, {"fn": "both", "args": []})
 out["stdout_and_return_surrogates"] = both["ok"] == {"$utf16": [0xD800]} and both["fx"]["stdout"] == "\ufffd"
 # The two calls display identically. Only the keyword call should be kept.
 import pathlib
-cases = pathlib.Path(sys.argv[1]).with_name("cases.jsonl")
-report = cases.with_name("diff.json")
+report = pathlib.Path(sys.argv[1]).with_name("diff.json")
 calls = [{"fn":"f", "args":[{"scale":2}], "ok":0},
          {"fn":"f", "args":[], "kwargs":{"scale":2}, "ok":0}]
-cases.write_text("\n\n".join(map(json.dumps, calls)), encoding="utf-8")
 m.native = lambda *_: types.SimpleNamespace(f=lambda *args, **kw: int(bool(kw)))
-m.diff(cases, report, None, "sample", "keep")
+m.diff("\n\n".join(map(json.dumps, calls)).split("\n"), report, None, "sample", "keep")
 verdict = json.loads(report.read_text(encoding="utf-8"))
 out["keyword_position"] = verdict["failed"] == 1 and verdict["mismatches"][0]["case_number"] == 2
 # Both the argument and the result were plain dictionaries in earlier recordings.
 literal = {"$module": "wire", "$object": "Row", "attrs": {"x": 1}}
 calls = [{"fn": "ret", "args": [], "ok": literal},
          {"fn": "echo", "args": [literal], "ok": literal}]
-cases.write_text("\n".join(map(json.dumps, calls)), encoding="utf-8")
 m.native = lambda *_: types.SimpleNamespace(
     ret=lambda: literal, echo=lambda arg: arg if isinstance(arg, dict) else "other")
 m.NATIVE_REPLAY = True
-m.diff(cases, report, None, "sample", "keep")
+m.diff(list(map(json.dumps, calls)), report, None, "sample", "keep")
 out["legacy_literal_replay"] = json.loads(report.read_text(encoding="utf-8"))["passed"] == 2
 from dataclasses import InitVar
 @dataclass

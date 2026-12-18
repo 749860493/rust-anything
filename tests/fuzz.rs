@@ -1170,8 +1170,8 @@ fn record_and_fuzz_vary_a_date_inside_a_base64url_json_argument() {
     std::fs::remove_dir_all(&repo).unwrap();
 }
 
-/// Ctrl-C (SIGINT) in the middle of a round: no `Drop` runs, so the round's fresh cases stay in
-/// `cases.jsonl` unless the next command puts the recording back.
+/// Ctrl-C (SIGINT) in the middle of a round: no `Drop` runs, so fresh cases that were in
+/// `cases.jsonl` at that moment stay there unless the next command puts the recording back.
 #[cfg(unix)]
 #[test]
 fn ctrl_c_during_fuzz_leaves_the_recording_as_it_was() {
@@ -1231,15 +1231,16 @@ fn ctrl_c_during_fuzz_leaves_the_recording_as_it_was() {
     let group = format!("-{}", child.child().id());
     let _cleanup = GroupCleanup(group.clone());
     let started = Instant::now();
-    // Wait until a round has written its fresh cases over the recording.
-    while std::fs::read(dir.join(harness::CASES)).unwrap() == before {
+    let restore = dir.join(".rust-anything").join("fuzz-restore");
+    // Wait until the rounds have started: the snapshot of the recording is complete.
+    while !(restore.join("present.txt").exists() && pid_file.exists()) {
         assert!(
             child.child().try_wait().unwrap().is_none(),
-            "fuzz ended before a round wrote its cases"
+            "fuzz ended before its first round"
         );
         assert!(
             started.elapsed() < Duration::from_secs(240),
-            "no round wrote its cases"
+            "no round started"
         );
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -1266,18 +1267,18 @@ fn ctrl_c_during_fuzz_leaves_the_recording_as_it_was() {
         .stderr(std::process::Stdio::null())
         .status();
 
-    // Regression check: the interrupt must land mid-round, with fresh cases in place and the
-    // snapshot still there for the next command to restore.
-    let restore = dir.join(".rust-anything").join("fuzz-restore");
+    // Regression check: the interrupt must land mid-round, with the snapshot still there for the
+    // next command to restore. Fresh cases are in the recording only until the port starts, so the
+    // state of an interrupt at that moment is written here.
     assert!(
         restore.is_dir(),
         "fuzz did not leave a restore snapshot: it was not interrupted mid-round"
     );
-    assert_ne!(
-        std::fs::read(dir.join(harness::CASES)).unwrap(),
-        before,
-        "fuzz was not interrupted after writing fresh cases"
-    );
+    std::fs::write(
+        dir.join(harness::CASES),
+        "{\"fn\":\"sum3\",\"args\":[1,2,3],\"ok\":6,\"post\":true}\n",
+    )
+    .unwrap();
 
     // The next command that reads the recording puts it back, and says so.
     let out = common::cli().arg("diff").arg(&dir).output().unwrap();
