@@ -1124,7 +1124,7 @@ pub(crate) fn read_request<S: TimedRead + Write>(stream: &mut S) -> Result<Incom
         .get("expect")
         .is_some_and(|value| value.eq_ignore_ascii_case("100-continue"))
     {
-        stream.write_all(b"HTTP/1.1 100 Continue\\r\\n\\r\\n")?;
+        stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
     }
 
     let body = if !transfer_codings.is_empty() {
