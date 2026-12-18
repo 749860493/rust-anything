@@ -38,3 +38,21 @@ workload_file = "workloads/go_bench_test.go"
 workload_dest = "bench_test.go"
 workload = ["go", "test", "-run", "XXX", "-bench", "Mix", "-benchtime", "2000000x", "."]
 functions = ["ParseRange"]
+
+[[case]]
+name = "rb-compute"
+lang = "ruby"
+source = "cases/rb-compute"
+workload_file = "workloads/rb_compute.rb"
+workload = ["ruby", "rb_compute.rb"]
+functions = ["top_words", "levenshtein"]
+
+[[case]]
+name = "java-compute"
+lang = "java"
+source = "cases/java-compute"
+workload_file = "workloads/JavaBench.java"
+workload_dest = "src/main/java/com/example/compute/Bench.java"
+extra_files = { "run_java.sh" = "workloads/run_java.sh" }
+workload = ["sh", "run_java.sh"]
+functions = ["topWords"]

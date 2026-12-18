@@ -64,6 +64,8 @@ def port(args, case, fn, model, repeat, ledger):
     dest = ws / case.get("workload_dest", Path(case["workload_file"]).name)
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy(HERE / case["workload_file"], dest)
+    for name, src in case.get("extra_files", {}).items():
+        shutil.copy(HERE / src, ws / name)
     env = dict(os.environ, ASSESS_LEDGER=str(ledger), ASSESS_RUN=run, ASSESS_MODEL=model, ASSESS_SOURCE=str(ws))
     cmd = [args.rust_anything, "go", "--json", "--lang", case["lang"], "--function", fn,
            "--rounds", str(args.rounds), "--agent", str(HERE / "agent.sh"), "--", *case["workload"]]
