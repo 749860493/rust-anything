@@ -1134,10 +1134,22 @@ mod tests {
     #[test]
     fn php_diff_driver_reports_each_case_and_the_end_marker() {
         let code = driver();
-        let index = code.find("foreach ($recorded as $index => $c)").unwrap();
-        let report = code.find("file_put_contents($progress, \"$index\\n\", \\FILE_APPEND)").unwrap();
-        let end = code.find("file_put_contents($progress, \"end\\n\", \\FILE_APPEND)").unwrap();
-        let summary = code.find("file_put_contents($outPath, \\json_encode($summary").unwrap();
+        let diff = code.find("case 'diff':").unwrap();
+        let index = diff + code[diff..]
+            .find("foreach ($recorded as $index => $c)")
+            .unwrap();
+        let report = index
+            + code[index..]
+                .find("file_put_contents($progress, \"$index\\n\", \\FILE_APPEND)")
+                .unwrap();
+        let end = report
+            + code[report..]
+                .find("file_put_contents($progress, \"end\\n\", \\FILE_APPEND)")
+                .unwrap();
+        let summary = end
+            + code[end..]
+                .find("file_put_contents($outPath, \\json_encode($summary")
+                .unwrap();
         assert!(index < report && report < end && end < summary, "{code}");
     }
 
