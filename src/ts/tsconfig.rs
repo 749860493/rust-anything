@@ -188,7 +188,7 @@ fn load_inner(
 fn resolve_config_file(root: &Path, dir: &str, path: &str) -> Option<String> {
     let candidate = join_checked(dir, path)?;
     let mut candidates = vec![candidate.clone()];
-    if Path::new(path).extension().is_none() {
+    if !path.ends_with(".json") && !path.ends_with(".jsonc") {
         candidates.push(format!("{candidate}.json"));
         candidates.push(format!("{candidate}.jsonc"));
     }
@@ -242,8 +242,9 @@ fn resolve_package_config(root: &Path, dir: &str, specifier: &str) -> Option<Str
 /// Resolve a package directory through its `package.json` `tsconfig` field,
 /// then fall back to the conventional `tsconfig.json` entry point.
 fn package_tsconfig(root: &Path, package_dir: &str) -> Option<String> {
-    let package_json = root.join(package_dir).join("package.json");
-    if let Ok(text) = std::fs::read_to_string(package_json)
+    let package_json_rel = format!("{package_dir}/package.json");
+    if is_project_file(root, &package_json_rel)
+        && let Ok(text) = std::fs::read_to_string(root.join(&package_json_rel))
         && let Ok(json) = serde_json::from_str::<Value>(&text)
         && let Some(config) = json["tsconfig"].as_str()
         && let Some(path) = resolve_config_file(root, package_dir, config)
@@ -399,8 +400,67 @@ mod tests {
 
         let aliases = PathAliases::nearest(&root, "");
         std::fs::remove_dir_all(root).unwrap();
-        assert_eq!(aliases.candidates("@shared/date"), ["shared/date"]);
-        assert_eq!(aliases.candidates("@app/main"), ["app/main"]);
+        assert!(aliases.candidates("@shared/date").is_empty());
+        assert_eq!(
+            aliases.candidates("@app/main"),
+            ["node_modules/@tsconfig/node20/app/main"]
+        );
+    }
+
+    #[test]
+    fn resolves_dotted_extensionless_config_names() {
+        let root = crate::app::temp_dir("dotted-tsconfig").unwrap();
+        std::fs::create_dir_all(root.join("configs")).unwrap();
+        std::fs::write(
+            root.join("tsconfig.json"),
+            r#"{ "extends": "./configs/tsconfig.base" }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("configs/tsconfig.base.json"),
+            r#"{ "compilerOptions": { "paths": { "@shared/*": ["src/*"] } } }"#,
+        )
+        .unwrap();
+
+        let aliases = PathAliases::nearest(&root, "");
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(
+            aliases.candidates("@shared/date"),
+            ["configs/src/date"]
+        );
+    }
+
+    #[test]
+    fn package_json_symlinks_cannot_escape_project_root() {
+        let root = crate::app::temp_dir("package-tsconfig-symlink").unwrap();
+        let outside = crate::app::temp_dir("outside-package-tsconfig").unwrap();
+        std::fs::create_dir_all(root.join("node_modules/shared-config")).unwrap();
+        std::fs::write(
+            root.join("tsconfig.json"),
+            r#"{ "extends": "shared-config" }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            outside.join("package.json"),
+            r#"{ "tsconfig": "outside.json" }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            outside.join("outside.json"),
+            r#"{ "compilerOptions": { "paths": { "@outside/*": ["src/*"] } } }"#,
+        )
+        .unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            outside.join("package.json"),
+            root.join("node_modules/shared-config/package.json"),
+        )
+        .unwrap();
+
+        let aliases = PathAliases::nearest(&root, "");
+        std::fs::remove_dir_all(root).unwrap();
+        std::fs::remove_dir_all(outside).unwrap();
+        assert!(aliases.candidates("@outside/date").is_empty());
     }
 
     #[test]
