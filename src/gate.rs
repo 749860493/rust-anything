@@ -1974,11 +1974,13 @@ fn known_differences(n: usize) -> &'static str {
 /// What gate says about the cases a recording accepts through `known-diffs.jsonl`. The numbers
 /// are cases the port answers differently from the original; each is a judgement a person made.
 fn behavior_detail(passed: usize, total: usize, accepted: usize) -> String {
+    let cases = crate::report::count(total, "recorded case");
+    let verb = if total == 1 { "matches" } else { "match" };
     if accepted == 0 {
-        format!("{passed}/{total} recorded cases match")
+        format!("{passed}/{cases} {verb}")
     } else {
         format!(
-            "{}/{total} recorded cases match exactly, {accepted} more accepted as {} ({})",
+            "{}/{cases} {verb} exactly, {accepted} more accepted as {} ({})",
             passed - accepted.min(passed),
             known_differences(accepted),
             crate::recording::KNOWN_DIFFS
@@ -5517,6 +5519,12 @@ mod tests {
         assert_eq!(
             behavior_detail(10, 10, 1),
             "9/10 recorded cases match exactly, 1 more accepted as a known difference \
+             (known-diffs.jsonl)"
+        );
+        assert_eq!(behavior_detail(1, 1, 0), "1/1 recorded case matches");
+        assert_eq!(
+            behavior_detail(1, 1, 1),
+            "0/1 recorded case matches exactly, 1 more accepted as a known difference \
              (known-diffs.jsonl)"
         );
     }
