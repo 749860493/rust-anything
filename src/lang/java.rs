@@ -1774,6 +1774,44 @@ testImplementation(name="d",group="a",version="1") }"#,
         assert_eq!(t, ["a:d"]);
     }
     #[test]
+    fn gradle_line_comments_end_at_a_bare_carriage_return() {
+        // Classic Mac line endings: the comment must not hide the declarations after it.
+        let (d, t) = dependencies(
+            "// old dependency\rimplementation(\"a:b:1\")\r// tests\rtestImplementation(\"a:c:1\")\r",
+        );
+        assert_eq!(d, ["a:b"]);
+        assert_eq!(t, ["a:c"]);
+    }
+    #[test]
+    fn gradle_unclosed_quote_ends_at_a_bare_carriage_return() {
+        let lf = "description = 'it\nimplementation(\"a:b:1\")\n";
+        let expected = dependencies(lf);
+        assert_eq!(expected, (vec!["a:b".to_owned()], Vec::new()));
+
+        let cr = lf.replace('\n', "\r");
+        assert_eq!(dependencies(&cr), expected);
+        let crlf = lf.replace('\n', "\r\n");
+        assert_eq!(dependencies(&crlf), expected);
+    }
+    #[test]
+    fn a_carriage_return_inside_a_php_or_ruby_string_keeps_the_code_after_it() {
+        // Only Java and Gradle text stops a quote at a bare CR: other languages are as before.
+        for (lang, code) in [
+            (
+                crate::lang::Lang::Php,
+                "$x = \"hello\rworld\"; return time();",
+            ),
+            (crate::lang::Lang::Ruby, "x = \"hello\rworld\"; Time.now"),
+        ] {
+            let out = crate::lang::effects::blank(lang, code);
+            assert!(
+                out.ends_with(code.rsplit_once("\"; ").unwrap().1),
+                "{lang:?}: {out:?}"
+            );
+            assert!(!out.contains("world"), "{lang:?}: {out:?}");
+        }
+    }
+    #[test]
     fn gradle_groovy_map_notation_is_parsed() {
         let (d, t) = dependencies(
             r#"dependencies {
