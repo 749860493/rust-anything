@@ -72,12 +72,12 @@ pub(crate) fn is_unknown_route_trap(args: &[String]) -> bool {
 /// order of the parameters ignored, a quoted value read as RFC 9110 reads it (a `;` inside quotes
 /// is part of the value, `\x` is `x`), and `charset=utf-8` on JSON the same as no charset (JSON is UTF-8).
 pub(crate) fn same_media_type(expected: &str, actual: &str) -> bool {
-    fn parse(value: &str) -> (String, BTreeMap<String, String>) {
+    fn parse(value: &str) -> Option<(String, BTreeMap<String, String>)> {
         let mut parts = split_form_segments(value).into_iter();
-        let essence = parts.next().unwrap_or_default().trim().to_ascii_lowercase();
+        let essence = parts.next()?.trim().to_ascii_lowercase();
         let mut params = BTreeMap::new();
         for part in parts.map(str::trim).filter(|p| !p.is_empty()) {
-            let (name, val) = part.split_once('=').unwrap_or((part, ""));
+            let (name, val) = part.split_once('=')?;
             let name = name.trim().to_ascii_lowercase();
             let val = unquote_http_value(val.trim());
             let val = if name == "charset" {
@@ -85,15 +85,19 @@ pub(crate) fn same_media_type(expected: &str, actual: &str) -> bool {
             } else {
                 val
             };
-            params.insert(name, val);
+            // Parameter names are case-insensitive. A duplicate makes the media type
+            // ambiguous, so do not normalize it by silently keeping the last value.
+            if params.insert(name, val).is_some() {
+                return None;
+            }
         }
         let json = essence == "application/json" || essence.ends_with("+json");
         if json && params.get("charset").is_some_and(|c| c == "utf-8") {
             params.remove("charset");
         }
-        (essence, params)
+        Some((essence, params))
     }
-    expected == actual || parse(expected) == parse(actual)
+    matches!((parse(expected), parse(actual)), (Some(expected), Some(actual)) if expected == actual)
 }
 
 /// A parameter value as RFC 9110 reads it: a quoted string loses its quotes and each
@@ -3277,6 +3281,24 @@ mod tests {
     #[test]
     fn content_types_compare_as_media_types() {
         let same = |e: &str, a: &str| same_media_type(e, a);
+        // Duplicate parameter names are invalid even when their values agree or the
+        // malformed header is compared with itself. Names are case-insensitive.
+        assert!(!same(
+            "text/plain; profile=first; profile=second",
+            "text/plain; profile=second"
+        ));
+        assert!(!same(
+            "text/plain; profile=same; profile=same",
+            "text/plain; profile=same"
+        ));
+        assert!(!same(
+            "text/plain; profile=first; PROFILE=second",
+            "text/plain; profile=first; profile=second"
+        ));
+        assert!(!same(
+            "text/plain; profile=first; profile=second",
+            "text/plain; profile=first; profile=second"
+        ));
         assert!(same("application/json; charset=utf-8", "application/json"));
         assert!(same("application/json", "application/json;charset=UTF-8"));
         assert!(same("Text/HTML;Charset=UTF-8", "text/html; charset=utf-8"));
