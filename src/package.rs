@@ -929,7 +929,7 @@ fn ship_adapter_guard(
 fn index_cjs(name: &str, fallback: Option<&str>) -> String {
     let no_build = |extra: &str| {
         format!(
-            "throw new Error(\n      `{name} has no Rust build for ${{key}}{extra} (built for: ${{supported.join(', ')}})` +\n        (errors.length ? `:\\n${{errors.join('\\n')}}` : '')\n    )"
+            "throw new Error(\n      `{name} has no Rust build for ${{key}}{extra} (built for: ${{supported.join(', ')}})` +\n        (errors.length ? `:\n${{errors.join('\n')}}` : '')\n    )"
         )
     };
     let otherwise = match fallback {
@@ -1509,7 +1509,7 @@ mod tests {
         let outside = dir.join("outside");
         std::fs::create_dir_all(&outside).unwrap();
         let source = dir.join("source.rs");
-        std::fs::write(&source, "pub fn original() {}\\n").unwrap();
+        std::fs::write(&source, "pub fn original() {}\n").unwrap();
 
         write(
             &out,
@@ -1522,7 +1522,7 @@ mod tests {
 
         std::fs::remove_dir_all(out.join("src")).unwrap();
         let victim = outside.join("lib.rs");
-        std::fs::write(&victim, "keep me\\n").unwrap();
+        std::fs::write(&victim, "keep me\n").unwrap();
         symlink(&outside, out.join("src")).unwrap();
 
         let result = write(
@@ -1530,11 +1530,11 @@ mod tests {
             Layout::Napi,
             "x",
             "1.0.1",
-            vec![("src/lib.rs".into(), Content::Text("overwritten\\n".into()))],
+            vec![("src/lib.rs".into(), Content::Text("overwritten\n".into()))],
         );
 
         assert!(result.is_err(), "a symlinked output parent must be rejected");
-        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me\\n");
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me\n");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
