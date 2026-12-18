@@ -5063,31 +5063,68 @@ fn wrap(ts: &str) -> String {
 /// The values of a `Literal[...]`, split on `,` outside brackets and outside Python strings
 /// (`'...'`, `"..."`, `'''...'''`, `"""..."""`, with backslash escapes), so a comma, bracket or `|`
 /// in a string value stays part of it. Other hints keep using `split_top`.
+/// Escaped-quoted values (`\'...\'`, from forward references) stay whole, and line comments are skipped.
 fn literal_values(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut depth = 0i32;
     let mut current = String::new();
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
+    let last_line_break = text.rfind(['\n', '\r']);
+    let mut chars = text.char_indices();
+    while let Some((offset, c)) = chars.next() {
         current.push(c);
         match c {
-            '\\' => current.extend(chars.next()),
-            '#' if chars.clone().any(|c| matches!(c, '\n' | '\r')) => {
+            '\\' => {
+                if let Some((_, escaped)) = chars.next() {
+                    current.push(escaped);
+                    if matches!(escaped, '\'' | '"') {
+                        let mut scan = chars.clone();
+                        let mut scanned = String::new();
+                        let mut slash_pairs = 0;
+                        let mut closed = false;
+                        while let Some((_, s)) = scan.next() {
+                            scanned.push(s);
+                            if s != '\\' {
+                                slash_pairs = 0;
+                                continue;
+                            }
+                            if let Some((_, escaped_in_string)) = scan.next() {
+                                scanned.push(escaped_in_string);
+                                if escaped_in_string == escaped && slash_pairs % 2 == 0 {
+                                    closed = true;
+                                    break;
+                                }
+                                if escaped_in_string == '\\' {
+                                    slash_pairs += 1;
+                                } else {
+                                    slash_pairs = 0;
+                                }
+                            }
+                        }
+                        if closed {
+                            chars = scan;
+                            current.push_str(&scanned);
+                        }
+                    }
+                }
+            }
+            '#' if last_line_break.is_some_and(|last| offset < last) => {
                 current.pop();
-                if let Some(end) = chars.find(|c| matches!(c, '\n' | '\r')) {
+                if let Some((_, end)) = chars.find(|(_, c)| matches!(c, '\n' | '\r')) {
                     current.push(end);
                 }
             }
             '\'' | '"' => {
-                let triple = chars.clone().take(2).eq([c, c]);
+                let triple = chars.clone().take(2).map(|(_, c)| c).eq([c, c]);
                 if triple {
-                    current.extend(chars.by_ref().take(2));
+                    current.extend(chars.by_ref().take(2).map(|(_, c)| c));
                 }
                 let mut run = 0;
-                while let Some(s) = chars.next() {
+                while let Some((_, s)) = chars.next() {
                     current.push(s);
                     if s == '\\' {
-                        current.extend(chars.next());
+                        if let Some((_, escaped)) = chars.next() {
+                            current.push(escaped);
+                        }
                         run = 0;
                     } else if s == c {
                         run += 1;
@@ -6138,6 +6175,32 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
                 to_ts_type(r#"'Literal[\'a\', None]'"#),
             ],
             [r"\'a\' | \'b\'", r"\'a\' | undefined"]
+        );
+    }
+
+    #[test]
+    fn literal_forward_reference_escaped_value_keeps_comma() {
+        assert_eq!(to_ts_type(r#"'Literal[\'a,b\']'"#), r"\'a,b\'");
+    }
+
+    #[test]
+    fn literal_forward_reference_escaped_quote_after_odd_slash_pairs_stays_inside_value() {
+        assert_eq!(
+            to_ts_type(r#"'Literal[\'it\\\'s\', \'b\']'"#),
+            r"\'it\\\'s\' | \'b\'"
+        );
+    }
+
+    #[test]
+    fn unclosed_literal_forward_reference_value_keeps_splitting_on_commas() {
+        assert_eq!(literal_values(r"\'a,b, c"), [r"\'a", "b", "c"]);
+    }
+
+    #[test]
+    fn literal_triple_quoted_forward_reference_keeps_hash_in_escaped_value() {
+        assert_eq!(
+            to_ts_type("'''Literal[\\'a#keep\\',\n \\'b\\']'''"),
+            r"\'a#keep\' | \'b\'"
         );
     }
 
