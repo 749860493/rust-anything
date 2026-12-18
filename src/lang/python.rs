@@ -4880,9 +4880,14 @@ fn named_class(hint: &str, classes: &[String], aliases: &[super::TypeAlias]) -> 
 pub fn literal_ints(hint: &str) -> Option<Vec<i64>> {
     let mut hint = hint.to_string();
     loop {
-        let normalized = hint.trim().trim_matches(['"', '\'']).trim();
+        // As in `map_type`: a union is split before its members' quotes are taken off.
+        let quoted = hint.trim();
+        let normalized = quoted.trim_matches(['"', '\'']).trim();
         let normalized = normalized.strip_prefix("typing.").unwrap_or(normalized);
-        let members = split_top(normalized, '|');
+        let mut members = split_top(quoted, '|');
+        if members.len() < 2 {
+            members = split_top(normalized, '|');
+        }
         if members.len() > 1 {
             return union_ints(&members);
         }
@@ -4936,7 +4941,21 @@ fn source_type(hint: &str) -> String {
 fn map_type(hint: &str, assume_typing_names: bool) -> String {
     let mut hint = hint.to_string();
     loop {
-        let normalized = hint.trim().trim_matches(|c| c == '"' || c == '\'');
+        // Split a union before unquoting, so `"int" | None` keeps each member's quotes whole;
+        // a fully quoted union is split once its quotes are off.
+        let quoted = hint.trim();
+        let normalized = quoted.trim_matches(|c| c == '"' || c == '\'');
+        let mut top = split_top(quoted, '|');
+        if top.len() < 2 {
+            top = split_top(normalized, '|');
+        }
+        if top.len() > 1 {
+            return top
+                .iter()
+                .map(|p| map_type(p, assume_typing_names))
+                .collect::<Vec<_>>()
+                .join(" | ");
+        }
         let normalized = normalized.strip_prefix("typing.").unwrap_or(normalized);
         let Some(i) = normalized.find('[') else {
             break;
@@ -4953,14 +4972,6 @@ fn map_type(hint: &str, assume_typing_names: bool) -> String {
         hint.clone_from(inner);
     }
     let hint = hint.trim().trim_matches(|c| c == '"' || c == '\'');
-    let top = split_top(hint, '|');
-    if top.len() > 1 {
-        return top
-            .iter()
-            .map(|p| map_type(p, assume_typing_names))
-            .collect::<Vec<_>>()
-            .join(" | ");
-    }
     let (head, args) = match hint.find('[') {
         Some(i) if hint.ends_with(']') => {
             (&hint[..i], split_top(&hint[i + 1..hint.len() - 1], ','))
@@ -6072,6 +6083,18 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
         assert_eq!(to_ts_type(r#"Literal["a,b", "c"]"#), "'a,b' | 'c'");
         assert_eq!(to_ts_type(r#"Literal["[", "]"]"#), "'[' | ']'");
         assert_eq!(to_ts_type(r#"Literal["a|b", "c"]"#), "'a|b' | 'c'");
+    }
+
+    #[test]
+    fn quoted_union_members_keep_main_behavior() {
+        assert_eq!(to_ts_type(r#""int" | None"#), "int | undefined");
+        assert_eq!(to_ts_type("'int' | str"), "int | string");
+        assert_eq!(to_ts_type(r#""int | None""#), "int | undefined");
+        assert_eq!(
+            to_ts_type(r#"Annotated["int" | None, "meta"]"#),
+            "int | undefined"
+        );
+        assert_eq!(literal_ints(r#""Literal[1]" | None"#), Some(vec![1]));
     }
 
     #[test]
