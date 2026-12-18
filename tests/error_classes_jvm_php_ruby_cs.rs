@@ -1185,12 +1185,14 @@ fn php_diff_stops_a_port_that_never_returns_on_a_case() {
         .unwrap();
     succeeded(&recorded);
 
-    let diff = common::cli()
-        .arg("diff")
-        .arg(&dir)
-        .env("RUST_ANYTHING_CASE_TIMEOUT", "1")
-        .output()
-        .unwrap();
+    let diff = rust_anything::process::output(
+        common::cli()
+            .arg("diff")
+            .arg(&dir)
+            .env("RUST_ANYTHING_CASE_TIMEOUT", "1"),
+        std::time::Duration::from_secs(60),
+    )
+    .expect("PHP diff did not complete under the test's outer deadline");
     let message = format!(
         "{}\n{}",
         String::from_utf8_lossy(&diff.stdout),
