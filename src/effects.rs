@@ -1187,61 +1187,19 @@ fn serve_smtp_mode(stream: TcpStream, events: &Mutex<Vec<String>>, raw: bool) {
                 to.push(arguments[3..].trim().to_string());
                 say("250 OK")
             }
-            let data = match read_smtp_data(&mut reader) {
-                Ok(Some(data)) => data,
-                Ok(None) | Err(SmtpDataError::Io) => return,
-                Err(SmtpDataError::TooLarge) => {
-                    let _ = say("552 Message size exceeds fixed maximum message size");
-                    return;
-                }
-            };
-            let body = if raw {
-                data
-            } else {
-                crate::mime::format_email(&data)
-            };
-            push(
-                events,
-                format!("smtp from {from} to {}\n{body}", to.join(", ")),
-            );
-            from.clear();
-            to.clear();
-            say("250 OK queued")
-        } else if upper.starts_with("AUTH") {
-            say("235 Authentication succeeded")
-        } else if upper == "RSET" {
-            from.clear();
-            to.clear();
-            say("250 OK")
-        } else if upper == "QUIT" {
-            let _ = say("221 Bye");
-            return;
-        } else if upper.starts_with("STARTTLS") {
-            say("454 TLS not available")
-        } else {
-            say("250 OK")
             "MAIL" | "RCPT" => say("501 5.5.2 Syntax error in parameters or arguments"),
             "DATA" if arguments.is_empty() => {
                 if !say("354 End data with <CR><LF>.<CR><LF>") {
                     return;
                 }
-                let mut data = String::new();
-                loop {
-                    let mut l = String::new();
-                    if reader.read_line(&mut l).unwrap_or(0) == 0 {
+                let data = match read_smtp_data(&mut reader) {
+                    Ok(Some(data)) => data,
+                    Ok(None) | Err(SmtpDataError::Io) => return,
+                    Err(SmtpDataError::TooLarge) => {
+                        let _ = say("552 Message size exceeds fixed maximum message size");
                         return;
                     }
-                    let t = l.trim_end_matches(['\r', '\n']);
-                    if t == "." {
-                        break;
-                    }
-                    data.push_str(
-                        t.strip_prefix('.')
-                            .filter(|_| t.starts_with(".."))
-                            .unwrap_or(t),
-                    );
-                    data.push('\n');
-                }
+                };
                 let body = if raw {
                     data
                 } else {
