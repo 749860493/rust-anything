@@ -1086,20 +1086,31 @@ fn function_fn(path: &str, node: Node, source: &str) -> Option<ExportedFn> {
             let atext = text(*a, source)
                 .to_ascii_lowercase()
                 .replace(char::is_whitespace, "");
-            if aname.rsplit('.').next() == Some("parameter") {
-                if atext.contains("mandatory") && !atext.contains("mandatory=$false") {
-                    mandatory = true;
-                }
-                if atext.split(['(', ',', ')']).any(|arg| {
+            if matches!(
+                aname.as_str(),
+                "parameter"
+                    | "system.management.automation.parameter"
+                    | "management.automation.parameter"
+            ) {
+                for arg in atext.split(['(', ',', ')']) {
                     let (flag, value) = arg.split_once('=').unwrap_or((arg, "$true"));
-                    matches!(
+                    if flag == "mandatory" && value != "$false" {
+                        mandatory = true;
+                    }
+                    if matches!(
                         flag,
                         "valuefrompipeline" | "valuefrompipelinebypropertyname"
                     ) && value != "$false"
-                }) {
-                    blocker.get_or_insert_with(|| format!("takes pipeline input `${pname}`"));
+                    {
+                        blocker.get_or_insert_with(|| format!("takes pipeline input `${pname}`"));
+                    }
                 }
-            } else if aname.rsplit('.').next() == Some("allownull") {
+            } else if matches!(
+                aname.as_str(),
+                "allownull"
+                    | "system.management.automation.allownull"
+                    | "management.automation.allownull"
+            ) {
                 allow_null = true;
             }
         }
@@ -1462,6 +1473,8 @@ mod tests {
              function Mandatory-AllowNull { param([Parameter(Mandatory)][AllowNull()][Nullable[bool]]$Value) $Value }\n\
              function Qualified-System { param([System.Management.Automation.Parameter(Mandatory)][System.Management.Automation.AllowNull()][Nullable[int]]$Value) $Value }\n\
              function Qualified-Short { param([Management.Automation.Parameter(Mandatory)][Management.Automation.AllowNull()][Nullable[int]]$Value) $Value }\n\
+             function Unrelated-AllowNull { param([Parameter(Mandatory)][Example.AllowNull()][Nullable[int]]$Value) $Value }\n\
+             function Unrelated-Parameter { param([Example.Parameter(Mandatory)][Nullable[int]]$Value) $Value }\n\
              function Concrete-Default { param([Nullable[int]]$Value = 5) $Value }",
         );
         for name in ["No-Default", "Null-Default"] {
@@ -1492,6 +1505,37 @@ mod tests {
             assert!(!param.optional, "{name}");
             assert_eq!(param.ts_type, "int | undefined", "{name}");
         }
+        let param = &find(&fns, "Unrelated-Parameter").params[0];
+        assert!(param.optional);
+        assert_eq!(param.ts_type, "int | undefined");
+        let param = &find(&fns, "Unrelated-AllowNull").params[0];
+        assert!(!param.optional);
+        assert_eq!(param.ts_type, "int");
+    }
+
+    #[test]
+    fn parameter_help_message_does_not_make_nullable_parameter_mandatory() {
+        let fns = exports(
+            "Text.psm1",
+            "function Unqualified { param([Parameter(HelpMessage='This value is not mandatory')][Nullable[double]]$Value) $Value }\n\
+             function Qualified { param([System.Management.Automation.Parameter(HelpMessage='This value is not mandatory')][Nullable[double]]$Value) $Value }\n\
+             function Mandatory-Bare { param([Parameter(Mandatory)][Nullable[double]]$Value) $Value }\n\
+             function Mandatory-True { param([Parameter(Mandatory=$true)][Nullable[double]]$Value) $Value }\n\
+             function Mandatory-False { param([Parameter(Mandatory=$false)][Nullable[double]]$Value) $Value }",
+        );
+        for name in ["Unqualified", "Qualified"] {
+            let param = &find(&fns, name).params[0];
+            assert!(param.optional, "{name}");
+            assert_eq!(param.ts_type, "number | undefined", "{name}");
+        }
+        for name in ["Mandatory-Bare", "Mandatory-True"] {
+            let param = &find(&fns, name).params[0];
+            assert!(!param.optional, "{name}");
+            assert_eq!(param.ts_type, "number", "{name}");
+        }
+        let param = &find(&fns, "Mandatory-False").params[0];
+        assert!(param.optional);
+        assert_eq!(param.ts_type, "number | undefined");
     }
 
     #[test]
