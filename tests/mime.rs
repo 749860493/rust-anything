@@ -6,19 +6,12 @@ use rust_anything::mime::format_email;
 
 #[test]
 fn multipart_body_without_an_opening_boundary_is_preserved_as_text() {
-    let mail = "From: a@b.test\\r\\n\\
-                Subject: malformed multipart\\r\\n\\
-                MIME-Version: 1.0\\r\\n\\
-                Content-Type: multipart/mixed; boundary=missing-boundary\\r\\n\\
-                \\r\\n\\
-                This message has content but no matching boundary delimiter.\\r\\n";
+    let mail = "From: a@b.test\r\nSubject: malformed multipart\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=missing-boundary\r\n\r\nThis message has content but no matching boundary delimiter.\r\n";
 
     let out = format_email(mail);
 
     assert!(
-        out.contains(
-            "part text/plain\\nThis message has content but no matching boundary delimiter."
-        ),
+        out.contains("part text/plain\nThis message has content but no matching boundary delimiter."),
         "{out}"
     );
 }
