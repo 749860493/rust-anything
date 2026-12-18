@@ -358,8 +358,9 @@ fn waiting_for_port(
 }
 
 /// The agent's command line: `claude` and `codex` run headless with edits allowed in the crate;
-/// anything else runs as given, reading the prompt on stdin.
-pub fn agent_command(agent: &str) -> Result<Command> {
+/// anything else runs as given, reading the prompt on stdin. `claude` may also read `source`, the
+/// project the port comes from, since it starts in the crate folder.
+pub fn agent_command(agent: &str, source: &Path) -> Result<Command> {
     let words: Vec<&str> = agent.split_whitespace().collect();
     let (program, args) = words.split_first().context("--agent is empty")?;
     let mut cmd = Command::new(program);
@@ -372,7 +373,9 @@ pub fn agent_command(agent: &str) -> Result<Command> {
                 "--allowedTools",
                 "Bash(cargo:*)",
                 "Bash(rust-anything:*)",
+                "--add-dir",
             ]);
+            cmd.arg(source);
         }
         "codex" if args.is_empty() => {
             cmd.args(["exec", "--full-auto", "-"]);
@@ -695,7 +698,7 @@ pub fn go_with_repeat_stop(opts: &Options, stop_on_repeat: bool) -> Result<Outco
                 &mut steps,
                 format!("handing the port to `{agent}` (turn {round} of {rounds})"),
             );
-            let mut cmd = agent_command(agent)?;
+            let mut cmd = agent_command(agent, &root)?;
             cmd.current_dir(&crate_dir).stdout(std::io::stderr());
             _lock = None;
             let status = crate::process::status_with_input(
@@ -2010,22 +2013,24 @@ mod tests {
                 .map(|a| a.to_string_lossy().into_owned())
                 .collect()
         };
-        let claude = agent_command("claude").unwrap();
+        let src = Path::new("/work/app");
+        let claude = agent_command("claude", src).unwrap();
         assert_eq!(claude.get_program(), "claude");
         assert_eq!(
             args(&claude)[..3],
             ["-p", "--permission-mode", "acceptEdits"]
         );
+        assert_eq!(args(&claude)[6..], ["--add-dir", "/work/app"]);
         assert_eq!(
-            args(&agent_command("codex").unwrap()),
+            args(&agent_command("codex", src).unwrap()),
             ["exec", "--full-auto", "-"]
         );
-        let own = agent_command("my-agent --fast").unwrap();
+        let own = agent_command("my-agent --fast", src).unwrap();
         assert_eq!(
             (own.get_program(), args(&own)),
             ("my-agent".as_ref(), vec!["--fast".to_string()])
         );
-        assert!(agent_command("  ").is_err());
+        assert!(agent_command("  ", src).is_err());
     }
 
     #[test]
