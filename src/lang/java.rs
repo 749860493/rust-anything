@@ -1783,6 +1783,17 @@ testImplementation(name="d",group="a",version="1") }"#,
         assert_eq!(t, ["a:c"]);
     }
     #[test]
+    fn gradle_unclosed_quote_ends_at_a_bare_carriage_return() {
+        let lf = "description = 'it\nimplementation(\"a:b:1\")\n";
+        let expected = dependencies(lf);
+        assert_eq!(expected, (vec!["a:b".to_owned()], Vec::new()));
+
+        let cr = lf.replace('\n', "\r");
+        assert_eq!(dependencies(&cr), expected);
+        let crlf = lf.replace('\n', "\r\n");
+        assert_eq!(dependencies(&crlf), expected);
+    }
+    #[test]
     fn gradle_groovy_map_notation_is_parsed() {
         let (d, t) = dependencies(
             r#"dependencies {

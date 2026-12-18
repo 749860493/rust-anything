@@ -1073,7 +1073,7 @@ pub fn blank(lang: Lang, code: &str) -> String {
                     if b[j..].starts_with(&triple) && hashes_at(j + 3) {
                         break;
                     }
-                } else if b[j] == b'\n' && c != b'`' && !csharp_verbatim {
+                } else if matches!(b[j], b'\n' | b'\r') && c != b'`' && !csharp_verbatim {
                     // An unterminated quote (an apostrophe in a comment-like text): stop at the line.
                     break;
                 } else if b[j] == c && hashes_at(j + 1) {
