@@ -103,9 +103,17 @@ fn collect_parts(headers: &[(String, String)], body: &str, depth: usize, out: &m
         && media_type.starts_with("multipart/")
         && let Some(boundary) = ct_params.get("boundary").filter(|b| !b.is_empty())
     {
-        for child in split_multipart(body, boundary) {
-            let (child_headers, child_body) = split_headers_body(child);
-            collect_parts(&child_headers, child_body, depth + 1, out);
+        match split_multipart(body, boundary) {
+            Some(children) => {
+                for child in children {
+                    let (child_headers, child_body) = split_headers_body(child);
+                    collect_parts(&child_headers, child_body, depth + 1, out);
+                }
+            }
+            None => out.push(Part::Text {
+                media_type: "text/plain".to_string(),
+                body: body.to_string(),
+            }),
         }
         return;
     }
@@ -189,7 +197,7 @@ fn find_header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a st
 }
 
 /// Split a multipart body by `--boundary` / `--boundary--` lines (RFC 2046 §5.1.1).
-fn split_multipart<'a>(body: &'a str, boundary: &str) -> Vec<&'a str> {
+fn split_multipart<'a>(body: &'a str, boundary: &str) -> Option<Vec<&'a str>> {
     let delim = format!("--{boundary}");
     let close = format!("--{boundary}--");
     let mut parts = Vec::new();
@@ -210,7 +218,7 @@ fn split_multipart<'a>(body: &'a str, boundary: &str) -> Vec<&'a str> {
                 parts.push(&body[start..end]);
             }
             if trimmed == close {
-                return parts;
+                return part_start.map(|_| parts);
             }
             part_start = Some(next_pos.min(body.len()));
         }
@@ -222,7 +230,7 @@ fn split_multipart<'a>(body: &'a str, boundary: &str) -> Vec<&'a str> {
     if let Some(start) = part_start.filter(|&start| start < body.len()) {
         parts.push(&body[start..]);
     }
-    parts
+    part_start.map(|_| parts)
 }
 
 /// Parse a structured MIME header like `text/plain; charset="utf-8"; name*=UTF-8''a%20b.txt`.
