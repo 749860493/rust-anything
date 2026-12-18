@@ -3893,7 +3893,9 @@ binary = true
         let mut oversized = b"HTTP/1.1 200 OK\r\nX: ".to_vec();
         oversized.resize(MAX_RESPONSE_HEADER_SIZE + 1, b'a');
         oversized.extend_from_slice(b"\r\n\r\n");
-        let error = read_response(&mut &oversized[..], false, None).err().unwrap();
+        let error = read_response(&mut &oversized[..], false, None)
+            .err()
+            .unwrap();
         assert!(
             error.to_string().contains("response head is too large"),
             "{error:#}"
