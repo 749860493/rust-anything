@@ -922,7 +922,7 @@ pub(crate) fn read_request<S: TimedRead + Write>(stream: &mut S) -> Result<Incom
         .get("expect")
         .is_some_and(|e| e.eq_ignore_ascii_case("100-continue"))
     {
-        stream.write_all(b"HTTP/1.1 100 Continue\r\\n\r\\n")?;
+        stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
     }
     let body = if chunked {
         Some(read_chunked(stream, rest, None)?)
@@ -4036,14 +4036,14 @@ binary = true
     fn invalid_request_framing_is_rejected_before_100_continue() {
         let requests = [
             "Content-Length: invalid",
-            "Content-Length: 3\\r\\nContent-Length: 4",
-            "Content-Length: 3\\r\\nTransfer-Encoding: chunked",
+            "Content-Length: 3\r\nContent-Length: 4",
+            "Content-Length: 3\r\nTransfer-Encoding: chunked",
             "Transfer-Encoding: gzip, chunked",
-            "Transfer-Encoding: chunked\\r\\nTransfer-Encoding: chunked",
+            "Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked",
         ];
         for headers in requests {
             let raw = format!(
-                "POST /upload HTTP/1.1\\r\\nExpect: 100-continue\\r\\n{headers}\\r\\n\\r\\n"
+                "POST /upload HTTP/1.1\r\nExpect: 100-continue\r\n{headers}\r\n\r\n"
             );
             let mut c = client(raw.as_bytes());
             assert!(
@@ -4060,11 +4060,11 @@ binary = true
     #[test]
     fn valid_content_length_expectation_receives_100_continue() {
         let mut c = client(
-            b"POST /upload HTTP/1.1\\r\\nExpect: 100-continue\\r\\nContent-Length: 3\\r\\n\\r\\nabc",
+            b"POST /upload HTTP/1.1\r\nExpect: 100-continue\r\nContent-Length: 3\r\n\r\nabc",
         );
         let req = read_request(&mut c).unwrap().req;
         assert_eq!(req.body.as_deref(), Some("abc"));
-        assert_eq!(c.heard, b"HTTP/1.1 100 Continue\\r\\n\\r\\n");
+        assert_eq!(c.heard, b"HTTP/1.1 100 Continue\r\n\r\n");
     }
 
     #[test]
