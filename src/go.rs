@@ -645,7 +645,7 @@ pub fn go_with_repeat_stop(opts: &Options, stop_on_repeat: bool) -> Result<Outco
 
     let task_path = crate_dir.join(TASK);
     let task = task(&crate_dir, &pick, opts.command);
-    std::fs::write(&task_path, &task)
+    crate::bridge::write_if_changed(&task_path, &task)
         .with_context(|| format!("writing {}", task_path.display()))?;
     let outcome = |stage, steps, cases, matched, failed_checks, next: String| Outcome {
         stage,

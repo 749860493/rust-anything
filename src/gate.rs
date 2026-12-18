@@ -4254,6 +4254,7 @@ fn cargo_findings(crate_dir: &Path) -> (Vec<String>, Vec<String>) {
         let norm = |t: &str| t.split_whitespace().collect::<String>();
         let generated = [
             crate::bridge::DYNAMIC_LOOKUP_BUILD_RS,
+            crate::bridge::OLD_DYNAMIC_LOOKUP_BUILD_RS,
             "fn main() {\n    napi_build::setup();\n}\n",
         ];
         if !generated.iter().any(|g| norm(g) == norm(&build)) {
@@ -7702,6 +7703,13 @@ mod guard_tests {
         )
         .unwrap();
         assert!(runtime_check(&dir, &m).passed);
+        for generated in [
+            crate::bridge::DYNAMIC_LOOKUP_BUILD_RS,
+            crate::bridge::OLD_DYNAMIC_LOOKUP_BUILD_RS,
+        ] {
+            std::fs::write(dir.join("build.rs"), generated).unwrap();
+            assert!(runtime_check(&dir, &m).passed, "{generated}");
+        }
         std::fs::write(
             dir.join("build.rs"),
             "fn main() {\n    napi_build::setup();\n    std::fs::write(\"src/t.rs\", \"x\").ok();\n}\n",
