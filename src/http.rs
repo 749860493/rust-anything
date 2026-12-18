@@ -3814,7 +3814,7 @@ binary = true
         std::fs::create_dir_all(&repo).unwrap();
         std::fs::write(
             repo.join("README.md"),
-            "```sh\ncurl -X POST http://localhost:8080/users \\\n  -H 'Content-Type: application/json' \\\n  -d '{\"name\":\"ada\"}'\n```\n",
+            "```sh\ncurl -X POST http://localhost:8080/users \\n  -H 'Content-Type: application/json' \\n  -d '{\"name\":\"ada\"}'\n```\n",
         )
         .unwrap();
         let reqs = app::scan_examples(&repo, |line, doc_dir| parse_curl(line, &repo, doc_dir));
@@ -3885,14 +3885,14 @@ binary = true
 
     #[test]
     fn response_headers_are_bounded_at_one_mibibyte() {
-        let mut exact = b"HTTP/1.1 200 OK\\r\\nX: ".to_vec();
+        let mut exact = b"HTTP/1.1 200 OK\r\nX: ".to_vec();
         exact.resize(MAX_RESPONSE_HEADER_SIZE, b'a');
-        exact.extend_from_slice(b"\\r\\n\\r\\n");
+        exact.extend_from_slice(b"\r\n\r\n");
         assert!(read_response(&mut &exact[..], false, None).is_ok());
 
-        let mut oversized = b"HTTP/1.1 200 OK\\r\\nX: ".to_vec();
+        let mut oversized = b"HTTP/1.1 200 OK\r\nX: ".to_vec();
         oversized.resize(MAX_RESPONSE_HEADER_SIZE + 1, b'a');
-        oversized.extend_from_slice(b"\\r\\n\\r\\n");
+        oversized.extend_from_slice(b"\r\n\r\n");
         let error = read_response(&mut &oversized[..], false, None).unwrap_err();
         assert!(
             error.to_string().contains("response head is too large"),
