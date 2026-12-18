@@ -1083,24 +1083,36 @@ fn function_fn(path: &str, node: Node, source: &str) -> Option<ExportedFn> {
             let Some(aname) = attribute_name(*a, source) else {
                 continue;
             };
-            let atext = text(*a, source)
-                .to_ascii_lowercase()
-                .replace(char::is_whitespace, "");
             if matches!(
                 aname.as_str(),
                 "parameter"
                     | "system.management.automation.parameter"
                     | "management.automation.parameter"
             ) {
-                for arg in atext.split(['(', ',', ')']) {
-                    let (flag, value) = arg.split_once('=').unwrap_or((arg, "$true"));
-                    if flag == "mandatory" && value != "$false" {
+                let args = named_children(*a)
+                    .into_iter()
+                    .find(|c| c.kind() == "attribute_arguments")
+                    .map(named_children)
+                    .unwrap_or_default();
+                for arg in args {
+                    let Some(flag) = named_children(arg)
+                        .into_iter()
+                        .find(|c| c.kind() == "simple_name")
+                        .map(|n| text(n, source).trim().to_ascii_lowercase())
+                    else {
+                        continue;
+                    };
+                    let value = text(arg, source)
+                        .split_once('=')
+                        .map(|(_, value)| value.trim())
+                        .unwrap_or("$true");
+                    if flag == "mandatory" && !value.eq_ignore_ascii_case("$false") {
                         mandatory = true;
                     }
                     if matches!(
-                        flag,
+                        flag.as_str(),
                         "valuefrompipeline" | "valuefrompipelinebypropertyname"
-                    ) && value != "$false"
+                    ) && !value.eq_ignore_ascii_case("$false")
                     {
                         blocker.get_or_insert_with(|| format!("takes pipeline input `${pname}`"));
                     }
@@ -1517,16 +1529,18 @@ mod tests {
     fn parameter_help_message_does_not_make_nullable_parameter_mandatory() {
         let fns = exports(
             "Text.psm1",
-            "function Unqualified { param([Parameter(HelpMessage='This value is not mandatory')][Nullable[double]]$Value) $Value }\n\
-             function Qualified { param([System.Management.Automation.Parameter(HelpMessage='This value is not mandatory')][Nullable[double]]$Value) $Value }\n\
+            "function Unqualified { param([Parameter(HelpMessage='Choose a mode, mandatory, or ask for help')][Nullable[double]]$Value) $Value }\n\
+             function Qualified { param([System.Management.Automation.Parameter(HelpMessage=\"Choose a mode, mandatory, or ask for help\")][Nullable[double]]$Value) $Value }\n\
+             function Pipeline-In-Help { param([Parameter(HelpMessage='Choose a mode, ValueFromPipeline')][Nullable[double]]$Value) $Value }\n\
              function Mandatory-Bare { param([Parameter(Mandatory)][Nullable[double]]$Value) $Value }\n\
              function Mandatory-True { param([Parameter(Mandatory=$true)][Nullable[double]]$Value) $Value }\n\
              function Mandatory-False { param([Parameter(Mandatory=$false)][Nullable[double]]$Value) $Value }",
         );
-        for name in ["Unqualified", "Qualified"] {
+        for name in ["Unqualified", "Qualified", "Pipeline-In-Help"] {
             let param = &find(&fns, name).params[0];
             assert!(param.optional, "{name}");
             assert_eq!(param.ts_type, "number | undefined", "{name}");
+            assert_eq!(find(&fns, name).blocker, None, "{name}");
         }
         for name in ["Mandatory-Bare", "Mandatory-True"] {
             let param = &find(&fns, name).params[0];
