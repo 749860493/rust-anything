@@ -5059,7 +5059,25 @@ fn split_top(text: &str, sep: char) -> Vec<String> {
     let mut out = Vec::new();
     let mut depth = 0i32;
     let mut current = String::new();
+    let mut quote = None;
+    let mut escaped = false;
     for c in text.chars() {
+        if let Some(quoted) = quote {
+            current.push(c);
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == quoted {
+                quote = None;
+            }
+            continue;
+        }
+        if matches!(c, '\'' | '"') {
+            quote = Some(c);
+            current.push(c);
+            continue;
+        }
         match c {
             '[' | '(' => depth += 1,
             ']' | ')' => depth -= 1,
@@ -6047,6 +6065,13 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
         );
         assert_eq!(to_ts_type("Annotated[list[str], 'tags']"), "string[]");
         assert_eq!(to_ts_type("Annotated[Literal[1, 2], 'level']"), "int");
+    }
+
+    #[test]
+    fn literal_strings_keep_nested_syntax_as_text() {
+        assert_eq!(to_ts_type(r#"Literal["a,b", "c"]"#), "'a,b' | 'c'");
+        assert_eq!(to_ts_type(r#"Literal["[", "]"]"#), "'[' | ']'");
+        assert_eq!(to_ts_type(r#"Literal["a|b", "c"]"#), "'a|b' | 'c'");
     }
 
     #[test]
