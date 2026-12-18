@@ -785,9 +785,8 @@ fn param_block<'t>(function: Node<'t>) -> Option<Node<'t>> {
     None
 }
 
-/// The names `Export-ModuleMember -Function` lists at the top level of a module, or `None`
-/// when it has none (every function is exported).
-fn exported_names(root: Node, source: &str) -> (Option<Vec<String>>, bool) {
+/// The statically listed names, or `None` when every function must remain a candidate.
+fn exported_names(root: Node, source: &str) -> Option<Vec<String>> {
     let mut names: Option<Vec<String>> = None;
     let mut dynamic = false;
     for statement in named_children(root)
@@ -818,9 +817,9 @@ fn exported_names(root: Node, source: &str) -> (Option<Vec<String>>, bool) {
     if dynamic {
         // A dynamic list cannot be narrowed statically. Keep every function as a
         // conservative candidate; scan() reports the unresolved export expression.
-        (None, true)
+        None
     } else {
-        (names, false)
+        names
     }
 }
 
@@ -883,7 +882,7 @@ fn function_list_details(arguments: &str) -> (Vec<String>, bool) {
                 i += 2;
             }
             b'(' => {
-                if param.starts_with("-f") && bytes.get(i.wrapping_sub(1)) != Some(&b'@') {
+                if param.starts_with("-f") && (i == 0 || bytes[i - 1] != b'@') {
                     dynamic = true;
                 }
                 depth += 1;
@@ -1190,7 +1189,7 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     };
     let root = tree.root_node();
     let listed = if lower.ends_with(".psm1") {
-        exported_names(root, source).0
+        exported_names(root, source)
     } else {
         None
     };
@@ -1395,6 +1394,14 @@ mod tests {
             scan(source).risks.contains_key(&Risk::DynamicCode),
             "dynamic module exports must be visible in the risk report"
         );
+
+        let computed = "function Get-User { 'user' }\nfunction Get-Admin { 'admin' }\nExport-ModuleMember -Function (Get-ExportNames)\n";
+        let computed_names: Vec<String> = exports("Tools.psm1", computed)
+            .into_iter()
+            .map(|f| f.name)
+            .collect();
+        assert_eq!(computed_names, ["Get-User", "Get-Admin"]);
+        assert!(scan(computed).risks.contains_key(&Risk::DynamicCode));
 
         let literal = "function Get-User { 'user' }\nExport-ModuleMember -Function '$names'\n";
         assert!(exports("Tools.psm1", literal).is_empty());
