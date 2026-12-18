@@ -1156,7 +1156,11 @@ fn function_fn(path: &str, node: Node, source: &str) -> Option<ExportedFn> {
             }
         }
         "variable" => {
-            let v = text(n, source).to_ascii_lowercase();
+            let mut v = text(n, source).to_ascii_lowercase();
+            if v.starts_with("${") && v.ends_with('}') {
+                v.remove(1);
+                v.pop();
+            }
             if v == "$input" {
                 pipeline_input = true;
             }
@@ -1524,10 +1528,24 @@ mod tests {
     fn functions_reading_psboundparameters_stay_in_powershell() {
         let fns = exports(
             "Values.psm1",
-            "function Test-Bound { param([Nullable[int]]$Value) $PSBoundParameters.ContainsKey('Value') }",
+            "function Test-Unbraced { param([Nullable[int]]$Value) $PSBoundParameters.ContainsKey('Value') }\n\
+             function Test-Braced { param([Nullable[int]]$Value) ${PSBoundParameters}.ContainsKey('Value') }\n\
+             function Test-Copy { param([Nullable[int]]$Value) $PSBoundParametersCopy.ContainsKey('Value') }\n\
+             function Test-Braced-Copy { param([Nullable[int]]$Value) ${PSBoundParametersX}.ContainsKey('Value') }\n\
+             function Test-Args { ${args} }",
         );
+        for name in ["Test-Unbraced", "Test-Braced"] {
+            assert_eq!(
+                find(&fns, name).blocker.as_deref(),
+                Some("reads `$PSCmdlet`, `$args` or `$PSBoundParameters`"),
+                "{name}"
+            );
+        }
+        for name in ["Test-Copy", "Test-Braced-Copy"] {
+            assert_eq!(find(&fns, name).blocker, None, "{name}");
+        }
         assert_eq!(
-            find(&fns, "Test-Bound").blocker.as_deref(),
+            find(&fns, "Test-Args").blocker.as_deref(),
             Some("reads `$PSCmdlet`, `$args` or `$PSBoundParameters`")
         );
     }
