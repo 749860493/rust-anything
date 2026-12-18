@@ -257,6 +257,7 @@ fn keep_last(
     outcome: &mut DiffOutcome,
     port: String,
     replay_id: Option<String>,
+    verifier_id: Option<String>,
     custom: bool,
 ) {
     let stamp = crate::state::Stamp::of(port, "diff");
@@ -296,6 +297,7 @@ fn keep_last(
             saved["uses_default_receipt"] = preserved.into();
         } else if let Some(id) = replay_id {
             saved["replay_id"] = Value::String(id);
+            saved["verifier_id"] = verifier_id.into();
         }
         saved["mismatches"] = Value::Array(crate::mismatch::sampled(
             &outcome.mismatches,
@@ -3152,6 +3154,9 @@ pub(crate) fn diff_reviewed(opts: &DiffOptions, entries: &[Value]) -> Result<Dif
     } else {
         None
     };
+    let verifier_id = replay_id
+        .as_ref()
+        .and_then(|_| crate::verifier::id(opts.crate_dir));
     let (exact, recording) = replay(opts, None)?;
     let mut outcome = located(settle_replay(
         opts,
@@ -3186,7 +3191,14 @@ pub(crate) fn diff_reviewed(opts: &DiffOptions, entries: &[Value]) -> Result<Dif
         }
         let replay_id =
             replay_id.filter(|id| crate::state::replay_id(opts.crate_dir).as_ref() == Some(id));
-        keep_last(opts.crate_dir, &mut outcome, port, replay_id, custom);
+        keep_last(
+            opts.crate_dir,
+            &mut outcome,
+            port,
+            replay_id,
+            verifier_id,
+            custom,
+        );
     }
     Ok(outcome)
 }
@@ -3291,7 +3303,7 @@ pub fn diff_android(
         "no recorded cases to compare; run `rust-anything record` first"
     );
     if opts.module.is_none() {
-        keep_last(opts.crate_dir, &mut outcome, port, None, true);
+        keep_last(opts.crate_dir, &mut outcome, port, None, None, true);
     }
     // After `keep_last`, which picks its examples from all of them.
     outcome.mismatches.truncate(SHOWN_MISMATCHES);
@@ -7428,7 +7440,7 @@ name = \"x\"
         let checked = crate::state::port_version(&dir);
         std::fs::write(dir.join("src/port.rs"), "pub fn f() { todo!() }\n").unwrap();
         let mut outcome = super::DiffOutcome::default();
-        super::keep_last(&dir, &mut outcome, checked.clone(), None, false);
+        super::keep_last(&dir, &mut outcome, checked.clone(), None, None, false);
         let saved: serde_json::Value = crate::state::load(&dir, crate::state::LAST_DIFF).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(saved["port"], serde_json::json!(checked));
@@ -7460,7 +7472,7 @@ name = \"x\"
             ..Default::default()
         };
         crate::mismatch::annotate(&mut outcome);
-        super::keep_last(&dir, &mut outcome, "p".into(), None, false);
+        super::keep_last(&dir, &mut outcome, "p".into(), None, None, false);
         let saved: serde_json::Value = crate::state::load(&dir, crate::state::LAST_DIFF).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         let kept = |f: &str| {

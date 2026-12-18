@@ -110,6 +110,7 @@ pub mod state;
 pub mod stdlib_copies;
 pub mod tolerance;
 pub mod ts;
+pub(crate) mod verifier;
 pub mod walk;
 pub mod whole_app;
 pub mod wire;
