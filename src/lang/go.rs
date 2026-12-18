@@ -1206,7 +1206,12 @@ fn nested_go_to_ts(t: &str, structs: &Structs) -> Result<String, String> {
         });
         if let Some(close) = close {
             let (key, value) = (&rest[..close], &rest[close + 1..]);
-            if key.trim() != "string" {
+            let key = key.trim();
+            let string_key = key == "string"
+                || structs
+                    .get(key)
+                    .is_some_and(|mapped| mapped.as_deref() == Ok("string"));
+            if !string_key {
                 return Err(format!("`{t}`: JSON object keys are strings"));
             }
             return nested_go_to_ts(value, structs).map(|v| format!("Record<string, {v}>"));
@@ -4757,6 +4762,45 @@ func Local(xs Rows) int { n := 0; for _, row := range xs { n += row[0] }; row :=
         assert!(bad.contains("map[int]string"), "{bad}");
         assert!(bad.contains("a defined type of"), "{bad}");
         assert!(!bad.contains("not a struct of plain fields"), "{bad}");
+    }
+
+    #[test]
+    fn a_map_with_a_defined_string_key_crosses_as_an_object() {
+        let source = "package rows\n\n\
+                      type UserID string\n\n\
+                      func Scores(values map[UserID]int) map[UserID]int { return values }\n";
+        let out = exports("rows.go", source);
+        let scores = out.iter().find(|f| f.name == "Scores").unwrap();
+        assert_eq!(scores.blocker, None, "{scores:?}");
+        assert_eq!(scores.params[0].ts_type, "Record<string, int>");
+        assert_eq!(scores.returns, "Record<string, int>");
+    }
+
+    #[test]
+    fn defined_string_map_keys_do_not_widen_other_map_keys() {
+        let structs = HashMap::from([
+            ("UserID".into(), Ok("string".into())),
+            ("Count".into(), Ok("int".into())),
+            ("Point".into(), Ok("{ x: int }".into())),
+            ("Encoded".into(), Err("uses a custom text codec".into())),
+        ]);
+        for (ty, expected) in [
+            ("map[string]int", Some("Record<string, int>")),
+            ("map[UserID]int", Some("Record<string, int>")),
+            ("[]map[UserID]int", Some("(Record<string, int>)[]")),
+            ("map[UserID][]string", Some("Record<string, string[]>")),
+            (
+                "map[UserID]map[string]int",
+                Some("Record<string, Record<string, int>>"),
+            ),
+            ("map[Count]int", None),
+            ("map[Point]int", None),
+            ("map[Encoded]int", None),
+            ("map[int]string", None),
+            ("map[UserID][2]int", None),
+        ] {
+            assert_eq!(go_to_ts(ty, &structs).ok().as_deref(), expected, "{ty}");
+        }
     }
 
     #[test]
