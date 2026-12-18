@@ -227,7 +227,12 @@ fn owning_package(packages: &[Package], path: &str) -> usize {
     packages
         .iter()
         .enumerate()
-        .filter(|(_, p)| p.dir.is_empty() || path.starts_with(&format!("{}/", p.dir)))
+        .filter(|(_, p)| {
+            p.dir.is_empty()
+                || path
+                    .strip_prefix(p.dir.as_str())
+                    .is_some_and(|rest| rest.starts_with('/'))
+        })
         .max_by_key(|(_, p)| p.dir.len())
         .map_or(0, |(i, _)| i)
 }
@@ -243,6 +248,32 @@ pub fn join(dir: &str, rest: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owning_package_is_the_longest_folder_prefix() {
+        let package = |dir: &str| Package {
+            name: dir.to_string(),
+            dir: dir.to_string(),
+            src_root: dir.to_string(),
+            deps: Vec::new(),
+            dev_deps: Vec::new(),
+            namespaces: Vec::new(),
+        };
+        let packages = [
+            package(""),
+            package("packages/a"),
+            package("packages/ab"),
+            package("packages/a/nested"),
+        ];
+        let owner = |path: &str| packages[owning_package(&packages, path)].dir.as_str();
+        assert_eq!(owner("packages/a/src/x.ts"), "packages/a");
+        assert_eq!(owner("packages/ab/src/x.ts"), "packages/ab");
+        assert_eq!(owner("packages/abc/src/x.ts"), "");
+        assert_eq!(owner("packages/a/nested/x.ts"), "packages/a/nested");
+        assert_eq!(owner("packages/a"), "");
+        assert_eq!(owner("x.ts"), "");
+        assert_eq!(owning_package(&packages[1..], "elsewhere/x.ts"), 0);
+    }
 
     #[test]
     fn classifies_files() {

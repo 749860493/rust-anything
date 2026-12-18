@@ -2157,8 +2157,15 @@ fn resolve_relative(from: &str, spec: &str, index: &HashMap<&str, usize>) -> Opt
 
 /// A root-relative import target, with the extensions and index files bundlers try.
 fn resolve_base(base: &str, index: &HashMap<&str, usize>) -> Option<usize> {
-    let base = base.to_string();
-    let mut candidates = vec![base.clone()];
+    if let Some(&i) = index.get(base) {
+        return Some(i);
+    }
+    let mut candidate = String::with_capacity(base.len() + 16);
+    let mut probe = |parts: &[&str]| {
+        candidate.clear();
+        parts.iter().for_each(|part| candidate.push_str(part));
+        index.get(candidate.as_str()).copied()
+    };
     for (js, ts) in [
         (".js", ".ts"),
         (".js", ".tsx"),
@@ -2166,22 +2173,22 @@ fn resolve_base(base: &str, index: &HashMap<&str, usize>) -> Option<usize> {
         (".mjs", ".mts"),
         (".cjs", ".cts"),
     ] {
-        if let Some(stem) = base.strip_suffix(js) {
-            candidates.push(format!("{stem}{ts}"));
+        if let Some(stem) = base.strip_suffix(js)
+            && let Some(i) = probe(&[stem, ts])
+        {
+            return Some(i);
         }
     }
     let extensions = [
-        "ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "vue", "svelte", "astro",
+        ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte", ".astro",
     ];
-    candidates.extend(extensions.iter().map(|ext| format!("{base}.{ext}")));
-    if base.is_empty() {
-        candidates.extend(extensions.iter().map(|ext| format!("index.{ext}")));
-    } else {
-        candidates.extend(extensions.iter().map(|ext| format!("{base}/index.{ext}")));
+    if let Some(i) = extensions.iter().find_map(|ext| probe(&[base, ext])) {
+        return Some(i);
     }
-    candidates
+    let dir = if base.is_empty() { "" } else { "/" };
+    extensions
         .iter()
-        .find_map(|c| index.get(c.as_str()).copied())
+        .find_map(|ext| probe(&[base, dir, "index", ext]))
 }
 
 /// Collapses `.` and `..` segments; `None` when the path leaves the root.
@@ -2588,6 +2595,86 @@ mod tests {
         assert_eq!(resolve_base("choice", &index), Some(0));
         index.remove("choice.js");
         assert_eq!(resolve_base("choice", &index), Some(1));
+    }
+
+    fn resolve_base_by_list(base: &str, index: &HashMap<&str, usize>) -> Option<usize> {
+        let mut candidates = vec![base.to_string()];
+        for (js, ts) in [
+            (".js", ".ts"),
+            (".js", ".tsx"),
+            (".jsx", ".tsx"),
+            (".mjs", ".mts"),
+            (".cjs", ".cts"),
+        ] {
+            if let Some(stem) = base.strip_suffix(js) {
+                candidates.push(format!("{stem}{ts}"));
+            }
+        }
+        let extensions = [
+            "ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "vue", "svelte", "astro",
+        ];
+        candidates.extend(extensions.iter().map(|ext| format!("{base}.{ext}")));
+        if base.is_empty() {
+            candidates.extend(extensions.iter().map(|ext| format!("index.{ext}")));
+        } else {
+            candidates.extend(extensions.iter().map(|ext| format!("{base}/index.{ext}")));
+        }
+        candidates
+            .iter()
+            .find_map(|c| index.get(c.as_str()).copied())
+    }
+
+    #[test]
+    fn resolve_base_takes_the_first_candidate_in_order_on_random_file_sets() {
+        let stems = [
+            "", "a", "a/b", "choice", "lib/x", "x.js", "y.jsx", "z.mjs", "w.cjs",
+        ];
+        let suffixes = [
+            "",
+            ".ts",
+            ".tsx",
+            ".mts",
+            ".cts",
+            ".js",
+            ".jsx",
+            ".mjs",
+            ".cjs",
+            ".vue",
+            ".svelte",
+            ".astro",
+            "/index.ts",
+            "/index.js",
+            "/index.vue",
+            "index.ts",
+            "index.astro",
+            ".d.ts",
+        ];
+        let paths: Vec<String> = stems
+            .iter()
+            .flat_map(|stem| suffixes.iter().map(move |suffix| format!("{stem}{suffix}")))
+            .collect();
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for _ in 0..2000 {
+            let index: HashMap<&str, usize> = paths
+                .iter()
+                .enumerate()
+                .filter(|_| next() % 4 == 0)
+                .map(|(i, p)| (p.as_str(), i))
+                .collect();
+            for base in stems.iter().chain(&["x", "y", "z", "w", "missing"]) {
+                assert_eq!(
+                    resolve_base(base, &index),
+                    resolve_base_by_list(base, &index),
+                    "base {base:?} in {index:?}"
+                );
+            }
+        }
     }
 
     #[test]
