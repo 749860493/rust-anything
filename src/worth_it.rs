@@ -190,22 +190,19 @@ pub fn markdown(w: &WorthIt) -> String {
     let _ = writeln!(s, "- Run: {:.0} ms", w.total_ms);
     let _ = writeln!(
         s,
-        "- This project's own code: {:.0}% of the run",
+        "- Time in this project's own lines: {:.0}% of the run, not counting the library and built-in calls they make",
         w.own_code_pct
     );
     if w.child_pct > 0.0 {
         let _ = writeln!(s, "- Waiting on child processes: {:.0}%", w.child_pct);
     }
     if let Some(c) = w.all_own_code_ceiling {
-        let _ = writeln!(
-            s,
-            "- Ceiling if all of the project's own code took no time: {c:.2}x"
-        );
+        let _ = writeln!(s, "- Ceiling if those lines took no time: {c:.2}x");
     }
     if let Some(b) = &w.best {
         let _ = writeln!(
             s,
-            "- Best single function: {} ({}:{}), {:.0}% of the run, ceiling {:.2}x",
+            "- Best single function: {} ({}:{}), {:.0}% of the run including the calls it makes, ceiling {:.2}x",
             b.name, b.file, b.line, b.share, b.ceiling
         );
     }
