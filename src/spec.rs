@@ -252,6 +252,9 @@ fn files_in_checked(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
         .collect();
     entries.sort();
     for path in entries {
+        if is_directory_symlink(&path) {
+            continue;
+        }
         if path.is_dir() {
             files_in_checked(&path, out)?;
         } else {
