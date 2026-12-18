@@ -38,8 +38,11 @@ impl Route {
             );
         }
         ensure!(
-            path.starts_with('/') && !path.contains(' ') && !path.contains('?'),
-            "route `{text}`: give `METHOD /path` (axum syntax: /users/{{id}}, /files/{{*rest}}), `/path` for any method, or `*`"
+            path.starts_with('/')
+                && !path.contains(' ')
+                && !path.contains('?')
+                && !path.contains('#'),
+            "route `{text}`: give `METHOD /path` (axum syntax: /users/{{id}}, /files/{{*rest}}), `/path` for any method, or `*`; query strings and fragments are not part of wired route paths"
         );
         Ok(Route {
             method,
@@ -902,6 +905,9 @@ mod tests {
         assert_eq!(Route::parse("/any").unwrap().method, None);
         assert!(Route::parse("FETCH /x").is_err());
         assert!(Route::parse("GET x").is_err());
+        assert!(Route::parse("GET /x?query=value").is_err());
+        assert!(Route::parse("GET /x#section").is_err());
+        assert!(Route::parse("/x#section").is_err());
         let s = state(&["GET /hello", "*"]);
         assert!(check_routes(&s, "other", &["POST /hello".into()]).is_ok());
         assert!(check_routes(&s, "other", &["GET /hello".into()]).is_err());
