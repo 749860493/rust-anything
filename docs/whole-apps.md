@@ -237,8 +237,13 @@ rust-anything app lift .
   interpreter or process runner (`pyo3`, `rquickjs`, `deno_core`, `mlua`, `duct`...), a path into
   the repository and the original's entry point. For standard Rust commands and Unix `exec`, lift
   asks Clippy to resolve calls in each staged package's default library and binary targets.
-  This checks the host build, not inactive feature combinations or other platforms. An incomplete
-  compiler scan blocks lift. A process that runs the original's interpreter or
+  It also checks staged libraries with the feature sets Cargo selected for the app, including
+  builds without default features. It does not check unrelated feature combinations or platforms.
+  Lift builds a temporary compiler wrapper to isolate the scan's lint settings from the
+  project's settings. It does not change the normal build. An incomplete scan, a rustc
+  response file (`@file`) in the probe, or a `cfg(clippy)` condition that can change the
+  code blocks lift.
+  A process that runs the original's interpreter or
   program, or whose program is not a literal, blocks the lift, and any other program is listed. Then
   the final replay runs with the files the recorded command names (their top-level folder) moved
   out of the way and put back afterwards, so a front door that still shells out to the original
