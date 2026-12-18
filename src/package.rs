@@ -1533,7 +1533,10 @@ mod tests {
             vec![("src/lib.rs".into(), Content::Text("overwritten\n".into()))],
         );
 
-        assert!(result.is_err(), "a symlinked output parent must be rejected");
+        assert!(
+            result.is_err(),
+            "a symlinked output parent must be rejected"
+        );
         assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me\n");
         std::fs::remove_dir_all(&dir).unwrap();
     }
