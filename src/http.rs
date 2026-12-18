@@ -909,7 +909,8 @@ pub(crate) fn read_request<S: TimedRead + Write>(stream: &mut S) -> Result<Incom
         .get("transfer-encoding")
         .is_some_and(|t| t.to_ascii_lowercase().contains("chunked"));
     let body = if chunked {
-        Some(read_chunked(stream, rest, None)?)
+        let (body, _) = read_chunked(stream, rest, None)?;
+        Some(body)
     } else if !content_lengths.is_empty() {
         let parse = |value: &str| -> Result<usize> {
             let value = value.trim();
