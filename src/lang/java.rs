@@ -1794,6 +1794,24 @@ testImplementation(name="d",group="a",version="1") }"#,
         assert_eq!(dependencies(&crlf), expected);
     }
     #[test]
+    fn a_carriage_return_inside_a_php_or_ruby_string_keeps_the_code_after_it() {
+        // Only Java and Gradle text stops a quote at a bare CR: other languages are as before.
+        for (lang, code) in [
+            (
+                crate::lang::Lang::Php,
+                "$x = \"hello\rworld\"; return time();",
+            ),
+            (crate::lang::Lang::Ruby, "x = \"hello\rworld\"; Time.now"),
+        ] {
+            let out = crate::lang::effects::blank(lang, code);
+            assert!(
+                out.ends_with(code.rsplit_once("\"; ").unwrap().1),
+                "{lang:?}: {out:?}"
+            );
+            assert!(!out.contains("world"), "{lang:?}: {out:?}");
+        }
+    }
+    #[test]
     fn gradle_groovy_map_notation_is_parsed() {
         let (d, t) = dependencies(
             r#"dependencies {

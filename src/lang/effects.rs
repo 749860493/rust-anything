@@ -1073,8 +1073,13 @@ pub fn blank(lang: Lang, code: &str) -> String {
                     if b[j..].starts_with(&triple) && hashes_at(j + 3) {
                         break;
                     }
-                } else if matches!(b[j], b'\n' | b'\r') && c != b'`' && !csharp_verbatim {
+                } else if (b[j] == b'\n' || (b[j] == b'\r' && lang == Lang::Java))
+                    && c != b'`'
+                    && !csharp_verbatim
+                {
                     // An unterminated quote (an apostrophe in a comment-like text): stop at the line.
+                    // A bare CR ends the line only in Java and Gradle text, whose one-line strings can't
+                    // hold one; a PHP or Ruby string may.
                     break;
                 } else if b[j] == c && hashes_at(j + 1) {
                     break;
