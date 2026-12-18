@@ -311,6 +311,21 @@ const COMPILED: [&str; 17] = [
     "wasm", "pyc", "msi", "appimage",
 ];
 
+fn compiled_files(root: &Path) -> usize {
+    use crate::walk::Entries;
+    crate::walk::filtered(root, |e| e.file_name() != ".git")
+        .standard_filters(false)
+        .max_depth(Some(4))
+        .entries()
+        .flatten()
+        .filter(|e| {
+            e.path()
+                .extension()
+                .is_some_and(|x| COMPILED.contains(&x.to_string_lossy().to_lowercase().as_str()))
+        })
+        .count()
+}
+
 fn compiled_hint() -> &'static str {
     "rust-anything ports source code: it parses functions, records what they do, and checks the \
      Rust port against the running original. A compiled app (an APK, a JAR, an .exe) has no \
@@ -1494,17 +1509,11 @@ fn build(
         } else {
             Vec::new()
         };
-        let compiled = crate::walk::builder(root)
-            .standard_filters(false)
-            .max_depth(Some(4))
-            .build()
-            .flatten()
-            .filter(|e| {
-                e.path().extension().is_some_and(|x| {
-                    COMPILED.contains(&x.to_string_lossy().to_lowercase().as_str())
-                })
-            })
-            .count();
+        let compiled = if hidden == 0 && hidden_others.is_empty() {
+            compiled_files(root)
+        } else {
+            0
+        };
         if hidden == 0 && hidden_others.is_empty() && compiled > 0 {
             warnings.push(format!(
                 "no source files were found, only {}. {}",
@@ -2330,6 +2339,50 @@ mod tests {
         assert!(
             others.is_empty(),
             "a virtual environment is not a source folder: {others:?}"
+        );
+    }
+
+    #[test]
+    fn the_compiled_file_count_skips_git_folders_and_only_runs_when_it_is_reported() {
+        let dir =
+            std::env::temp_dir().join(format!("rust-anything-compiled-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let write = |path: &str| {
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "x").unwrap();
+        };
+        write("app/release.apk");
+        write("node_modules/pkg/lib.wasm");
+        write(".git/objects/pack/x.so");
+        write("sub/.git/hooks/h.exe");
+        assert_eq!(compiled_files(&dir), 2);
+        let report = analyze_lang(&dir, Lang::Ruby).unwrap();
+        assert!(
+            report.warnings[0].contains("only 2 compiled or packaged files."),
+            "{:?}",
+            report.warnings
+        );
+
+        write("src/a.py");
+        std::fs::write(dir.join(".gitignore"), "*.py\n").unwrap();
+        let report = analyze_lang(&dir, Lang::Ruby).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("1 file of Python") && w.contains("excluded by ignore rules")),
+            "{:?}",
+            report.warnings
+        );
+        assert!(
+            !report
+                .warnings
+                .iter()
+                .any(|w| w.contains("compiled or packaged")),
+            "{:?}",
+            report.warnings
         );
     }
 
