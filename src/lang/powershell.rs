@@ -473,6 +473,13 @@ pub fn scan(source: &str) -> FileFacts {
             let Some(name) = command_name(node, source) else {
                 return;
             };
+            if name == "export-modulemember"
+                && node
+                    .child_by_field_name("command_elements")
+                    .is_some_and(|elements| function_list_details(text(elements, source)).1)
+            {
+                add(&mut facts, Risk::DynamicCode, node);
+            }
             match name.as_str() {
                 "import-module" | "ipmo" | "using" => {
                     let words = command_words(node, source);
@@ -811,10 +818,10 @@ fn param_block<'t>(function: Node<'t>) -> Option<Node<'t>> {
     None
 }
 
-/// The names `Export-ModuleMember -Function` lists at the top level of a module, or `None`
-/// when it has none (every function is exported).
+/// The statically listed names, or `None` when every function must remain a candidate.
 fn exported_names(root: Node, source: &str) -> Option<Vec<String>> {
     let mut names: Option<Vec<String>> = None;
+    let mut dynamic = false;
     for statement in named_children(root)
         .into_iter()
         .filter(|n| n.kind() == "statement_list")
@@ -835,10 +842,18 @@ fn exported_names(root: Node, source: &str) -> Option<Vec<String>> {
             let elements = command
                 .child_by_field_name("command_elements")
                 .map_or("", |e| text(e, source));
-            list.extend(function_list(elements));
+            let (listed, is_dynamic) = function_list_details(elements);
+            list.extend(listed);
+            dynamic |= is_dynamic;
         }
     }
-    names
+    if dynamic {
+        // A dynamic list cannot be narrowed statically. Keep every function as a
+        // conservative candidate; scan() reports the unresolved export expression.
+        None
+    } else {
+        names
+    }
 }
 
 /// `text` with up to `column` leading spaces taken off every line after the first, which starts
@@ -857,9 +872,15 @@ fn dedent(text: &str, column: usize) -> String {
 /// The names after `-Function` (or in the first position) of `Export-ModuleMember`'s arguments:
 /// a word that starts with `-` outside an array is the next parameter (supporting `-Function:Val`
 /// colon syntax), unless a comma comes before it.
+#[cfg(test)]
 fn function_list(arguments: &str) -> Vec<String> {
+    function_list_details(arguments).0
+}
+
+fn function_list_details(arguments: &str) -> (Vec<String>, bool) {
     let mut param = "-function".to_string();
     let mut list = Vec::new();
+    let mut dynamic = false;
     let (bytes, mut i, mut depth, mut after_comma) = (arguments.as_bytes(), 0, 0usize, false);
     // Look through the same trivia when deciding whether a comma extends this parameter.
     let skip_trivia = |mut k: usize| {
@@ -895,6 +916,9 @@ fn function_list(arguments: &str) -> Vec<String> {
                 i += 2;
             }
             b'(' => {
+                if param.starts_with("-f") && (i == 0 || bytes[i - 1] != b'@') {
+                    dynamic = true;
+                }
                 depth += 1;
                 after_comma = false;
                 i += 1;
@@ -943,6 +967,9 @@ fn function_list(arguments: &str) -> Vec<String> {
                 let word = if q == b'\'' {
                     raw.replace("''", "'")
                 } else {
+                    if raw.contains('$') {
+                        dynamic |= param.starts_with("-f");
+                    }
                     raw.replace("\"\"", "\"")
                 };
                 if param.starts_with("-f") && !word.is_empty() {
@@ -963,6 +990,7 @@ fn function_list(arguments: &str) -> Vec<String> {
                 }
                 let word = arguments[start..i].trim();
                 if param.starts_with("-f") && !word.is_empty() {
+                    dynamic |= word.contains('$');
                     list.push(word.to_string());
                 }
                 after_comma = false;
@@ -972,7 +1000,7 @@ fn function_list(arguments: &str) -> Vec<String> {
             }
         }
     }
-    list
+    (list, dynamic)
 }
 
 fn wildcard(pattern: &str, name: &str) -> bool {
@@ -1434,6 +1462,35 @@ mod tests {
         assert_eq!(all, ["a", "b"]);
         let script: Vec<String> = exports("s.ps1", text).into_iter().map(|f| f.name).collect();
         assert_eq!(script.len(), 3, "a script has no export list");
+    }
+
+    #[test]
+    fn dynamic_module_exports_keep_candidates_and_report_uncertainty() {
+        let source = "function Get-User { 'user' }\nfunction Get-Admin { 'admin' }\n$names = @('Get-User', 'Get-Admin')\nExport-ModuleMember -Function $names\n";
+        let names: Vec<String> = exports("Tools.psm1", source)
+            .into_iter()
+            .map(|f| f.name)
+            .collect();
+        assert_eq!(names, ["Get-User", "Get-Admin"]);
+        assert!(
+            scan(source).risks.contains_key(&Risk::DynamicCode),
+            "dynamic module exports must be visible in the risk report"
+        );
+
+        let computed = "function Get-User { 'user' }\nfunction Get-Admin { 'admin' }\nExport-ModuleMember -Function (Get-ExportNames)\n";
+        let computed_names: Vec<String> = exports("Tools.psm1", computed)
+            .into_iter()
+            .map(|f| f.name)
+            .collect();
+        assert_eq!(computed_names, ["Get-User", "Get-Admin"]);
+        assert!(scan(computed).risks.contains_key(&Risk::DynamicCode));
+
+        let literal = "function Get-User { 'user' }\nExport-ModuleMember -Function '$names'\n";
+        assert!(exports("Tools.psm1", literal).is_empty());
+        assert!(
+            !scan(literal).risks.contains_key(&Risk::DynamicCode),
+            "a single-quoted variable-looking name is literal"
+        );
     }
 
     #[test]
