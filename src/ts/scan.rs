@@ -695,7 +695,14 @@ impl<'a> Visit<'a> for Collector {
                         | "freemem"
                         | "totalmem"
                         | "loadavg"
-                        | "uptime",
+                        | "uptime"
+                        | "platform"
+                        | "type"
+                        | "release"
+                        | "version"
+                        | "arch"
+                        | "machine"
+                        | "networkInterfaces",
                     ) => {
                         self.add(Risk::SharedState, it.span);
                     }
@@ -819,6 +826,13 @@ impl<'a> Visit<'a> for Collector {
                     | "getgid"
                     | "getegid"
                     | "getgroups"
+                    | "platform"
+                    | "arch"
+                    | "version"
+                    | "versions"
+                    | "memoryUsage"
+                    | "cpuUsage"
+                    | "resourceUsage"
             )
         {
             self.add(Risk::SharedState, it.span);
@@ -1149,6 +1163,16 @@ mod tests {
             ("export const a = () => os.totalmem()", Risk::SharedState),
             ("export const a = () => os.loadavg()", Risk::SharedState),
             ("export const a = () => os.uptime()", Risk::SharedState),
+            ("export const a = () => os.platform()", Risk::SharedState),
+            (
+                "export const a = () => os.networkInterfaces()",
+                Risk::SharedState,
+            ),
+            ("export const a = () => process.platform", Risk::SharedState),
+            (
+                "export const a = () => process.memoryUsage().rss",
+                Risk::SharedState,
+            ),
             ("export const a = () => process.cwd()", Risk::SharedState),
             (
                 "export const a = (p: string) => path.resolve(p)",

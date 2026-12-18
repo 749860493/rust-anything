@@ -284,6 +284,22 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "os.totalmem(",
             "os.loadavg(",
             "os.uptime(",
+            // Which machine and runtime this is, and how much it uses: a recording holds the
+            // record driver's platform, architecture and memory.
+            "os.platform(",
+            "os.type(",
+            "os.release(",
+            "os.version(",
+            "os.arch(",
+            "os.machine(",
+            "os.networkInterfaces(",
+            "process.platform",
+            "process.arch",
+            "process.version",
+            "process.versions",
+            "process.memoryUsage",
+            "process.cpuUsage",
+            "process.resourceUsage",
         ],
         Lang::Python => &[
             "os.environ",
@@ -1363,6 +1379,13 @@ const WHOLE_MEMBERS: &[&str] = &[
     "process.argv0",
     "process.execArgv",
     "process.execPath",
+    "process.platform",
+    "process.arch",
+    "process.version",
+    "process.versions",
+    "process.memoryUsage",
+    "process.cpuUsage",
+    "process.resourceUsage",
     // `Randomizer` is not `RandomizerFactory`.
     "Randomizer",
     // `ContinuousClock.now` is not `ContinuousClock.nowOffset`.
@@ -4049,6 +4072,19 @@ mod tests {
             (Lang::Ts, "function f(x){ return os.totalmem() + x }"),
             (Lang::Ts, "function f(x){ return os.loadavg()[0] + x }"),
             (Lang::Ts, "function f(x){ return os.uptime() + x }"),
+            (Lang::Ts, "function f(x){ return os.platform() + x }"),
+            (Lang::Ts, "function f(x){ return os.networkInterfaces() }"),
+            (Lang::Ts, "function f(x){ return process.platform + x }"),
+            (Lang::Ts, "function f(x){ return process.arch + x }"),
+            (Lang::Ts, "function f(x){ return process.version + x }"),
+            (
+                Lang::Ts,
+                "function f(x){ return process.memoryUsage().rss + x }",
+            ),
+            (
+                Lang::Ts,
+                "function f(x){ return process.cpuUsage().user + x }",
+            ),
             (Lang::Ts, "function f(x){ return path.resolve(x) }"),
             (Lang::Ts, "function f(x){ return path.posix.resolve(x) }"),
             (Lang::Ts, "function f(x){ return path.win32.resolve(x) }"),
@@ -5089,6 +5125,9 @@ function f(): string {
             "function f(x){ return process.getuidAll() + x }",
             "function f(x){ return handler.process.getuid() + x }",
             "function f(x){ return registry.process.gid + x }",
+            "function f(x){ return myprocess.platform + x }",
+            "function f(x){ return handler.process.memoryUsage() + x }",
+            "function f(x){ return process.platformName + x }",
         ] {
             assert_eq!(reason(Lang::Ts, &[], code), None, "{code}");
         }
