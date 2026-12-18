@@ -210,9 +210,11 @@ fn is_directory_symlink(path: &Path) -> bool {
     if !link.file_type().is_symlink() {
         return false;
     }
+    // If a symlink target cannot be resolved, do not recurse through it. This also
+    // avoids relying on unstable ErrorKind variants for filesystem-loop errors.
     match std::fs::metadata(path) {
         Ok(target) => target.is_dir(),
-        Err(error) => error.kind() == std::io::ErrorKind::FilesystemLoop,
+        Err(_) => true,
     }
 }
 
