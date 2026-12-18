@@ -526,12 +526,26 @@ fn chunk_line_end(
     }
 }
 
+fn add_response_header(headers: &mut BTreeMap<String, String>, line: &str) {
+    if let Some((name, value)) = line.split_once(':') {
+        let value = value.trim().to_string();
+        headers
+            .entry(name.trim().to_ascii_lowercase())
+            .and_modify(|existing| {
+                existing.push_str(", ");
+                existing.push_str(&value);
+            })
+            .or_insert(value);
+    }
+}
+
 fn read_chunked(
     stream: &mut impl TimedRead,
     mut buf: Vec<u8>,
     deadline: Option<Instant>,
-) -> Result<Vec<u8>> {
+) -> Result<(Vec<u8>, BTreeMap<String, String>)> {
     let mut body = Vec::new();
+    let mut trailers = BTreeMap::new();
     loop {
         let line_end = chunk_line_end(stream, &mut buf, deadline)?;
         let size_text = String::from_utf8_lossy(&buf[..line_end]).into_owned();
@@ -542,8 +556,10 @@ fn read_chunked(
             loop {
                 let line_end = chunk_line_end(stream, &mut buf, deadline)?;
                 if line_end == 0 {
-                    return Ok(body);
+                    return Ok((body, trailers));
                 }
+                let line = String::from_utf8_lossy(&buf[..line_end]);
+                add_response_header(&mut trailers, &line);
                 buf.drain(..line_end + 2);
             }
         }
@@ -587,24 +603,18 @@ fn read_response(
     let lines = head.split("\r\n").skip(1);
     let mut headers: BTreeMap<String, String> = BTreeMap::new();
     for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            let v = v.trim().to_string();
-            headers
-                .entry(k.trim().to_ascii_lowercase())
-                .and_modify(|e| {
-                    e.push_str(", ");
-                    e.push_str(&v);
-                })
-                .or_insert(v);
-        }
+        add_response_header(&mut headers, line);
     }
     let chunked = headers
         .get("transfer-encoding")
         .is_some_and(|t| t.to_ascii_lowercase().contains("chunked"));
+    let mut trailers = BTreeMap::new();
     let body = if head_only || status == 204 || status == 304 || (100..200).contains(&status) {
         Vec::new()
     } else if chunked {
-        read_chunked(stream, rest, deadline)?
+        let (body, parsed_trailers) = read_chunked(stream, rest, deadline)?;
+        trailers = parsed_trailers;
+        body
     } else if let Some(lengths) = headers.get("content-length") {
         let parse = |value: &str| -> Result<usize> {
             let value = value.trim();
@@ -641,6 +651,15 @@ fn read_response(
         }
         rest
     };
+    for (name, value) in trailers {
+        headers
+            .entry(name)
+            .and_modify(|existing| {
+                existing.push_str(", ");
+                existing.push_str(&value);
+            })
+            .or_insert(value);
+    }
     Ok(Resp {
         status,
         headers,
@@ -1074,7 +1093,8 @@ pub(crate) fn read_request<S: TimedRead + Write>(stream: &mut S) -> Result<Incom
     }
     let chunked = !transfer_codings.is_empty();
     let body = if chunked {
-        Some(read_chunked(stream, rest, None)?)
+        let (body, _) = read_chunked(stream, rest, None)?;
+        Some(body)
     } else if !content_lengths.is_empty() {
         let parse = |value: &str| -> Result<usize> {
             let value = value.trim();
@@ -4041,6 +4061,20 @@ binary = true
     }
 
     #[test]
+    fn chunked_response_trailers_are_preserved_and_merged_with_headers() {
+        let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nX-Trace: initial\r\n\r\n5\r\nhello\r\n0\r\nContent-Digest: sha-256=:example:\r\nX-Trace: trailer-one\r\nX-Trace: trailer-two\r\nX-Extra: value\r\n\r\n";
+        let response = read_response(&mut &raw[..], false, None).unwrap();
+
+        assert_eq!(response.body, b"hello");
+        assert_eq!(response.headers["content-digest"], "sha-256=:example:");
+        assert_eq!(response.headers["x-extra"], "value");
+        assert_eq!(
+            response.headers["x-trace"],
+            "initial, trailer-one, trailer-two"
+        );
+    }
+
+    #[test]
     fn responses_parse_with_length_chunks_or_close() {
         let fixed =
             b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5\r\n\r\nhelloEXTRA";
@@ -4239,7 +4273,9 @@ binary = true
         let mut truncated = &b"1\r\na\r\n0\r\n"[..];
         assert!(read_chunked(&mut truncated, Vec::new(), None).is_err());
         let mut trailers = &b"1\r\na\r\n0\r\nX-Trailer: present\r\n\r\n"[..];
-        assert_eq!(read_chunked(&mut trailers, Vec::new(), None).unwrap(), b"a");
+        let (body, parsed_trailers) = read_chunked(&mut trailers, Vec::new(), None).unwrap();
+        assert_eq!(body, b"a");
+        assert_eq!(parsed_trailers["x-trailer"], "present");
     }
 
     #[test]
@@ -4445,8 +4481,9 @@ binary = true
             tightens: 0,
         };
         let deadline = Instant::now() + Duration::from_secs(60);
-        let body = read_chunked(&mut chunks, Vec::new(), Some(deadline)).unwrap();
+        let (body, trailers) = read_chunked(&mut chunks, Vec::new(), Some(deadline)).unwrap();
         assert_eq!(body, b"aaaaa");
+        assert!(trailers.is_empty());
         assert!(
             chunks.reads > 1,
             "several nonterminal chunks, several reads"
