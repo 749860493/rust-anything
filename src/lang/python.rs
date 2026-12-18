@@ -194,6 +194,12 @@ fn read_package(root: &Path, dir: &str) -> Package {
         &mut deps,
         &mut BTreeSet::new(),
     );
+    let mut unique_deps = Vec::with_capacity(deps.len());
+    for dep in deps {
+        if !unique_deps.contains(&dep) {
+            unique_deps.push(dep);
+        }
+    }
     let src = join("src");
     Package {
         name: name.unwrap_or_else(|| {
@@ -210,7 +216,7 @@ fn read_package(root: &Path, dir: &str) -> Package {
             dir.to_string()
         },
         dir: dir.to_string(),
-        deps,
+        deps: unique_deps,
         dev_deps: Vec::new(),
         namespaces: Vec::new(),
     }
@@ -9737,5 +9743,26 @@ def nested_shadow() -> str:
             expected.push("tox");
         }
         assert_eq!(deps, expected);
+    }
+
+    #[test]
+    fn read_package_deduplicates_deps_across_manifests() {
+        let dir = crate::app::temp_dir("py-dedup-deps").unwrap();
+        std::fs::write(
+            dir.join("pyproject.toml"),
+            "[project]\nname = \"demo\"\ndependencies = [\"requests>=2.32\", \"httpx\"]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("requirements.txt"),
+            "Requests>=2.31\nclick>=8\nhttpx>=0.27\n",
+        )
+        .unwrap();
+
+        let pkg = read_package(&dir, "");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(pkg.name, "demo");
+        assert_eq!(pkg.deps, vec!["requests", "httpx", "click"]);
     }
 }
