@@ -177,8 +177,14 @@ fn read_report(path: &Path) -> Result<Value> {
 
 /// Every regular report in the directory, parsed once; an unreadable or malformed report fails the set.
 fn node_reports(dir: &Path) -> Result<Vec<Value>> {
-    let entries = std::fs::read_dir(dir)
-        .with_context(|| format!("reading Node.js coverage directory {}", dir.display()))?;
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("reading Node.js coverage directory {}", dir.display()));
+        }
+    };
     let mut reports = Vec::new();
     for entry in entries {
         let entry = entry
@@ -5219,6 +5225,15 @@ mod source_tests {
             assert_eq!(coverage["lines"], 8);
             assert_eq!(coverage["reached"], 6);
         }
+    }
+
+    #[test]
+    fn node_reports_treat_a_missing_coverage_directory_as_no_reports() {
+        let dir = crate::app::temp_dir("coverage-missing-report").unwrap();
+        let missing = dir.join("missing");
+
+        assert!(node_reports(&missing).unwrap().is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
