@@ -424,7 +424,7 @@ pub fn go_with_repeat_stop(opts: &Options, stop_on_repeat: bool) -> Result<Outco
     {
         bail!("{stop}");
     }
-    let pick = picked?;
+    let mut pick = picked?;
     say(
         &mut steps,
         format!(
@@ -453,22 +453,51 @@ pub fn go_with_repeat_stop(opts: &Options, stop_on_repeat: bool) -> Result<Outco
             format!("kept the crate at {}", crate_dir.display()),
         );
     } else {
-        let outcome = crate::bridge::bridge_profiled(
-            &crate::bridge::Options {
-                root: &root,
-                unit: &pick.file,
-                kind: None,
-                out: Some(crate_dir.clone()),
-                name: Some(name.clone()),
-                force: false,
-                keep: others(&root, lang, &pick.file, &pick.function)?,
-                lang: Some(lang),
-                batch: pick.batch.iter().cloned().collect(),
-                as_json: Vec::new(),
-                allocator: crate::bridge::Allocator::default(),
-            },
-            &pick.function,
-        )?;
+        let existed = crate_dir.exists();
+        let (file, function) = (pick.file.clone(), pick.function.clone());
+        let bridge = |batch: Vec<String>| -> Result<_> {
+            crate::bridge::bridge_profiled(
+                &crate::bridge::Options {
+                    root: &root,
+                    unit: &file,
+                    kind: None,
+                    out: Some(crate_dir.clone()),
+                    name: Some(name.clone()),
+                    force: false,
+                    keep: others(&root, lang, &file, &function)?,
+                    lang: Some(lang),
+                    batch,
+                    as_json: Vec::new(),
+                    allocator: crate::bridge::Allocator::default(),
+                },
+                &function,
+            )
+        };
+        let outcome = match bridge(pick.batch.iter().cloned().collect()) {
+            Ok(outcome) => outcome,
+            Err(e) if pick.batch.is_some() => {
+                if !existed && crate_dir.exists() {
+                    std::fs::remove_dir_all(&crate_dir)?;
+                }
+                let reason = format!("{e:#}");
+                say(
+                    &mut steps,
+                    format!(
+                        "bridging `{function}` one call at a time instead: {}",
+                        reason
+                            .lines()
+                            .next()
+                            .unwrap_or_default()
+                            .split("; drop the batch")
+                            .next()
+                            .unwrap_or_default()
+                    ),
+                );
+                pick.batch = None;
+                bridge(Vec::new())?
+            }
+            Err(e) => return Err(e),
+        };
         say(
             &mut steps,
             format!(
