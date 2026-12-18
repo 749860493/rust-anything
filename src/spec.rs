@@ -103,29 +103,7 @@ pub fn new_app(dir: &Path, name: Option<&str>) -> Result<NewOutcome> {
         (
             "src/main.rs".into(),
             format!(
-                "fn main() {{\n    eprintln!(\"{name}: not written yet, see spec/SPEC.md\");\n    std::process::exit(1); 
-    /// Case input hashing must not recurse forever through self-referential or ancestor
-    /// directory symlinks. Symlinks to regular files remain part of the input set.
-    #[cfg(unix)]
-    #[test]
-    fn case_hash_skips_directory_symlink_cycles() {
-        use std::os::unix::fs::symlink;
-
-        let root = crate::app::temp_dir("spec-symlink-cycle").unwrap();
-        let cases = root.join(CASES);
-        let input = cases.join("hello.in");
-        let nested = input.join("nested");
-        std::fs::create_dir_all(&nested).unwrap();
-        std::fs::write(nested.join("value.txt"), "value").unwrap();
-        symlink(".", input.join("self")).unwrap();
-        symlink("..", nested.join("ancestor")).unwrap();
-
-        let hash = case_hash(&cases, "hello");
-        let _ = std::fs::remove_dir_all(&root);
-
-        assert!(hash.is_ok(), "case hashing failed: {hash:?}");
-    }
-\n}}\n"
+                "fn main() {{\n    eprintln!(\"{name}: not written yet, see spec/SPEC.md\");\n    std::process::exit(1); \n}}\n"
             ),
         ),
         (".gitignore".into(), "/target\n".into()),
@@ -1391,4 +1369,26 @@ fn real() {
         assert!(err.contains("input.txt"), "{err}");
         assert_eq!(after, before, "approve wrote over the approval it had");
     }
+    /// Case input hashing must not recurse forever through self-referential or ancestor
+    /// directory symlinks. Symlinks to regular files remain part of the input set.
+    #[cfg(unix)]
+    #[test]
+    fn case_hash_skips_directory_symlink_cycles() {
+        use std::os::unix::fs::symlink;
+
+        let root = crate::app::temp_dir("spec-symlink-cycle").unwrap();
+        let cases = root.join(CASES);
+        let input = cases.join("hello.in");
+        let nested = input.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("value.txt"), "value").unwrap();
+        symlink(".", input.join("self")).unwrap();
+        symlink("..", nested.join("ancestor")).unwrap();
+
+        let hash = case_hash(&cases, "hello");
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert!(hash.is_ok(), "case hashing failed: {hash:?}");
+    }
+
 }
