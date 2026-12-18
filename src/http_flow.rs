@@ -53,7 +53,7 @@ fn path_refs(path: &str) -> Result<Vec<(std::ops::Range<usize>, &str)>> {
     let query = path.find(['?', '#']).unwrap_or(path.len());
     while let Some(start) = path[pos..].find("{{").map(|i| i + pos) {
         ensure!(
-            !path[pos..start].contains("}}"),
+            !path[pos..start.min(query)].contains("}}"),
             "unmatched path binding delimiter"
         );
         let end = path[start + 2..]
@@ -73,7 +73,7 @@ fn path_refs(path: &str) -> Result<Vec<(std::ops::Range<usize>, &str)>> {
         pos = end;
     }
     ensure!(
-        !path[pos..].contains("}}"),
+        !path[pos..query].contains("}}"),
         "unmatched path binding delimiter"
     );
     Ok(refs)
@@ -280,5 +280,18 @@ mod replay_tests {
         resp.body = br#"{"id":2}"#.to_vec();
         bindings.response(&flow, &mut resp).unwrap();
         assert_eq!(bindings.0["order"], 2);
+    }
+
+    #[test]
+    fn query_text_with_closing_braces_is_not_a_binding_delimiter() {
+        let refs = path_refs("/search?filter={\"a\":{\"b\":1}}").unwrap();
+        assert!(refs.is_empty());
+        let refs = path_refs("/users/{{id}}/posts?q=}}").unwrap();
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].1, "id");
+        // A binding-looking sequence in the query is still refused, and the path itself is checked.
+        assert!(path_refs("/search?q={{x}}").is_err());
+        assert!(path_refs("/users/{{id").is_err());
+        assert!(path_refs("/users/{{id}}x").is_err());
     }
 }
