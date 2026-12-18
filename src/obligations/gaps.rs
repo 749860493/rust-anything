@@ -580,7 +580,12 @@ pub(super) fn declares_bin(root: &Path, workspace: &Workspace) -> bool {
         let manifest = crate::ts::discover::join(&package.dir, "package.json");
         crate::obligations::read_inside(root, &manifest)
             .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-            .is_some_and(|j| j.get("bin").is_some_and(|b| !b.is_null()))
+            .is_some_and(|j| {
+                j.get("bin").is_some_and(|bin| match bin {
+                    serde_json::Value::Object(entries) => !entries.is_empty(),
+                    other => !other.is_null(),
+                })
+            })
     })
 }
 
