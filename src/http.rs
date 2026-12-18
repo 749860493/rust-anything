@@ -884,7 +884,10 @@ fn transfer_codings(values: &[String]) -> Result<Vec<String>> {
                 {
                     i += 1;
                 }
-                ensure!(bytes.get(i) == Some(&b'='), "invalid Transfer-Encoding parameter");
+                ensure!(
+                    bytes.get(i) == Some(&b'='),
+                    "invalid Transfer-Encoding parameter"
+                );
                 i += 1;
                 while bytes
                     .get(i)
