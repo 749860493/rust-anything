@@ -10,10 +10,8 @@ fn multipart_body_without_an_opening_boundary_is_preserved_as_text() {
 
     let out = format_email(mail);
 
-    assert!(
-        out.contains("part text/plain\nThis message has content but no matching boundary delimiter."),
-        "{out}"
-    );
+    let expected = "part text/plain\nThis message has content but no matching boundary delimiter.";
+    assert!(out.contains(expected), "{out}");
 }
 
 #[test]
