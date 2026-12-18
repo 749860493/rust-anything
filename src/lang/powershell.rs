@@ -688,6 +688,26 @@ pub fn lookup(module: &str) -> Option<CrateMatch> {
 
 // ---- exports ---------------------------------------------------------------------------------
 
+/// The `T` of `Nullable[T]`, `System.Nullable[T]` or `Nullable[[T]]`, if `t` is one.
+fn nullable_inner(t: &str) -> Option<&str> {
+    let t = t.trim();
+    let lower = t.to_ascii_lowercase();
+    let prefix = if lower.starts_with("system.nullable[") {
+        "system.nullable["
+    } else if lower.starts_with("nullable[") {
+        "nullable["
+    } else {
+        return None;
+    };
+    let inner = t.get(prefix.len()..)?.strip_suffix(']')?;
+    Some(
+        inner
+            .strip_prefix('[')
+            .and_then(|inner| inner.strip_suffix(']'))
+            .unwrap_or(inner),
+    )
+}
+
 /// A PowerShell type as written inside `[...]` (`string`, `int[]`, `System.Int64`), in the
 /// dialect; `None` for a .NET object that does not cross as JSON.
 pub fn ps_to_ts(t: &str) -> Option<String> {
@@ -699,6 +719,17 @@ pub fn ps_to_ts(t: &str) -> Option<String> {
         } else {
             format!("{inner}[]")
         });
+    }
+    if let Some(inner) = nullable_inner(t) {
+        let lower = inner.to_ascii_lowercase();
+        let lower = lower.strip_prefix("system.").unwrap_or(&lower);
+        if matches!(lower, "switch" | "management.automation.switchparameter") {
+            return None;
+        }
+        return match ps_to_ts(inner).as_deref() {
+            Some(inner @ ("int" | "number" | "boolean")) => Some(format!("{inner} | undefined")),
+            _ => None,
+        };
     }
     let lower = t.to_ascii_lowercase();
     let lower = lower.strip_prefix("system.").unwrap_or(&lower);
@@ -952,8 +983,11 @@ fn wildcard(pattern: &str, name: &str) -> bool {
 
 /// What keeps a parameter of type `t` in PowerShell, if anything.
 fn parameter_blocker(name: &str, t: &str) -> String {
-    let lower = t.to_ascii_lowercase();
-    let element = lower.trim_end_matches("[]");
+    let without_array = t.trim().trim_end_matches("[]");
+    let lower = nullable_inner(without_array)
+        .unwrap_or(without_array)
+        .to_ascii_lowercase();
+    let element = lower.as_str();
     let element = element.strip_prefix("system.").unwrap_or(element);
     // The reasons C# gives for the same .NET types.
     if matches!(element, "uint64" | "ulong") {
@@ -1043,6 +1077,7 @@ fn function_fn(path: &str, node: Node, source: &str) -> Option<ExportedFn> {
         );
         let declared_type = attrs.iter().rev().find_map(|a| type_of(*a, source));
         let mut mandatory = false;
+        let mut allow_null = false;
         for a in &attrs {
             let Some(aname) = attribute_name(*a, source) else {
                 continue;
@@ -1063,6 +1098,8 @@ fn function_fn(path: &str, node: Node, source: &str) -> Option<ExportedFn> {
                 }) {
                     blocker.get_or_insert_with(|| format!("takes pipeline input `${pname}`"));
                 }
+            } else if aname == "allownull" {
+                allow_null = true;
             }
         }
         let default = named_children(p)
@@ -1075,7 +1112,7 @@ fn function_fn(path: &str, node: Node, source: &str) -> Option<ExportedFn> {
                     .trim()
                     .to_string()
             });
-        let ts_type = match &declared_type {
+        let mut ts_type = match &declared_type {
             Some(t) => match ps_to_ts(t) {
                 Some(ts) => ts,
                 None => {
@@ -1085,15 +1122,22 @@ fn function_fn(path: &str, node: Node, source: &str) -> Option<ExportedFn> {
             },
             None => "unknown".into(),
         };
+        if mandatory
+            && !allow_null
+            && let Some(inner) = ts_type.strip_suffix(" | undefined")
+        {
+            ts_type = inner.to_string();
+        }
         let by_reference = matches!(ts_type.as_str(), "unknown" | "Record<string, unknown>")
             || ts_type.ends_with("[]");
+        let nullable = ts_type.ends_with(" | undefined");
         let null_default = default
             .as_deref()
             .is_none_or(|d| d.eq_ignore_ascii_case("$null"));
         params.push(Param {
             name: pname,
             ts_type,
-            optional: !mandatory && by_reference && null_default,
+            optional: !mandatory && (by_reference || nullable) && null_default,
             rest: false,
             default,
             keyword_only: false,
@@ -1374,6 +1418,10 @@ mod tests {
     fn types_map_into_the_dialect() {
         assert_eq!(ps_to_ts("string").as_deref(), Some("string"));
         assert_eq!(ps_to_ts("System.Int64").as_deref(), Some("int"));
+        assert_eq!(
+            ps_to_ts("System.Nullable[int]").as_deref(),
+            Some("int | undefined")
+        );
         assert_eq!(ps_to_ts("double[]").as_deref(), Some("number[]"));
         assert_eq!(
             ps_to_ts("hashtable[]").as_deref(),
@@ -1389,6 +1437,107 @@ mod tests {
         assert_eq!(ps_to_ts("uint32").as_deref(), Some("int"));
         assert_eq!(ps_to_ts("double").as_deref(), Some("number"));
         assert_eq!(ps_to_ts("single").as_deref(), Some("number"));
+    }
+
+    #[test]
+    fn nullable_value_type_parameters_are_bridgeable() {
+        let fns = exports(
+            "Text.psm1",
+            "function No-Default { param([System.Nullable[int]]$Value) $Value }\n\
+             function Null-Default { param([Nullable[double]]$Value = $null) $Value }\n\
+             function Mandatory { param([Parameter(Mandatory)][Nullable[bool]]$Value) $Value }\n\
+             function Mandatory-AllowNull { param([Parameter(Mandatory)][AllowNull()][Nullable[bool]]$Value) $Value }\n\
+             function Concrete-Default { param([Nullable[int]]$Value = 5) $Value }",
+        );
+        for name in ["No-Default", "Null-Default"] {
+            let export = find(&fns, name);
+            assert!(export.params[0].optional, "{name}");
+            assert_eq!(export.blocker, None, "{name}");
+        }
+        for name in ["Mandatory", "Mandatory-AllowNull", "Concrete-Default"] {
+            let export = find(&fns, name);
+            assert!(!export.params[0].optional, "{name}");
+            assert_eq!(export.blocker, None, "{name}");
+        }
+        assert_eq!(
+            find(&fns, "No-Default").params[0].ts_type,
+            "int | undefined"
+        );
+        assert_eq!(
+            find(&fns, "Null-Default").params[0].ts_type,
+            "number | undefined"
+        );
+        assert_eq!(find(&fns, "Mandatory").params[0].ts_type, "boolean");
+        assert_eq!(
+            find(&fns, "Mandatory-AllowNull").params[0].ts_type,
+            "boolean | undefined"
+        );
+    }
+
+    #[test]
+    fn nullable_output_type_maps_to_the_optional_inner_type() {
+        let fns = exports(
+            "Values.psm1",
+            "function Get-Maybe { [OutputType([Nullable[double]])] param() $null }",
+        );
+        assert_eq!(find(&fns, "Get-Maybe").returns, "number | undefined");
+    }
+
+    #[test]
+    fn nullable_mapping_accepts_only_supported_value_types() {
+        for (ty, expected) in [
+            ("Nullable[int]", Some("int | undefined")),
+            ("System.Nullable[Int32]", Some("int | undefined")),
+            ("Nullable[long]", Some("int | undefined")),
+            ("Nullable[uint32]", Some("int | undefined")),
+            ("Nullable[double]", Some("number | undefined")),
+            ("System.Nullable[single]", Some("number | undefined")),
+            ("Nullable[bool]", Some("boolean | undefined")),
+            ("Nullable[System.Boolean]", Some("boolean | undefined")),
+            ("System.Nullable[[int]]", Some("int | undefined")),
+            ("Nullable[string]", None),
+            ("Nullable[hashtable]", None),
+            ("Nullable[object]", None),
+            ("Nullable[int[]]", None),
+            ("Nullable[Nullable[int]]", None),
+            ("Nullable[decimal]", None),
+            ("Nullable[uint64]", None),
+            ("Nullable[char]", None),
+            ("Nullable[switch]", None),
+            (
+                "Nullable[System.Management.Automation.SwitchParameter]",
+                None,
+            ),
+        ] {
+            assert_eq!(ps_to_ts(ty).as_deref(), expected, "{ty}");
+        }
+    }
+
+    #[test]
+    fn nullable_blocked_value_types_keep_the_specific_reason() {
+        let fns = exports(
+            "Values.psm1",
+            "function Get-Price { param([Nullable[decimal]]$Value) $Value }\n\
+             function Get-Code { param([System.Nullable[[char]]]$Value) $Value }",
+        );
+        assert_eq!(
+            find(&fns, "Get-Price").blocker.as_deref(),
+            Some(
+                "takes `$Value` (`[Nullable[decimal]]`), a 128-bit decimal no JSON number keeps exactly"
+            )
+        );
+        assert_eq!(
+            find(&fns, "Get-Code").blocker.as_deref(),
+            Some("takes `$Value` (`[System.Nullable[[char]]]`), a UTF-16 code unit")
+        );
+        assert_eq!(
+            parameter_blocker("Value", "Nullable[decimal][]"),
+            "takes `$Value` (`[Nullable[decimal][]]`), a 128-bit decimal no JSON number keeps exactly"
+        );
+        assert_eq!(
+            parameter_blocker("Value", "decimal[][]"),
+            "takes `$Value` (`[decimal[][]]`), a 128-bit decimal no JSON number keeps exactly"
+        );
     }
 
     #[test]
