@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Python `Literal` type hints no longer split a quoted string value at a comma inside it (`Literal["a,b", "c"]`).
 - The HTTP effects sink answers `413` for a `Content-Length` over `MAX_BODY` instead of recording a truncated body.
 - Avoid Java unordered-iteration warnings for constructor names that only start with `HashMap`, `HashSet` or `Hashtable`.
 - `package` no longer fails on a guarded TS unit whose port has no functions, ships only the

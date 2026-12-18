@@ -5021,8 +5021,13 @@ fn map_type(hint: &str, assume_typing_names: bool) -> String {
         // `Annotated[T, metadata...]` is `T`; the metadata is for tools that read it.
         "Annotated" => arg(0),
         "Literal" => {
+            // String values may hold `,`, `[` or `|`, so they are split as Python strings (#2617).
+            let values = match hint.find('[') {
+                Some(i) if hint.ends_with(']') => literal_values(&hint[i + 1..hint.len() - 1]),
+                _ => Vec::new(),
+            };
             let mut kinds: Vec<String> = Vec::new();
-            for a in &args {
+            for a in &values {
                 let a = a.trim();
                 let digits = a.strip_prefix('-').unwrap_or(a);
                 let kind = if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) {
@@ -5053,6 +5058,54 @@ fn wrap(ts: &str) -> String {
     } else {
         ts.to_string()
     }
+}
+
+/// The values of a `Literal[...]`, split on `,` outside brackets and outside Python strings
+/// (`'...'`, `"..."`, `'''...'''`, `"""..."""`, with backslash escapes), so a comma, bracket or `|`
+/// in a string value stays part of it. Other hints keep using `split_top`.
+fn literal_values(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut current = String::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        current.push(c);
+        match c {
+            '\'' | '"' => {
+                let triple = chars.clone().take(2).eq([c, c]);
+                if triple {
+                    current.extend(chars.by_ref().take(2));
+                }
+                let mut run = 0;
+                while let Some(s) = chars.next() {
+                    current.push(s);
+                    if s == '\\' {
+                        current.extend(chars.next());
+                        run = 0;
+                    } else if s == c {
+                        run += 1;
+                        if !triple || run == 3 {
+                            break;
+                        }
+                    } else {
+                        run = 0;
+                    }
+                }
+            }
+            '[' | '(' => depth += 1,
+            ']' | ')' => depth -= 1,
+            ',' if depth == 0 => {
+                current.pop();
+                out.push(current.trim().to_string());
+                current.clear();
+            }
+            _ => {}
+        }
+    }
+    if !current.trim().is_empty() {
+        out.push(current.trim().to_string());
+    }
+    out
 }
 
 fn split_top(text: &str, sep: char) -> Vec<String> {
@@ -6047,6 +6100,50 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
         );
         assert_eq!(to_ts_type("Annotated[list[str], 'tags']"), "string[]");
         assert_eq!(to_ts_type("Annotated[Literal[1, 2], 'level']"), "int");
+    }
+
+    #[test]
+    fn literal_strings_keep_nested_syntax_as_text() {
+        assert_eq!(to_ts_type(r#"Literal["a,b", "c"]"#), "'a,b' | 'c'");
+        assert_eq!(to_ts_type(r#"Literal["[", "]"]"#), "'[' | ']'");
+        assert_eq!(to_ts_type(r#"Literal["a|b", "c"]"#), "'a|b' | 'c'");
+        assert_eq!(to_ts_type(r#"Literal["a|b"] | None"#), "'a|b' | undefined");
+        assert_eq!(to_ts_type(r#"Optional[Literal["]"]]"#), "']' | undefined");
+        assert_eq!(to_ts_type("Literal['a,b', 1]"), "'a,b' | int");
+        // An escaped quote, a triple-quoted value and a quote of the other kind stay in one value.
+        assert_eq!(literal_values(r#""a\",b", 'c'"#), [r#""a\",b""#, "'c'"]);
+        assert_eq!(
+            literal_values(r#"'''a,'b''', "c""#),
+            [r#"'''a,'b'''"#, r#""c""#]
+        );
+        assert_eq!(
+            literal_values(r#""it's, ok", 'x"y'"#),
+            [r#""it's, ok""#, r#"'x"y'"#]
+        );
+    }
+
+    #[test]
+    fn hints_outside_literal_values_split_as_before() {
+        // Only `Literal` values are read as strings; these hints take the same path as before.
+        assert_eq!(to_ts_type(r#""int" | None"#), "int | undefined");
+        assert_eq!(to_ts_type("'int' | str"), "int | string");
+        assert_eq!(
+            to_ts_type(r#""Annotated[int, \"meta\"]" | None"#),
+            "int | undefined"
+        );
+        assert_eq!(
+            to_ts_type("Annotated[int, '''it's'''] | None"),
+            "int | undefined"
+        );
+        assert_eq!(
+            to_ts_type(r#"'Annotated[Literal[1], \"x"]' | None"#),
+            "int | undefined"
+        );
+        assert_eq!(
+            literal_ints(r#""Annotated[Literal[1], \"meta\"]" | None"#),
+            Some(vec![1])
+        );
+        assert_eq!(literal_ints(r#""Literal[1]" | None"#), Some(vec![1]));
     }
 
     #[test]
