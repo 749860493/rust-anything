@@ -142,15 +142,22 @@ fn lock(shared: &Path) -> Result<std::fs::File> {
 }
 
 fn forget_builds(shared: &Path, name: &str) {
-    let dirs = |dir: &Path| -> Vec<PathBuf> {
+    // A symlink inside the target folder points at something that is not this cache; like
+    // `clean`, the cleanup stays on real folders instead of following it.
+    fn real_dir(path: &Path) -> bool {
+        std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
+    }
+    fn dirs(dir: &Path) -> Vec<PathBuf> {
         std::fs::read_dir(dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.is_dir())
-            .collect()
-    };
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                    .map(|e| e.path())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
     let hashed = |entry: &Path| {
         entry
             .file_name()
@@ -162,9 +169,18 @@ fn forget_builds(shared: &Path, name: &str) {
         .into_iter()
         .flat_map(|p| std::iter::once(p.clone()).chain(dirs(&p)));
     for profile in profiles {
-        let _ = std::fs::remove_dir_all(profile.join("build").join(name));
         for folder in [".fingerprint", "build"] {
-            for entry in dirs(&profile.join(folder)).iter().filter(|e| hashed(e)) {
+            let dir = profile.join(folder);
+            if !real_dir(&dir) {
+                continue;
+            }
+            if folder == "build" {
+                let old = dir.join(name);
+                if real_dir(&old) {
+                    let _ = std::fs::remove_dir_all(old);
+                }
+            }
+            for entry in dirs(&dir).iter().filter(|e| hashed(e)) {
                 let _ = std::fs::remove_dir_all(entry);
             }
         }
@@ -848,5 +864,27 @@ mod tests {
             "a deleted list is the folder to share again, as the warning says"
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn forgetting_an_old_build_does_not_follow_a_symlink_out_of_the_cache() {
+        let root = scratch("symlink-builds");
+        let shared = root.join("shared");
+        let here = root.join("a");
+        let outside = root.join("outside");
+        krate(&here, "fuzzy-rs");
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::create_dir_all(outside.join("build/fuzzy-rs")).unwrap();
+        std::fs::write(outside.join("build/fuzzy-rs/marker"), "kept").unwrap();
+        std::os::unix::fs::symlink(&outside, shared.join("release")).unwrap();
+
+        assert!(target_in(&shared, &here).unwrap().shared);
+        let survived = outside.join("build/fuzzy-rs/marker").exists();
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(
+            survived,
+            "the new owner's cleanup deleted a folder outside the cache"
+        );
     }
 }
