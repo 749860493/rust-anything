@@ -1,10 +1,10 @@
-//! \`compilerOptions.paths\` from the nearest TypeScript or JavaScript project config.
+//! `compilerOptions.paths` from the nearest TypeScript or JavaScript project config.
 
 use std::path::Path;
 
 use serde_json::Value;
 
-/// Alias patterns, with targets as root-relative paths (\`*\` kept where the pattern had one).
+/// Alias patterns, with targets as root-relative paths (`*` kept where the pattern had one).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PathAliases {
     pub entries: Vec<(String, Vec<String>)>,
@@ -184,7 +184,7 @@ fn load_inner(
     result
 }
 
-/// Resolve a relative config path, including TypeScript's \`.json\`/\`.jsonc\` extensions.
+/// Resolve a relative config path, including TypeScript's `.json`/`.jsonc` extensions.
 fn resolve_config_file(root: &Path, dir: &str, path: &str) -> Option<String> {
     let candidate = join_checked(dir, path)?;
     let mut candidates = vec![candidate.clone()];
@@ -200,7 +200,7 @@ fn resolve_config_file(root: &Path, dir: &str, path: &str) -> Option<String> {
     resolve_config_directory(root, &candidate)
 }
 
-/// Resolve a package-style \`extends\` value using \`node_modules\` lookup from the
+/// Resolve a package-style `extends` value using `node_modules` lookup from the
 /// config's directory towards the project root.
 fn resolve_package_config(root: &Path, dir: &str, specifier: &str) -> Option<String> {
     if specifier.is_empty() || specifier.starts_with('/') || specifier.contains('\\') {
@@ -239,8 +239,8 @@ fn resolve_package_config(root: &Path, dir: &str, specifier: &str) -> Option<Str
     None
 }
 
-/// Resolve a package directory through its \`package.json\` \`tsconfig\` field,
-/// then fall back to the conventional \`tsconfig.json\` entry point.
+/// Resolve a package directory through its `package.json` `tsconfig` field,
+/// then fall back to the conventional `tsconfig.json` entry point.
 fn package_tsconfig(root: &Path, package_dir: &str) -> Option<String> {
     let package_json = root.join(package_dir).join("package.json");
     if let Ok(text) = std::fs::read_to_string(package_json)
@@ -270,7 +270,7 @@ fn is_project_file(root: &Path, rel: &str) -> bool {
         .is_ok_and(|path| path.starts_with(root) && path.is_file())
 }
 
-/// \`dir/rel\`, with \`.\` and \`..\` collapsed; returns \`None\` if \`..\` escapes above root.
+/// `dir/rel`, with `.` and `..` collapsed; returns `None` if `..` escapes above root.
 fn join_checked(dir: &str, rel: &str) -> Option<String> {
     let mut parts: Vec<&str> = dir.split(['/', '\\']).filter(|p| !p.is_empty()).collect();
     for part in rel.split(['/', '\\']) {
