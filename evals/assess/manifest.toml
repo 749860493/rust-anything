@@ -1,0 +1,15 @@
+[[case]]
+name = "py-textkit"
+lang = "python"
+source = "../py-textkit/original"
+workload_file = "workloads/py_textkit.py"
+workload = ["python3", "py_textkit.py"]
+functions = ["title_case", "format_number", "parse_kv", "wrap"]
+
+[[case]]
+name = "ts-textkit"
+lang = "ts"
+source = "../ts-textkit/original"
+workload_file = "workloads/ts_textkit.ts"
+workload = ["node", "ts_textkit.ts"]
+functions = ["slugify", "truncate", "formatBytes", "parseDuration"]
