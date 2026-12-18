@@ -220,7 +220,7 @@ fn resolve_package_config(root: &Path, dir: &str, specifier: &str) -> Option<Str
     let mut search_dir = dir.to_string();
     loop {
         let package_dir = join_checked(&search_dir, &format!("node_modules/{package}"))?;
-        if root.join(&package_dir).is_dir() {
+        if is_project_directory(root, &package_dir) {
             if subpath.is_empty() {
                 if let Some(config) = package_tsconfig(root, &package_dir) {
                     return Some(config);
@@ -255,10 +255,19 @@ fn package_tsconfig(root: &Path, package_dir: &str) -> Option<String> {
 
 /// If a config path names a directory, resolve its package entry point or tsconfig file.
 fn resolve_config_directory(root: &Path, dir: &str) -> Option<String> {
-    if !root.join(dir).is_dir() {
+    if !is_project_directory(root, dir) {
         return None;
     }
     package_tsconfig(root, dir)
+}
+
+fn is_project_directory(root: &Path, rel: &str) -> bool {
+    let Ok(root) = root.canonicalize() else {
+        return false;
+    };
+    root.join(rel)
+        .canonicalize()
+        .is_ok_and(|path| path.starts_with(&root) && path.is_dir())
 }
 
 fn is_project_file(root: &Path, rel: &str) -> bool {
@@ -267,7 +276,7 @@ fn is_project_file(root: &Path, rel: &str) -> bool {
     };
     root.join(rel)
         .canonicalize()
-        .is_ok_and(|path| path.starts_with(root) && path.is_file())
+        .is_ok_and(|path| path.starts_with(&root) && path.is_file())
 }
 
 /// `dir/rel`, with `.` and `..` collapsed; returns `None` if `..` escapes above root.
