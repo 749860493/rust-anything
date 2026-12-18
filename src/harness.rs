@@ -1914,7 +1914,7 @@ pub(crate) fn ensure_built(crate_dir: &Path, manifest: &Manifest) -> Result<()> 
         }
         _ => {}
     }
-    Ok(())
+    crate::built_from::require_current(crate_dir, manifest)
 }
 
 /// The library `diff` loads, when it is older than the crate's sources: a forgotten `build`
@@ -1992,15 +1992,7 @@ pub(crate) fn check_freshness(crate_dir: &Path, built: &Path) -> Result<bool> {
     };
     let since_epoch = |t: std::time::SystemTime| t.duration_since(std::time::UNIX_EPOCH).ok();
     let whole_seconds = since_epoch(built_at).is_some_and(|d| d.subsec_nanos() == 0);
-    let mut sources = Vec::new();
-    let mut remaining = crate::gate::MAX_LITERAL_INCLUDES;
-    crate_sources(
-        crate_dir,
-        &mut std::collections::BTreeSet::new(),
-        &mut sources,
-        &mut remaining,
-    )?;
-    for source in sources {
+    for source in build_inputs(crate_dir)? {
         let changed = match std::fs::metadata(&source) {
             Ok(meta) => meta.modified()?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
@@ -2015,6 +2007,18 @@ pub(crate) fn check_freshness(crate_dir: &Path, built: &Path) -> Result<bool> {
         }
     }
     Ok(false)
+}
+
+pub(crate) fn build_inputs(crate_dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut sources = Vec::new();
+    let mut remaining = crate::gate::MAX_LITERAL_INCLUDES;
+    crate_sources(
+        crate_dir,
+        &mut std::collections::BTreeSet::new(),
+        &mut sources,
+        &mut remaining,
+    )?;
+    Ok(sources)
 }
 
 /// The files a crate is built from: its manifest, lockfile, build script and sources, then those
@@ -2101,7 +2105,8 @@ pub fn build(crate_dir: &Path) -> Result<PathBuf> {
     // the crate-local target directory against the caller's cwd, even outside the CLI.
     let crate_dir = std::path::absolute(crate_dir)?;
     let _lock = crate::fuzz::RecordingLock::take(&crate_dir)?;
-    build_unit(&crate_dir)
+    let manifest = Manifest::load(&crate_dir)?;
+    crate::built_from::build(&crate_dir, &manifest, || build_unit(&crate_dir))
         .map_err(|err| explain_linker(err, crate::doctor::missing_command("cc").as_deref()))
 }
 
@@ -3486,6 +3491,9 @@ fn replay(opts: &DiffOptions, limit: Option<std::time::Duration>) -> Result<(Dif
             built.display(),
             crate::app::cli_path(opts.crate_dir)
         );
+    }
+    if opts.module.is_none() {
+        crate::built_from::require_current(opts.crate_dir, &manifest)?;
     }
     with_recording(opts.crate_dir, |input| {
         run_diff_driver(opts, &manifest, limit, input)

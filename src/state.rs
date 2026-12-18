@@ -655,6 +655,7 @@ mod tests {
             r#"{"fn":"add","args":[1,2],"ok":3,"post":true}"#,
         )
         .unwrap();
+        crate::built_from::record(dir).unwrap();
         let default = replay_id_for_run(dir, &[]).unwrap();
         assert_eq!(replay_id(dir).unwrap(), default);
         assert!(replay_id_for_run(dir, &args).is_none());

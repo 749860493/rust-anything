@@ -19,6 +19,7 @@ pub mod audit;
 pub mod batch_check;
 pub mod bench;
 pub mod bridge;
+pub mod built_from;
 pub mod cache;
 pub mod card;
 pub mod cases;

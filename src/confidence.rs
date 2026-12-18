@@ -420,6 +420,7 @@ pub fn inspect(dir: &Path, intervals: &[coverage::Interval]) -> Result<Report> {
     let build = match harness::replay_artifact(dir, &m) {
         Some(p) if p.is_file() => match harness::check_freshness(dir, &p) {
             Ok(true) => "stale",
+            Ok(false) if crate::built_from::require_current(dir, &m).is_err() => "stale",
             Ok(false) => "present",
             Err(_) => "unverified",
         },
@@ -592,7 +593,7 @@ fn diagnose(
         return Ok(suggest(
             "incomplete",
             "build",
-            "The native artifact is missing or older than its sources. Build before comparing it.",
+            "The native artifact is missing or was not built from the current sources. Build before comparing it.",
             &["build"],
             false,
         ));

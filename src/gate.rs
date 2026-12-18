@@ -2980,6 +2980,7 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
     let mut cases = None;
     let mut notes = Vec::new();
     let target = crate::cache::target_for(crate_dir)?.dir;
+    crate::built_from::before_build(crate_dir)?;
     let pyo3_python = crate::harness_py::pyo3_python(manifest.kind)?;
     let mut checks = crate::batch_check::without_generated_test(crate_dir, || {
         rust_checks_with_python(crate_dir, &target, pyo3_python.as_deref())

@@ -595,6 +595,7 @@ fn a_csharp_crate_missing_its_wrapper_names_the_file_and_the_crate() {
         b"",
     )
     .unwrap();
+    rust_anything::built_from::record(&dir).unwrap();
 
     let err = harness::diff(&DiffOptions {
         crate_dir: &dir,

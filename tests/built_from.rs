@@ -1,0 +1,257 @@
+//! A library counts as built from the crate's sources by their content. Cargo and the age check
+//! compare dates, and a file moved into place keeps its old one.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::process::Output;
+use std::time::{Duration, SystemTime};
+
+use serde_json::Value;
+
+struct Fixture {
+    _scratch: common::Scratch,
+    unit: PathBuf,
+    port: PathBuf,
+}
+
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        if ["target", ".rust-anything"]
+            .iter()
+            .any(|skip| name == *skip)
+        {
+            continue;
+        }
+        if entry.file_type().unwrap().is_dir() {
+            copy(&entry.path(), &to.join(name));
+        } else {
+            std::fs::write(to.join(name), std::fs::read(entry.path()).unwrap()).unwrap();
+        }
+    }
+}
+
+fn edit(path: &Path, from: &str, to: &str) {
+    let text = std::fs::read_to_string(path).unwrap();
+    assert!(text.contains(from), "{} has no {from}", path.display());
+    std::fs::write(path, text.replace(from, to)).unwrap();
+}
+
+fn fixture(name: &str) -> Option<Fixture> {
+    common::python()?;
+    if !common::have("cargo") {
+        return None;
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let scratch = common::Scratch::unique(name);
+    let repo = scratch.canonicalize().unwrap();
+    let unit = repo.join("demo/fixtures/unit");
+    copy(&root.join("demo/fixtures/c-checksum-rs"), &unit);
+    copy(
+        &root.join("tests/fixtures/c"),
+        &repo.join("tests/fixtures/c"),
+    );
+    for file in ["Cargo.toml", "Cargo.lock", "rust-anything.json"] {
+        edit(&unit.join(file), "\"checksum-rs\"", &format!("\"{name}\""));
+    }
+    Some(Fixture {
+        _scratch: scratch,
+        port: unit.join("src/port.rs"),
+        unit,
+    })
+}
+
+fn put_with_an_old_date(path: &Path, text: &str) {
+    let aside = path.with_extension("aside");
+    std::fs::write(&aside, text).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&aside)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(365 * 86_400))
+        .unwrap();
+    std::fs::rename(aside, path).unwrap();
+}
+
+fn cli(command: &str, unit: &Path, args: &[&str]) -> Output {
+    common::cli()
+        .arg(command)
+        .arg(unit)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn expect(command: &str, unit: &Path, args: &[&str], status: i32) -> String {
+    let out = cli(command, unit, args);
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(status), "{command}: {said}");
+    said
+}
+
+fn gate_failures(unit: &Path) -> Vec<String> {
+    let out = cli("gate", unit, &["--json"]);
+    let gate: Value = serde_json::from_slice(&out.stdout).unwrap();
+    serde_json::from_value(gate["failed"].clone()).unwrap()
+}
+
+#[test]
+fn a_wrong_port_with_an_old_date_is_built_and_fails() {
+    let Some(f) = fixture("built-from-port") else {
+        return;
+    };
+    let good = std::fs::read_to_string(&f.port).unwrap();
+    let wrong = good.replacen("        high\n", "        value\n", 1);
+    assert_ne!(good, wrong);
+    expect("build", &f.unit, &[], 0);
+    expect("diff", &f.unit, &[], 0);
+
+    put_with_an_old_date(&f.port, &wrong);
+    let refused = expect("diff", &f.unit, &[], 2);
+    assert!(
+        refused.contains("rust-anything build"),
+        "names the fix: {refused}"
+    );
+    let seen: Value = serde_json::from_str(&expect("confidence", &f.unit, &["--json"], 0)).unwrap();
+    assert_eq!(seen["build"], "stale");
+    assert!(gate_failures(&f.unit).contains(&"behavior".to_string()));
+    expect("build", &f.unit, &[], 0);
+    expect("diff", &f.unit, &[], 1);
+
+    put_with_an_old_date(&f.port, &good);
+    expect("diff", &f.unit, &[], 2);
+    expect("build", &f.unit, &[], 0);
+    expect("diff", &f.unit, &[], 0);
+}
+
+#[test]
+fn a_wrong_test_with_an_old_date_reaches_cargo_test_in_gate() {
+    let Some(f) = fixture("built-from-gate") else {
+        return;
+    };
+    let good = std::fs::read_to_string(&f.port).unwrap();
+    let test = |want: i32| {
+        format!(
+            "{good}\n#[cfg(test)]\nmod tests {{\n    #[test]\n    fn clamps() {{\n        \
+             assert_eq!(super::clamp(9, 0, 5), {want});\n    }}\n}}\n"
+        )
+    };
+    std::fs::write(&f.port, test(5)).unwrap();
+    assert!(!gate_failures(&f.unit).contains(&"cargo test".to_string()));
+    put_with_an_old_date(&f.port, &test(6));
+    assert!(gate_failures(&f.unit).contains(&"cargo test".to_string()));
+}
+
+#[test]
+fn a_path_dependency_with_an_old_date_is_built_too() {
+    let Some(f) = fixture("built-from-dep") else {
+        return;
+    };
+    let dep = f.unit.parent().unwrap().join("dep");
+    std::fs::create_dir_all(dep.join("src")).unwrap();
+    std::fs::write(
+        dep.join("Cargo.toml"),
+        "[package]\nname = \"built-from-dep-helper\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    let source = dep.join("src/lib.rs");
+    let text = |n: &str| format!("pub fn offset() -> f64 {{\n    {n}\n}}\n");
+    std::fs::write(&source, text("0.0")).unwrap();
+    edit(
+        &f.unit.join("Cargo.toml"),
+        "[dependencies]\n",
+        "[dependencies]\nbuilt-from-dep-helper = { path = \"../dep\" }\n",
+    );
+    edit(
+        &f.port,
+        "(a + b + c) / 3.0",
+        "(a + b + c) / 3.0 + built_from_dep_helper::offset()",
+    );
+    expect("build", &f.unit, &[], 0);
+    expect("diff", &f.unit, &[], 0);
+    put_with_an_old_date(&source, &text("1.0"));
+    expect("diff", &f.unit, &[], 2);
+    expect("build", &f.unit, &[], 0);
+    expect("diff", &f.unit, &[], 1);
+}
+
+#[test]
+fn an_unchanged_crate_is_not_compiled_again() {
+    let Some(f) = fixture("built-from-same") else {
+        return;
+    };
+    expect("build", &f.unit, &[], 0);
+    let seal = f.unit.join(".rust-anything/built-from.json");
+    let first = std::fs::read(&seal).unwrap();
+    let now = SystemTime::now();
+    std::fs::File::options()
+        .write(true)
+        .open(&f.port)
+        .unwrap()
+        .set_modified(now - Duration::from_secs(7200))
+        .unwrap();
+    expect("diff", &f.unit, &[], 0);
+    expect("build", &f.unit, &[], 0);
+    assert_eq!(std::fs::read(&seal).unwrap(), first);
+    expect("diff", &f.unit, &[], 0);
+}
+
+#[test]
+fn a_library_without_a_record_or_from_elsewhere_is_refused() {
+    let Some(f) = fixture("built-from-swap") else {
+        return;
+    };
+    expect("build", &f.unit, &[], 0);
+    let seal = f.unit.join(".rust-anything/built-from.json");
+    let record = std::fs::read(&seal).unwrap();
+    std::fs::remove_file(&seal).unwrap();
+    let said = expect("diff", &f.unit, &[], 2);
+    assert!(said.contains("no record of the sources"), "{said}");
+    std::fs::write(&seal, "{").unwrap();
+    let said = expect("diff", &f.unit, &[], 2);
+    assert!(said.contains("no record of the sources"), "{said}");
+    std::fs::write(&seal, &record).unwrap();
+    expect("diff", &f.unit, &[], 0);
+
+    let library = ["so", "dylib", "dll"]
+        .iter()
+        .flat_map(|ext| ["lib", ""].map(|pre| format!("{pre}built_from_swap.{ext}")))
+        .map(|name| f.unit.join("target/release").join(name))
+        .find(|path| path.is_file())
+        .unwrap();
+    let mut bytes = std::fs::read(&library).unwrap();
+    bytes.push(0);
+    let aside = library.with_extension("aside");
+    std::fs::write(&aside, bytes).unwrap();
+    std::fs::rename(aside, &library).unwrap();
+    let said = expect("diff", &f.unit, &[], 2);
+    assert!(said.contains("not the library the last build"), "{said}");
+    expect("build", &f.unit, &[], 0);
+    expect("diff", &f.unit, &[], 0);
+}
+
+#[test]
+fn inputs_that_cannot_be_listed_build_but_are_not_replayed() {
+    let Some(f) = fixture("built-from-scan") else {
+        return;
+    };
+    let good = std::fs::read_to_string(&f.port).unwrap();
+    std::fs::write(f.unit.join("src/note.txt"), "note").unwrap();
+    std::fs::write(
+        &f.port,
+        format!(
+            "{good}\nmacro_rules! note {{\n    () => {{\n        include_str!(\"note.txt\")\n    }};\n}}\n\npub const NOTE: &str = note!();\n"
+        ),
+    )
+    .unwrap();
+    expect("build", &f.unit, &[], 0);
+    assert!(!f.unit.join(".rust-anything/built-from.json").exists());
+    expect("diff", &f.unit, &[], 2);
+}
