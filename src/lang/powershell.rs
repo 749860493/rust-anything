@@ -839,6 +839,7 @@ fn dedent(text: &str, column: usize) -> String {
 /// The names after `-Function` (or in the first position) of `Export-ModuleMember`'s arguments:
 /// a word that starts with `-` outside an array is the next parameter (supporting `-Function:Val`
 /// colon syntax), unless a comma comes before it.
+#[cfg(test)]
 fn function_list(arguments: &str) -> Vec<String> {
     function_list_details(arguments).0
 }
