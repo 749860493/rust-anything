@@ -88,7 +88,6 @@ fn upstream(responses: Vec<&'static str>) -> (SocketAddr, std::thread::JoinHandl
     (addr, t)
 }
 
-
 #[test]
 fn unsupported_transfer_coding_returns_501_and_closes_only_that_request() {
     const OK: &str = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
