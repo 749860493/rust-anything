@@ -598,15 +598,15 @@ pub async fn proxy(State(original): State<Original>, req: Request) -> Response {
             for (name, value) in answer.headers() {{
                 let hop = matches!(
                     name.as_str(),
-                    "connection"
-                        | "keep-alive"
-                        | "proxy-connection"
-                        | "proxy-authenticate"
-                        | "proxy-authorization"
-                        | "te"
-                        | "trailer"
-                        | "transfer-encoding"
-                        | "upgrade"
+                    \"connection\"
+                        | \"keep-alive\"
+                        | \"proxy-connection\"
+                        | \"proxy-authenticate\"
+                        | \"proxy-authorization\"
+                        | \"te\"
+                        | \"trailer\"
+                        | \"transfer-encoding\"
+                        | \"upgrade\"
                 ) || conn_headers.iter().any(|h| h == name.as_str());
                 if !hop {{
                     response = response.header(name, value);
