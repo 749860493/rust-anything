@@ -612,7 +612,7 @@ fn python_files(
         if source.exists() {
             files.push((
                 extra.into(),
-                Content::Copy(source_within(&crate_dir, &source)?),
+                Content::Copy(source_within(crate_dir, &source)?),
             ));
         }
     }
