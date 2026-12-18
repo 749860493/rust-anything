@@ -398,6 +398,7 @@ pub fn go(opts: &Options) -> Result<Outcome> {
 
 /// A repeat can only end a run in failure. No successes or partial comparisons are cached.
 pub fn go_with_repeat_stop(opts: &Options, stop_on_repeat: bool) -> Result<Outcome> {
+    let _python = crate::harness_py::pyo3_scope();
     anyhow::ensure!(
         !stop_on_repeat || opts.agent.is_some(),
         "`--stop-on-repeat` needs `--agent`"
@@ -729,6 +730,9 @@ pub fn go_with_repeat_stop(opts: &Options, stop_on_repeat: bool) -> Result<Outco
             );
             let mut cmd = agent_command(agent, &root)?;
             cmd.current_dir(&crate_dir).stdout(std::io::stderr());
+            if let Some(python) = crate::harness_py::pyo3_python(manifest.kind)? {
+                cmd.env("PYO3_PYTHON", python);
+            }
             _lock = None;
             let status = crate::process::status_with_input(
                 &mut cmd,

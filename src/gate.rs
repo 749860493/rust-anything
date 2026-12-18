@@ -2400,6 +2400,7 @@ pub fn gate_with(
     node_args: &[String],
     opts: &GateOptions,
 ) -> Result<GateOutcome> {
+    let _python = crate::harness_py::pyo3_scope();
     // A seed replays held-out inputs that `--held-out-cases 0` turns off: refuse the pair before
     // any check runs, so a seed left in a script never passes for a replay that did not happen.
     anyhow::ensure!(

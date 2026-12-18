@@ -36,6 +36,7 @@ pub struct Report {
 }
 
 pub fn run(opts: &Options) -> Result<Report> {
+    let _python = crate::harness_py::pyo3_scope();
     let crate_dir = std::path::absolute(opts.bench.crate_dir)?;
     let manifest = Manifest::load(&crate_dir).ok();
     let machine = machine(manifest.as_ref());
