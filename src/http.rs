@@ -4037,8 +4037,12 @@ binary = true
         let requests = [
             "Content-Length: invalid",
             "Content-Length: 3\r\nContent-Length: 4",
+            "Content-Length: 3, 4",
             "Content-Length: 3\r\nTransfer-Encoding: chunked",
+            "Transfer-Encoding:",
             "Transfer-Encoding: gzip, chunked",
+            "Transfer-Encoding: chunked, gzip",
+            "Transfer-Encoding: chunked;foo=bar",
             "Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked",
         ];
         for headers in requests {
@@ -4064,6 +4068,13 @@ binary = true
         );
         let req = read_request(&mut c).unwrap().req;
         assert_eq!(req.body.as_deref(), Some("abc"));
+        assert_eq!(c.heard, b"HTTP/1.1 100 Continue\r\n\r\n");
+
+        let mut c = client(
+            b"POST /upload HTTP/1.1\r\nExpect: 100-continue\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n",
+        );
+        let req = read_request(&mut c).unwrap().req;
+        assert_eq!(req.body_bytes().unwrap().unwrap(), b"abc");
         assert_eq!(c.heard, b"HTTP/1.1 100 Continue\r\n\r\n");
     }
 
