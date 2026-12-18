@@ -232,7 +232,12 @@ pub fn discover(root: &Path) -> Result<Workspace> {
             files.push((rel, kind));
         }
     }
-    if packages.is_empty() {
+    let has_unowned_file = files.iter().any(|(path, _)| {
+        !packages
+            .iter()
+            .any(|p| p.dir.is_empty() || path.starts_with(&format!("{}/", p.dir)))
+    });
+    if packages.is_empty() || (!packages.iter().any(|p| p.dir.is_empty()) && has_unowned_file) {
         packages.push(Package {
             name: root
                 .file_name()
@@ -2119,5 +2124,41 @@ let package = Package(
         assert!(!check("prefix.swift", "import SwiftUIExtras\n"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn discover_synthesizes_root_package_for_files_outside_nested_packages() {
+        let root = crate::app::temp_dir("swift-nested-and-root").unwrap();
+        std::fs::create_dir_all(root.join("Packages/Core/Sources/Core")).unwrap();
+        std::fs::write(
+            root.join("Packages/Core/Package.swift"),
+            "// swift-tools-version: 5.9\nimport PackageDescription\nlet package = Package(name: \"Core\")\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("Packages/Core/Sources/Core/Core.swift"),
+            "public func core() -> Int { 1 }\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("Main.swift"), "public func main() -> Int { 2 }\n").unwrap();
+
+        let ws = discover(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert_eq!(ws.packages.len(), 2);
+        let root_idx = ws.packages.iter().position(|p| p.dir.is_empty()).unwrap();
+        let core_idx = ws
+            .packages
+            .iter()
+            .position(|p| p.dir == "Packages/Core")
+            .unwrap();
+        let main_file = ws.files.iter().find(|f| f.path == "Main.swift").unwrap();
+        let core_file = ws
+            .files
+            .iter()
+            .find(|f| f.path == "Packages/Core/Sources/Core/Core.swift")
+            .unwrap();
+        assert_eq!(main_file.package, root_idx);
+        assert_eq!(core_file.package, core_idx);
     }
 }
