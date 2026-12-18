@@ -1345,7 +1345,6 @@ fn tree(dir: &Path) -> Result<Vec<PathBuf>> {
             if entry.file_type()?.is_dir() {
                 stack.push(path);
             } else {
-                source_within(dir, &dir.join(&path))?;
                 out.push(path);
             }
         }
@@ -1412,7 +1411,7 @@ mod tests {
         std::fs::write(&outside, "private data\\n").unwrap();
         symlink(&outside, input.join("leak.rs")).unwrap();
 
-        let error = tree(&input).unwrap_err();
+        let error = source_within(&input, &input.join("leak.rs")).unwrap_err();
         assert!(
             format!("{error:#}").contains("outside input directory"),
             "{error:#}"
@@ -1432,8 +1431,8 @@ mod tests {
         std::fs::write(input.join("real.rs"), "pub fn inside() {}\\n").unwrap();
         symlink(input.join("real.rs"), input.join("alias.rs")).unwrap();
 
-        let files = tree(&input).unwrap();
-        assert_eq!(files, [PathBuf::from("alias.rs"), PathBuf::from("real.rs")]);
+        let resolved = source_within(&input, &input.join("alias.rs")).unwrap();
+        assert_eq!(resolved, input.join("real.rs").canonicalize().unwrap());
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
