@@ -25,6 +25,7 @@ use crate::app::{
 
 pub const HTTP_DIR: &str = "http";
 const READY: Duration = Duration::from_secs(60);
+const MAX_RESPONSE_HEADER_SIZE: usize = 1 << 20;
 const SKIP_HEADERS: [&str; 12] = [
     "date",
     "host",
@@ -565,9 +566,18 @@ fn read_response(
     let (status, head, mut rest) = loop {
         let header_end = loop {
             if let Some(i) = find(&buf, b"\r\n\r\n") {
+                ensure!(
+                    i <= MAX_RESPONSE_HEADER_SIZE,
+                    "the response head is too large"
+                );
                 break i;
             }
-            let n = read_more(stream, &mut chunk, deadline)?;
+            ensure!(
+                buf.len() < MAX_RESPONSE_HEADER_SIZE + 4,
+                "the response head is too large"
+            );
+            let remaining = (MAX_RESPONSE_HEADER_SIZE + 4 - buf.len()).min(chunk.len());
+            let n = read_more(stream, &mut chunk[..remaining], deadline)?;
             ensure!(n > 0, "the connection closed before a full response");
             buf.extend_from_slice(&chunk[..n]);
         };
@@ -3870,6 +3880,23 @@ binary = true
         assert_eq!(
             read_response(&mut &close[..], false, None).unwrap().body,
             b"bye"
+        );
+    }
+
+    #[test]
+    fn response_headers_are_bounded_at_one_mibibyte() {
+        let mut exact = b"HTTP/1.1 200 OK\\r\\nX: ".to_vec();
+        exact.resize(MAX_RESPONSE_HEADER_SIZE, b'a');
+        exact.extend_from_slice(b"\\r\\n\\r\\n");
+        assert!(read_response(&mut &exact[..], false, None).is_ok());
+
+        let mut oversized = b"HTTP/1.1 200 OK\\r\\nX: ".to_vec();
+        oversized.resize(MAX_RESPONSE_HEADER_SIZE + 1, b'a');
+        oversized.extend_from_slice(b"\\r\\n\\r\\n");
+        let error = read_response(&mut &oversized[..], false, None).unwrap_err();
+        assert!(
+            error.to_string().contains("response head is too large"),
+            "{error:#}"
         );
     }
 
