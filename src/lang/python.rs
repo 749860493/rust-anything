@@ -4880,28 +4880,15 @@ fn named_class(hint: &str, classes: &[String], aliases: &[super::TypeAlias]) -> 
 pub fn literal_ints(hint: &str) -> Option<Vec<i64>> {
     let mut hint = hint.to_string();
     loop {
-        // As in `map_type`: a union is split before its members' quotes are taken off.
-        let quoted = hint.trim();
-        let normalized = quoted.trim_matches(['"', '\'']).trim();
+        let normalized = forward_reference(&hint);
+        let normalized = normalized.trim();
         let normalized = normalized.strip_prefix("typing.").unwrap_or(normalized);
-        let mut members = split_top(quoted, '|');
-        let mut inner = quoted;
-        while members.len() < 2 {
-            let Some(unquoted) = matching_enclosing_quotes(inner) else {
-                break;
-            };
-            inner = unquoted.trim();
-            members = split_top(inner, '|');
-        }
-        if members.len() < 2 {
-            // Quotes that don't pair up (`"int | None`): taken off as before.
-            members = split_top(normalized, '|');
-        }
+        let members = split_top(normalized, '|', false);
         if members.len() > 1 {
             return union_ints(&members);
         }
         let i = normalized.find('[')?;
-        let args = split_top(normalized[i + 1..].strip_suffix(']')?, ',');
+        let args = split_top(normalized[i + 1..].strip_suffix(']')?, ',', true);
         match normalized[..i].trim() {
             "Annotated" | "Optional" => hint = args.first()?.clone(),
             "Union" => return union_ints(&args),
@@ -4950,31 +4937,8 @@ fn source_type(hint: &str) -> String {
 fn map_type(hint: &str, assume_typing_names: bool) -> String {
     let mut hint = hint.to_string();
     loop {
-        // Split a union before unquoting, so `"int" | None` keeps each member's quotes whole;
-        // a fully quoted union is split once its quotes are off.
-        let quoted = hint.trim();
-        let normalized = quoted.trim_matches(|c| c == '"' || c == '\'');
-        let mut top = split_top(quoted, '|');
-        let mut inner = quoted;
-        while top.len() < 2 {
-            let Some(unquoted) = matching_enclosing_quotes(inner) else {
-                break;
-            };
-            inner = unquoted.trim();
-            top = split_top(inner, '|');
-        }
-        if top.len() < 2 {
-            // Quotes that don't pair up (`"int | None`): taken off as before.
-            top = split_top(normalized, '|');
-        }
-        if top.len() > 1 {
-            return top
-                .iter()
-                .map(|p| map_type(p, assume_typing_names))
-                .collect::<Vec<_>>()
-                .join(" | ");
-        }
-        let normalized = normalized.strip_prefix("typing.").unwrap_or(normalized);
+        let normalized = forward_reference(&hint);
+        let normalized = normalized.strip_prefix("typing.").unwrap_or(&normalized);
         let Some(i) = normalized.find('[') else {
             break;
         };
@@ -4983,17 +4947,27 @@ fn map_type(hint: &str, assume_typing_names: bool) -> String {
         if !closes_at_end || normalized[..i].trim() != "Annotated" {
             break;
         }
-        let args = split_top(&normalized[i + 1..normalized.len() - 1], ',');
+        let args = split_top(&normalized[i + 1..normalized.len() - 1], ',', true);
         let Some(inner) = args.first() else {
             break;
         };
         hint.clone_from(inner);
     }
-    let hint = hint.trim().trim_matches(|c| c == '"' || c == '\'');
+    let hint = forward_reference(&hint);
+    let hint = hint.as_ref();
+    let top = split_top(hint, '|', false);
+    if top.len() > 1 {
+        return top
+            .iter()
+            .map(|p| map_type(p, assume_typing_names))
+            .collect::<Vec<_>>()
+            .join(" | ");
+    }
     let (head, args) = match hint.find('[') {
-        Some(i) if hint.ends_with(']') => {
-            (&hint[..i], split_top(&hint[i + 1..hint.len() - 1], ','))
-        }
+        Some(i) if hint.ends_with(']') => (
+            &hint[..i],
+            split_top(&hint[i + 1..hint.len() - 1], ',', true),
+        ),
         _ => (hint, Vec::new()),
     };
     let raw_head = head.trim();
@@ -5061,7 +5035,7 @@ fn map_type(hint: &str, assume_typing_names: bool) -> String {
                 } else if a == "None" {
                     "undefined".to_string()
                 } else {
-                    a.replace('"', "'")
+                    single_quoted(a)
                 };
                 if !kinds.contains(&kind) {
                     kinds.push(kind);
@@ -5084,26 +5058,97 @@ fn wrap(ts: &str) -> String {
     }
 }
 
-/// `text` without one quote pair that encloses all of it, as `"'int' | str"` -> `'int' | str`.
-fn matching_enclosing_quotes(text: &str) -> Option<&str> {
-    if text.len() < 2 {
-        return None;
+/// A hint without the quotes around it, read as Python reads a quoted forward reference:
+/// `'Literal[\'a\']'` -> `Literal['a']`; other escapes are kept. Unquoted text is only trimmed.
+fn forward_reference(hint: &str) -> std::borrow::Cow<'_, str> {
+    let hint = hint.trim();
+    let unquoted = hint.trim_matches(|c| c == '"' || c == '\'');
+    if !unquoted.contains('\\') || !one_string(hint) {
+        return std::borrow::Cow::Borrowed(unquoted);
     }
-    let quote = text.chars().next()?;
-    if !matches!(quote, '\'' | '"') {
-        return None;
+    let mut out = String::with_capacity(unquoted.len());
+    let mut chars = unquoted.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some(quote @ ('\'' | '"')) => out.push(quote),
+            // Other escapes (`\\`, `\n`) stay as written, as main kept them.
+            Some(next) => {
+                out.push(c);
+                out.push(next);
+            }
+            None => out.push(c),
+        }
     }
-    text.strip_prefix(quote)?.strip_suffix(quote)
+    std::borrow::Cow::Owned(out)
 }
 
-fn split_top(text: &str, sep: char) -> Vec<String> {
+/// A `Literal` string value in single quotes, as TS writes it. A single-quoted value is kept; a
+/// double-quoted one has its quotes swapped as before and an apostrophe in it escaped
+/// (`"it's"` -> `'it\'s'`), so the value stays one string. Other escapes are kept as written.
+fn single_quoted(value: &str) -> String {
+    if value.starts_with('\'') {
+        return value.to_string();
+    }
+    if value.len() < 2 || !(value.starts_with('"') && value.ends_with('"')) {
+        return value.replace('"', "'");
+    }
+    let mut out = String::from("'");
+    let mut chars = value[1..value.len() - 1].chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                out.push(c);
+                if let Some(next) = chars.next() {
+                    out.push(if next == '"' { '\'' } else { next });
+                }
+            }
+            '\'' => out.push_str("\\'"),
+            _ => out.push(c),
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// Whether `text` is one quoted string: it opens with a quote whose first unescaped match ends it.
+fn one_string(text: &str) -> bool {
+    let mut chars = text.char_indices();
+    let Some((_, quote @ ('\'' | '"'))) = chars.next() else {
+        return false;
+    };
+    let mut escaped = false;
+    for (i, c) in chars {
+        if escaped {
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else if c == quote {
+            return i + c.len_utf8() == text.len();
+        }
+    }
+    false
+}
+
+/// `text` split on `sep` outside brackets. Quoted text inside brackets (a `Literal` value,
+/// `Annotated` metadata) is a string, so its commas, brackets and `|` are text; with
+/// `quotes_at_top`, so is quoted text outside them (the arguments of a subscript). A union's own
+/// quotes (`"int" | None`) are not strings: each member keeps its quote to take off.
+fn split_top(text: &str, sep: char, quotes_at_top: bool) -> Vec<String> {
     let mut out = Vec::new();
     let mut depth = 0i32;
     let mut current = String::new();
     let mut quote = None;
     let mut escaped = false;
+    // A `#` comment in a hint written over several lines: its quotes are not strings.
+    let mut comment = false;
     for c in text.chars() {
-        if let Some(quoted) = quote {
+        if comment {
+            comment = c != '\n';
+        } else if let Some(quoted) = quote {
             current.push(c);
             if escaped {
                 escaped = false;
@@ -5113,16 +5158,9 @@ fn split_top(text: &str, sep: char) -> Vec<String> {
                 quote = None;
             }
             continue;
-        }
-        // An escaped quote of a forward reference whose outer quotes were taken off
-        // (`'Literal[\'a\'] | None'`) is text, not the start of a string.
-        let escaping = escaped;
-        escaped = c == '\\' && !escaping;
-        if escaping && matches!(c, '\'' | '"') {
-            current.push(c);
-            continue;
-        }
-        if matches!(c, '\'' | '"') {
+        } else if c == '#' {
+            comment = true;
+        } else if matches!(c, '\'' | '"') && (depth > 0 || quotes_at_top) {
             quote = Some(c);
             current.push(c);
             continue;
@@ -6121,6 +6159,8 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
         assert_eq!(to_ts_type(r#"Literal["a,b", "c"]"#), "'a,b' | 'c'");
         assert_eq!(to_ts_type(r#"Literal["[", "]"]"#), "'[' | ']'");
         assert_eq!(to_ts_type(r#"Literal["a|b", "c"]"#), "'a|b' | 'c'");
+        assert_eq!(to_ts_type(r#"Literal["a|b"] | None"#), "'a|b' | undefined");
+        assert_eq!(to_ts_type(r#"Optional[Literal["]"]]"#), "']' | undefined");
     }
 
     #[test]
@@ -6130,19 +6170,53 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
         assert_eq!(to_ts_type(r#""int | None""#), "int | undefined");
         assert_eq!(to_ts_type(r#""'int' | str""#), "int | string");
         assert_eq!(to_ts_type(r#"'"int" | None'"#), "int | undefined");
-        assert_eq!(literal_ints(r#""'Literal[1]' | None""#), Some(vec![1]));
         assert_eq!(to_ts_type(r#""'int | None'""#), "int | undefined");
-        assert_eq!(literal_ints(r#""'Literal[1] | None'""#), Some(vec![1]));
-        assert_eq!(to_ts_type(r"'Literal[\'a\'] | None'"), r"\'a\' | undefined");
         assert_eq!(to_ts_type(r#""int | None"#), "int | undefined");
-        assert_eq!(to_ts_type(r"'int \| None'"), r"int \ | undefined");
-        assert_eq!(to_ts_type(r"'list\[int] | None'"), r"list\ | undefined");
-        assert_eq!(literal_ints(r#""Literal[1] | None"#), Some(vec![1]));
         assert_eq!(
             to_ts_type(r#"Annotated["int" | None, "meta"]"#),
             "int | undefined"
         );
         assert_eq!(literal_ints(r#""Literal[1]" | None"#), Some(vec![1]));
+        assert_eq!(literal_ints(r#""'Literal[1]' | None""#), Some(vec![1]));
+        assert_eq!(literal_ints(r#""Literal[1] | None"#), Some(vec![1]));
+    }
+
+    #[test]
+    fn a_quoted_forward_reference_is_read_as_python_reads_it() {
+        assert_eq!(
+            to_ts_type(r#"'Annotated[int, \'a"b\'] | None'"#),
+            "int | undefined"
+        );
+        assert_eq!(to_ts_type(r"'Literal[\'a\'] | None'"), "'a' | undefined");
+        assert_eq!(to_ts_type(r"'Literal[\'a,b\']'"), "'a,b'");
+        assert_eq!(to_ts_type(r#"'Literal["it\'s"]'"#), r"'it\'s'");
+        // Two quoted members are no single forward reference: escapes stay as they are.
+        assert_eq!(
+            to_ts_type(r#""Foo" | Literal["\\", "x"]"#),
+            r"Foo | '\\' | 'x'"
+        );
+    }
+
+    #[test]
+    fn literal_values_are_written_as_ts_strings() {
+        assert_eq!(to_ts_type(r#"Literal["it's"]"#), r"'it\'s'");
+        assert_eq!(to_ts_type(r#"Literal['a"b']"#), r#"'a"b'"#);
+        // As on main: `\"` becomes `\'`, and other escapes are kept as written.
+        assert_eq!(to_ts_type(r#"Literal["a\"b"]"#), r"'a\'b'");
+        assert_eq!(to_ts_type(r#"Literal["\q", "\123"]"#), r"'\q' | '\123'");
+        assert_eq!(to_ts_type(r#"'Literal["\\q"]'"#), r"'\\q'");
+    }
+
+    #[test]
+    fn a_comment_in_a_multiline_hint_is_not_a_string() {
+        assert_eq!(
+            to_ts_type("list[\n    int,  # don't\n] | None"),
+            to_ts_type("list[\n    int,  # do not\n] | None")
+        );
+        assert_eq!(
+            to_ts_type("Annotated[\n int,  # user's id\n \"meta\",\n] | None"),
+            "int | undefined"
+        );
     }
 
     #[test]
