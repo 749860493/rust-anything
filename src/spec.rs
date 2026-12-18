@@ -103,7 +103,7 @@ pub fn new_app(dir: &Path, name: Option<&str>) -> Result<NewOutcome> {
         (
             "src/main.rs".into(),
             format!(
-                "fn main() {{\n    eprintln!(\"{name}: not written yet, see spec/SPEC.md\");\n    std::process::exit(1); \n}}\n"
+                "fn main() {{\n    eprintln!(\"{name}: not written yet, see spec/SPEC.md\");\n    std::process::exit(1);\n}}\n"
             ),
         ),
         (".gitignore".into(), "/target\n".into()),
