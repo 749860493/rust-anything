@@ -1135,9 +1135,10 @@ mod tests {
     fn php_diff_driver_reports_each_case_and_the_end_marker() {
         let code = driver();
         let diff = code.find("case 'diff':").unwrap();
-        let index = diff + code[diff..]
-            .find("foreach ($recorded as $index => $c)")
-            .unwrap();
+        let index = diff
+            + code[diff..]
+                .find("foreach ($recorded as $index => $c)")
+                .unwrap();
         let report = index
             + code[index..]
                 .find("file_put_contents($progress, \"$index\\n\", \\FILE_APPEND)")
