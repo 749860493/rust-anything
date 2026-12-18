@@ -183,10 +183,13 @@ fn node_reports(dir: &Path) -> Result<Vec<Value>> {
     for entry in entries {
         let entry = entry
             .with_context(|| format!("listing Node.js coverage directory {}", dir.display()))?;
-        if !entry.file_type()?.is_file() {
+        let path = entry.path();
+        if !entry.file_type()?.is_file()
+            || !path.extension().is_some_and(|extension| extension == "json")
+        {
             continue;
         }
-        reports.push(read_report(&entry.path())?);
+        reports.push(read_report(&path)?);
     }
     Ok(reports)
 }
@@ -5159,11 +5162,12 @@ mod source_tests {
             domain: Default::default(),
         };
         let before = REPORT_READS.with(|c| c.get());
-        let coverage =
-            node_coverage(reports_dir.path(), &m).expect("a file Node ran must be counted");
+        let coverage = node_coverage(reports_dir.path(), &m)
+            .expect("coverage reports must parse")
+            .expect("a file Node ran must be counted");
         let after = REPORT_READS.with(|c| c.get());
         assert_eq!(after - before, reports, "each report is parsed once");
-        assert_eq!(node_ran(reports_dir.path(), &m), [path]);
+        assert_eq!(node_ran(reports_dir.path(), &m).unwrap(), [path]);
         coverage
     }
 
