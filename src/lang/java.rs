@@ -1774,6 +1774,15 @@ testImplementation(name="d",group="a",version="1") }"#,
         assert_eq!(t, ["a:d"]);
     }
     #[test]
+    fn gradle_line_comments_end_at_a_bare_carriage_return() {
+        // Classic Mac line endings: the comment must not hide the declarations after it.
+        let (d, t) = dependencies(
+            "// old dependency\rimplementation(\"a:b:1\")\r// tests\rtestImplementation(\"a:c:1\")\r",
+        );
+        assert_eq!(d, ["a:b"]);
+        assert_eq!(t, ["a:c"]);
+    }
+    #[test]
     fn gradle_groovy_map_notation_is_parsed() {
         let (d, t) = dependencies(
             r#"dependencies {

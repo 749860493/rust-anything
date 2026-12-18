@@ -304,7 +304,7 @@ pub fn without_slash_comments(text: &str) -> String {
                     if let Some(escaped) = chars.next() {
                         unblocked.push(escaped);
                     }
-                } else if c == q || c == '\n' {
+                } else if c == q || matches!(c, '\n' | '\r') {
                     quote = None;
                 }
             }
@@ -327,8 +327,8 @@ pub fn without_slash_comments(text: &str) -> String {
                 // so the declarations on the lines after it stay visible.
                 chars.next();
                 for c in chars.by_ref() {
-                    if c == '\n' {
-                        unblocked.push('\n');
+                    if matches!(c, '\n' | '\r') {
+                        unblocked.push(c);
                         break;
                     }
                 }
@@ -509,6 +509,20 @@ mod tests {
         assert!(!out.contains("trailing note"), "{out}");
         assert!(!out.contains("gone:two"), "{out}");
         assert!(out.contains("a:b:1") && out.contains("c:d:2"), "{out}");
+    }
+
+    #[test]
+    fn slash_comments_end_at_bare_carriage_returns() {
+        let gradle = "// old dependency\rimplementation(\"a:b:1\")\r";
+        let out = without_slash_comments(gradle);
+        assert_eq!(out, "\rimplementation(\"a:b:1\")\r");
+    }
+
+    #[test]
+    fn an_unclosed_quote_ends_at_a_bare_carriage_return() {
+        // As at `\n`: the next line's `//` is still a comment.
+        assert_eq!(without_slash_comments("'a\n// b\nc"), "'a\n\nc");
+        assert_eq!(without_slash_comments("'a\r// b\rc"), "'a\r\rc");
     }
 
     #[test]
