@@ -836,6 +836,7 @@ pub(crate) fn read_request<S: TimedRead + Write>(stream: &mut S) -> Result<Incom
     let mut fields = BTreeMap::<String, (&str, String)>::new();
     let mut framing = BTreeMap::new();
     let mut content_lengths = Vec::new();
+    let mut transfer_encodings = Vec::new();
     let mut nominated = BTreeSet::new();
     for line in lines {
         let Some((k, v)) = line.split_once(':') else {
@@ -849,7 +850,8 @@ pub(crate) fn read_request<S: TimedRead + Write>(stream: &mut S) -> Result<Incom
             }
             "keep-alive" => continue,
             "content-length" => content_lengths.push(v.to_string()),
-            "transfer-encoding" | "expect" => {
+            "transfer-encoding" => transfer_encodings.push(v.to_string()),
+            "expect" => {
                 framing.insert(lower, v);
             }
             _ => {
@@ -880,18 +882,10 @@ pub(crate) fn read_request<S: TimedRead + Write>(stream: &mut S) -> Result<Incom
             headers.insert(name.to_string(), value);
         }
     }
-    if framing
-        .get("expect")
-        .is_some_and(|e| e.eq_ignore_ascii_case("100-continue"))
-    {
-        stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
-    }
-    let chunked = framing
-        .get("transfer-encoding")
-        .is_some_and(|t| t.to_ascii_lowercase().contains("chunked"));
-    let body = if chunked {
-        Some(read_chunked(stream, rest, None)?)
-    } else if !content_lengths.is_empty() {
+    // Validate all header-level framing before inviting an Expect client to send its body.
+    let content_length = if content_lengths.is_empty() {
+        None
+    } else {
         let parse = |value: &str| -> Result<usize> {
             let value = value.trim();
             ensure!(
@@ -905,6 +899,34 @@ pub(crate) fn read_request<S: TimedRead + Write>(stream: &mut S) -> Result<Incom
         for other in values {
             ensure!(parse(other)? == len, "conflicting Content-Length headers");
         }
+        Some(len)
+    };
+    let chunked = if transfer_encodings.is_empty() {
+        false
+    } else {
+        ensure!(
+            content_length.is_none(),
+            "Transfer-Encoding cannot be combined with Content-Length"
+        );
+        ensure!(
+            transfer_encodings.len() == 1,
+            "multiple Transfer-Encoding headers"
+        );
+        ensure!(
+            transfer_encodings[0].trim().eq_ignore_ascii_case("chunked"),
+            "unsupported or invalid Transfer-Encoding"
+        );
+        true
+    };
+    if framing
+        .get("expect")
+        .is_some_and(|e| e.eq_ignore_ascii_case("100-continue"))
+    {
+        stream.write_all(b"HTTP/1.1 100 Continue\\r\\n\\r\\n")?;
+    }
+    let body = if chunked {
+        Some(read_chunked(stream, rest, None)?)
+    } else if let Some(len) = content_length {
         let mut rest = rest;
         fill(stream, &mut rest, len, None)?;
         rest.truncate(len);
@@ -4008,6 +4030,41 @@ binary = true
         assert!(response("Content-Length: 3\r\nContent-Length: 4").is_err());
         let matching = response("Content-Length: 3\r\nContent-Length: 03").unwrap();
         assert_eq!(matching.body, b"abc");
+    }
+
+    #[test]
+    fn invalid_request_framing_is_rejected_before_100_continue() {
+        let requests = [
+            "Content-Length: invalid",
+            "Content-Length: 3\\r\\nContent-Length: 4",
+            "Content-Length: 3\\r\\nTransfer-Encoding: chunked",
+            "Transfer-Encoding: gzip, chunked",
+            "Transfer-Encoding: chunked\\r\\nTransfer-Encoding: chunked",
+        ];
+        for headers in requests {
+            let raw = format!(
+                "POST /upload HTTP/1.1\\r\\nExpect: 100-continue\\r\\n{headers}\\r\\n\\r\\n"
+            );
+            let mut c = client(raw.as_bytes());
+            assert!(
+                read_request(&mut c).is_err(),
+                "request should be rejected: {headers}"
+            );
+            assert!(
+                c.heard.is_empty(),
+                "sent 100 Continue for invalid framing: {headers}"
+            );
+        }
+    }
+
+    #[test]
+    fn valid_content_length_expectation_receives_100_continue() {
+        let mut c = client(
+            b"POST /upload HTTP/1.1\\r\\nExpect: 100-continue\\r\\nContent-Length: 3\\r\\n\\r\\nabc",
+        );
+        let req = read_request(&mut c).unwrap().req;
+        assert_eq!(req.body.as_deref(), Some("abc"));
+        assert_eq!(c.heard, b"HTTP/1.1 100 Continue\\r\\n\\r\\n");
     }
 
     #[test]
