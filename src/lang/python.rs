@@ -5144,6 +5144,7 @@ fn split_top(text: &str, sep: char, quotes_at_top: bool) -> Vec<String> {
     let mut current = String::new();
     let mut quote = None;
     let mut triple_quoted = false;
+    let mut escaped_delimited = false;
     let mut escaped = false;
     let mut escaped_outside = false;
     // A `#` comment in a hint written over several lines: its quotes are not strings.
@@ -5157,11 +5158,18 @@ fn split_top(text: &str, sep: char, quotes_at_top: bool) -> Vec<String> {
             comment = false;
         } else if let Some(quoted) = quote {
             current.push(c);
-            if escaped {
+            if escaped_delimited && !escaped && c == '\\' && chars.peek() == Some(&quoted) {
+                current.push(chars.next().unwrap());
+                quote = None;
+                escaped_delimited = false;
+            } else if escaped {
                 escaped = false;
             } else if c == '\\' {
                 escaped = true;
-            } else if c == quoted && (!triple_quoted || chars.clone().take(2).eq([c, c])) {
+            } else if !escaped_delimited
+                && c == quoted
+                && (!triple_quoted || chars.clone().take(2).eq([c, c]))
+            {
                 if triple_quoted {
                     current.push(chars.next().unwrap());
                     current.push(chars.next().unwrap());
@@ -5170,12 +5178,13 @@ fn split_top(text: &str, sep: char, quotes_at_top: bool) -> Vec<String> {
                 triple_quoted = false;
             }
             continue;
-        } else if c == '#' {
+        } else if c == '#' && chars.clone().any(|c| matches!(c, '\n' | '\r')) {
             comment = true;
             continue;
-        } else if matches!(c, '\'' | '"') && !escaped_outside && (depth > 0 || quotes_at_top) {
-            triple_quoted = chars.clone().take(2).eq([c, c]);
+        } else if matches!(c, '\'' | '"') && (depth > 0 || quotes_at_top) {
             quote = Some(c);
+            escaped_delimited = escaped_outside;
+            triple_quoted = !escaped_delimited && chars.clone().take(2).eq([c, c]);
             current.push(c);
             if triple_quoted {
                 current.push(chars.next().unwrap());
@@ -6248,6 +6257,22 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
         assert_eq!(
             to_ts_type("Annotated[int, '''it's'''] | None"),
             "int | undefined"
+        );
+        assert_eq!(
+            to_ts_type(r#""Annotated[int, \"it's\"]" | None"#),
+            "int | undefined"
+        );
+        assert_eq!(
+            to_ts_type(r#"'Annotated[int, \'a"b\']' | None"#),
+            "int | undefined"
+        );
+        assert_eq!(
+            to_ts_type(r##""Annotated[int, \"#1\"]" | None"##),
+            "int | undefined"
+        );
+        assert_eq!(
+            literal_ints(r##""Annotated[Literal[1], \"#x\"]" | None"##),
+            Some(vec![1])
         );
         // A comma inside a triple-quoted value is text: two values, not three.
         assert_eq!(split_top(r#""""a,b""", "c""#, ',', true).len(), 2);
