@@ -29,7 +29,7 @@ Rust Anything بىر پروگراممىنىڭ نېمە قىلىدىغانلىق�
 <a href="#ئورنىتىش">ئورنىتىش</a>
 </td>
 <td width="33%" valign="top">
-<img src="assets/pro.svg" width="44" height="44" alt=""><br>
+<img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 Rust قا ئەرزىمدۇ؟ رېئال تېزلىنىش دائىرىسى ۋە ھەر بىر پىلاننىڭ token چىقىمى، ئۇنىڭدىن باشقا 52 كۆچۈرۈش skill ى.<br>
 <a href="https://rustanything.ai/pro">Pro نى كۆرۈڭ</a>

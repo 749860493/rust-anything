@@ -27,7 +27,7 @@ Rust Anything программаның нәрсә эшләгәнен яза, ш�
 <a href="#урнаштыру">Урнаштыру</a>
 </td>
 <td width="33%" valign="top">
-<img src="assets/pro.svg" width="44" height="44" alt=""><br>
+<img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 Rust'ка тора мы? Чынбарлыкка якын тизләнү диапазоны һәм һәр планның token бәясе, өстәвенә 52 күчерү skill'ы.<br>
 <a href="https://rustanything.ai/pro">Pro'ны карагыз</a>

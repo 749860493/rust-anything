@@ -27,7 +27,7 @@ Rust Anything रिकॉर्ड करता है कि कोई प्�
 <a href="#इंस्टॉल">इंस्टॉल करें</a>
 </td>
 <td width="33%" valign="top">
-<img src="assets/pro.svg" width="44" height="44" alt=""><br>
+<img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 क्या Rust फ़ायदेमंद है? स्पीडअप की यथार्थवादी रेंज और हर योजना की token लागत, साथ में 52 माइग्रेशन skill।<br>
 <a href="https://rustanything.ai/pro">Pro देखें</a>

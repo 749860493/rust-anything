@@ -27,7 +27,7 @@ A CLI gratuita e de código aberto. Grave o original, reproduza-o contra Rust e 
 <a href="#instalação">Instalar</a>
 </td>
 <td width="33%" valign="top">
-<img src="assets/pro.svg" width="44" height="44" alt=""><br>
+<img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 Vale a pena passar para Rust? Um intervalo realista de aceleração e o custo em tokens de cada plano, mais 52 skills de migração.<br>
 <a href="https://rustanything.ai/pro">Ver o Pro</a>

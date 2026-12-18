@@ -27,7 +27,7 @@ Rust Anything은 프로그램이 하는 일을 기록하고, 같은 입력을 Ru
 <a href="#설치">설치</a>
 </td>
 <td width="33%" valign="top">
-<img src="assets/pro.svg" width="44" height="44" alt=""><br>
+<img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 Rust로 옮길 가치가 있을까? 현실적인 속도 향상 범위와 각 계획의 토큰 비용, 그리고 52개의 마이그레이션 스킬.<br>
 <a href="https://rustanything.ai/pro">Pro 보기</a>

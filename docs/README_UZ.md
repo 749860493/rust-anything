@@ -27,7 +27,7 @@ Bepul, ochiq manbali CLI. Asl dasturni yozib oling, uni Rust'ga qarshi qayta ish
 <a href="#ornatish">O'rnatish</a>
 </td>
 <td width="33%" valign="top">
-<img src="assets/pro.svg" width="44" height="44" alt=""><br>
+<img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 Rust'ga arziydimi? Real tezlanish oralig'i va har bir rejaning token narxi, ustiga 52 ta migratsiya skill'i.<br>
 <a href="https://rustanything.ai/pro">Pro'ni ko'ring</a>

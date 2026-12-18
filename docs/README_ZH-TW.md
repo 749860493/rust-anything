@@ -27,7 +27,7 @@ Rust Anything 錄製一個程式的行為，把同樣的輸入在 Rust 上重播
 <a href="#安裝">安裝</a>
 </td>
 <td width="33%" valign="top">
-<img src="assets/pro.svg" width="44" height="44" alt=""><br>
+<img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 值得改用 Rust 嗎？給出實際的加速範圍和每個計畫的 token 成本，另附 52 個遷移 skill。<br>
 <a href="https://rustanything.ai/pro">了解 Pro</a>

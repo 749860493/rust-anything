@@ -27,7 +27,7 @@ Pulsuz, açıq mənbəli CLI. Orijinalı qeydə alın, Rust-a qarşı təkrar i�
 <a href="#quraşdırma">Quraşdırın</a>
 </td>
 <td width="33%" valign="top">
-<img src="assets/pro.svg" width="44" height="44" alt=""><br>
+<img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 Rust buna dəyərmi? Real sürətlənmə aralığı və hər planın token xərci, üstəlik 52 miqrasiya skill-i.<br>
 <a href="https://rustanything.ai/pro">Pro-ya baxın</a>

@@ -27,7 +27,7 @@ Rust Anything записує, що робить програма, відтвор
 <a href="#встановлення">Встановлення</a>
 </td>
 <td width="33%" valign="top">
-<img src="assets/pro.svg" width="44" height="44" alt=""><br>
+<img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 Чи вартий Rust зусиль? Реалістичний діапазон прискорення і вартість кожного плану в токенах, а також 52 навички (skills) для міграції.<br>
 <a href="https://rustanything.ai/pro">Дивитися Pro</a>

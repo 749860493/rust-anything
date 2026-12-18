@@ -27,7 +27,7 @@ CLI ฟรีและโอเพนซอร์ส บันทึกต้น
 <a href="#การติดตั้ง">ติดตั้ง</a>
 </td>
 <td width="33%" valign="top">
-<img src="assets/pro.svg" width="44" height="44" alt=""><br>
+<img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 คุ้มไหมที่จะย้ายไป Rust? ช่วงความเร็วที่เพิ่มขึ้นแบบสมจริงและค่า token ของแต่ละแผน พร้อม 52 skill สำหรับการย้ายระบบ<br>
 <a href="https://rustanything.ai/pro">ดู Pro</a>

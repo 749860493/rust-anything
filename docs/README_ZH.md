@@ -27,7 +27,7 @@ Rust Anything 录制一个程序的行为，把同样的输入在 Rust 上重放
 <a href="#安装">安装</a>
 </td>
 <td width="33%" valign="top">
-<img src="assets/pro.svg" width="44" height="44" alt=""><br>
+<img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 值得换成 Rust 吗？给出实际的加速范围和每个方案的 token 成本，另附 52 个迁移 skill。<br>
 <a href="https://rustanything.ai/pro">了解 Pro</a>

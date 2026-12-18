@@ -29,7 +29,7 @@
 <a href="#التثبيت">ثبّته</a>
 </td>
 <td width="33%" valign="top">
-<img src="assets/pro.svg" width="44" height="44" alt=""><br>
+<img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 هل يستحق Rust العناء؟ نطاق واقعي للتسريع وتكلفة كل خطة بالتوكنات، إضافة إلى 52 مهارة (skill) للترحيل.<br>
 <a href="https://rustanything.ai/pro">اطّلع على Pro</a>

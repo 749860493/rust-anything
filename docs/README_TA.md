@@ -27,7 +27,7 @@ Free, open source CLI. Original-ஐ record பண்ணுங்க, அதை R
 <a href="#install">Install</a>
 </td>
 <td width="33%" valign="top">
-<img src="assets/pro.svg" width="44" height="44" alt=""><br>
+<img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 Rust-க்கு மாறுவது worth-ஆ? ஒரு realistic speedup range, ஒவ்வொரு plan-ஓட token cost, கூடவே 52 migration skills.<br>
 <a href="https://rustanything.ai/pro">Pro-வைப் பாருங்க</a>

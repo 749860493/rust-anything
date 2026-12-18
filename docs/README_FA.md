@@ -29,7 +29,7 @@ CLI رایگان و متن‌باز. نسخهٔ اصلی را ضبط کنید، 
 <a href="#نصب">نصب</a>
 </td>
 <td width="33%" valign="top">
-<img src="assets/pro.svg" width="44" height="44" alt=""><br>
+<img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 آیا Rust ارزشش را دارد؟ بازهٔ واقع‌بینانهٔ افزایش سرعت و هزینهٔ توکنی هر طرح، به‌علاوهٔ 52 skill مهاجرت.<br>
 <a href="https://rustanything.ai/pro">دیدن Pro</a>

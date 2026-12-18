@@ -27,7 +27,7 @@ La CLI gratuite et open source. Enregistrez l'original, rejouez-le contre Rust, 
 <a href="#installation">Installer</a>
 </td>
 <td width="33%" valign="top">
-<img src="assets/pro.svg" width="44" height="44" alt=""><br>
+<img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 Rust en vaut-il la peine ? Une fourchette d'accélération réaliste et le coût en tokens de chaque plan, plus 52 skills de migration.<br>
 <a href="https://rustanything.ai/pro">Voir Pro</a>

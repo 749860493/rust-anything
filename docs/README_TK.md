@@ -27,7 +27,7 @@ Mugt, açyk çeşmeli CLI. Asyl programmany ýazga alyň, ony Rust-a garşy gaý
 <a href="#gurnamak">Gurnamak</a>
 </td>
 <td width="33%" valign="top">
-<img src="assets/pro.svg" width="44" height="44" alt=""><br>
+<img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 Rust-a degýärmi? Hakyky tizlenme aralygy we her meýilnamanyň token bahasy, üstesine 52 geçiş skill-i.<br>
 <a href="https://rustanything.ai/pro">Pro-ny görüň</a>

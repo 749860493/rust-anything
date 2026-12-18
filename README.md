@@ -27,7 +27,7 @@ The free, open source CLI. Record the original, replay it against Rust, gate the
 <a href="#install">Install</a>
 </td>
 <td width="33%" valign="top">
-<img src="docs/assets/pro.svg" width="44" height="44" alt=""><br>
+<img src="docs/assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 Is Rust worth it? A realistic speedup range and the token cost of each plan, plus 52 migration skills.<br>
 <a href="https://rustanything.ai/pro">See Pro</a>

@@ -27,7 +27,7 @@ Die kostenlose Open-Source-CLI. Das Original aufzeichnen, gegen Rust abspielen, 
 <a href="#installation">Installieren</a>
 </td>
 <td width="33%" valign="top">
-<img src="assets/pro.svg" width="44" height="44" alt=""><br>
+<img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 Lohnt sich Rust? Ein realistischer Bereich für den Geschwindigkeitsgewinn und die Token-Kosten jedes Plans, dazu 52 Migrations-Skills.<br>
 <a href="https://rustanything.ai/pro">Pro ansehen</a>

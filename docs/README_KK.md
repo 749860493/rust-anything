@@ -27,7 +27,7 @@ Rust Anything бағдарламаның не істейтінін жазып а
 <a href="#орнату">Орнату</a>
 </td>
 <td width="33%" valign="top">
-<img src="assets/pro.svg" width="44" height="44" alt=""><br>
+<img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 Rust-қа көшуге тұра ма? Шынайы жылдамдау ауқымы және әр жоспардың token құны, оған қоса 52 көшіру skill-і.<br>
 <a href="https://rustanything.ai/pro">Pro-ны көру</a>

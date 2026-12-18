@@ -27,7 +27,7 @@ Rust Anything は、プログラムの動作を記録し、同じ入力を Rust 
 <a href="#インストール">インストール</a>
 </td>
 <td width="33%" valign="top">
-<img src="assets/pro.svg" width="44" height="44" alt=""><br>
+<img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 Rust に移行する価値はあるか？ 現実的な高速化の幅と各プランのトークンコスト、さらに 52 の移行スキル。<br>
 <a href="https://rustanything.ai/pro">Pro を見る</a>
