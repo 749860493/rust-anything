@@ -859,8 +859,10 @@ fn inferred_returns(returns: String, code: &str, generator: bool, block_body: bo
 /// shadows the Node global, just as it does in the file scan.
 fn effect_names<'a>(params: &'a [Param], bindings: &FormalParameters) -> Vec<&'a str> {
     let mut names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
-    if !names.contains(&"process") && super::scan::binds_process(bindings) {
-        names.push("process");
+    for name in ["process", "os"] {
+        if !names.contains(&name) && super::scan::binds_name(bindings, name) {
+            names.push(name);
+        }
     }
     names
 }

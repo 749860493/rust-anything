@@ -358,7 +358,7 @@ fn generated_go_java_python_templates_include_safety_guards() {
     let lookup = "py.import(module).ok()?.into_any()";
     assert_eq!(compact.matches(lookup).count(), 2);
     let arms: Vec<_> = compact
-        .split("Err(_)ifORIGINAL_PACKAGES.contains(&top)=>")
+        .split("Err(_)ifORIGINAL_PACKAGES.contains(&top)||IMPORTED_MODULES.contains(&module)=>")
         .skip(1)
         .collect();
     assert_eq!(arms.len(), 2);

@@ -308,6 +308,20 @@ pub fn without_slash_comments(text: &str) -> String {
                     quote = None;
                 }
             }
+            None if matches!(c, '"' | '\'') && chars.clone().take(2).eq([c, c]) => {
+                // Gradle scripts can use Kotlin or Groovy multiline strings.
+                chars.next();
+                chars.next();
+                unblocked.extend([c; 3]);
+                let mut run = 0;
+                for ch in chars.by_ref() {
+                    unblocked.push(ch);
+                    run = if ch == c { run + 1 } else { 0 };
+                    if run == 3 {
+                        break;
+                    }
+                }
+            }
             None if c == '"' || c == '\'' => {
                 quote = Some(c);
                 unblocked.push(c);
@@ -509,6 +523,14 @@ mod tests {
         assert!(!out.contains("trailing note"), "{out}");
         assert!(!out.contains("gone:two"), "{out}");
         assert!(out.contains("a:b:1") && out.contains("c:d:2"), "{out}");
+    }
+
+    #[test]
+    fn multiline_gradle_strings_keep_double_slashes() {
+        for end in ["\r", "\n", "\r\n"] {
+            let raw = format!("val x = \"\"\"one{end}//two\"\"\"{end}");
+            assert_eq!(without_slash_comments(&format!("{raw}// comment")), raw);
+        }
     }
 
     #[test]

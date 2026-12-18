@@ -2749,7 +2749,7 @@ fn check_effects(
     let state_hay = if lang == Lang::Powershell {
         squeezed = squeeze_static_members(&lower_hay);
         &squeezed
-    } else if matches!(lang, Lang::Java | Lang::Kotlin) {
+    } else if matches!(lang, Lang::Java | Lang::Kotlin | Lang::Ts) {
         squeezed = squeeze_jvm_dots(lang, &code).0;
         &squeezed
     } else {
@@ -2760,7 +2760,10 @@ fn check_effects(
             if defer_python_imports && super::python::requires_import(n.trim_end_matches('(')) {
                 return None;
             }
-            if lang == Lang::Ts && params.contains(&"process") && n.starts_with("process.") {
+            if lang == Lang::Ts
+                && ((params.contains(&"process") && n.starts_with("process."))
+                    || (params.contains(&"os") && n.starts_with("os.")))
+            {
                 return None;
             }
             let n = if lang == Lang::Powershell {
@@ -4073,6 +4076,7 @@ mod tests {
             (Lang::Ts, "function f(x){ return os.loadavg()[0] + x }"),
             (Lang::Ts, "function f(x){ return os.uptime() + x }"),
             (Lang::Ts, "function f(x){ return os.platform() + x }"),
+            (Lang::Ts, "function f(x){ return os . platform() + x }"),
             (Lang::Ts, "function f(x){ return os.networkInterfaces() }"),
             (Lang::Ts, "function f(x){ return process.platform + x }"),
             (Lang::Ts, "function f(x){ return process.arch + x }"),

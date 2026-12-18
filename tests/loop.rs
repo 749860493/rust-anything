@@ -2143,7 +2143,9 @@ fn python_required_optional_port_local_type_compiles() {
     .unwrap();
     bridge::refresh(&dir).unwrap();
     let output = Command::new("cargo")
-        .arg("check")
+        // Other tests rebuild the same textkit crate in the shared target.
+        .args(["check", "--target-dir"])
+        .arg(dir.join("target"))
         .current_dir(&dir)
         .output()
         .unwrap();

@@ -257,6 +257,7 @@ fn facts_of(source: &str, program: &Program, errors: usize, test_credit: bool) -
     }
     let mut collector = Collector {
         process_param: false,
+        os_param: false,
         test_credit,
         module_state,
         line_starts: std::iter::once(0)
@@ -284,6 +285,7 @@ fn facts_of(source: &str, program: &Program, errors: usize, test_credit: bool) -
 
 struct Collector {
     process_param: bool,
+    os_param: bool,
     test_credit: bool,
     module_state: BTreeSet<String>,
     line_starts: Vec<u32>,
@@ -547,15 +549,15 @@ fn is_intl_member(expr: &Expression<'_>) -> bool {
     matches!(expr, Expression::StaticMemberExpression(m) if identifier(&m.object) == Some("Intl"))
 }
 
-pub(super) fn binds_process(params: &oxc_ast::ast::FormalParameters<'_>) -> bool {
+pub(super) fn binds_name(params: &oxc_ast::ast::FormalParameters<'_>, name: &str) -> bool {
     params.items.iter().any(|param| {
         param
             .pattern
-            .any_binding_identifiers(&mut |id| id.name == "process")
+            .any_binding_identifiers(&mut |id| id.name == name)
     }) || params.rest.as_ref().is_some_and(|rest| {
         rest.rest
             .argument
-            .any_binding_identifiers(&mut |id| id.name == "process")
+            .any_binding_identifiers(&mut |id| id.name == name)
     })
 }
 
@@ -651,8 +653,9 @@ impl<'a> Visit<'a> for Collector {
         match &it.callee {
             Expression::StaticMemberExpression(member) => {
                 let property = member.property.name.as_str();
-                let receiver =
-                    identifier(&member.object).filter(|&id| id != "process" || !self.process_param);
+                let receiver = identifier(&member.object).filter(|&id| {
+                    (id != "process" || !self.process_param) && (id != "os" || !self.os_param)
+                });
                 match (receiver, property) {
                     (Some("JSON"), _) => self.add(Risk::Json, it.span),
                     (Some("Object"), "keys" | "values" | "entries" | "fromEntries") => {
@@ -871,9 +874,12 @@ impl<'a> Visit<'a> for Collector {
             self.add(Risk::Async, it.span);
         }
         let outer = self.process_param;
-        self.process_param |= binds_process(&it.params);
+        self.process_param |= binds_name(&it.params, "process");
+        let outer_os = self.os_param;
+        self.os_param |= binds_name(&it.params, "os");
         walk::walk_function(self, it, flags);
         self.process_param = outer;
+        self.os_param = outer_os;
     }
 
     fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
@@ -881,9 +887,12 @@ impl<'a> Visit<'a> for Collector {
             self.add(Risk::Async, it.span);
         }
         let outer = self.process_param;
-        self.process_param |= binds_process(&it.params);
+        self.process_param |= binds_name(&it.params, "process");
+        let outer_os = self.os_param;
+        self.os_param |= binds_name(&it.params, "os");
         walk::walk_arrow_function_expression(self, it);
         self.process_param = outer;
+        self.os_param = outer_os;
     }
 
     fn visit_yield_expression(&mut self, it: &YieldExpression<'a>) {
@@ -1013,6 +1022,17 @@ impl Collector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn os_parameter_is_local_to_the_function() {
+        let facts = scan("index.ts", "function f(os) { return os.platform() }");
+        assert!(!facts.risks.contains_key(&Risk::SharedState));
+        let facts = scan(
+            "index.ts",
+            "function f(os) { return os.platform() }\nos.platform()",
+        );
+        assert_eq!(facts.risks[&Risk::SharedState], [2]);
+    }
 
     #[test]
     fn process_parameters_shadow_the_node_global_only_in_their_scope() {

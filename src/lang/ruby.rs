@@ -523,12 +523,12 @@ fn is_bundler_gems_rb(path: &Path, text: &str) -> bool {
     text.lines().any(|line| {
         let trimmed = line.trim_start();
         trimmed == "gemspec"
-            || trimmed.starts_with("source ")
-            || trimmed.starts_with("source(")
-            || trimmed.starts_with("gemspec ")
-            || trimmed.starts_with("gemspec(")
-            || trimmed.starts_with("git_source ")
-            || trimmed.starts_with("git_source(")
+            || ["source", "gemspec", "git_source"].iter().any(|name| {
+                trimmed.strip_prefix(name).is_some_and(|rest| {
+                    (rest.starts_with('(') || rest.starts_with(char::is_whitespace))
+                        && !rest.trim_start().starts_with('=')
+                })
+            })
     })
 }
 
@@ -2366,7 +2366,11 @@ end
         let root = crate::app::temp_dir("ruby-gems-rb").unwrap();
         std::fs::create_dir_all(root.join("lib")).unwrap();
         std::fs::create_dir_all(root.join("svc")).unwrap();
-        std::fs::write(root.join("lib/gems.rb"), "module Gems; end\n").unwrap();
+        std::fs::write(
+            root.join("lib/gems.rb"),
+            "source = :local\nmodule Gems; end\n",
+        )
+        .unwrap();
         std::fs::write(
             root.join("gems.rb"),
             "gem \"puma\"\ngem \"rack\"\ngroup :test do\n  gem \"rspec\"\nend\n",
