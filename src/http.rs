@@ -1022,9 +1022,8 @@ pub(crate) fn read_request<S: TimedRead + Write>(stream: &mut S) -> Result<Incom
     );
     let mut fields = BTreeMap::<String, (&str, String)>::new();
     let mut framing = BTreeMap::new();
-    let mut transfer_encoding = Vec::new();
     let mut content_lengths = Vec::new();
-    let mut transfer_encodings = Vec::new();
+    let mut transfer_encoding = Vec::new();
     let mut nominated = BTreeSet::new();
     for line in lines {
         let Some((k, v)) = line.split_once(':') else {
@@ -1038,7 +1037,6 @@ pub(crate) fn read_request<S: TimedRead + Write>(stream: &mut S) -> Result<Incom
             }
             "keep-alive" => continue,
             "content-length" => content_lengths.push(v.to_string()),
-            "transfer-encoding" => transfer_encodings.push(v.to_string()),
             "transfer-encoding" => transfer_encoding.push(v.to_string()),
             "expect" => {
                 framing.insert(lower, v);
@@ -1071,17 +1069,37 @@ pub(crate) fn read_request<S: TimedRead + Write>(stream: &mut S) -> Result<Incom
             headers.insert(name.to_string(), value);
         }
     }
-    // Validate all header-level framing before inviting an Expect client to send its body.
+
+    // Validate every framing header before sending an interim 100 response.
     let content_length = if content_lengths.is_empty() {
         None
     } else {
+        let parse = |value: &str| -> Result<usize> {
+            let value = value.trim();
+            ensure!(
+                !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()),
+                "invalid Content-Length"
+            );
+            value.parse().context("invalid Content-Length")
+        };
+        let mut values = content_lengths.iter().flat_map(|value| value.split(','));
+        let length = parse(values.next().unwrap_or_default())?;
+        for other in values {
+            ensure!(
+                parse(other)? == length,
+                "conflicting Content-Length headers"
+            );
+        }
+        Some(length)
+    };
+
     let transfer_codings = transfer_codings(&transfer_encoding)?;
     ensure!(
         transfer_codings.is_empty() || version != "HTTP/1.0",
         "Transfer-Encoding is not valid for HTTP/1.0"
     );
     ensure!(
-        transfer_codings.is_empty() || content_lengths.is_empty(),
+        transfer_codings.is_empty() || content_length.is_none(),
         "Transfer-Encoding with Content-Length"
     );
     if let Some(last) = transfer_codings.last() {
@@ -1101,61 +1119,21 @@ pub(crate) fn read_request<S: TimedRead + Write>(stream: &mut S) -> Result<Incom
             return Err(UnsupportedTransferCoding.into());
         }
     }
+
     if framing
         .get("expect")
-        .is_some_and(|e| e.eq_ignore_ascii_case("100-continue"))
+        .is_some_and(|value| value.eq_ignore_ascii_case("100-continue"))
     {
-        stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
+        stream.write_all(b"HTTP/1.1 100 Continue\\r\\n\\r\\n")?;
     }
-    let chunked = !transfer_codings.is_empty();
-    let body = if chunked {
+
+    let body = if !transfer_codings.is_empty() {
         let (body, _) = read_chunked(stream, rest, None)?;
         Some(body)
-    } else if !content_lengths.is_empty() {
-        let parse = |value: &str| -> Result<usize> {
-            let value = value.trim();
-            ensure!(
-                !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()),
-                "invalid Content-Length"
-            );
-            value.parse().context("invalid Content-Length")
-        };
-        let mut values = content_lengths.iter().flat_map(|value| value.split(','));
-        let len = parse(values.next().unwrap_or_default())?;
-        for other in values {
-            ensure!(parse(other)? == len, "conflicting Content-Length headers");
-        }
-        Some(len)
-    };
-    let chunked = if transfer_encodings.is_empty() {
-        false
-    } else {
-        ensure!(
-            content_length.is_none(),
-            "Transfer-Encoding cannot be combined with Content-Length"
-        );
-        ensure!(
-            transfer_encodings.len() == 1,
-            "multiple Transfer-Encoding headers"
-        );
-        ensure!(
-            transfer_encodings[0].trim().eq_ignore_ascii_case("chunked"),
-            "unsupported or invalid Transfer-Encoding"
-        );
-        true
-    };
-    if framing
-        .get("expect")
-        .is_some_and(|e| e.eq_ignore_ascii_case("100-continue"))
-    {
-        stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
-    }
-    let body = if chunked {
-        Some(read_chunked(stream, rest, None)?)
-    } else if let Some(len) = content_length {
+    } else if let Some(length) = content_length {
         let mut rest = rest;
-        fill(stream, &mut rest, len, None)?;
-        rest.truncate(len);
+        fill(stream, &mut rest, length, None)?;
+        rest.truncate(length);
         Some(rest)
     } else {
         None
