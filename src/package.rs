@@ -1401,7 +1401,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn tree_rejects_file_symlinks_that_escape_the_input_directory() {
+    fn package_rejects_file_symlinks_that_escape_the_input_directory() {
         use std::os::unix::fs::symlink;
 
         let dir = crate::app::temp_dir("package-external-source-symlink").unwrap();
@@ -1422,7 +1422,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn tree_allows_file_symlinks_that_resolve_inside_the_input_directory() {
+    fn package_allows_file_symlinks_that_resolve_inside_the_input_directory() {
         use std::os::unix::fs::symlink;
 
         let dir = crate::app::temp_dir("package-internal-source-symlink").unwrap();
