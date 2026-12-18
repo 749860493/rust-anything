@@ -698,8 +698,10 @@ pub(crate) fn par_map<T: Sync, R: Send>(
         let started = (0..threads)
             .filter(|_| {
                 std::thread::Builder::new()
-                    .stack_size(stack)
-                    .spawn_scoped(scope, work)
+                    .stack_size(stack + crate::obligations::STACK_MARGIN)
+                    .spawn_scoped(scope, move || {
+                        crate::obligations::with_stack_budget(stack, work)
+                    })
                     .is_ok()
             })
             .count();

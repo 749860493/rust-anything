@@ -29,7 +29,7 @@ use crate::walk::Canonical;
 mod closure;
 pub mod evidence;
 mod facts;
-pub(crate) use facts::stack_for;
+pub(crate) use facts::{STACK_MARGIN, stack_for, with_stack_budget};
 mod gaps;
 mod py_file;
 mod python;
