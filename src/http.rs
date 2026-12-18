@@ -857,9 +857,9 @@ fn transfer_codings(values: &[String]) -> Result<Vec<String>> {
             let mut has_parameters = false;
             loop {
                 while bytes
-                .get(i)
-                .is_some_and(|byte| matches!(*byte, b' ' | b'\t'))
-            {
+                    .get(i)
+                    .is_some_and(|byte| matches!(*byte, b' ' | b'\t'))
+                {
                     i += 1;
                 }
                 if bytes.get(i) != Some(&b';') {
@@ -868,9 +868,9 @@ fn transfer_codings(values: &[String]) -> Result<Vec<String>> {
                 has_parameters = true;
                 i += 1;
                 while bytes
-                .get(i)
-                .is_some_and(|byte| matches!(*byte, b' ' | b'\t'))
-            {
+                    .get(i)
+                    .is_some_and(|byte| matches!(*byte, b' ' | b'\t'))
+                {
                     i += 1;
                 }
                 let parameter = i;
@@ -879,17 +879,17 @@ fn transfer_codings(values: &[String]) -> Result<Vec<String>> {
                 }
                 ensure!(i > parameter, "invalid Transfer-Encoding parameter");
                 while bytes
-                .get(i)
-                .is_some_and(|byte| matches!(*byte, b' ' | b'\t'))
-            {
+                    .get(i)
+                    .is_some_and(|byte| matches!(*byte, b' ' | b'\t'))
+                {
                     i += 1;
                 }
                 ensure!(bytes.get(i) == Some(&b'='), "invalid Transfer-Encoding parameter");
                 i += 1;
                 while bytes
-                .get(i)
-                .is_some_and(|byte| matches!(*byte, b' ' | b'\t'))
-            {
+                    .get(i)
+                    .is_some_and(|byte| matches!(*byte, b' ' | b'\t'))
+                {
                     i += 1;
                 }
                 if bytes.get(i) == Some(&b'"') {
@@ -924,7 +924,10 @@ fn transfer_codings(values: &[String]) -> Result<Vec<String>> {
                     while bytes.get(i).is_some_and(|byte| transfer_token_byte(*byte)) {
                         i += 1;
                     }
-                    ensure!(i > parameter_value, "invalid Transfer-Encoding parameter value");
+                    ensure!(
+                        i > parameter_value,
+                        "invalid Transfer-Encoding parameter value"
+                    );
                 }
             }
             ensure!(
@@ -973,8 +976,7 @@ pub(crate) fn read_request<S: TimedRead + Write>(stream: &mut S) -> Result<Incom
     let mut lines = head.split("\r\n");
     let line = lines.next().unwrap_or_default();
     let mut parts = line.split_whitespace();
-    let (Some(method), Some(target), Some(version)) =
-        (parts.next(), parts.next(), parts.next())
+    let (Some(method), Some(target), Some(version)) = (parts.next(), parts.next(), parts.next())
     else {
         bail!("not an HTTP request: `{line}`");
     };
@@ -1045,9 +1047,16 @@ pub(crate) fn read_request<S: TimedRead + Write>(stream: &mut S) -> Result<Incom
         "Transfer-Encoding with Content-Length"
     );
     if let Some(last) = transfer_codings.last() {
-        ensure!(last == "chunked", "request Transfer-Encoding must end in chunked");
         ensure!(
-            transfer_codings.iter().filter(|coding| *coding == "chunked").count() == 1,
+            last == "chunked",
+            "request Transfer-Encoding must end in chunked"
+        );
+        ensure!(
+            transfer_codings
+                .iter()
+                .filter(|coding| *coding == "chunked")
+                .count()
+                == 1,
             "chunked transfer coding must appear exactly once"
         );
         if transfer_codings.len() > 1 {
@@ -4138,7 +4147,11 @@ binary = true
             "Transfer-Encoding: chunked\r\nContent-Length: 0",
         ] {
             let error = request(header).unwrap_err();
-            assert_eq!(request_error_status(&error), 400, "wrong status for {header:?}");
+            assert_eq!(
+                request_error_status(&error),
+                400,
+                "wrong status for {header:?}"
+            );
         }
         let error = request("Transfer-Encoding: gzip, chunked").unwrap_err();
         assert_eq!(request_error_status(&error), 501);
@@ -4148,18 +4161,24 @@ binary = true
         assert_eq!(request_error_status(&error), 501);
         let error = request("Transfer-Encoding: gzip; level=\"fast, best\", chunked").unwrap_err();
         assert_eq!(request_error_status(&error), 501);
-        let mut legacy = client(
-            b"POST /upload HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
-        );
-        let error = read_request(&mut legacy).err().expect("HTTP/1.0 transfer coding must fail");
+        let mut legacy =
+            client(b"POST /upload HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n");
+        let error = read_request(&mut legacy)
+            .err()
+            .expect("HTTP/1.0 transfer coding must fail");
         assert_eq!(request_error_status(&error), 400);
 
         let mut expect = client(
             b"POST /upload HTTP/1.1\r\nExpect: 100-continue\r\nTransfer-Encoding: gzip, chunked\r\n\r\n",
         );
-        let error = read_request(&mut expect).err().expect("unsupported coding must fail");
+        let error = read_request(&mut expect)
+            .err()
+            .expect("unsupported coding must fail");
         assert_eq!(request_error_status(&error), 501);
-        assert!(expect.heard.is_empty(), "sent 100 Continue for a rejected request");
+        assert!(
+            expect.heard.is_empty(),
+            "sent 100 Continue for a rejected request"
+        );
     }
 
     #[test]
