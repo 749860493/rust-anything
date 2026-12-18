@@ -91,7 +91,7 @@ pub fn discover(root: &Path) -> Result<Workspace> {
         let Ok(rel) = entry.path().strip_prefix(root) else {
             continue;
         };
-        let rel = rel.to_string_lossy().replace('\\\\', "/");
+        let rel = rel.to_string_lossy().replace('\\', "/");
         if rel == "package.json" || rel.ends_with("/package.json") {
             manifests.push(rel);
         } else if let Some(kind) = classify(&rel) {
@@ -173,7 +173,7 @@ fn classify(rel: &str) -> Option<FileKind> {
 /// other read or parse failures must not silently remove a package from discovery.
 fn read_package(root: &Path, rel: &str) -> Result<Option<Package>> {
     let text = std::fs::read_to_string(root.join(rel)).with_context(|| format!("reading {rel}"))?;
-    let text = text.strip_prefix('\\u{feff}').unwrap_or(&text);
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     let json: serde_json::Value = match serde_json::from_str(text) {
         Ok(json) => json,
         Err(_) if text.contains("<%") && text.contains("%>") => return Ok(None),
@@ -268,12 +268,12 @@ mod tests {
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(
             root.join("package.json"),
-            "\\u{feff}{\\"name\\":\\"demo\\",\\"version\\":\\"1.0.0\\"}\\n",
+            "\u{feff}{\"name\":\"demo\",\"version\":\"1.0.0\"}\n",
         )
         .unwrap();
         std::fs::write(
             root.join("src/index.ts"),
-            "export const f = (a: number) => a + 1;\\n",
+            "export const f = (a: number) => a + 1;\n",
         )
         .unwrap();
 
@@ -308,10 +308,10 @@ mod tests {
             "template",
             &[
                 ("package.json", r#"{ "name": "a" }"#),
-                ("src/index.ts", "export const f = (a: number) => a + 1\\n"),
+                ("src/index.ts", "export const f = (a: number) => a + 1\n"),
                 (
                     "templates/app/package.json",
-                    "{\\n  \\"name\\": \\"<%= name %>\\",\\n  \\"private\\": <%= isPrivate %>\\n}\\n",
+                    "{\n  \"name\": \"<%= name %>\",\n  \"private\": <%= isPrivate %>\n}\n",
                 ),
             ],
         );
@@ -329,7 +329,7 @@ mod tests {
             &[
                 ("package.json", r#"{ "name": "root" }"#),
                 ("packages/broken/package.json", r#"{ "name": "broken", "#),
-                ("packages/broken/src/index.ts", "export const broken = true;\\n"),
+                ("packages/broken/src/index.ts", "export const broken = true;\n"),
             ],
         );
 
@@ -346,8 +346,8 @@ mod tests {
             "unreadable",
             &[
                 ("package.json", r#"{ "name": "b" }"#),
-                ("src/index.ts", "export const f = (a: number) => a + 1\\n"),
-                ("secret/x.ts", "export const g = 1\\n"),
+                ("src/index.ts", "export const f = (a: number) => a + 1\n"),
+                ("secret/x.ts", "export const g = 1\n"),
             ],
         );
         let secret = root.join("secret");
@@ -368,15 +368,15 @@ mod tests {
             "nested-build",
             &[
                 ("package.json", r#"{ "name": "cli" }"#),
-                ("src/commands/build/index.ts", "export const b = 1\\n"),
-                ("src/commands/serve/index.ts", "export const s = 1\\n"),
-                ("src/out/index.ts", "export const o = 1\\n"),
-                ("build/index.js", "exports.b = 1\\n"),
-                ("dist/index.js", "exports.d = 1\\n"),
+                ("src/commands/build/index.ts", "export const b = 1\n"),
+                ("src/commands/serve/index.ts", "export const s = 1\n"),
+                ("src/out/index.ts", "export const o = 1\n"),
+                ("build/index.js", "exports.b = 1\n"),
+                ("dist/index.js", "exports.d = 1\n"),
                 ("packages/x/package.json", r#"{ "name": "x" }"#),
-                ("packages/x/dist/index.js", "exports.d = 1\\n"),
-                ("packages/x/lib/index.ts", "export const x = 1\\n"),
-                ("src/node_modules/y/index.js", "exports.y = 1\\n"),
+                ("packages/x/dist/index.js", "exports.d = 1\n"),
+                ("packages/x/lib/index.ts", "export const x = 1\n"),
+                ("src/node_modules/y/index.js", "exports.y = 1\n"),
             ],
         );
         let ws = discover(&root).unwrap();
@@ -401,7 +401,7 @@ mod tests {
                     "package.json",
                     r#"{ "name": "  ", "dependencies": { "zod": "^3", "chalk": "^5" }, "peerDependencies": { "zod": "^3" }, "optionalDependencies": { "chalk": "^5" } }"#,
                 ),
-                ("src/index.ts", "export const x = 1\\n"),
+                ("src/index.ts", "export const x = 1\n"),
             ],
         );
         let ws = discover(&root).unwrap();
