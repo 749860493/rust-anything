@@ -504,6 +504,7 @@ impl Lang {
     /// Like `detect`, but returns `None` when there are no manifest files and no source files
     /// of any supported language.
     pub fn detect_optional(root: &Path) -> Option<Self> {
+        use crate::walk::Entries;
         let has = |name: &str| root.join(name).exists();
         if has("go.mod") {
             return Some(Self::Go);
@@ -542,7 +543,7 @@ impl Lang {
                 })
                 .hidden(true)
                 .require_git(false)
-                .build()
+                .entries()
                 .flatten()
                 {
                     if !entry.file_type().is_some_and(|kind| kind.is_file()) {
@@ -589,7 +590,7 @@ impl Lang {
         for entry in crate::walk::builder(root)
             .hidden(true)
             .require_git(false)
-            .build()
+            .entries()
             .flatten()
         {
             let ext = entry

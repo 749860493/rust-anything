@@ -71,6 +71,7 @@ pub fn discover(root: &Path) -> Result<Workspace> {
     let mut manifests = Vec::new();
     let mut candidates = Vec::new();
     let top = root.to_path_buf();
+    use crate::walk::Entries;
     let walker = crate::walk::filtered(root, move |entry| {
         let name = entry.file_name().to_string_lossy();
         !(entry.file_type().is_some_and(|t| t.is_dir())
@@ -78,7 +79,7 @@ pub fn discover(root: &Path) -> Result<Workspace> {
     })
     .hidden(true)
     .require_git(false)
-    .build();
+    .entries();
     for entry in walker {
         let entry = match entry {
             Ok(entry) => entry,

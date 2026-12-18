@@ -533,6 +533,7 @@ pub fn discover(root: &Path) -> Result<Workspace> {
     let _target = target_scope();
     let mut modules = Vec::new();
     let mut files = Vec::new();
+    use crate::walk::Entries;
     let walker = crate::walk::filtered(root, |e| {
         let name = e.file_name().to_string_lossy();
         !(e.file_type().is_some_and(|t| t.is_dir())
@@ -540,7 +541,7 @@ pub fn discover(root: &Path) -> Result<Workspace> {
     })
     .hidden(true)
     .require_git(false)
-    .build();
+    .entries();
     for entry in walker.flatten() {
         if !entry.file_type().is_some_and(|t| t.is_file()) {
             continue;

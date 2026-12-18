@@ -335,9 +335,10 @@ fn other_language_sources(root: &Path, lang: Lang) -> Vec<(Lang, usize)> {
 
 /// The languages with a file of one of their extensions under `root`, in the order of their names.
 fn present_languages(root: &Path) -> Vec<Lang> {
+    use crate::walk::Entries;
     use clap::ValueEnum;
     let mut present: BTreeMap<&'static str, Lang> = BTreeMap::new();
-    for entry in crate::walk::builder(root).build().flatten() {
+    for entry in crate::walk::builder(root).entries().flatten() {
         // `.flatten()` yields directories too: a folder called `example.py` is not a Python source.
         if !entry.file_type().is_some_and(|t| t.is_file()) {
             continue;
@@ -391,11 +392,12 @@ fn files_of(counts: &[(Lang, usize)]) -> String {
 /// C++ sources and plain C sources under `root`: `.h` files count for neither, since both
 /// languages use them.
 fn cpp_and_c_sources(root: &Path) -> (usize, usize) {
+    use crate::walk::Entries;
     let (mut cpp, mut c) = (0, 0);
     for entry in crate::walk::builder(root)
         .hidden(true)
         .require_git(false)
-        .build()
+        .entries()
         .flatten()
     {
         if !entry.file_type().is_some_and(|t| t.is_file()) {
