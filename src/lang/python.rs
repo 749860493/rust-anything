@@ -5158,10 +5158,23 @@ fn split_top(text: &str, sep: char, quotes_at_top: bool) -> Vec<String> {
             comment = false;
         } else if let Some(quoted) = quote {
             current.push(c);
-            if escaped_delimited && !escaped && c == '\\' && chars.peek() == Some(&quoted) {
-                current.push(chars.next().unwrap());
-                quote = None;
-                escaped_delimited = false;
+            if escaped_delimited {
+                // Written with one more level of escapes: `\\` is one backslash of the string
+                // and `\"` one quote, which ends it unless that backslash escapes it.
+                if c == '\\' && chars.peek() == Some(&'\\') {
+                    current.push(chars.next().unwrap());
+                    escaped = !escaped;
+                } else if c == '\\' && chars.peek() == Some(&quoted) {
+                    current.push(chars.next().unwrap());
+                    if escaped {
+                        escaped = false;
+                    } else {
+                        quote = None;
+                        escaped_delimited = false;
+                    }
+                } else {
+                    escaped = false;
+                }
             } else if escaped {
                 escaped = false;
             } else if c == '\\' {
@@ -6273,6 +6286,19 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
         assert_eq!(
             literal_ints(r##""Annotated[Literal[1], \"#x\"]" | None"##),
             Some(vec![1])
+        );
+        // An escaped quote inside escaped metadata does not end it.
+        assert_eq!(
+            to_ts_type(r#""Annotated[int, \"a\\\"b\"]" | None"#),
+            "int | undefined"
+        );
+        assert_eq!(
+            literal_ints(r#""Annotated[Literal[1], \"a\\\"b\"]" | None"#),
+            Some(vec![1])
+        );
+        assert_eq!(
+            to_ts_type(r#""Annotated[int, \"a\\\\\"]" | None"#),
+            "int | undefined"
         );
         // A comma inside a triple-quoted value is text: two values, not three.
         assert_eq!(split_top(r#""""a,b""", "c""#, ',', true).len(), 2);
