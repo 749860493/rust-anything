@@ -184,7 +184,10 @@ fn node_reports(dir: &Path) -> Result<Vec<Value>> {
         let entry = entry
             .with_context(|| format!("listing Node.js coverage directory {}", dir.display()))?;
         let path = entry.path();
-        if !path.extension().is_some_and(|extension| extension == "json") {
+        if !path
+            .extension()
+            .is_some_and(|extension| extension == "json")
+        {
             continue;
         }
         let metadata = std::fs::metadata(&path)
@@ -1439,7 +1442,10 @@ pub fn node_coverage(dir: &Path, m: &Manifest) -> Result<Option<Value>> {
             "missed": spans(code_lines.iter().filter(|(_, hit)| !hit).map(|(n, _)| *n)),
         }));
     }
-    Ok((!out.is_empty()).then(|| json!({ "lines": total, "reached": total_reached, "files": out })))
+    Ok(
+        (!out.is_empty())
+            .then(|| json!({ "lines": total, "reached": total_reached, "files": out })),
+    )
 }
 
 /// Line coverage of the unit's files from the reports the Python driver writes to `dir`, one per
@@ -5225,5 +5231,4 @@ mod source_tests {
         assert!(error.to_string().contains("truncated.json"), "{error:#}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
-
 }
