@@ -1037,8 +1037,8 @@ mod tests {
                  [project.gui-scripts]\ndemo-gui = \"demo.gui:main\"\n",
             ),
             ("demo/__init__.py", ""),
-            ("demo/cli.py", "def main():\\n    return 0\\n"),
-            ("demo/gui.py", "def main():\\n    return 0\\n"),
+            ("demo/cli.py", "def main():\n    return 0\n"),
+            ("demo/gui.py", "def main():\n    return 0\n"),
         ]);
         let report = crate::analyze::analyze(&dir).unwrap();
         let plan = whole_app(&dir, &report);
