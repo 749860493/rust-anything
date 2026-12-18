@@ -1159,8 +1159,6 @@ else:
     );
 }
 
-
-
 #[test]
 fn php_diff_stops_a_port_that_never_returns_on_a_case() {
     if !common::have("php") {
