@@ -1098,6 +1098,7 @@ fn check(
             stop: false,
         });
     }
+    format_crate(crate_dir);
     let gate = crate::gate::gate(crate_dir, &[])?;
     let failed: Vec<String> = gate
         .checks
@@ -1164,6 +1165,14 @@ fn wasm_preflight(crate_dir: &Path) -> Option<anyhow::Error> {
         &wanted,
         crate::harness::wasm_bindgen_version().as_deref(),
     )
+}
+
+fn format_crate(crate_dir: &Path) {
+    let mut cmd = Command::new("cargo");
+    cmd.arg("fmt")
+        .arg("--manifest-path")
+        .arg(crate_dir.join("Cargo.toml"));
+    let _ = crate::process::output(&mut cmd, crate::process::BUILD);
 }
 
 /// A failed gate check as `go` reports it: the check, what failed, and the fix gate gives.
@@ -2031,6 +2040,24 @@ mod tests {
             ("my-agent".as_ref(), vec!["--fast".to_string()])
         );
         assert!(agent_command("  ", src).is_err());
+    }
+
+    #[test]
+    fn go_formats_the_generated_crate_before_the_gate() {
+        let dir = crate::app::temp_dir("go-format-crate").unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"fmt-probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("src/lib.rs"), "pub fn  f( x:u8)->u8{x}\n").unwrap();
+        format_crate(&dir);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("src/lib.rs")).unwrap(),
+            "pub fn f(x: u8) -> u8 {\n    x\n}\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
