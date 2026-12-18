@@ -699,12 +699,13 @@ fn nullable_inner(t: &str) -> Option<&str> {
     } else {
         return None;
     };
-    let inner = t.get(prefix.len()..)?.strip_suffix(']')?;
+    let inner = t.get(prefix.len()..)?.strip_suffix(']')?.trim();
     Some(
         inner
             .strip_prefix('[')
             .and_then(|inner| inner.strip_suffix(']'))
-            .unwrap_or(inner),
+            .unwrap_or(inner)
+            .trim(),
     )
 }
 
@@ -1495,6 +1496,7 @@ mod tests {
             ("Nullable[bool]", Some("boolean | undefined")),
             ("Nullable[System.Boolean]", Some("boolean | undefined")),
             ("System.Nullable[[int]]", Some("int | undefined")),
+            ("Nullable[ int ]", Some("int | undefined")),
             ("Nullable[string]", None),
             ("Nullable[hashtable]", None),
             ("Nullable[object]", None),
@@ -1504,8 +1506,13 @@ mod tests {
             ("Nullable[uint64]", None),
             ("Nullable[char]", None),
             ("Nullable[switch]", None),
+            ("Nullable[ switch ]", None),
             (
                 "Nullable[System.Management.Automation.SwitchParameter]",
+                None,
+            ),
+            (
+                "Nullable[ System.Management.Automation.SwitchParameter ]",
                 None,
             ),
         ] {
