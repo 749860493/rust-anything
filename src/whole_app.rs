@@ -1044,15 +1044,23 @@ mod tests {
         let plan = whole_app(&dir, &report);
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(plan.shape, "cli");
-        assert!(plan.entry_points.iter().any(|entry| {
-            entry.kind == "cli"
-                && entry.path == "demo.gui:main"
-                && entry.name.as_deref() == Some("demo-gui")
-                && entry.evidence == "pyproject.toml gui-scripts"
-        }), "{:?}", plan.entry_points);
-        assert!(plan.entry_points.iter().any(|entry| {
-            entry.path == "demo.cli:main" && entry.name.as_deref() == Some("demo-cli")
-        }), "{:?}", plan.entry_points);
+        assert!(
+            plan.entry_points.iter().any(|entry| {
+                entry.kind == "cli"
+                    && entry.path == "demo.gui:main"
+                    && entry.name.as_deref() == Some("demo-gui")
+                    && entry.evidence == "pyproject.toml gui-scripts"
+            }),
+            "{:?}",
+            plan.entry_points
+        );
+        assert!(
+            plan.entry_points.iter().any(|entry| {
+                entry.path == "demo.cli:main" && entry.name.as_deref() == Some("demo-cli")
+            }),
+            "{:?}",
+            plan.entry_points
+        );
     }
 
     #[test]
