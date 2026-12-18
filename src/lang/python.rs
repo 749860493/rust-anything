@@ -5071,6 +5071,13 @@ fn literal_values(text: &str) -> Vec<String> {
     while let Some(c) = chars.next() {
         current.push(c);
         match c {
+            '\\' => current.extend(chars.next()),
+            '#' if chars.clone().any(|c| matches!(c, '\n' | '\r')) => {
+                current.pop();
+                if let Some(end) = chars.find(|c| matches!(c, '\n' | '\r')) {
+                    current.push(end);
+                }
+            }
             '\'' | '"' => {
                 let triple = chars.clone().take(2).eq([c, c]);
                 if triple {
@@ -6119,6 +6126,29 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
         assert_eq!(
             literal_values(r#""it's, ok", 'x"y'"#),
             [r#""it's, ok""#, r#"'x"y'"#]
+        );
+    }
+
+    #[test]
+    fn literal_forward_reference_escapes_match_main() {
+        // Main preserves the outer annotation string's escapes in these values.
+        assert_eq!(
+            [
+                to_ts_type(r#"'Literal[\'a\', \'b\']'"#),
+                to_ts_type(r#"'Literal[\'a\', None]'"#),
+            ],
+            [r"\'a\' | \'b\'", r"\'a\' | undefined"]
+        );
+    }
+
+    #[test]
+    fn literal_multiline_comments_are_ignored() {
+        assert_eq!(
+            [
+                to_ts_type("Literal[\n    'a',  # x, y\n    'b'\n]"),
+                to_ts_type("Literal[\n    'a',  # don't split, here\n    'b'\n]"),
+            ],
+            ["'a' | 'b'", "'a' | 'b'"]
         );
     }
 
