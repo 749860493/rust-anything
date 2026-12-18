@@ -1228,7 +1228,9 @@ mod tests {
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut line = String::new();
             reader.read_line(&mut line).unwrap();
-            stream.write_all(format!("{command}\r\n").as_bytes()).unwrap();
+            stream
+                .write_all(format!("{command}\r\n").as_bytes())
+                .unwrap();
             line.clear();
             reader.read_line(&mut line).unwrap();
             drop(reader);
@@ -1250,10 +1252,7 @@ mod tests {
                 "{command}"
             );
         }
-        assert_eq!(
-            response("EHLO"),
-            "501 5.5.2 Syntax: EHLO or HELO hostname"
-        );
+        assert_eq!(response("EHLO"), "501 5.5.2 Syntax: EHLO or HELO hostname");
         assert_eq!(
             response("MAIL"),
             "501 5.5.2 Syntax error in parameters or arguments"
