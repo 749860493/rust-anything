@@ -16,6 +16,20 @@ const FAQ = [
     ),
   },
   {
+    q: 'Does Pro work with Rustify?',
+    a: (
+      <>
+        Yes. Save your key on Rustify's <b>Assess</b> page and click <b>Score with Pro</b> to see whether Rust is worth
+        it for a project: a verdict, a realistic speedup range and the token cost of each plan. Function and file names
+        stay on your computer.{' '}
+        <a className={link} href="/pro/setup#rustify">
+          Set it up
+        </a>
+        .
+      </>
+    ),
+  },
+  {
     q: 'Does a passing report mean the migration is complete?',
     a: (
       <>

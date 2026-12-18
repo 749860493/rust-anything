@@ -47,7 +47,7 @@ Use disposable data. Clones are not security sandboxes. The original command run
 
 ![Rustify measuring a Python project, scoring it with Pro, then assessing it as a whole CLI app](/brand/rustify-assess.gif)
 
-The frames are rendered from Rustify's own views with sample data.
+The frames are rendered from Rustify's own views with sample data. Assess ships in Rustify 0.3.0. Until that release is out, [build Rustify from source](https://github.com/erkamyaman/rustify#build-and-test).
 
 1. Open **Assess** (⌘5) and choose a trusted project folder.
 2. Enter the command that runs a realistic workload, such as `python3 bench.py`, and a target speedup, such as 1.3.
@@ -56,6 +56,13 @@ The frames are rendered from Rustify's own views with sample data.
 5. Click **Copy report** to keep the result with real function names.
 
 Without Pro, run `rust-anything worth-it . -- <workload>` in a terminal for the [free answer](/docs/concepts/worth-it).
+
+### Rustify and Pro
+
+- **Free:** measuring, the ceilings, porting, recording and replay all run locally without a key.
+- **With a key:** paste it into **Pro key** on the Assess page and click **Save key**. Rustify keeps it in your settings folder (`~/Library/Application Support/rustify/pro-key` on a Mac), readable only by you. **Forget key** deletes it.
+- **What leaves your computer:** only when you click **Score with Pro**, Rustify sends the key and a request with refs (u1, d1...), numbers and public package names to `mcp.rustanything.ai`. **Show what is sent** prints it first.
+- **Coding tools:** if you added the Pro server to Claude Code or Codex for your user ([Pro setup](/pro/setup)), the tool Rustify starts for a port can use it too.
 
 ## Source languages
 

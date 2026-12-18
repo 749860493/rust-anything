@@ -20,6 +20,8 @@ rust-anything worth-it . -- python3 bench.py
 | **Only a larger port could pay off** | No single function reaches the target, but several moving together could. |
 | **Not enough evidence** | The run was too short to say where the time goes. Run a longer, realistic workload. |
 
+`worth-it` ships in Rust Anything 6.3.0. Until that release is out, build the CLI from `main`.
+
 The target is how much faster the whole run has to get to be worth the work. It defaults to 1.3x. Set your own with `--target 1.5`. Add `--json` for a machine-readable answer.
 
 ## The ceiling
