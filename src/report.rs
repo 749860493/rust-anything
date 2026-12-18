@@ -648,9 +648,8 @@ mod tests {
         assert_eq!(count(7, "hot function"), "7 hot functions");
     }
 
-    /// `## Start here` when nothing can be bridged: one kept unit is named in the singular, two in
-    /// the plural, as `map`'s "1 of these units has" already is (#1839).
     #[test]
+    #[cfg(unix)]
     fn a_unit_id_with_a_pipe_keeps_its_markdown_table_columns() {
         let root = crate::app::temp_dir("report-pipe-id").unwrap();
         std::fs::write(
@@ -673,6 +672,8 @@ mod tests {
         );
     }
 
+    /// `## Start here` when nothing can be bridged: one kept unit is named in the singular, two in
+    /// the plural, as `map`'s "1 of these units has" already is (#1839).
     #[test]
     fn start_here_names_a_single_kept_unit_in_the_singular() {
         // A function that takes a function is the reason `bridge` keeps every export of a unit.
