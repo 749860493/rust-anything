@@ -14,6 +14,7 @@ use toml_edit::DocumentMut;
 use crate::analyze::{Report, Status, crate_for};
 use crate::lang::Lang;
 use crate::ts::deps::Fit;
+use crate::ts::discover::Workspace;
 
 #[derive(Debug, Serialize)]
 pub struct WholeApp {
@@ -449,6 +450,10 @@ pub fn declared(root: &Path, lang: Lang) -> BTreeSet<String> {
     let Ok(ws) = ws else {
         return BTreeSet::new();
     };
+    declared_in(&ws)
+}
+
+fn declared_in(ws: &Workspace) -> BTreeSet<String> {
     let packages = &ws.packages;
     packages
         .iter()
@@ -462,6 +467,14 @@ pub fn declared(root: &Path, lang: Lang) -> BTreeSet<String> {
 }
 
 pub fn whole_app(root: &Path, report: &Report) -> WholeApp {
+    plan(root, report, declared(root, report.language))
+}
+
+pub fn whole_app_in(root: &Path, report: &Report, workspace: &Workspace) -> WholeApp {
+    plan(root, report, declared_in(workspace))
+}
+
+fn plan(root: &Path, report: &Report, declared: BTreeSet<String>) -> WholeApp {
     let lang = report.language;
     let mut entry_points = manifest_entries(root, lang);
     for found in code_entries(root, report) {
@@ -497,7 +510,6 @@ pub fn whole_app(root: &Path, report: &Report) -> WholeApp {
         }
     }
 
-    let declared = declared(root, lang);
     let imported: BTreeSet<&String> = report.units.iter().flat_map(|u| &u.external_deps).collect();
     let key = |name: &str| match crate_for(lang, name) {
         Some(m) if !m.tooling => (Some(m.row), String::new()),

@@ -454,10 +454,22 @@ pub fn analyze_lang(root: &Path, lang: Lang) -> Result<Report> {
 }
 
 pub fn analyze_opts(root: &Path, requested_lang: Option<Lang>) -> Result<Report> {
+    analyze_workspace(root, requested_lang).map(|(report, _)| report)
+}
+
+pub fn analyze_workspace(root: &Path, requested_lang: Option<Lang>) -> Result<(Report, Workspace)> {
     analyze_inner(root, requested_lang, &Scope::everything(), false)
 }
 
 pub fn analyze_scoped(root: &Path, requested_lang: Option<Lang>, scope: &Scope) -> Result<Report> {
+    analyze_scoped_workspace(root, requested_lang, scope).map(|(report, _)| report)
+}
+
+pub fn analyze_scoped_workspace(
+    root: &Path,
+    requested_lang: Option<Lang>,
+    scope: &Scope,
+) -> Result<(Report, Workspace)> {
     analyze_inner(root, requested_lang, scope, true)
 }
 
@@ -466,7 +478,7 @@ fn analyze_inner(
     requested_lang: Option<Lang>,
     scope: &Scope,
     plan: bool,
-) -> Result<Report> {
+) -> Result<(Report, Workspace)> {
     let lang = requested_lang.unwrap_or_else(|| Lang::detect(root));
     if !root
         .try_exists()
@@ -655,7 +667,7 @@ fn analyze_inner(
         }
         report.next = next::steps(&report, &steps);
     }
-    Ok(report)
+    Ok((report, ws))
 }
 
 /// `f` over `items`, in order, on up to 8 threads whose stack is `stack` bytes: the scans go down
@@ -779,7 +791,7 @@ fn check_bridgeable(
     crate::profile::use_project_types(root, lang);
     let mut ts_memo: BTreeMap<String, Vec<seam::Def>> = BTreeMap::new();
     // Every file of every unit reaches the same barrels and workspace packages: parse each once.
-    let mut type_cache = crate::bridge::TypeCache::default();
+    let mut type_cache = crate::bridge::TypeCache::for_workspace(lang, workspace);
     let mut outside_index = None;
     // Python's exports are read on several threads, in the order the loop below takes them.
     // Only Python: C and C# keep project types in thread-local state the workers would not see.

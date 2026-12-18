@@ -316,6 +316,10 @@ fn compiled_in(root: &Path, lang: Lang) -> Vec<Compiled> {
     let Ok(ws) = crate::lang::python::discover(root) else {
         return Vec::new();
     };
+    compiled_in_workspace(root, &ws)
+}
+
+fn compiled_in_workspace(root: &Path, ws: &crate::ts::discover::Workspace) -> Vec<Compiled> {
     ws.files
         .iter()
         .filter(|f| f.kind == crate::ts::discover::FileKind::Source)
@@ -490,6 +494,15 @@ pub fn profile_for(
     command: &[String],
     lang: Option<Lang>,
 ) -> Result<Report> {
+    profile_analyzed(caller, root, command, lang).map(|(report, _)| report)
+}
+
+pub(crate) fn profile_analyzed(
+    caller: &str,
+    root: &Path,
+    command: &[String],
+    lang: Option<Lang>,
+) -> Result<(Report, Option<crate::analyze::Report>)> {
     // The command to suggest, with the repository as the person gave it: copied as printed, it
     // runs the same subcommand on the same folder.
     let rerun = format!("rust-anything {caller} {}", crate::app::cli_path(root));
@@ -541,9 +554,9 @@ pub fn profile_for(
         ),
     };
     drop(work);
-    let mut r = report(&root, lang, command, functions, unowned_ms, total_ms);
+    let (mut r, analysis) = report_analyzed(&root, lang, command, functions, unowned_ms, total_ms);
     r.source_maps = source_maps;
-    Ok(r)
+    Ok((r, analysis))
 }
 
 /// An empty scratch folder of this call's own: two calls in one process (the MCP server runs
@@ -2262,8 +2275,22 @@ fn report(
     unowned_ms: f64,
     total_ms: f64,
 ) -> Report {
+    report_analyzed(root, lang, command, functions, unowned_ms, total_ms).0
+}
+
+fn report_analyzed(
+    root: &Path,
+    lang: Lang,
+    command: &[String],
+    functions: HashMap<Key, Acc>,
+    unowned_ms: f64,
+    total_ms: f64,
+) -> (Report, Option<crate::analyze::Report>) {
     let total_ms = if total_ms > 0.0 { total_ms } else { 0.0 };
-    let analysis = crate::analyze::analyze_lang(root, lang).ok();
+    let (analysis, workspace) = match crate::analyze::analyze_workspace(root, Some(lang)) {
+        Ok((analysis, workspace)) => (Some(analysis), Some(workspace)),
+        Err(_) => (None, None),
+    };
     // One table over every unit's files, built the first time a hot row asks: a row's file
     // answers with its unit instead of scanning every unit's file list. With no hot row nothing
     // is scanned; with a single hot row one scan (which may stop at the first file) answers it,
@@ -2291,7 +2318,11 @@ fn report(
     let mut judged: HashMap<String, Vec<(crate::ts::exports::ExportedFn, Option<String>)>> =
         HashMap::new();
     // One cache for the run: hot files importing the same types file share its parse.
-    let mut types_cache = crate::bridge::TypeCache::default();
+    let mut types_cache = workspace
+        .as_ref()
+        .map_or_else(Default::default, |workspace| {
+            crate::bridge::TypeCache::for_workspace(lang, workspace)
+        });
     for ((file, _, _), a) in &functions {
         if in_repo(root, file)
             && total_ms > 0.0
@@ -2521,7 +2552,10 @@ fn report(
             .then_with(|| b.self_ms.total_cmp(&a.self_ms))
             .then_with(|| (&a.file, a.line, &a.name).cmp(&(&b.file, b.line, &b.name)))
     });
-    let compiled = compiled_in(root, lang);
+    let compiled = match &workspace {
+        Some(workspace) if lang == Lang::Python => compiled_in_workspace(root, workspace),
+        _ => compiled_in(root, lang),
+    };
     for h in &mut hot {
         if !h.profile_separately
             && let Some(advice) = compiled_advice(root, h, &compiled)
@@ -2529,7 +2563,7 @@ fn report(
             h.advice = advice;
         }
     }
-    Report {
+    let report = Report {
         schema: SCHEMA,
         pprof: None,
         language: lang,
@@ -2545,7 +2579,8 @@ fn report(
         child_pct,
         child_processes,
         source_maps: Vec::new(),
-    }
+    };
+    (report, analysis)
 }
 
 /// A file's top level: Python's `<module>`, Node's module function on line 1.

@@ -1738,9 +1738,9 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 strings("exclude")?,
                 whole_app,
             );
-            let mut report = analyze::analyze_scoped(&root, lang, &scope)?;
+            let (mut report, workspace) = analyze::analyze_scoped_workspace(&root, lang, &scope)?;
             if whole_app {
-                report.whole_app = Some(crate::whole_app::whole_app(&root, &report));
+                report.whole_app = Some(crate::whole_app::whole_app_in(&root, &report, &workspace));
             }
             delivery::deliver(
                 name,

@@ -418,7 +418,8 @@ pub fn go_with_repeat_stop(opts: &Options, stop_on_repeat: bool) -> Result<Outco
     let mut steps = Vec::new();
 
     // The root as given, so the hints `profile_for` prints name it as the person typed it.
-    let report = crate::profile::profile_for("go", opts.root, opts.command, Some(lang))?;
+    let (report, analysis) =
+        crate::profile::profile_analyzed("go", opts.root, opts.command, Some(lang))?;
     let picked = pick(&report, opts.function);
     if let Some(script) = entry_script(&root, opts.command)
         && let Some(stop) = in_entry_script(&report, &script, opts.function, picked.as_ref().ok())
@@ -456,6 +457,7 @@ pub fn go_with_repeat_stop(opts: &Options, stop_on_repeat: bool) -> Result<Outco
     } else {
         let existed = crate_dir.exists();
         let (file, function) = (pick.file.clone(), pick.function.clone());
+        let analysis = std::cell::Cell::new(analysis);
         let bridge = |batch: Vec<String>| -> Result<_> {
             crate::bridge::bridge_profiled(
                 &crate::bridge::Options {
@@ -472,6 +474,7 @@ pub fn go_with_repeat_stop(opts: &Options, stop_on_repeat: bool) -> Result<Outco
                     allocator: crate::bridge::Allocator::default(),
                 },
                 &function,
+                analysis.take(),
             )
         };
         let outcome = match bridge(pick.batch.iter().cloned().collect()) {
@@ -2016,6 +2019,7 @@ mod tests {
                 allocator: Default::default(),
             },
             "Hot",
+            None,
         )
         .unwrap();
         assert_eq!(outcome.exports, ["Hot"]);

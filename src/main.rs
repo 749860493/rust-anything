@@ -1907,11 +1907,11 @@ fn run() -> Result<ExitCode> {
             // the title and `--whole-app` describe the folder the plan is about, not the crate.
             let root = rust_anything::rules::repo_of(&root);
             let scope = analyze::Scope::for_plan(package, include, exclude, whole_app);
-            let mut report = analyze::analyze_scoped(&root, lang, &scope)
+            let (mut report, workspace) = analyze::analyze_scoped_workspace(&root, lang, &scope)
                 .with_context(|| format!("analyzing {}", root.display()))?;
             let mut nothing_to_port = false;
             if whole_app {
-                let planned = rust_anything::whole_app::whole_app(&root, &report);
+                let planned = rust_anything::whole_app::whole_app_in(&root, &report, &workspace);
                 // An empty plan says so in one sentence (whole_app::NOTHING_TO_PORT) instead of
                 // an empty table under a heading with nothing below it. JSON keeps the plan, so
                 // a machine consumer still reads the shape the app was found to have.

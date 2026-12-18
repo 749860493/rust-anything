@@ -1554,6 +1554,22 @@ pub struct TypeCache {
 }
 
 impl TypeCache {
+    pub(crate) fn for_workspace(
+        lang: crate::lang::Lang,
+        workspace: &crate::ts::discover::Workspace,
+    ) -> Self {
+        Self {
+            packages: (lang == crate::lang::Lang::Ts).then(|| {
+                workspace
+                    .packages
+                    .iter()
+                    .map(|p| (p.name.clone(), p.dir.clone()))
+                    .collect()
+            }),
+            ..Self::default()
+        }
+    }
+
     /// Decoder hints from the same parse that supplied this file's types.
     pub(crate) fn decoded(&self, file: &str) -> &[crate::ts::scan::Decoded] {
         self.files
@@ -2877,22 +2893,34 @@ pub fn bridge(opts: &Options) -> Result<Outcome> {
 /// `bridge`, naming `batch` as the caller spells it: `--batch` on the command line, `batch` for
 /// the MCP tool.
 pub fn bridge_as(opts: &Options, batch_flag: &str) -> Result<Outcome> {
-    bridge_selected(opts, batch_flag, None)
+    bridge_selected(opts, batch_flag, None, None)
 }
 
 /// `go` profiles one function. For Go packages, retain all sibling declarations
 /// and effects for analysis, then apply the selection to the eligible exports.
-pub(crate) fn bridge_profiled(opts: &Options, function: &str) -> Result<Outcome> {
-    bridge_selected(opts, "--batch", Some(function))
+pub(crate) fn bridge_profiled(
+    opts: &Options,
+    function: &str,
+    analysis: Option<analyze::Report>,
+) -> Result<Outcome> {
+    bridge_selected(opts, "--batch", Some(function), analysis)
 }
 
-fn bridge_selected(opts: &Options, batch_flag: &str, function: Option<&str>) -> Result<Outcome> {
+fn bridge_selected(
+    opts: &Options,
+    batch_flag: &str,
+    function: Option<&str>,
+    analysis: Option<analyze::Report>,
+) -> Result<Outcome> {
     let explicit_name = opts.name.as_deref().map(validate_crate_name).transpose()?;
     let root = crate::walk::resolve_root(opts.root)?;
     let lang = opts
         .lang
         .unwrap_or_else(|| crate::lang::Lang::detect(&root));
-    let report = analyze::analyze_lang(&root, lang)?;
+    let report = match analysis {
+        Some(report) if report.language == lang => report,
+        _ => analyze::analyze_lang(&root, lang)?,
+    };
     let wanted = opts.unit.trim_start_matches("./");
     let whole = report.units.iter().find(|u| {
         std::iter::once(&u.id)
