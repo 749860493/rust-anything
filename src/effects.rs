@@ -1097,7 +1097,7 @@ const MAX_SMTP_DATA_BYTES: usize = 16 * 1024 * 1024;
 
 enum SmtpDataError {
     TooLarge,
-    Io(std::io::Error),
+    Io,
 }
 
 fn read_smtp_data(
@@ -1113,7 +1113,7 @@ fn read_smtp_data(
         let read = reader
             .take(limit)
             .read_line(&mut line)
-            .map_err(SmtpDataError::Io)?;
+            .map_err(|_| SmtpDataError::Io)?;
         if read == 0 {
             return Ok(None);
         }
