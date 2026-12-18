@@ -249,7 +249,7 @@ enum Cmd {
         no_messages: bool,
         /// Also record every call the original's own test suite makes to the unit's functions:
         /// `--from-tests -- npx jest` (TS/JS, any runner), `-- pytest` (Python) or
-        /// `-- bundle exec rspec` (Ruby, any runner).
+        /// `-- bundle exec rspec` (Ruby, any runner) or `-- go test ./...` (Go).
         #[arg(long)]
         from_tests: bool,
         /// The test command for `--from-tests`, after `--`; it runs in the original's folder.

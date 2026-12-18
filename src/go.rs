@@ -518,7 +518,7 @@ pub fn go_with_repeat_stop(opts: &Options, stop_on_repeat: bool) -> Result<Outco
         let mut _run_inputs = crate::from_tests::RunInputsGuard::new(&crate_dir);
         let mut captured_calls = 0;
         let captured = match manifest.language {
-            Lang::Ts | Lang::Python => {
+            Lang::Ts | Lang::Python | Lang::Ruby | Lang::Go => {
                 let c = crate::from_tests::capture(&crate_dir, opts.command)?;
                 _run_inputs.track(&c.inputs);
                 crate::from_tests::publish_test_inputs(&crate_dir, &c.inputs)?;

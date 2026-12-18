@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `go` captures the workload's real calls for Ruby and Go, as it did for TS/JS and Python, so a
+  Ruby or Go port is checked against the calls the program makes and not only generated inputs.
+  `record --from-tests` now captures Go test suites too: `go test` builds copies of the unit's
+  files through `-overlay` in `GOFLAGS`, and the repository's files are not changed. Java stays
+  generated-only.
 - Python `Literal` type hints no longer split a quoted string value at a comma inside it (`Literal["a,b", "c"]`).
 - The HTTP effects sink answers `413` for a `Content-Length` over `MAX_BODY` instead of recording a truncated body.
 - Avoid Java unordered-iteration warnings for constructor names that only start with `HashMap`, `HashSet` or `Hashtable`.
