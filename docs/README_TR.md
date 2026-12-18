@@ -228,6 +228,7 @@ Shopify, Rust Anything kullanmadı. Yaklaşım aynı, sizin uygulamanız için p
 | Komut | Ne yapar |
 | --- | --- |
 | `rust-anything go -- <workload>` | Profil çıkarır, en sıcak fonksiyon için köprü kurar, onu kaydeder, portu ajanınıza verir, gate'ten geçirir, devreye alır |
+| `rust-anything worth-it <repo> -- <workload>` | Port etmeye değer mi? Ölçülen tavan, port edilecek en iyi fonksiyon ve kabaca token maliyeti (`--target 1.5`) |
 | `rust-anything analyze <repo>` | Sıralı taşıma planı: birimler, hazırlık, riskler, bağımlılıklar |
 | `rust-anything profile <repo> -- <workload>` | Gerçek bir iş yükü altında neyin sıcak olduğu, neyin port edileceği ya da toplu çağrılacağı |
 | `rust-anything bridge <repo> <unit>` | Bir birim için bağlamaları olan Rust crate'i, stub'lar `src/port.rs` içinde |

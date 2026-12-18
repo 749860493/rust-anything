@@ -101,6 +101,7 @@ For your own project, `rust-anything setup` connects your agent. If you benchmar
 
 | Your question | First step |
 | --- | --- |
+| Is Rust worth it for my project? | Run `rust-anything worth-it . -- <your workload>`. It measures one real run and says when to keep the original. |
 | Which module should I move first? | [Read the migration plan](docs/how-it-works.md#reading-a-recommendation) from `rust-anything analyze .`. |
 | Can I start before writing Rust? | [Capture local HTTP traffic](#whole-apps). Save full requests and responses only with synthetic data. |
 | Both servers returned 200. Did the response change? | [See a changed title fail replay](https://rustanything.ai/verify#replay), then [run the same check](demo/real-world/json-server-rs/README.md#check-the-verifier). |
@@ -276,6 +277,7 @@ Shopify did not use Rust Anything. It is the same approach, packaged for your ap
 | Command | What it does |
 | --- | --- |
 | `rust-anything go -- <workload>` | Profile a workload and prepare a port. Add `--agent` to run an agent through verification and benchmarking. |
+| `rust-anything worth-it <repo> -- <workload>` | Is a port worth it? The measured ceiling, the best function to port and a rough token cost (`--target 1.5`) |
 | `rust-anything analyze <repo>` | Ranked migration plan: units, readiness, risks, dependencies |
 | `rust-anything profile <repo> -- <workload>` | What is hot under a real workload, and what to port or batch |
 | `rust-anything bridge <repo> <unit>` | Rust crate with bindings for one unit, stubs in `src/port.rs` |

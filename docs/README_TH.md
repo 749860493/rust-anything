@@ -230,6 +230,7 @@ Shopify ไม่ได้ใช้ Rust Anything แต่เป็นแนว
 | คำสั่ง | ทำอะไร |
 | --- | --- |
 | `rust-anything go -- <workload>` | โปรไฟล์ สร้างบริดจ์ให้ฟังก์ชันที่ร้อนที่สุด บันทึก ส่งงานพอร์ตให้เอเจนต์ของคุณ รัน gate แล้วเปิดใช้ |
+| `rust-anything worth-it <repo> -- <workload>` | การพอร์ตคุ้มไหม? เพดานที่วัดได้ ฟังก์ชันที่ควรพอร์ตที่สุด และค่า token โดยประมาณ (`--target 1.5`) |
 | `rust-anything analyze <repo>` | แผนย้ายที่จัดลำดับแล้ว: ยูนิต ความพร้อม ความเสี่ยง dependency |
 | `rust-anything profile <repo> -- <workload>` | ส่วนไหนร้อนภายใต้งานจริง และอะไรควรพอร์ตหรือรวมเป็นชุด |
 | `rust-anything bridge <repo> <unit>` | crate ของ Rust พร้อม binding สำหรับหนึ่งยูนิต และ stub ใน `src/port.rs` |

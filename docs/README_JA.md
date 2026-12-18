@@ -228,6 +228,7 @@ Shopify は Rust Anything を使っていません。同じやり方を、あな
 | コマンド | 内容 |
 | --- | --- |
 | `rust-anything go -- <workload>` | プロファイルし、最もホットな関数をブリッジし、記録し、移植をエージェントに渡し、gate を通し、有効にする |
+| `rust-anything worth-it <repo> -- <workload>` | 移植する価値はあるか？ 計測した上限、移植に最適な関数、おおよそのトークンコスト（`--target 1.5`） |
 | `rust-anything analyze <repo>` | 優先順位付きの移行プラン: ユニット、準備状況、リスク、依存関係 |
 | `rust-anything profile <repo> -- <workload>` | 実際のワークロードで何がホットか、何を移植またはバッチ化するか |
 | `rust-anything bridge <repo> <unit>` | 1 つのユニット用のバインディング付き Rust クレート、スタブは `src/port.rs` |

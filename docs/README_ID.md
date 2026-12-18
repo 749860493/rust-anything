@@ -230,6 +230,7 @@ Shopify tidak memakai Rust Anything. Ini pendekatan yang sama, dikemas untuk apl
 | Perintah | Fungsinya |
 | --- | --- |
 | `rust-anything go -- <workload>` | Mem-profile, membuat jembatan untuk fungsi terpanas, merekamnya, menyerahkan port ke agen Anda, menjalankan gate, mengaktifkannya |
+| `rust-anything worth-it <repo> -- <workload>` | Apakah port sepadan? Batas atas yang terukur, fungsi terbaik untuk di-port, dan perkiraan kasar biaya token (`--target 1.5`) |
 | `rust-anything analyze <repo>` | Rencana migrasi berperingkat: unit, kesiapan, risiko, dependensi |
 | `rust-anything profile <repo> -- <workload>` | Bagian mana yang panas di bawah beban kerja nyata, dan apa yang perlu di-port atau digabung |
 | `rust-anything bridge <repo> <unit>` | Crate Rust dengan binding untuk satu unit, stub di `src/port.rs` |

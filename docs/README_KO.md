@@ -228,6 +228,7 @@ Shopify는 Rust Anything을 쓰지 않았습니다. 같은 접근 방식을 여�
 | 명령어 | 하는 일 |
 | --- | --- |
 | `rust-anything go -- <workload>` | 프로파일링하고, 가장 뜨거운 함수를 브리지하고, 기록하고, 포팅을 에이전트에 넘기고, gate를 통과시키고, 켭니다 |
+| `rust-anything worth-it <repo> -- <workload>` | 포팅할 가치가 있을까? 측정한 상한, 포팅하기 가장 좋은 함수, 대략적인 토큰 비용(`--target 1.5`) |
 | `rust-anything analyze <repo>` | 순위를 매긴 마이그레이션 계획: 유닛, 준비도, 위험, 의존성 |
 | `rust-anything profile <repo> -- <workload>` | 실제 워크로드에서 무엇이 뜨거운지, 무엇을 포팅하거나 묶을지 |
 | `rust-anything bridge <repo> <unit>` | 한 유닛의 바인딩을 담은 Rust 크레이트, 스텁은 `src/port.rs`에 |

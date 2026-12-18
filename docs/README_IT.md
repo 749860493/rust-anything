@@ -228,6 +228,7 @@ Shopify non ha usato Rust Anything. È lo stesso approccio, confezionato per la 
 | Comando | Cosa fa |
 | --- | --- |
 | `rust-anything go -- <workload>` | Profila, crea il ponte verso la funzione più calda, la registra, passa il port al tuo agente, lo fa passare da gate, lo attiva |
+| `rust-anything worth-it <repo> -- <workload>` | Vale la pena fare il port? Il tetto misurato, la funzione migliore da portare e un costo approssimativo in token (`--target 1.5`) |
 | `rust-anything analyze <repo>` | Piano di migrazione ordinato: unità, prontezza, rischi, dipendenze |
 | `rust-anything profile <repo> -- <workload>` | Cosa è caldo sotto un carico reale, e cosa portare o raggruppare |
 | `rust-anything bridge <repo> <unit>` | Crate Rust con i binding per un'unità, stub in `src/port.rs` |

@@ -229,6 +229,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 | الأمر | ما يفعله |
 | --- | --- |
 | `rust-anything go -- <workload>` | يحلّل الأداء، ويبني جسرًا لأكثر دالة استهلاكًا للوقت، ويسجّلها، ويسلّم النقل إلى وكيلك، ويمرّره على gate، ثم يفعّله |
+| `rust-anything worth-it <repo> -- <workload>` | هل يستحق النقل العناء؟ السقف المُقاس، وأفضل دالة للنقل، وتكلفة تقريبية بالتوكنات (`--target 1.5`) |
 | `rust-anything analyze <repo>` | خطة ترحيل مرتّبة: الوحدات، والجاهزية، والمخاطر، والاعتماديات |
 | `rust-anything profile <repo> -- <workload>` | ما الأكثر استهلاكًا للوقت تحت حمل عمل حقيقي، وما الذي يجب نقله أو تجميعه |
 | `rust-anything bridge <repo> <unit>` | حزمة crate بلغة Rust مع روابط (bindings) لوحدة واحدة، والبدائل الفارغة في `src/port.rs` |

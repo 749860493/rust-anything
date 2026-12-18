@@ -209,6 +209,7 @@ Ang **Verified** ay nangangahulugang na-port nang end-to-end sa totoong code na 
 | Command | Gamit |
 | --- | --- |
 | `rust-anything go -- <workload>` | I-profile, i-bridge ang pinakamabigat na function, i-record, ipasa sa agent, i-gate at i-activate |
+| `rust-anything worth-it <repo> -- <workload>` | Sulit ba ang port? Ang nasukat na ceiling, ang pinakamainam na function na i-port at tantiyang token cost (`--target 1.5`) |
 | `rust-anything analyze <repo>` | Naka-rank na migration plan: units, readiness, risks at dependencies |
 | `rust-anything profile <repo> -- <workload>` | Tukuyin ang mabibigat na bahagi sa aktuwal na workload |
 | `rust-anything bridge <repo> <unit>` | Gumawa ng Rust crate at bindings para sa isang unit |

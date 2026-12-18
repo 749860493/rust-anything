@@ -228,6 +228,7 @@ Shopify Rust Anything ulanmady. Bu şol bir çemeleşme, siziň programmaňyz ü
 | Buýruk | Näme edýär |
 | --- | --- |
 | `rust-anything go -- <workload>` | Profil düzýär, iň gyzgyn funksiýa üçin köpri gurýar, ony ýazga alýar, porty agentiňize berýär, gate arkaly geçirýär, işe goýberýär |
+| `rust-anything worth-it <repo> -- <workload>` | Portlamaga degýärmi? Ölçenen çäk, portlamak üçin iň gowy funksiýa we takmynan token bahasy (`--target 1.5`) |
 | `rust-anything analyze <repo>` | Tertipleşdirilen geçiş meýilnamasy: birlikler, taýýarlyk, töwekgelçilikler, baglylyklar |
 | `rust-anything profile <repo> -- <workload>` | Hakyky ýük astynda nämäniň iň gyzgyndygy, nämäni portlamaly ýa-da toparlamaly |
 | `rust-anything bridge <repo> <unit>` | Bir birlik üçin baglanyşyklary bolan Rust crate, stub-lar `src/port.rs` içinde |

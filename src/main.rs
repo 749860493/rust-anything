@@ -573,6 +573,26 @@ enum Cmd {
         #[arg(last = true, required_unless_present_any = ["hotpath", "pprof"])]
         command: Vec<String>,
     },
+    /// Is Rust worth it for this project? Run a real workload once and answer from the measured
+    /// ceiling: "keep the original" when even porting all of the project's own code could not
+    /// reach the target, otherwise which function is worth a closer look.
+    /// `rust-anything worth-it . -- python3 bench.py`
+    WorthIt {
+        /// Repository root.
+        root: PathBuf,
+        /// How much faster the whole run has to get to be worth it.
+        #[arg(long, default_value_t = rust_anything::worth_it::DEFAULT_TARGET, value_parser = target_speedup)]
+        target: f64,
+        /// Print the result as JSON.
+        #[arg(long)]
+        json: bool,
+        /// Source language, as `profile` takes it.
+        #[arg(long, value_enum, hide_possible_values = true)]
+        lang: Option<rust_anything::lang::Lang>,
+        /// The workload, after `--`.
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
     /// The hot-path loop in one command: profile the workload, bridge the top portable function,
     /// record it, hand the port to an agent, then build, diff and gate it, and switch it on only
     /// when everything matches. `rust-anything go --agent claude -- python3 app.py`
@@ -3017,6 +3037,21 @@ fn run() -> Result<ExitCode> {
                 say!("{}", rust_anything::profile::markdown(&report));
             }
         }
+        Cmd::WorthIt {
+            root,
+            target,
+            json,
+            lang,
+            command,
+        } => {
+            let report = rust_anything::profile::profile(&root, &command, lang)?;
+            let result = rust_anything::worth_it::assess(&report, target);
+            if json {
+                say!("{}", serde_json::to_string_pretty(&result)?);
+            } else {
+                say!("{}", rust_anything::worth_it::markdown(&result));
+            }
+        }
         Cmd::Go {
             path,
             root,
@@ -4481,6 +4516,13 @@ fn run_app(command: AppCmd) -> Result<ExitCode> {
 /// a relative crate path points nowhere.
 fn parse_match(arg: &str) -> Result<(String, serde_json::Value), String> {
     rust_anything::delivery::parse_match(arg).map_err(|e| e.to_string())
+}
+
+fn target_speedup(arg: &str) -> Result<f64, String> {
+    match arg.parse::<f64>() {
+        Ok(x) if x.is_finite() && x > 1.0 && x <= 100.0 => Ok(x),
+        _ => Err("the target is a speedup above 1 and at most 100, for example 1.5".into()),
+    }
 }
 
 fn absolute(arg: &str) -> Result<PathBuf, String> {

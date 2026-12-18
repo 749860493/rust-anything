@@ -232,6 +232,7 @@ Shopify Rust Anything-ஐ பயன்படுத்தல. இது அதே
 | Command | என்ன செய்யுது |
 | --- | --- |
 | `rust-anything go -- <workload>` | Profile பண்ணி, hottest function-க்கு bridge போட்டு, record பண்ணி, உங்க agent கிட்ட port கொடுத்து, gate பண்ணி, on பண்ணும் |
+| `rust-anything worth-it <repo> -- <workload>` | Port பண்றது worth-ஆ? Measure பண்ண ceiling, port பண்ண best function, தோராயமான token cost (`--target 1.5`) |
 | `rust-anything analyze <repo>` | Ranked migration plan: units, readiness, risks, dependencies |
 | `rust-anything profile <repo> -- <workload>` | Real workload-ல எங்க slow ஆகுது, எதை port இல்ல batch பண்ணணும் |
 | `rust-anything bridge <repo> <unit>` | ஒரு unit-க்கான bindings கொண்ட Rust crate, `src/port.rs`-ல stubs |

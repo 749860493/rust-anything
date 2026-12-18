@@ -228,6 +228,7 @@ Shopify Rust Anything'dan foydalanmagan. Bu xuddi shu yondashuv, sizning ilovang
 | Buyruq | Nima qiladi |
 | --- | --- |
 | `rust-anything go -- <workload>` | Profillaydi, eng qaynoq funksiya uchun ko'prik quradi, uni yozib oladi, portni agentingizga beradi, gate orqali o'tkazadi, yoqadi |
+| `rust-anything worth-it <repo> -- <workload>` | Portlashga arziydimi? O'lchangan chegara, portlash uchun eng yaxshi funksiya va taxminiy token narxi (`--target 1.5`) |
 | `rust-anything analyze <repo>` | Tartiblangan migratsiya rejasi: birliklar, tayyorlik, xavflar, bog'liqliklar |
 | `rust-anything profile <repo> -- <workload>` | Real yuklama ostida nima eng qaynoq, nimani portlash yoki guruhlash kerak |
 | `rust-anything bridge <repo> <unit>` | Bitta birlik uchun bog'lamalari bor Rust crate, stub'lar `src/port.rs` ichida |

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- New `rust-anything worth-it <repo> -- <workload>`: is a port worth it? It runs the workload once and answers from the measured ceiling: "keep the original" when even porting all of the project's own code could not reach the target (`--target`, default 1.3), otherwise the best function to port and a rough token cost pooled from 32 recorded agent ports.
 - `go` captures the workload's real calls for Ruby and Go, as it did for TS/JS and Python, so a
   Ruby or Go port is checked against the calls the program makes and not only generated inputs.
   `record --from-tests` now captures Go test suites too: `go test` builds copies of the unit's

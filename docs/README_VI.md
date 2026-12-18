@@ -228,6 +228,7 @@ Shopify không dùng Rust Anything. Đây là cùng một cách làm, được �
 | Lệnh | Chức năng |
 | --- | --- |
 | `rust-anything go -- <workload>` | Profile, tạo cầu nối cho hàm nóng nhất, ghi lại nó, giao bản port cho agent của bạn, chạy gate, bật nó lên |
+| `rust-anything worth-it <repo> -- <workload>` | Port có đáng không? Mức trần đo được, hàm tốt nhất để port và chi phí token ước tính (`--target 1.5`) |
 | `rust-anything analyze <repo>` | Kế hoạch chuyển đổi được xếp hạng: unit, mức sẵn sàng, rủi ro, phụ thuộc |
 | `rust-anything profile <repo> -- <workload>` | Phần nào nóng dưới tải thực, và nên port hoặc gộp gì |
 | `rust-anything bridge <repo> <unit>` | Crate Rust có binding cho một unit, stub trong `src/port.rs` |

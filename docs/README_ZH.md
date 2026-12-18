@@ -265,6 +265,7 @@ Shopify 没有使用 Rust Anything。这是同一种方法，为你的应用打�
 | 命令 | 作用 |
 | --- | --- |
 | `rust-anything go -- <workload>` | 分析性能，为最热的函数建立桥接，录制它，把移植交给你的代理，运行 gate，然后启用 |
+| `rust-anything worth-it <repo> -- <workload>` | 值得移植吗？实测上限、最值得移植的函数，以及粗略的 token 成本（`--target 1.5`） |
 | `rust-anything analyze <repo>` | 按优先级排序的迁移计划：单元、就绪程度、风险、依赖 |
 | `rust-anything profile <repo> -- <workload>` | 真实负载下哪些代码最热，以及哪些该移植或批量调用 |
 | `rust-anything bridge <repo> <unit>` | 带有单个单元绑定的 Rust crate，桩代码在 `src/port.rs` |

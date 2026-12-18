@@ -228,6 +228,7 @@ Shopify Rust Anything istifadə etməyib. Bu, eyni yanaşmadır, sizin tətbiqin
 | Əmr | Nə edir |
 | --- | --- |
 | `rust-anything go -- <workload>` | Profil çıxarır, ən isti funksiya üçün körpü qurur, onu qeydə alır, portu agentinizə verir, gate-dən keçirir, işə salır |
+| `rust-anything worth-it <repo> -- <workload>` | Portlamağa dəyərmi? Ölçülmüş tavan, portlanacaq ən yaxşı funksiya və təxmini token xərci (`--target 1.5`) |
 | `rust-anything analyze <repo>` | Sıralanmış miqrasiya planı: vahidlər, hazırlıq, risklər, asılılıqlar |
 | `rust-anything profile <repo> -- <workload>` | Real yük altında nəyin isti olduğu, nəyin portlanacağı və ya qruplaşdırılacağı |
 | `rust-anything bridge <repo> <unit>` | Bir vahid üçün binding-ləri olan Rust crate-i, stub-lar `src/port.rs` içində |
