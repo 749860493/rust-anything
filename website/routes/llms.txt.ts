@@ -64,6 +64,10 @@ ${skillGroups.map(group => '### ' + group.title + '\n\n' +
 
 [Read the evidence and limits](https://rustanything.ai/verify)
 
+## Founder
+
+[Erkam Yaman](https://rustanything.ai/about) is the founder of Rust Anything, an OSS maintainer and an Angular contributor. He builds [Rustify](https://github.com/erkamyaman/rustify), the desktop app for Rust Anything. See his [profile](https://erkamyaman.dev/llms.txt) for his other projects and open-source programs.
+
 ## Links
 
 - Source: https://github.com/erkamyaman/rust-anything
