@@ -246,6 +246,7 @@ fn parse_header_params(raw: &str) -> (String, BTreeMap<String, String>) {
     let mut cont: BTreeMap<String, BTreeMap<usize, (bool, String)>> = BTreeMap::new();
 
     let mut invalid = std::collections::BTreeSet::new();
+    let mut invalid_ext_single = std::collections::BTreeSet::new();
     for seg in segments.iter().skip(1) {
         let Some((k, v)) = seg.split_once('=') else {
             continue;
@@ -262,8 +263,11 @@ fn parse_header_params(raw: &str) -> (String, BTreeMap<String, String>) {
                 {
                     invalid.insert(name);
                 }
-            } else {
-                ext_single.insert(base.to_string(), decode_rfc2231(&val));
+            } else if ext_single
+                .insert(base.to_string(), decode_rfc2231(&val))
+                .is_some()
+            {
+                invalid_ext_single.insert(base.to_string());
             }
         } else if let Some((name, idx)) = split_continuation(&key) {
             if cont
@@ -311,7 +315,9 @@ fn parse_header_params(raw: &str) -> (String, BTreeMap<String, String>) {
         params.insert(name, decoded);
     }
     for (k, v) in ext_single {
-        params.insert(k, v);
+        if !invalid_ext_single.contains(&k) {
+            params.insert(k, v);
+        }
     }
     (main, params)
 }
@@ -873,6 +879,22 @@ JVBERi0xLjQ=\r\n\
             let (_, params) = parse_header_params(&format!("attachment; filename=old; {suffix}"));
             assert_eq!(params["filename"], "old");
         }
+    }
+
+    #[test]
+    fn duplicate_rfc2231_extended_filename_parameters_are_ignored() {
+        for header in [
+            "attachment; filename*=UTF-8''first.pdf; filename*=UTF-8''second.pdf",
+            "attachment; filename*=UTF-8''first.pdf; filename*=UTF-8''second.pdf; filename*=UTF-8''third.pdf",
+        ] {
+            let (_, params) = parse_header_params(header);
+            assert!(!params.contains_key("filename"), "{header}: {params:?}");
+        }
+
+        let (_, params) = parse_header_params(
+            "attachment; filename=original.pdf; filename*=UTF-8''first.pdf; filename*=UTF-8''second.pdf",
+        );
+        assert_eq!(params["filename"], "original.pdf");
     }
 
     #[test]
