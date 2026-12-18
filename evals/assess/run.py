@@ -62,12 +62,13 @@ def port(args, case, fn, model, repeat, ledger):
         shutil.rmtree(ws)
     shutil.copytree((HERE / case["source"]).resolve(), ws)
     shutil.copy(HERE / case["workload_file"], ws / Path(case["workload_file"]).name)
-    env = dict(os.environ, ASSESS_LEDGER=str(ledger), ASSESS_RUN=run, ASSESS_MODEL=model)
+    env = dict(os.environ, ASSESS_LEDGER=str(ledger), ASSESS_RUN=run, ASSESS_MODEL=model, ASSESS_SOURCE=str(ws))
     cmd = [args.rust_anything, "go", "--json", "--lang", case["lang"], "--function", fn,
            "--rounds", str(args.rounds), "--agent", str(HERE / "agent.sh"), "--", *case["workload"]]
     started = time.monotonic()
     p = subprocess.run(cmd, cwd=ws, env=env, capture_output=True, text=True, timeout=args.timeout)
     wall = round(time.monotonic() - started, 1)
+    (ws / "go.log").write_text(p.stderr, encoding="utf-8")
     try:
         outcome = json.loads(p.stdout)
     except json.JSONDecodeError:
@@ -80,7 +81,7 @@ def port(args, case, fn, model, repeat, ledger):
         "cases": outcome.get("cases"), "matched": outcome.get("matched"),
         "speedup": outcome.get("speedup"), "agent_turns": turns,
         **tokens, "tokens": sum(tokens.values()), "usd": round(usd, 4), "wall_s": wall,
-        "workspace": str(ws),
+        "workspace": str(ws), "error": None if outcome.get("stage") else (p.stderr.strip().splitlines() or [""])[-1][:300],
     }
 
 
@@ -95,17 +96,19 @@ def main():
     ap.add_argument("--out", default=str(HERE / "results" / f"{time.strftime('%Y-%m-%d')}.jsonl"))
     ap.add_argument("--rust-anything", default="rust-anything")
     ap.add_argument("--timeout", type=int, default=3600)
+    ap.add_argument("--only", help="run only ports whose case:function starts with this")
     ap.add_argument("--dry-run", action="store_true", help="list the ports and exit")
     args = ap.parse_args()
 
     plan = [(c, f, m.strip(), r) for c, f in units(args.manifest)
-            for m in args.models.split(",") for r in range(1, args.repeats + 1)]
+            for m in args.models.split(",") for r in range(1, args.repeats + 1)
+            if not args.only or f"{c['name']}:{f}".startswith(args.only)]
     if args.dry_run:
         for c, f, m, r in plan:
             print(f"{c['name']}:{f} model={m} repeat={r}")
         print(f"{len(plan)} ports")
         return 0
-    out = Path(args.out)
+    out = Path(args.out).resolve()
     out.parent.mkdir(parents=True, exist_ok=True)
     ledger = out.with_suffix(".usage.jsonl")
     for c, f, m, r in plan:
