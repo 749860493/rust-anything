@@ -3795,7 +3795,7 @@ mod verify_tests {
         ]});
         std::fs::write(coverage.join("coverage-1.json"), report.to_string()).unwrap();
 
-        let ran = node_ran(&coverage, &m);
+        let ran = node_ran(&coverage, &m).unwrap();
         assert_eq!(ran_keys(&m, &ran), ["lib.ts", "plugins/extra.ts"]);
         assert_eq!(unwalked(&m, &ran), ["plugins/extra.ts"]);
         let before = snapshot(&m).unwrap();
