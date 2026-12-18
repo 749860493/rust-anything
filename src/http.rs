@@ -4046,9 +4046,7 @@ binary = true
             "Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked",
         ];
         for headers in requests {
-            let raw = format!(
-                "POST /upload HTTP/1.1\r\nExpect: 100-continue\r\n{headers}\r\n\r\n"
-            );
+            let raw = format!("POST /upload HTTP/1.1\r\nExpect: 100-continue\r\n{headers}\r\n\r\n");
             let mut c = client(raw.as_bytes());
             assert!(
                 read_request(&mut c).is_err(),
