@@ -201,13 +201,11 @@ fn load_approvals(dir: &Path) -> Result<Approvals> {
     serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))
 }
 
-
 /// Whether `path` is a symlink whose target is a directory. Symlinks to files remain
 /// ordinary inputs; directory symlinks are skipped so recursive scans cannot loop.
 fn is_directory_symlink(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|link| {
-        link.file_type().is_symlink()
-            && std::fs::metadata(path).is_ok_and(|target| target.is_dir())
+        link.file_type().is_symlink() && std::fs::metadata(path).is_ok_and(|target| target.is_dir())
     })
 }
 
@@ -1390,5 +1388,4 @@ fn real() {
 
         assert!(hash.is_ok(), "case hashing failed: {hash:?}");
     }
-
 }
