@@ -179,8 +179,16 @@ fn manifest_values(source: &str, key: &str) -> Option<Vec<String>> {
             _ => stack.extend(named_children(n).into_iter().rev()),
         }
     }
-    names.dedup();
-    Some(names)
+    let mut unique = Vec::with_capacity(names.len());
+    for name in names {
+        if !unique
+            .iter()
+            .any(|seen: &String| seen.eq_ignore_ascii_case(&name))
+        {
+            unique.push(name);
+        }
+    }
+    Some(unique)
 }
 
 pub(super) fn filter_manifest(root: &Path, path: &str, functions: &mut Vec<ExportedFn>) {
@@ -262,7 +270,11 @@ pub fn discover(root: &Path) -> Result<Workspace> {
             let module = name[..name.len() - ".psd1".len()].to_string();
             match packages.iter_mut().find(|p| p.dir == dir) {
                 Some(p) => {
-                    p.deps.extend(deps);
+                    for dep in deps {
+                        if !p.deps.iter().any(|seen| seen.eq_ignore_ascii_case(&dep)) {
+                            p.deps.push(dep);
+                        }
+                    }
                     p.name = module;
                 }
                 None => packages.push(Package {
@@ -1732,5 +1744,44 @@ A "quote" and # inside.
             assert_eq!(ws.packages[0].name, "MyTools");
             assert_eq!(ws.packages[0].deps, vec!["Pester", "PSReadLine"]);
         }
+    }
+
+    #[test]
+    fn discover_deduplicates_non_adjacent_and_merged_manifest_deps() {
+        let root = crate::app::temp_dir("ps-dedup-deps").unwrap();
+        std::fs::write(
+            root.join("First.psd1"),
+            "@{\n    ModuleVersion = '1.0.0'\n    RequiredModules = @('Az.Accounts', 'Pester', 'az.accounts')\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("Second.psd1"),
+            "@{\n    ModuleVersion = '1.0.0'\n    RequiredModules = @('pester', 'PSReadLine')\n}\n",
+        )
+        .unwrap();
+
+        let ws = discover(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert_eq!(ws.packages.len(), 1);
+        assert_eq!(ws.packages[0].deps.len(), 3);
+        assert!(
+            ws.packages[0]
+                .deps
+                .iter()
+                .any(|d| d.eq_ignore_ascii_case("Az.Accounts"))
+        );
+        assert!(
+            ws.packages[0]
+                .deps
+                .iter()
+                .any(|d| d.eq_ignore_ascii_case("Pester"))
+        );
+        assert!(
+            ws.packages[0]
+                .deps
+                .iter()
+                .any(|d| d.eq_ignore_ascii_case("PSReadLine"))
+        );
     }
 }
