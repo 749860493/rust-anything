@@ -485,50 +485,27 @@ fn http_replay_compares_the_headers_the_original_sent_and_those_it_did_not() {
         "{\"name\":\"a\",\"path\":\"/a\"}\n",
     )
     .unwrap();
-    // The port is selected afresh for each run. If another process wins the brief
-    // free-port-to-bind race on one run, the recorder deliberately refuses to save the
-    // inconsistent pair and reports that nothing was written. Retry only that explicit
-    // transient-port diagnostic; all other errors still fail the test immediately.
-    let mut out = None;
-    for attempt in 0..3 {
-        let result = app::record(&RecordOptions {
-            repo: &repo,
-            run: &[python.to_string(), "server.py".to_string()],
-            inputs: Some(&repo.join("inputs.jsonl")),
-            normalize: &[],
-            name: None,
-            traps: false,
-            timeout_secs: None,
-            http: Some(true),
-            server_args: None,
-            fresh: None,
-            pace_ms: None,
-            port: None,
-            float_tolerance: None,
-            float_files: &[],
-            effects: None,
-            ready_secs: None,
-            ready_request: None,
-            sandbox: false,
-        });
-        match result {
-            Ok(recorded) => {
-                out = Some(recorded);
-                break;
-            }
-            Err(error)
-                if attempt < 2
-                    && format!("{error:#}").contains(
-                        "two runs answered hello with bodies that have nothing in common",
-                    )
-                    && format!("{error:#}").contains("Nothing was written") =>
-            {
-                eprintln!("retrying IPv6-only recording after a transient port collision");
-            }
-            Err(error) => panic!("recording IPv6-only server: {error:#}"),
-        }
-    }
-    let out = out.expect("IPv6-only recording should succeed after transient port retries");
+    let out = app::record(&RecordOptions {
+        repo: &repo,
+        run: &[python.to_string(), "server.py".to_string()],
+        inputs: Some(&repo.join("inputs.jsonl")),
+        normalize: &[],
+        name: None,
+        traps: false,
+        timeout_secs: None,
+        http: Some(true),
+        server_args: None,
+        fresh: None,
+        pace_ms: None,
+        port: None,
+        float_tolerance: None,
+        float_files: &[],
+        effects: None,
+        ready_secs: None,
+        ready_request: None,
+        sandbox: false,
+    })
+    .unwrap();
     assert_eq!(out.cases, 1, "{out:?}");
     let build = |mode: &str| format!("{python} server.py {mode}");
     let same = replay(&repo, Some(&build("")));
@@ -1707,7 +1684,6 @@ fn a_server_listening_only_on_ipv6_loopback_is_recorded_and_replayed() {
         eprintln!("skipping: this machine has no IPv6 loopback");
         return;
     }
-    let port = common::fixed_port();
     let repo = std::env::temp_dir().join(format!("rust-anything-http-v6-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&repo);
     std::fs::create_dir_all(&repo).unwrap();
@@ -1719,27 +1695,49 @@ fn a_server_listening_only_on_ipv6_loopback_is_recorded_and_replayed() {
     .unwrap();
     // Waiting on 127.0.0.1 alone, this fails with `did not listen within 60s`. No time limit is
     // asserted: a busy CI runner can take longer than any bound that fits a quiet machine.
-    let out = app::record(&RecordOptions {
-        repo: &repo,
-        run: &[python.to_string(), "server.py".to_string()],
-        inputs: Some(&repo.join("inputs.jsonl")),
-        normalize: &[],
-        name: None,
-        traps: false,
-        timeout_secs: None,
-        http: Some(true),
-        server_args: None,
-        fresh: None,
-        pace_ms: None,
-        port: Some(port),
-        float_tolerance: None,
-        float_files: &[],
-        effects: None,
-        ready_secs: None,
-        ready_request: None,
-        sandbox: false,
-    })
-    .unwrap();
+    // Keep one fixed port for both recording runs. If an unrelated process wins the
+    // free-port race, retry with a newly reserved test port; never retry other failures.
+    let mut out = None;
+    for attempt in 0..3 {
+        let port = common::fixed_port();
+        let result = app::record(&RecordOptions {
+            repo: &repo,
+            run: &[python.to_string(), "server.py".to_string()],
+            inputs: Some(&repo.join("inputs.jsonl")),
+            normalize: &[],
+            name: None,
+            traps: false,
+            timeout_secs: None,
+            http: Some(true),
+            server_args: None,
+            fresh: None,
+            pace_ms: None,
+            port: Some(port),
+            float_tolerance: None,
+            float_files: &[],
+            effects: None,
+            ready_secs: None,
+            ready_request: None,
+            sandbox: false,
+        });
+        match result {
+            Ok(recorded) => {
+                out = Some(recorded);
+                break;
+            }
+            Err(error)
+                if attempt < 2
+                    && format!("{error:#}").contains(
+                        "two runs answered hello with bodies that have nothing in common",
+                    )
+                    && format!("{error:#}").contains("Nothing was written") =>
+            {
+                eprintln!("retrying IPv6-only recording with a fresh reserved port");
+            }
+            Err(error) => panic!("recording IPv6-only server: {error:#}"),
+        }
+    }
+    let out = out.expect("IPv6-only recording should succeed after transient port retries");
     assert_eq!(out.cases, 1);
     let recorded = std::fs::read_to_string(out.dir.join("hello.body")).unwrap();
     assert_eq!(recorded, "hi from /hello");
