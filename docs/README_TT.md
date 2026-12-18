@@ -21,7 +21,7 @@ Rust Anything программаның нәрсә эшләгәнен яза, ш�
 <table>
 <tr>
 <td width="33%" valign="top">
-<img src="assets/logo.svg" width="44" height="44" alt=""><br>
+<img src="assets/mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything</b><br>
 Бушлай, ачык чыганаклы CLI. Оригиналны языгыз, аны Rust'ка каршы кабат эшләтегез, нәтиҗәне gate аша үткәрегез.<br>
 <a href="#урнаштыру">Урнаштыру</a>

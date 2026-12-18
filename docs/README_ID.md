@@ -21,7 +21,7 @@ Rust Anything merekam apa yang dilakukan sebuah program, memutar ulang input yan
 <table>
 <tr>
 <td width="33%" valign="top">
-<img src="assets/logo.svg" width="44" height="44" alt=""><br>
+<img src="assets/mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything</b><br>
 CLI gratis dan open source. Rekam versi asli, putar ulang terhadap Rust, periksa hasilnya dengan gate.<br>
 <a href="#instalasi">Instal</a>

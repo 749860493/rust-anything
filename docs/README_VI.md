@@ -21,7 +21,7 @@ Rust Anything ghi lại những gì một chương trình làm, phát lại cùn
 <table>
 <tr>
 <td width="33%" valign="top">
-<img src="assets/logo.svg" width="44" height="44" alt=""><br>
+<img src="assets/mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything</b><br>
 CLI miễn phí, mã nguồn mở. Ghi lại bản gốc, phát lại trên Rust, cho kết quả qua gate.<br>
 <a href="#cài-đặt">Cài đặt</a>

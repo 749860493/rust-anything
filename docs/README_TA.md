@@ -21,7 +21,7 @@ Rust Anything ஒரு program என்ன செய்யுதுன்ன�
 <table>
 <tr>
 <td width="33%" valign="top">
-<img src="assets/logo.svg" width="44" height="44" alt=""><br>
+<img src="assets/mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything</b><br>
 Free, open source CLI. Original-ஐ record பண்ணுங்க, அதை Rust மேல replay பண்ணுங்க, result-ஐ gate பண்ணுங்க.<br>
 <a href="#install">Install</a>

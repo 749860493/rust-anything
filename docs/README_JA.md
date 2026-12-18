@@ -21,7 +21,7 @@ Rust Anything は、プログラムの動作を記録し、同じ入力を Rust 
 <table>
 <tr>
 <td width="33%" valign="top">
-<img src="assets/logo.svg" width="44" height="44" alt=""><br>
+<img src="assets/mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything</b><br>
 無料のオープンソース CLI。オリジナルを記録し、Rust に対して再生し、結果を gate で判定します。<br>
 <a href="#インストール">インストール</a>

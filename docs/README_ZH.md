@@ -21,7 +21,7 @@ Rust Anything 录制一个程序的行为，把同样的输入在 Rust 上重放
 <table>
 <tr>
 <td width="33%" valign="top">
-<img src="assets/logo.svg" width="44" height="44" alt=""><br>
+<img src="assets/mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything</b><br>
 免费、开源的 CLI。录制原始程序，在 Rust 上重放，再让结果通过 gate。<br>
 <a href="#安装">安装</a>

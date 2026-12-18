@@ -21,7 +21,7 @@ Rust Anything रिकॉर्ड करता है कि कोई प्�
 <table>
 <tr>
 <td width="33%" valign="top">
-<img src="assets/logo.svg" width="44" height="44" alt=""><br>
+<img src="assets/mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything</b><br>
 मुफ़्त, ओपन सोर्स CLI। मूल प्रोग्राम रिकॉर्ड करें, उसे Rust पर फिर से चलाएँ, नतीजे को gate से जाँचें।<br>
 <a href="#इंस्टॉल">इंस्टॉल करें</a>

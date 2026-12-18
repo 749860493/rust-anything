@@ -21,7 +21,7 @@ Rust Anything은 프로그램이 하는 일을 기록하고, 같은 입력을 Ru
 <table>
 <tr>
 <td width="33%" valign="top">
-<img src="assets/logo.svg" width="44" height="44" alt=""><br>
+<img src="assets/mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything</b><br>
 무료 오픈 소스 CLI. 원본을 기록하고, Rust에 대고 재생하고, 결과를 gate로 판정합니다.<br>
 <a href="#설치">설치</a>

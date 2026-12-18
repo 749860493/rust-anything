@@ -23,7 +23,7 @@ Rust Anything کاری را که یک برنامه انجام می‌دهد ضب
 <table>
 <tr>
 <td width="33%" valign="top">
-<img src="assets/logo.svg" width="44" height="44" alt=""><br>
+<img src="assets/mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything</b><br>
 CLI رایگان و متن‌باز. نسخهٔ اصلی را ضبط کنید، روی Rust دوباره اجرا کنید و نتیجه را با gate بسنجید.<br>
 <a href="#نصب">نصب</a>

@@ -21,7 +21,7 @@ Nire-record ng Rust Anything ang ginagawa ng isang programa, nire-replay ang par
 <table>
 <tr>
 <td width="33%" valign="top">
-<img src="assets/logo.svg" width="44" height="44" alt=""><br>
+<img src="assets/mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything</b><br>
 Ang libre at open source na CLI. I-record ang original, i-replay laban sa Rust, at i-gate ang resulta.<br>
 <a href="#i-install">I-install</a>

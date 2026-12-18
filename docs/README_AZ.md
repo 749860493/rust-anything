@@ -21,7 +21,7 @@ Rust Anything proqramın nə etdiyini qeydə alır, eyni girişləri Rust-a qar�
 <table>
 <tr>
 <td width="33%" valign="top">
-<img src="assets/logo.svg" width="44" height="44" alt=""><br>
+<img src="assets/mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything</b><br>
 Pulsuz, açıq mənbəli CLI. Orijinalı qeydə alın, Rust-a qarşı təkrar işə salın, nəticəni gate ilə yoxlayın.<br>
 <a href="#quraşdırma">Quraşdırın</a>

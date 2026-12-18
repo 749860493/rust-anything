@@ -21,7 +21,7 @@ Rust Anything zeichnet auf, was ein Programm tut, spielt dieselben Eingaben gege
 <table>
 <tr>
 <td width="33%" valign="top">
-<img src="assets/logo.svg" width="44" height="44" alt=""><br>
+<img src="assets/mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything</b><br>
 Die kostenlose Open-Source-CLI. Das Original aufzeichnen, gegen Rust abspielen, das Ergebnis mit gate prüfen.<br>
 <a href="#installation">Installieren</a>

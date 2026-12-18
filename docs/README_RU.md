@@ -21,7 +21,7 @@ Rust Anything записывает, что делает программа, во
 <table>
 <tr>
 <td width="33%" valign="top">
-<img src="assets/logo.svg" width="44" height="44" alt=""><br>
+<img src="assets/mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything</b><br>
 Бесплатный CLI с открытым исходным кодом. Запишите оригинал, воспроизведите его на Rust, прогоните результат через gate.<br>
 <a href="#установка">Установить</a>

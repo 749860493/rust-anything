@@ -21,7 +21,7 @@ Rust Anything enregistre ce que fait un programme, rejoue les mêmes entrées co
 <table>
 <tr>
 <td width="33%" valign="top">
-<img src="assets/logo.svg" width="44" height="44" alt=""><br>
+<img src="assets/mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything</b><br>
 La CLI gratuite et open source. Enregistrez l'original, rejouez-le contre Rust, validez le résultat avec gate.<br>
 <a href="#installation">Installer</a>

@@ -21,7 +21,7 @@ Rust Anything бағдарламаның не істейтінін жазып а
 <table>
 <tr>
 <td width="33%" valign="top">
-<img src="assets/logo.svg" width="44" height="44" alt=""><br>
+<img src="assets/mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything</b><br>
 Тегін, ашық бастапқы кодты CLI. Түпнұсқаны жазып алыңыз, оны Rust-қа қарсы қайта ойнатыңыз, нәтижені gate арқылы өткізіңіз.<br>
 <a href="#орнату">Орнату</a>

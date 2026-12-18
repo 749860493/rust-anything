@@ -21,7 +21,7 @@ Rust Anything graba lo que hace un programa, reproduce las mismas entradas contr
 <table>
 <tr>
 <td width="33%" valign="top">
-<img src="assets/logo.svg" width="44" height="44" alt=""><br>
+<img src="assets/mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything</b><br>
 La CLI gratuita y de código abierto. Graba el original, reprodúcelo contra Rust y valida el resultado con gate.<br>
 <a href="#instalación">Instalar</a>

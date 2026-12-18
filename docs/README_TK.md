@@ -21,7 +21,7 @@ Rust Anything programmanyň näme edýändigini ýazga alýar, şol bir girişle
 <table>
 <tr>
 <td width="33%" valign="top">
-<img src="assets/logo.svg" width="44" height="44" alt=""><br>
+<img src="assets/mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything</b><br>
 Mugt, açyk çeşmeli CLI. Asyl programmany ýazga alyň, ony Rust-a garşy gaýtadan işlediň, netijäni gate arkaly geçiriň.<br>
 <a href="#gurnamak">Gurnamak</a>

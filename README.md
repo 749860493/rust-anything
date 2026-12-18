@@ -21,7 +21,7 @@ Rust Anything records what a program does, replays the same inputs against Rust 
 <table>
 <tr>
 <td width="33%" valign="top">
-<img src="docs/assets/logo.svg" width="44" height="44" alt=""><br>
+<img src="docs/assets/mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything</b><br>
 The free, open source CLI. Record the original, replay it against Rust, gate the result.<br>
 <a href="#install">Install</a>

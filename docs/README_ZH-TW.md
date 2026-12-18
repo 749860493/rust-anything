@@ -21,7 +21,7 @@ Rust Anything 錄製一個程式的行為，把同樣的輸入在 Rust 上重播
 <table>
 <tr>
 <td width="33%" valign="top">
-<img src="assets/logo.svg" width="44" height="44" alt=""><br>
+<img src="assets/mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything</b><br>
 免費、開源的 CLI。錄製原始程式，在 Rust 上重播，再讓結果通過 gate。<br>
 <a href="#安裝">安裝</a>

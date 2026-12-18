@@ -21,7 +21,7 @@ Rust Anything bir programın ne yaptığını kaydeder, aynı girdileri Rust'a k
 <table>
 <tr>
 <td width="33%" valign="top">
-<img src="assets/logo.svg" width="44" height="44" alt=""><br>
+<img src="assets/mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything</b><br>
 Ücretsiz, açık kaynaklı CLI. Orijinali kaydedin, Rust'a karşı yeniden oynatın, sonucu gate'ten geçirin.<br>
 <a href="#kurulum">Kurulum</a>

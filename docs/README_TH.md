@@ -21,7 +21,7 @@ Rust Anything บันทึกสิ่งที่โปรแกรมทำ
 <table>
 <tr>
 <td width="33%" valign="top">
-<img src="assets/logo.svg" width="44" height="44" alt=""><br>
+<img src="assets/mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything</b><br>
 CLI ฟรีและโอเพนซอร์ส บันทึกต้นฉบับ เล่นซ้ำกับ Rust แล้วตัดสินผลด้วย gate<br>
 <a href="#การติดตั้ง">ติดตั้ง</a>

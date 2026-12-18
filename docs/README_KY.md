@@ -21,7 +21,7 @@ Rust Anything программа эмне кыларын жазып алат, о
 <table>
 <tr>
 <td width="33%" valign="top">
-<img src="assets/logo.svg" width="44" height="44" alt=""><br>
+<img src="assets/mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything</b><br>
 Акысыз, ачык булактуу CLI. Түп нусканы жазып алыңыз, аны Rust'ка каршы кайра ойнотуңуз, натыйжаны gate аркылуу өткөрүңүз.<br>
 <a href="#орнотуу">Орнотуу</a>

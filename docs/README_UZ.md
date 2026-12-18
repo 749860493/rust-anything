@@ -21,7 +21,7 @@ Rust Anything dastur nima qilishini yozib oladi, xuddi shu kirish ma'lumotlarini
 <table>
 <tr>
 <td width="33%" valign="top">
-<img src="assets/logo.svg" width="44" height="44" alt=""><br>
+<img src="assets/mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything</b><br>
 Bepul, ochiq manbali CLI. Asl dasturni yozib oling, uni Rust'ga qarshi qayta ishga tushiring, natijani gate orqali o'tkazing.<br>
 <a href="#ornatish">O'rnatish</a>

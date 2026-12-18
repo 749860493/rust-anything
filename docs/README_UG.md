@@ -23,7 +23,7 @@ Rust Anything بىر پروگراممىنىڭ نېمە قىلىدىغانلىق�
 <table>
 <tr>
 <td width="33%" valign="top">
-<img src="assets/logo.svg" width="44" height="44" alt=""><br>
+<img src="assets/mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything</b><br>
 ھەقسىز، ئوچۇق كودلۇق CLI. ئەسلىي پروگراممىنى خاتىرىلەڭ، ئۇنى Rust قا قايتا ئىجرا قىلىڭ، نەتىجىنى gate دىن ئۆتكۈزۈڭ.<br>
 <a href="#ئورنىتىش">ئورنىتىش</a>
