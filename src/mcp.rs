@@ -151,6 +151,68 @@ impl Drop for TestCall {
     }
 }
 
+/// The longest request line the server reads. A line is held in memory whole before it is
+/// parsed, so a client (or a prompt that drives one) must not be able to make it unbounded.
+const MAX_REQUEST_BYTES: usize = 32 * 1024 * 1024;
+
+/// How many tool calls run at once, one thread each. The next one is refused until one finishes.
+const MAX_RUNNING_CALLS: usize = 32;
+
+enum RequestLine {
+    End,
+    Text(String),
+    TooLong,
+    NotUtf8,
+}
+
+/// One line of input without the newline, reading at most `MAX_REQUEST_BYTES` of it. The rest of
+/// a longer line is read and dropped without being kept.
+fn read_request_line(input: &mut impl BufRead, raw: &mut Vec<u8>) -> std::io::Result<RequestLine> {
+    raw.clear();
+    let mut seen = 0usize;
+    let mut too_long = false;
+    loop {
+        let (used, newline) = {
+            let buf = match input.fill_buf() {
+                Ok(buf) => buf,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            };
+            if buf.is_empty() {
+                if seen == 0 {
+                    return Ok(RequestLine::End);
+                }
+                (0, true)
+            } else {
+                let end = buf.iter().position(|b| *b == b'\n');
+                let take = end.map_or(buf.len(), |i| i + 1);
+                seen = seen.saturating_add(take);
+                if seen > MAX_REQUEST_BYTES {
+                    too_long = true;
+                    raw.clear();
+                } else if !too_long {
+                    raw.extend_from_slice(&buf[..take]);
+                }
+                (take, end.is_some())
+            }
+        };
+        input.consume(used);
+        if newline {
+            break;
+        }
+    }
+    if too_long {
+        return Ok(RequestLine::TooLong);
+    }
+    while matches!(raw.last(), Some(b'\n' | b'\r')) {
+        raw.pop();
+    }
+    Ok(match std::str::from_utf8(raw) {
+        Ok(text) => RequestLine::Text(text.to_string()),
+        Err(_) => RequestLine::NotUtf8,
+    })
+}
+
 fn serve_io(
     input: impl BufRead,
     output: impl Write + Send + 'static,
@@ -172,8 +234,31 @@ fn serve_io(
     });
     let running = Running::default();
     let mut workers: Vec<(Arc<Cancel>, JoinHandle<()>)> = Vec::new();
-    for line in input.lines() {
-        let line = line?;
+    let mut input = input;
+    let mut raw = Vec::new();
+    loop {
+        let line = match read_request_line(&mut input, &mut raw)? {
+            RequestLine::End => break,
+            RequestLine::TooLong => {
+                let _ = tx.send(error(
+                    Value::Null,
+                    -32600,
+                    &format!(
+                        "request too large: a request line is at most {MAX_REQUEST_BYTES} bytes"
+                    ),
+                ));
+                continue;
+            }
+            RequestLine::Text(line) => line,
+            RequestLine::NotUtf8 => {
+                let _ = tx.send(error(
+                    Value::Null,
+                    -32700,
+                    "parse error: the request is not UTF-8",
+                ));
+                continue;
+            }
+        };
         if line.trim().is_empty() {
             continue;
         }
@@ -187,6 +272,16 @@ fn serve_io(
         match request["method"].as_str() {
             Some("tools/call") if request.get("id").is_some() => {
                 workers.retain(|(_, worker)| !worker.is_finished());
+                if workers.len() >= MAX_RUNNING_CALLS {
+                    let _ = tx.send(error(
+                        request["id"].clone(),
+                        -32000,
+                        &format!(
+                            "too many tool calls are running ({MAX_RUNNING_CALLS}); retry when one has finished"
+                        ),
+                    ));
+                    continue;
+                }
                 workers.push(spawn_call(
                     request,
                     tx.clone(),
@@ -5076,6 +5171,77 @@ mod tests {
         );
         assert!(messages.iter().all(|m| m["id"] != 1), "{messages:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_request_line_over_the_limit_is_refused_and_the_next_one_is_answered() {
+        let mut input = vec![b'x'; MAX_REQUEST_BYTES + 10];
+        input.push(b'\n');
+        input.extend_from_slice(
+            format!(
+                "{}\n",
+                json!({ "jsonrpc": "2.0", "id": 7, "method": "ping" })
+            )
+            .as_bytes(),
+        );
+        let out = Shared::default();
+        serve_io(std::io::Cursor::new(input), out.clone(), false).unwrap();
+        let text = String::from_utf8(lock(&out.0).clone()).unwrap();
+        let messages: Vec<Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(messages[0]["error"]["code"], -32600, "{text}");
+        assert!(
+            messages
+                .iter()
+                .any(|m| m["id"] == 7 && m.get("result").is_some()),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_line_at_the_limit_and_one_without_a_final_newline_are_read() {
+        let mut raw = Vec::new();
+        let mut input = std::io::Cursor::new(b"abc\r\nlast".to_vec());
+        let mut next = |input: &mut std::io::Cursor<Vec<u8>>| match read_request_line(
+            input, &mut raw,
+        )
+        .unwrap()
+        {
+            RequestLine::Text(t) => Some(t),
+            RequestLine::End => None,
+            _ => panic!("unexpected"),
+        };
+        assert_eq!(next(&mut input).as_deref(), Some("abc"));
+        assert_eq!(next(&mut input).as_deref(), Some("last"));
+        assert_eq!(next(&mut input), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn calls_over_the_limit_are_refused_while_the_others_run() {
+        let call = |id: usize| {
+            (
+                None,
+                json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call",
+                    "params": { "name": "test_child", "arguments": { "sh": "sleep 30" } } }),
+            )
+        };
+        let mut lines: Vec<(Option<&Path>, Value)> =
+            (1..=MAX_RUNNING_CALLS + 1).map(call).collect();
+        for id in 1..=MAX_RUNNING_CALLS {
+            lines.push((
+                None,
+                json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": id } }),
+            ));
+        }
+        let (messages, _) = serve_lines(&lines);
+        let refused = messages
+            .iter()
+            .find(|m| m["id"] == MAX_RUNNING_CALLS + 1)
+            .unwrap_or_else(|| panic!("no answer to the call over the limit: {messages:?}"));
+        assert_eq!(refused["error"]["code"], -32000, "{refused}");
     }
 
     #[test]
