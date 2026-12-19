@@ -248,6 +248,7 @@ rust-anything app inspect trace-01 --status 404
 | --- | --- |
 | `rust-anything go -- <workload>` | یک بار کاری را پروفایل می‌کند و یک پورت آماده می‌کند. `--agent` را اضافه کنید تا ایجنت آن را تا راستی‌آزمایی و بنچمارک پیش ببرد. |
 | `rust-anything worth-it <repo> -- <workload>` | آیا پورت ارزشش را دارد؟ سقف اندازه‌گیری‌شده، بهترین تابع برای پورت و هزینهٔ تقریبی توکن (`--target 1.5`) |
+| `rust-anything projects <folder>` | پروژه‌های یک پوشه را فهرست می‌کند: زبان، تعداد واحدهایی که قابل پورت به نظر می‌رسند و نتیجه‌های ذخیره‌شدهٔ `worth-it` (`--results`). فقط می‌خواند و هیچ کدی از پروژه‌ها را اجرا نمی‌کند |
 | `rust-anything analyze <repo>` | برنامهٔ مهاجرت رتبه‌بندی‌شده: واحدها، آمادگی، ریسک‌ها، وابستگی‌ها |
 | `rust-anything profile <repo> -- <workload>` | زیر بار کاری واقعی چه چیزی داغ است، و چه چیزی را باید پورت یا دسته‌ای کرد |
 | `rust-anything bridge <repo> <unit>` | crate راست با bindingها برای یک واحد، با stubها در `src/port.rs` |

@@ -620,6 +620,29 @@ enum Cmd {
         #[arg(last = true, required = true)]
         command: Vec<String>,
     },
+    /// List the projects in one or more folders, to see where to look first: each one's language,
+    /// how many units look portable, and the answer of a `worth-it` run you saved. It only reads:
+    /// it runs no project code, writes nothing and sends nothing.
+    /// `rust-anything projects ~/work`
+    Projects {
+        /// Folders to look in. A folder with `.git` or a project file (`package.json`,
+        /// `pyproject.toml`, `go.mod`...) is one project; nothing inside it is listed apart.
+        #[arg(value_name = "FOLDER", required = true)]
+        folders: Vec<PathBuf>,
+        /// How many folders deep to look.
+        #[arg(long, value_name = "N", default_value_t = rust_anything::projects::DEFAULT_DEPTH)]
+        depth: usize,
+        /// A saved answer of `worth-it --json`. It counts while the project's source is the one
+        /// that was measured. Repeatable.
+        #[arg(long, value_name = "FILE")]
+        results: Vec<PathBuf>,
+        /// How much faster the whole run has to get to be worth it.
+        #[arg(long, default_value_t = rust_anything::worth_it::DEFAULT_TARGET, value_parser = target_speedup)]
+        target: f64,
+        /// Print the list as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// The hot-path loop in one command: profile the workload, bridge the top portable function,
     /// record it, hand the port to an agent, then build, diff and gate it, and switch it on only
     /// when everything matches. `rust-anything go --agent claude -- python3 app.py`
@@ -3132,12 +3155,30 @@ fn run() -> Result<ExitCode> {
             lang,
             command,
         } => {
-            let report = rust_anything::profile::profile(&root, &command, lang)?;
-            let result = rust_anything::worth_it::assess(&report, target);
+            let result = rust_anything::worth_it::run(&root, &command, lang, target)?;
             if json {
                 say!("{}", serde_json::to_string_pretty(&result)?);
             } else {
                 say!("{}", rust_anything::worth_it::markdown(&result));
+            }
+        }
+        Cmd::Projects {
+            folders,
+            depth,
+            results,
+            target,
+            json,
+        } => {
+            let list = rust_anything::projects::list(&rust_anything::projects::Options {
+                folders: &folders,
+                depth,
+                results: &results,
+                target,
+            })?;
+            if json {
+                say!("{}", serde_json::to_string_pretty(&list)?);
+            } else {
+                say_raw!("{}", rust_anything::projects::text(&list));
             }
         }
         Cmd::Go {
@@ -4643,10 +4684,7 @@ fn parse_match(arg: &str) -> Result<(String, serde_json::Value), String> {
 }
 
 fn target_speedup(arg: &str) -> Result<f64, String> {
-    match arg.parse::<f64>() {
-        Ok(x) if x.is_finite() && x > 1.0 && x <= 100.0 => Ok(x),
-        _ => Err("the target is a speedup above 1 and at most 100, for example 1.5".into()),
-    }
+    rust_anything::worth_it::check_target(arg.parse().unwrap_or(f64::NAN))
 }
 
 fn absolute(arg: &str) -> Result<PathBuf, String> {

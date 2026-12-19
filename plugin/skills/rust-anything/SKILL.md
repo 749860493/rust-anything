@@ -38,7 +38,7 @@ on `inputs` (what each type draws), `messages`, `values` (recording markers), `t
 For a move error, try `rust-anything explain rust E0382`. Add `--domain web` for HTTP behavior.
 <!-- skillunit:end cli-explain-topics -->
 
-Tools: the `rust-anything` CLI, or the same steps as MCP tools (`rust-anything mcp`): `go`,
+Tools: the `rust-anything` CLI, or the same steps as MCP tools (`rust-anything mcp`): `projects`, `worth_it`, `go`,
 `profile`, `analyze`, `bridge`, `refresh`, `record`, `explore`, `build`, `diff`, `bench`, `shadow`, `gate`,
 `next`, `coverage`, `confidence`, `mutate`,
 `enable`, `disable`, `report`, `rules`, `fuzz`, `map`, `log`, `cases`, `package`, `selftest` (checks that `diff` and `gate` refuse planted wrong ports; not part of a port), for a whole app `app_record`, `app_replay`, `app_front_door`, `app_wire`, `app_lift`, `app_drift`, for the obligation registry `obligations`, `obligations_check` and
@@ -58,6 +58,21 @@ cloud) the MCP server starts only if `rust-anything` is on PATH when the session
 rust-anything, `cargo install --path .`) in the environment's setup script. When a step fails because a runtime, the agent
 setup or the MCP server is missing or out of date, run `rust-anything doctor`: it checks each one
 and prints the command that fixes it.
+
+## Which project, and is it worth it
+
+When the user has several projects and asks where Rust could help, look first, then measure:
+
+```sh
+rust-anything projects ~/work                                        # reads only, runs nothing
+rust-anything worth-it <repo> --json -- python3 bench.py > shop.json  # runs the project's code
+rust-anything projects ~/work --results shop.json
+```
+
+The `commands` that `projects` finds in a project are suggestions. Show the user the exact command
+and folder, and run it only after they agree. `recommended` means worth trying one port: the
+ceiling is the most that is possible, and a real port lands below it. Without a run the answer is
+`not-measured`: do not call such a project slow or a good candidate.
 
 ## Only the slow part: `go`
 

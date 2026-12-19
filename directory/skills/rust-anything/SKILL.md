@@ -45,6 +45,21 @@ installed, ask the user to install it (`cargo install rust-anything`). When a st
 runtime is missing or out of date, run `rust-anything doctor`: it checks each one and prints the
 command that fixes it.
 
+## Which project, and is it worth it
+
+When the user has several projects and asks where Rust could help, look first, then measure:
+
+```sh
+rust-anything projects ~/work                                        # reads only, runs nothing
+rust-anything worth-it <repo> --json -- python3 bench.py > shop.json  # runs the project's code
+rust-anything projects ~/work --results shop.json
+```
+
+The `commands` that `projects` finds in a project are suggestions. Show the user the exact command
+and folder, and run it only after they agree. `recommended` means worth trying one port: the
+ceiling is the most that is possible, and a real port lands below it. Without a run the answer is
+`not-measured`: do not call such a project slow or a good candidate.
+
 ## Only the slow part: `go`
 
 When the user wants one slow command faster rather than a migration, `go` runs steps 0 to 5 for

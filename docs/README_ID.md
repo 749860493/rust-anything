@@ -246,6 +246,7 @@ Jalankan `rust-anything obligations . --check` untuk menemukan celah dan meninja
 | --- | --- |
 | `rust-anything go -- <workload>` | Memprofilkan workload dan menyiapkan port. Tambahkan `--agent` agar agent menjalankannya sampai verifikasi dan benchmark. |
 | `rust-anything worth-it <repo> -- <workload>` | Apakah port sepadan? Batas atas yang diukur, fungsi terbaik untuk di-port, dan perkiraan biaya token (`--target 1.5`) |
+| `rust-anything projects <folder>` | Menampilkan daftar proyek dalam sebuah folder: bahasanya, berapa unit yang tampak bisa di-port, dan hasil `worth-it` yang disimpan (`--results`). Hanya membaca, tidak menjalankan kode proyek |
 | `rust-anything analyze <repo>` | Rencana migrasi berperingkat: unit, kesiapan, risiko, dependensi |
 | `rust-anything profile <repo> -- <workload>` | Apa yang panas di bawah workload nyata, dan apa yang perlu di-port atau di-batch |
 | `rust-anything bridge <repo> <unit>` | Crate Rust dengan binding untuk satu unit, stub di `src/port.rs` |

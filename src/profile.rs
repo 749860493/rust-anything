@@ -74,6 +74,45 @@ pub struct Hot {
     /// (Amdahl's law), with time spent waiting on child processes left in place. Capped at 100.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ceiling: Option<f64>,
+    #[serde(skip)]
+    pub code: Option<CodeState>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CodeState {
+    pub status: crate::analyze::Status,
+    pub action: Option<crate::analyze::Action>,
+    pub parse_error: bool,
+}
+
+impl CodeState {
+    pub fn of_file(analysis: &crate::analyze::Report, file: &str) -> Option<Self> {
+        let unit = analysis
+            .units
+            .iter()
+            .find(|u| u.files.iter().any(|f| f == file))?;
+        Some(Self::of_unit(analysis.language, unit, file))
+    }
+
+    fn of_unit(lang: Lang, unit: &crate::analyze::UnitReport, file: &str) -> Self {
+        let whole = lang == Lang::Go || unit.id == file || unit.merged.iter().any(|m| m == file);
+        Self {
+            status: unit.status,
+            action: unit.action,
+            parse_error: if whole {
+                unit.parse_errors > 0
+            } else {
+                unit.parse_error_files.iter().any(|f| f == file)
+            },
+        }
+    }
+}
+
+pub fn runs_live(lang: Lang) -> bool {
+    matches!(
+        lang,
+        Lang::Ts | Lang::Python | Lang::Go | Lang::Java | Lang::Ruby
+    )
 }
 
 /// `1 / (1 - p)` for the movable share `p` of the run, rounded to 2 decimals and capped at 100.
@@ -2572,7 +2611,12 @@ fn report_analyzed(
                 (Some((u, false)), _) => format!("Hot, but `{u}` must stay in the source language (see `rust-anything analyze`)."),
                 (None, _) => "Hot, outside the analyzed units.".into(),
             };
+            let code = unit.as_ref().zip(analysis.as_ref()).and_then(|((id, _), a)| {
+                let i = a.units.binary_search_by(|u| u.id.cmp(id)).ok()?;
+                Some(CodeState::of_unit(a.language, &a.units[i], &file))
+            });
             Hot {
+                code,
                 portable: unit.as_ref().is_some_and(|(_, p)| *p),
                 js_only,
                 params,
@@ -3162,6 +3206,7 @@ mod tests {
         );
         let hot = |name: &str, line: u32| Hot {
             ceiling: None,
+            code: None,
             name: name.into(),
             file: "sim/physics.py".into(),
             line,
@@ -5232,6 +5277,7 @@ assert not in_stdlib(r"D:\Python\Lib\subprocess.py")
     fn markdown_what_to_port_deduplicates_by_function_identity() {
         let hot = |file: &str, name: &str, line, advice: &str| Hot {
             ceiling: None,
+            code: None,
             name: name.into(),
             file: file.into(),
             line,

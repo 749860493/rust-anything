@@ -246,6 +246,7 @@ Gaps-ஐக் கண்டுபிடிக்கவும் propose பண�
 | --- | --- |
 | `rust-anything go -- <workload>` | ஒரு workload-ஐ profile பண்ணி ஒரு port-ஐ ready பண்ணும். Verification மற்றும் benchmarking வரை ஒரு agent-ஐ ஓட்ட `--agent` சேருங்க. |
 | `rust-anything worth-it <repo> -- <workload>` | Port பண்றது worth-ஆ? Measure பண்ண ceiling, port பண்ண best function, தோராயமான token cost (`--target 1.5`) |
+| `rust-anything projects <folder>` | ஒரு folder-ல இருக்கிற project-களோட list: language, எத்தனை unit port பண்ண முடியும்னு தெரியுது, save பண்ண `worth-it` results (`--results`). படிக்க மட்டும் செய்யும், project code எதையும் run பண்ணாது |
 | `rust-anything analyze <repo>` | Ranked migration plan: units, readiness, risks, dependencies |
 | `rust-anything profile <repo> -- <workload>` | Real workload-ல எங்க slow ஆகுது, எதை port இல்ல batch பண்ணணும் |
 | `rust-anything bridge <repo> <unit>` | ஒரு unit-க்கான bindings கொண்ட Rust crate, `src/port.rs`-ல stubs |

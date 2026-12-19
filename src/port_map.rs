@@ -417,6 +417,16 @@ fn manifests(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+pub(crate) fn ported_units(root: &Path) -> usize {
+    manifests(root)
+        .iter()
+        .filter_map(|dir| Manifest::load(dir).ok())
+        .filter(|m| std::fs::canonicalize(&m.root).is_ok_and(|r| r == root))
+        .map(|m| m.unit)
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+}
+
 fn glue(root: &Path) -> Vec<Glue> {
     let units = root.join(APP_DIR).join("src/units");
     let Ok(entries) = std::fs::read_dir(&units) else {

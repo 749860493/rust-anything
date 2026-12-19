@@ -246,6 +246,7 @@ CLI나 서버에서는 `app record`가 실제 상호작용을 기록합니다. [
 | --- | --- |
 | `rust-anything go -- <workload>` | 워크로드를 프로파일링하고 포트를 준비합니다. `--agent`를 붙이면 에이전트가 검증과 벤치마크까지 진행합니다. |
 | `rust-anything worth-it <repo> -- <workload>` | 포팅할 가치가 있을까? 측정한 상한, 포팅하기 가장 좋은 함수, 대략적인 토큰 비용(`--target 1.5`) |
+| `rust-anything projects <folder>` | 폴더 안의 프로젝트 목록: 언어, 포팅할 수 있어 보이는 유닛 수, 저장해 둔 `worth-it` 결과(`--results`). 읽기만 하며 프로젝트 코드를 실행하지 않습니다 |
 | `rust-anything analyze <repo>` | 순위를 매긴 마이그레이션 계획: 유닛, 준비도, 위험, 의존성 |
 | `rust-anything profile <repo> -- <workload>` | 실제 워크로드에서 무엇이 뜨거운지, 무엇을 포팅하거나 묶을지 |
 | `rust-anything bridge <repo> <unit>` | 한 유닛의 바인딩을 담은 Rust 크레이트, 스텁은 `src/port.rs`에 |

@@ -22,6 +22,8 @@ Install Rust Anything (npm i -g rust-anything, or cargo install rust-anything) a
 
 ## Main commands
 
+- \`rust-anything projects <folder>\`: list the projects in a folder and where to look first, without running any of their code
+- \`rust-anything worth-it <repo> -- <workload>\`: measure one real run and say whether a port can pay off
 - \`rust-anything go\`: profile a real run and port the slow part end to end
 - \`rust-anything record <crate>\`: record what the original returns, throws and does
 - \`rust-anything diff <crate>\`: replay every recorded case against the port
