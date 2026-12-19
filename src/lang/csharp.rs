@@ -107,7 +107,7 @@ fn all_package_references(text: &str) -> Vec<(String, bool)> {
         {
             continue;
         }
-        let Some(open_end) = tag.find('>') else {
+        let Some(open_end) = open_tag_end(tag) else {
             continue;
         };
         let open = &tag[..open_end];
@@ -4269,5 +4269,14 @@ class Demo {
         let mut deps = ws.packages[0].deps.clone();
         deps.sort();
         assert_eq!(deps, ["CsvHelper", "Dapper", "Serilog"]);
+    }
+
+    #[test]
+    fn a_greater_than_sign_in_a_condition_does_not_end_the_reference() {
+        let proj = r#"<Project><ItemGroup>
+            <PackageReference Condition="'$(Major)' > '5'" Include="Serilog" Version="3.0.0" />
+            <PackageReference Include="MyAnalyzers" Condition="'$(Major)' > '5'" PrivateAssets="all" />
+            </ItemGroup></Project>"#;
+        assert_eq!(package_references(proj), ["Serilog"]);
     }
 }
