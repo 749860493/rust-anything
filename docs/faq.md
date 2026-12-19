@@ -181,7 +181,7 @@ A missing optional runtime skips its tests instead of failing them; `RUST_ANYTHI
 them fail. See [Install](install.md#install).
 
 **A command was stopped for running too long. Which limit is it?** Two environment variables set
-the limits, in seconds (a number above zero; anything else is ignored and the default applies):
+the main limits, in seconds (a number above zero; anything else is ignored and the default applies):
 
 - `RUST_ANYTHING_COMMAND_TIMEOUT` limits each command rust-anything runs for you: your test
   runner, your build and the quick helper commands. The defaults are 30 minutes for tests and
@@ -191,6 +191,10 @@ the limits, in seconds (a number above zero; anything else is ignored and the de
 - `RUST_ANYTHING_CASE_TIMEOUT` limits one recorded case while the original runs, 10 seconds by
   default. An input that makes the original loop or allocate for ever is stopped and left out of
   the recording, and the others carry on; the output lists the inputs it left out.
+
+A third one, `RUST_ANYTHING_SEARCH_TIME`, limits how long `record` looks for inputs that reach the
+original's rare conditions (TS/JS and Python): 20 seconds by default, 0 turns it off. See
+[Inputs and values](inputs.md#inputs-for-conditions-no-input-reached).
 
 ```sh
 RUST_ANYTHING_COMMAND_TIMEOUT=3600 rust-anything gate        # allow a slow test suite an hour

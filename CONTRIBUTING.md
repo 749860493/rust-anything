@@ -175,6 +175,8 @@ container. While you work, and when a port you are making needs a fix in rust-an
     for its original's repository, and the agent prompt `go` writes carries the rules.
   - `tests/recording.rs`, `tests/record_cwd.rs` and `tests/record_timeout.rs`: `record` flags a
     stale recording, leaves the working directory alone, and stops a case that never returns.
+  - `tests/reach.rs`: `record` searches for inputs that reach the original's rare conditions, and
+    names the ones nothing reached.
   - `tests/float_files.rs`: float files compared within the tolerance.
   - `tests/audit2_effects.rs` and `tests/java_exports.rs` cover JVM property and static
     initialization, imported calls and static methods in additional Java declaration forms.

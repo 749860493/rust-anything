@@ -5349,8 +5349,12 @@ const COVERAGE_LISTED: usize = 20;
 fn coverage_check(crate_dir: &Path, manifest: &Manifest) -> Check {
     use crate::obligations::evidence::{exports_without_case, parse_cases};
     use crate::obligations::standing::waived_ids;
+    let reach = crate::reach::saved(crate_dir);
     let line = crate::recording::saved_coverage(crate_dir)
-        .and_then(|c| crate::recording::coverage_line(&c));
+        .and_then(|c| crate::recording::coverage_line(&c))
+        .into_iter()
+        .chain(reach.as_ref().map(crate::reach::Reach::gate_line))
+        .reduce(|covered, reached| format!("{covered}; {reached}"));
     let with_line = |text: String| match &line {
         Some(l) => format!("{l}; {text}"),
         None => text,
@@ -5410,7 +5414,8 @@ fn coverage_check(crate_dir: &Path, manifest: &Manifest) -> Check {
             "coverage",
             true,
             line.unwrap_or_else(|| "every export has a recorded case".into()),
-        );
+        )
+        .with_claims(reach.as_ref().and_then(crate::reach::Reach::claim));
     }
     let mut named: Vec<String> = missing
         .iter()
@@ -9463,6 +9468,44 @@ mod guard_tests {
         let check = coverage(&dir);
         std::fs::remove_dir_all(&repo).unwrap();
         assert!(check.passed, "{}", check.detail);
+    }
+
+    #[test]
+    fn coverage_names_the_conditions_no_recorded_call_reached() {
+        let (repo, dir) = unit_repo(
+            "gate-cov-reach",
+            &[
+                r#"{"fn":"f","args":[],"ok":1}"#,
+                r#"{"fn":"g","args":[],"ok":2}"#,
+            ],
+        );
+        let save = |unreached: serde_json::Value| {
+            let reached = 4 - unreached.as_array().unwrap().len();
+            let saved = serde_json::json!({ "reach": {
+                "outcomes": 4, "reached": reached, "unreached": unreached,
+                "never_evaluated": [], "tried": 0, "kept": 0
+            } });
+            std::fs::write(dir.join(crate::recording::RECORDED_FROM), saved.to_string()).unwrap();
+            coverage(&dir)
+        };
+        let open = save(serde_json::json!([
+            { "file": "src/a.ts", "line": 1, "column": 5, "condition": "n >\n9", "never": "true" }
+        ]));
+        let all = save(serde_json::json!([]));
+        std::fs::remove_dir_all(&repo).unwrap();
+        assert!(open.passed && all.passed);
+        assert!(
+            open.detail.contains("src/a.ts:1:5 `n > 9` was never true"),
+            "{}",
+            open.detail
+        );
+        assert_eq!(open.claims.len(), 1);
+        assert_eq!(open.claims[0].level(), crate::evidence::Level::Unknown);
+        assert_eq!(
+            open.claims[0].scope(),
+            "1 condition outcome (src/a.ts:1:5 `n > 9` was never true)"
+        );
+        assert!(all.claims.is_empty(), "{:?}", all.claims);
     }
 
     #[test]
