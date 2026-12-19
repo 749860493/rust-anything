@@ -4,6 +4,8 @@
 
 - Go files such as `api_linux.pb.go` are read as Linux-only, as the go tool does: the
   `_GOOS`/`_GOARCH` suffix is the one before the name's first dot.
+- A Go struct field tagged `json:"-,"` is bridged under the key `-`; only the tag `json:"-"` hides
+  a field.
 
 ## 6.3.0 (2026-12-18)
 
