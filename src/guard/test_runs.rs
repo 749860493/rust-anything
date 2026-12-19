@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use proc_macro2::{TokenStream, TokenTree};
+use regex::Regex;
 use serde_json::{Map, Value};
 use syn::visit::{self, Visit};
 use syn::{Attribute, Expr, Item, Meta, Stmt};
@@ -80,8 +81,12 @@ impl TestRuns {
                 let runs = out.tests.entry(name).or_default();
                 runs.add(always && file.compiled);
             }
-            out.asserts.always += file.asserts.always;
-            out.asserts.maybe += file.asserts.maybe;
+            if file.compiled {
+                out.asserts.always += file.asserts.always;
+                out.asserts.maybe += file.asserts.maybe;
+            } else {
+                out.asserts.maybe += file.asserts.always + file.asserts.maybe;
+            }
         }
         out
     }
@@ -193,10 +198,11 @@ struct File {
 impl File {
     fn read(path: &Path) -> Option<Self> {
         let text = std::fs::read_to_string(path).ok()?;
-        let parsed = syn::parse_file(&text).ok()?;
+        let Ok(parsed) = syn::parse_file(&text) else {
+            return Self::unparsed(&text);
+        };
         let mut scan = Scan {
             always: always(&parsed.attrs),
-            checks: true,
             in_function: false,
             inside: PathBuf::new(),
             file: File {
@@ -209,17 +215,49 @@ impl File {
         scan.visit_file(&parsed);
         Some(scan.file)
     }
+
+    fn unparsed(text: &str) -> Option<Self> {
+        let test = Regex::new(r"#\[\s*(?:\w+::)*test\b[^{]*?\bfn\s+(\w+)").ok()?;
+        let assertion = Regex::new(r"\b(?:debug_)?assert(?:_\w+)?!").ok()?;
+        Some(Self {
+            compiled: false,
+            tests: test
+                .captures_iter(text)
+                .map(|found| (found[1].to_string(), false))
+                .collect(),
+            asserts: Runs {
+                always: 0,
+                maybe: assertion.find_iter(text).count(),
+            },
+            modules: Vec::new(),
+        })
+    }
 }
 
 struct Scan {
     always: bool,
-    checks: bool,
     in_function: bool,
     inside: PathBuf,
     file: File,
 }
 
 impl Scan {
+    fn function(&mut self, attributes: &[Attribute], name: &syn::Ident, body: impl Fn(&mut Self)) {
+        let outer = (self.always, self.in_function);
+        self.always &= always(attributes);
+        let is_test = attributes.iter().any(|attr| {
+            let last = attr.path().segments.last();
+            last.is_some_and(|last| last.ident == "test")
+        });
+        if is_test {
+            let runs = self.always && !self.in_function;
+            self.file.tests.push((name.to_string(), runs));
+        }
+        self.in_function = true;
+        body(self);
+        (self.always, self.in_function) = outer;
+    }
+
     fn tokens(&mut self, tokens: TokenStream) {
         let tokens: Vec<_> = tokens.into_iter().collect();
         for (i, token) in tokens.iter().enumerate() {
@@ -249,9 +287,17 @@ impl Scan {
 }
 
 impl<'ast> Visit<'ast> for Scan {
+    fn visit_item(&mut self, item: &'ast Item) {
+        let outer = (self.always, self.in_function);
+        self.always &= always(item_attributes(item));
+        self.in_function |= !matches!(item, Item::Fn(_) | Item::Macro(_) | Item::Mod(_));
+        visit::visit_item(self, item);
+        (self.always, self.in_function) = outer;
+    }
+
     fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
         let outer = self.always;
-        self.always &= always(&module.attrs) && !self.in_function;
+        self.always &= always(&module.attrs);
         let path = module.attrs.iter().find_map(|attr| match &attr.meta {
             Meta::NameValue(pair) if pair.path.is_ident("path") => match &pair.value {
                 Expr::Lit(syn::ExprLit {
@@ -275,39 +321,41 @@ impl<'ast> Visit<'ast> for Scan {
                 inside: self.inside.clone(),
                 name: name.to_string(),
                 path,
-                always: self.always,
+                always: self.always && !self.in_function,
             });
         }
         self.always = outer;
     }
 
     fn visit_item_fn(&mut self, function: &'ast syn::ItemFn) {
-        let is_test = function.attrs.iter().any(|attr| {
-            let last = attr.path().segments.last();
-            last.is_some_and(|last| last.ident == "test")
+        self.function(&function.attrs, &function.sig.ident, |scan| {
+            visit::visit_item_fn(scan, function);
         });
-        if is_test {
-            let runs = self.always && !self.in_function && always(&function.attrs);
-            let name = function.sig.ident.to_string();
-            self.file.tests.push((name, runs));
-        }
-        let outer = (self.in_function, self.checks);
-        (self.in_function, self.checks) = (true, true);
-        visit::visit_item_fn(self, function);
-        (self.in_function, self.checks) = outer;
+    }
+
+    fn visit_impl_item_fn(&mut self, function: &'ast syn::ImplItemFn) {
+        self.function(&function.attrs, &function.sig.ident, |scan| {
+            visit::visit_impl_item_fn(scan, function);
+        });
+    }
+
+    fn visit_trait_item_fn(&mut self, function: &'ast syn::TraitItemFn) {
+        self.function(&function.attrs, &function.sig.ident, |scan| {
+            visit::visit_trait_item_fn(scan, function);
+        });
     }
 
     fn visit_stmt(&mut self, statement: &'ast Stmt) {
-        let outer = self.checks;
-        self.checks &= always(attributes(statement));
+        let outer = self.always;
+        self.always &= always(attributes(statement));
         visit::visit_stmt(self, statement);
-        self.checks = outer;
+        self.always = outer;
     }
 
     fn visit_macro(&mut self, call: &'ast syn::Macro) {
         let name = call.path.segments.last().map(|s| s.ident.to_string());
         if name.is_some_and(|name| is_assertion(&name)) {
-            self.file.asserts.add(self.checks);
+            self.file.asserts.add(self.always);
         } else {
             self.tokens(call.tokens.clone());
         }
@@ -323,7 +371,6 @@ fn attributes(statement: &Stmt) -> &[Attribute] {
     match statement {
         Stmt::Local(local) => &local.attrs,
         Stmt::Macro(call) => &call.attrs,
-        Stmt::Item(Item::Macro(call)) => &call.attrs,
         Stmt::Expr(expression, _) => match expression {
             Expr::Block(e) => &e.attrs,
             Expr::Call(e) => &e.attrs,
@@ -338,6 +385,17 @@ fn attributes(statement: &Stmt) -> &[Attribute] {
             _ => &[],
         },
         Stmt::Item(_) => &[],
+    }
+}
+
+fn item_attributes(item: &Item) -> &[Attribute] {
+    match item {
+        Item::Const(item) => &item.attrs,
+        Item::Impl(item) => &item.attrs,
+        Item::Macro(item) => &item.attrs,
+        Item::Static(item) => &item.attrs,
+        Item::Trait(item) => &item.attrs,
+        _ => &[],
     }
 }
 
@@ -361,7 +419,7 @@ fn keeps(attribute: &str, tokens: TokenStream) -> bool {
     };
     holds(condition) == Some(false)
         || added.iter().all(|part| match part.as_slice() {
-            [TokenTree::Ident(name), ..] if name == "ignore" => false,
+            [TokenTree::Ident(name), ..] if name == "ignore" || name == "path" => false,
             [TokenTree::Ident(name), TokenTree::Group(inner)]
                 if name == "cfg" || name == "cfg_attr" =>
             {

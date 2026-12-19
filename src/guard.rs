@@ -205,12 +205,17 @@ fn is_proof(name: &str) -> bool {
     name.to_ascii_lowercase().contains("proof")
 }
 
+fn is_source(name: &str) -> bool {
+    name.ends_with(".rs") || name.ends_with("Cargo.toml") || name.ends_with("Cargo.lock")
+}
+
 fn anneal_files(dir: &Path) -> Result<BTreeMap<String, String>> {
     let mut out = BTreeMap::new();
     let Some(request) = read_text(&dir.join(anneal::REQUEST))? else {
         return Ok(out);
     };
     let mut names = request_files(request.as_bytes());
+    names.retain(|name| name.starts_with("anneal/") || !is_source(name));
     let in_folder = |name: &String| format!("{ANNEAL_DIR}/{name}");
     names.extend(names.iter().map(in_folder).collect::<Vec<_>>());
     let mut folders = vec![ANNEAL_DIR.to_string()];
@@ -1669,7 +1674,7 @@ mod tests {
         })
     }
 
-    const REQUEST: &str = "{\"functions\": [\"f\", \"g\"], \"spec\": [\"anneal/Spec.lean\", \"spec/Extra.lean\"], \"proof\": \"anneal/Proof.lean\"}\n";
+    const REQUEST: &str = "{\"functions\": [\"f\", \"g\"], \"source\": \"src/port.rs\", \"spec\": [\"anneal/Spec.lean\", \"spec/Extra.lean\"], \"proof\": \"anneal/Proof.lean\"}\n";
 
     fn recorded_from(edit: impl Fn(&mut Value)) -> String {
         let mut saved = json!({
@@ -1774,6 +1779,11 @@ mod tests {
             (("src/port.rs", format!("#![cfg(any())]\n{PORT}")), "may leave out: 0 -> 1 (`keeps`)"),
             (("src/lib.rs", "#[cfg(any())]\nmod port;\n".into()), "may leave out: 0 -> 1 (`keeps`)"),
             (("src/lib.rs", "\n".into()), "may leave out: 0 -> 1 (`keeps`)"),
+            (("src/port.rs", format!("{}}}\n", PORT.replace("#[test]", "struct S;\n#[cfg(any())]\nimpl S {\n#[test]"))), "may leave out: 0 -> 1 (`keeps`)"),
+            (("src/port.rs", format!("{}}};\n", PORT.replace("#[test]", "const _: () = {\n#[test]"))), "may leave out: 0 -> 1 (`keeps`)"),
+            (("src/lib.rs", "#[cfg_attr(all(), path = \"other.rs\")]\nmod port;\n".into()), "may leave out: 0 -> 1 (`keeps`)"),
+            (("src/port.rs", format!("{PORT}fn (\n")), "may leave out: 0 -> 1 (`keeps`)"),
+            (("src/port.rs", PORT.replace("    assert!(f(String::new()).is_ok());", "    check();").replace("#[test]", "#[cfg(any())]\nfn check() {\n    assert!(f(String::new()).is_ok());\n}\n#[cfg(not(any()))]\nfn check() {}\n#[test]")), "assertions a plain `cargo test` may leave out: 0 -> 1"),
             (("src/port.rs", PORT.replace("    assert!", "    #[cfg(any())]\n    assert!")), "assertions a plain `cargo test` may leave out: 0 -> 1"),
             ((RECORDED_FROM, recorded_from(|r| r["dropped"] = json!(1))), "`dropped` is lower, 3 -> 1"),
             (
@@ -1847,11 +1857,12 @@ mod tests {
                 "{expected}\n{}",
                 found.detail
             );
-            assert!(
-                found.detail.starts_with("1 change since main"),
-                "{}",
-                found.detail
-            );
+            let others = found.detail.lines().filter(|line| {
+                line.starts_with("- ")
+                    && !line.contains(expected)
+                    && !line.starts_with("- assertions a plain `cargo test` may leave out")
+            });
+            assert_eq!(others.count(), 0, "{}", found.detail);
             assert!(!found.detail.contains("secret"), "{}", found.detail);
             assert!(opts.trust.reviewed.is_none());
         }
@@ -1950,6 +1961,12 @@ mod tests {
                 serde_json::to_string_pretty(&request).unwrap()
             }),
             ("anneal/Proof.lean", "by rfl\n".into()),
+            (
+                "src/port.rs",
+                format!(
+                    "{PORT}struct S;\nimpl S {{\n    fn check() {{\n        assert!(true);\n    }}\n}}\n"
+                ),
+            ),
             ("anneal/build.log", "x".into()),
         ] {
             let before = std::fs::read_to_string(repo.dir().join(file)).ok();
