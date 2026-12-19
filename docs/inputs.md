@@ -93,6 +93,9 @@ not reached by any recorded input, so no port is compared there (add an input wi
   src/half.ts:2:16 `n < 2` was never true
 ```
 
+In `reach`, `unreached` lists the conditions that went one way only and the branches that never
+ran, and `never_evaluated` the conditions no recorded input got to at all.
+
 Some of these can never happen (a check for a wrong type, for example). The tool cannot tell, so it
 names them. Reaching every outcome is not a proof either. A port can still be wrong when two
 outcomes come together (the search looks for each one alone), for one value among those that take

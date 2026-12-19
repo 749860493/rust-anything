@@ -32,7 +32,7 @@ Done means `gate` passes. It checks:
 - `known failures`: a case listed in `known-failures.txt` that now passes, or entries added since the last passing gate (until `--accept-known-failures N`). With no tests baseline, as on a fresh clone or in CI, every listed entry counts as new and the check fails closed until explicitly accepted;
 - `budgets`: the performance budgets in `gate-settings.json`, checked against the last `bench` of the same port version;
 - `stdlib copies`: hand-written copies of standard-library routines the original calls, listed as notes, or failing with `"block_stdlib_copies": true` in `gate-settings.json`;
-- a recorded case for every export, or a waiver ([coverage](/docs/concepts/coverage)); the line count next to it is information only;
+- a recorded case for every export, or a waiver ([coverage](/docs/concepts/coverage)); the line count next to it is information only. For TS/JS and Python the line also names conditions of the original that [no recorded input reached](/docs/concepts/record#what-no-input-reached). A waiver holds for the code it was made on: when the function changes, the item opens again;
 - `lifted`: after [`app lift`](/docs/whole-apps/lift) the unit has no bindings, so `build`, `api` and `behavior` do not run and gate lists what it ran instead. `app replay` checks the behavior. The check fails while `rust/app` can still hand cases to the original;
 - `lockfile` and `advisories` (warnings only): reported in gate output without failing the gate.
 

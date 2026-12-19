@@ -16,7 +16,8 @@ A recording is meant to be committed, so it keeps whatever your inputs hold. `re
 `app record` warn when the inputs you supplied (`--inputs`, `--from-tests`, a shadow journal) hold
 what looks like an email address, a card number, a private key or an access key. The warning says
 which kinds and in how many cases, never the value, and `--json` and MCP give the same under
-`personal_data`. Addresses at `example.com` and the other reserved domains do not count, and a card
+`personal_data`, as a number of cases per kind (`email_address`, `card_number`, `private_key`,
+`access_key`). Addresses at `example.com` and the other reserved domains do not count, and a card
 number must have a valid check digit. `app record` also keeps such a value out of a case's file
 name. No warning does not mean that the recording is free of personal data: names, phone numbers,
 addresses, ids, other key formats and what the original answered are not looked at. Read your
