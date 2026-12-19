@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `analyze --whole-app` finds a Ruby script guarded by `$0 == __FILE__` or `$PROGRAM_NAME ==
+  __FILE__`, in either order.
+
 ## 6.3.0 (2026-12-18)
 
 6.2.0 was tagged but never published, so this release also ships everything listed under 6.2.0.

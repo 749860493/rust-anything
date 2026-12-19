@@ -102,7 +102,9 @@ fn main_pattern(lang: Lang) -> Option<&'static str> {
         Lang::Python => return None,
         Lang::Go => r"^func\s+main\s*\(\s*\)",
         Lang::C => r"\bint\s+main\s*\(",
-        Lang::Ruby => r"^#!.*\bruby\b|\bARGV\b|__FILE__\s*==\s*\$0",
+        Lang::Ruby => {
+            r"^#!.*\bruby\b|\bARGV\b|__FILE__\s*==\s*\$(?:0|PROGRAM_NAME)\b|\$(?:0|PROGRAM_NAME)\s*==\s*__FILE__"
+        }
         Lang::Java => r"public\s+static\s+void\s+main\s*\(",
         Lang::Kotlin => r"\bfun\s+main\s*\(",
         Lang::Php => r#"^#!.*\bphp\b|\$argv\b|PHP_SAPI\s*===?\s*['"]cli['"]"#,
@@ -1301,5 +1303,24 @@ mod tests {
         let paths: Vec<&str> = plan.entry_points.iter().map(|e| e.path.as_str()).collect();
         assert_eq!(paths, ["."], "unexpected duplicate entry points: {paths:?}");
         std::fs::remove_dir_all(&web_dir).unwrap();
+    }
+
+    #[test]
+    fn a_ruby_main_guard_is_an_entry_point_however_it_is_written() {
+        for guard in [
+            "__FILE__ == $0",
+            "$0 == __FILE__",
+            "__FILE__ == $PROGRAM_NAME",
+            "$PROGRAM_NAME == __FILE__",
+        ] {
+            let dir = repo(&[(
+                "tool.rb",
+                &format!("def double(x)\n  x * 2\nend\n\nputs double(2) if {guard}\n"),
+            )]);
+            let report = crate::analyze::analyze(&dir).unwrap();
+            let plan = whole_app(&dir, &report);
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(plan.shape, "cli", "{guard}");
+        }
     }
 }
