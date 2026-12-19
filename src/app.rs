@@ -461,6 +461,7 @@ struct Run {
     removed: Vec<PathBuf>,
     fallback: Option<bool>,
     effects: Option<Vec<u8>>,
+    dump_probes: Vec<crate::dumped::Probe>,
 }
 
 impl Run {
@@ -478,6 +479,7 @@ pub(crate) struct Normalizers {
     key_order: bool,
     float_tolerance: Option<f64>,
     float_files: BTreeMap<PathBuf, usize>,
+    dumped: BTreeSet<PathBuf>,
     unordered: BTreeMap<String, Vec<String>>,
     pub(crate) stderr: ErrorText,
     pub(crate) error_bodies: ErrorText,
@@ -524,6 +526,11 @@ impl Normalizers {
             key_order,
             float_tolerance,
             float_files,
+            dumped: config
+                .effects
+                .iter()
+                .flat_map(|e| e.dumped.iter().map(PathBuf::from))
+                .collect(),
             unordered: config.unordered.clone(),
             stderr: config.stderr,
             error_bodies: config.error_bodies,
@@ -534,6 +541,10 @@ impl Normalizers {
     /// floats of this width, never as text.
     pub(crate) fn float_file(&self, path: &Path) -> Option<usize> {
         self.float_files.get(path).copied()
+    }
+
+    pub(crate) fn dumped(&self, path: &Path) -> bool {
+        self.dumped.contains(path)
     }
 
     /// Whether the original's runs disagreed on the line order of this case's `field`.
@@ -804,6 +815,10 @@ fn run_in(
             Some((path.strip_prefix(&work).ok()?.to_path_buf(), stamp))
         })
         .collect();
+    let dumped = effects.map_or(&[][..], |e| e.dumped.as_slice());
+    let held = effects
+        .filter(|e| e.probe_dump)
+        .map(|_| crate::dumped::hold(&work, dumped));
     let log = sandbox.join("fallback.log");
     let (program, rest) = command.split_first().context("empty command")?;
     let mut cmd = Command::new(resolve_word(repo, program));
@@ -930,13 +945,27 @@ fn run_in(
         }
         files.insert(rel, redact(bytes));
     }
-    let removed = before
+    let mut removed = before
         .keys()
         .filter(|rel| !present.contains(*rel))
         .cloned()
         .collect();
     let fallback = std::fs::metadata(&log).ok().map(|m| m.len() > 0);
-    let effects = sinks.map(|s| redact(s.take(&work, repo)));
+    crate::dumped::fold(&work, dumped, &mut files, &mut removed);
+    let mut dump_probes = Vec::new();
+    let effects = match (sinks, held) {
+        (Some(sinks), Some(before)) => {
+            let after = crate::dumped::hold(&work, dumped);
+            let (mut text, dump) = sinks.take_parts(&work, repo);
+            let dump = dump.unwrap_or_default();
+            dump_probes =
+                crate::dumped::probe(&work, repo, &sinks, &files, &before, &after, &dump)?;
+            text.push_str("db\n");
+            text.push_str(&dump);
+            Some(redact(text.into_bytes()))
+        }
+        (sinks, _) => sinks.map(|s| redact(s.take(&work, repo))),
+    };
     Ok(Run {
         stdout: redact(stdout),
         stderr: redact(stderr),
@@ -945,6 +974,7 @@ fn run_in(
         removed,
         fallback,
         effects,
+        dump_probes,
     })
 }
 
@@ -2358,6 +2388,8 @@ pub struct RecordOutcome {
     pub noise: Vec<Noise>,
     /// Cases whose exit code or written files differed between the two runs.
     pub unstable: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dumped: Vec<crate::dumped::Dumped>,
     /// Every case (two or more) failed with the same exit code and the same standard error: the
     /// original most likely never ran (a missing module, a wrong path in the command). The last
     /// line of that error.
@@ -2656,7 +2688,11 @@ fn settle(norm: &Normalizers, case: &Case, one: &Run, two: &Run) -> Recorded {
     let mut written = BTreeMap::new();
     for (path, a) in &w1 {
         let b = pairs.get(path).and_then(|other| w2.get(other)).unwrap_or(a);
-        let (bytes, file_noise, file_bin) = settle_text(norm, a, b);
+        let (bytes, file_noise, file_bin) = if norm.dumped(path) {
+            (a.clone(), None, true)
+        } else {
+            settle_text(norm, a, b)
+        };
         if !file_bin && norm.crosses_lines(a, b) {
             across.push(format!("file {}", path.display()));
         }
@@ -3411,6 +3447,7 @@ fn record_locked(opts: &RecordOptions, repo: &Path) -> Result<RecordOutcome> {
     } else if let Some(c) = &existing {
         config.fresh = c.fresh.clone();
     }
+    crate::dumped::check(config.effects.as_ref(), config.http.is_some())?;
     let norm = Normalizers::new(&config)?;
     // Even a partial recording publishes its new name and unordered cases. Refresh the lifted
     // test at the same point for CLI and HTTP, before a timeout or snapshot error is returned.
@@ -3525,7 +3562,7 @@ fn record_locked(opts: &RecordOptions, repo: &Path) -> Result<RecordOutcome> {
     )?;
     let snapshot = PendingSnapshot::take(&repo, &config.fresh, staged.dir.join(FRESH_DIR))?;
     let base = snapshot.path();
-    let run_pass = || -> Result<Vec<Run>> {
+    let run_pass = |effects: Option<&crate::effects::EffectsConfig>| -> Result<Vec<Run>> {
         let run = |(_, case): &(String, Case)| {
             run_case(
                 &config.run,
@@ -3543,9 +3580,14 @@ fn record_locked(opts: &RecordOptions, repo: &Path) -> Result<RecordOutcome> {
             par_map(&planned, stack_for(0), run).into_iter().collect()
         }
     };
-    let first = run_pass()?;
+    let probing = effects.filter(|e| !e.dumped.is_empty()).map(|e| {
+        let mut probing = e.clone();
+        probing.probe_dump = true;
+        probing
+    });
+    let first = run_pass(probing.as_ref().or(effects))?;
     wait_between_passes()?;
-    let second = run_pass()?;
+    let second = run_pass(effects)?;
     let dir = staged.dir.clone();
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     let mut outcome = RecordOutcome {
@@ -3562,6 +3604,7 @@ fn record_locked(opts: &RecordOptions, repo: &Path) -> Result<RecordOutcome> {
         noisy: Vec::new(),
         noise: Vec::new(),
         unstable: Vec::new(),
+        dumped: Vec::new(),
         same_failure: None,
         fresh_missing: None,
         failed_examples: Vec::new(),
@@ -3577,6 +3620,7 @@ fn record_locked(opts: &RecordOptions, repo: &Path) -> Result<RecordOutcome> {
     };
     let mut settled = Vec::new();
     let mut literal = Vec::new();
+    let mut probes = Vec::new();
     for (((name, case), one), two) in planned.iter().zip(first).zip(second) {
         for effects in [&one.effects, &two.effects].into_iter().flatten() {
             if let Some(failure) = crate::effects::dump_failure(effects) {
@@ -3599,7 +3643,13 @@ fn record_locked(opts: &RecordOptions, repo: &Path) -> Result<RecordOutcome> {
                 .map(|field| format!("{name} ({field})")),
         );
         settled.push((name, case, rec));
+        probes.push((name.as_str(), one.dump_probes));
     }
+    let probes: Vec<_> = probes
+        .iter()
+        .map(|(name, found)| (*name, found.as_slice()))
+        .collect();
+    outcome.dumped = crate::dumped::judge(effects, &probes)?;
     ensure!(
         literal.is_empty(),
         "the original prints `[..]` or a `...` line itself in {}, and its two runs also differ there: the recording would read that text as a wildcard. Make the runs agree (`--normalize name=regex` for the part that changes) and record again",
@@ -3995,8 +4045,8 @@ fn read_files(base: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
         .collect()
 }
 
-/// The recorded cases that wrote a file whose name a normalizer matches (a file named by a
-/// time or an id). `app replay` pairs such a file by its normalized name; a comparison by
+/// The recorded cases that wrote a `--dumped` file, or one whose name a normalizer matches (a
+/// file named by a time or an id). `app replay` pairs such a file by its normalized name; a comparison by
 /// exact path, as trycmd does for the lifted `cargo test`, cannot.
 pub(crate) fn cases_with_normalized_file_names(
     repo: &Path,
@@ -4015,7 +4065,7 @@ pub(crate) fn cases_with_normalized_file_names(
         };
         let renamed = read_files(&entry.path()).keys().any(|path| {
             let written = path.to_string_lossy();
-            norm.apply(&written) != written
+            norm.dumped(path) || norm.apply(&written) != written
         });
         if renamed {
             cases.push(case.to_string());
@@ -4893,6 +4943,8 @@ pub struct ReplayOutcome {
     /// The distinct differences among the failing cases, most cases first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<crate::mismatch::Group>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dumped: Vec<String>,
 }
 
 impl ReplayOutcome {
@@ -5060,6 +5112,7 @@ fn check(
                     Problem::new(field, "not written\n")
                         .at(crate::mismatch::At::new("not written")),
                 ),
+                Some(_) if norm.dumped(&path) => {}
                 Some(actual) => {
                     let unordered = norm.unordered(&spec.name, &field);
                     let width = norm.float_file(&path);
@@ -5222,6 +5275,9 @@ fn report_body(outcome: &ReplayOutcome) -> String {
         out += &format!("Skipped: {}\n\n", outcome.skipped);
     }
     out += &format!("{}\n\n", outcome.fallback_summary());
+    if let Some(line) = crate::dumped::replay_line(&outcome.dumped) {
+        out += &format!("{line}\n\n");
+    }
     if outcome.failures.is_empty() {
         out += if outcome.selection.is_some() {
             "All selected comparisons match.\n"
@@ -5499,6 +5555,7 @@ fn replay_cases(opts: &ReplayOptions) -> Result<ReplayOutcome> {
         "--timeout must be at least 1 second (saved timeout_secs in {CONFIG_FILE} is 0; pass --timeout 1 or higher)"
     );
     let timeout = Duration::from_secs(timeout_secs);
+    crate::dumped::check(config.effects.as_ref(), config.http.is_some())?;
     ensure!(
         opts.port.is_none() || config.http.is_some(),
         "--port is for server recordings (`app record --http`), but the recording in {} is a CLI's",
@@ -5626,6 +5683,7 @@ fn replay_cases(opts: &ReplayOptions) -> Result<ReplayOutcome> {
         fallback: None,
         report: dir.join(REPORT_FILE),
         groups: Vec::new(),
+        dumped: effects.map(|e| e.dumped.clone()).unwrap_or_default(),
     };
     let mut reports = FallbackReports::default();
     for (spec, result) in specs.iter().zip(results) {
@@ -6283,6 +6341,7 @@ mod tests {
             noisy: Vec::new(),
             noise: Vec::new(),
             unstable: Vec::new(),
+            dumped: Vec::new(),
             same_failure: None,
             fresh_missing: None,
             failed_examples: Vec::new(),
@@ -6512,6 +6571,7 @@ mod tests {
             fallback: None,
             report: PathBuf::new(),
             groups: Vec::new(),
+            dumped: Vec::new(),
         };
         let text = report_markdown(&outcome);
         assert!(text.contains("\nArguments: `` 'a`b c' ``\n"), "{text}");
@@ -7241,8 +7301,17 @@ mod tests {
             std::fs::write(path, text).unwrap();
         }
         let found = cases_with_normalized_file_names(&repo, &config).unwrap();
+        let dumping = Config {
+            effects: Some(crate::effects::EffectsConfig {
+                dumped: vec!["result.txt".into()],
+                ..Default::default()
+            }),
+            ..Config::new("app")
+        };
+        let dumped = cases_with_normalized_file_names(&repo, &dumping).unwrap();
         std::fs::remove_dir_all(&repo).unwrap();
         assert_eq!(found, ["named", "plain"]);
+        assert_eq!(dumped, ["plain"]);
         config.normalize.push("nope".into());
         assert!(Normalizers::new(&config).is_err());
     }
@@ -7408,6 +7477,7 @@ mod tests {
             removed: Vec::new(),
             fallback: None,
             effects: None,
+            dump_probes: Vec::new(),
         };
         let case = Case::new(Vec::new());
         let text = run(b"id=abc\nnext x\n");
@@ -7449,6 +7519,7 @@ mod tests {
             noisy: Vec::new(),
             noise: Vec::new(),
             unstable: Vec::new(),
+            dumped: Vec::new(),
             same_failure: None,
             fresh_missing: None,
             failed_examples: Vec::new(),
@@ -8073,6 +8144,7 @@ mod tests {
             fallback: None,
             report: PathBuf::from("r.md"),
             groups: Vec::new(),
+            dumped: Vec::new(),
         };
         let cli = outcome(vec![
             failure("stderr", Some("error message; exit code 2 matches")),

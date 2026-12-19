@@ -102,6 +102,7 @@ container. While you work, and when a port you are making needs a fix in rust-an
     servers.
   - `tests/app_fresh.rs`: `app record --fresh`, where each case starts from a snapshot of a project
     folder.
+  - `tests/app_dumped.rs`: `app record --dumped`, a SQLite file compared by its contents.
   - `tests/app_recording.rs`: what `app record` notices: a clock in whole seconds, state shared
     between cases, and files it could not open because `--fresh` was not given.
   - `tests/app_stale.rs`: re-recording replaces the case set; a hand-written case is kept and

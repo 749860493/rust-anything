@@ -1322,6 +1322,16 @@ enum AppCmd {
         /// with the effects.
         #[arg(long, value_name = "COMMAND")]
         db_dump: Option<String>,
+        /// CLIs: a SQLite file the cases write, compared by its contents (what `--db-dump` prints)
+        /// instead of its bytes, which differ between SQLite versions for the same rows. Needs
+        /// `--db-dump`, and is refused when that command does not show what the cases changed in
+        /// the file. The path is relative to the folder the case runs in. Repeatable; saved with
+        /// the cases.
+        #[arg(long, value_name = "PATH", conflicts_with = "no_dumped")]
+        dumped: Vec<String>,
+        /// Clear the saved `--dumped` files, so they are compared byte for byte again.
+        #[arg(long, conflicts_with = "dumped")]
+        no_dumped: bool,
         /// Run the original with no network, the repository read-only and a CPU limit and, on Linux only, a memory limit,
         /// as `record --sandbox` does. On macOS loopback stays open for `--http` and the effect
         /// sinks; on Linux (bubblewrap) they do not combine with it.
@@ -1603,6 +1613,9 @@ fn say_replay(replay: &app::ReplayOutcome) {
         say!("{selection} (--case).");
     }
     say!("{}", replay.fallback_summary());
+    if let Some(line) = rust_anything::dumped::replay_line(&replay.dumped) {
+        say!("{line}");
+    }
     say_groups(&replay.groups, replay.failures.len());
     for line in app::error_text_lines(replay) {
         say!("{line}");
@@ -3976,6 +3989,8 @@ fn run_app(command: AppCmd) -> Result<ExitCode> {
             effect_response,
             db_reset,
             db_dump,
+            dumped,
+            no_dumped,
             sandbox,
             json,
             run,
@@ -3990,6 +4005,10 @@ fn run_app(command: AppCmd) -> Result<ExitCode> {
                 &repo,
                 db_reset.as_deref(),
                 db_dump.as_deref(),
+            )?;
+            let effects = rust_anything::effects::EffectsConfig::with_dumped(
+                effects,
+                (no_dumped || !dumped.is_empty()).then_some(&dumped),
             )?;
             let mut outcome = app::record(&app::RecordOptions {
                 repo: &repo,
@@ -4117,6 +4136,9 @@ fn run_app(command: AppCmd) -> Result<ExitCode> {
                     "Unstable (exit code or files differed between runs; check them): {}",
                     outcome.unstable.join(", ")
                 );
+            }
+            for line in outcome.dumped.iter().flat_map(|d| d.lines()) {
+                say!("{line}");
             }
             if !outcome.timed_out.is_empty() {
                 say!("Timed out, not recorded: {}", outcome.timed_out.join(", "));
