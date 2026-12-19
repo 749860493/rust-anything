@@ -73,6 +73,11 @@
 - The crate table names `mysql_async` and `sqlx` for the MySQL drivers of Python, Go, Java and
   Ruby.
 
+- `analyze --whole-app` finds a Java `main` with its modifiers in any order (`static public void
+  main`).
+- Swift packages declared by registry id (`.package(id: "scope.name", ...)`) are listed as
+  dependencies.
+
 ## 6.3.0 (2026-12-18)
 
 6.2.0 was tagged but never published, so this release also ships everything listed under 6.2.0.
