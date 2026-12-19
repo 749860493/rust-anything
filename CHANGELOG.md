@@ -72,31 +72,40 @@
 - `psycopg2-binary` is recognised as `psycopg2`.
 - The crate table names `mysql_async` and `sqlx` for the MySQL drivers of Python, Go, Java and
   Ruby.
-
 - `analyze --whole-app` finds a Java `main` with its modifiers in any order (`static public void
   main`).
 - Swift packages declared by registry id (`.package(id: "scope.name", ...)`) are listed as
   dependencies.
-
 - `analyze --whole-app` names the target of a Poetry script written as a table (`reference` or
   `callable`).
 - A `requirements.txt` whose last line ends in a backslash keeps that requirement.
 - `install_requires = file: requirements.txt` in a `setup.cfg` is followed.
 - A Python `Literal` whose string holds a bracket (`Literal["["] | None`) gets its type.
-
 - `analyze --whole-app` finds a Ruby script guarded by `$0 == __FILE__` or `$PROGRAM_NAME ==
   __FILE__`, in either order.
 - `analyze --whole-app` places gemspec `executables` in the gem's `bindir`, `bin` by default,
   instead of always `exe`.
 - Gemspec `executables` written with `.freeze` keep their names.
 - Gemspec `executables` are read from `%w{}`, `%w<>` and `%w||` lists too.
-
 - Two `.csproj` files in one folder both count: the second one's dependencies were dropped.
 - A `>` inside an attribute of a `PackageReference` no longer hides the attributes after it.
 - `analyze --whole-app` reads an `<OutputType>` that has a `Condition`.
 - `analyze --whole-app` no longer calls a `Microsoft.NET.Sdk.WebAssembly` project a server.
 - `analyze --whole-app` lists a .NET worker service (`Microsoft.NET.Sdk.Worker`) as an entry
   point.
+- The SMTP effects sink decodes RFC 2047 encoded words in linear time. A header with many `=?`
+  and no `?=` after them took time quadratic in its length (78 s for 390 KB in a debug build).
+- Java typed JNI bridges report an `int`, `short` or `byte` result that does not fit the Java
+  type instead of truncating it, so a port that skips Java's integer wrap now fails diff.
+- A port of an HTTP app that repeats a `Content-Type` parameter with different values no longer matches an original that sends one of them. The same bytes on both sides still match.
+- `package` refuses to write or delete through a symlink inside its output folder.
+- The SMTP effects sink answers `552` to a message over 16 MiB instead of holding it whole.
+- `app serve`, `shadow` and the other HTTP servers check a request's length and framing before they answer `100 Continue`.
+- JSON and TOML files that start with a UTF-8 byte order mark are read: `Cargo.toml`, `pyproject.toml`, `rust-anything.json`, case files, saved results and the agent's MCP settings.
+- More calls count as clock or random reads: `Calendar.getInstance()` in Java and Kotlin, `tempfile` names and `os.getrandom` in Python, and `rand`, `random`, `gettimeofday`, `clock_gettime` and `.shuffle()` in Swift.
+- The batch check stops with an error when `src/port.rs` cannot be read. It used to skip the check.
+- The Go driver builds for a module whose `go` line is older than 1.18.
+- `analyze` no longer reports a command line for a `package.json` with an empty `bin`.
 
 ## 6.3.0 (2026-12-18)
 
@@ -115,8 +124,6 @@
   `record --from-tests` now captures Go test suites too: `go test` builds copies of the unit's
   files through `-overlay` in `GOFLAGS`, and the repository's files are not changed. Java stays
   generated-only.
-- The SMTP effects sink decodes RFC 2047 encoded words in linear time. A header with many `=?`
-  and no `?=` after them took time quadratic in its length (78 s for 390 KB in a debug build).
 - Python `Literal` type hints no longer split a quoted string value at a comma inside it (`Literal["a,b", "c"]`).
 - A `#` comment inside a Python `Literal` written over several lines is no longer read as one of its values.
 - The HTTP effects sink answers `413` for a `Content-Length` over `MAX_BODY` instead of recording a truncated body.
@@ -150,8 +157,6 @@
   case where the original raised it. The bindings import only modules the original itself imports.
 
 Thanks to everyone whose pull requests are in this release: @brixtonpham (#2527, #2528, #2530, #2588, #2598, #2599, #2612, #2613, #2614, #2615), @tannn86 (#2567, #2568, #2569, #2570, #2571, #2572, #2574, #2575), @verusferro (#2532, #2533, #2534, #2535, #2564, #2565, #2566), @leninworld (#2537, #2605, #2606, #2618, #2622), @XiaoBinGan (#2529, #2619, #2620, #2623), @Jackzigen (#2591, #2592, #2593), @tridev-tej (#2604, #2608, #2610), @remedialchaos (#2531, #2589), @ducnt3 (#2595), @ege-arhan (#2611), @josbiz (#2590) and @quatrecentdouze (#2602).
-- Java typed JNI bridges report an `int`, `short` or `byte` result that does not fit the Java
-  type instead of truncating it, so a port that skips Java's integer wrap now fails diff.
 
 ## 6.2.0 (2026-12-16)
 
