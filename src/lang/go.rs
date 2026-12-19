@@ -1207,10 +1207,13 @@ fn nested_go_to_ts(t: &str, structs: &Structs) -> Result<String, String> {
         if let Some(close) = close {
             let (key, value) = (&rest[..close], &rest[close + 1..]);
             let key = key.trim();
-            let string_key = key == "string"
-                || structs
-                    .get(key)
-                    .is_some_and(|mapped| mapped.as_deref() == Ok("string"));
+            let named_string_key = structs
+                .get(key)
+                .is_some_and(|mapped| mapped.as_deref() == Ok("string"));
+            if named_string_key && !key.starts_with(char::is_uppercase) {
+                return Err(format!("uses the unexported type `{key}`"));
+            }
+            let string_key = key == "string" || named_string_key;
             if !string_key {
                 return Err(format!("`{t}`: JSON object keys are strings"));
             }
@@ -4774,6 +4777,33 @@ func Local(xs Rows) int { n := 0; for _, row := range xs { n += row[0] }; row :=
         assert_eq!(scores.blocker, None, "{scores:?}");
         assert_eq!(scores.params[0].ts_type, "Record<string, int>");
         assert_eq!(scores.returns, "Record<string, int>");
+    }
+
+    #[test]
+    fn a_map_with_an_unexported_defined_string_key_stays_in_go() {
+        let source = "package rows\n\n\
+                      type userID string\n\n\
+                      func Scores(values map[userID]int) map[userID]int { return values }\n";
+        let out = exports("rows.go", source);
+        let scores = out.iter().find(|f| f.name == "Scores").unwrap();
+        assert_eq!(
+            scores.blocker.as_deref(),
+            Some("uses the unexported type `userID`")
+        );
+    }
+
+    #[test]
+    fn a_map_with_a_custom_text_codec_key_stays_in_go() {
+        let source = "package rows\n\n\
+                      type EncodedID string\n\n\
+                      func (*EncodedID) UnmarshalText(text []byte) error { return nil }\n\n\
+                      func Scores(values map[EncodedID]int) map[EncodedID]int { return values }\n";
+        let out = exports("rows.go", source);
+        let scores = out.iter().find(|f| f.name == "Scores").unwrap();
+        assert_eq!(
+            scores.blocker.as_deref(),
+            Some("`map[EncodedID]int`: JSON object keys are strings")
+        );
     }
 
     #[test]
