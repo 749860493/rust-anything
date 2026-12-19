@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `analyze --whole-app` names the target of a Poetry script written as a table (`reference` or
+  `callable`).
+
 ## 6.3.0 (2026-12-18)
 
 6.2.0 was tagged but never published, so this release also ships everything listed under 6.2.0.
