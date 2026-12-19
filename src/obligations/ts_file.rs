@@ -141,11 +141,16 @@ fn read_file(path: &str, source: &str) -> FileFacts {
         .body
         .iter()
         .filter_map(|s| match s {
-            Statement::ExpressionStatement(e) => {
-                Some((e.expression.span().start, e.expression.span().end))
-            }
+            Statement::ExpressionStatement(e) => Some(&e.expression),
             _ => None,
         })
+        .flat_map(|e| {
+            std::iter::successors(Some(e), |e| match e {
+                Expression::AssignmentExpression(a) => Some(&a.right),
+                _ => None,
+            })
+        })
+        .map(|e| (e.span().start, e.span().end))
         .collect();
     let local_classes: HashSet<String> = module
         .locals
@@ -635,6 +640,12 @@ fn is_function(e: &Expression) -> bool {
     )
 }
 
+fn assigns_module_exports(e: &Expression) -> bool {
+    matches!(e, Expression::AssignmentExpression(a)
+        if matches!(&a.left, AssignmentTarget::StaticMemberExpression(m) if is_module_exports(m))
+            || assigns_module_exports(&a.right))
+}
+
 /// The static start of a computed specifier is a relative path (`./${name}`, `'./' + x`).
 fn relative_head(e: &Expression) -> bool {
     let relative = |s: &str| s.starts_with("./") || s.starts_with("../");
@@ -892,6 +903,11 @@ impl<'a> Visit<'a> for Walk<'_> {
                         _ => self.unresolve(offset, "a computed key on `exports`"),
                     }
                 }
+            }
+            AssignmentTarget::AssignmentTargetIdentifier(id)
+                if id.name == "exports" && assigns_module_exports(&it.right) =>
+            {
+                self.handled.insert(id.span.start);
             }
             // A variable or a pattern: not a property of `exports`. An `exports` that appears
             // there otherwise is picked up by `visit_identifier_reference`.

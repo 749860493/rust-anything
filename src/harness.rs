@@ -1665,7 +1665,7 @@ fn record_node(
     std::fs::write(
         &script,
         format!(
-            "{CODEC_JS}\n{ERROR_JS}\n{POST_JS}\n{SNAPSHOT_JS}\n{}\n{RECORD_JS}",
+            "{CODEC_JS}\n{ERROR_JS}\n{POST_JS}\n{SNAPSHOT_JS}\n{EXPORTED_JS}\n{}\n{RECORD_JS}",
             crate::pin::PIN_JS
         ),
     )?;
@@ -2828,7 +2828,10 @@ fn run_bench_js(
         BENCH_JS
     };
     let input = include_str!("harness/bench_input.mjs");
-    std::fs::write(&script, format!("{CODEC_JS}\n{input}\n{driver}"))?;
+    std::fs::write(
+        &script,
+        format!("{CODEC_JS}\n{EXPORTED_JS}\n{input}\n{driver}"),
+    )?;
     let out = work.join(format!("{stem}.json"));
     // A run that ends early must not leave the previous timings to be read as its own.
     clear_bench_timings(&out)?;
@@ -3719,7 +3722,7 @@ fn run_diff_driver(
     std::fs::write(
         &script,
         format!(
-            "{CODEC_JS}\n{ERROR_JS}\n{POST_JS}\n{}\n{DIFF_JS}",
+            "{CODEC_JS}\n{ERROR_JS}\n{POST_JS}\n{EXPORTED_JS}\n{}\n{DIFF_JS}",
             crate::pin::PIN_JS
         ),
     )?;
@@ -6243,6 +6246,13 @@ const changedArgs = (before, args) => {
 }
 "#;
 
+const EXPORTED_JS: &str = r#"
+const exported = (mod, name) => {
+  const whole = mod.default
+  return name === 'default' && whole !== null && typeof whole === 'object' ? whole.default : mod[name] ?? whole?.[name]
+}
+"#;
+
 const SNAPSHOT_JS: &str = r#"
 const withoutAccessors = (v, stack = []) => {
   if (v === null || typeof v !== 'object') return v
@@ -6331,7 +6341,7 @@ for (const [index, c] of inputs.entries()) {
     modules.set(c.module, mod)
   }
   if (c.class) {
-    const Class = mod[c.class] ?? mod.default?.[c.class]
+    const Class = exported(mod, c.class)
     if (typeof Class !== 'function') {
       console.error(`${c.class} is not a class exported by ${c.module}`)
       process.exit(2)
@@ -6342,7 +6352,7 @@ for (const [index, c] of inputs.entries()) {
     lines.push(JSON.stringify({ class: c.class, ctor: c.ctor, calls: c.calls, results: run.results, ...(run.state !== undefined ? { state: run.state } : {}) }))
     continue
   }
-  const fn = mod[c.fn] ?? mod.default?.[c.fn]
+  const fn = exported(mod, c.fn)
   if (typeof fn !== 'function') {
     console.error(`${c.fn} is not a function exported by ${c.module}`)
     process.exit(2)
@@ -6365,7 +6375,7 @@ const BENCH_JS: &str = r#"
 const { functions: modules, classes: classModules, asyncFunctions } = config
 const baseline = nativePath === null
 const loaded = baseline ? {} : await import(pathToFileURL(nativePath).href)
-const native = { ...(loaded.default && typeof loaded.default === 'object' ? loaded.default : {}), ...loaded }
+const native = { ...(loaded.default ?? {}), ...loaded, default: exported(loaded, 'default') }
 const counting = process.env.RUST_ANYTHING_BENCH_COUNTS === '1'
 const RealDate = globalThis.Date
 const countCalls = async (fn, argsList, isAsync) => {
@@ -6452,7 +6462,7 @@ const timeAsync = async (fn, argsList) => {
 }
 const rows = []
 for (const [name, argsList] of byFn) {
-  const original = (await import(pathToFileURL(modules[name]).href))[name]
+  const original = exported(await import(pathToFileURL(modules[name]).href), name)
   const rust = native[name]
   if (typeof original !== 'function' || (!baseline && typeof rust !== 'function')) continue
   const isAsync = asyncFunctions.includes(name)
@@ -6478,7 +6488,7 @@ const play = (Class, list) => () => {
   }
 }
 for (const [name, list] of scenarios) {
-  const original = (await import(pathToFileURL(classModules[name]).href))[name]
+  const original = exported(await import(pathToFileURL(classModules[name]).href), name)
   const rust = native[name]
   if (typeof original !== 'function' || (!baseline && typeof rust !== 'function')) continue
   const timeAll = (fn) => {
@@ -6530,7 +6540,7 @@ const readInput = () => {
 // Consume the checked input before any port initialization runs.
 const { result_key: resultKey, module: modulePath, out_path: outPath, key_order: keyOrder, error_text: errorText, cases } = readInput()
 const loaded = await import(pathToFileURL(modulePath).href)
-const mod = { ...(loaded.default && typeof loaded.default === 'object' ? loaded.default : {}), ...loaded }
+const mod = { ...(loaded.default ?? {}), ...loaded, default: exported(loaded, 'default') }
 const summary = { total: cases.length, passed: 0, failed: 0, missing: [], mismatches: [], untyped_errors: 0, legacy_cases: 0 }
 const scenario = async (Class, c) => {
   const results = []
@@ -6705,6 +6715,7 @@ mod tests {
             super::CODEC_JS,
             super::ERROR_JS,
             super::POST_JS,
+            super::EXPORTED_JS,
             crate::pin::PIN_JS,
             super::DIFF_JS,
         ];
