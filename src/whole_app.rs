@@ -263,6 +263,14 @@ fn manifest_entries(root: &Path, lang: Lang) -> Vec<EntryPoint> {
                     name: Some(name),
                     evidence: format!("`{project}` uses the web SDK"),
                 });
+            } else if uses_sdk(&text, "Worker") {
+                // The SDK sets `OutputType` to `Exe`, so the project file does not say it.
+                out.push(EntryPoint {
+                    kind: "cli",
+                    path: dir,
+                    name: Some(name),
+                    evidence: format!("`{project}` uses the worker SDK"),
+                });
             } else if output_type_is_exe(&text) {
                 out.push(EntryPoint {
                     kind: "cli",
@@ -1347,5 +1355,17 @@ mod tests {
         ] {
             assert_eq!(kinds(web), ["server"], "{web}");
         }
+    }
+
+    #[test]
+    fn a_worker_service_is_an_entry_point() {
+        let dir = repo(&[(
+            "src/Jobs/Jobs.csproj",
+            r#"<Project Sdk="Microsoft.NET.Sdk.Worker"></Project>"#,
+        )]);
+        let found = manifest_entries(&dir, Lang::Csharp);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!((found[0].kind, found[0].path.as_str()), ("cli", "src/Jobs"));
     }
 }

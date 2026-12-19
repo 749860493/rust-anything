@@ -6,6 +6,8 @@
 - A `>` inside an attribute of a `PackageReference` no longer hides the attributes after it.
 - `analyze --whole-app` reads an `<OutputType>` that has a `Condition`.
 - `analyze --whole-app` no longer calls a `Microsoft.NET.Sdk.WebAssembly` project a server.
+- `analyze --whole-app` lists a .NET worker service (`Microsoft.NET.Sdk.Worker`) as an entry
+  point.
 
 ## 6.3.0 (2026-12-18)
 
