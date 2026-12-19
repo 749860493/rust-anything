@@ -4,6 +4,7 @@
 
 - Two `.csproj` files in one folder both count: the second one's dependencies were dropped.
 - A `>` inside an attribute of a `PackageReference` no longer hides the attributes after it.
+- `analyze --whole-app` reads an `<OutputType>` that has a `Condition`.
 
 ## 6.3.0 (2026-12-18)
 

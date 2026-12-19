@@ -129,7 +129,8 @@ fn read(root: &Path, file: &str) -> String {
 /// Whether a .csproj (without its comments) sets `<OutputType>` to `Exe`; MSBuild reads the
 /// value without regard to case.
 fn output_type_is_exe(csproj: &str) -> bool {
-    Regex::new(r"(?i)<OutputType>\s*Exe\s*</OutputType>").is_ok_and(|re| re.is_match(csproj))
+    Regex::new(r#"(?i)<OutputType(?:\s(?:[^>"']|"[^"]*"|'[^']*')*)?>\s*Exe\s*</OutputType\s*>"#)
+        .is_ok_and(|re| re.is_match(csproj))
 }
 
 /// Entry points named by the manifests.
@@ -1301,5 +1302,26 @@ mod tests {
         let paths: Vec<&str> = plan.entry_points.iter().map(|e| e.path.as_str()).collect();
         assert_eq!(paths, ["."], "unexpected duplicate entry points: {paths:?}");
         std::fs::remove_dir_all(&web_dir).unwrap();
+    }
+
+    #[test]
+    fn a_csproj_output_type_may_have_a_condition() {
+        for (csproj, exe) in [
+            (
+                r#"<OutputType Condition="'$(TargetFramework)' == 'net8.0'">Exe</OutputType>"#,
+                true,
+            ),
+            (
+                r#"<OutputType Condition="'$(Major)' > '5'">Exe</OutputType>"#,
+                true,
+            ),
+            (
+                r#"<OutputType Condition="'$(X)' == 'Exe'">Library</OutputType>"#,
+                false,
+            ),
+            ("<OutputTypeName>Exe</OutputTypeName>", false),
+        ] {
+            assert_eq!(output_type_is_exe(csproj), exe, "{csproj}");
+        }
     }
 }
