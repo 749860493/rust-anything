@@ -27,6 +27,7 @@ use crate::ts::discover::{FileKind, Workspace};
 use crate::walk::Canonical;
 
 mod closure;
+mod code;
 pub mod evidence;
 mod facts;
 pub(crate) use facts::{STACK_MARGIN, stack_for, with_stack_budget};

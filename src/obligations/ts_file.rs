@@ -162,6 +162,7 @@ fn read_file(path: &str, source: &str) -> FileFacts {
         named: Vec::new(),
         unresolved: Vec::new(),
         raises: Vec::new(),
+        bodies: Vec::new(),
         owners: Vec::new(),
         classes: Vec::new(),
         pending: None,
@@ -188,6 +189,7 @@ fn read_file(path: &str, source: &str) -> FileFacts {
         unresolved,
         relative_reexports: module.relative,
         raises: walk.raises,
+        bodies: walk.bodies,
         unreadable: walk.unreadable,
     }
 }
@@ -604,6 +606,7 @@ struct Walk<'s> {
     named: Vec<Named>,
     unresolved: Vec<(u32, String)>,
     raises: Vec<Raise>,
+    bodies: Vec<(String, (usize, usize))>,
     /// The enclosing named functions; an anonymous function adds none.
     owners: Vec<String>,
     classes: Vec<Option<String>>,
@@ -761,6 +764,13 @@ impl Walk<'_> {
         collapse(&self.source[start as usize..end as usize])
     }
 
+    fn body(&mut self, name: Option<&str>, start: u32, end: u32) {
+        if let Some(name) = name {
+            self.bodies
+                .push((name.to_string(), (start as usize, end as usize)));
+        }
+    }
+
     fn owner(&self) -> String {
         self.owners
             .last()
@@ -791,6 +801,7 @@ impl<'a> Visit<'a> for Walk<'_> {
             .or_else(|| self.pending.take());
         self.pending = None;
         let named = name.is_some();
+        self.body(name.as_deref(), it.span.start, it.span.end);
         self.owners.extend(name);
         walk::walk_function(self, it, flags);
         if named {
@@ -801,6 +812,7 @@ impl<'a> Visit<'a> for Walk<'_> {
     fn visit_arrow_function_expression(&mut self, it: &oxc_ast::ast::ArrowFunctionExpression<'a>) {
         let name = self.pending.take();
         let named = name.is_some();
+        self.body(name.as_deref(), it.span.start, it.span.end);
         self.owners.extend(name);
         walk::walk_arrow_function_expression(self, it);
         if named {
@@ -810,6 +822,8 @@ impl<'a> Visit<'a> for Walk<'_> {
 
     fn visit_class(&mut self, it: &Class<'a>) {
         self.pending = None;
+        let name = it.id.as_ref().map(|i| i.name.as_str());
+        self.body(name, it.span.start, it.span.end);
         self.classes
             .push(it.id.as_ref().map(|i| i.name.to_string()));
         walk::walk_class(self, it);
