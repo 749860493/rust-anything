@@ -552,6 +552,32 @@
     ],
     "type": "object"
   },
+  "drift": {
+    "properties": {
+      "all": {
+        "type": "boolean"
+      },
+      "crate": {
+        "type": "string"
+      },
+      "node_args": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "resolve_from": {
+        "type": "string"
+      },
+      "sandbox": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "crate"
+    ],
+    "type": "object"
+  },
   "enable": {
     "properties": {
       "crate": {

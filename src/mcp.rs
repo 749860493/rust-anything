@@ -473,6 +473,7 @@ fn verdict_failed(name: &str, value: &Value) -> Option<bool> {
         "app_replay" => value["failures"].as_array().is_some_and(|f| !f.is_empty()),
         "app_lift" => value["lifted"] == false,
         "app_drift" => value["drifted"] == true,
+        "drift" => value["drifted"] == true || value["unstable"].as_u64().is_some_and(|n| n > 0),
         "go" => matches!(
             value["stage"].as_str(),
             Some("mismatch" | "gate_failed" | "slower" | "thin" | "setup")
@@ -1118,6 +1119,7 @@ const TOOL_META: &[ToolMeta] = &[
         "Check that diff and gate catch planted bugs",
         [false, false, true, true],
     ),
+    meta("drift", "Check unit drift", [false, false, true, true]),
     meta("map", "Map the port", [true, false, true, false]),
     meta(
         "coverage",
@@ -1458,6 +1460,17 @@ fn tool_schemas() -> Value {
             }, "required": ["crate"] },
         },
         {
+            "name": "drift",
+            "description": "Whether the original still gives the recorded answers: asks it every recorded input of one unit again and lists each answer that is different now in `cases`, with the input, `was`, `now` and `port` (`old`, `new` or `neither`: which of the two the built port gives; `port_not_checked` says why when it was not asked). Finds what a file check cannot: a package update, another runtime version, a data file. `drifted` is true when an answer changed; `unstable` counts inputs the original answers differently from one run to the next, which is not a change. Writes no file of the recording, so one that is out of date stays so (`recording_problems`): `record` again to follow the original. No change found means no recorded answer changed, not that the original is the same. For a whole CLI or server use `app_drift`.",
+            "inputSchema": { "type": "object", "properties": {
+                "crate": crate_dir,
+                "resolve_from": { "type": "string", "description": "Resolve npm packages the original imports from this folder's node_modules." },
+                "sandbox": { "type": "boolean", "description": "Run the original as record's sandbox does: no network, its repository read-only and a CPU limit and, on Linux only, a memory limit." },
+                "all": { "type": "boolean", "description": "List every case, not only the first 20." },
+                "node_args": { "type": "array", "items": { "type": "string" }, "description": "Extra arguments for node, e.g. [\"--import=tsx\"]." },
+            }, "required": ["crate"] },
+        },
+        {
             "name": "map",
             "description": "Port map of a repository: each unit of the original with the crate that ports it, its functions in Rust and kept in the original, its cases and last diff, the whole app's glue (Rust only, or still handing cases to the original), the units not ported yet in the order analyze suggests, every port whose original changed since it was recorded (`changed_upstream`: re-record it and diff), and each port's last switch from the audit log (`last_change`). Read-only; the CLI's `map --write` saves it as rust/PORT_MAP.md.",
             "inputSchema": { "type": "object", "properties": {
@@ -1662,7 +1675,7 @@ fn tool_schemas() -> Value {
         },
         {
             "name": "app_drift",
-            "description": "Check that the recording still describes the original and the port still matches: replays the original against rust/app-cases (cases it no longer matches changed upstream, listed in `changed`; cases whose recording was edited, skipped or removed are listed apart in `recording`), lists examples in its docs that no case records (`new`), and replays the build (`failing`, each with a verdict: \"original changed, port still old\" or \"port regression\"). Writes rust/app-cases/drift-report.md and leaves replay-report.md as it was. For CLIs and servers; for units, `map` lists every port whose original changed (`changed_upstream`).",
+            "description": "Check that the recording still describes the original and the port still matches: replays the original against rust/app-cases (cases it no longer matches changed upstream, listed in `changed`; cases whose recording was edited, skipped or removed are listed apart in `recording`), lists examples in its docs that no case records (`new`), and replays the build (`failing`, each with a verdict: \"original changed, port still old\" or \"port regression\"). Writes rust/app-cases/drift-report.md and leaves replay-report.md as it was. For CLIs and servers; for one unit, `drift` asks the original its recorded inputs again, and `map` lists every port whose source changed (`changed_upstream`).",
             "inputSchema": { "type": "object", "properties": {
                 "repo": { "type": "string", "description": "Repository root." },
                 "build": { "type": "string", "description": "Build to check; defaults to rust/app, built with cargo, when it exists." },
@@ -2503,6 +2516,19 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 },
             )?)?
         }
+        "drift" => {
+            let resolve_from = opt_path("resolve_from")?;
+            let mut outcome = crate::ask_again::drift(&crate::ask_again::Options {
+                crate_dir: &path("crate")?,
+                resolve_from: resolve_from.as_deref(),
+                node_args: &strings("node_args")?,
+                sandbox: opt_bool(args, "sandbox")?.unwrap_or(false),
+            })?;
+            if !opt_bool(args, "all")?.unwrap_or(false) {
+                outcome.cases.truncate(crate::ask_again::SHOWN);
+            }
+            serde_json::to_value(outcome)?
+        }
         "map" => {
             let crates: Vec<std::path::PathBuf> =
                 strings("crates")?.into_iter().map(Into::into).collect();
@@ -3103,6 +3129,8 @@ mod tests {
             ("app_replay", json!({ "failures": [{ "case": "a" }] })),
             ("app_lift", json!({ "lifted": false })),
             ("app_drift", json!({ "drifted": true })),
+            ("drift", json!({ "drifted": true, "unstable": 0 })),
+            ("drift", json!({ "drifted": false, "unstable": 1 })),
             ("go", json!({ "stage": "gate_failed" })),
             ("go", json!({ "stage": "thin" })),
             ("go", json!({ "stage": "setup" })),
@@ -3116,6 +3144,7 @@ mod tests {
             ("fuzz", json!({ "failed": 0 })),
             ("selftest", json!({ "passed": true })),
             ("spec_check", json!({ "done": true })),
+            ("drift", json!({ "drifted": false, "unstable": 0 })),
             ("app_front_door", json!({ "replay": null })),
             ("app_wire", json!({ "replay": { "failures": [] } })),
             ("go", json!({ "stage": "on" })),
@@ -3952,6 +3981,7 @@ mod tests {
                 "bench",
                 "fuzz",
                 "shadow",
+                "drift",
                 "map",
                 "log",
                 "coverage",
@@ -4227,6 +4257,7 @@ mod tests {
             "shadow",
             "bench",
             "fuzz",
+            "drift",
             "profile",
             "worth_it",
             "app_record",

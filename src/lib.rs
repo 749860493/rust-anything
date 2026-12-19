@@ -16,6 +16,7 @@ pub mod app;
 pub mod app_capture;
 pub mod app_inspect;
 pub mod app_shadow;
+pub mod ask_again;
 pub mod audit;
 pub mod batch_check;
 pub mod bench;
