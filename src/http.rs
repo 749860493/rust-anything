@@ -2490,6 +2490,7 @@ pub(crate) fn record(
         sandbox: opts.sandbox,
     };
     let one = run_all(&config.run, &launch, repo, fixed, &reqs, timeout)?;
+    app::wait_between_passes()?;
     let two = run_all(&config.run, &launch, repo, fixed, &reqs, timeout)?;
 
     let dir = cases.join(HTTP_DIR);
@@ -2508,6 +2509,8 @@ pub(crate) fn record(
         noise: Vec::new(),
         unstable: Vec::new(),
         same_failure: None,
+        fresh_missing: None,
+        failed_examples: Vec::new(),
         timed_out: Vec::new(),
         recorded: Vec::new(),
         skipped_examples: skipped_lines,
