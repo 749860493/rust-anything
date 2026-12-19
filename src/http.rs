@@ -2536,6 +2536,7 @@ pub(crate) fn record(
         noisy: Vec::new(),
         noise: Vec::new(),
         unstable: Vec::new(),
+        dumped: Vec::new(),
         same_failure: None,
         fresh_missing: None,
         failed_examples: Vec::new(),
@@ -3238,6 +3239,7 @@ pub(crate) fn replay(
         fallback: None,
         report: dir.join(app::REPORT_FILE),
         groups: Vec::new(),
+        dumped: Vec::new(),
     };
     let mut reports = crate::app::FallbackReports::default();
     for (spec, (answer, fallback, effects, _)) in specs.iter().zip(answers) {

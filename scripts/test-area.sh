@@ -16,7 +16,7 @@ diff: loop diff_before_build diff_missing_folder missing_crate float_files error
 gate: built_from canary ask_again confidence one_status held_out selftest end_state known_failures gate_junit guard equiv bench_sealed
 fuzz: fuzz explore held_out
 switch: switch audit package card report
-app: app shadow_replay app_capture app_fresh app_stale http effects mime library app_error_text app_recording
+app: app shadow_replay app_capture app_fresh app_stale http effects mime library app_error_text app_recording app_dumped app_handoff
 obligations: obligations* waiver_code
 cli: cli_help go_contract json_output delivery doctor rules spec port_map profile profile_hotpath projects tools profile_nesting
 docs: skill plugin cli_help tools types_doc risks_doc printers_doc rust_guide

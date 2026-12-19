@@ -338,6 +338,7 @@ mod tests {
             fallback: None,
             report: PathBuf::new(),
             groups: Vec::new(),
+            dumped: Vec::new(),
         }
     }
 
@@ -410,6 +411,7 @@ mod tests {
             fallback: None,
             report: PathBuf::new(),
             groups: Vec::new(),
+            dumped: Vec::new(),
         };
         let text = report(&outcome(vec![], vec![], vec![]), &one, Some(&one), "cli");
         assert!(

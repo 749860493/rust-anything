@@ -74,6 +74,18 @@ rust-anything app record . --effects http,smtp --effect-env WEBHOOK_URL=http-url
   holds for files with a script extension (`.py`, `.sh`, `.bash`, `.js`, `.mjs`, `.cjs`, `.ts`,
   `.rb`, `.php`, `.pl`, `.ps1`, `.bat`, `.cmd`, `.sql`); any other relative path, an
   extensionless script or the target of `>` included, is the case folder's.
+- **`--dumped data/app.db`** (CLIs, repeatable, with `--db-dump`) compares a SQLite file the cases
+  write by what the dump prints instead of by its bytes. Two SQLite versions write another header
+  for the same rows, so without it a correct port with its own SQLite fails every case that writes.
+  Replay still checks that the build wrote the file in the cases where the original did, and in no
+  others; the `-wal`, `-shm` and `-journal` files next to it are not compared. `app record` tries
+  the dump on each file as it was before the case too, and refuses the setting when the command
+  never shows what changed (it prints something else, or only a count). Cases whose write it does
+  not show are named, since nothing compares what they wrote. A table the command leaves out is
+  not compared either: print them all. `app replay` names the files it did not compare byte for
+  byte, `--no-dumped` clears the setting, and the `cargo test` that `app lift` writes skips the
+  cases that write such a file. Over MCP only the user can set `dumped`, or change `db_dump` while
+  it is set.
 
 What reached the sinks is stored as `<case>.effects` next to the case and compared like stdout:
 the count and order of effects matter, values that differed between the original's two runs
@@ -596,6 +608,7 @@ rebuild, since `app front-door` never overwrites an existing `rust/app`.
 | `http.ready_request` | `--ready` | Replaces if passed; keeps saved (cannot be cleared via CLI) |
 | `http.fresh` / `fresh` | `--fresh` | Replaces if passed; `--no-fresh` clears it and removes the saved snapshot; keeps saved otherwise |
 | `effects` | `--effects`, `--effect-env`, `--effect-response`, `--db-reset`, `--db-dump` | Merges with saved sink and database settings; `--effect-response` replaces the saved rules |
+| `effects.dumped` | `--dumped` | Replaces if passed; `--no-dumped` clears it; keeps saved otherwise. Needs `effects.db_dump` |
 | `float_tolerance` | `--float-tolerance` | Replaces if passed; above `1e-6` needs `--allow-large-tolerance`; `--float-tolerance 0` clears it |
 | `float_files` | `--float-file` | Replaces if passed; keeps saved otherwise |
 | `stderr` | `--stderr exact\|status-only` | CLIs. Replaces if passed; keeps saved otherwise (absent means `exact`) |
@@ -606,6 +619,33 @@ rebuild, since `app front-door` never overwrites an existing `rust/app`.
 
 The MCP tools are `app_record`, `app_replay`, `app_front_door`, `app_wire`, `app_lift` and `app_drift`.
 `app capture` and `app shadow` run as CLI proxies until the session ends.
+
+### Check that both versions read each other's files
+
+Every case of `app replay` starts from the same files, so no case reads what another build wrote.
+`app handoff` does that, for a CLI whose data is in the folder the cases run in (`--fresh`):
+
+```sh
+rust-anything app handoff .                                  # the original against itself: no difference
+rust-anything app handoff . --build ./target/release/tcli    # both directions
+```
+
+- Each recorded case that writes runs in the original and in the build. The recorded cases then
+  read what is left, with the other program: the build reads the original's files (a rollout one
+  command at a time), and the original reads the build's files (a rollback). Exit code, standard
+  output and standard error must be what the original answers to its own files.
+- Only pairs where the original's answer shows the write count. The output names the writes no
+  recorded case reads back: nothing was checked for those.
+- The original writes and reads twice, more than a second apart, so a clock is a wildcard here too,
+  and a difference is reported only when it comes back in a second run from the start.
+- It exits 1 on a difference and stops with an error when nothing was handed over. It uses at most
+  100 writes, 3,000 reads to find the pairs and 500 pairs, and says when it left some out.
+- It finds only what the recorded cases can show. A port that cannot read a negative number is
+  found when some case writes one: add it with `--inputs`. One write is followed by one read, so a
+  longer history, two programs running at once, servers and data outside the folder are not
+  covered. With `--db-reset` it refuses.
+
+It is a command only: there is no MCP tool for it.
 
 ### Keep up with the original
 

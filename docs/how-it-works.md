@@ -1151,7 +1151,9 @@ usually lives outside the recording, so know where the edges are:
   Side effects beyond stdout, stderr, exit codes, written files and HTTP responses are compared
   only when you record them: `app record --effects http,smtp` catches outgoing HTTP calls and
   email, and `--db-reset`/`--db-dump` the database's state after each case
-  ([Side effects](whole-apps.md#side-effects-email-webhooks-and-databases)). HTTPS calls through
+  ([Side effects](whole-apps.md#side-effects-email-webhooks-and-databases)). A SQLite file named
+  with `--dumped` is compared by that dump and not by its bytes, so a table the dump leaves out is
+  not compared. HTTPS calls through
   the proxy show only the host, and anything the app reaches some other way (a message queue,
   signals) is still not compared. What to port on purpose there (concurrency limits, retries,
   timeouts): [Behavior beyond output](porting-guide.md#behavior-beyond-output).

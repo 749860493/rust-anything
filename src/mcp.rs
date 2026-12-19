@@ -711,10 +711,32 @@ fn error(id: Value, code: i64, message: &str) -> Value {
 const OWNER_DECIDES: &str = "goes past a check, and only the user decides that";
 
 fn loosens(key: &str) -> bool {
-    key == "force" || key.starts_with("accept_")
+    key == "force" || key == "dumped" || key.starts_with("accept_")
+}
+
+fn changes_the_dump(args: &Value) -> Option<String> {
+    let given = args["db_dump"].as_str()?;
+    if args["dumped"].as_array().is_some_and(Vec::is_empty) {
+        return None;
+    }
+    let repo = crate::walk::resolve_root(Path::new(args["repo"].as_str()?)).ok()?;
+    let effects = app::Config::load(&repo).ok()??.effects?;
+    (!effects.dumped.is_empty() && effects.db_dump.as_deref() != Some(given))
+        .then(|| effects.dumped.join("`, `"))
 }
 
 fn refuse_loosening(tool: &str, args: &Value) -> Result<()> {
+    if tool == "app_record"
+        && let Some(files) = changes_the_dump(args)
+    {
+        anyhow::bail!(
+            "`db_dump` {OWNER_DECIDES} here: it is the only comparison of `{files}`, which this \
+             recording does not compare byte for byte (`dumped`). Ask the user first, and say what \
+             the new command leaves out. If they agree, `rust-anything app record` takes \
+             `--db-dump` in a terminal, or they can start this server as `rust-anything mcp \
+             --allow-loosening`"
+        );
+    }
     let asked: Vec<&str> = args
         .as_object()
         .into_iter()
@@ -723,6 +745,7 @@ fn refuse_loosening(tool: &str, args: &Value) -> Result<()> {
             loosens(key)
                 && !matches!(value, Value::Null | Value::Bool(false))
                 && value.as_u64() != Some(0)
+                && value.as_array().is_none_or(|items| !items.is_empty())
         })
         .map(|(key, _)| key.as_str())
         .collect();
@@ -735,9 +758,10 @@ fn refuse_loosening(tool: &str, args: &Value) -> Result<()> {
         .collect();
     anyhow::bail!(
         "`{}` {OWNER_DECIDES}. Ask the user first, and say what it covers. If they agree, \
-         `rust-anything {tool}` takes {} in a terminal, or they can start this server as \
+         `rust-anything {}` takes {} in a terminal, or they can start this server as \
          `rust-anything mcp --allow-loosening`",
         asked.join("`, `"),
+        tool.replacen("app_", "app ", 1),
         flags.join(", ")
     )
 }
@@ -1581,7 +1605,8 @@ fn tool_schemas() -> Value {
                 "effect_env": { "type": "array", "items": { "type": "string" }, "description": "Point the app's own settings at a sink: VAR=http-url, VAR=smtp-host, VAR=smtp-port or VAR=smtp-url." },
                 "effect_response": { "type": "array", "items": { "type": "string" }, "description": "Canned responses for the HTTP effect sink: \"METHOD /path=STATUS [BODY|@FILE]\" (e.g. \"POST /v1/charges=201 @fixtures/charge.json\", \"POST /hooks/*=500\"). Matched in order with `*` wildcards, falling back to `200 {}`. Enables the outbound HTTP effect (`effects: [\"http\"]`, not server mode); saved for replay." },
                 "db_reset": { "type": "string", "description": "Shell command that resets the database before each case (each start for servers), run in the folder the case runs in; a script it names by a relative path with a script extension (.py, .sh, .js, .ts, .rb, .php, .pl, .ps1, .bat, .cmd, .sql and similar) is the repository's, while other relative paths, extensionless scripts included, are the case folder's. Cases then run one at a time." },
-                "db_dump": { "type": "string", "description": "Shell command that prints the database's state (e.g. `sqlite3 app.db .dump`), run after each case or request in the folder the case runs in, and recorded with the effects." },
+                "db_dump": { "type": "string", "description": "Shell command that prints the database's state (e.g. `sqlite3 app.db .dump`), run after each case or request in the folder the case runs in, and recorded with the effects. While `dumped` files are saved, only the user may change it." },
+                "dumped": { "type": "array", "items": { "type": "string" }, "description": "CLIs: SQLite files the cases write (`data/app.db`, relative to the folder the case runs in), compared by what `db_dump` prints instead of byte for byte, since another SQLite version writes another header for the same rows. Needs `db_dump`; refused when it does not show what the cases changed in the file. `dumped` in the result lists the files, and in `dump_unchanged` the cases whose write the dump did not show. Saved. Pass `[]` to compare the bytes again." },
                 "args": { "type": "array", "items": { "type": "string" }, "description": "Servers: arguments every start gets after its command, the original's and every build's ([\"db.json\"]). Non-empty implies http; saved. Pass `[]` to clear saved args." },
                 "fresh": { "type": "array", "items": { "type": "string" }, "description": "Repository files or folders the app reads or writes (a project tree, a database file), snapshotted and copied into a fresh working directory before every case (CLIs) or start (servers); a CLI's removed files are compared too. Saved. Pass `[]` to clear saved paths." },
                 "pace": { "type": "integer", "description": "Servers: milliseconds to wait after each response, for work the server does after answering (a file watcher). Implies http; saved and used by replay; 0 removes it." },
@@ -2754,6 +2779,10 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 &repo,
                 db_reset.as_deref(),
                 db_dump.as_deref(),
+            )?;
+            let effects = crate::effects::EffectsConfig::with_dumped(
+                effects,
+                opt_string_list(args, "dumped")?.as_deref(),
             )?;
             let server_args = opt_string_list(args, "args")?;
             let fresh = opt_string_list(args, "fresh")?;
@@ -4927,8 +4956,10 @@ mod tests {
             ("gate", "accept_missing_baseline", json!("PRIVATE reason")),
             ("enable", "force", json!(true)),
             ("bridge", "force", json!(true)),
+            ("app_record", "dumped", json!(["data/app.db"])),
         ] {
-            let arguments = json!({ "crate": &dir, "root": &dir, "unit": "a", key: value });
+            let arguments =
+                json!({ "crate": &dir, "root": &dir, "repo": &dir, "unit": "a", key: value });
             let request = json!({
                 "jsonrpc": "2.0", "id": 1, "method": "tools/call",
                 "params": { "name": tool, "arguments": arguments },
@@ -4956,6 +4987,42 @@ mod tests {
             assert_ne!(
                 allowed["structuredContent"]["code"], "owner_decision_required",
                 "{tool} {key}: {allowed}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_dump_that_judges_a_dumped_file_is_the_users_to_change() {
+        let dir = scratch_repo("loosening-dump");
+        let cases = app::cases_dir(&dir);
+        std::fs::create_dir_all(&cases).unwrap();
+        let refused = |dump: &str, dumped: Value| {
+            let args = json!({ "repo": &dir, "db_dump": dump, "dumped": dumped });
+            tool_call("app_record", args)["structuredContent"]["code"] == "owner_decision_required"
+        };
+        for (saved, dump, given, expected) in [
+            (json!(["app.db"]), "echo ok", Value::Null, true),
+            (json!(["app.db"]), "echo ok", json!([]), false),
+            (
+                json!(["app.db"]),
+                "sqlite3 app.db .dump",
+                Value::Null,
+                false,
+            ),
+            (json!(["app.db"]), "sqlite3 app.db .dump", json!([]), false),
+            (json!([]), "echo ok", json!([]), false),
+            (json!([]), "echo ok", json!(["app.db"]), true),
+        ] {
+            let config = json!({
+                "schema": "rust-anything/app-cases@1", "name": "a", "run": [],
+                "effects": { "db_dump": "sqlite3 app.db .dump", "dumped": saved },
+            });
+            std::fs::write(cases.join(app::CONFIG_FILE), config.to_string()).unwrap();
+            assert_eq!(
+                refused(dump, given.clone()),
+                expected,
+                "{saved} {dump} {given}"
             );
         }
         let _ = std::fs::remove_dir_all(&dir);
@@ -5000,6 +5067,7 @@ mod tests {
         assert_eq!(
             named,
             [
+                "app_record.dumped",
                 "bridge.force",
                 "enable.force",
                 "gate.accept_dropped",

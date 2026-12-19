@@ -123,6 +123,12 @@
       "db_reset": {
         "type": "string"
       },
+      "dumped": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
       "effect_env": {
         "items": {
           "type": "string"

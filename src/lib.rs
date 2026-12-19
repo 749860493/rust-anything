@@ -50,6 +50,7 @@ pub mod crates;
 pub mod delivery;
 pub mod doctor;
 pub mod drift;
+pub mod dumped;
 pub mod effects;
 pub mod enable;
 pub mod equiv;
