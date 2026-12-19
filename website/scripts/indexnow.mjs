@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { lastModified } from './last-modified.mjs'
 
 const HOST = 'rustanything.ai'
-const KEY = '5eee689eddaed67a974d765e1249cb21'
+const KEY = 'cba74ff0bb9ad2ae1b566d0e3979f47b'
 
 async function submit(urls) {
   if (!urls.length) return console.log('indexnow: no pages to submit')
