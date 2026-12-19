@@ -9,10 +9,10 @@ set -eu
 cd "$(dirname "$0")/.."
 
 areas='
-analyze: audit2_effects analyze silent_skips state_through_calls unobserved_effects untyped_js_types overloads risks_doc report
+analyze: audit2_effects analyze crate_table silent_skips state_through_calls unobserved_effects untyped_js_types overloads risks_doc report
 bridge: loop end_state pyo3_name overloads error_resolution security_regressions types_doc untyped_js_types error_classes_jvm_php_ruby_cs export_gaps
 record: recording record_cwd record_timeout recording_races error_messages post_call_state float_files sandbox explore personal_data reach
-diff: loop diff_before_build diff_missing_folder missing_crate float_files error_messages
+diff: loop ts_ignore diff_before_build diff_missing_folder missing_crate float_files error_messages
 gate: built_from canary ask_again confidence one_status held_out selftest end_state known_failures gate_junit guard equiv bench_sealed
 fuzz: fuzz explore held_out
 switch: switch audit package card report
@@ -21,7 +21,7 @@ obligations: obligations* waiver_code
 cli: cli_help go_contract json_output delivery doctor rules spec port_map profile profile_hotpath projects tools profile_nesting
 docs: skill plugin cli_help tools types_doc risks_doc printers_doc rust_guide
 native: native android_device
-ts: untyped_js_types obligations_ts obligations_ts_leaks js_compat js_error_classes
+ts: untyped_js_types ts_ignore obligations_ts obligations_ts_leaks js_compat js_error_classes
 python: audit2_python pyo3_name obligations_python obligations_python_entries obligations_python_leaks
 go: go_structs audit2_go_c go_internal_packages go_maps go_mod_directives go_module_paths go_record_cgo loop go_shadow go_unsigned
 java: java_exports audit2_effects java_lone_surrogate java_package_declaration java_replay overloads
