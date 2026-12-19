@@ -396,12 +396,19 @@ fn bin_manifest_shapes_keep_their_existing_cli_detection() {
             ],
         );
         let ledger = repo.ledger();
-        if matches!(tag, "string" | "object" | "mixed-object") {
-            assert!(
+        match tag {
+            "empty-target" => assert_eq!(
+                unresolved(&ledger, Family::Command).len(),
+                1,
+                "{tag}: {:#?}",
+                ledger.unresolved
+            ),
+            "empty-string" | "string" | "object" | "mixed-object" => assert!(
                 unresolved(&ledger, Family::Command).is_empty(),
                 "{tag}: {:#?}",
                 ledger.unresolved
-            );
+            ),
+            _ => {}
         }
         assert_eq!(
             report(&ledger, Family::Command).completeness,

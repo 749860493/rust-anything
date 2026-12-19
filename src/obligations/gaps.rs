@@ -537,12 +537,12 @@ fn manifest_targets(
             let Some(value) = json.get(field) else {
                 continue;
             };
+            if field == "bin" && value.as_str().is_some_and(str::is_empty) {
+                continue;
+            }
             let mut found = Vec::new();
             strings(value, &mut found);
             for target in found {
-                if target.is_empty() {
-                    continue;
-                }
                 targets.push((field, families.clone(), target));
             }
         }
