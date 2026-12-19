@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `analyze --whole-app` finds a Java `main` with its modifiers in any order (`static public void
+  main`).
+
 ## 6.3.0 (2026-12-18)
 
 6.2.0 was tagged but never published, so this release also ships everything listed under 6.2.0.
