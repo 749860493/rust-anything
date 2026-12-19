@@ -320,8 +320,11 @@ pub fn stats(cases: &[Value], summaries: &[Summary]) -> Vec<Stats> {
             count_markers(kwargs, &mut in_args);
         }
         let results: Vec<&Value> = if class {
+            // The schedule and its argument markers survive a failed constructor,
+            // but none of the scheduled methods ran.
+            let constructed = case["results"][0].get("error").is_none();
             for call in case["calls"].as_array().into_iter().flatten() {
-                if let Some(method) = call["method"].as_str() {
+                if constructed && let Some(method) = call["method"].as_str() {
                     *s.methods.entry(method.to_string()).or_default() += 1;
                 }
                 for arg in call["args"].as_array().into_iter().flatten() {
@@ -617,7 +620,7 @@ fn plan(
 
 fn parse_plan_lines(text: &str) -> Result<Vec<(usize, Value)>> {
     let mut lines = Vec::new();
-    let all: Vec<&str> = text.lines().collect();
+    let all: Vec<&str> = crate::lang::without_bom(text).lines().collect();
     for (i, line) in all.iter().enumerate() {
         if line.trim().is_empty() {
             continue;
@@ -827,10 +830,16 @@ fn write_minimized(
     if written {
         let gone: std::collections::HashSet<usize> = dropped.iter().map(|d| d.line).collect();
         let mut out = String::with_capacity(text.len());
-        for (i, line) in text.lines().enumerate() {
+        // The BOM belongs to the file even when the first case is dropped.
+        if text.starts_with('\u{feff}') {
+            out.push('\u{feff}');
+        }
+        for (i, line) in crate::lang::without_bom(text)
+            .split_inclusive('\n')
+            .enumerate()
+        {
             if !line.trim().is_empty() && !gone.contains(&(i + 1)) {
                 out.push_str(line);
-                out.push('\n');
             }
         }
         let tmp = crate_dir.join(format!(".{CASES}.minimize.{}.tmp", std::process::id()));
@@ -1037,6 +1046,26 @@ mod tests {
         assert_eq!(stats[0].markers["$object"].args, 1);
         assert_eq!(stats[0].markers["$bigint"].args, 1);
         assert!(!stats[0].markers.contains_key("$set"));
+    }
+
+    #[test]
+    fn stats_count_throwing_methods_but_not_calls_skipped_by_the_constructor() {
+        let cases = [
+            json!({
+                "class": "Cache", "ctor": [-1],
+                "calls": [{"method": "get", "args": ["key"]}],
+                "results": [{"error": "negative capacity"}]
+            }),
+            json!({
+                "class": "Cache", "ctor": [1],
+                "calls": [{"method": "get", "args": ["key"]}],
+                "results": [{"ok": null}, {"error": "missing key"}]
+            }),
+        ];
+        let counts = stats(&cases, &summaries(&cases));
+        assert_eq!(counts[0].methods, BTreeMap::from([("get".into(), 1)]));
+        assert_eq!(counts[0].errors["error"], 2);
+        assert_eq!(counts[0].threw, 2);
     }
 
     #[test]
@@ -1391,6 +1420,46 @@ mod tests {
             err.to_string().contains("recording may be running"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn minimize_preserves_the_bom_and_the_kept_lines_byte_for_byte() {
+        let dir = std::env::temp_dir().join(format!("ra-minimize-bom-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let generated = r#"{"fn":"f","args":[1],"ok":2}"#;
+        let input = r#"{ "fn":"f", "args":[1], "ok":2, "from":{"source":"inputs","line":1} }"#;
+        let last = r#"{"fn":"f","args":[0],"ok":0}"#;
+        let kept = format!("{input}\r\n{last}");
+        for prefix in ["", "\u{feff}", "\u{feff}\r\n"] {
+            let original = format!("{prefix}{generated}\r\n{kept}");
+            let path = dir.join(CASES);
+            std::fs::write(&path, &original).unwrap();
+            let n = original.lines().count();
+            std::fs::write(
+                dir.join(crate::recording::RECORDED_FROM),
+                json!({
+                    "sources": true,
+                    "cases": n,
+                    "cases_hash": crate::recording::cases_hash(&original, n),
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let dry = minimize(&dir, false).unwrap();
+            assert_eq!((dry.cases, dry.kept), (3, 2));
+            assert_eq!(dry.dropped[0].line, n - 2);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+            assert!(minimize(&dir, true).unwrap().written);
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                format!("{}{kept}", prefix.trim_end())
+            );
+            assert_eq!(crate::recording::cases_tampered(&dir), None);
+            assert_eq!(read(&dir).unwrap().len(), 2);
+            assert!(!minimize(&dir, true).unwrap().written);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

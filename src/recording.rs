@@ -2943,7 +2943,10 @@ fn verified_prior_lines(saved: &Value, prior: &str) -> Option<usize> {
 }
 
 fn valid_minimize_counts(prior: &str, after_n: usize, note: &Value) -> bool {
-    let before_n = prior.lines().filter(|line| !line.trim().is_empty()).count();
+    let before_n = crate::lang::without_bom(prior)
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .count();
     let (Some(from), Some(dropped), Ok(before), Ok(after)) = (
         note.get("from").and_then(Value::as_u64),
         note.get("dropped").and_then(Value::as_u64),
