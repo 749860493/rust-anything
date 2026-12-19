@@ -892,12 +892,19 @@ fn serve_http(mut stream: TcpStream, events: &Mutex<Vec<String>>, rules: &[HttpR
                 // The trailer section must run to its final empty line; EOF
                 // before that line is an incomplete body, not a complete one.
                 loop {
-                    let HeadLine::Text(trailer) = read_head_line(&mut reader, &mut trailer_budget)
-                    else {
+                    // Bytes, not text: a trailer value may hold obs-text (RFC 9110, 5.5).
+                    let mut trailer = Vec::new();
+                    let n = reader
+                        .by_ref()
+                        .take(trailer_budget as u64 + 1)
+                        .read_until(b'\n', &mut trailer)
+                        .unwrap_or(0);
+                    if n == 0 || n > trailer_budget {
                         complete = false;
                         break;
-                    };
-                    if trailer == "\r\n" || trailer == "\n" {
+                    }
+                    trailer_budget -= n;
+                    if trailer == b"\r\n" || trailer == b"\n" {
                         break;
                     }
                 }
@@ -1728,6 +1735,12 @@ mod tests {
         let reply = send_ignoring_reset(http, trailers.as_bytes());
         assert!(reply.starts_with("HTTP/1.1 400"), "{reply}");
         assert!(sinks.take(Path::new("."), Path::new(".")).is_empty());
+
+        // A trailer that is not UTF-8 is still a trailer.
+        let mut latin1 = format!("{head}1\r\na\r\n0\r\nX-Note: ").into_bytes();
+        latin1.extend_from_slice(b"\xe9\r\n\r\n");
+        let reply = send_ignoring_reset(http, &latin1);
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
 
         // Many small chunks stay allowed: only a line is limited, not their number.
         let mut small = String::from(head);
