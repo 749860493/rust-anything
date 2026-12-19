@@ -1148,7 +1148,7 @@ fn tool_schemas() -> Value {
         },
         {
             "name": "record",
-            "description": "Run the original functions on generated edge-case inputs (non-ASCII, emoji, -0, NaN, ...), for TS/JS and Python also inputs around the constants in the source, plus optional extra inputs, and save the results as cases.jsonl: the behavior the port must match.",
+            "description": "Run the original functions on generated edge-case inputs (non-ASCII, emoji, -0, NaN, ...), for TS/JS and Python also inputs around the constants in the source, plus optional extra inputs, and save the results as cases.jsonl: the behavior the port must match. `personal_data` appears when the supplied inputs hold what looks like an email address, card number, private key or access key (kinds and counts, never values): tell the user. Its absence proves nothing.",
             "inputSchema": { "type": "object", "properties": {
                 "crate": crate_dir,
                 "count": { "type": "integer", "description": "Generated cases per function (default 200)." },
@@ -1261,7 +1261,7 @@ fn tool_schemas() -> Value {
         },
         {
             "name": "report",
-            "description": "Write `<crate>/report/REPORT.md` and `card.svg` for a pull request or README: the unit, recorded cases matched (diff), speedup call included (bench), fallback rate, on or off, and the machine with its core count. Builds first; every number comes from this run.",
+            "description": "Write `<crate>/report/REPORT.md` and `card.svg` for a pull request or README: the unit, recorded cases matched (diff), speedup call included (bench), fallback rate, on or off, and the machine with its core count. Accepted differences are named by hash and line in known-diffs.jsonl, not by input. Builds first; every number comes from this run.",
             "inputSchema": { "type": "object", "properties": {
                 "crate": crate_dir,
                 "out": { "type": "string", "description": "Output folder; defaults to `<crate>/report`." },
@@ -1407,7 +1407,7 @@ fn tool_schemas() -> Value {
         },
         {
             "name": "app_record",
-            "description": "Record a whole CLI or server's behavior (with optional HTTP, SMTP and database effects): run the original on its own documented examples, an inputs file and semantic traps (non-ASCII and emoji, negative division, overflow, float extremes, map order), twice each. What differs between runs is reported by kind in `noise`: values (now [..] wildcards), order (lines compared in any order) and lines (a ... that matches anything): show every one to the user. Cases are trycmd files in `<repo>/rust/app-cases/` for CLIs (argv, stdin, env, files in; stdout, stderr, exit code, files out) or HTTP cases in `<repo>/rust/app-cases/http/`, with recorded effects alongside.",
+            "description": "Record a whole CLI or server's behavior (with optional HTTP, SMTP and database effects): run the original on its own documented examples, an inputs file and semantic traps (non-ASCII and emoji, negative division, overflow, float extremes, map order), twice each. What differs between runs is reported by kind in `noise`: values (now [..] wildcards), order (lines compared in any order) and lines (a ... that matches anything): show every one to the user. Cases are trycmd files in `<repo>/rust/app-cases/` for CLIs (argv, stdin, env, files in; stdout, stderr, exit code, files out) or HTTP cases in `<repo>/rust/app-cases/http/`, with recorded effects alongside. `personal_data` appears when the supplied inputs hold what looks like an email address, card number, private key or access key (kinds and counts, never values): tell the user. Its absence proves nothing.",
             "inputSchema": { "type": "object", "properties": {
                 "repo": { "type": "string", "description": "Repository root." },
                 "run": { "type": "array", "items": { "type": "string" }, "description": "Command that runs the original, paths relative to repo: [\"python3\", \"cli.py\"]. Optional after the first record." },
@@ -2572,7 +2572,7 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                         .with_context(|| format!("`{key}` must be \"exact\" or \"status-only\""))?;
                 }
             }
-            let outcome = app::record(&app::RecordOptions {
+            let mut outcome = app::record(&app::RecordOptions {
                 repo: &repo,
                 run: &strings("run")?,
                 inputs: inputs.as_deref(),
@@ -2594,7 +2594,11 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             })?;
             let error_text =
                 app::save_error_text(&repo, stderr.as_deref(), error_bodies.as_deref())?;
+            let personal_data = crate::personal_data::in_app_recording(&mut outcome);
             let mut value = serde_json::to_value(outcome)?;
+            if let Some(found) = personal_data {
+                value["personal_data"] = serde_json::to_value(found)?;
+            }
             if !error_text.is_empty() {
                 value["error_text"] = json!(error_text);
             }

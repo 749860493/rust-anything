@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 areas='
 analyze: audit2_effects analyze silent_skips state_through_calls unobserved_effects untyped_js_types overloads risks_doc report
 bridge: loop end_state pyo3_name overloads error_resolution security_regressions types_doc untyped_js_types error_classes_jvm_php_ruby_cs
-record: recording record_cwd record_timeout recording_races error_messages post_call_state float_files sandbox explore
+record: recording record_cwd record_timeout recording_races error_messages post_call_state float_files sandbox explore personal_data
 diff: loop diff_before_build diff_missing_folder missing_crate float_files error_messages
 gate: built_from canary confidence held_out selftest end_state known_failures gate_junit guard equiv bench_sealed
 fuzz: fuzz explore held_out

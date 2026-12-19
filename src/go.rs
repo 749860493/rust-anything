@@ -608,6 +608,9 @@ pub fn go_with_repeat_stop(opts: &Options, stop_on_repeat: bool) -> Result<Outco
             threw: recorded.errors,
         };
         say(&mut steps, recorded_line(&facts));
+        if let Some(found) = &recorded.personal_data {
+            say(&mut steps, format!("warning: {}", found.warning));
+        }
     } else {
         // A recording kept from an earlier run is believed only while it is the one `record`
         // wrote: a missing fingerprint file or an edited case is not "kept", it is refused.

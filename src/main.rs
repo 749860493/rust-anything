@@ -2237,6 +2237,9 @@ fn run() -> Result<ExitCode> {
             if let Some(warning) = outcome.mostly_threw().filter(|_| warnings.is_empty()) {
                 say!("Warning: {warning}.");
             }
+            if let Some(found) = &outcome.personal_data {
+                say!("Warning: {}.", found.warning);
+            }
             if !outcome.engine_limits.is_empty() {
                 let shown: Vec<String> = outcome
                     .engine_limits
@@ -3943,7 +3946,7 @@ fn run_app(command: AppCmd) -> Result<ExitCode> {
                 db_reset.as_deref(),
                 db_dump.as_deref(),
             )?;
-            let outcome = app::record(&app::RecordOptions {
+            let mut outcome = app::record(&app::RecordOptions {
                 repo: &repo,
                 run: &run,
                 inputs: inputs.as_deref(),
@@ -3983,8 +3986,12 @@ fn run_app(command: AppCmd) -> Result<ExitCode> {
             })?;
             let error_text =
                 app::save_error_text(&repo, stderr.as_deref(), error_bodies.as_deref())?;
+            let personal_data = rust_anything::personal_data::in_app_recording(&mut outcome);
             if json {
                 let mut outcome = serde_json::to_value(&outcome)?;
+                if let Some(found) = &personal_data {
+                    outcome["personal_data"] = serde_json::to_value(found)?;
+                }
                 if !error_text.is_empty() {
                     outcome["error_text"] = error_text.into();
                 }
@@ -4012,6 +4019,9 @@ fn run_app(command: AppCmd) -> Result<ExitCode> {
             );
             if let Some(hint) = app::only_no_args_hint(&outcome, &repo) {
                 say!("{hint}");
+            }
+            if let Some(found) = &personal_data {
+                say!("Warning: {}.", found.warning);
             }
             if !outcome.duplicate_inputs.is_empty() {
                 say!(

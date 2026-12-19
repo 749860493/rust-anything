@@ -2266,7 +2266,10 @@ fn case_slug(req: &Req) -> String {
         .split(['/', '?'])
         .find(|s| !s.is_empty())
         .unwrap_or("root");
-    app::slug(&format!("{} {first}", req.method))
+    match app::slug(&format!("{} {first}", req.method)) {
+        name if name.is_empty() => app::slug(&req.method),
+        name => name,
+    }
 }
 
 /// The headers a case expects, whether the original's runs disagreed on any, and the headers one

@@ -152,7 +152,10 @@ rust-anything app replay . --build "target/release/mytool"
   is in anything it would write: record with `env -u NAME`. It warns when every case (two or
   more) failed with the same exit code and the same error output, which is what a command that
   never reaches the app records (a module it cannot import, a wrong path), and quotes the
-  error's last line.
+  error's last line. It also warns when an `--inputs` case holds what looks like an email address, a
+  card number, a private key or an access key: which kinds and in how many cases, never the value,
+  and such a value is left out of the case's file name. It looks for those four only, so no warning
+  is no proof that there is nothing (see [privacy](privacy.md)).
 - A CLI that reads or writes files in the repository gets the same treatment as a server's state:
   `--fresh data` (a file or folder, repeatable) is snapshotted into `files/` and copied into a new
   working directory before every case, so a case that writes `data/x.json` starts from the snapshot,
