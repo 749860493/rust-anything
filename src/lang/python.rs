@@ -3170,10 +3170,48 @@ pub fn exports_in(
                 .then(|| (f.name.clone(), reason.clone()))
         })
         .collect();
-    let inherited = reads_through_module_calls(root, source, &aliases, &definition_reads, &stated);
+    let module = ModuleCalls::new(root, source, &aliases, &definition_reads, &stated);
     for f in &mut functions {
         if f.blocker.is_none() {
-            f.blocker = inherited.get(&f.name).cloned();
+            f.blocker = module.inherited(&f.name);
+        }
+    }
+    // A class's constructor and public methods, like a function, may reach a read through a call.
+    for item in named_children(root) {
+        let (_, definition) = unwrap_decorated(item, source);
+        let Some(c) = (definition.kind() == "class_definition")
+            .then(|| definition.child_by_field_name("name"))
+            .flatten()
+            .and_then(|name| classes.iter_mut().find(|c| c.name == text(name, source)))
+        else {
+            continue;
+        };
+        let Some(body) = definition.child_by_field_name("body") else {
+            continue;
+        };
+        for member in named_children(body) {
+            let (_, method) = unwrap_decorated(member, source);
+            let Some(name) = (method.kind() == "function_definition")
+                .then(|| method.child_by_field_name("name"))
+                .flatten()
+                .map(|name| text(name, source))
+            else {
+                continue;
+            };
+            if name == "__init__" {
+                if let Some(reason) = module.read_through(method, source) {
+                    c.blocker = Some(match c.blocker.take() {
+                        Some(other) => format!("{other}, {reason}"),
+                        None => reason,
+                    });
+                }
+            } else if let Some(m) = c
+                .methods
+                .iter_mut()
+                .find(|m| m.name == name && m.blocker.is_none())
+            {
+                m.blocker = module.read_through(method, source);
+            }
         }
     }
     (functions, classes)
@@ -3521,87 +3559,223 @@ fn imported_environment_read(
     found
 }
 
-/// What [`reads_through_module_calls`] binds a module-level function's name to: an import path
-/// never holds a NUL.
+/// What [`ModuleCalls`] binds a name to for one of the module's definitions, followed by its index:
+/// an import path never holds a NUL.
 const MODULE_FUNCTION: &str = "\0module.";
 
 /// How the reason of a function that reads the machine starts.
 const MACHINE_READ: &str = "reads the environment (";
 
-/// The module-level functions that read the machine through another function of the same
-/// module, with the chain as the reason: posixpath's `realpath` calls `abspath`, which reads
-/// `os.getcwd()`. A private helper counts too. A call is followed only while its name still
-/// means the module's function where the call is made, so a parameter or a local assignment of
-/// that name hides it. `stated` holds the exports' own reasons, which a chain quotes; functions
-/// that read the machine themselves are not listed.
-fn reads_through_module_calls(
-    root: Node,
-    source: &str,
-    module_aliases: &ImportedBindings,
-    definition_reads: &HashMap<usize, String>,
-    stated: &HashMap<String, String>,
-) -> HashMap<String, String> {
-    let definitions: Vec<(&str, Node)> = named_children(root)
-        .into_iter()
-        .filter_map(|item| {
-            let (_, definition) = unwrap_decorated(item, source);
-            if definition.kind() != "function_definition" {
-                return None;
+/// The module's own functions as a call reaches them once the module has run, and those that read
+/// the machine, directly or through such a call: posixpath's `realpath` calls `abspath`, which
+/// reads `os.getcwd()`. A private helper counts too.
+struct ModuleCalls<'t> {
+    /// Each `def` of the module, in order, at module level or under its `if`, `try`, `with` or a
+    /// loop; two definitions of one name are two entries.
+    names: Vec<&'t str>,
+    /// The module's imports, and each name bound to the definitions a call of it can reach.
+    bindings: ImportedBindings,
+    /// The definitions that read the machine, by index, with the reason.
+    reads: HashMap<usize, String>,
+    /// Of those, the ones that read it through a call, with the chain as the reason.
+    inherited: HashMap<usize, String>,
+    /// The definitions each name is bound to when the module has run.
+    bound: HashMap<String, BTreeSet<usize>>,
+}
+
+impl<'t> ModuleCalls<'t> {
+    /// `stated` holds the exports' own reasons, which a chain quotes. Only environment reads
+    /// travel, as with `imported_environment_read`: a clock read is not passed on.
+    fn new(
+        root: Node<'t>,
+        source: &'t str,
+        module_aliases: &ImportedBindings,
+        definition_reads: &HashMap<usize, String>,
+        stated: &HashMap<String, String>,
+    ) -> Self {
+        let mut definitions = Vec::new();
+        let mut bound = HashMap::new();
+        bind_module_names(root, source, false, &mut definitions, &mut bound);
+        let mut bindings = module_aliases.clone();
+        for (name, indices) in &bound {
+            if !indices.is_empty() {
+                bindings
+                    .entry(name.clone())
+                    .or_default()
+                    .extend(indices.iter().map(|i| format!("{MODULE_FUNCTION}{i}")));
             }
-            let name = definition.child_by_field_name("name")?;
-            Some((text(name, source), definition))
-        })
-        .collect();
-    let mut bindings = module_aliases.clone();
-    for (name, _) in &definitions {
-        bindings
-            .entry((*name).to_string())
-            .or_insert_with(|| BTreeSet::from([format!("{MODULE_FUNCTION}{name}")]));
-    }
-    let mut reads: HashMap<&str, String> = HashMap::new();
-    let mut callers = Vec::new();
-    for (name, definition) in &definitions {
-        let mut read = stated
-            .get(*name)
-            .or_else(|| definition_reads.get(&definition.id()))
-            .cloned();
-        let mut calls: Vec<String> = Vec::new();
-        visit_imported_uses(*definition, source, bindings.clone(), |node, resolved| {
-            if let Some(callee) = resolved.strip_prefix(MODULE_FUNCTION) {
-                if node.kind() == "call" && !calls.iter().any(|c| c == callee) {
-                    calls.push(callee.to_string());
+        }
+        let mut reads = HashMap::new();
+        let mut calls = Vec::new();
+        for (i, (name, definition)) in definitions.iter().enumerate() {
+            let mut read = definition_reads
+                .get(&definition.id())
+                .filter(|r| r.starts_with(MACHINE_READ))
+                .cloned();
+            let mut called: Vec<usize> = Vec::new();
+            visit_imported_uses(*definition, source, bindings.clone(), |node, resolved| {
+                if let Some(callee) = module_function(&resolved) {
+                    if node.kind() == "call" && !called.contains(&callee) {
+                        called.push(callee);
+                    }
+                } else if read.is_none() {
+                    read = machine_read_reason(node, &resolved);
                 }
-            } else if read.is_none() {
-                read = machine_read_reason(node, &resolved);
+            });
+            // An export's own message and its callers' chains name the same read.
+            if let Some(read) = read {
+                reads.insert(i, stated.get(*name).cloned().unwrap_or(read));
             }
-        });
-        match read {
-            Some(read) => {
-                reads.insert(name, read);
+            calls.push(called);
+        }
+        let mut inherited = HashMap::new();
+        loop {
+            let mut changed = false;
+            for (i, called) in calls.iter().enumerate() {
+                if reads.contains_key(&i) {
+                    continue;
+                }
+                let names = definitions
+                    .iter()
+                    .map(|(name, _)| *name)
+                    .collect::<Vec<_>>();
+                if let Some(reason) = chain(&names, called, &reads) {
+                    inherited.insert(i, reason.clone());
+                    reads.insert(i, reason);
+                    changed = true;
+                }
             }
-            None => callers.push((*name, calls)),
+            if !changed {
+                break;
+            }
+        }
+        Self {
+            names: definitions.iter().map(|(name, _)| *name).collect(),
+            bindings,
+            reads,
+            inherited,
+            bound,
         }
     }
-    let mut inherited = HashMap::new();
-    loop {
-        let mut changed = false;
-        for (name, calls) in &callers {
-            if reads.contains_key(name) {
-                continue;
-            }
-            let reason = calls.iter().find_map(|callee| {
-                reads
-                    .get(callee.as_str())
-                    .map(|why| format!("calls `{callee}`, which {why}"))
-            });
-            if let Some(reason) = reason {
-                inherited.insert((*name).to_string(), reason.clone());
-                reads.insert(name, reason);
-                changed = true;
-            }
+
+    /// Why a function the module binds to `name` reads the machine through a call, if it does.
+    fn inherited(&self, name: &str) -> Option<String> {
+        self.bound
+            .get(name)?
+            .iter()
+            .find_map(|i| self.inherited.get(i).cloned())
+    }
+
+    /// The first read that a call in `definition` (a method) reaches through the module's functions.
+    fn read_through(&self, definition: Node, source: &str) -> Option<String> {
+        let mut called = Vec::new();
+        visit_imported_uses(
+            definition,
+            source,
+            self.bindings.clone(),
+            |node, resolved| {
+                if node.kind() == "call"
+                    && let Some(callee) = module_function(&resolved)
+                    && !called.contains(&callee)
+                {
+                    called.push(callee);
+                }
+            },
+        );
+        chain(&self.names, &called, &self.reads)
+    }
+}
+
+/// "calls `x`, which ..." for the first of `called` that reads the machine.
+fn chain(names: &[&str], called: &[usize], reads: &HashMap<usize, String>) -> Option<String> {
+    called.iter().find_map(|callee| {
+        reads
+            .get(callee)
+            .map(|why| format!("calls `{}`, which {why}", names[*callee]))
+    })
+}
+
+/// The definition a resolved name stands for, when it is one of the module's functions.
+fn module_function(resolved: &str) -> Option<usize> {
+    resolved.strip_prefix(MODULE_FUNCTION)?.parse().ok()
+}
+
+/// Binds the names `block`'s statements define, in order: a `def`, a class, or an assignment
+/// (`_alias = _helper` takes the helper's definitions; any other value, none). A binding that
+/// may not run (`maybe`: under an `if`, a `try`, a `with` or a loop) adds to what the name had,
+/// so a call can reach either; one that always runs replaces it.
+fn bind_module_names<'t>(
+    block: Node<'t>,
+    source: &'t str,
+    maybe: bool,
+    definitions: &mut Vec<(&'t str, Node<'t>)>,
+    bound: &mut HashMap<String, BTreeSet<usize>>,
+) {
+    fn bind(
+        bound: &mut HashMap<String, BTreeSet<usize>>,
+        name: &str,
+        to: BTreeSet<usize>,
+        maybe: bool,
+    ) {
+        if maybe {
+            bound.entry(name.to_string()).or_default().extend(to);
+        } else {
+            bound.insert(name.to_string(), to);
         }
-        if !changed {
-            return inherited;
+    }
+    for item in named_children(block) {
+        let (_, statement) = unwrap_decorated(item, source);
+        match statement.kind() {
+            "function_definition" | "class_definition" => {
+                let Some(name) = statement.child_by_field_name("name") else {
+                    continue;
+                };
+                let name = text(name, source);
+                let mut to = BTreeSet::new();
+                if statement.kind() == "function_definition" {
+                    definitions.push((name, statement));
+                    to.insert(definitions.len() - 1);
+                }
+                bind(bound, name, to, maybe);
+            }
+            "expression_statement" => {
+                for assignment in named_children(statement)
+                    .into_iter()
+                    .filter(|n| n.kind() == "assignment")
+                {
+                    let Some(left) = assignment
+                        .child_by_field_name("left")
+                        .filter(|l| l.kind() == "identifier")
+                    else {
+                        continue;
+                    };
+                    let to = assignment
+                        .child_by_field_name("right")
+                        .filter(|r| r.kind() == "identifier")
+                        .and_then(|r| bound.get(text(r, source)))
+                        .cloned()
+                        .unwrap_or_default();
+                    bind(bound, text(left, source), to, maybe);
+                }
+            }
+            _ => bind_nested(statement, source, definitions, bound),
+        }
+    }
+}
+
+/// The blocks of a compound statement at module level (`if`, `try`, `with`, a loop, `match`), and
+/// of its clauses, whose bindings may not run.
+fn bind_nested<'t>(
+    statement: Node<'t>,
+    source: &'t str,
+    definitions: &mut Vec<(&'t str, Node<'t>)>,
+    bound: &mut HashMap<String, BTreeSet<usize>>,
+) {
+    for child in named_children(statement) {
+        if child.kind() == "block" {
+            bind_module_names(child, source, true, definitions, bound);
+        } else if child.kind().ends_with("_clause") {
+            bind_nested(child, source, definitions, bound);
         }
     }
 }
@@ -9847,6 +10021,83 @@ def nested_shadow() -> str:
             get("real").blocker,
             Some(format!("calls `absolute`, which {absolute}"))
         );
+    }
+
+    #[test]
+    fn a_module_call_resolves_to_what_the_module_binds_when_it_has_run() {
+        let source = "import os\nimport time\n\n\
+            def _cwd():\n    return os.getcwd()\n\n\
+            _alias = _cwd\n\n\
+            def via_alias(name: str) -> str:\n    return _alias() + name\n\n\
+            def shadowed_alias(_alias: str) -> str:\n    return _alias.upper()\n\n\
+            if os.name:\n    def _maybe():\n        return os.environ['HOME']\n\n\
+            try:\n    def _tried():\n        return os.getcwd()\nexcept ImportError:\n    pass\n\n\
+            def via_if(name: str) -> str:\n    return _maybe() + name\n\n\
+            def via_try(name: str) -> str:\n    return _tried() + name\n\n\
+            def _replaced(name):\n    return os.getcwd() + name\n\n\
+            _replaced = str.upper\n\n\
+            def via_replaced(name: str) -> str:\n    return _replaced(name)\n\n\
+            def _redefined():\n    return os.getcwd()\n\n\
+            def _redefined():\n    return 'x'\n\n\
+            def via_redefined(name: str) -> str:\n    return _redefined() + name\n\n\
+            def _pure_first():\n    return 'x'\n\n\
+            def _pure_first():\n    return os.getcwd()\n\n\
+            def via_pure_first(name: str) -> str:\n    return _pure_first() + name\n\n\
+            if os.name:\n    def _either():\n        return 'x'\nelse:\n    def _either():\n        return os.getcwd()\n\n\
+            def via_either(name: str) -> str:\n    return _either() + name\n\n\
+            def _stamp(at=time.time()):\n    return at\n\n\
+            def via_stamp(x: float) -> float:\n    return _stamp(x)\n\n\
+            class Box:\n    def __init__(self, name: str):\n        self._name = _cwd() + name\n\n    def size(self) -> int:\n        return 1\n\n\
+            class Reader:\n    def __init__(self):\n        self._n = 0\n\n    def where(self, name: str) -> str:\n        return _alias() + name\n\n    def size(self) -> int:\n        return 1\n";
+        let (fns, classes) = exports("bound.py", source);
+        let get = |name: &str| fns.iter().find(|f| f.name == name).unwrap().blocker.clone();
+        let reads = |blocker: Option<String>, callee: &str| {
+            blocker.is_some_and(|b| {
+                b.starts_with(&format!("calls `{callee}`, which reads the environment ("))
+                    && crate::lang::holds_state(&b)
+                    && crate::lang::reads_outside_input(&b)
+            })
+        };
+        // An alias, a definition under `if` or `try`, and the later of two definitions are what a
+        // call reaches; when either branch may define it, a read in one of them counts.
+        assert!(reads(get("via_alias"), "_cwd"), "{:?}", get("via_alias"));
+        assert!(reads(get("via_if"), "_maybe"), "{:?}", get("via_if"));
+        assert!(reads(get("via_try"), "_tried"), "{:?}", get("via_try"));
+        assert!(
+            reads(get("via_pure_first"), "_pure_first"),
+            "{:?}",
+            get("via_pure_first")
+        );
+        assert!(
+            reads(get("via_either"), "_either"),
+            "{:?}",
+            get("via_either")
+        );
+        // A parameter that shadows the alias, a helper the module replaced, a definition replaced
+        // by a pure one, and a clock read at definition time pass nothing on.
+        assert_eq!(get("shadowed_alias"), None);
+        assert_eq!(get("via_replaced"), None);
+        assert_eq!(get("via_redefined"), None);
+        assert_eq!(get("via_stamp"), None);
+        // A class whose constructor, or a method whose body, calls such a helper stays too.
+        let class = |name: &str| classes.iter().find(|c| c.name == name).unwrap();
+        let boxed = class("Box").blocker.clone().unwrap_or_default();
+        assert!(
+            boxed.contains("calls `_cwd`, which reads the environment ("),
+            "{boxed}"
+        );
+        let reader = class("Reader");
+        let method = |name: &str| {
+            reader
+                .methods
+                .iter()
+                .find(|m| m.name == name)
+                .unwrap()
+                .blocker
+                .clone()
+        };
+        assert!(reads(method("where"), "_cwd"), "{:?}", method("where"));
+        assert_eq!(method("size"), None);
     }
 
     #[test]

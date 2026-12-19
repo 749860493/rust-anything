@@ -299,9 +299,22 @@ pub fn reads_app_state(what: &str) -> String {
     format!("reads app state ({what})")
 }
 
+/// The reason at the end of a chain of calls: "reads the environment (...)" for "calls `a`, which
+/// calls `b`, which reads the environment (...)".
+fn chain_end(mut reason: &str) -> &str {
+    while let Some((_, rest)) = reason
+        .strip_prefix("calls `")
+        .and_then(|r| r.split_once("`, which "))
+    {
+        reason = rest;
+    }
+    reason
+}
+
 /// Whether `reason` says the export depends on state the original owns: an object of a class,
-/// app state, the environment, the clock or the default locale.
+/// app state, the environment, the clock or the default locale, itself or through a call.
 pub fn holds_state(reason: &str) -> bool {
+    let reason = chain_end(reason);
     is_uses_class(reason)
         || [
             "reads app state (",
@@ -316,6 +329,7 @@ pub fn holds_state(reason: &str) -> bool {
 /// Whether `reason` keeps an export for something it reads that a caller could pass in instead
 /// (the environment, the clock or randomness, state outside its arguments), not for its shape.
 pub fn reads_outside_input(reason: &str) -> bool {
+    let reason = chain_end(reason);
     holds_state(reason)
         || [
             "reads ",

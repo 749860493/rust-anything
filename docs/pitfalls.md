@@ -110,8 +110,13 @@ over a class object, in `bridge`, `analyze` and `profile` alike. A plugin with s
 `ExportedFn::calls` and builds the reason with `lang::uses_class`. Python did not fill it, so
 posixpath's `realpath` and `relpath` were bridged while `abspath`, which both call, stayed for
 reading `os.getcwd()`, and their recordings held the record driver's folder. Python follows calls
-to its own module's functions in the plugin (`reads_through_module_calls`), which also sees the
-private helpers no export list holds.
+to its own module's functions in the plugin (`ModuleCalls`), which also sees the private helpers no
+export list holds. Its first version took each `def` at module level as what its name means; review
+found an alias (`_alias = _cwd`), a helper defined under `if` or `try`, a helper replaced later
+(`_here = str.upper`, a second `def`) and class methods, each a different answer from the module
+Python runs. A call resolves to what the module binds once it has run, read in order, and a binding
+that may not run adds to the name instead of replacing it. A chain ("calls `x`, which reads ...")
+is a state reason for `lang::holds_state`, as its last link is.
 
 **`bridge` scaffolded a function as pure that read a singleton of another unit.**
 `LocaleManager.instance()` lived outside the bridged package, so no function of the unit took or
