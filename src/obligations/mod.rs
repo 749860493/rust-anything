@@ -1494,9 +1494,71 @@ fn from_unresolved(e: &Evidence, what: &str) -> Option<(Completeness, Option<Str
     ))
 }
 
+pub(crate) struct FileExport {
+    pub name: String,
+    pub line: u32,
+    pub detail: Option<String>,
+}
+
+#[derive(Default)]
+pub(crate) struct FileExports {
+    pub named: Vec<FileExport>,
+    pub unresolved: Vec<(u32, String)>,
+    pub stars: Vec<(u32, String)>,
+}
+
+pub(crate) fn file_exports(root: &Path, lang: Lang, path: &str, text: &str) -> FileExports {
+    let facts = match lang {
+        Lang::Ts => ts_file::read(path, text),
+        Lang::Python => {
+            let own: HashSet<String> = Path::new(path)
+                .ancestors()
+                .skip(1)
+                .filter(|dir| root.join(dir).join("__init__.py").is_file())
+                .filter_map(|dir| dir.file_name())
+                .map(|name| name.to_string_lossy().into_owned())
+                .collect();
+            let tree = crate::lang::python::parse(text);
+            py_file::read(path, text, tree.as_ref(), &own)
+        }
+        _ => return FileExports::default(),
+    };
+    let mut unresolved = facts.unresolved;
+    unresolved.extend(
+        facts
+            .unreadable
+            .into_iter()
+            .filter(|(_, reason)| reason.starts_with("the file nests")),
+    );
+    if facts.parse_errors > 0 {
+        unresolved.push((1, "a syntax error can hide exports".into()));
+    }
+    FileExports {
+        named: facts
+            .named
+            .into_iter()
+            .map(|n| FileExport {
+                name: n.name,
+                line: n.line,
+                detail: n.detail,
+            })
+            .collect(),
+        unresolved,
+        stars: facts.relative_reexports,
+    }
+}
+
+pub(crate) fn import_candidates(file: &str, specifier: &str) -> Vec<String> {
+    if specifier.starts_with('.') {
+        ts_file::candidates(file, specifier)
+    } else {
+        Vec::new()
+    }
+}
+
 /// What reading the exports of a language without tree reading leaves out. `None`: the reading
 /// covers everything the language exports.
-fn export_limit(lang: Lang) -> Option<&'static str> {
+pub(crate) fn export_limit(lang: Lang) -> Option<&'static str> {
     match lang {
         Lang::Ts | Lang::Python => None,
         Lang::C => Some(

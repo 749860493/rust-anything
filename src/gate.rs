@@ -2735,6 +2735,7 @@ fn static_checks(
     }));
     checks.push(timed(|| spawns_check(crate_dir, manifest)));
     checks.push(timed(|| tests_check(crate_dir)));
+    notes.extend(crate::export_gaps::gate_note(manifest));
     let mut error_paths = crate::error_paths::checks(crate_dir, manifest);
     error_paths.retain(|c| c.name != "panics");
     for check in error_paths {

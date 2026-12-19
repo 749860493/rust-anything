@@ -289,12 +289,23 @@ pub fn enable_only(
             Some(chosen) => names.into_iter().filter(|n| chosen.contains(n)).collect(),
             None => names,
         };
-        let (swap, skip): (Vec<&str>, Vec<&str>) = wanted
-            .into_iter()
-            .partition(|n| declared(&base, n, manifest.language));
-        out.skipped.extend(skip.iter().map(|n| {
-            format!("{n}: not a plain function declaration in {file}, so callers keep the original")
-        }));
+        let bindings = bindings(&manifest, file, &base, &wanted);
+        let mut swap = Vec::new();
+        for n in wanted {
+            match bindings.get(n) {
+                Some(Err(reason)) => out.skipped.push(format!("{n}: {reason}")),
+                found => {
+                    let local = found.and_then(|b| b.as_deref().ok()).unwrap_or(n);
+                    if declared(&base, local, manifest.language) {
+                        swap.push(n);
+                    } else {
+                        out.skipped.push(format!(
+                            "{n}: not a plain function declaration in {file}, so callers keep the original"
+                        ));
+                    }
+                }
+            }
+        }
         if swap.is_empty() {
             if base != text {
                 edits.push(edit(&path, bytes, base, manifest.language));
@@ -325,6 +336,7 @@ pub fn enable_only(
                 &names,
                 &switch,
                 esm(file, &base),
+                &bindings,
             ),
         };
         let edited = insert(&base, &block, manifest.language);
@@ -767,6 +779,21 @@ fn files(manifest: &Manifest) -> Vec<&str> {
     files
 }
 
+type Bindings = BTreeMap<String, Result<String, String>>;
+
+fn bindings(manifest: &Manifest, file: &str, text: &str, names: &[&str]) -> Bindings {
+    if manifest.language != Lang::Ts {
+        return Bindings::new();
+    }
+    names
+        .iter()
+        .filter_map(|n| {
+            let found = crate::ts::exports::commonjs_binding(file, text, n)?;
+            Some((n.to_string(), found))
+        })
+        .collect()
+}
+
 /// A function the block can rebind: a top-level `def` (Python) or a `function` declaration.
 fn declared(text: &str, name: &str, lang: Lang) -> bool {
     let name = regex::escape(name);
@@ -808,6 +835,7 @@ fn js_block(
     names: &Names,
     switch: &str,
     esm: bool,
+    bindings: &Bindings,
 ) -> String {
     let (start, end) = marker("//", &manifest.crate_name, crate_dir, dir);
     // `index.cjs` for every kind, including wasm: the raw `pkg/<crate>.js` wasm-bindgen module
@@ -824,7 +852,10 @@ fn js_block(
     let assign: Vec<String> = names
         .file
         .iter()
-        .map(|n| format!("{n} = {var}.{n}"))
+        .map(|n| {
+            let local = bindings.get(*n).and_then(|b| b.as_deref().ok());
+            format!("{} = {var}.{n}", local.unwrap_or(n))
+        })
         .collect();
     let body = block::js(
         &var,

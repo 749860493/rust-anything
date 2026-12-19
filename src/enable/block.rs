@@ -254,15 +254,14 @@ fn follow(shape: &[Token], found: &[(Token, usize)], lang: Lang) -> Matched {
                 };
                 while let Some(
                     [
-                        (Token::Word(name), _),
+                        (Token::Word(_), _),
                         (Token::Mark('='), _),
                         (Token::Word(from), _),
                         (Token::Mark('.'), _),
-                        (Token::Word(same), _),
+                        (Token::Word(name), _),
                     ],
                 ) = found.get(at..at + 5)
                     && from == var
-                    && name == same
                 {
                     names.push(name.clone());
                     at += 5;
@@ -490,6 +489,20 @@ mod tests {
             read(&block(&body, "//"), "text-rs", Lang::Ts),
             State::On {
                 names: vec!["a".into(), "é_é".into()]
+            }
+        );
+        let body = js(
+            "__rustAnything_text_rs",
+            "RUST_ANYTHING_UNIT_TEXT",
+            "__dirname",
+            "\"./index.cjs\"",
+            "\"default\"",
+            "slug = __rustAnything_text_rs.default",
+        );
+        assert_eq!(
+            read(&block(&body, "//"), "text-rs", Lang::Ts),
+            State::On {
+                names: vec!["default".into()]
             }
         );
         let body = powershell("RUST_ANYTHING_UNIT_TEXT", "it''s/x.ps1");

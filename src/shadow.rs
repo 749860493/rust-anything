@@ -628,7 +628,11 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
          \x20 check(name, args, {{ ok: encoded(expected) }}, () => native[name](...args))\n\
          \x20 return expected\n\
          }}\n\
-         return {{ mode, native, shadowStats, onMismatch, report: (m: Mismatch): void => report(m), encoded, thrown, check, call, compares, live }}\n\
+         function exported(module: any, name: string): any {{\n\
+         \x20 const whole = module.default\n\
+         \x20 return name === 'default' && whole !== null && typeof whole === 'object' ? whole.default : module[name] ?? whole?.[name]\n\
+         }}\n\
+         return {{ exported, mode, native, shadowStats, onMismatch, report: (m: Mismatch): void => report(m), encoded, thrown, check, call, compares, live }}\n\
          }})()\n\
          export const shadowStats = {shadow_helper}.shadowStats\n\
          /** Replace the default reporter (console.warn for the first 10 mismatches). */\n\
@@ -662,6 +666,15 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
             .replace("const same = (a, b, sort = false)", "const same = (a: unknown, b: unknown, sort = false): boolean"),
         shadow_helper = shadow_helper,
     ));
+    let commonjs: std::collections::HashSet<usize> = files
+        .iter()
+        .enumerate()
+        .filter(|(_, file)| {
+            std::fs::read_to_string(manifest.root.join(file))
+                .is_ok_and(|text| crate::ts::exports::is_commonjs(file, &text))
+        })
+        .map(|(i, _)| i)
+        .collect();
     for f in &manifest.exports {
         let i = files.iter().position(|file| *file == f.file).unwrap_or(0);
         // `default` is not a binding name: the wrapper gets a local name and is exported as it.
@@ -670,11 +683,19 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
         } else {
             f.name.as_str()
         };
+        let (kind, original) = if commonjs.contains(&i) {
+            (
+                "any".to_string(),
+                format!("{shadow_helper}.exported(legacy{i}, '{}')", f.name),
+            )
+        } else {
+            let direct = format!("legacy{i}.{}", f.name);
+            (format!("typeof {direct}"), direct)
+        };
         code.push_str(&format!(
-            "\n{export}const {local}: typeof legacy{i}.{name} = ((...args: unknown[]) => {shadow_helper}.call('{name}', legacy{i}.{name}, args)) as any\n",
+            "\n{export}const {local}: {kind} = ((...args: unknown[]) => {shadow_helper}.call('{name}', {original}, args)) as any\n",
             export = if local == f.name { "export " } else { "" },
             name = f.name,
-            shadow_helper = shadow_helper
         ));
         if local != f.name {
             code.push_str(&format!("export {{ {local} as default }}\n"));
@@ -732,10 +753,31 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
             continue;
         }
         let i = files.iter().position(|file| *file == j.file).unwrap_or(0);
+        let original = if commonjs.contains(&i) {
+            format!("{shadow_helper}.exported(legacy{i}, '{}')", j.name)
+        } else {
+            format!("legacy{i}.{}", j.name)
+        };
         code.push_str(&format!(
-            "\n/** Stays in TS ({}). */\nexport const {name} = legacy{i}.{name}\n",
-            j.reason,
-            name = j.name
+            "\n/** Stays in TS ({}). */\nexport const {} = {original}\n",
+            j.reason.replace("*/", "* /"),
+            j.name
+        ));
+    }
+    for whole in manifest.exports.iter().filter(|f| f.whole_module) {
+        let i = files
+            .iter()
+            .position(|file| *file == whole.file)
+            .unwrap_or(0);
+        let ported: Vec<&str> = manifest
+            .exports
+            .iter()
+            .filter(|f| !f.whole_module && f.file == whole.file)
+            .map(|f| f.name.as_str())
+            .collect();
+        code.push_str(&format!(
+            "\nObject.assign({default_local}, legacy{i}.default, {{ {} }})\n",
+            ported.join(", ")
         ));
     }
     let defaults: Vec<&&str> = files

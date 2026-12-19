@@ -92,6 +92,8 @@ container. While you work, and when a port you are making needs a fix in rust-an
   - `tests/native.rs`: bridges built for real, then loaded and replayed.
   - `tests/end_state.rs`: `bridge --end-state` kept in the manifest, and no end state without the
     flag.
+  - `tests/export_gaps.rs`: every export of the original is ported, kept or named as left out, and
+    CommonJS exports go through `record`, `diff`, `enable` and `shadow`.
   - `tests/state_through_calls.rs`: a function that reaches app state through another stays in the
     original, while the pure rest is bridged.
   - `tests/shadow_replay.rs` checks replay, adapter failures and native HTTP behavior.
