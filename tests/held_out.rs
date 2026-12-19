@@ -226,6 +226,11 @@ fn a_port_that_matches_every_recorded_case_but_not_other_inputs_fails_gate() {
         .find(|c| c.id() == "held-out")
         .unwrap();
     assert_eq!(held.level(), rust_anything::evidence::Level::Unknown);
+    let log = rust_anything::audit::read(&repo).unwrap();
+    let last = log.entries.last().unwrap();
+    let logged = last.gate.as_ref().unwrap();
+    assert!(logged.not_run.iter().any(|n| n == "held-out"), "{last:?}");
+    assert_eq!(last.port.as_deref(), Some(outcome.stamp.port.as_str()));
     std::fs::remove_dir_all(&repo).unwrap();
 }
 
