@@ -165,9 +165,15 @@ enum RequestLine {
     NotUtf8,
 }
 
-/// One line of input without the newline, reading at most `MAX_REQUEST_BYTES` of it. The rest of
-/// a longer line is read and dropped without being kept.
+/// A scratch buffer that grew past this is handed to the request instead of being kept.
+const KEEP_SCRATCH_BYTES: usize = 64 * 1024;
+
+/// One line of input without its line ending (`\n` or `\r\n`), reading at most
+/// `MAX_REQUEST_BYTES` of it: the ending does not count against the limit. The rest of a longer
+/// line is read and dropped without being kept.
 fn read_request_line(input: &mut impl BufRead, raw: &mut Vec<u8>) -> std::io::Result<RequestLine> {
+    // Room for the longest line ending, so the limit applies to the payload alone.
+    const KEPT: usize = MAX_REQUEST_BYTES + 2;
     raw.clear();
     let mut seen = 0usize;
     let mut too_long = false;
@@ -187,7 +193,7 @@ fn read_request_line(input: &mut impl BufRead, raw: &mut Vec<u8>) -> std::io::Re
                 let end = buf.iter().position(|b| *b == b'\n');
                 let take = end.map_or(buf.len(), |i| i + 1);
                 seen = seen.saturating_add(take);
-                if seen > MAX_REQUEST_BYTES {
+                if seen > KEPT {
                     too_long = true;
                     raw.clear();
                 } else if !too_long {
@@ -206,6 +212,18 @@ fn read_request_line(input: &mut impl BufRead, raw: &mut Vec<u8>) -> std::io::Re
     }
     while matches!(raw.last(), Some(b'\n' | b'\r')) {
         raw.pop();
+    }
+    if raw.len() > MAX_REQUEST_BYTES {
+        raw.clear();
+        raw.shrink_to(KEEP_SCRATCH_BYTES);
+        return Ok(RequestLine::TooLong);
+    }
+    if raw.capacity() > KEEP_SCRATCH_BYTES {
+        // Move the bytes into the request instead of copying them and keeping a large buffer.
+        return Ok(match String::from_utf8(std::mem::take(raw)) {
+            Ok(text) => RequestLine::Text(text),
+            Err(_) => RequestLine::NotUtf8,
+        });
     }
     Ok(match std::str::from_utf8(raw) {
         Ok(text) => RequestLine::Text(text.to_string()),
@@ -5216,6 +5234,64 @@ mod tests {
         assert_eq!(next(&mut input).as_deref(), Some("abc"));
         assert_eq!(next(&mut input).as_deref(), Some("last"));
         assert_eq!(next(&mut input), None);
+    }
+
+    #[test]
+    fn the_line_ending_does_not_count_against_the_request_limit() {
+        for ending in [&b""[..], b"\n", b"\r\n"] {
+            let mut line = vec![b' '; MAX_REQUEST_BYTES];
+            line.extend_from_slice(ending);
+            let mut raw = Vec::new();
+            let mut input = std::io::Cursor::new(line);
+            match read_request_line(&mut input, &mut raw).unwrap() {
+                RequestLine::Text(t) => assert_eq!(t.len(), MAX_REQUEST_BYTES, "{ending:?}"),
+                _ => panic!("a line of exactly the limit was refused with {ending:?}"),
+            }
+            let mut line = vec![b' '; MAX_REQUEST_BYTES + 1];
+            line.extend_from_slice(ending);
+            let mut input = std::io::Cursor::new(line);
+            assert!(
+                matches!(
+                    read_request_line(&mut input, &mut raw).unwrap(),
+                    RequestLine::TooLong
+                ),
+                "one byte over the limit was read with {ending:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_over_long_line_is_drained_across_many_small_reads() {
+        let mut data = vec![b'x'; MAX_REQUEST_BYTES + 100];
+        data.push(b'\n');
+        data.extend_from_slice(b"next\n");
+        let mut input = std::io::BufReader::with_capacity(4096, std::io::Cursor::new(data));
+        let mut raw = Vec::new();
+        assert!(matches!(
+            read_request_line(&mut input, &mut raw).unwrap(),
+            RequestLine::TooLong
+        ));
+        match read_request_line(&mut input, &mut raw).unwrap() {
+            RequestLine::Text(t) => assert_eq!(t, "next"),
+            _ => panic!("the line after the refused one was not read"),
+        }
+    }
+
+    #[test]
+    fn a_large_request_does_not_leave_a_large_scratch_buffer() {
+        let mut data = vec![b' '; 1 << 20];
+        data.extend_from_slice(b"\nping\n");
+        let mut input = std::io::Cursor::new(data);
+        let mut raw = Vec::new();
+        assert!(matches!(
+            read_request_line(&mut input, &mut raw).unwrap(),
+            RequestLine::Text(_)
+        ));
+        assert!(raw.capacity() <= KEEP_SCRATCH_BYTES, "{}", raw.capacity());
+        assert!(matches!(
+            read_request_line(&mut input, &mut raw).unwrap(),
+            RequestLine::Text(_)
+        ));
     }
 
     #[cfg(unix)]
