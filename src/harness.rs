@@ -4842,7 +4842,7 @@ pub(crate) fn record_cases(
             }
             let expired = match current {
                 Some((_, since)) => since.elapsed() > timeout,
-                None => spawned_at.elapsed() > timeout.max(std::time::Duration::from_secs(120)),
+                None => spawned_at.elapsed() > timeout.max(std::time::Duration::from_secs(30)),
             };
             if expired {
                 crate::process::kill_group(child.id());
