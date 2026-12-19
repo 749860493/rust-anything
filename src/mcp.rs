@@ -4839,6 +4839,7 @@ mod tests {
             .unwrap_or_default();
         assert!(message.contains("edited or removed"), "{out}");
         assert!(message.contains("`force` switches it on anyway"), "{out}");
+        assert!(message.contains("only the user decides"), "{out}");
         assert!(!message.contains("--force"), "{out}");
         let _ = std::fs::remove_dir_all(&dir);
     }
