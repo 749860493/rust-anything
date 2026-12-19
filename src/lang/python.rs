@@ -4692,7 +4692,7 @@ fn parameters(
             }
             "positional_separator" => {
                 for p in &mut params {
-                    p.positional_only = true;
+                    p.positional_only = Some(true);
                 }
                 continue;
             }
@@ -4700,6 +4700,7 @@ fn parameters(
         };
         params.push(Param {
             keyword_only,
+            positional_only: Some(false),
             ..param
         });
     }
@@ -6729,7 +6730,7 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
         fn only(f: &ExportedFn) -> Vec<(&str, bool)> {
             f.params
                 .iter()
-                .map(|p| (p.name.as_str(), p.positional_only))
+                .map(|p| (p.name.as_str(), p.positional_only == Some(true)))
                 .collect()
         }
         assert_eq!(

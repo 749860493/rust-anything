@@ -211,13 +211,19 @@ fn bases(f: &ExportedFn, cases: &[Value], language: Lang) -> Vec<Value> {
 /// A case's arguments as one positional list, the shape the boundaries work on: a Python call
 /// names its arguments from a point on (the keyword-only ones, and every one after a positional
 /// parameter it left out, as `harness::split_named` writes them), and each parameter from there
-/// takes its named argument or `undefined`.
-fn joined(params: &[Param], case: &Value, language: Lang) -> Option<Value> {
+/// takes its named argument or `undefined`. A call that names a positional-only parameter is one
+/// Python refuses, so it is no base.
+pub(crate) fn joined(params: &[Param], case: &Value, language: Lang) -> Option<Value> {
     let mut args = case["args"].as_array()?.clone();
     let Some(kwargs) = case["kwargs"].as_object().filter(|k| !k.is_empty()) else {
         return Some(Value::Array(args));
     };
-    if language != Lang::Python || args.len() > params.len() {
+    if language != Lang::Python
+        || args.len() > params.len()
+        || params
+            .iter()
+            .any(|p| p.positional_only == Some(true) && kwargs.contains_key(&p.name))
+    {
         return None;
     }
     let mut left = kwargs.len();
@@ -348,6 +354,7 @@ mod tests {
             ts_type: "unknown".into(),
             optional,
             keyword_only,
+            positional_only: Some(false),
             ..Default::default()
         };
         // `pformat(object, indent=1, width=80, depth=None, *, compact=False)`.
@@ -381,6 +388,15 @@ mod tests {
         }
         let named = json!({ "args": ["x"], "kwargs": { "nope": 1 } });
         assert_eq!(joined(&params, &named, Lang::Python), None);
+        // `def f(a, /)`: Python refuses `f(a=7)`, so that is no base; `f(7)` is.
+        let only = [Param {
+            positional_only: Some(true),
+            ..param("a", false, false)
+        }];
+        let by_name = json!({ "args": [], "kwargs": { "a": 7 } });
+        assert_eq!(joined(&only, &by_name, Lang::Python), None);
+        let by_position = json!({ "args": [7] });
+        assert_eq!(joined(&only, &by_position, Lang::Python), Some(json!([7])));
     }
 
     fn unit(name: &str, language: &str, files: &[(&str, &str)], exports: Value) -> Manifest {

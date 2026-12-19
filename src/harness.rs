@@ -5965,8 +5965,9 @@ pub(crate) fn split_keyword_only(params: &[crate::ts::exports::Param], case: &mu
 /// default is passed by name too. Python cannot leave out an argument before another one, and the
 /// driver passed `None` in its place, so `pformat(x, 2, <undefined>, 3)` tested `width=None`
 /// instead of `width`'s default. A positional-only parameter (before `/`) cannot be named, so an
-/// `undefined` one followed by another argument is still passed as `None`. Not for methods: the
-/// driver calls a method with positional arguments only.
+/// `undefined` one followed by another argument is still passed as `None`, as it is for a
+/// parameter whose kind a manifest from before `positional_only` does not say. Not for methods:
+/// the driver calls a method with positional arguments only.
 pub(crate) fn split_named(
     language: crate::lang::Lang,
     params: &[crate::ts::exports::Param],
@@ -5991,7 +5992,7 @@ fn omitted(value: &Value) -> bool {
 fn first_omitted(params: &[crate::ts::exports::Param], args: &[Value]) -> Option<usize> {
     (0..args.len()).find(|&i| {
         params.get(i).is_some_and(|p| {
-            p.optional && !p.keyword_only && !p.positional_only && omitted(&args[i])
+            p.optional && !p.keyword_only && p.positional_only == Some(false) && omitted(&args[i])
         }) && args[i + 1..]
             .iter()
             .zip(&params[i + 1..])
@@ -8638,7 +8639,7 @@ assert(enc(o).count === 1 && reads === 4, 'answers still read getters')
     }
 
     /// A positional parameter with a default, as the Python plugin reads `name=...`.
-    fn defaulted(name: &str, positional_only: bool) -> crate::ts::exports::Param {
+    fn defaulted(name: &str, positional_only: Option<bool>) -> crate::ts::exports::Param {
         crate::ts::exports::Param {
             optional: true,
             default: Some("1".into()),
@@ -8653,9 +8654,9 @@ assert(enc(o).count === 1 && reads === 4, 'answers still read getters')
         // `pformat(object, indent=1, width=80, depth=None, *, compact=False)`.
         let params = vec![
             param("object", "unknown", false),
-            defaulted("indent", false),
-            defaulted("width", false),
-            defaulted("depth", false),
+            defaulted("indent", Some(false)),
+            defaulted("width", Some(false)),
+            defaulted("depth", Some(false)),
             param("compact", "boolean", true),
         ];
         let mut case = serde_json::json!({"args": ["x", 2, undefined, 3, true]});
@@ -8687,20 +8688,29 @@ assert(enc(o).count === 1 && reads === 4, 'answers still read getters')
         // `def f(a, b=1, /, c=1)`: `b` cannot be named, so `c` cannot be named past it.
         let params = vec![
             crate::ts::exports::Param {
-                positional_only: true,
+                positional_only: Some(true),
                 ..param("a", "number", false)
             },
-            defaulted("b", true),
-            defaulted("c", false),
+            defaulted("b", Some(true)),
+            defaulted("c", Some(false)),
         ];
         let mut case = serde_json::json!({"args": [1, undefined, 5]});
         super::split_named(crate::lang::Lang::Python, &params, &mut case);
+        assert_eq!(case, serde_json::json!({"args": [1, undefined, 5]}));
+        // A manifest written before `positional_only` does not say whether `b` can be named.
+        let legacy = [
+            param("a", "number", false),
+            defaulted("b", None),
+            defaulted("c", None),
+        ];
+        let mut case = serde_json::json!({"args": [1, undefined, 5]});
+        super::split_named(crate::lang::Lang::Python, &legacy, &mut case);
         assert_eq!(case, serde_json::json!({"args": [1, undefined, 5]}));
         // `def f(a, stop: int | None, c=1)`: no default, so `undefined` is `None`, as written.
         let params = vec![
             param("a", "number", false),
             param("stop", "int | undefined", false),
-            defaulted("c", false),
+            defaulted("c", Some(false)),
         ];
         let mut case = serde_json::json!({"args": [1, undefined, 5]});
         super::split_named(crate::lang::Lang::Python, &params, &mut case);
