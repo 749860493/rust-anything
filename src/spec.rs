@@ -204,18 +204,9 @@ fn load_approvals(dir: &Path) -> Result<Approvals> {
 /// Whether `path` is a symlink whose target is a directory. Symlinks to files remain
 /// ordinary inputs; directory symlinks are skipped so recursive scans cannot loop.
 fn is_directory_symlink(path: &Path) -> bool {
-    let Ok(link) = std::fs::symlink_metadata(path) else {
-        return false;
-    };
-    if !link.file_type().is_symlink() {
-        return false;
-    }
-    // If a symlink target cannot be resolved, do not recurse through it. This also
-    // avoids relying on unstable ErrorKind variants for filesystem-loop errors.
-    match std::fs::metadata(path) {
-        Ok(target) => target.is_dir(),
-        Err(_) => true,
-    }
+    std::fs::symlink_metadata(path).is_ok_and(|link| {
+        link.file_type().is_symlink() && std::fs::metadata(path).is_ok_and(|target| target.is_dir())
+    })
 }
 
 fn files_in(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -275,11 +266,6 @@ fn files_in_checked_below(
     }
     parents.push(real);
     for path in entries {
-        // Do not follow directory symlinks, including links whose target resolution
-        // itself reports ELOOP. File symlinks remain ordinary input files.
-        if is_directory_symlink(&path) {
-            continue;
-        }
         if path.is_dir() {
             files_in_checked_below(&path, parents, out)?;
         } else {
