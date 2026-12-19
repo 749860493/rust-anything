@@ -1555,6 +1555,26 @@ enum AppCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Check that the original and a build can read the files the other one wrote, for a rollout
+    /// one command at a time and for a rollback. Each recorded case that writes runs in both
+    /// programs, and the recorded cases whose answer shows the write read the files with the other
+    /// one. CLIs only, for data inside the folder the cases run in. Run it once without --build
+    /// (the original against itself), which must find nothing; exits 1 on any difference.
+    Handoff {
+        /// Repository root.
+        #[arg(default_value = ".")]
+        repo: PathBuf,
+        /// Command line of the build to check; the original when omitted.
+        #[arg(long)]
+        build: Option<String>,
+        /// Seconds before a run is killed (default: the one saved by `app record`, 30 seconds
+        /// unless it was changed).
+        #[arg(long)]
+        timeout: Option<u64>,
+        /// Print the machine-readable report as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Check that the recording still describes the original and the port still matches:
     /// replays the original against rust/app-cases (cases it no longer matches changed upstream),
     /// lists examples in its docs that no case records, and replays the build. Writes
@@ -4642,6 +4662,28 @@ fn run_app(command: AppCmd) -> Result<ExitCode> {
                 }
             }
             if !outcome.lifted {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+        AppCmd::Handoff {
+            repo,
+            build,
+            timeout,
+            json,
+        } => {
+            let outcome = app::handoff::handoff(&app::handoff::Options {
+                repo: &repo,
+                build: build.as_deref(),
+                timeout_secs: timeout,
+            })?;
+            if json {
+                say!("{}", serde_json::to_string_pretty(&outcome)?);
+            } else {
+                for line in outcome.lines() {
+                    say!("{line}");
+                }
+            }
+            if !outcome.passed() {
                 return Ok(ExitCode::FAILURE);
             }
         }

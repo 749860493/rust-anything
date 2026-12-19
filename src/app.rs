@@ -4,6 +4,8 @@
 //! twice, marks what differs between the two runs as noise, and writes each case as trycmd files
 //! in `rust/app-cases/`. `replay` runs any build against those files and reports what differs.
 
+pub mod handoff;
+
 use crate::walk::Canonical;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write;

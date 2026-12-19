@@ -619,6 +619,33 @@ rebuild, since `app front-door` never overwrites an existing `rust/app`.
 The MCP tools are `app_record`, `app_replay`, `app_front_door`, `app_wire`, `app_lift` and `app_drift`.
 `app capture` and `app shadow` run as CLI proxies until the session ends.
 
+### Check that both versions read each other's files
+
+Every case of `app replay` starts from the same files, so no case reads what another build wrote.
+`app handoff` does that, for a CLI whose data is in the folder the cases run in (`--fresh`):
+
+```sh
+rust-anything app handoff .                                  # the original against itself: no difference
+rust-anything app handoff . --build ./target/release/tcli    # both directions
+```
+
+- Each recorded case that writes runs in the original and in the build. The recorded cases then
+  read what is left, with the other program: the build reads the original's files (a rollout one
+  command at a time), and the original reads the build's files (a rollback). Exit code, standard
+  output and standard error must be what the original answers to its own files.
+- Only pairs where the original's answer shows the write count. The output names the writes no
+  recorded case reads back: nothing was checked for those.
+- The original writes and reads twice, more than a second apart, so a clock is a wildcard here too,
+  and a difference is reported only when it comes back in a second run from the start.
+- It exits 1 on a difference and stops with an error when nothing was handed over. It uses at most
+  100 writes, 3,000 reads to find the pairs and 500 pairs, and says when it left some out.
+- It finds only what the recorded cases can show. A port that cannot read a negative number is
+  found when some case writes one: add it with `--inputs`. One write is followed by one read, so a
+  longer history, two programs running at once, servers and data outside the folder are not
+  covered. With `--db-reset` it refuses.
+
+It is a command only: there is no MCP tool for it.
+
 ### Keep up with the original
 
 The original keeps changing after the port starts, and after the lift. `app drift` checks both

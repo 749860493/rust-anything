@@ -37,14 +37,26 @@ These switches change which code answers. They do not undo data.
 
 Files, database rows, caches and queued messages the port has already written stay as the port
 wrote them. After a switch back, the original reads them, and it may crash on them or read them
-wrong. Nothing in Rust Anything checks this. In `app replay` every CLI case starts from the same
+wrong. `app replay` does not check this: every CLI case starts from the same
 snapshot, so no case reads what another build wrote, and a server is replayed with one build from
 start to end. A port can pass every case and still write a file the original cannot read, most
 easily where a normalizer hides the difference: `--normalize timestamps` accepts a time written in
 another format.
 
-Before a command or route that writes goes live, try both directions by hand on a copy of the data.
-For a CLI that keeps its notes in `data/`:
+For a CLI recorded with `--fresh`, `app handoff` tries both directions with the recorded cases:
+
+```sh
+rust-anything app handoff . --build rust/app/target/release/app
+```
+
+It reports the build reading what the original wrote (your rollout) and the original reading what
+the build wrote (your rollback), and exits 1 on a difference. It is a sample: one write, then one
+read, with the values the recorded cases write
+([what it covers](whole-apps.md#check-that-both-versions-read-each-others-files)).
+
+For a server, for data it cannot reach, and for a longer history, try both directions by hand on a
+copy of the data before a command or route that writes goes live. For a CLI that keeps its notes in
+`data/`:
 
 ```sh
 mkdir handoff && cp -R data handoff/ && cd handoff
@@ -149,6 +161,6 @@ last rows are what Rust Anything does not stop.
 | Something the original offers that no case exercises (an export, a flag, a route, an environment variable) | `gate`'s `coverage` check for exports; `obligations --check`, which `app lift` also runs |
 | The port is slower as its callers call it | `bench`, bridge included, and `gate`'s `budgets` check against the budgets in `gate-settings.json` |
 | A move that cannot be undone | `RUST_ANYTHING_UNIT_<NAME>=original`, `disable`, `log`: the code only, not the data |
-| After a rollback, the original cannot read what the port wrote | Not checked. Try both directions by hand before a command that writes goes live ([Data a rollback does not cover](#data-a-rollback-does-not-cover)) |
+| After a rollback, the original cannot read what the port wrote | `app handoff`, for a CLI and the values its recorded cases write. Otherwise not checked: try both directions by hand before a command that writes goes live ([Data a rollback does not cover](#data-a-rollback-does-not-cover)) |
 | A hand-written version of a routine the original took from its standard library (Ruby sees no extension in `..png`) | `gate`'s `stdlib copies` check names the copy and the inputs where it usually differs (a note, or a failure with `"block_stdlib_copies": true`); a case with that input, added with `--inputs`, proves it |
 | Load, concurrency, memory and failure behavior | Not compared. Load tests, fault injection and a failover rehearsal ([Behavior beyond output](porting-guide.md#behavior-beyond-output)) |

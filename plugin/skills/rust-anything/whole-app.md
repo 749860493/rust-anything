@@ -303,6 +303,11 @@ case matches to the bar in `DECISIONS.md`. A library is proved before its lift: 
 `app replay` at 100%; after it, `cargo test` and the Rust tests you added. A mismatch is a bug in the port, never in the cases;
 change a case only with the user's approval, and record why in `DECISIONS.md`.
 
+Before a CLI command that writes files goes live, run `rust-anything app handoff <repo> --build
+<binary>`: the build reads what the original wrote, and the original reads what the build wrote (a
+rollback). First run it without `--build`, which must find no difference. Tell the user which
+writes it lists as not checked.
+
 To keep up with the original after that, run `rust-anything app drift <repo>` (in CI too): it
 replays the original and the build against the cases and lists documented examples no case
 records. Cases the original changed mean `app record` again, then port the change; a port
