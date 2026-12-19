@@ -6,6 +6,7 @@
   `_GOOS`/`_GOARCH` suffix is the one before the name's first dot.
 - A Go struct field tagged `json:"-,"` is bridged under the key `-`; only the tag `json:"-"` hides
   a field.
+- `analyze --whole-app` lists a Go `cmd/` folder only when it holds a `main` package.
 
 ## 6.3.0 (2026-12-18)
 
