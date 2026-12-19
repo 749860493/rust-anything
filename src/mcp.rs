@@ -962,7 +962,9 @@ const TOOL_META: &[ToolMeta] = &[
         [false, false, true, true],
     )
     .note("Runs the built port against recorded cases"),
+    meta("projects", "List projects", [true, false, true, false]),
     meta("profile", "Profile workload", [false, false, true, true]),
+    meta("worth_it", "Is Rust worth it?", [false, false, true, true]),
     meta(
         "go",
         "Port the hot path end to end",
@@ -1228,6 +1230,26 @@ fn tool_schemas() -> Value {
                 "pprof": { "type": "string", "description": "Path to a regular file containing a symbolized pprof CPU profile (protobuf, optionally gzip). MCP uses stdin for JSON-RPC. Use the CLI to import from stdin." },
                 "strip_prefix": { "type": "string", "description": "Map this profile source directory (for example `/app`) to the repository root. Only with `pprof`." },
             }, "required": ["root"] },
+        },
+        {
+            "name": "worth_it",
+            "description": "Is a Rust port worth it for this project? Runs a real workload once under the profiler and answers from the ceiling: the most the whole run could speed up if a function took no time at all (a real port lands below it). `class` is `recommended` (worth trying one port), `experimental`, `unsuitable` or `not-measured`, and `why` has the number behind it. `candidates` lists every function `go` would accept, highest ceiling first, each with its own class; `profile` is the whole `profile` answer of the same run. Save the answer as a file and pass it to `projects` as `results`. Ask the user before running a command you found in the project: it runs their code.",
+            "inputSchema": { "type": "object", "properties": {
+                "root": { "type": "string", "description": "Repository root." },
+                "command": { "type": "array", "items": { "type": "string" }, "description": "The workload, run in root: [\"python3\", \"bench.py\"]." },
+                "target": { "type": "number", "description": "How much faster the whole run has to get to be worth it: above 1, at most 100 (default 1.3)." },
+                "lang": { "type": "string", "enum": ["ts", "python", "go", "java", "ruby"], "description": "Detected from the command and the repository when omitted." },
+            }, "required": ["root", "command"] },
+        },
+        {
+            "name": "projects",
+            "description": "List the projects in one or more folders, to see where to look first. Reads only: it runs no project code, writes nothing and sends nothing. A project is a folder with `.git` or a project file (package.json, pyproject.toml, go.mod...). Each has its language, commit, unit counts from `analyze`, the number of units ported, a `class` with its `why`, `commands` found in its files (suggestions: ask the user before you run one) and the `next` step. Without a measured run a project is `not-measured`, or `unsuitable` when none of its code can be ported: the scan says nothing about speed. Pass saved `worth_it` answers as `results` for the measured classes; one counts only while the source is the one that was measured. `skipped` names what could not be read, and why. The list holds local paths: keep it on the user's machine.",
+            "inputSchema": { "type": "object", "properties": {
+                "folder": { "type": "array", "items": { "type": "string" }, "description": "Folders to look in." },
+                "depth": { "type": "integer", "description": "How many folders deep to look (default 3)." },
+                "results": { "type": "array", "items": { "type": "string" }, "description": "Files saved from `worth_it` or `rust-anything worth-it --json`." },
+                "target": { "type": "number", "description": "How much faster the whole run has to get to be worth it: above 1, at most 100 (default 1.3)." },
+            }, "required": ["folder"] },
         },
         {
             "name": "go",
@@ -1685,6 +1707,15 @@ fn positive_u64(args: &Value, key: &str) -> Result<Option<u64>> {
     Ok(value)
 }
 
+fn target_arg(args: &Value) -> Result<f64> {
+    match args.get("target") {
+        None | Some(Value::Null) => Ok(crate::worth_it::DEFAULT_TARGET),
+        Some(v) => v
+            .as_f64()
+            .with_context(|| format!("`target` must be a number, not {v}")),
+    }
+}
+
 fn positive_usize(args: &Value, key: &str) -> Result<Option<usize>> {
     let value = opt_usize(args, key)?;
     anyhow::ensure!(value != Some(0), "`{key}` must be at least 1, not 0");
@@ -2034,6 +2065,27 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                     serde_json::to_value(crate::profile::profile(&root, &command, lang)?)?
                 }
             }
+        }
+        "worth_it" => {
+            let command = strings("command")?;
+            anyhow::ensure!(!command.is_empty(), "`command` must be a nonempty array");
+            serde_json::to_value(crate::worth_it::run(
+                &path("root")?,
+                &command,
+                lang_arg(args)?,
+                target_arg(args)?,
+            )?)?
+        }
+        "projects" => {
+            let paths = |key: &str| -> Result<Vec<PathBuf>> {
+                Ok(strings(key)?.into_iter().map(PathBuf::from).collect())
+            };
+            serde_json::to_value(crate::projects::list(&crate::projects::Options {
+                folders: &paths("folder")?,
+                depth: opt_usize(args, "depth")?.unwrap_or(crate::projects::DEFAULT_DEPTH),
+                results: &paths("results")?,
+                target: target_arg(args)?,
+            })?)?
         }
         "build" => {
             let crate_dir = path("crate")?;
@@ -3769,6 +3821,8 @@ mod tests {
                 "build",
                 "diff",
                 "profile",
+                "worth_it",
+                "projects",
                 "go",
                 "enable",
                 "disable",
@@ -4042,6 +4096,8 @@ mod tests {
             |n: &str| tools.iter().find(|t| t["name"] == n).unwrap()["annotations"].clone();
         assert_eq!(by_name("analyze")["readOnlyHint"], true);
         assert_eq!(by_name("analyze")["openWorldHint"], false);
+        assert_eq!(by_name("projects")["readOnlyHint"], true);
+        assert_eq!(by_name("projects")["openWorldHint"], false);
         for n in [
             "record",
             "diff",
@@ -4050,6 +4106,7 @@ mod tests {
             "bench",
             "fuzz",
             "profile",
+            "worth_it",
             "app_record",
             "app_replay",
         ] {

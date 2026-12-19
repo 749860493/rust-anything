@@ -109,6 +109,7 @@ pub mod port_map;
 pub mod process;
 pub mod profile;
 pub mod profile_hotpath;
+pub mod projects;
 pub mod reach;
 pub mod recording;
 pub mod report;

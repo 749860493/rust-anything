@@ -248,6 +248,7 @@ rust-anything app inspect trace-01 --status 404
 | --- | --- |
 | `rust-anything go -- <workload>` | يحلّل أداء حمل عمل ويجهّز عملية نقل. أضف `--agent` ليقودها وكيل عبر التحقق وقياس الأداء. |
 | `rust-anything worth-it <repo> -- <workload>` | هل يستحق النقل العناء؟ السقف المُقاس، وأفضل دالة للنقل، وتكلفة تقريبية بالتوكنات (`--target 1.5`) |
+| `rust-anything projects <folder>` | يسرد المشاريع في مجلد: لغة كل منها، وكم وحدة تبدو قابلة للنقل، ونتائج `worth-it` المحفوظة (`--results`). يقرأ الملفات فقط ولا يشغّل أي كود من المشاريع |
 | `rust-anything analyze <repo>` | خطة ترحيل مرتّبة: الوحدات، والجاهزية، والمخاطر، والاعتماديات |
 | `rust-anything profile <repo> -- <workload>` | ما الأكثر استهلاكًا للوقت تحت حمل عمل حقيقي، وما الذي يجب نقله أو تجميعه |
 | `rust-anything bridge <repo> <unit>` | حزمة crate بلغة Rust مع روابط (bindings) لوحدة واحدة، والبدائل الفارغة في `src/port.rs` |

@@ -246,6 +246,7 @@ Boşluklary tapmak we teklip edilen boşatmalary gözden geçirmek üçin `rust-
 | --- | --- |
 | `rust-anything go -- <workload>` | Ýüküň profilini düzýär we porty taýýarlaýar. Agenti barlagdan we benchmark-dan geçirmek üçin `--agent` goşuň. |
 | `rust-anything worth-it <repo> -- <workload>` | Portlamaga degýärmi? Ölçenen çäk, portlamak üçin iň gowy funksiýa we takmynan token bahasy (`--target 1.5`) |
+| `rust-anything projects <folder>` | Bukjadaky taslamalaryň sanawy: dili, näçe birligiň portlap bolýan ýaly görünýändigi we saklanan `worth-it` netijeleri (`--results`). Diňe okaýar, taslamanyň koduny işletmeýär |
 | `rust-anything analyze <repo>` | Tertipleşdirilen geçiş meýilnamasy: birlikler, taýýarlyk, töwekgelçilikler, baglylyklar |
 | `rust-anything profile <repo> -- <workload>` | Hakyky ýük astynda nämäniň iň gyzgyndygy, nämäni portlamaly ýa-da toparlamaly |
 | `rust-anything bridge <repo> <unit>` | Bir birlik üçin baglanyşyklary bolan Rust crate, stub-lar `src/port.rs` içinde |

@@ -420,6 +420,12 @@ pub enum Lang {
     Swift,
 }
 
+fn dotnet_project(name: &str) -> bool {
+    [".csproj", ".sln", ".slnx"]
+        .iter()
+        .any(|end| name.ends_with(end))
+}
+
 impl Lang {
     pub fn name(self) -> &'static str {
         match self {
@@ -501,6 +507,25 @@ impl Lang {
         }
     }
 
+    pub fn is_manifest(name: &str) -> bool {
+        dotnet_project(name)
+            || matches!(
+                name,
+                "go.mod"
+                    | "pom.xml"
+                    | "build.gradle"
+                    | "build.gradle.kts"
+                    | "Directory.Build.props"
+                    | "pyproject.toml"
+                    | "setup.py"
+                    | "setup.cfg"
+                    | "Gemfile"
+                    | "composer.json"
+                    | "package.json"
+                    | "Package.swift"
+            )
+    }
+
     /// Like `detect`, but returns `None` when there are no manifest files and no source files
     /// of any supported language.
     pub fn detect_optional(root: &Path) -> Option<Self> {
@@ -563,10 +588,9 @@ impl Lang {
             return Some(Self::Java);
         }
         let dotnet = std::fs::read_dir(root).is_ok_and(|entries| {
-            entries.flatten().any(|e| {
-                let name = e.file_name().to_string_lossy().into_owned();
-                name.ends_with(".csproj") || name.ends_with(".sln") || name.ends_with(".slnx")
-            })
+            entries
+                .flatten()
+                .any(|e| dotnet_project(&e.file_name().to_string_lossy()))
         });
         if dotnet || has("Directory.Build.props") {
             return Some(Self::Csharp);
@@ -1018,6 +1042,33 @@ mod tests {
         );
         assert_eq!(Lang::detect(&dir), Lang::Java);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn every_manifest_name_is_one_detection_knows() {
+        for name in [
+            "go.mod",
+            "pom.xml",
+            "build.gradle",
+            "build.gradle.kts",
+            "App.csproj",
+            "App.sln",
+            "App.slnx",
+            "Directory.Build.props",
+            "pyproject.toml",
+            "setup.py",
+            "setup.cfg",
+            "Gemfile",
+            "composer.json",
+            "package.json",
+            "Package.swift",
+        ] {
+            let dir = project("manifest", &[(name, "")]);
+            assert!(Lang::is_manifest(name), "{name}");
+            assert!(Lang::detect_optional(&dir).is_some(), "{name}");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        assert!(!Lang::is_manifest("Makefile"));
     }
 
     #[test]

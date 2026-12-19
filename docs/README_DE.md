@@ -246,6 +246,7 @@ Führe `rust-anything obligations . --check` aus, um Lücken zu finden und vorge
 | --- | --- |
 | `rust-anything go -- <workload>` | Eine Last profilieren und eine Portierung vorbereiten. Mit `--agent` führt ein Agent sie durch Verifikation und Benchmark. |
 | `rust-anything worth-it <repo> -- <workload>` | Lohnt sich eine Portierung? Die gemessene Obergrenze, die beste Funktion zum Portieren und grobe Token-Kosten (`--target 1.5`) |
+| `rust-anything projects <folder>` | Listet die Projekte in einem Ordner auf: Sprache, wie viele Einheiten portierbar aussehen und gespeicherte `worth-it`-Ergebnisse (`--results`). Liest nur und führt keinen Projektcode aus |
 | `rust-anything analyze <repo>` | Priorisierter Migrationsplan: Einheiten, Bereitschaft, Risiken, Abhängigkeiten |
 | `rust-anything profile <repo> -- <workload>` | Was unter echter Last heiß ist, und was portiert oder gebündelt werden sollte |
 | `rust-anything bridge <repo> <unit>` | Rust-Crate mit Bindings für eine Einheit, Stubs in `src/port.rs` |

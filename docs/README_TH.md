@@ -246,6 +246,7 @@ rust-anything app inspect trace-01 --status 404
 | --- | --- |
 | `rust-anything go -- <workload>` | โปรไฟล์งานและเตรียมพอร์ต เพิ่ม `--agent` เพื่อให้เอเจนต์ทำต่อจนถึงการตรวจสอบและเบนช์มาร์ก |
 | `rust-anything worth-it <repo> -- <workload>` | การพอร์ตคุ้มไหม? เพดานที่วัดได้ ฟังก์ชันที่ควรพอร์ตที่สุด และค่า token โดยประมาณ (`--target 1.5`) |
+| `rust-anything projects <folder>` | แสดงรายการโปรเจกต์ในโฟลเดอร์: ภาษา จำนวนยูนิตที่ดูเหมือนพอร์ตได้ และผล `worth-it` ที่บันทึกไว้ (`--results`) อ่านอย่างเดียว ไม่รันโค้ดของโปรเจกต์ |
 | `rust-anything analyze <repo>` | แผนย้ายที่จัดลำดับแล้ว: ยูนิต ความพร้อม ความเสี่ยง dependency |
 | `rust-anything profile <repo> -- <workload>` | ส่วนไหนร้อนภายใต้งานจริง และอะไรควรพอร์ตหรือรวมเป็นชุด |
 | `rust-anything bridge <repo> <unit>` | crate ของ Rust พร้อม binding สำหรับหนึ่งยูนิต และ stub ใน `src/port.rs` |

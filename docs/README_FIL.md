@@ -246,6 +246,7 @@ Ang **Verified** ay nangangahulugang na-port nang end-to-end sa totoong code na 
 | --- | --- |
 | `rust-anything go -- <workload>` | I-profile ang isang workload at maghanda ng port. Idagdag ang `--agent` para patakbuhin ng agent ito hanggang verification at benchmarking. |
 | `rust-anything worth-it <repo> -- <workload>` | Sulit ba ang port? Ang nasukat na ceiling, ang pinakamainam na function na i-port at tantiyang token cost (`--target 1.5`) |
+| `rust-anything projects <folder>` | Inililista ang mga project sa isang folder: wika, ilang unit ang mukhang puwedeng i-port, at mga naka-save na resulta ng `worth-it` (`--results`). Nagbabasa lang ito at walang pinapatakbong code ng project |
 | `rust-anything analyze <repo>` | Naka-rank na migration plan: units, readiness, risks at dependencies |
 | `rust-anything profile <repo> -- <workload>` | Ano ang mainit sa totoong workload, at ano ang dapat i-port o i-batch |
 | `rust-anything bridge <repo> <unit>` | Rust crate na may bindings para sa isang unit, stubs sa `src/port.rs` |

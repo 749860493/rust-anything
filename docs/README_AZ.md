@@ -246,6 +246,7 @@ Boşluqları tapmaq və təklif edilən istisnaları nəzərdən keçirmək üç
 | --- | --- |
 | `rust-anything go -- <workload>` | Yükün profilini çıxarır və port hazırlayır. Agentin onu yoxlama və benchmark-dan keçirməsi üçün `--agent` əlavə edin. |
 | `rust-anything worth-it <repo> -- <workload>` | Portlamağa dəyərmi? Ölçülmüş tavan, portlanacaq ən yaxşı funksiya və təxmini token xərci (`--target 1.5`) |
+| `rust-anything projects <folder>` | Qovluqdakı layihələri sıralayır: dili, neçə vahidin portlana bilən göründüyü və saxlanmış `worth-it` nəticələri (`--results`). Yalnız oxuyur, layihə kodunu işə salmır |
 | `rust-anything analyze <repo>` | Sıralanmış miqrasiya planı: vahidlər, hazırlıq, risklər, asılılıqlar |
 | `rust-anything profile <repo> -- <workload>` | Real yük altında nəyin isti olduğu, nəyin portlanacağı və ya qruplaşdırılacağı |
 | `rust-anything bridge <repo> <unit>` | Bir vahid üçün binding-ləri olan Rust crate-i, stub-lar `src/port.rs` içində |

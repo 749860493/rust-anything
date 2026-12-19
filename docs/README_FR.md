@@ -246,6 +246,7 @@ Lancez `rust-anything obligations . --check` pour trouver les lacunes et relire 
 | --- | --- |
 | `rust-anything go -- <workload>` | Profiler une charge de travail et préparer un portage. Ajoutez `--agent` pour qu'un agent le mène jusqu'à la vérification et au benchmark. |
 | `rust-anything worth-it <repo> -- <workload>` | Un portage en vaut-il la peine ? Le plafond mesuré, la meilleure fonction à porter et un coût approximatif en tokens (`--target 1.5`) |
+| `rust-anything projects <folder>` | Liste les projets d'un dossier : leur langage, le nombre d'unités qui semblent portables et les résultats `worth-it` enregistrés (`--results`). Lecture seule : aucun code des projets n'est exécuté |
 | `rust-anything analyze <repo>` | Plan de migration classé : unités, maturité, risques, dépendances |
 | `rust-anything profile <repo> -- <workload>` | Ce qui est chaud sous une vraie charge, et ce qu'il faut porter ou regrouper |
 | `rust-anything bridge <repo> <unit>` | Crate Rust avec bindings pour une unité, stubs dans `src/port.rs` |
