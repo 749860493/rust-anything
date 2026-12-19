@@ -4598,7 +4598,7 @@ fn parameters(
     visible_aliases: &[super::TypeAlias],
     file_aliases: &[super::TypeAlias],
 ) -> (Vec<Param>, Option<String>) {
-    let mut params = Vec::new();
+    let mut params: Vec<Param> = Vec::new();
     let mut blocker = None;
     let mut keyword_only = false;
     for (i, p) in named_children(node).into_iter().enumerate() {
@@ -4688,6 +4688,12 @@ fn parameters(
             }
             "keyword_separator" => {
                 keyword_only = true;
+                continue;
+            }
+            "positional_separator" => {
+                for p in &mut params {
+                    p.positional_only = true;
+                }
                 continue;
             }
             _ => continue,
@@ -6714,6 +6720,24 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
             Resolution::External(name) => assert_eq!(name, "yaml"),
             _ => panic!("yaml.loader: not external"),
         }
+    }
+
+    #[test]
+    fn parameters_before_a_slash_are_positional_only() {
+        let source = "def f(a, b: int = 1, /, c=2, *, d=3): return a\n\ndef g(a, b=1): return a\n";
+        let (functions, _) = exports("m.py", source);
+        fn only(f: &ExportedFn) -> Vec<(&str, bool)> {
+            f.params
+                .iter()
+                .map(|p| (p.name.as_str(), p.positional_only))
+                .collect()
+        }
+        assert_eq!(
+            only(&functions[0]),
+            [("a", true), ("b", true), ("c", false), ("d", false)]
+        );
+        assert!(functions[0].params[3].keyword_only);
+        assert_eq!(only(&functions[1]), [("a", false), ("b", false)]);
     }
 
     #[test]

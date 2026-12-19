@@ -24,6 +24,9 @@ pub struct Param {
     /// Python keyword-only parameter (after `*`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keyword_only: bool,
+    /// Python positional-only parameter (before `/`): a call cannot name it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub positional_only: bool,
     /// The exact source type, for languages whose bridge must match it (C: `size_t`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_type: Option<String>,

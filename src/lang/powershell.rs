@@ -1206,6 +1206,7 @@ fn function_fn(path: &str, node: Node, source: &str) -> Option<ExportedFn> {
             rest: false,
             default,
             keyword_only: false,
+            positional_only: false,
             native_type: declared_type.map(|t| format!("[{t}]")),
         });
     }

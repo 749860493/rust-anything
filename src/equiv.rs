@@ -419,7 +419,7 @@ pub(crate) fn new_inputs(
         });
         for args in calls {
             let mut case = json!({ "fn": export.name, "module": module, "args": args });
-            harness::split_keyword_only(&export.params, &mut case);
+            harness::split_named(manifest.language, &export.params, &mut case);
             cases.push(case);
         }
     }
