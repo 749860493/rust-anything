@@ -923,8 +923,23 @@ fn json_tag(tag: &str) -> (Option<String>, Vec<String>) {
         return (None, Vec::new());
     };
     let mut parts = inner.split(',');
-    let name = parts.next().unwrap_or("").to_string();
+    let name = parts.next().unwrap_or("");
+    let name = if valid_json_tag(name) { name } else { "" }.to_string();
     (Some(name), parts.map(str::to_string).collect())
+}
+
+/// `encoding/json` accepts letters, digits, spaces and its documented ASCII punctuation in a
+/// tag name. Other characters make it ignore the name and use the Go field name instead.
+fn valid_json_tag(name: &str) -> bool {
+    static LETTER_OR_DIGIT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^[\p{Letter}\p{Decimal_Number}]$")
+            .expect("valid JSON tag Unicode categories")
+    });
+    !name.is_empty()
+        && name.chars().all(|ch| {
+            "!#$%&()*+-./:;<=>?@[]^_{|}~ ".contains(ch)
+                || LETTER_OR_DIGIT.is_match(ch.encode_utf8(&mut [0; 4]))
+        })
 }
 
 /// Whether `json:",string"` changes how encoding/json writes this field type.
@@ -1032,6 +1047,13 @@ fn collect_structs(out: &mut Structs, defined: &mut Defined, root: Node, source:
                         tag_reason.get_or_insert_with(|| {
                             format!(
                                 "uses the type `{type_name}`, whose field `{field}` is tagged `json:\",string\"`, so JSON carries it as a string"
+                            )
+                        });
+                    }
+                    if options.iter().any(|option| option == "omitzero") {
+                        tag_reason.get_or_insert_with(|| {
+                            format!(
+                                "uses the type `{type_name}`, whose field `{field}` is tagged `json:\",omitzero\"`, which changes whether JSON carries the field"
                             )
                         });
                     }
@@ -3367,6 +3389,7 @@ pub fn struct_fields(sources: &[String], name: &str) -> Option<Vec<(String, Stri
                             .unwrap_or_else(|| field.clone());
                         if (options.iter().any(|option| option == "string")
                             && json_string_option_applies(&field_type))
+                            || options.iter().any(|option| option == "omitzero")
                             || out.iter().any(|(_, _, seen)| seen == &key)
                         {
                             ok = false;
@@ -5136,6 +5159,73 @@ func Echo(p Point) Point { return p }"#,
                 ("Name".into(), "string".into(), "Name".into()),
             ]
         );
+    }
+
+    #[test]
+    fn invalid_json_tag_names_fall_back_to_the_go_field_name() {
+        let source = String::from(
+            r#"package x
+type Labels struct {
+    Emoji int `json:"🔥"`
+    Punctuation int `json:"valid-name!"`
+}
+func Echo(v Labels) Labels { return v }"#,
+        );
+        let exports = exports("x.go", &source);
+        assert_eq!(exports[0].blocker, None, "{:?}", exports[0].blocker);
+        assert_eq!(
+            exports[0].params[0].ts_type,
+            "{ Emoji: int; valid-name!: int }"
+        );
+        assert_eq!(
+            struct_fields(&[source], "Labels").unwrap(),
+            [
+                ("Emoji".into(), "int".into(), "Emoji".into()),
+                ("Punctuation".into(), "int".into(), "valid-name!".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn json_options_that_change_scalar_or_zero_encoding_stay_in_go() {
+        for (option, reason) in [
+            ("string", "JSON carries it as a string"),
+            ("omitzero", "changes whether JSON carries the field"),
+        ] {
+            let source = format!(
+                "package x\ntype Value struct {{ N int `json:\",{option}\"` }}\nfunc Echo(v Value) Value {{ return v }}"
+            );
+            let exports = exports("x.go", &source);
+            assert!(
+                exports[0]
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|blocker| blocker.contains(reason)),
+                "{option}: {:?}",
+                exports[0].blocker
+            );
+            assert!(struct_fields(&[source], "Value").is_none(), "{option}");
+        }
+    }
+
+    #[test]
+    fn pointer_to_struct_signatures_stay_in_go_at_every_container_depth() {
+        let source = r#"package x
+type Inner struct { Values map[string]int }
+func Direct(v *Inner) *Inner { return v }
+func Slice(v []*Inner) []*Inner { return v }
+"#;
+        let exports = exports("x.go", source);
+        assert_eq!(exports.len(), 2, "{exports:?}");
+        for export in exports {
+            assert!(
+                export
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|blocker| blocker.contains("pointer")),
+                "{export:?}"
+            );
+        }
     }
 
     #[test]

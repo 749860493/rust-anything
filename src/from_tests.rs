@@ -1133,6 +1133,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 )
 
 var (
@@ -1478,6 +1479,12 @@ mod tests {
     use super::*;
 
     const LIB: &str = "export function add(a: number, b: number): number {\n  return a + b\n}\n";
+
+    #[test]
+    fn go_hook_imports_shared_helper_dependencies() {
+        let hook = go_hook("example", "[]");
+        assert!(hook.contains("\n\t\"unicode\"\n"), "{hook}");
+    }
 
     fn unit(name: &str, source: &str) -> (PathBuf, Manifest) {
         let root = std::env::temp_dir().join(format!(

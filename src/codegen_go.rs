@@ -343,10 +343,26 @@ func rustAnythingJSONField(field reflect.StructField) (string, bool) {
 			omit = true
 		}
 	}
-	if name == "" {
+	if !rustAnythingValidJSONTag(name) {
 		name = field.Name
 	}
 	return name, omit
+}
+
+// rustAnythingValidJSONTag is encoding/json's tag-name rule.
+func rustAnythingValidJSONTag(name string) bool {
+	if name == "" {
+		return false
+	}
+	for _, c := range name {
+		if strings.ContainsRune("!#$%&()*+-./:;<=>?@[]^_{|}~ ", c) {
+			continue
+		}
+		if !unicode.IsLetter(c) && !unicode.IsDigit(c) {
+			return false
+		}
+	}
+	return true
 }
 
 // rustAnythingJSONEmpty is encoding/json's omitempty rule. In particular, a zero struct is not
@@ -559,7 +575,7 @@ pub fn wrapper(m: &Manifest, api: &crate::codegen::PortApi) -> String {
          char *rust_anything_call(const char *name, const char *args);\n\
          void rust_anything_free(char *ptr);\n\
          void rust_anything_take(void *held, uint8_t *out);\n{typed_c}*/\nimport \"C\"\n\n\
-         import (\n\t\"encoding/binary\"\n\t\"encoding/json\"\n\t\"errors\"\n{extra_imports}\t\"math\"\n\t\"reflect\"\n\t\"runtime\"\n\t\"sync\"\n\t\"unsafe\"\n)\n\nvar _ = binary.LittleEndian\nvar _ = runtime.KeepAlive\nvar _ sync.RWMutex\n\n\
+         import (\n\t\"encoding/binary\"\n\t\"encoding/json\"\n\t\"errors\"\n{extra_imports}\t\"math\"\n\t\"reflect\"\n\t\"runtime\"\n\t\"sync\"\n\t\"unicode\"\n\t\"unsafe\"\n)\n\nvar _ = binary.LittleEndian\nvar _ = runtime.KeepAlive\nvar _ sync.RWMutex\n\n\
          var RustAnythingStdout interface{{ Write([]byte) (int, error) }}\n",
         pkg = package_name(m),
         unit = m.unit,
@@ -1579,8 +1595,47 @@ pub fn driver(m: &Manifest, import_path: &str) -> String {
     let sentinels = sentinel_errors_for(m);
     let mut cases = String::new();
     let mut prepares = String::new();
+    let mut diff_types = String::from(
+        "func rustAnythingNormalizeDiffCase(name string, values map[string]any) {\n\tswitch name {\n",
+    );
     for f in &m.exports {
         let (results, fallible) = results(f);
+        let _ = writeln!(diff_types, "\tcase {:?}:", f.name);
+        if results.len() == 1 {
+            let ty = qualify(&results[0]);
+            let _ = writeln!(
+                diff_types,
+                "\t\tif value, ok := values[\"ok\"]; ok {{ values[\"ok\"] = rustAnythingNormalizeMapNulls(value, reflect.TypeOf((*{ty})(nil)).Elem()) }}"
+            );
+        } else if !results.is_empty() {
+            let types = results
+                .iter()
+                .map(|result| {
+                    let ty = qualify(result);
+                    format!("reflect.TypeOf((*{ty})(nil)).Elem()")
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let _ = writeln!(
+                diff_types,
+                "\t\tif value, ok := values[\"ok\"]; ok {{ values[\"ok\"] = rustAnythingNormalizeMapNullList(value, {types}) }}"
+            );
+        }
+        if !f.params.is_empty() {
+            let types = f
+                .params
+                .iter()
+                .map(|param| {
+                    let ty = qualify(param.native_type.as_deref().unwrap_or("any"));
+                    format!("reflect.TypeOf((*{ty})(nil)).Elem()")
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let _ = writeln!(
+                diff_types,
+                "\t\tif value, ok := values[\"args_after\"]; ok {{ values[\"args_after\"] = rustAnythingNormalizeMapNullList(value, {types}) }}"
+            );
+        }
         let _ = writeln!(cases, "\tcase \"{}\":", f.name);
         let mut args = Vec::new();
         for (i, p) in f.params.iter().enumerate() {
@@ -1646,6 +1701,7 @@ pub fn driver(m: &Manifest, import_path: &str) -> String {
             "\t\treturn map[string]any{{\"ok\": {ok}, \"fx\": fx, \"now\": now}}"
         );
     }
+    diff_types.push_str("\t}\n}\n");
     let mut sentinel_fn =
         String::from("func rustAnythingSentinelName(err error) (string, bool) {\n");
     if !sentinels.is_empty() {
@@ -1679,6 +1735,7 @@ pub fn driver(m: &Manifest, import_path: &str) -> String {
         .replace("// CASES\n", &cases)
         .replace("// PREPARES\n", &prepares)
         .replace("// SENTINELS\n", &sentinel_fn)
+        .replace("// DIFF TYPES\n", &diff_types)
         .replace("// HELPERS\n", HELPERS_GO)
 }
 
@@ -1697,6 +1754,7 @@ import (
 	"reflect"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	pkg "IMPORT_PATH"
@@ -1889,6 +1947,9 @@ func encodeStruct(v reflect.Value, depth int, out orderedObject) orderedObject {
 		if tag == "-" || (!field.IsExported() && !field.Anonymous) {
 			continue
 		}
+		if !rustAnythingValidJSONTag(name) {
+			name = ""
+		}
 		if field.Anonymous && name == "" && field.Type.Kind() == reflect.Struct {
 			out = encodeStruct(v.Field(i), depth+1, out)
 			continue
@@ -1915,6 +1976,98 @@ func encodeStruct(v reflect.Value, depth int, out orderedObject) orderedObject {
 // SENTINELS
 
 // HELPERS
+
+func rustAnythingJSONValue(value any) (any, bool) {
+	text, err := json.Marshal(value)
+	if err != nil {
+		return value, false
+	}
+	decoder := json.NewDecoder(bytes.NewReader(text))
+	decoder.UseNumber()
+	var decoded any
+	if err := decoder.Decode(&decoded); err != nil {
+		return value, false
+	}
+	return decoded, true
+}
+
+// rustAnythingNormalizeMapNulls applies the bridge's map representation while diffing. Go nil
+// maps record as null, but their Rust HashMap counterparts return {}.
+func rustAnythingNormalizeMapNulls(value any, declared reflect.Type) any {
+	decoded, ok := rustAnythingJSONValue(value)
+	if !ok {
+		return value
+	}
+	return rustAnythingNormalizeMapNullsValue(decoded, declared)
+}
+
+func rustAnythingNormalizeMapNullList(value any, declared ...reflect.Type) any {
+	decoded, ok := rustAnythingJSONValue(value)
+	if !ok {
+		return value
+	}
+	items, ok := decoded.([]any)
+	if !ok || len(items) != len(declared) {
+		return decoded
+	}
+	for i, item := range items {
+		items[i] = rustAnythingNormalizeMapNullsValue(item, declared[i])
+	}
+	return items
+}
+
+func rustAnythingNormalizeMapNullsValue(value any, declared reflect.Type) any {
+	for declared.Kind() == reflect.Pointer {
+		if value == nil {
+			return nil
+		}
+		declared = declared.Elem()
+	}
+	switch declared.Kind() {
+	case reflect.Map:
+		if declared.Key().Kind() != reflect.String {
+			return value
+		}
+		if value == nil {
+			return map[string]any{}
+		}
+		items, ok := value.(map[string]any)
+		if !ok {
+			return value
+		}
+		for key, item := range items {
+			items[key] = rustAnythingNormalizeMapNullsValue(item, declared.Elem())
+		}
+		return items
+	case reflect.Slice, reflect.Array:
+		items, ok := value.([]any)
+		if !ok {
+			return value
+		}
+		for i, item := range items {
+			items[i] = rustAnythingNormalizeMapNullsValue(item, declared.Elem())
+		}
+		return items
+	case reflect.Struct:
+		items, ok := value.(map[string]any)
+		if !ok {
+			return value
+		}
+		for i := 0; i < declared.NumField(); i++ {
+			field := declared.Field(i)
+			if !field.IsExported() || field.Tag.Get("json") == "-" {
+				continue
+			}
+			name, _ := rustAnythingJSONField(field)
+			if item, ok := items[name]; ok {
+				items[name] = rustAnythingNormalizeMapNullsValue(item, field.Type)
+			}
+		}
+	}
+	return value
+}
+
+// DIFF TYPES
 
 var invalid = map[string]any{"invalid": true}
 
@@ -2215,6 +2368,8 @@ func diff(cases, out string) {
 			delete(got, "effects_error")
 			legacy++
 		}
+		rustAnythingNormalizeDiffCase(name, expected)
+		rustAnythingNormalizeDiffCase(name, got)
 		// This is evidence from record, never a property the port can assert.
 		delete(got, "sentinel_placeholder")
 		if s, ok := got["sentinel"].(string); ok && got["error"] == s && string(c["sentinel_placeholder"]) == "true" {
