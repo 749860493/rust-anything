@@ -687,6 +687,11 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             // recorded case is one name, as with Go's `os.CreateTemp` (#2228).
             "tempfile.mkstemp(",
             "tempfile.mkdtemp(",
+            "tempfile.mktemp(",
+            "tempfile.NamedTemporaryFile(",
+            "tempfile.TemporaryDirectory(",
+            "tempfile.SpooledTemporaryFile(",
+            "os.getrandom(",
         ],
         Lang::Go => &[
             "time.Now(",
@@ -5013,10 +5018,31 @@ mod tests {
             // #2228
             "tempfile.mkstemp()",
             "tempfile.mkdtemp()",
+            "tempfile.mktemp()",
+            "tempfile.NamedTemporaryFile()",
+            "tempfile.TemporaryDirectory()",
+            "tempfile.SpooledTemporaryFile()",
+            "os.getrandom(8)",
         ] {
             let code = format!("def f():\n    return {body}\n");
             assert!(reason(Lang::Python, &[], &code).is_some(), "{body}");
         }
+        assert!(
+            reason(
+                Lang::Python,
+                &[],
+                "def f():\n    with tempfile.TemporaryDirectory() as d:\n        return d\n"
+            )
+            .is_some()
+        );
+        assert_eq!(
+            reason(
+                Lang::Python,
+                &[],
+                "def f():\n    return my_tempfile.mktemp_name()\n"
+            ),
+            None
+        );
         // The process and thread CPU clocks and `clock_gettime` read the clock as `time.time`
         // does: one recorded case is one moment.
         for body in [
