@@ -2778,6 +2778,71 @@ pub(crate) fn last_gate_passed_here(crate_dir: &Path) -> bool {
     })
 }
 
+const ANSWER_CHECKS: [&str; 4] = ["behavior", "batch", "canary", "held-out"];
+
+fn last_gate_verdict(crate_dir: &Path, whole: bool, pre: &mut Preflight) {
+    let saved =
+        crate::state::load::<serde_json::Value>(crate_dir, crate::state::LAST_GATE).filter(|g| {
+            g["schema"] == crate::state::schema("gate")
+                && g["port"] == crate::state::port_version(crate_dir)
+                && g["replay_id"].is_string()
+                && g["replay_id"].as_str() == crate::state::replay_id(crate_dir).as_deref()
+                && crate::state::same_verifier(crate_dir, g)
+        });
+    let Some(saved) = saved else {
+        pre.notes.push(
+            "no current `gate` result for this port: it was not run, or the port, the recording, \
+             the build or the toolchain changed since. `gate` also tries inputs that were not \
+             recorded"
+                .into(),
+        );
+        return;
+    };
+    if saved["passed"] == true {
+        return;
+    }
+    let failed: Vec<&str> = saved["failed"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .collect();
+    let answers: Vec<&str> = failed
+        .iter()
+        .copied()
+        .filter(|name| ANSWER_CHECKS.contains(name))
+        .collect();
+    if answers.is_empty() {
+        pre.notes.push(format!(
+            "the last `gate` of this port failed on {}; none of these compares its answers with \
+             the original",
+            failed.join(", ")
+        ));
+        return;
+    }
+    let why = saved["checks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|c| c["name"] == answers[0])
+        .and_then(|c| c["detail"].as_str())
+        .and_then(|detail| detail.lines().next())
+        .map(|line| format!("\n  {line}"))
+        .unwrap_or_default();
+    let found = format!(
+        "the last `gate` of this port failed on {}",
+        answers.join(", ")
+    );
+    if whole {
+        pre.problems.push(format!("{found}{why}"));
+    } else {
+        pre.notes.push(format!(
+            "{found}. `gate` does not say whether the functions switched on here are the ones that \
+             failed"
+        ));
+    }
+}
+
 /// The tests baseline is gone although the last gate here passed and saved it: the `tests` check
 /// would compare with nothing, so tests removed since then would pass unseen. Fails unless
 /// `--accept-missing-baseline` gives the reason, which goes into the verdict and the audit log.
@@ -2995,6 +3060,7 @@ pub fn enable_preflight(crate_dir: &Path, manifest: &Manifest, whole: bool) -> P
                 .push(format!("{}: {}", check.name, check.detail));
         }
     }
+    last_gate_verdict(crate_dir, whole, &mut pre);
     let (literals, infallible) = marker_counts(crate_dir);
     if literals + infallible > 0 {
         pre.notes.push(format!(
@@ -9823,6 +9889,83 @@ mod known_failures_tests {
         );
         assert!(notes.is_empty(), "{notes:?}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_saved_gate_stops_a_switch_on_only_while_it_holds_and_only_for_wrong_answers() {
+        let scratch = crate::harness::Scratch(crate::app::temp_dir("enable-last-gate").unwrap());
+        let dir = scratch.path();
+        std::fs::create_dir(dir.join("src")).unwrap();
+        for (file, text) in [
+            (
+                crate::bridge::MANIFEST,
+                r#"{"schema":"rust-anything/bridge@1","root":".","unit":"unit.ts","language":"ts","kind":"napi","crate_name":"unit","exports":[],"js_only":[]}"#,
+            ),
+            ("Cargo.toml", "[package]\nname='unit'\nversion='0.1.0'\n"),
+            ("unit.ts", "export const a = 1\n"),
+            ("unit.node", "built"),
+            ("index.cjs", "module.exports = {}\n"),
+            ("src/port.rs", "pub fn a() {}\n"),
+        ] {
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        let save = |failed: &[&str]| {
+            let mut saved = serde_json::json!({
+                "replay_id": crate::state::replay_id(dir).unwrap(),
+                "passed": failed.is_empty(),
+                "failed": failed,
+                "checks": failed
+                    .iter()
+                    .map(|n| serde_json::json!({"name": n, "passed": false, "detail": format!("{n} said\nmore")}))
+                    .collect::<Vec<_>>(),
+            });
+            let stamp = serde_json::to_value(crate::state::Stamp::receipt(dir, "gate")).unwrap();
+            saved
+                .as_object_mut()
+                .unwrap()
+                .extend(stamp.as_object().unwrap().clone());
+            crate::state::save(dir, crate::state::LAST_GATE, &saved);
+        };
+        let verdict = |whole| {
+            let mut pre = Preflight::default();
+            last_gate_verdict(dir, whole, &mut pre);
+            pre
+        };
+        let none = verdict(true);
+        assert!(none.problems.is_empty());
+        assert!(none.notes[0].starts_with("no current `gate` result"));
+
+        for name in ANSWER_CHECKS {
+            save(&["fmt", name]);
+            let whole = verdict(true);
+            assert_eq!(
+                whole.problems,
+                [format!(
+                    "the last `gate` of this port failed on {name}\n  {name} said"
+                )]
+            );
+            assert!(whole.notes.is_empty());
+            let some = verdict(false);
+            assert!(
+                some.problems.is_empty() && some.notes.len() == 1,
+                "{some:?}"
+            );
+            assert!(!some.notes[0].contains("said"), "{some:?}");
+        }
+        save(&["fmt", "size"]);
+        let style = verdict(true);
+        assert!(style.problems.is_empty());
+        assert!(style.notes[0].contains("failed on fmt, size;"), "{style:?}");
+        save(&[]);
+        let passed = verdict(true);
+        assert!(passed.problems.is_empty() && passed.notes.is_empty());
+
+        save(&["behavior"]);
+        std::fs::write(dir.join("src/port.rs"), "pub fn a() { }\n").unwrap();
+        assert_eq!(verdict(true).notes, none.notes);
+        save(&["behavior"]);
+        std::fs::write(dir.join("unit.node"), "built again").unwrap();
+        assert_eq!(verdict(true).notes, none.notes);
     }
 
     #[test]
