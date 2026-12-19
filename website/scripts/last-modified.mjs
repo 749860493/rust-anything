@@ -17,7 +17,10 @@ function routeOf(locale, page) {
 
 export function lastModified() {
   try {
-    if (git('rev-parse', '--is-shallow-repository').trim() !== 'false') return {}
+    if (git('rev-parse', '--is-shallow-repository').trim() !== 'false') {
+      if (!process.env.CI) return {}
+      git('fetch', '--quiet', '--unshallow', '--filter=blob:none')
+    }
     const dates = new Map()
     let date = ''
     for (const line of git('log', '--format=%cs', '--name-only', '--no-renames').split('\n')) {
@@ -35,7 +38,8 @@ export function lastModified() {
       pages[routeOf(match[1], match[2])] = [file, ...included].map((f) => dates.get(f) ?? '').sort().at(-1)
     }
     return pages
-  } catch {
+  } catch (error) {
+    console.warn(`last-modified: the sitemap has no dates: ${error.message.split('\n')[0]}`)
     return {}
   }
 }

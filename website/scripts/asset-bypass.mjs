@@ -25,6 +25,7 @@ const STATIC = [
   '/logo-mark-96.webp',
   '/og-home.png',
   '/llms-full.txt',
+  '/5eee689eddaed67a974d765e1249cb21.txt',
   '/reports/checkout-migration-v6.pdf',
 ]
 
