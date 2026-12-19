@@ -261,6 +261,24 @@ mod tests {
     }
 
     #[test]
+    fn a_row_with_a_measured_difference_shows_an_input() {
+        for (lang, name, input) in [
+            ("ts", "ignore", "`Foo.TXT`"),
+            ("ts", "fast-glob", "`+(a|b).js`"),
+            ("ts", "diff", "`@@ -1,1 +1,1 @@`"),
+            ("python", "tomli", "`a = {b = 1,}`"),
+            ("ruby", "json", "`[18446744073709551616]`"),
+            ("c", "<stdio.h>", "`printf(\"%g\", 1e20)`"),
+            ("c", "<iconv.h>", "`CP437`"),
+            ("c", "<zlib.h>", "at the default level"),
+        ] {
+            let m = find(lang, name).unwrap_or_else(|| panic!("{lang}: {name}"));
+            assert_eq!(m.fit, Fit::Good, "{lang}: {name}");
+            assert!(m.note.contains(input), "{lang}: {name}: {:?}", m.note);
+        }
+    }
+
+    #[test]
     fn the_first_match_wins() {
         assert_eq!(find("ts", "json5").map(|m| m.crates), Some("json5"));
         assert_eq!(
