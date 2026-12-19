@@ -3261,6 +3261,23 @@ fn remove_created(created: &[PathBuf]) {
     }
 }
 
+const PASS_GAP: Duration = Duration::from_millis(1100);
+
+pub(crate) fn wait_between_passes() -> Result<()> {
+    let end = Instant::now() + PASS_GAP;
+    while let Some(left) = end
+        .checked_duration_since(Instant::now())
+        .filter(|left| !left.is_zero())
+    {
+        ensure!(
+            !crate::mcp::cancelled(),
+            "the recording was stopped: the call was cancelled"
+        );
+        std::thread::sleep(left.min(Duration::from_millis(50)));
+    }
+    Ok(())
+}
+
 fn record_locked(opts: &RecordOptions, repo: &Path) -> Result<RecordOutcome> {
     let repo = repo.to_path_buf();
     let _record_lock = AppRecordLock::take(&repo)?;
@@ -3494,32 +3511,27 @@ fn record_locked(opts: &RecordOptions, repo: &Path) -> Result<RecordOutcome> {
     )?;
     let snapshot = PendingSnapshot::take(&repo, &config.fresh, staged.dir.join(FRESH_DIR))?;
     let base = snapshot.path();
-    let run_twice = |(_, case): &(String, Case)| -> Result<(Run, Run)> {
-        let one = run_case(
-            &config.run,
-            &repo,
-            case,
-            timeout,
-            effects,
-            base,
-            opts.sandbox,
-        )?;
-        let two = run_case(
-            &config.run,
-            &repo,
-            case,
-            timeout,
-            effects,
-            base,
-            opts.sandbox,
-        )?;
-        Ok((one, two))
+    let run_pass = || -> Result<Vec<Run>> {
+        let run = |(_, case): &(String, Case)| {
+            run_case(
+                &config.run,
+                &repo,
+                case,
+                timeout,
+                effects,
+                base,
+                opts.sandbox,
+            )
+        };
+        if effects.is_some_and(crate::effects::EffectsConfig::serial) {
+            planned.iter().map(run).collect()
+        } else {
+            par_map(&planned, stack_for(0), run).into_iter().collect()
+        }
     };
-    let runs = if effects.is_some_and(crate::effects::EffectsConfig::serial) {
-        planned.iter().map(run_twice).collect()
-    } else {
-        par_map(&planned, stack_for(0), run_twice)
-    };
+    let first = run_pass()?;
+    wait_between_passes()?;
+    let second = run_pass()?;
     let dir = staged.dir.clone();
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     let mut outcome = RecordOutcome {
@@ -3545,8 +3557,7 @@ fn record_locked(opts: &RecordOptions, repo: &Path) -> Result<RecordOutcome> {
     };
     let mut settled = Vec::new();
     let mut literal = Vec::new();
-    for ((name, case), runs) in planned.iter().zip(runs) {
-        let (one, two) = runs?;
+    for (((name, case), one), two) in planned.iter().zip(first).zip(second) {
         for effects in [&one.effects, &two.effects].into_iter().flatten() {
             if let Some(failure) = crate::effects::dump_failure(effects) {
                 bail!(

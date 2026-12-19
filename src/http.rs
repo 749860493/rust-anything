@@ -2490,6 +2490,7 @@ pub(crate) fn record(
         sandbox: opts.sandbox,
     };
     let one = run_all(&config.run, &launch, repo, fixed, &reqs, timeout)?;
+    app::wait_between_passes()?;
     let two = run_all(&config.run, &launch, repo, fixed, &reqs, timeout)?;
 
     let dir = cases.join(HTTP_DIR);
