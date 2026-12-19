@@ -314,10 +314,10 @@ pub fn enable_only(
             continue;
         }
         out.functions.extend(swap.iter().map(|n| n.to_string()));
-        switching.push((file, path, bytes, text, base, swap));
+        switching.push((file, path, bytes, text, base, swap, bindings));
     }
     refuse_damaged(&manifest, &crate_dir, "enable", &damaged)?;
-    for (file, path, bytes, text, base, swap) in switching {
+    for (file, path, bytes, text, base, swap, bindings) in switching {
         let dir = path
             .parent()
             .context("source file has no folder")?
