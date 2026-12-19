@@ -1526,11 +1526,17 @@ pub fn problem_fix(o: &HeldOutOutcome, crate_dir: &Path) -> String {
              here, then `rust-anything diff {dir}`. If the answers are the same again, look for \
              what differs on this machine (runtime version, time zone, files it reads)"
         )
-    } else {
+    } else if crate::bridge::Manifest::load(crate_dir)
+        .is_ok_and(|m| crate::pin::would_settle(crate_dir, &m))
+    {
         format!(
             "find what makes the original vary (the clock, random numbers, a file). \
              `rust-anything record {dir} --pin-clock` fixes the clock and the random numbers"
         )
+    } else {
+        "find what makes the original vary and make it answer the same for the same input, or \
+         keep that function in the original. Pinning the clock does not reach what it reads"
+            .into()
     }
 }
 

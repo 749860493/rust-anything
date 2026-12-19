@@ -20,7 +20,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Kind::EmailAddress => "an email address",
             Kind::CardNumber => "a card number",
@@ -230,7 +230,7 @@ pub(crate) fn likely(text: &str) -> bool {
     !found.is_empty()
 }
 
-fn supplied(case: &Value) -> bool {
+pub(crate) fn supplied(case: &Value) -> bool {
     use crate::inputs::{BOUNDARY, DOMAIN};
     use crate::reach::SEARCH;
     case[crate::recording::FROM]["source"]
