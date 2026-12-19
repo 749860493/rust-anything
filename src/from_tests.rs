@@ -1226,7 +1226,7 @@ func rustAnythingCaptureCall(name string, ptrs ...any) {
 	defer func() { _ = recover() }()
 	args := make([]any, len(ptrs))
 	for i, p := range ptrs {
-		args[i] = rustAnythingCapEncode(reflect.ValueOf(p).Elem().Interface())
+		args[i] = rustAnythingCapEncodeWithNilMaps(reflect.ValueOf(p).Elem().Interface(), false)
 	}
 	text, err := json.Marshal(args)
 	if err != nil {

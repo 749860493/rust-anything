@@ -337,7 +337,7 @@ fn records_the_calls_a_go_test_suite_makes_without_changing_its_files() {
     if !common::have("go") {
         return;
     }
-    let source = "package textkit\n\nimport \"strings\"\n\nfunc Tag(s string, times int) string {\n\treturn s + strings.Repeat(\"!\", times)\n}\n\nfunc Add(a, b int) int { return a + b }\n\nfunc Skip(_ int) int { return 0 }\n";
+    let source = "package textkit\n\nimport \"strings\"\n\nfunc Tag(s string, times int) string {\n\treturn s + strings.Repeat(\"!\", times)\n}\n\nfunc Add(a, b int) int { return a + b }\n\nfunc Maps(values map[string]int) map[string]int { return values }\n\nfunc Skip(_ int) int { return 0 }\n";
     let root = project(
         "go",
         &[
@@ -345,7 +345,7 @@ fn records_the_calls_a_go_test_suite_makes_without_changing_its_files() {
             ("textkit.go", source),
             (
                 "textkit_test.go",
-                "package textkit\n\nimport \"testing\"\n\nfunc TestTag(t *testing.T) {\n\tif Tag(\"hi\", 2) != \"hi!!\" {\n\t\tt.Fatal(\"tag\")\n\t}\n\tAdd(1, 2)\n\tAdd(1, 2)\n\tTag(string([]byte{0xff}), 1)\n\tSkip(1)\n}\n",
+                "package textkit\n\nimport \"testing\"\n\nfunc TestTag(t *testing.T) {\n\tif Tag(\"hi\", 2) != \"hi!!\" {\n\t\tt.Fatal(\"tag\")\n\t}\n\tAdd(1, 2)\n\tAdd(1, 2)\n\tTag(string([]byte{0xff}), 1)\n\tMaps(map[string]int(nil))\n\tMaps(map[string]int{})\n\tSkip(1)\n}\n",
             ),
         ],
     );
@@ -360,7 +360,7 @@ fn records_the_calls_a_go_test_suite_makes_without_changing_its_files() {
     std::fs::remove_dir_all(&root).unwrap();
     assert_eq!(after, source);
     assert!(leftovers.is_empty(), "{leftovers:?}");
-    assert!(printed.contains("Captured 2 calls"), "{printed}");
+    assert!(printed.contains("Captured 4 calls"), "{printed}");
     assert!(
         printed.contains("not captured: Skip (textkit.go): has an unnamed parameter"),
         "{printed}"
@@ -375,6 +375,12 @@ fn records_the_calls_a_go_test_suite_makes_without_changing_its_files() {
     assert_eq!(tag["from"]["line"], 6);
     assert_eq!(tag["from"]["test"], "TestTag");
     assert_eq!(lines.iter().filter(|l| l["fn"] == "Add").count(), 1);
+    let maps: Vec<_> = lines
+        .iter()
+        .filter(|line| line["fn"] == "Maps")
+        .map(|line| line["args"].clone())
+        .collect();
+    assert_eq!(maps, [serde_json::json!([null]), serde_json::json!([{}])]);
     assert_eq!(
         lines.iter().filter(|l| l["fn"] == "Tag").count(),
         1,
