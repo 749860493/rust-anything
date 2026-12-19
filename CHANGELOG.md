@@ -78,6 +78,12 @@
 - Swift packages declared by registry id (`.package(id: "scope.name", ...)`) are listed as
   dependencies.
 
+- `analyze --whole-app` names the target of a Poetry script written as a table (`reference` or
+  `callable`).
+- A `requirements.txt` whose last line ends in a backslash keeps that requirement.
+- `install_requires = file: requirements.txt` in a `setup.cfg` is followed.
+- A Python `Literal` whose string holds a bracket (`Literal["["] | None`) gets its type.
+
 ## 6.3.0 (2026-12-18)
 
 6.2.0 was tagged but never published, so this release also ships everything listed under 6.2.0.

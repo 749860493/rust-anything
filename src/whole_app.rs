@@ -147,6 +147,20 @@ fn is_go_command(dir: &Path) -> bool {
         .any(|source| crate::lang::go::package_name(&source).as_deref() == Some("main"))
 }
 
+/// What a script entry of pyproject.toml runs: a string, or the `reference` (`callable` in older
+/// Poetry) of a table.
+fn script_target(item: &toml_edit::Item) -> &str {
+    item.as_str()
+        .or_else(|| {
+            let table = item.as_table_like()?;
+            table
+                .get("reference")
+                .or_else(|| table.get("callable"))?
+                .as_str()
+        })
+        .unwrap_or_default()
+}
+
 /// Entry points named by the manifests.
 fn manifest_entries(root: &Path, lang: Lang) -> Vec<EntryPoint> {
     let mut out = Vec::new();
@@ -196,7 +210,7 @@ fn manifest_entries(root: &Path, lang: Lang) -> Vec<EntryPoint> {
                 for (name, target) in t.iter() {
                     out.push(EntryPoint {
                         kind: "cli",
-                        path: target.as_str().unwrap_or_default().to_string(),
+                        path: script_target(target).to_string(),
                         name: Some(name.to_string()),
                         evidence: evidence.into(),
                     });
@@ -1378,5 +1392,23 @@ mod tests {
         ] {
             assert!(!main.is_match(source), "{source}");
         }
+    }
+
+    #[test]
+    fn a_poetry_script_table_names_its_target() {
+        let dir = repo(&[(
+            "pyproject.toml",
+            r#"[tool.poetry.scripts]
+plain = "demo.cli:main"
+file = { reference = "bin/run.sh", type = "file" }
+extra = { callable = "demo.extra:main", extras = ["x"] }
+"#,
+        )]);
+        let found: Vec<String> = manifest_entries(&dir, Lang::Python)
+            .into_iter()
+            .map(|e| e.path)
+            .collect();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(found, ["demo.cli:main", "bin/run.sh", "demo.extra:main"]);
     }
 }
