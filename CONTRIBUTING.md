@@ -205,6 +205,7 @@ container. While you work, and when a port you are making needs a fix in rust-an
   - `tests/go_shadow.rs`: the Go shadow wrapper running a port once per call.
   - `tests/built_from.rs` checks that a library is bound to its sources by content, not by date.
   - `tests/confidence.rs` checks saved evidence and next-step diagnosis.
+  - `tests/canary.rs`: ports that read the recorded answers or write their own result, per language.
   - `tests/held_out.rs`: fresh gate inputs and ports that only match their recordings.
   - `tests/known_failures.rs`: `known-failures.txt` in `diff` and `gate`, the ratchet when a listed
     case starts passing, and `gate`'s progress.
