@@ -3547,7 +3547,7 @@ fn run() -> Result<ExitCode> {
             }
             if history {
                 rust_anything::bridge::Manifest::load(&crate_dir)?;
-                let h = rust_anything::known_failures::history_report(&crate_dir);
+                let h = rust_anything::known_failures::history_report(&crate_dir)?;
                 if json {
                     say!("{}", serde_json::to_string_pretty(&h)?);
                 } else {
