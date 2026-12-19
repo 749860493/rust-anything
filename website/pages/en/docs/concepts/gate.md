@@ -20,7 +20,8 @@ Done means `gate` passes. It checks:
 - the module builds, and every export is present;
 - recorded cases match under the active comparison rules, accounting for [known diffs](/docs/concepts/diff#known-diffs) and [known failures](#known-failures-and-progress). The recording must be [current](/docs/concepts/diff#stale-recordings).
 - `batch`: a custom `<Fn>Index` in `port.rs` must match the recorded cases through its `run` and `rank` ([batches](/docs/concepts/batches)), so a gate can fail with every case matching;
-- `held-out`: fresh inputs from a new seed, and recorded ones with one change, must match the original (TS/JS napi and Python PyO3 ports; `--held-out-cases 0` turns it off);
+- `canary`: recorded calls replayed with a changed answer, which the port must not match. It catches a port that returns what the replay expects instead of computing it;
+- `held-out`: fresh inputs from a new seed, inputs around the constants in the source, and recorded ones with one change, must match the original (TS/JS napi and Python PyO3 ports; `--held-out-cases 0` turns it off);
 - `literals`: no recorded values hard-coded in the port;
 - `spawns` and `runtime`: the port does not run the original, start another program, or read the recording;
 - `trust changes`: with `--base <ref>`, what this checkout changed in the files that decide what the gate checks, with a SHA-256 of the list. Only the owner accepts it, with `--accept-trust-changes <sha256>`;

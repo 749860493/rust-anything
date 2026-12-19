@@ -110,6 +110,8 @@ pub struct RecordOutcome {
     pub explored: Vec<crate::explore::Summary>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub explore_skipped: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub boundary: Option<crate::inputs::Boundary>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -1252,8 +1254,31 @@ pub fn record_exploring(
         decoded,
     } = generate_cases(opts, &manifest)?;
     check_original(opts.module, &manifest)?;
-    let graphs = crate::explore::run_original(opts, &manifest, explore, None)?;
     let mut cases = cases;
+    let mut known: std::collections::HashSet<String> = cases
+        .iter()
+        .map(|c| crate::fuzz::case_id_for_language(c, manifest.language))
+        .collect();
+    let crate::inputs::Added {
+        cases: added,
+        boundary,
+        ..
+    } = crate::inputs::added(&crate::inputs::Wanted {
+        opts,
+        manifest: &manifest,
+        port: None,
+        bases: &cases,
+        effects: false,
+        salt: 0,
+    })?;
+    let added: Vec<Value> = added
+        .into_iter()
+        .filter(|c| known.insert(crate::fuzz::case_id_for_language(c, manifest.language)))
+        .collect();
+    let extra: std::collections::HashSet<String> =
+        added.iter().map(|c| dropped_case("", c).input).collect();
+    cases.extend(added);
+    let graphs = crate::explore::run_original(opts, &manifest, explore, None)?;
     for graph in &graphs {
         cases.extend(graph.scenarios());
     }
@@ -1276,6 +1301,8 @@ pub fn record_exploring(
     };
     let (inapplicable, dropped): (Vec<DroppedCase>, Vec<DroppedCase>) =
         counted.into_iter().partition(|d| d.kind == INAPPLICABLE);
+    let (unanswered, dropped): (Vec<DroppedCase>, Vec<DroppedCase>) =
+        dropped.into_iter().partition(|d| extra.contains(&d.input));
     if dropped.len() > allow_dropped(allowed) {
         let had_previous = previous.is_some();
         restore_recording(&out, previous);
@@ -1289,6 +1316,14 @@ pub fn record_exploring(
             "{} of {generated} generated inputs do not fit the original's parameter types, so it \
              cannot be called with them: they are not in the recording",
             inapplicable.len()
+        );
+    }
+    if !unanswered.is_empty() {
+        eprintln!(
+            "{} made from the source's constants or declared domains could not be recorded (the \
+             original ended the process, or the result could not be encoded): not in the \
+             recording",
+            crate::report::count(unanswered.len(), "input")
         );
     }
     refuse_recorded_secrets(&out, previous, unicode_env())?;
@@ -1356,6 +1391,10 @@ pub fn record_exploring(
     .flatten();
     outcome.explored = explored;
     outcome.nested = nested;
+    for line in boundary.lines() {
+        eprintln!("{line}");
+    }
+    outcome.boundary = Some(boundary);
     outcome.decoded = decoded;
     outcome.pinned = crate::pin::load(opts.crate_dir)?.filter(|_| crate::pin::supported(&manifest));
     outcome.generated = generated;
@@ -1609,6 +1648,7 @@ fn summarize(
         inapplicable: 0,
         explored: Vec::new(),
         explore_skipped: None,
+        boundary: None,
     })
 }
 
@@ -2777,16 +2817,6 @@ fn run_bench_js(
     } else {
         "bench"
     };
-    let modules_path = work.join(format!("{stem}-modules.json"));
-    std::fs::write(
-        &modules_path,
-        serde_json::to_string(&json!({
-            "functions": modules,
-            "classes": class_modules,
-            "asyncFunctions": async_functions,
-            "sweep": sweep,
-        }))?,
-    )?;
     let script = work.join(format!("{stem}.mjs"));
     let driver = if sweep.is_some() {
         concat!(
@@ -2797,11 +2827,28 @@ fn run_bench_js(
     } else {
         BENCH_JS
     };
-    std::fs::write(&script, format!("{CODEC_JS}\n{driver}"))?;
+    let input = include_str!("harness/bench_input.mjs");
+    std::fs::write(&script, format!("{CODEC_JS}\n{input}\n{driver}"))?;
     let out = work.join(format!("{stem}.json"));
     // A run that ends early must not leave the previous timings to be read as its own.
     clear_bench_timings(&out)?;
     let register = work.canonical()?.join("register.mjs");
+    let key = result_key();
+    let input = driver_input(
+        json!({
+            "result_key": key,
+            "config": {
+                "functions": modules,
+                "classes": class_modules,
+                "asyncFunctions": async_functions,
+                "sweep": sweep,
+            },
+            "native": native.map(utf8).transpose()?,
+            "out_path": utf8(&out)?,
+            "min_ms": opts.min_ms,
+        }),
+        &std::fs::read_to_string(&cases).with_context(|| format!("reading {}", cases.display()))?,
+    );
     let mut cmd = Command::new("node");
     crate::enable::original_only(&mut cmd, manifest);
     cmd.args(strip_types_args())
@@ -2810,23 +2857,42 @@ fn run_bench_js(
         .arg(format!("--import={}", file_url(&register)))
         .args(opts.node_args)
         .arg(&script)
-        .arg(&modules_path)
-        .arg(native.map_or_else(
-            || std::ffi::OsString::from("-"),
-            |n| n.as_os_str().to_owned(),
-        ))
-        .arg(&cases)
-        .arg(&out)
-        .arg(opts.min_ms.to_string())
         .env("RUST_ANYTHING_PATHS", alias_env(manifest))
         .env("RUST_ANYTHING_WORKSPACE", workspace_env(manifest))
         .env("RUST_ANYTHING_BENCH_COUNTS", if counts { "1" } else { "0" });
     if let Some(dir) = opts.resolve_from {
         cmd.env("RUST_ANYTHING_RESOLVE_FROM", dir);
     }
-    run(&mut cmd, "node")?;
-    std::fs::read_to_string(&out)
-        .with_context(|| format!("the bench driver wrote no timings to {}", out.display()))
+    run_bench_driver(&mut cmd, "node", input, &key, &out)
+}
+
+pub(crate) fn run_bench_driver(
+    cmd: &mut Command,
+    what: &'static str,
+    input: Vec<u8>,
+    key: &str,
+    out: &Path,
+) -> Result<String> {
+    let _scratch = scratch_cwd(cmd)?;
+    let output = crate::process::output_with_input(cmd, input, std::time::Duration::MAX)?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let lines: Vec<_> = stderr.lines().rev().take(25).collect();
+        bail!(
+            "{what} failed ({}):\n{}",
+            output.status,
+            lines.into_iter().rev().collect::<Vec<_>>().join("\n")
+        );
+    }
+    let text = std::fs::read_to_string(out)
+        .with_context(|| format!("the bench driver wrote no timings to {}", out.display()))?;
+    let report = sealed_report(&text, key).with_context(|| {
+        format!(
+            "the timings of {what} are not the ones its driver wrote, so nothing was timed. The \
+             port must not write in {WORK_DIR}"
+        )
+    })?;
+    Ok(report.to_string())
 }
 
 /// Removes the timings a previous run left at `out`, or stops the bench: `bench.mjs` writes its
@@ -4819,6 +4885,30 @@ impl Rng {
     }
 }
 
+thread_local! {
+    static DEADLINE: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+pub(crate) struct Deadline(Option<std::time::Instant>);
+
+impl Deadline {
+    pub(crate) fn at(end: std::time::Instant) -> Self {
+        Self(DEADLINE.replace(Some(end)))
+    }
+
+    fn left() -> Option<std::time::Duration> {
+        DEADLINE
+            .get()
+            .map(|end| end.saturating_duration_since(std::time::Instant::now()))
+    }
+}
+
+impl Drop for Deadline {
+    fn drop(&mut self) {
+        DEADLINE.set(self.0);
+    }
+}
+
 /// How long one recorded case may run before the original is stopped on it:
 /// `RUST_ANYTHING_CASE_TIMEOUT` seconds, 10 by default.
 pub(crate) fn case_timeout() -> std::time::Duration {
@@ -4863,6 +4953,9 @@ pub(crate) fn record_cases(
     while start < cases.len() {
         if crate::mcp::cancelled() {
             bail!("{what} was stopped: the call was cancelled");
+        }
+        if Deadline::left().is_some_and(|left| left.is_zero()) {
+            bail!("{what} was stopped: no time left");
         }
         attempt += 1;
         let run_dir = if sandbox.is_some() {
@@ -4928,7 +5021,7 @@ pub(crate) fn record_cases(
             let expired = match current {
                 Some((_, since)) => since.elapsed() > timeout,
                 None => spawned_at.elapsed() > timeout.max(std::time::Duration::from_secs(30)),
-            };
+            } || Deadline::left().is_some_and(|left| left.is_zero());
             if expired {
                 crate::process::kill_group(child.id());
                 let _ = child.kill();
@@ -5800,7 +5893,7 @@ fn unknown_class(manifest: &Manifest, class: &str) -> String {
 }
 
 /// Integral float arguments of `number` parameters, as ints.
-fn intify(params: &[crate::ts::exports::Param], args: &mut Value) {
+pub(crate) fn intify(params: &[crate::ts::exports::Param], args: &mut Value) {
     let Some(items) = args.as_array_mut() else {
         return;
     };
@@ -5818,7 +5911,7 @@ fn intify(params: &[crate::ts::exports::Param], args: &mut Value) {
 
 /// Python keyword-only parameters (after `*`) are passed by name: they move from `args` into
 /// `kwargs`, and an omitted (`undefined`) one is left out.
-fn split_keyword_only(params: &[crate::ts::exports::Param], case: &mut Value) {
+pub(crate) fn split_keyword_only(params: &[crate::ts::exports::Param], case: &mut Value) {
     if !params.iter().any(|p| p.keyword_only) {
         return;
     }
@@ -6269,12 +6362,8 @@ for (const [index, c] of inputs.entries()) {
 "#;
 
 const BENCH_JS: &str = r#"
-import { readFileSync, writeFileSync } from 'node:fs'
-import { pathToFileURL } from 'node:url'
-
-const [modulesPath, nativePath, casesPath, outPath, minMs] = process.argv.slice(2)
-const { functions: modules, classes: classModules, asyncFunctions } = JSON.parse(readFileSync(modulesPath, 'utf8'))
-const baseline = nativePath === '-'
+const { functions: modules, classes: classModules, asyncFunctions } = config
+const baseline = nativePath === null
 const loaded = baseline ? {} : await import(pathToFileURL(nativePath).href)
 const native = { ...(loaded.default && typeof loaded.default === 'object' ? loaded.default : {}), ...loaded }
 const counting = process.env.RUST_ANYTHING_BENCH_COUNTS === '1'
@@ -6326,7 +6415,6 @@ const countCalls = async (fn, argsList, isAsync) => {
   for (const [kind, n] of Object.entries(counts)) perCall[kind] = n / argsList.length
   return perCall
 }
-const cases = readFileSync(casesPath, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l))
 const byFn = new Map()
 const scenarios = new Map()
 for (const c of cases.filter(c => c.class)) {
@@ -6347,7 +6435,7 @@ const time = (fn, argsList) => {
   pass()
   let passes = 0
   const start = performance.now()
-  do { pass(); passes++ } while (performance.now() - start < Number(minMs))
+  do { pass(); passes++ } while (performance.now() - start < minMs)
   return (performance.now() - start) * 1e6 / (passes * argsList.length)
 }
 const timeAsync = async (fn, argsList) => {
@@ -6359,7 +6447,7 @@ const timeAsync = async (fn, argsList) => {
   await pass()
   let passes = 0
   const start = performance.now()
-  do { await pass(); passes++ } while (performance.now() - start < Number(minMs))
+  do { await pass(); passes++ } while (performance.now() - start < minMs)
   return (performance.now() - start) * 1e6 / (passes * argsList.length)
 }
 const rows = []
@@ -6397,7 +6485,7 @@ for (const [name, list] of scenarios) {
     fn()
     let passes = 0
     const start = performance.now()
-    do { fn(); passes++ } while (performance.now() - start < Number(minMs))
+    do { fn(); passes++ } while (performance.now() - start < minMs)
     return (performance.now() - start) * 1e6 / (passes * list.length)
   }
   const originalNs = timeAll(play(original, list))
@@ -6408,7 +6496,7 @@ for (const [name, list] of scenarios) {
   const rustNs = timeAll(play(rust, list))
   rows.push({ fn: `class ${name}`, cases: list.length, original_ns: originalNs, rust_ns: rustNs, speedup: originalNs / rustNs })
 }
-writeFileSync(outPath, JSON.stringify(rows))
+writeTimings(rows)
 "#;
 
 const DIFF_JS: &str = r#"

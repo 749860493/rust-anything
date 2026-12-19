@@ -22,8 +22,8 @@ macro_rules! say_raw {
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use rust_anything::{
-    analyze, app, app_capture, app_shadow, bridge, confidence, coverage, drift, front_door, gate,
-    harness, lift, mcp, mutation, report, shadow,
+    analyze, app, app_capture, app_shadow, bridge, confidence, coverage, drift, equiv, front_door,
+    gate, harness, lift, mcp, mutation, report, shadow,
 };
 
 #[derive(Parser)]
@@ -168,7 +168,34 @@ enum Cmd {
         /// Whole replacement src/port.rs to test instead of automatic edits. Repeatable.
         #[arg(long = "variant", value_name = "FILE", value_parser = absolute)]
         variants: Vec<PathBuf>,
+        /// Look for an input that tells each surviving change from the port, and save it for
+        /// `fuzz --keep`. The recording is not changed.
+        #[arg(long)]
+        hunt: bool,
         /// Print the mutation test results as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Compare the port with a reference port, for example an optimized one with the plain one it
+    /// replaces, on recorded and new inputs in private copies. Says nothing about the original.
+    #[command(group(clap::ArgGroup::new("earlier").required(true)))]
+    Equiv {
+        /// Generated bridge directory (TypeScript/JavaScript napi or Python PyO3).
+        #[arg(default_value = ".", value_parser = absolute)]
+        crate_dir: PathBuf,
+        /// The reference: a whole src/port.rs. The crate's other files are shared.
+        #[arg(long, value_name = "FILE", value_parser = absolute, group = "earlier")]
+        reference: Option<PathBuf>,
+        /// The reference: the crate's src folder in this commit, branch or tag.
+        #[arg(long, value_name = "REF", group = "earlier")]
+        base: Option<String>,
+        /// New inputs per function, besides those around the constants in the sources.
+        #[arg(long, default_value_t = 100)]
+        cases: usize,
+        /// Seed of the new inputs.
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        /// Print the comparison as JSON.
         #[arg(long)]
         json: bool,
     },
@@ -741,8 +768,9 @@ enum Cmd {
         /// Print each check as a JSON line as soon as it is known, then a `result` line.
         #[arg(long, conflicts_with = "json")]
         json_events: bool,
-        /// Fresh inputs per function (and as many perturbed recorded ones) the held-out check
-        /// runs after `behavior` passes, from a seed taken from the clock; 0 turns it off.
+        /// Fresh inputs per function (and up to as many around constants, and as many perturbed
+        /// recorded ones) the held-out check runs after `behavior` passes, from a seed taken from
+        /// the clock; 0 turns it off.
         #[arg(long, default_value_t = rust_anything::gate::HELD_OUT_CASES, value_name = "N")]
         held_out_cases: usize,
         /// Draw the held-out inputs from this seed, to replay a failing run (printed with it).
@@ -848,7 +876,12 @@ enum Cmd {
         command: Box<AppCmd>,
     },
     /// Serve every step as MCP tools over stdio.
-    Mcp,
+    Mcp {
+        /// Let the tools take `force` and the `accept_*` arguments, which go past a check. Without
+        /// it they are refused and the agent is told to ask you.
+        #[arg(long)]
+        allow_loosening: bool,
+    },
     /// Register rust-anything with your coding agents (Claude Code, Codex, Cursor, Gemini CLI,
     /// OpenCode): the MCP server and, where the agent reads skills, the workflow skill. Keeps your
     /// other settings; run it again any time.
@@ -2388,9 +2421,10 @@ fn run() -> Result<ExitCode> {
             crate_dir,
             limit,
             variants,
+            hunt,
             json,
         } => {
-            let report = confidence::mutate(&crate_dir, limit, &variants)?;
+            let report = confidence::mutate(&crate_dir, limit, &variants, hunt)?;
             if json {
                 say!("{}", serde_json::to_string_pretty(&report)?);
             } else {
@@ -2400,6 +2434,33 @@ fn run() -> Result<ExitCode> {
                         "This result was not saved. Check for changed inputs, a newer experiment or a storage problem."
                     );
                 }
+            }
+            if !report.passed {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+        Cmd::Equiv {
+            crate_dir,
+            reference,
+            base,
+            cases,
+            seed,
+            json,
+        } => {
+            let reference = match (&reference, &base) {
+                (Some(file), _) => equiv::Reference::File(file),
+                (None, base) => equiv::Reference::Commit(base.as_deref().unwrap_or_default()),
+            };
+            let report = equiv::run(&equiv::Options {
+                crate_dir: &crate_dir,
+                reference,
+                cases,
+                seed,
+            })?;
+            if json {
+                say!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                say!("{}", equiv::text(&report));
             }
             if !report.passed {
                 return Ok(ExitCode::FAILURE);
@@ -2847,10 +2908,16 @@ fn run() -> Result<ExitCode> {
                         );
                     }
                 }
+                for line in rust_anything::fuzz::detail_lines(&f) {
+                    say!("{line}");
+                }
                 if !f.missing.is_empty() {
                     say!("Missing exports: {}", f.missing.join(", "));
                 }
                 for line in fuzz_mismatch_lines(&f) {
+                    say!("{line}");
+                }
+                for line in rust_anything::fuzz::smaller_lines(&f) {
                     say!("{line}");
                 }
                 if f.kept > 0 {
@@ -3512,7 +3579,7 @@ fn run() -> Result<ExitCode> {
             }
         }
         Cmd::App { command } => return run_app(*command),
-        Cmd::Mcp => mcp::serve()?,
+        Cmd::Mcp { allow_loosening } => mcp::serve(allow_loosening)?,
         Cmd::Docs(command) => return explain::run(command),
         Cmd::Setup {
             agents,
@@ -4635,9 +4702,7 @@ mod tests {
                 .collect(),
             kept: 0,
             recording: Path::new("cases.jsonl").to_path_buf(),
-            dropped: 0,
-            explored: 0,
-            journal: None,
+            ..Default::default()
         }
         };
         let lines = fuzz_mismatch_lines(&outcome(20, 49));

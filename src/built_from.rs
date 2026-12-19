@@ -9,6 +9,7 @@
 //! Cargo's dep-info adds the files a scan of the sources misses: `#[path]` modules outside `src/`
 //! and the files a build script declares.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -21,6 +22,8 @@ use crate::bridge::{Kind, Manifest};
 use crate::{cache, contract, gate, harness, state};
 
 pub(crate) const FILE: &str = ".rust-anything/built-from.json";
+pub(crate) const RELEASE: &str = "release";
+pub(crate) const DEBUG: &str = "debug";
 const UNREADABLE: &str =
     "cannot list what the library is built from; fix the cause below and build again";
 
@@ -384,6 +387,254 @@ pub(crate) fn require_current(crate_dir: &Path, manifest: &Manifest) -> Result<(
         library.display(),
         crate::app::cli_path(crate_dir)
     )
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Builds {
+    schema: String,
+    crate_dir: PathBuf,
+    target: PathBuf,
+    sources_sha256: String,
+    lockfile_sha256: Option<String>,
+    compiled: Vec<PathBuf>,
+    forgotten_at: u64,
+    artifacts: BTreeMap<String, String>,
+}
+
+pub(crate) struct Built {
+    pub(crate) linked: PathBuf,
+    pub(crate) installed: PathBuf,
+}
+
+pub(crate) struct Place {
+    crate_dir: PathBuf,
+    target: PathBuf,
+    record: PathBuf,
+}
+
+impl Place {
+    pub(crate) fn app(app_dir: &Path, target: &Path) -> Self {
+        let (crate_dir, target) = (real(app_dir), real(target));
+        Self {
+            record: target.join("rust-anything-built-from.json"),
+            crate_dir,
+            target,
+        }
+    }
+
+    pub(crate) fn android(crate_dir: &Path, target: &Path) -> Self {
+        let (crate_dir, target) = (real(crate_dir), real(target));
+        Self {
+            record: crate_dir.join(".rust-anything/built-from-android.json"),
+            crate_dir,
+            target,
+        }
+    }
+
+    fn load(&self) -> Option<Builds> {
+        state::load::<Builds>(&self.crate_dir, self.record.to_str()?)
+            .filter(|builds| builds.schema == state::schema("builds"))
+    }
+
+    fn save(&self, builds: &Builds) -> Result<()> {
+        let record = self
+            .record
+            .to_str()
+            .context("the target folder is not UTF-8")?;
+        ensure!(
+            state::save_result(&self.crate_dir, record, builds),
+            "could not record what {} was built from",
+            self.crate_dir.display()
+        );
+        Ok(())
+    }
+
+    fn discard(&self) -> Result<()> {
+        match std::fs::remove_file(&self.record) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(e).with_context(|| format!("removing {}", self.record.display()))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn drop_builds(&self, packages: &[String]) -> Result<()> {
+        let shared = real(&cache::shared_dir()) == self.target;
+        let dir = self.target.clone();
+        cache::forget(&cache::Target { dir, shared }, packages)?;
+        if let Some(dir) = build_dir(&self.crate_dir, &self.target) {
+            let shared = false;
+            cache::forget(&cache::Target { dir, shared }, packages)?;
+        }
+        Ok(())
+    }
+
+    fn forget(
+        &self,
+        inputs: &Inputs,
+        compiled: Vec<PathBuf>,
+        artifacts: BTreeMap<String, String>,
+    ) -> Result<Builds> {
+        let forgotten_at = seconds(SystemTime::now());
+        self.drop_builds(&inputs.packages)?;
+        let builds = Builds {
+            schema: state::schema("builds"),
+            crate_dir: self.crate_dir.clone(),
+            target: self.target.clone(),
+            sources_sha256: inputs.sources_sha256.clone(),
+            lockfile_sha256: inputs.lockfile_sha256.clone(),
+            compiled,
+            forgotten_at,
+            artifacts,
+        };
+        if self.target.is_dir() {
+            self.save(&builds)?;
+        }
+        Ok(builds)
+    }
+
+    pub(crate) fn build(&self, name: &str, build: impl Fn() -> Result<Built>) -> Result<PathBuf> {
+        for _ in 0..3 {
+            if let Some(path) = self.attempt(name, &build)? {
+                return Ok(path);
+            }
+        }
+        self.discard()?;
+        bail!("cargo names other source files after every build, so the build cannot be recorded")
+    }
+
+    fn attempt(&self, name: &str, build: &impl Fn() -> Result<Built>) -> Result<Option<PathBuf>> {
+        let last = self
+            .load()
+            .filter(|last| last.crate_dir == self.crate_dir && last.target == self.target);
+        let mut known = last
+            .as_ref()
+            .map_or_else(Vec::new, |last| last.compiled.clone());
+        known.retain(|file| file.is_file());
+        let Ok(inputs) = Inputs::of(&self.crate_dir, &known) else {
+            self.discard()?;
+            let folders = path_crates(vec![self.crate_dir.clone()]);
+            let packages: Vec<_> = folders
+                .iter()
+                .filter_map(|dir| package(&dir.join("Cargo.toml")))
+                .collect();
+            self.drop_builds(&packages)?;
+            return build().map(|built| Some(built.installed));
+        };
+        let same = last.filter(|last| last.sources_sha256 == inputs.sources_sha256);
+        let mut builds = match same {
+            Some(last) if last.artifacts.contains_key(name) => last,
+            Some(last) => self.forget(&inputs, known, last.artifacts)?,
+            None => self.forget(&inputs, known, BTreeMap::new())?,
+        };
+        let mut built = build()?;
+        let mut made = digest(&built.installed)?;
+        if builds.artifacts.get(name).is_some_and(|last| *last != made) {
+            builds = self.forget(&inputs, builds.compiled, BTreeMap::new())?;
+            built = build()?;
+            made = digest(&built.installed)?;
+        }
+        let now = Inputs::of(&self.crate_dir, &builds.compiled)?;
+        if now.sources_sha256 != builds.sources_sha256 {
+            self.discard()?;
+            bail!(
+                "the sources of {} changed while cargo was building; run the command again",
+                self.crate_dir.display()
+            );
+        }
+        if seconds(built.linked.metadata()?.modified()?) < builds.forgotten_at {
+            self.discard()?;
+            bail!(
+                "cargo kept {} from before the crate's sources changed; delete it and run the \
+                 command again",
+                built.linked.display()
+            );
+        }
+        let scanned = Inputs::of(&self.crate_dir, &[])?;
+        let compiled = compiled(&self.crate_dir, &self.target, &built.linked, &scanned.files)?;
+        let again = compiled.iter().any(|file| !builds.compiled.contains(file));
+        let mut all = builds.compiled.clone();
+        all.extend(compiled);
+        all.sort();
+        all.dedup();
+        if again || builds.lockfile_sha256 != now.lockfile_sha256 {
+            builds.artifacts.clear();
+        }
+        if again {
+            builds.sources_sha256 = Inputs::of(&self.crate_dir, &all)?.sources_sha256;
+            builds.compiled = all;
+        } else {
+            builds.artifacts.insert(name.to_string(), made);
+        }
+        builds.lockfile_sha256 = now.lockfile_sha256;
+        self.save(&builds)?;
+        Ok((!again).then_some(built.installed))
+    }
+
+    pub(crate) fn stale(&self, name: &str, file: &Path) -> Result<Option<&'static str>> {
+        let Some(last) = self.load() else {
+            return Ok(Some("has no record of the sources it was built from"));
+        };
+        const OTHER: &str = "was built from other contents than the crate's sources have now";
+        if last.compiled.iter().any(|file| !file.is_file()) {
+            return Ok(Some(OTHER));
+        }
+        let now = Inputs::of(&self.crate_dir, &last.compiled).context(UNREADABLE)?;
+        Ok(if last.artifacts.get(name) != Some(&digest(file)?) {
+            Some("is not the one the last build made")
+        } else if now.sources_sha256 != last.sources_sha256
+            || now.lockfile_sha256 != last.lockfile_sha256
+        {
+            Some(OTHER)
+        } else {
+            None
+        })
+    }
+}
+
+fn real(path: &Path) -> PathBuf {
+    let parent = || Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?));
+    path.canonicalize()
+        .ok()
+        .or_else(parent)
+        .unwrap_or_else(|| path.to_path_buf())
+}
+
+pub(crate) fn path_crates(roots: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut crates = Vec::new();
+    let mut next = roots;
+    while let Some(dir) = next.pop() {
+        if crates.contains(&dir) {
+            continue;
+        }
+        if let Ok(text) = std::fs::read_to_string(dir.join("Cargo.toml"))
+            && let Ok(doc) = text.parse::<toml_edit::DocumentMut>()
+        {
+            for table in ["dependencies", "build-dependencies"] {
+                for (_, dep) in doc
+                    .get(table)
+                    .and_then(|t| t.as_table_like())
+                    .into_iter()
+                    .flat_map(|t| t.iter())
+                {
+                    if let Some(path) = dep.get("path").and_then(|p| p.as_str())
+                        && let Ok(found) = dir.join(path).canonicalize()
+                    {
+                        next.push(found);
+                    }
+                }
+            }
+        }
+        crates.push(dir);
+    }
+    crates
+}
+
+pub fn record_app(app_dir: &Path, binary: &Path) -> Result<()> {
+    let place = Place::app(app_dir, &app_dir.join("target"));
+    let inputs = Inputs::of(app_dir, &[])?;
+    let artifacts = BTreeMap::from([(RELEASE.to_string(), digest(binary)?)]);
+    place.forget(&inputs, Vec::new(), artifacts).map(drop)
 }
 
 /// Records the library in place as built from the sources as they are now, for a caller that

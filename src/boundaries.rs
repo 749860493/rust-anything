@@ -619,7 +619,12 @@ fn around(r: &Request, constants: &[Constant]) -> Boundaries {
     let outside = |c: &Constant| !c.lines.iter().any(|line| own.contains(line));
     let mut ranked: Vec<usize> = (0..constants.len()).collect();
     ranked.sort_by_key(|&i| (constants[i].role, outside(&constants[i])));
-    ranked.truncate(MAX_CONSTANTS);
+    let mut kept = [0; 2];
+    ranked.retain(|&i| {
+        let n = &mut kept[usize::from(constants[i].port)];
+        *n += 1;
+        *n <= MAX_CONSTANTS
+    });
 
     let params = &r.export.params;
     let mut bases: Vec<Vec<Value>> = r
@@ -678,7 +683,18 @@ fn around(r: &Request, constants: &[Constant]) -> Boundaries {
             }
         }
         candidates.sort_by_key(|c| c.order);
-        for c in candidates {
+        let mut turn = [0usize; 2];
+        let mut turns: Vec<((usize, bool), Candidate)> = candidates
+            .into_iter()
+            .map(|c| {
+                let port = c.constants.iter().all(|&i| constants[i].port);
+                let n = &mut turn[usize::from(port)];
+                *n += 1;
+                ((*n, port), c)
+            })
+            .collect();
+        turns.sort_by_key(|(turn, _)| *turn);
+        for (_, c) in turns {
             let args = with(r, base, &places[c.place].path, c.value);
             if !crate::fuzz::call_conforms(&args, params, r.types) {
                 continue;
@@ -1409,6 +1425,27 @@ mod tests {
         });
         assert_eq!(broken.args, alone.args);
         assert!(broken.notes[0].contains("the port did not parse"));
+    }
+
+    #[test]
+    fn constants_only_the_port_has_do_not_push_out_those_of_the_source() {
+        let params = [("score", "number"), ("label", "string")];
+        let u = unit("ts", JS, &[export("grade", 4, &params)]);
+        let many: String = (100..200)
+            .map(|n| format!("    if label.len() == {n} {{ return 0; }}\n"))
+            .collect();
+        let port = format!("pub fn grade(score: f64, label: String) -> i32 {{\n{many}    1\n}}\n");
+        let found = for_export(&Request {
+            port: Some(&port),
+            salt: 7,
+            cases: 50,
+            ..request(&u, &[])
+        });
+        for n in [59.0, 60.0, 61.0, 89.0, 90.0, 91.0] {
+            assert!(scores(&found).contains(&n), "{n}: {found:?}");
+        }
+        let long = |a: &Value| a[1].as_str().is_some_and(|s| s.len() >= 99);
+        assert!(found.args.iter().filter(|a| long(a)).count() >= 5);
     }
 
     #[test]

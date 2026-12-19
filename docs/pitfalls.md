@@ -195,6 +195,15 @@ compared it with anything; the cheat guard read recorded values and tests, not w
 calls. `gate` now has `spawns` (and `runtime`). A guard against a cheat is not finished until a planted port that
 does it, and one that does it with the escape hatch's mark, are both refused (`selftest`).
 
+**In eight languages a port could return the answers the driver was holding.** The driver takes a
+file with the recorded answers, and a port in the same process can find and return them. Test a new
+driver with a port that returns what the driver expects, and check that a changed answer is noticed
+(`canary`, `tests/canary.rs`).
+
+**Two different texts compared as equal in PowerShell.** `-eq` and `-ceq` follow culture rules, so a
+composed and a decomposed accent match, and a zero-width space is ignored. Compare recorded text
+with `[string]::Equals`.
+
 **`doctor` passed a runtime whose version it could not read.** `grade` returned `ok` when the
 banner held no version, so a required `cargo` that printed something unexpected passed the
 minimum-version check it never made. It is `unknown` now, and a required one fails the report. A

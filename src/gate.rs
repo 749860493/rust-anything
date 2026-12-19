@@ -715,7 +715,7 @@ const MIN_DIGITS: usize = 5;
 /// Recorded values hard-coded in the port before `literals` fails.
 const LITERALS_FAIL: usize = 3;
 /// Where `gate` keeps the test counts of the last passing run.
-const TESTS_BASELINE: &str = ".rust-anything/tests.json";
+pub(crate) const TESTS_BASELINE: &str = ".rust-anything/tests.json";
 
 /// Rust source without comments, string literals emptied, with the literals it holds.
 #[derive(Default)]
@@ -1945,6 +1945,10 @@ pub struct TestCounts {
     /// Recorded cases in `cases.jsonl` at the last passing gate: a recording may not shrink.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recorded_cases: Option<usize>,
+    /// How many of them `record` made from the source's constants or declared domains: a changed
+    /// original can have fewer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_cases: Option<usize>,
     /// How many known differences someone accepted by name (`--accept-known-diffs`), so a
     /// recording that is mostly known differences passes again until it grows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1988,6 +1992,19 @@ pub fn test_counts(crate_dir: &Path) -> TestCounts {
     }
     let [tests, asserts, ignored, should_panic] = n;
     let known_diff_ids = known_diff_ids(crate_dir).ok();
+    let (recorded_cases, source_cases) = {
+        // `fuzz` and the held-out check put their own cases into `cases.jsonl` for a while
+        // and put the recording back; count it when they are not in the middle of that.
+        let _lock = crate_dir
+            .join(CASES)
+            .exists()
+            .then(|| crate::fuzz::RecordingLock::take(crate_dir).ok())
+            .flatten();
+        let recorded = std::fs::read_to_string(crate_dir.join(CASES))
+            .ok()
+            .map(|t| t.lines().filter(|l| !l.trim().is_empty()).count());
+        (recorded, Some(source_cases(crate_dir)))
+    };
     TestCounts {
         tests,
         asserts,
@@ -1995,22 +2012,33 @@ pub fn test_counts(crate_dir: &Path) -> TestCounts {
         should_panic,
         known_diffs: known_diff_ids.as_ref().map(Vec::len),
         known_diff_ids,
-        recorded_cases: {
-            // `fuzz` and the held-out check put their own cases into `cases.jsonl` for a while
-            // and put the recording back; count it when they are not in the middle of that.
-            let _lock = crate_dir
-                .join(CASES)
-                .exists()
-                .then(|| crate::fuzz::RecordingLock::take(crate_dir).ok())
-                .flatten();
-            std::fs::read_to_string(crate_dir.join(CASES))
-                .ok()
-                .map(|t| t.lines().filter(|l| !l.trim().is_empty()).count())
-        },
+        recorded_cases,
+        source_cases,
         known_diffs_accepted: None,
         dropped_accepted: None,
         known_failures: known_failure_ids(crate_dir).ok(),
     }
+}
+
+fn source_cases(crate_dir: &Path) -> usize {
+    std::fs::read_to_string(crate_dir.join(CASES))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| crate::harness::parse_deep(l).ok())
+        .filter(|c| {
+            [crate::inputs::BOUNDARY, crate::inputs::DOMAIN]
+                .iter()
+                .any(|s| c[crate::recording::FROM]["source"] == *s)
+        })
+        .count()
+}
+
+/// Whether the recording lost only cases made from the source's constants or declared domains.
+fn lost_only_source_cases(crate_dir: &Path, before: &TestCounts, cases: usize) -> bool {
+    let (Some(total), Some(then)) = (before.recorded_cases, before.source_cases) else {
+        return false;
+    };
+    cases.saturating_sub(source_cases(crate_dir)) >= total.saturating_sub(then)
 }
 
 /// Store no raw arguments or outputs. Whitespace, the order of the lines, the order
@@ -2262,7 +2290,7 @@ fn write_baseline(
 /// gate passes" and saves the counts it finds then — so the tests removed since the stopped run
 /// are never reported, and the crate is left in the state the failure message tells a person to
 /// make by hand. The copy is renamed over `path` instead, as `state` writes `last-gate.json`.
-fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
+pub(crate) fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut name = path.file_name().unwrap_or_default().to_os_string();
@@ -2278,13 +2306,17 @@ fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
 /// Fails when tests or assertions were removed, tests ignored, or a test newly marked
 /// `#[should_panic]`, since the last passing gate: weakening the tests is not a way to pass.
 pub fn tests_check(crate_dir: &Path) -> Check {
+    tests_check_against(crate_dir, tests_baseline(crate_dir).as_ref())
+}
+
+pub(crate) fn tests_check_against(crate_dir: &Path, before: Option<&TestCounts>) -> Check {
     let now = test_counts(crate_dir);
     let counts = format!(
         "{}, {}",
         crate::report::count(now.tests, "test"),
         crate::report::count(now.asserts, "assertion")
     );
-    let Some(before) = tests_baseline(crate_dir) else {
+    let Some(before) = before else {
         return Check::not_run(
             "tests",
             "no baseline to compare with",
@@ -2321,7 +2353,7 @@ pub fn tests_check(crate_dir: &Path) -> Check {
 }
 
 /// Actual held-out comparisons. A disabled or skipped check contributes no evidence.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HeldOutCounts {
     pub requested: usize,
     pub seed: u64,
@@ -2331,6 +2363,25 @@ pub struct HeldOutCounts {
     pub accepted: usize,
     pub failed: usize,
     pub ill_typed: usize,
+    #[serde(default)]
+    pub boundary: usize,
+    #[serde(default)]
+    pub nondeterministic: usize,
+    #[serde(default)]
+    pub unanswered: usize,
+    #[serde(default)]
+    pub asked_again: usize,
+    #[serde(default)]
+    pub changed: usize,
+}
+
+impl HeldOutCounts {
+    pub fn compared(&self) -> Option<usize> {
+        self.fresh
+            .checked_add(self.boundary)?
+            .checked_add(self.explored)?
+            .checked_add(self.perturbed)
+    }
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -2718,7 +2769,7 @@ fn static_checks(
 /// Whether the last gate run in this folder passed, or failed on the missing baseline: a passing
 /// gate saved the baseline, so one missing now was deleted, not never made (a fresh clone has
 /// neither file). A gate that failed on it keeps saying so until it is restored or accepted.
-fn last_gate_passed_here(crate_dir: &Path) -> bool {
+pub(crate) fn last_gate_passed_here(crate_dir: &Path) -> bool {
     crate::state::load::<serde_json::Value>(crate_dir, crate::state::LAST_GATE).is_some_and(|g| {
         g["passed"] == true
             || g["failed"]
@@ -2903,6 +2954,7 @@ pub fn enable_preflight(crate_dir: &Path, manifest: &Manifest, whole: bool) -> P
             },
         );
         let shrink_before = tests_baseline(crate_dir)
+            .filter(|b| !lost_only_source_cases(crate_dir, b, verified.cases))
             .and_then(|b| b.recorded_cases)
             .filter(|&before| verified.cases < before && verified.minimized_from(before).is_none());
         pre.problems.extend(verified.problems);
@@ -2981,7 +3033,10 @@ fn recording_shrink_outcome(
     accept_smaller_recording: bool,
 ) -> (Option<String>, Option<String>) {
     let cases = verified.cases;
-    let Some(before) = tests_baseline(crate_dir).and_then(|b| b.recorded_cases) else {
+    let Some(baseline) = tests_baseline(crate_dir) else {
+        return (None, None);
+    };
+    let Some(before) = baseline.recorded_cases else {
         return (None, None);
     };
     if cases >= before {
@@ -3002,6 +3057,15 @@ fn recording_shrink_outcome(
             Some(format!(
                 "the recording has {cases} cases, {before} at the last passing gate: accepted as \
                  minimized ({dropped} dropped)"
+            )),
+            None,
+        );
+    }
+    if lost_only_source_cases(crate_dir, &baseline, cases) {
+        return (
+            Some(format!(
+                "the recording has {cases} cases, {before} at the last passing gate: it has fewer \
+                 inputs made from the constants of the source, and no fewer others"
             )),
             None,
         );
@@ -3290,6 +3354,11 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
                             )
                             .with_claim(batch_claim(&d.batches)),
                     );
+                }
+                if d.failed == 0 && d.missing.is_empty() {
+                    checks.push(timed(|| {
+                        crate::canary::check(crate_dir, &manifest, node_args)
+                    }));
                 }
                 if let Some(c) = reviewed_diffs_check(crate_dir, d.accepted, d.total, opts, &ids) {
                     // Never bank an oversized flag for future increases in accepted cases.
@@ -3590,6 +3659,11 @@ fn held_out_check(
         accepted: outcome.accepted,
         failed,
         ill_typed: outcome.ill_typed,
+        boundary: outcome.boundary,
+        nondeterministic: outcome.nondeterministic,
+        unanswered: outcome.unanswered,
+        asked_again: outcome.asked_again,
+        changed: outcome.changed + outcome.varies,
     });
     // Calls outside the signature (a non-array for an array parameter) are not held-out inputs:
     // say how many were left out, so the verdict does not read as covering them.
@@ -3609,7 +3683,39 @@ fn held_out_check(
         ),
         None => left_out,
     };
-    if total == 0 {
+    let left_out = outcome
+        .domains
+        .iter()
+        .map(crate::inputs::CompleteDomain::line)
+        .chain(outcome.constants.lines())
+        .fold(left_out, |text, line| format!("{text}; {line}"));
+    let left_out = if outcome.depends_on_order {
+        format!(
+            "{left_out}; a recorded input was answered differently after other calls and as \
+             recorded in recorded order, so the original's answers depend on the calls before them"
+        )
+    } else {
+        left_out
+    };
+    let no_answer = (outcome.unanswered > 0).then(|| {
+        format!(
+            "the original gave no answer to {} (too slow, or it ended)",
+            crate::report::count(outcome.unanswered, "new input")
+        )
+    });
+    let left_out = no_answer.iter().fold(left_out, |text, why| {
+        format!("{text}; {why}, so the port was not compared there")
+    });
+    let no_answer = no_answer.map(|why| {
+        Claim::not_run(
+            "held-out-not-compared",
+            Against::Original,
+            "new inputs without an answer",
+            why,
+        )
+    });
+    let original = crate::fuzz::original_problems(&outcome);
+    if total == 0 && original.is_empty() {
         let reason = "nothing new to try";
         return Check::not_run(
             name,
@@ -3623,6 +3729,7 @@ fn held_out_check(
     }
     let drawn: Vec<&str> = [
         ("fresh", outcome.fresh),
+        ("boundary", outcome.boundary),
         ("explored", outcome.explored),
         ("perturbed", outcome.perturbed),
     ]
@@ -3646,17 +3753,46 @@ fn held_out_check(
             crate::recording::KNOWN_DIFFS
         )
     };
-    let kinds = |fresh: String, explored: String, perturbed: String| {
-        if outcome.explored == 0 {
-            format!("{fresh} fresh and {perturbed} perturbed")
-        } else {
-            format!("{fresh} fresh, {explored} explored and {perturbed} perturbed")
+    let kinds = |fresh: String, boundary: String, explored: String, perturbed: String| {
+        let mut out = format!("{fresh} fresh");
+        if outcome.boundary > 0 {
+            out.push_str(&format!(", {boundary} boundary"));
         }
+        if outcome.explored > 0 {
+            out.push_str(&format!(", {explored} explored"));
+        }
+        format!("{out} and {perturbed} perturbed")
     };
+    if !original.is_empty() && failed == 0 && outcome.missing.is_empty() {
+        let claims = (total > 0)
+            .then_some(claim)
+            .into_iter()
+            .chain(original.iter().map(|p| {
+                Claim::not_run(
+                    "held-out-not-compared",
+                    Against::Original,
+                    p.scope,
+                    p.reason.clone(),
+                )
+            }))
+            .chain(no_answer);
+        return Check::new(
+            name,
+            false,
+            format!(
+                "{}\nno difference was found in the port: it was compared on {} ({secs:.1}s){left_out}",
+                crate::fuzz::problem_text(&original),
+                crate::report::count(total, "new input"),
+            ),
+        )
+        .with_claims(claims)
+        .with_fix(Some(crate::fuzz::problem_fix(&outcome, crate_dir)));
+    }
     if failed == 0 && outcome.missing.is_empty() {
         let matched = total - outcome.accepted.min(total);
         let inputs = kinds(
             outcome.fresh.to_string(),
+            outcome.boundary.to_string(),
             outcome.explored.to_string(),
             outcome.perturbed.to_string(),
         );
@@ -3671,7 +3807,9 @@ fn held_out_check(
                 outcome.seed
             )
         };
-        return Check::new(name, true, detail).with_claim(claim);
+        return Check::new(name, true, detail)
+            .with_claim(claim)
+            .with_claims(no_answer);
     }
     let show = |m: &serde_json::Value| {
         let args = m["args"]
@@ -3690,7 +3828,11 @@ fn held_out_check(
             m["actual"]
         )
     };
-    let mut detail = match outcome.mismatches.first() {
+    let smallest = outcome
+        .smaller
+        .iter()
+        .min_by_key(|s| s.mismatch["args"].to_string().len());
+    let mut detail = match smallest.map(|s| &s.mismatch).or(outcome.mismatches.first()) {
         Some(m) => format!(
             "{failed} of {total} inputs the recording does not hold differ from the original; \
              shortest: {}",
@@ -3703,18 +3845,38 @@ fn held_out_check(
     };
     let inputs = kinds(
         format!("{} of {}", outcome.fresh_failed, outcome.fresh),
+        format!("{} of {}", outcome.boundary_failed, outcome.boundary),
         format!("{} of {}", outcome.explored_failed, outcome.explored),
         format!("{} of {}", outcome.perturbed_failed, outcome.perturbed),
     );
+    if let Some(s) = smallest {
+        detail.push_str(&format!("\n{}", s.note()));
+    }
     detail.push_str(&format!(
         "\n{inputs} inputs differ{explained} (seed {}, {secs:.1}s){left_out}",
         outcome.seed
     ));
-    for m in outcome.mismatches.iter().skip(1).take(4) {
+    for m in outcome
+        .mismatches
+        .iter()
+        .skip(usize::from(smallest.is_none()))
+        .take(4)
+    {
         detail.push_str(&format!("\nalso: {}", show(m)));
+    }
+    if !original.is_empty() {
+        detail.push_str(&format!("\n{}", crate::fuzz::problem_text(&original)));
     }
     Check::new(name, false, detail)
         .with_claim(claim)
+        .with_claims(original.iter().map(|p| {
+            Claim::not_run(
+                "held-out-not-compared",
+                Against::Original,
+                p.scope,
+                p.reason.clone(),
+            )
+        }))
         .with_fix(Some(format!(
             "make the port compute what the original computes: it matches the recorded cases and \
              not these inputs, which are drawn again on every gate. Replay this draw with \
@@ -8989,6 +9151,45 @@ mod guard_tests {
             "{notes:?}"
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_recording_may_lose_inputs_made_from_constants_the_source_no_longer_has() {
+        let (dir, m) = crate_with("guard-shrink-constants", "1");
+        let line = |n: usize, source: &str| {
+            format!(
+                "{{\"fn\":\"f\",\"args\":[{n}],\"ok\":1,\"from\":{{\"source\":\"{source}\"}}}}\n"
+            )
+        };
+        let write = |generated: usize, boundary: usize| {
+            let text: String = (0..generated)
+                .map(|n| line(n, "generated"))
+                .chain((0..boundary).map(|n| line(100 + n, crate::inputs::BOUNDARY)))
+                .collect();
+            std::fs::write(dir.join(CASES), text).unwrap();
+            crate::recording::save_fingerprint(&dir, &m, None).unwrap();
+        };
+        let check = |generated, boundary| {
+            write(generated, boundary);
+            let mut notes = Vec::new();
+            let c = recording_check(&dir, &m, &GateOptions::default(), &mut notes).unwrap();
+            let refused = enable_preflight(&dir, &m, true)
+                .problems
+                .iter()
+                .any(|p| p.contains("the recording shrank"));
+            assert_eq!(c.passed, !refused, "{c:?}");
+            (
+                c.passed,
+                notes.iter().any(|n| n.contains("no fewer others")),
+            )
+        };
+        assert!(check(5, 4).0);
+        save_baseline(&dir, None, None).unwrap();
+        assert_eq!(check(5, 2), (true, true));
+        assert_eq!(check(4, 4), (false, false));
+        assert_eq!(check(3, 5), (false, false));
+        assert_eq!(check(4, 6), (true, false));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

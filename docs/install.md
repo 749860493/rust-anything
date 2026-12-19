@@ -186,6 +186,11 @@ that shape):
 }
 ```
 
+The server refuses `force` and the `accept_*` arguments of `gate`, and tells the agent to ask you.
+To let your agent use them, start it with `"args": ["mcp", "--allow-loosening"]`.
+`rust-anything doctor` accepts both forms. Running `rust-anything setup` again writes the entry
+without `--allow-loosening`, so add it again if you still want it.
+
 Every tool, its parameters and what it may touch: [docs/tools.md](tools.md). The server also
 offers two prompts, `port_unit` and `port_whole_app`, built from the skill.
 Both accept `rust_issue` and, with it, `domain`. For example, pass
@@ -245,6 +250,13 @@ already on GitHub's images):
 
 `version` picks the npm version to install (default `latest`).
 
+The Action writes the answer of each gate to the job summary: what was tested, what is unknown and
+what the result rests on. Recorded inputs and results are left out. A `version` older than
+`gate --summary-file` leaves the summary empty. What a port prints is shown in the log but not
+obeyed as a workflow command. This covers output while the gate runs. It is not isolation: a process
+the port leaves behind can still print. The port runs with the permissions of the job, so give the
+job only the permissions it needs.
+
 A fresh clone has no record of the last passing gate, so without `base` the gate cannot see that a
 pull request deleted a test or recorded fewer cases. With `base`, `gate --base` compares the crate
 with that commit and fails on each change that makes the gate easier to pass or changes what it
@@ -269,8 +281,8 @@ change. A crate the base does not have is listed in a note and not compared.
 This is only as strong as the branch protection around it. A branch that can edit the workflow file
 can drop the input, so put `.github/` under a code owner's review. The check does not judge whether
 the base was right, does not see one test replaced by a weaker one when the counts stay the same or
-a test that a `#[cfg]` turns off, and does not read `Cargo.lock`, build scripts or path
-dependencies. `base` needs a rust-anything
+a test that returns early, and does not read `Cargo.lock`, build scripts, path dependencies, the
+proofs Anneal checks or a spec written inside a `.rs` file. `base` needs a rust-anything
 version that has `gate --base`.
 
 On your machine: `rust-anything gate rust/parse-rs --base origin/main`.

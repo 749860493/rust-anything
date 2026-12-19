@@ -8,6 +8,7 @@ use regex::Regex;
 use serde_json::{Map, Value, json};
 use toml_edit::{DocumentMut, Item};
 
+use crate::anneal;
 use crate::bridge::{Domain, MANIFEST, Manifest};
 use crate::front_door;
 use crate::gate::{self, Check, GateOptions, TestCounts};
@@ -17,6 +18,8 @@ use crate::obligations::{evidence::BINDINGS_FILE, standing::DECISIONS_FILE};
 use crate::recording::{self, KNOWN_DIFFS, RECORDED_FROM, sha256_hex};
 use crate::report::count;
 use crate::walk::Canonical;
+
+mod test_runs;
 
 pub const NAME: &str = "trust changes";
 
@@ -119,6 +122,9 @@ struct Snapshot {
     tests: TestCounts,
     marks: [usize; 3],
     code: Vec<Row>,
+    test_runs: test_runs::TestRuns,
+    recorded_from: Value,
+    anneal: BTreeMap<String, String>,
     original: Option<BTreeMap<String, String>>,
     decisions: Vec<Row>,
     cargo: BTreeMap<String, String>,
@@ -127,15 +133,21 @@ struct Snapshot {
 
 const MARKS: [&str; 3] = ["// recorded-literal:", "// INFALLIBLE:", "// SPAWNS:"];
 
+const ANNEAL_DIR: &str = "anneal";
 const TESTS: &str = "tests";
 const ASSERTIONS: &str = "assertions";
+
+fn code_files(dir: &Path) -> Vec<PathBuf> {
+    let mut files = gate::source_rs(dir);
+    files.extend(gate::source_rs(&dir.join("tests")));
+    files.retain(|file| !crate::batch_check::is_generated_test(dir, file));
+    files
+}
 
 fn code(dir: &Path) -> Result<Vec<Row>> {
     let test = Regex::new(r"#\[\s*(?:(?:\w+::)*test|ignore|should_panic)\b[^{]*")?;
     let assertion = Regex::new(r"\b(?:debug_)?assert(?:_\w+)?![^;]*")?;
-    let mut files = gate::source_rs(dir);
-    files.extend(gate::source_rs(&dir.join("tests")));
-    files.retain(|file| !crate::batch_check::is_generated_test(dir, file));
+    let files = code_files(dir);
     let mut rows = Vec::new();
     let mut put = |name: &str, text: &str| {
         let words: Vec<_> = text.split_whitespace().collect();
@@ -162,6 +174,89 @@ fn code(dir: &Path) -> Result<Vec<Row>> {
         }
     }
     Ok(rows)
+}
+
+fn request_files(request: &[u8]) -> BTreeSet<String> {
+    fn named(value: &Value, proof: bool, out: &mut BTreeSet<String>) {
+        match value {
+            Value::String(text) => {
+                let path = slashed(&gate::lexical(Path::new(text)));
+                if !proof && !path.is_empty() && !path.starts_with(['/', '.']) {
+                    out.insert(path);
+                }
+            }
+            Value::Array(list) => list.iter().for_each(|v| named(v, proof, out)),
+            Value::Object(fields) => {
+                for (key, value) in fields {
+                    named(value, proof || is_proof(key), out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = BTreeSet::new();
+    if let Ok(request) = serde_json::from_slice(request) {
+        named(&request, false, &mut out);
+    }
+    out
+}
+
+fn is_proof(name: &str) -> bool {
+    name.to_ascii_lowercase().contains("proof")
+}
+
+fn is_source(name: &str) -> bool {
+    name.ends_with(".rs") || name.ends_with("Cargo.toml") || name.ends_with("Cargo.lock")
+}
+
+fn anneal_files(dir: &Path) -> Result<BTreeMap<String, String>> {
+    let mut out = BTreeMap::new();
+    let Some(request) = read_text(&dir.join(anneal::REQUEST))? else {
+        return Ok(out);
+    };
+    let mut names = request_files(request.as_bytes());
+    names.retain(|name| name.starts_with("anneal/") || !is_source(name));
+    let in_folder = |name: &String| format!("{ANNEAL_DIR}/{name}");
+    names.extend(names.iter().map(in_folder).collect::<Vec<_>>());
+    let mut folders = vec![ANNEAL_DIR.to_string()];
+    while let Some(folder) = folders.pop() {
+        let entries =
+            std::fs::read_dir(dir.join(&folder)).with_context(|| format!("reading {folder}"))?;
+        for entry in entries {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') || is_proof(&name) {
+                continue;
+            }
+            let path = format!("{folder}/{name}");
+            if entry.file_type()?.is_dir() {
+                folders.push(path);
+            } else {
+                names.insert(path);
+            }
+        }
+    }
+    for name in names {
+        let file = dir.join(&name);
+        if file.is_file() {
+            let text = std::fs::read(&file).with_context(|| format!("reading {name}"))?;
+            out.insert(name, text_id(&String::from_utf8_lossy(&text)));
+        }
+    }
+    let request = serde_json::from_str(&request).map_or(request, |v: Value| sorted_deep(&v));
+    out.insert(anneal::REQUEST.into(), text_id(&request));
+    Ok(out)
+}
+
+fn sorted_deep(value: &Value) -> String {
+    match value {
+        Value::Object(fields) => {
+            let fields: BTreeMap<_, _> = fields.iter().map(|(k, v)| (k, sorted_deep(v))).collect();
+            format!("{fields:?}")
+        }
+        Value::Array(list) => format!("{:?}", list.iter().map(sorted_deep).collect::<Vec<_>>()),
+        other => other.to_string(),
+    }
 }
 
 fn read_text(path: &Path) -> Result<Option<String>> {
@@ -400,6 +495,9 @@ impl Snapshot {
             .sum();
         s.marks = [literals, infallible, spawns];
         s.code = code(&dir)?;
+        let own_cargo = toml_file(&dir, "Cargo.toml")?;
+        s.test_runs = test_runs::TestRuns::read(&dir, own_cargo.as_ref(), &code_files(&dir));
+        s.anneal = anneal_files(&dir)?;
         s.lifted = gate::lifted_into(&dir).is_some();
         if let Some(text) = read_text(&dir.join(RECORDED_FROM))? {
             let saved: Value =
@@ -410,6 +508,7 @@ impl Snapshot {
                     .map(|(file, digest)| (file.clone(), digest.to_string()))
                     .collect()
             });
+            s.recorded_from = saved;
         }
         for file in [DECISIONS_FILE, BINDINGS_FILE] {
             s.decisions.extend(decisions(&root.join(owner), file)?);
@@ -419,7 +518,7 @@ impl Snapshot {
                 s.files.insert(format!("<crate>/{name}"), text_id(&text));
             }
         }
-        if let Some(doc) = toml_file(&dir, "Cargo.toml")? {
+        if let Some(doc) = own_cargo {
             cargo("Cargo.toml", &doc, true, &mut s.cargo);
         }
         for above in crate_rel.ancestors().skip(1) {
@@ -704,6 +803,97 @@ fn settings_changes(before: &Settings, now: &Settings, out: &mut Vec<Change>) {
     }
 }
 
+fn recorded_from_changes(before: &Snapshot, now: &Snapshot, out: &mut Vec<Change>) {
+    let (was, is) = (&before.recorded_from, &now.recorded_from);
+    if was.is_null() || is.is_null() {
+        return;
+    }
+    let dropped = |saved: &Value| saved["dropped"].as_u64();
+    if let Some(left_out) = dropped(was)
+        && dropped(is).is_none_or(|n| n < left_out)
+        && left_out > 0
+    {
+        out.push(change(
+            format!(
+                "{RECORDED_FROM}: `dropped` is lower, {left_out} -> {}",
+                dropped(is).map_or("none".into(), |n| n.to_string())
+            ),
+            &json!([was["dropped"], is["dropped"]]),
+        ));
+    }
+    if let Some(allowed) = was["loosened"].as_object() {
+        let mut gone = Vec::new();
+        let mut looser = Vec::new();
+        for (field, was) in allowed {
+            let Some(is) = is["loosened"].get(field) else {
+                gone.push(field);
+                continue;
+            };
+            let more = match &**field {
+                "float_tolerance" => {
+                    is.as_f64()
+                        .is_some_and(|is| was.as_f64().is_none_or(|was| is > was))
+                        && before.manifest.as_ref().and_then(|m| m.float_tolerance)
+                            == now.manifest.as_ref().and_then(|m| m.float_tolerance)
+                }
+                "messages" => {
+                    *was == json!(true) && *is != json!(true) && setting(now, |m| m.messages)
+                }
+                "no_messages" => {
+                    *was != json!(true) && *is == json!(true) && !setting(now, |m| m.no_messages)
+                }
+                "ignore_key_order" => {
+                    *was != json!(true)
+                        && *is == json!(true)
+                        && !setting(now, |m| m.ignore_key_order)
+                }
+                _ => false,
+            };
+            if more {
+                looser.push(field);
+            }
+        }
+        for (fields, what) in [(gone, "no longer holds"), (looser, "allows more:")] {
+            if !fields.is_empty() {
+                let names: Vec<_> = fields.iter().map(|f| format!("`{f}`")).collect();
+                out.push(change(
+                    format!("{RECORDED_FROM}: `loosened` {what} {}", names.join(", ")),
+                    &json!([was["loosened"], is["loosened"]]),
+                ));
+            }
+        }
+    }
+    if before.original.is_some() && now.original.is_none() {
+        out.push(change(
+            format!("{RECORDED_FROM} no longer names the files of the original"),
+            &was[recording::FILE_DIGESTS],
+        ));
+    }
+}
+
+fn setting(s: &Snapshot, read: impl Fn(&Manifest) -> bool) -> bool {
+    s.manifest.as_ref().is_some_and(read)
+}
+
+fn anneal_changes(before: &Snapshot, now: &Snapshot, out: &mut Vec<Change>) {
+    if before.settings.anneal == anneal::Mode::Off {
+        return;
+    }
+    let whole = now.anneal.is_empty();
+    for (file, was) in &before.anneal {
+        if whole && file != anneal::REQUEST {
+            continue;
+        }
+        let is = now.anneal.get(file);
+        if is != Some(was) {
+            out.push(change(
+                format!("{file} {}", moved(Some(was), is)),
+                &json!([was, is]),
+            ));
+        }
+    }
+}
+
 fn test_changes(before: &Snapshot, now: &Snapshot, out: &mut Vec<Change>) {
     if now.lifted && !before.lifted {
         out.push(change(
@@ -756,6 +946,27 @@ fn test_changes(before: &Snapshot, now: &Snapshot, out: &mut Vec<Change>) {
             ));
         }
     }
+    for hidden in now.test_runs.hidden_since(&before.test_runs) {
+        const SHOWN: usize = 5;
+        let mut names: Vec<_> = hidden.names.iter().map(|n| format!("`{n}`")).collect();
+        if names.len() > SHOWN {
+            let more = names.len() - SHOWN;
+            names.truncate(SHOWN);
+            names.push(format!("{more} more"));
+        }
+        let names = if names.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", names.join(", "))
+        };
+        out.push(change(
+            format!(
+                "{} a plain `cargo test` may leave out: {} -> {}{names}",
+                hidden.what, hidden.was, hidden.is
+            ),
+            &json!([hidden.was, hidden.is, hidden.names, differ(hidden.what)]),
+        ));
+    }
     for ((mark, was), is) in MARKS.iter().zip(before.marks).zip(now.marks) {
         if is > was {
             out.push(change(
@@ -787,6 +998,8 @@ fn changes(before: &Snapshot, now: &Snapshot) -> Vec<Change> {
         }
     }
     settings_changes(&before.settings, &now.settings, &mut out);
+    recorded_from_changes(before, now, &mut out);
+    anneal_changes(before, now, &mut out);
     test_changes(before, now, &mut out);
     for (name, ids) in by_name(added(&before.decisions, &now.decisions)) {
         out.push(change(format!("{name} is new or changed"), &json!(ids)));
@@ -883,14 +1096,14 @@ fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
     Ok(out.stdout)
 }
 
-fn git_line(dir: &Path, args: &[&str]) -> Result<String> {
+pub(crate) fn git_line(dir: &Path, args: &[&str]) -> Result<String> {
     let out = String::from_utf8(git(dir, args)?).context("git printed a name that is not UTF-8")?;
     Ok(out.trim_end_matches(['\n', '\r']).to_string())
 }
 
-type Blob = (String, Option<Vec<u8>>);
+pub(crate) type Blob = (String, Option<Vec<u8>>);
 
-fn blobs(repo: &Path, commit: &str, paths: &[String]) -> Result<Vec<Blob>> {
+pub(crate) fn blobs(repo: &Path, commit: &str, paths: &[String]) -> Result<Vec<Blob>> {
     ensure!(
         !paths.iter().any(|p| p.contains('\n')),
         "a file name with a line break cannot be read from a commit"
@@ -945,7 +1158,8 @@ impl Drop for Scratch {
     }
 }
 
-const CRATE_FILES: [&str; 8] = [
+const CRATE_FILES: [&str; 9] = [
+    anneal::REQUEST,
     MANIFEST,
     CASES,
     KNOWN_DIFFS,
@@ -964,7 +1178,7 @@ fn under(prefix: &str, name: &str) -> String {
     }
 }
 
-fn tree(repo: &Path, commit: &str, prefix: &str) -> Result<Vec<String>> {
+pub(crate) fn tree(repo: &Path, commit: &str, prefix: &str) -> Result<Vec<String>> {
     let mut args = vec!["ls-tree", "-r", "-z", "--name-only", "--full-tree", commit];
     let folder = format!("{prefix}/");
     if !prefix.is_empty() {
@@ -1003,6 +1217,15 @@ fn copy_base(
         }
     }
     paths.extend(CRATE_FILES.map(|name| under(here, name)));
+    let request = under(here, anneal::REQUEST);
+    for (_, request) in blobs(repo, commit, &[request])? {
+        let folder = under(here, ANNEAL_DIR);
+        for name in request_files(&request.unwrap_or_default()) {
+            paths.extend([under(here, &name), under(&folder, &name)]);
+        }
+        let inside = format!("{folder}/");
+        paths.extend(files.iter().filter(|p| p.starts_with(&inside)).cloned());
+    }
     let state = format!("../../{}/{}", front_door::APP_DIR, front_door::STATE_FILE);
     let state = gate::lexical(&Path::new(here).join(state));
     if !state.starts_with("..") {
@@ -1380,7 +1603,12 @@ mod tests {
                 CASES,
                 "{\"fn\":\"f\",\"args\":[\"\"],\"ok\":\"\"}\n{\"fn\":\"f\",\"args\":[\"secret\"],\"ok\":\"secret\"}\n",
             );
-            repo.put(RECORDED_FROM, "{\"file_sha256\":{\"src/a.ts\":\"aa\"}}\n");
+            repo.put(RECORDED_FROM, &recorded_from(|_| {}));
+            repo.put("src/lib.rs", "mod port;\n");
+            repo.put(crate::anneal::REQUEST, REQUEST);
+            repo.put("anneal/Spec.lean", "theorem f : 1 = 1\n");
+            repo.put("anneal/Proof.lean", "rfl\n");
+            repo.put("spec/Extra.lean", "theorem g : 2 = 2\n");
             repo.put(
                 gate_settings::FILE,
                 "{\"budgets\":{\"*\":{\"max_ms\":2.0}},\"block_stdlib_copies\":true,\"anneal\":\"require\"}",
@@ -1444,6 +1672,20 @@ mod tests {
             "exports": [function("f"), function("g")],
             "domain": { "params": { "g": { "s": ["a", "b"] } } },
         })
+    }
+
+    const REQUEST: &str = "{\"functions\": [\"f\", \"g\"], \"source\": \"src/port.rs\", \"spec\": [\"anneal/Spec.lean\", \"spec/Extra.lean\"], \"proof\": \"anneal/Proof.lean\"}\n";
+
+    fn recorded_from(edit: impl Fn(&mut Value)) -> String {
+        let mut saved = json!({
+            "file_sha256": { "src/a.ts": "aa" }, "generated": 5, "dropped": 3,
+            "loosened": {
+                "float_tolerance": null, "ignore_key_order": false,
+                "messages": true, "no_messages": false,
+            },
+        });
+        edit(&mut saved);
+        saved.to_string()
     }
 
     fn digest_in(text: &str) -> String {
@@ -1526,6 +1768,47 @@ mod tests {
                 "`anneal` is lower, require -> report",
             ),
             (("src/port.rs", PORT.replace("#[test]", "")), "tests: 1 -> 0"),
+            (("src/port.rs", PORT.replace("#[test]", "#[test]\n#[cfg(any())]")), "may leave out: 0 -> 1 (`keeps`)"),
+            (("src/port.rs", PORT.replace("#[test]", "#[cfg(not(test))]\n#[test]")), "may leave out: 0 -> 1 (`keeps`)"),
+            (("src/port.rs", PORT.replace("#[test]", "#[cfg(all(test, windows))]\n#[test]")), "may leave out: 0 -> 1 (`keeps`)"),
+            (("src/port.rs", PORT.replace("#[test]", "#[cfg(feature = \"slow\")]\n#[test]")), "may leave out: 0 -> 1 (`keeps`)"),
+            (("src/port.rs", PORT.replace("#[test]", "#[cfg_attr(all(), ignore)]\n#[test]")), "may leave out: 0 -> 1 (`keeps`)"),
+            (("src/port.rs", PORT.replace("#[test]", "#[cfg_attr(test, cfg(any()))]\n#[test]")), "may leave out: 0 -> 1 (`keeps`)"),
+            (("src/port.rs", format!("{}}}\n", PORT.replace("#[test]", "#[cfg(any())]\nmod tests {\n#[test]"))), "may leave out: 0 -> 1 (`keeps`)"),
+            (("src/port.rs", format!("{}}}\n", PORT.replace("#[test]", "fn never() {\n#[test]"))), "may leave out: 0 -> 1 (`keeps`)"),
+            (("src/port.rs", format!("#![cfg(any())]\n{PORT}")), "may leave out: 0 -> 1 (`keeps`)"),
+            (("src/lib.rs", "#[cfg(any())]\nmod port;\n".into()), "may leave out: 0 -> 1 (`keeps`)"),
+            (("src/lib.rs", "\n".into()), "may leave out: 0 -> 1 (`keeps`)"),
+            (("src/port.rs", format!("{}}}\n", PORT.replace("#[test]", "struct S;\n#[cfg(any())]\nimpl S {\n#[test]"))), "may leave out: 0 -> 1 (`keeps`)"),
+            (("src/port.rs", format!("{}}};\n", PORT.replace("#[test]", "const _: () = {\n#[test]"))), "may leave out: 0 -> 1 (`keeps`)"),
+            (("src/lib.rs", "#[cfg_attr(all(), path = \"other.rs\")]\nmod port;\n".into()), "may leave out: 0 -> 1 (`keeps`)"),
+            (("src/port.rs", format!("{PORT}fn (\n")), "may leave out: 0 -> 1 (`keeps`)"),
+            (("src/port.rs", PORT.replace("    assert!(f(String::new()).is_ok());", "    check();").replace("#[test]", "#[cfg(any())]\nfn check() {\n    assert!(f(String::new()).is_ok());\n}\n#[cfg(not(any()))]\nfn check() {}\n#[test]")), "assertions a plain `cargo test` may leave out: 0 -> 1"),
+            (("src/port.rs", PORT.replace("    assert!", "    #[cfg(any())]\n    assert!")), "assertions a plain `cargo test` may leave out: 0 -> 1"),
+            ((RECORDED_FROM, recorded_from(|r| r["dropped"] = json!(1))), "`dropped` is lower, 3 -> 1"),
+            (
+                (RECORDED_FROM, recorded_from(|r| drop(r.as_object_mut().unwrap().remove("dropped")))),
+                "`dropped` is lower, 3 -> none",
+            ),
+            (
+                (RECORDED_FROM, recorded_from(|r| drop(r.as_object_mut().unwrap().remove("loosened")))),
+                "`loosened` no longer holds",
+            ),
+            (
+                (RECORDED_FROM, recorded_from(|r| drop(r["loosened"].as_object_mut().unwrap().remove("messages")))),
+                "`loosened` no longer holds `messages`",
+            ),
+            (
+                (RECORDED_FROM, recorded_from(|r| r["loosened"]["no_messages"] = json!(true))),
+                "`loosened` allows more: `no_messages`",
+            ),
+            (
+                (RECORDED_FROM, recorded_from(|r| drop(r.as_object_mut().unwrap().remove("file_sha256")))),
+                "no longer names the files of the original",
+            ),
+            ((crate::anneal::REQUEST, REQUEST.replace("f\", \"g", "f")), "anneal/request.json changed"),
+            (("anneal/Spec.lean", "theorem f : True\n".into()), "anneal/Spec.lean changed"),
+            (("spec/Extra.lean", "\n".into()), "spec/Extra.lean changed"),
             (("src/port.rs", PORT.replace("    assert!(f(String::new()).is_ok());\n", "")), "assertions: 1 -> 0"),
             (("src/port.rs", PORT.replace("#[test]", "#[test]\n#[ignore]")), "ignored tests: 0 -> 1"),
             (("src/port.rs", PORT.replace("#[test]", "#[test]\n#[should_panic]")), "`#[should_panic]`: 0 -> 1"),
@@ -1534,7 +1817,7 @@ mod tests {
                 ("src/port.rs", format!("// recorded-literal: from a library\n{PORT}")),
                 "`// recorded-literal:` marks in the code: 0 -> 1",
             ),
-            ((RECORDED_FROM, "{\"file_sha256\":{\"src/a.ts\":\"bb\"}}".into()), "the original changed: src/a.ts"),
+            ((RECORDED_FROM, recorded_from(|r| r["file_sha256"]["src/a.ts"] = json!("bb"))), "the original changed: src/a.ts"),
             ((crate::pin::FILE, "{\"now_ms\":1,\"seed\":1}".into()), "<crate>/pinned.json is new"),
             ((".cargo/config.toml", "[build]\n".into()), "<crate>/.cargo/config.toml is new"),
             (
@@ -1574,11 +1857,12 @@ mod tests {
                 "{expected}\n{}",
                 found.detail
             );
-            assert!(
-                found.detail.starts_with("1 change since main"),
-                "{}",
-                found.detail
-            );
+            let others = found.detail.lines().filter(|line| {
+                line.starts_with("- ")
+                    && !line.contains(expected)
+                    && !line.starts_with("- assertions a plain `cargo test` may leave out")
+            });
+            assert_eq!(others.count(), 0, "{}", found.detail);
             assert!(!found.detail.contains("secret"), "{}", found.detail);
             assert!(opts.trust.reviewed.is_none());
         }
@@ -1627,6 +1911,122 @@ mod tests {
         let (found, _, _) = repo.check("main~1", &[]);
         assert!(found.passed, "{}", found.detail);
         assert!(!found.detail.contains("uncommitted"), "{}", found.detail);
+    }
+
+    #[test]
+    fn tests_that_still_run_are_not_reported() {
+        let repo = Repo::new();
+        let more = "#[cfg(windows)]\n#[test]\nfn on_windows() {\n    assert!(f(\"w\".into()).is_ok());\n}\n";
+        for (file, text) in [
+            ("src/port.rs", format!("{PORT}{more}")),
+            (
+                "src/port.rs",
+                format!(
+                    "{}}}\n",
+                    PORT.replace(
+                        "#[test]",
+                        "#[cfg(all(test, not(any())))]\nmod tests {\n    use super::*;\n    #[test]"
+                    )
+                ),
+            ),
+            (
+                "src/port.rs",
+                PORT.replace(
+                    "#[test]",
+                    "#[cfg_attr(any(), ignore)]\n#[cfg(any(test, windows))]\n#[test]",
+                ),
+            ),
+            (
+                "src/port.rs",
+                format!(
+                    "#[cfg(windows)]\nfn helper() {{}}\n{}",
+                    PORT.replace("Ok(s)", "Ok(s.clone())")
+                ),
+            ),
+            ("src/lib.rs", "#[cfg(test)]\nmod port;\n".into()),
+            (
+                "src/lib.rs",
+                "#[path = \"../src/port.rs\"]\nmod other;\n".into(),
+            ),
+            (RECORDED_FROM, recorded_from(|r| r["dropped"] = json!(4))),
+            (
+                RECORDED_FROM,
+                recorded_from(|r| {
+                    r["coverage"] = json!({ "lines": 3 });
+                    r["loosened"]["messages"] = json!(true);
+                }),
+            ),
+            (crate::anneal::REQUEST, {
+                let request: Value = serde_json::from_str(REQUEST).unwrap();
+                serde_json::to_string_pretty(&request).unwrap()
+            }),
+            ("anneal/Proof.lean", "by rfl\n".into()),
+            (
+                "src/port.rs",
+                format!(
+                    "{PORT}struct S;\nimpl S {{\n    fn check() {{\n        assert!(true);\n    }}\n}}\n"
+                ),
+            ),
+            ("anneal/build.log", "x".into()),
+        ] {
+            let before = std::fs::read_to_string(repo.dir().join(file)).ok();
+            repo.put(file, &text);
+            let (found, _, _) = repo.check("main", &[]);
+            assert!(found.passed, "{file}: {text}\n{}", found.detail);
+            if let Some(before) = before {
+                repo.put(file, &before);
+            }
+        }
+        repo.put("tests/more.rs", &PORT.replace("keeps", "also"));
+        repo.put("src/port.rs", PORT.split("\n#[test]").next().unwrap());
+        repo.put("tests/moved.rs", PORT);
+        let (moved, _, _) = repo.check("main", &[]);
+        assert!(moved.passed, "{}", moved.detail);
+    }
+
+    #[test]
+    fn a_test_moved_into_a_macro_is_reported() {
+        let repo = Repo::new();
+        repo.put(
+            "src/port.rs",
+            &format!("{}}}\n", PORT.replace("#[test]", "nothing! {\n#[test]")),
+        );
+        let (found, _, _) = repo.check("main", &[]);
+        assert!(!found.passed, "{}", found.detail);
+        for what in ["tests", "assertions"] {
+            let line = format!("{what} a plain `cargo test` may leave out: 0 -> 1");
+            assert!(found.detail.contains(&line), "{}", found.detail);
+        }
+    }
+
+    #[test]
+    fn a_renamed_test_that_never_runs_is_reported() {
+        let repo = Repo::new();
+        repo.put(
+            "src/port.rs",
+            &PORT.replace("#[test]\nfn keeps", "#[cfg(any())]\n#[test]\nfn renamed"),
+        );
+        let (found, _, _) = repo.check("main", &[]);
+        assert!(
+            !found.passed && found.detail.contains("0 -> 1 (`renamed`)"),
+            "{}",
+            found.detail
+        );
+        repo.put("src/port.rs", PORT);
+        std::fs::create_dir_all(repo.dir().join("tests/kept")).unwrap();
+        repo.put("tests/whole.rs", &PORT.replace("keeps", "whole"));
+        repo.commit();
+        std::fs::rename(
+            repo.dir().join("tests/whole.rs"),
+            repo.dir().join("tests/kept/whole.rs"),
+        )
+        .unwrap();
+        let (found, _, _) = repo.check("main", &[]);
+        assert!(
+            !found.passed && found.detail.contains("0 -> 1 (`whole`)"),
+            "{}",
+            found.detail
+        );
     }
 
     #[test]
