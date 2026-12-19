@@ -2847,10 +2847,16 @@ fn run() -> Result<ExitCode> {
                         );
                     }
                 }
+                for line in rust_anything::fuzz::detail_lines(&f) {
+                    say!("{line}");
+                }
                 if !f.missing.is_empty() {
                     say!("Missing exports: {}", f.missing.join(", "));
                 }
                 for line in fuzz_mismatch_lines(&f) {
+                    say!("{line}");
+                }
+                for line in rust_anything::fuzz::smaller_lines(&f) {
                     say!("{line}");
                 }
                 if f.kept > 0 {
@@ -4635,9 +4641,7 @@ mod tests {
                 .collect(),
             kept: 0,
             recording: Path::new("cases.jsonl").to_path_buf(),
-            dropped: 0,
-            explored: 0,
-            journal: None,
+            ..Default::default()
         }
         };
         let lines = fuzz_mismatch_lines(&outcome(20, 49));

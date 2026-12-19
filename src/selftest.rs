@@ -285,7 +285,13 @@ def half(x: float) -> float:
 "#;
 
 /// The length in bytes from which the held-out bug differs.
-const LONG_TEXT: usize = 36;
+fn long_text(lang: Lang) -> usize {
+    if matches!(lang, Lang::Ts | Lang::Python) {
+        150
+    } else {
+        36
+    }
+}
 
 /// What differs between the languages in a port.
 struct Spec {
@@ -518,8 +524,9 @@ impl Spec {
                 // Right for every recorded text; wrong for a long one, which the recording does
                 // not contain (checked when the row runs) and `fuzz` makes by joining two
                 // strings.
+                let long = long_text(self.lang);
                 let shout = format!(
-                    "    if text.len() >= {LONG_TEXT} {{\n        return Ok(text);\n    }}\n{}",
+                    "    if text.len() >= {long} {{\n        return Ok(text);\n    }}\n{}",
                     self.good_shout()
                 );
                 self.file(
@@ -1031,7 +1038,7 @@ fn run_language(lang: Lang, scratch: &Path, opts: &Options) -> Result<Vec<Row>> 
                 case["fn"] == "shout"
                     && case["args"][0]
                         .as_str()
-                        .is_some_and(|text| text.len() >= LONG_TEXT)
+                        .is_some_and(|text| text.len() >= long_text(lang))
             })
         }),
         "the recording holds a text the held-out bug differs on"

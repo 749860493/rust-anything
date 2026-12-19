@@ -11,6 +11,7 @@ pub mod analyze;
 pub mod android;
 pub mod android_device;
 pub mod anneal;
+pub(crate) mod answers;
 pub mod app;
 pub mod app_capture;
 pub mod app_inspect;
@@ -73,6 +74,7 @@ pub mod harness_py;
 pub mod harness_ruby;
 pub mod harness_swift;
 pub mod http;
+pub mod inputs;
 #[cfg(test)]
 mod js_number;
 #[cfg(test)]

@@ -110,6 +110,8 @@ pub struct RecordOutcome {
     pub explored: Vec<crate::explore::Summary>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub explore_skipped: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub boundary: Option<crate::inputs::Boundary>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -1252,8 +1254,31 @@ pub fn record_exploring(
         decoded,
     } = generate_cases(opts, &manifest)?;
     check_original(opts.module, &manifest)?;
-    let graphs = crate::explore::run_original(opts, &manifest, explore, None)?;
     let mut cases = cases;
+    let mut known: std::collections::HashSet<String> = cases
+        .iter()
+        .map(|c| crate::fuzz::case_id_for_language(c, manifest.language))
+        .collect();
+    let crate::inputs::Added {
+        cases: added,
+        boundary,
+        ..
+    } = crate::inputs::added(&crate::inputs::Wanted {
+        opts,
+        manifest: &manifest,
+        port: None,
+        bases: &cases,
+        effects: false,
+        salt: 0,
+    })?;
+    let added: Vec<Value> = added
+        .into_iter()
+        .filter(|c| known.insert(crate::fuzz::case_id_for_language(c, manifest.language)))
+        .collect();
+    let extra: std::collections::HashSet<String> =
+        added.iter().map(|c| dropped_case("", c).input).collect();
+    cases.extend(added);
+    let graphs = crate::explore::run_original(opts, &manifest, explore, None)?;
     for graph in &graphs {
         cases.extend(graph.scenarios());
     }
@@ -1276,6 +1301,8 @@ pub fn record_exploring(
     };
     let (inapplicable, dropped): (Vec<DroppedCase>, Vec<DroppedCase>) =
         counted.into_iter().partition(|d| d.kind == INAPPLICABLE);
+    let (unanswered, dropped): (Vec<DroppedCase>, Vec<DroppedCase>) =
+        dropped.into_iter().partition(|d| extra.contains(&d.input));
     if dropped.len() > allow_dropped(allowed) {
         let had_previous = previous.is_some();
         restore_recording(&out, previous);
@@ -1289,6 +1316,14 @@ pub fn record_exploring(
             "{} of {generated} generated inputs do not fit the original's parameter types, so it \
              cannot be called with them: they are not in the recording",
             inapplicable.len()
+        );
+    }
+    if !unanswered.is_empty() {
+        eprintln!(
+            "{} made from the source's constants or declared domains could not be recorded (the \
+             original ended the process, or the result could not be encoded): not in the \
+             recording",
+            crate::report::count(unanswered.len(), "input")
         );
     }
     refuse_recorded_secrets(&out, previous, unicode_env())?;
@@ -1356,6 +1391,10 @@ pub fn record_exploring(
     .flatten();
     outcome.explored = explored;
     outcome.nested = nested;
+    for line in boundary.lines() {
+        eprintln!("{line}");
+    }
+    outcome.boundary = Some(boundary);
     outcome.decoded = decoded;
     outcome.pinned = crate::pin::load(opts.crate_dir)?.filter(|_| crate::pin::supported(&manifest));
     outcome.generated = generated;
@@ -1609,6 +1648,7 @@ fn summarize(
         inapplicable: 0,
         explored: Vec::new(),
         explore_skipped: None,
+        boundary: None,
     })
 }
 
@@ -4845,6 +4885,30 @@ impl Rng {
     }
 }
 
+thread_local! {
+    static DEADLINE: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+pub(crate) struct Deadline(Option<std::time::Instant>);
+
+impl Deadline {
+    pub(crate) fn at(end: std::time::Instant) -> Self {
+        Self(DEADLINE.replace(Some(end)))
+    }
+
+    fn left() -> Option<std::time::Duration> {
+        DEADLINE
+            .get()
+            .map(|end| end.saturating_duration_since(std::time::Instant::now()))
+    }
+}
+
+impl Drop for Deadline {
+    fn drop(&mut self) {
+        DEADLINE.set(self.0);
+    }
+}
+
 /// How long one recorded case may run before the original is stopped on it:
 /// `RUST_ANYTHING_CASE_TIMEOUT` seconds, 10 by default.
 pub(crate) fn case_timeout() -> std::time::Duration {
@@ -4889,6 +4953,9 @@ pub(crate) fn record_cases(
     while start < cases.len() {
         if crate::mcp::cancelled() {
             bail!("{what} was stopped: the call was cancelled");
+        }
+        if Deadline::left().is_some_and(|left| left.is_zero()) {
+            bail!("{what} was stopped: no time left");
         }
         attempt += 1;
         let run_dir = if sandbox.is_some() {
@@ -4954,7 +5021,7 @@ pub(crate) fn record_cases(
             let expired = match current {
                 Some((_, since)) => since.elapsed() > timeout,
                 None => spawned_at.elapsed() > timeout.max(std::time::Duration::from_secs(30)),
-            };
+            } || Deadline::left().is_some_and(|left| left.is_zero());
             if expired {
                 crate::process::kill_group(child.id());
                 let _ = child.kill();
@@ -5826,7 +5893,7 @@ fn unknown_class(manifest: &Manifest, class: &str) -> String {
 }
 
 /// Integral float arguments of `number` parameters, as ints.
-fn intify(params: &[crate::ts::exports::Param], args: &mut Value) {
+pub(crate) fn intify(params: &[crate::ts::exports::Param], args: &mut Value) {
     let Some(items) = args.as_array_mut() else {
         return;
     };
@@ -5844,7 +5911,7 @@ fn intify(params: &[crate::ts::exports::Param], args: &mut Value) {
 
 /// Python keyword-only parameters (after `*`) are passed by name: they move from `args` into
 /// `kwargs`, and an omitted (`undefined`) one is left out.
-fn split_keyword_only(params: &[crate::ts::exports::Param], case: &mut Value) {
+pub(crate) fn split_keyword_only(params: &[crate::ts::exports::Param], case: &mut Value) {
     if !params.iter().any(|p| p.keyword_only) {
         return;
     }

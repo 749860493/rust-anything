@@ -319,7 +319,7 @@ fn gate_record(v: serde_json::Value, cases: usize) -> Option<Gate> {
         return None;
     }
     if let Some(h) = &g.held_out {
-        let total = h.fresh.checked_add(h.explored)?.checked_add(h.perturbed)?;
+        let total = h.compared()?;
         if h.requested == 0
             || h.failed.checked_add(h.accepted)? > total
             || (g.passed && h.failed != 0)
@@ -738,7 +738,7 @@ fn diagnose(
         .data
         .as_ref()
         .and_then(|g| g.held_out.as_ref())
-        .is_none_or(|h| h.fresh == 0 && h.perturbed == 0 && h.explored == 0)
+        .is_none_or(|h| h.compared() == Some(0))
     {
         if let Some(reason) = crate::fuzz::unsupported(m.language, m.kind) {
             return Ok(suggest(
@@ -902,8 +902,15 @@ pub fn text(r: &Report) -> String {
         if let Some(h) = &g.held_out {
             let _ = writeln!(
                 s,
-                "Held out {} fresh, {} explored and {} perturbed. {} accepted, {} failed. {} outside declared types. Seed {}.",
-                h.fresh, h.explored, h.perturbed, h.accepted, h.failed, h.ill_typed, h.seed
+                "Held out {} fresh, {} boundary, {} explored and {} perturbed. {} accepted, {} failed. {} outside declared types. Seed {}.",
+                h.fresh,
+                h.boundary,
+                h.explored,
+                h.perturbed,
+                h.accepted,
+                h.failed,
+                h.ill_typed,
+                h.seed
             );
         } else {
             s.push_str("No held-out comparison counts recorded.\n");
