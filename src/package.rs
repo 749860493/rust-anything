@@ -391,6 +391,7 @@ fn write(
     for (path, content) in &files {
         let target = out.join(path);
         if let Some(parent) = target.parent() {
+            ensure_package_parent_before_create(out, parent)?;
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("creating {}", parent.display()))?;
         }
@@ -402,6 +403,44 @@ fn write(
         .with_context(|| format!("writing {}", target.display()))?;
     }
     stamp(written)
+}
+
+// Validate every existing parent component before create_dir_all: that call follows symlinks
+// and could otherwise create directories outside the package before a later check rejects it.
+fn ensure_package_parent_before_create(out: &Path, parent: &Path) -> Result<()> {
+    let root = std::fs::canonicalize(out)
+        .with_context(|| format!("resolving package output folder {}", out.display()))?;
+    let relative = parent
+        .strip_prefix(out)
+        .context("package output parent is outside its output folder")?;
+    let mut current = out.to_path_buf();
+    for component in relative.components() {
+        current.push(component);
+        match std::fs::symlink_metadata(&current) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                    bail!(
+                        "refusing to create package output through non-directory or symlink: {}",
+                        current.display()
+                    );
+                }
+                let resolved = std::fs::canonicalize(&current)
+                    .with_context(|| format!("resolving package output parent {}", current.display()))?;
+                if !resolved.starts_with(&root) {
+                    bail!(
+                        "refusing package output path outside package output folder: {}",
+                        current.display()
+                    );
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("checking package output parent {}", current.display()));
+            }
+        }
+    }
+    Ok(())
 }
 
 // Check the resolved parent, not just the lexical path: a normal-looking child can traverse
@@ -1538,6 +1577,37 @@ mod tests {
             "a symlinked output parent must be rejected"
         );
         assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn package_output_does_not_create_nested_directories_through_symlinked_parent() {
+        use std::os::unix::fs::symlink;
+
+        let dir = crate::app::temp_dir("package-nested-symlink-output").unwrap();
+        let out = dir.join("package");
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        write(&out, Layout::Napi, "x", "1.0.0", vec![]).unwrap();
+        symlink(&outside, out.join("src")).unwrap();
+
+        let result = write(
+            &out,
+            Layout::Napi,
+            "x",
+            "1.0.1",
+            vec![(
+                "src/sub/lib.rs".into(),
+                Content::Text("pub fn generated() {}\n".into()),
+            )],
+        );
+
+        assert!(result.is_err(), "a symlinked parent must be rejected");
+        assert!(
+            !outside.join("sub").exists(),
+            "validation must happen before creating directories outside the package"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
