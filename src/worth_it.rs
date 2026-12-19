@@ -484,6 +484,7 @@ fn capitalized(word: &str) -> String {
 
 fn in_command(root: &Path, command: &[String], file: &str) -> bool {
     let file = file.replace('\\', "/");
+    let file = file.trim_start_matches("./");
     command.iter().any(|arg| {
         let inside = Path::new(arg).is_absolute().then(|| {
             let real = Path::new(arg).canonical().ok()?;
@@ -838,5 +839,14 @@ mod tests {
         assert_eq!(v["candidates"][0]["class"], "recommended");
         assert_eq!(v["profile"]["hot"][0]["name"], "parse");
         assert_eq!(v["command"], v["profile"]["command"]);
+
+    #[test]
+    fn in_command_matches_dot_slash_files() {
+        let root = Path::new(".");
+        let run = |file: &str| ["python3".to_string(), file.to_string()];
+        assert!(in_command(root, &run("./bench.py"), "./bench.py"));
+        assert!(in_command(root, &run("bench.py"), "./bench.py"));
+        assert!(!in_command(root, &run("bench.py"), "./lib.py"));
+    }
     }
 }
