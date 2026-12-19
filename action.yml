@@ -1,5 +1,5 @@
 name: Rust Anything gate
-description: Check on every push that your Rust port still behaves like the original it replaces.
+description: Check on every push that your Rust port still behaves like the original it replaces, and write the answer to the job summary.
 author: Erkam Yaman
 branding:
   icon: check-circle
@@ -48,7 +48,7 @@ runs:
         if [ -n "$BASE" ]; then
           case "$BASE" in
             -*)
-              echo "::error::the base input must be a commit, branch or tag, not $BASE"
+              printf '::error::the base input must be a commit, branch or tag, not %q\n' "$BASE"
               exit 1
               ;;
           esac
@@ -56,7 +56,7 @@ runs:
             if git fetch --no-tags --depth=1 origin "$BASE"; then
               BASE=$(git rev-parse FETCH_HEAD)
             else
-              echo "::warning::could not fetch $BASE, so the comparison with it will fail"
+              printf '::warning::could not fetch %q, so the comparison with it will fail\n' "$BASE"
             fi
           fi
           set -- --base "$BASE"
@@ -64,9 +64,21 @@ runs:
             set -- "$@" --accept-trust-changes "$digest"
           done
         fi
+        if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+          case "$(rust-anything gate --help || true)" in
+            *--summary-file*) set -- "$@" --summary-file "$GITHUB_STEP_SUMMARY" ;;
+            *) echo "this rust-anything has no gate --summary-file, so the job summary stays empty" ;;
+          esac
+        fi
+        resume=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
         for crate in $CRATES; do
-          echo "::group::rust-anything gate $crate"
-          rust-anything gate "$crate" "$@" || status=1
+          printf '::group::rust-anything gate %q\n' "$crate"
+          echo "::stop-commands::$resume"
+          (
+            unset GITHUB_ENV GITHUB_PATH GITHUB_OUTPUT GITHUB_STATE GITHUB_STEP_SUMMARY
+            rust-anything gate "$@" -- "$crate"
+          ) || status=1
+          printf '\n::%s::\n' "$resume"
           echo "::endgroup::"
         done
         exit $status
