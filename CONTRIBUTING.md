@@ -204,6 +204,8 @@ container. While you work, and when a port you are making needs a fix in rust-an
   - `tests/error_messages.rs`: recorded exception messages and the comparison verdict.
   - `tests/go_shadow.rs`: the Go shadow wrapper running a port once per call.
   - `tests/built_from.rs` checks that a library is bound to its sources by content, not by date.
+  - `tests/equiv.rs`: a port compared with a reference port, and inputs that tell a surviving mutant apart.
+  - `tests/bench_sealed.rs`: a port that writes its own bench timings is refused.
   - `tests/confidence.rs` checks saved evidence and next-step diagnosis.
   - `tests/canary.rs`: ports that read the recorded answers or write their own result, per language.
   - `tests/held_out.rs`: fresh gate inputs and ports that only match their recordings.

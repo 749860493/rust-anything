@@ -88,6 +88,25 @@ fn grade(tag: &str, port: &str) -> Unit {
     unit(tag, "src/grade.ts", GRADE_TS, Kind::Napi, port)
 }
 
+fn grade_recorded_away_from_its_thresholds(tag: &str, port: &str) -> Unit {
+    let unit = grade(tag, port);
+    let inputs = unit.repo.join("inputs.jsonl");
+    let calls = [95, 75, 10].map(|n| format!("{{\"fn\":\"grade\",\"args\":[{n}]}}\n"));
+    std::fs::write(&inputs, calls.concat()).unwrap();
+    harness::record(&RecordOptions {
+        crate_dir: &unit.dir,
+        count: 0,
+        inputs: Some(&inputs),
+        module: None,
+        resolve_from: None,
+        node_args: &[],
+        sandbox: false,
+    })
+    .unwrap();
+    assert_eq!(unit.recording().lines().count(), 3);
+    unit
+}
+
 impl Unit {
     fn against(&self, reference: &str) -> Report {
         let file = self.repo.join("reference.rs");
@@ -140,7 +159,7 @@ fn a_wrong_threshold_no_recorded_case_holds_is_found_at_the_threshold() {
     if !common::have("node") {
         return;
     }
-    let unit = grade(
+    let unit = grade_recorded_away_from_its_thresholds(
         "wrong",
         &FAST_GRADE.replace("score >= 90.0", "score > 90.0"),
     );
@@ -447,7 +466,7 @@ fn a_hunt_finds_the_input_for_a_survivor_and_recording_it_detects_the_change() {
         "    Ok(\"C\".into())",
         "    if score.is_nan() && score.is_nan() {\n        return Ok(\"C\".into());\n    }\n    Ok(\"C\".into())",
     );
-    let unit = grade("hunt", &same);
+    let unit = grade_recorded_away_from_its_thresholds("hunt", &same);
     let before = unit.recording();
     let plain = rust_anything::mutation::run(&unit.dir, 8, &[], false).unwrap();
     assert_eq!((plain.surviving, plain.detected), (3, 0), "{plain:?}");
