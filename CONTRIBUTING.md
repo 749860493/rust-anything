@@ -88,6 +88,7 @@ container. While you work, and when a port you are making needs a fix in rust-an
 - **Where tests go:**
   - `tests/analyze.rs`: language detection, units, risks, dependencies, `--whole-app`, and the
     warnings for a folder whose source is missing or excluded by ignore rules.
+  - `tests/go_maps.rs`: nil and empty Go maps in recordings and bindings.
   - `tests/loop.rs`: bridge, record, diff and shadow per language, with stand-ins instead of builds.
   - `tests/native.rs`: bridges built for real, then loaded and replayed.
   - `tests/end_state.rs`: `bridge --end-state` kept in the manifest, and no end state without the
