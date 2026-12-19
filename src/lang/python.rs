@@ -274,18 +274,19 @@ fn requirement_name(spec: &str) -> Option<String> {
 /// indented continuation lines, or both. Comments (`#` or `;`) and blank lines inside the block
 /// do not end it; `[options.extras_require]` and other sections are ignored.
 fn setup_cfg_requirements(text: &str) -> Vec<String> {
-    setup_cfg_install_requires(text)
-        .iter()
-        .filter_map(|value| requirement_name(value))
-        .collect()
+    let values = setup_cfg_install_requires(text);
+    if values.first().is_some_and(|v| v.starts_with("file:")) {
+        return Vec::new();
+    }
+    values.iter().filter_map(|v| requirement_name(v)).collect()
 }
 
 /// The files of `install_requires = file: a.txt, b.txt`, which setuptools reads the requirements
 /// from.
 fn setup_cfg_requirement_files(text: &str) -> Vec<String> {
     setup_cfg_install_requires(text)
-        .first()
-        .and_then(|value| value.strip_prefix("file:"))
+        .join(",")
+        .strip_prefix("file:")
         .into_iter()
         .flat_map(|files| files.split(','))
         .map(|file| file.trim().to_string())
@@ -9944,6 +9945,10 @@ def nested_shadow() -> str:
         for (value, deps) in [
             ("file: base.txt", &["requests", "flask"][..]),
             ("file: base.txt, more.txt", &["requests", "flask", "click"]),
+            (
+                "file: base.txt,\n    more.txt",
+                &["requests", "flask", "click"],
+            ),
             ("file: missing.txt", &[]),
         ] {
             std::fs::write(
