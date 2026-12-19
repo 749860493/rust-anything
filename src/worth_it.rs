@@ -51,7 +51,7 @@ pub const ROUGH_TOKENS: TokenEstimate = TokenEstimate {
     p90: 3_900_000,
     passed: 21,
     ports: 32,
-    basis: "agent ports of one function from a 100 to 200 line file, all languages pooled, \
+    basis: "agent ports of one function from files of 53 to 122 non-blank lines, all languages pooled, \
             recorded 2026-12-18",
 };
 
@@ -243,6 +243,7 @@ mod tests {
             calls: None,
             ns_per_call: None,
             callers: Vec::new(),
+            above: None,
             advice: String::new(),
             portable: true,
             js_only: None,
@@ -267,6 +268,7 @@ mod tests {
             child_pct: 0.0,
             child_processes: Vec::new(),
             source_maps: Vec::new(),
+            nesting: crate::profile::nesting::Nesting::unproven(Lang::Python),
         }
     }
 

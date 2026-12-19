@@ -32,6 +32,13 @@ cannot fall back to the original, and fails on a case that differs; the printed 
 `Verified: all N recorded cases ...`, or `Not verified: ...` when there are no recorded cases or no
 binary for this machine. A wheel is not built or run by `package`; its note says so.
 
+The notes also name the exports of the original that the package does not have: functions and
+classes kept in the original, others the crate never mentions, and constants (TS/JS and Python).
+Someone who replaces the original package with this one still needs them. When both packages can be
+installed under different names, import them from the original. When this one takes the original's
+import name, as a Python wheel does, first move them to a module that stays, or keep the original
+under another name.
+
 ## Python (PyO3)
 
 A self-contained maturin project: `pyproject.toml`, a copy of the crate (`Cargo.toml` with an
@@ -141,7 +148,10 @@ How a run reaches the original:
 
 When the front door was built (`cargo build --release --locked` in `rust/app`), this machine's binary
 is copied in. `package` refuses it when it is older than the front door's sources, a wired unit
-crate's (and the path dependencies they name), `Cargo.lock` or `build.rs`, and it replays the
+crate's (and the path dependencies they name), `Cargo.lock` or `build.rs`. A binary that is not
+recorded as built from the current contents of those files is built again with
+`cargo build --release --locked`, in place, and a note says so; this also replaces a binary you
+signed or stripped yourself, so do that on the packaged copy. Then `package` replays the
 recorded cases through that very file before packaging (`app replay --build <the binary>`), failing
 on a difference. It also compares the original's version it would pin with the one `app record`
 stored in `rust-anything.cases.json`, and refuses a different one (`--original name@version` or

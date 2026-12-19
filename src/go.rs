@@ -273,7 +273,47 @@ fn others(root: &Path, lang: Lang, file: &str, function: &str) -> Result<Vec<Str
         .collect())
 }
 
+fn without_local_paths(text: &str, root: &Path, home: Option<&Path>) -> String {
+    let mut out = text.to_string();
+    for (folder, short) in [(Some(root), "."), (home, "~")] {
+        let Some(folder) = folder.filter(|f| f.parent().is_some()) else {
+            continue;
+        };
+        for full in [Some(folder.to_path_buf()), folder.canonical().ok()]
+            .into_iter()
+            .flatten()
+        {
+            let full = full.to_string_lossy();
+            let mut kept = String::with_capacity(out.len());
+            let mut rest = out.as_str();
+            while let Some(at) = rest.find(&*full) {
+                let after = &rest[at + full.len()..];
+                kept.push_str(&rest[..at]);
+                let before = kept
+                    .rsplit(|c: char| c.is_whitespace() || "\"'`=:,;()[]{}".contains(c))
+                    .next()
+                    .unwrap_or_default();
+                let flag = before.starts_with('-') && !before.contains('/');
+                let starts =
+                    flag || !before.contains(|c: char| c.is_alphanumeric() || "-_.~".contains(c));
+                let whole = starts
+                    && !after.starts_with(|c: char| c.is_alphanumeric() || "-_.".contains(c));
+                kept.push_str(if whole { short } else { &full });
+                rest = after;
+            }
+            kept.push_str(rest);
+            out = kept;
+        }
+    }
+    out
+}
+
 pub fn task(crate_dir: &Path, pick: &Pick, command: &[String]) -> String {
+    let root = crate_dir
+        .parent()
+        .and_then(Path::parent)
+        .unwrap_or(crate_dir);
+    let local = |text: &str| without_local_paths(text, root, std::env::home_dir().as_deref());
     let batch = pick.batch.as_ref().map_or_else(String::new, |spec| {
         let function = spec.split(':').next().unwrap_or(&pick.function);
         format!(
@@ -318,8 +358,13 @@ pub fn task(crate_dir: &Path, pick: &Pick, command: &[String]) -> String {
         file = pick.file,
         line = pick.line,
         pct = pick.total_pct,
-        command = command.join(" "),
-        dir = crate_dir.display(),
+        command = local(&command.join(" ")),
+        dir = crate_dir
+            .strip_prefix(root)
+            .map_or_else(
+                |_| local(&crate_dir.to_string_lossy()),
+                |dir| dir.to_string_lossy().replace('\\', "/"),
+            ),
     )
 }
 
@@ -571,6 +616,9 @@ pub fn go_with_repeat_stop(opts: &Options, stop_on_repeat: bool) -> Result<Outco
             threw: recorded.errors,
         };
         say(&mut steps, recorded_line(&facts));
+        if let Some(found) = &recorded.personal_data {
+            say(&mut steps, format!("warning: {}", found.warning));
+        }
     } else {
         // A recording kept from an earlier run is believed only while it is the one `record`
         // wrote: a missing fingerprint file or an edited case is not "kept", it is refused.
@@ -704,6 +752,7 @@ pub fn go_with_repeat_stop(opts: &Options, stop_on_repeat: bool) -> Result<Outco
         )
     };
     let mut previous = None;
+    let mut kept: Option<Baseline> = None;
     let mut round = 0;
     let mut need_port = !crate::gate::ported_check(&crate_dir).passed;
     let (cases, matched) = loop {
@@ -726,6 +775,26 @@ pub fn go_with_repeat_stop(opts: &Options, stop_on_repeat: bool) -> Result<Outco
                     next,
                 ));
             };
+            kept = Baseline::read(&crate_dir);
+            if kept.is_none() && crate::gate::last_gate_passed_here(&crate_dir) {
+                return Ok(outcome(
+                    Stage::GateFailed,
+                    steps,
+                    None,
+                    None,
+                    vec![format!(
+                        "{} is missing although the last gate here passed and saved it, so tests \
+                         `{agent}` removes would not be noticed.",
+                        crate::gate::TESTS_BASELINE
+                    )],
+                    format!(
+                        "Restore the file, or ask the owner of the port to run `rust-anything gate \
+                         {} --accept-missing-baseline \"<reason>\"`, then run the same \
+                         `rust-anything go` again. The port was not handed to `{agent}`.",
+                        crate::app::cli_path(&crate_dir)
+                    ),
+                ));
+            }
             round += 1;
             say(
                 &mut steps,
@@ -741,7 +810,11 @@ pub fn go_with_repeat_stop(opts: &Options, stop_on_repeat: bool) -> Result<Outco
                 &mut cmd,
                 prompt.as_bytes(),
                 crate::process::TESTS,
-            )?;
+            );
+            if let Some(kept) = &kept {
+                kept.put_back(&crate_dir)?;
+            }
+            let status = status?;
             _lock = Some(crate::fuzz::RecordingLock::take_recovered(&crate_dir)?);
             if !status.success() {
                 bail!("`{agent}` failed ({status})");
@@ -764,7 +837,20 @@ pub fn go_with_repeat_stop(opts: &Options, stop_on_repeat: bool) -> Result<Outco
             &crate_dir,
             &mut steps,
             stop_on_repeat.then_some(&mut current),
-        )?;
+        );
+        if let Some(kept) = &kept {
+            let tests = crate::gate::tests_check_against(&crate_dir, Some(&kept.counts));
+            if let Ok(checked) = &mut checked
+                && checked.problems.is_empty()
+                && !tests.passed
+            {
+                checked.problems.push(failed_check(&tests));
+            }
+            if checked.as_ref().map_or(true, |c| !c.problems.is_empty()) {
+                kept.put_back(&crate_dir)?;
+            }
+        }
+        let mut checked = checked?;
         if changed()? {
             return Ok(refuse(steps));
         }
@@ -969,6 +1055,28 @@ pub fn slower_advice(pick: &Pick, speedup: f64) -> String {
              each call into Rust costs more than its work. It stays off. Port {caller} with it \
              (run the same `rust-anything go` with `--function {name}`), or keep it in the original."
         ),
+    }
+}
+
+struct Baseline {
+    text: String,
+    counts: crate::gate::TestCounts,
+}
+
+impl Baseline {
+    fn read(crate_dir: &Path) -> Option<Self> {
+        let text = std::fs::read_to_string(crate_dir.join(crate::gate::TESTS_BASELINE)).ok()?;
+        let counts = serde_json::from_str(&text).ok()?;
+        Some(Self { text, counts })
+    }
+
+    fn put_back(&self, crate_dir: &Path) -> Result<()> {
+        let path = crate_dir.join(crate::gate::TESTS_BASELINE);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        crate::gate::write_whole(&path, &self.text)
+            .with_context(|| format!("putting back {}", path.display()))
     }
 }
 
@@ -1765,6 +1873,7 @@ mod tests {
                 ms: pct,
                 calls: None,
             }],
+            above: None,
             advice: "Hot, outside the analyzed units.".into(),
             portable: unit,
             js_only: None,
@@ -1788,6 +1897,7 @@ mod tests {
             child_pct: 0.0,
             child_processes: Vec::new(),
             source_maps: Vec::new(),
+            nesting: crate::profile::nesting::Nesting::unproven(Lang::Python),
         }
     }
 
@@ -2365,6 +2475,56 @@ mod tests {
     }
 
     #[test]
+    fn the_task_file_names_no_folder_of_this_machine() {
+        let home = std::env::home_dir().unwrap();
+        let root = home.join("work").join("shop");
+        let pick = Pick {
+            function: "score".into(),
+            file: "src/score.ts".into(),
+            line: 3,
+            total_pct: 60.0,
+            batch: None,
+            caller: None,
+            why: String::new(),
+        };
+        let command = [
+            "node".to_string(),
+            root.join("bench.mjs").display().to_string(),
+            home.join("data.json").display().to_string(),
+        ];
+        let text = task(&root.join("rust").join("score-rs"), &pick, &command);
+        assert!(!text.contains(&*home.to_string_lossy()), "{text}");
+        assert!(text.contains("of this crate (rust/score-rs)"), "{text}");
+        assert!(
+            text.replace('\\', "/")
+                .contains("node ./bench.mjs ~/data.json"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn only_whole_folder_names_are_shortened_in_the_task() {
+        let short =
+            |text: &str| without_local_paths(text, Path::new("/w/shop"), Some(Path::new("/h/ann")));
+        assert_eq!(
+            short("/w/shop/a /w/shop-old/b /h/ann/c /h/anna/d"),
+            "./a /w/shop-old/b ~/c /h/anna/d"
+        );
+        assert_eq!(
+            short("/mnt/h/ann/x -I/h/ann/lib --out=/h/ann/o file:///h/ann/f"),
+            "/mnt/h/ann/x -I~/lib --out=~/o file://~/f"
+        );
+        assert_eq!(
+            short("node backup/w/shop/a.mjs ../w/shop/b -L/w/shop @/w/shop/c"),
+            "node backup/w/shop/a.mjs ../w/shop/b -L. @./c"
+        );
+        assert_eq!(
+            without_local_paths("node /a/b", Path::new("/"), Some(Path::new("/"))),
+            "node /a/b"
+        );
+    }
+
+    #[test]
     fn waiting_for_the_port_after_agent_turns_does_not_ask_for_an_agent() {
         let port = Path::new("rust/fx-rs/src/port.rs");
         let task = Path::new("rust/fx-rs/TASK.md");
@@ -2532,12 +2692,10 @@ mod tests {
 
     #[test]
     fn a_failed_gate_check_keeps_its_fix() {
-        let mut check = crate::gate::Check {
-            name: "fmt",
-            passed: false,
-            detail: "src/port.rs is not formatted".into(),
-            fix: Some("cargo fmt --manifest-path rust/slug-rs/Cargo.toml".into()),
-        };
+        let mut check =
+            crate::gate::Check::new("fmt", false, "src/port.rs is not formatted".into()).with_fix(
+                Some("cargo fmt --manifest-path rust/slug-rs/Cargo.toml".into()),
+            );
         assert_eq!(
             failed_check(&check),
             "gate check `fmt` fails: src/port.rs is not formatted\nfix: cargo fmt \

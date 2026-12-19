@@ -77,7 +77,7 @@ pub struct Snapshot {
 }
 
 /// Key under which `recorded-from.json` keeps [`Snapshot::digests`].
-const FILE_DIGESTS: &str = "file_sha256";
+pub(crate) const FILE_DIGESTS: &str = "file_sha256";
 
 /// The unit's files and what they hold now; `None` when the unit is not there or a file of it
 /// cannot be read.
@@ -2183,9 +2183,7 @@ pub fn verify(crate_dir: &Path, m: &Manifest, opts: VerifyOptions) -> Verificati
         v.problems.push(format!(
             "`record` could not record {dropped} of the {} cases it generated (the driver could not \
              encode, decode or finish them), so the port is not checked on them: change the inputs \
-             or the original so they record, then `rust-anything record {dir}` again; if you have \
-             looked at them and they cannot be recorded, `gate --accept-dropped {dropped}` says so \
-             in the verdict and the audit log",
+             or the original so they record, then `rust-anything record {dir}` again",
             v.generated
                 .map_or_else(|| "some".to_string(), |g| g.to_string())
         ));
@@ -2610,6 +2608,13 @@ pub const INT_BEYOND_I64: &str = "int-beyond-i64";
 /// being the port's result as `diff --json` prints it, or `{"fn", "when", "reason"}` for a class
 /// of inputs (see [`INT_BEYOND_I64`]). An entry without a reason is refused.
 pub fn known_diffs(crate_dir: &Path) -> Result<Vec<Value>> {
+    Ok(known_diffs_at(crate_dir)?
+        .into_iter()
+        .map(|(_, entry)| entry)
+        .collect())
+}
+
+pub(crate) fn known_diffs_at(crate_dir: &Path) -> Result<Vec<(usize, Value)>> {
     let path = crate_dir.join(KNOWN_DIFFS);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
@@ -2665,7 +2670,7 @@ pub fn known_diffs(crate_dir: &Path) -> Result<Vec<Value>> {
             path.display(),
             i + 1
         );
-        entries.push(entry);
+        entries.push((i + 1, entry));
     }
     Ok(entries)
 }

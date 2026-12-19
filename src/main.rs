@@ -22,8 +22,8 @@ macro_rules! say_raw {
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use rust_anything::{
-    analyze, app, app_capture, app_shadow, bridge, confidence, coverage, drift, front_door, gate,
-    harness, lift, mcp, mutation, report, shadow,
+    analyze, app, app_capture, app_shadow, bridge, confidence, coverage, drift, equiv, front_door,
+    gate, harness, lift, mcp, mutation, report, shadow,
 };
 
 #[derive(Parser)]
@@ -168,7 +168,34 @@ enum Cmd {
         /// Whole replacement src/port.rs to test instead of automatic edits. Repeatable.
         #[arg(long = "variant", value_name = "FILE", value_parser = absolute)]
         variants: Vec<PathBuf>,
+        /// Look for an input that tells each surviving change from the port, and save it for
+        /// `fuzz --keep`. The recording is not changed.
+        #[arg(long)]
+        hunt: bool,
         /// Print the mutation test results as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Compare the port with a reference port, for example an optimized one with the plain one it
+    /// replaces, on recorded and new inputs in private copies. Says nothing about the original.
+    #[command(group(clap::ArgGroup::new("earlier").required(true)))]
+    Equiv {
+        /// Generated bridge directory (TypeScript/JavaScript napi or Python PyO3).
+        #[arg(default_value = ".", value_parser = absolute)]
+        crate_dir: PathBuf,
+        /// The reference: a whole src/port.rs. The crate's other files are shared.
+        #[arg(long, value_name = "FILE", value_parser = absolute, group = "earlier")]
+        reference: Option<PathBuf>,
+        /// The reference: the crate's src folder in this commit, branch or tag.
+        #[arg(long, value_name = "REF", group = "earlier")]
+        base: Option<String>,
+        /// New inputs per function, besides those around the constants in the sources.
+        #[arg(long, default_value_t = 100)]
+        cases: usize,
+        /// Seed of the new inputs.
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        /// Print the comparison as JSON.
         #[arg(long)]
         json: bool,
     },
@@ -646,14 +673,14 @@ enum Cmd {
         /// Switch on only the functions whose recorded cases all match; leave the rest in the original.
         #[arg(long, conflicts_with_all = ["only", "force"])]
         partial: bool,
-        /// Switch it on even when recorded cases differ.
+        /// Switch it on even when recorded cases differ or the last `gate` of this port failed on its answers.
         #[arg(long)]
         force: bool,
         /// Print the machine-readable report as JSON.
         #[arg(long)]
         json: bool,
     },
-    /// Switch a unit off: removes exactly the lines `enable` added.
+    /// Switch a unit off: removes exactly the lines `enable` added, and refuses when that block was edited.
     Disable {
         /// Crate folder made by `bridge`.
         #[arg(default_value = ".", value_parser = absolute)]
@@ -728,7 +755,8 @@ enum Cmd {
         #[arg(long, value_name = "FILE", conflicts_with_all = [
             "crate_dir", "json", "json_events", "history", "held_out_cases", "held_out_seed",
             "node_args", "accept_known_diffs", "accept_smaller_recording", "accept_dropped",
-            "accept_known_failures", "accept_missing_baseline"
+            "accept_known_failures", "accept_missing_baseline", "summary_file",
+            "base", "accept_trust_changes"
         ])]
         junit_from: Option<PathBuf>,
         /// Crate folder made by `bridge`.
@@ -740,8 +768,9 @@ enum Cmd {
         /// Print each check as a JSON line as soon as it is known, then a `result` line.
         #[arg(long, conflicts_with = "json")]
         json_events: bool,
-        /// Fresh inputs per function (and as many perturbed recorded ones) the held-out check
-        /// runs after `behavior` passes, from a seed taken from the clock; 0 turns it off.
+        /// Fresh inputs per function (and up to as many around constants, and as many perturbed
+        /// recorded ones) the held-out check runs after `behavior` passes, from a seed taken from
+        /// the clock; 0 turns it off.
         #[arg(long, default_value_t = rust_anything::gate::HELD_OUT_CASES, value_name = "N")]
         held_out_cases: usize,
         /// Draw the held-out inputs from this seed, to replay a failing run (printed with it).
@@ -769,6 +798,20 @@ enum Cmd {
         /// passed, for this reason, which goes into the verdict and the audit log.
         #[arg(long, value_name = "REASON")]
         accept_missing_baseline: Option<String>,
+        /// Append the answer as Markdown to this file, e.g. `$GITHUB_STEP_SUMMARY`: counts and
+        /// check names, no input and no result.
+        #[arg(long, value_name = "FILE", conflicts_with = "history")]
+        summary_file: Option<PathBuf>,
+        /// Compare what the gate checks with this commit, branch or tag, and fail when a change
+        /// since then makes it easier to pass: fewer cases, tests or exports, a larger tolerance,
+        /// more accepted differences, a changed original or dependency.
+        #[arg(long, value_name = "REF", conflicts_with = "history")]
+        base: Option<String>,
+        /// The SHA-256 `--base` printed under its list of changes, after you have read the list
+        /// (repeat for more crates). Another list has another digest.
+        #[arg(long, value_name = "SHA256", requires = "base",
+              value_parser = rust_anything::guard::parse_digest)]
+        accept_trust_changes: Vec<String>,
         /// Print the passing, known-failing and failing counts of the last gate runs
         /// (.rust-anything/progress.jsonl) instead of running the gate.
         #[arg(long, conflicts_with = "json_events")]
@@ -833,7 +876,12 @@ enum Cmd {
         command: Box<AppCmd>,
     },
     /// Serve every step as MCP tools over stdio.
-    Mcp,
+    Mcp {
+        /// Let the tools take `force` and the `accept_*` arguments, which go past a check. Without
+        /// it they are refused and the agent is told to ask you.
+        #[arg(long)]
+        allow_loosening: bool,
+    },
     /// Register rust-anything with your coding agents (Claude Code, Codex, Cursor, Gemini CLI,
     /// OpenCode): the MCP server and, where the agent reads skills, the workflow skill. Keeps your
     /// other settings; run it again any time.
@@ -1116,9 +1164,9 @@ enum ObligationsCmd {
 #[derive(Subcommand)]
 #[allow(clippy::large_enum_variant)]
 enum AppCmd {
-    /// Run the original CLI or server on cases (its own examples, `--inputs`, semantic traps),
-    /// twice each, and store them in `<repo>/rust/app-cases/`: trycmd files for a CLI, HTTP
-    /// cases in `http/` for a server.
+    /// Run the original CLI or server on cases (its own examples, `--inputs`, semantic traps), in
+    /// two passes more than a second apart, and store them in `<repo>/rust/app-cases/`: trycmd
+    /// files for a CLI, HTTP cases in `http/` for a server.
     /// `rust-anything app record . -- python3 cli.py`
     Record {
         /// Repository root.
@@ -1187,7 +1235,8 @@ enum AppCmd {
         /// database file, a public folder): snapshotted into `files/` (`http/files/` for a
         /// server) and copied into a fresh working directory before every case (CLIs) or start
         /// (servers). A CLI's written files are what differs from it afterwards, and the files
-        /// it removed are compared too. Repeatable; saved with the cases.
+        /// it removed are compared too; a server's written files are compared only through
+        /// `--db-dump`. Repeatable; saved with the cases.
         #[arg(long, conflicts_with = "no_fresh")]
         fresh: Vec<String>,
         /// Clear the saved `--fresh` paths and remove the saved snapshot.
@@ -1772,7 +1821,9 @@ fn error_code(e: &anyhow::Error) -> &'static str {
             }))
     {
         "not_recorded"
-    } else if text.contains("is older than the crate's sources") {
+    } else if text.contains("is older than the crate's sources")
+        || text.contains("would not test the current port")
+    {
         "stale_build"
     } else if text.starts_with("no kept result") || text.starts_with("the kept result") {
         "result_not_kept"
@@ -2187,6 +2238,9 @@ fn run() -> Result<ExitCode> {
             if let Some(warning) = outcome.mostly_threw().filter(|_| warnings.is_empty()) {
                 say!("Warning: {warning}.");
             }
+            if let Some(found) = &outcome.personal_data {
+                say!("Warning: {}.", found.warning);
+            }
             if !outcome.engine_limits.is_empty() {
                 let shown: Vec<String> = outcome
                     .engine_limits
@@ -2371,9 +2425,10 @@ fn run() -> Result<ExitCode> {
             crate_dir,
             limit,
             variants,
+            hunt,
             json,
         } => {
-            let report = confidence::mutate(&crate_dir, limit, &variants)?;
+            let report = confidence::mutate(&crate_dir, limit, &variants, hunt)?;
             if json {
                 say!("{}", serde_json::to_string_pretty(&report)?);
             } else {
@@ -2383,6 +2438,33 @@ fn run() -> Result<ExitCode> {
                         "This result was not saved. Check for changed inputs, a newer experiment or a storage problem."
                     );
                 }
+            }
+            if !report.passed {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+        Cmd::Equiv {
+            crate_dir,
+            reference,
+            base,
+            cases,
+            seed,
+            json,
+        } => {
+            let reference = match (&reference, &base) {
+                (Some(file), _) => equiv::Reference::File(file),
+                (None, base) => equiv::Reference::Commit(base.as_deref().unwrap_or_default()),
+            };
+            let report = equiv::run(&equiv::Options {
+                crate_dir: &crate_dir,
+                reference,
+                cases,
+                seed,
+            })?;
+            if json {
+                say!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                say!("{}", equiv::text(&report));
             }
             if !report.passed {
                 return Ok(ExitCode::FAILURE);
@@ -2830,10 +2912,16 @@ fn run() -> Result<ExitCode> {
                         );
                     }
                 }
+                for line in rust_anything::fuzz::detail_lines(&f) {
+                    say!("{line}");
+                }
                 if !f.missing.is_empty() {
                     say!("Missing exports: {}", f.missing.join(", "));
                 }
                 for line in fuzz_mismatch_lines(&f) {
+                    say!("{line}");
+                }
+                for line in rust_anything::fuzz::smaller_lines(&f) {
                     say!("{line}");
                 }
                 if f.kept > 0 {
@@ -3316,6 +3404,9 @@ fn run() -> Result<ExitCode> {
                 outcome.path.display(),
                 outcome.exports.join(", ")
             );
+            for note in &outcome.notes {
+                say!("warning: {note}");
+            }
             if outcome.path.extension().is_some_and(|e| e == "java") {
                 say!(
                     "Call the <Class>Shadow classes in place of the originals; compile them with the originals and {}. -Drust-anything.mode=old|shadow|new switches at runtime.",
@@ -3403,6 +3494,9 @@ fn run() -> Result<ExitCode> {
             accept_dropped,
             accept_known_failures,
             accept_missing_baseline,
+            summary_file,
+            base,
+            accept_trust_changes,
             history,
         } => {
             if let Some(path) = junit_from {
@@ -3421,6 +3515,10 @@ fn run() -> Result<ExitCode> {
                 return Ok(ExitCode::SUCCESS);
             }
             gate::set_events(json_events);
+            let mut summary = summary_file
+                .as_deref()
+                .map(|path| rust_anything::gate_answer::Summary::open(path, &crate_dir))
+                .transpose()?;
             let outcome = gate::gate_with(
                 &crate_dir,
                 &node_args,
@@ -3432,8 +3530,17 @@ fn run() -> Result<ExitCode> {
                     held_out_seed,
                     accept_known_failures,
                     accept_missing_baseline,
+                    trust: rust_anything::guard::Trust {
+                        base,
+                        accepted: accept_trust_changes,
+                        reviewed: None,
+                    },
                 },
-            )?;
+            );
+            let summarized = summary
+                .as_mut()
+                .map_or(Ok(()), |summary| summary.write(&crate_dir, &outcome));
+            let outcome = outcome?;
             if json_events {
                 let mut line = serde_json::to_value(&outcome)?;
                 line["event"] = "result".into();
@@ -3449,6 +3556,7 @@ fn run() -> Result<ExitCode> {
                     );
                 }
             }
+            summarized?;
             if !outcome.passed {
                 return Ok(ExitCode::FAILURE);
             }
@@ -3478,7 +3586,7 @@ fn run() -> Result<ExitCode> {
             }
         }
         Cmd::App { command } => return run_app(*command),
-        Cmd::Mcp => mcp::serve()?,
+        Cmd::Mcp { allow_loosening } => mcp::serve(allow_loosening)?,
         Cmd::Docs(command) => return explain::run(command),
         Cmd::Setup {
             agents,
@@ -3842,7 +3950,7 @@ fn run_app(command: AppCmd) -> Result<ExitCode> {
                 db_reset.as_deref(),
                 db_dump.as_deref(),
             )?;
-            let outcome = app::record(&app::RecordOptions {
+            let mut outcome = app::record(&app::RecordOptions {
                 repo: &repo,
                 run: &run,
                 inputs: inputs.as_deref(),
@@ -3882,8 +3990,12 @@ fn run_app(command: AppCmd) -> Result<ExitCode> {
             })?;
             let error_text =
                 app::save_error_text(&repo, stderr.as_deref(), error_bodies.as_deref())?;
+            let personal_data = rust_anything::personal_data::in_app_recording(&mut outcome);
             if json {
                 let mut outcome = serde_json::to_value(&outcome)?;
+                if let Some(found) = &personal_data {
+                    outcome["personal_data"] = serde_json::to_value(found)?;
+                }
                 if !error_text.is_empty() {
                     outcome["error_text"] = error_text.into();
                 }
@@ -3912,6 +4024,9 @@ fn run_app(command: AppCmd) -> Result<ExitCode> {
             if let Some(hint) = app::only_no_args_hint(&outcome, &repo) {
                 say!("{hint}");
             }
+            if let Some(found) = &personal_data {
+                say!("Warning: {}.", found.warning);
+            }
             if !outcome.duplicate_inputs.is_empty() {
                 say!(
                     "Duplicate inputs (the same arguments, stdin, environment and files as the case in parentheses; not recorded again): {}",
@@ -3922,6 +4037,15 @@ fn run_app(command: AppCmd) -> Result<ExitCode> {
                 say!(
                     "Warning: every case failed with the same exit code and the same error, which ends `{last}`: the original may never have run. Check the command (a missing module, a wrong path) before porting against this recording."
                 );
+            }
+            if let Some(missing) = &outcome.fresh_missing {
+                say!("{}", rust_anything::fresh_missing::warning(missing));
+            }
+            if let Some(note) = rust_anything::fresh_missing::failed_examples_note(
+                &outcome.failed_examples,
+                outcome.fresh_missing.as_ref(),
+            ) {
+                say!("{note}");
             }
             for (kind, what) in [
                 (
@@ -4601,9 +4725,7 @@ mod tests {
                 .collect(),
             kept: 0,
             recording: Path::new("cases.jsonl").to_path_buf(),
-            dropped: 0,
-            explored: 0,
-            journal: None,
+            ..Default::default()
         }
         };
         let lines = fuzz_mismatch_lines(&outcome(20, 49));

@@ -24,7 +24,7 @@ Read-only.
 
 Tool `bridge` · CLI `rust-anything bridge`
 
-Scaffold a Rust crate with stubs to port in src/port.rs. Generates napi-rs or wasm-bindgen bindings for TS/JS (with UTF-16 helpers for string offsets), PyO3 for Python, the C ABI for C, cgo for Go, a magnus extension for Ruby, JNI for Java and Kotlin, and a JSON dispatcher with wrappers for PHP, C#, PowerShell, and Swift. Never overwrites an existing folder. `kept` lists the exports that stay in the original, each with its file, line and reason: tell the user which stayed and why. Read the repository's port rules (`rules`) before writing the port.
+Scaffold a Rust crate with stubs to port in src/port.rs. Generates napi-rs or wasm-bindgen bindings for TS/JS (with UTF-16 helpers for string offsets), PyO3 for Python, the C ABI for C, cgo for Go, a magnus extension for Ruby, JNI for Java and Kotlin, and a JSON dispatcher with wrappers for PHP, C#, PowerShell, and Swift. Never overwrites an existing folder. `kept` lists the exports that stay in the original, each with its file, line and reason, and `left_out` the other exports this crate does not have (constants, and names defined only under a condition; TS/JS and Python): tell the user which stayed and why. Read the repository's port rules (`rules`) before writing the port.
 
 Runs rustfmt and gofmt on the generated code.
 
@@ -35,7 +35,7 @@ Runs rustfmt and gofmt on the generated code.
 | `kind` | string |  | TS/JS units only; defaults to the plan's bridge. Other languages have their own bridge. |
 | `out` | string |  | Crate folder; defaults to `<root>/rust/<name>`. |
 | `name` | string |  | Crate name; defaults to `<unit>-rs`. |
-| `force` | boolean |  | Bridge a unit the plan marks blocked or keep. |
+| `force` | boolean |  | Bridge a unit the plan marks blocked or keep. Only the user decides this: refused unless they started the server with `--allow-loosening`. |
 | `keep` | string[] |  | Exports to keep in the source language: `name` or `name: reason`. |
 | `batch` | string[] |  | Batch classes, `function:param`: the function runs over many `param` values kept in Rust, on all cores, in one call. A `<Function>Index` struct in port.rs replaces the default per-item loop. |
 | `as_json` | string[] |  | TS/JS units: bridge type parameters the app only fills with data (`T` in `paginate<T>(items: T[])`) as JSON values instead of keeping the export in TS. |
@@ -60,7 +60,7 @@ Runs rustfmt and gofmt on the generated code.
 
 Tool `record` · CLI `rust-anything record`
 
-Run the original functions on generated edge-case inputs (non-ASCII, emoji, -0, NaN, ...) plus optional extra inputs, and save the results as cases.jsonl: the behavior the port must match.
+Run the original functions on generated edge-case inputs (non-ASCII, emoji, -0, NaN, ...), for TS/JS and Python also inputs around the constants in the source and inputs searched for conditions no other input reached, plus optional extra inputs, and save the results as cases.jsonl: the behavior the port must match. `reach` lists the conditions of the original that no recorded input reached (TS/JS and Python): the port is not compared there. `personal_data` appears when the supplied inputs hold what looks like an email address, card number, private key or access key (kinds and counts, never values): tell the user. Its absence proves nothing.
 
 Runs the original's code or commands.
 
@@ -152,7 +152,7 @@ Runs the built port against recorded cases.
 
 Tool `profile` · CLI `rust-anything profile`
 
-Run a real workload (a command: node or python3 script, `go test -bench`, java, ruby) under the language's profiler and rank the repository's hot functions by inclusive time, with their callers, call counts and advice: what to port together, and which loops to batch (`bridge` with `batch`). Compiled JavaScript whose script names a source map (`//# sourceMappingURL=`, tsc's `sourceMap`) is reported at the TypeScript source and line the map gives; `source_maps` lists each such script with its sources, why one could not be used, and sources edited since the build. With `pprof`, import a local symbolized CPU profile exported by Pyroscope or Go (protobuf, optionally gzip) instead of running a workload. Profile before porting: leaf functions called one at a time are slower in Rust.
+Run a real workload (a command: node or python3 script, `go test -bench`, java, ruby) under the language's profiler and rank the repository's hot functions by inclusive time, with their callers, call counts and advice: what to port together, and which loops to batch (`bridge` with `batch`). For Python, `nesting` says whether the run proves which functions can run inside which, and `above` lists them per function: add two shares only when `nesting.status` is `complete` and neither function is in the other's `above`. Compiled JavaScript whose script names a source map (`//# sourceMappingURL=`, tsc's `sourceMap`) is reported at the TypeScript source and line the map gives; `source_maps` lists each such script with its sources, why one could not be used, and sources edited since the build. With `pprof`, import a local symbolized CPU profile exported by Pyroscope or Go (protobuf, optionally gzip) instead of running a workload. Profile before porting: leaf functions called one at a time are slower in Rust.
 
 Runs the original's code or commands.
 
@@ -188,7 +188,7 @@ May overwrite files, runs the original's code or commands.
 
 Tool `enable` · CLI `rust-anything enable`
 
-Switch a ported TS/JS, Python or PowerShell unit on: one marked block in each original source file rebinds the unit's functions to the built Rust module, for every caller, with no import changed. `RUST_ANYTHING_MODE=old` or `RUST_ANYTHING_UNIT_<NAME>=original` runs the original for one run. Refuses while recorded cases differ unless `force`, `partial`, or `only` names functions that match, and, as `gate` does, while the recording is stale, edited, empty or missing cases for an export, or the port runs the original or holds recorded values; `force` goes past those too and says so in the result `notes` and the audit log.
+Switch a ported TS/JS, Python or PowerShell unit on: one marked block in each original source file rebinds the unit's functions to the built Rust module, for every caller, with no import changed. `RUST_ANYTHING_MODE=old` or `RUST_ANYTHING_UNIT_<NAME>=original` runs the original for one run. Refuses while recorded cases differ unless `force`, `partial`, or `only` names functions that match, and, as `gate` does, while the recording is stale, edited, empty or missing cases for an export, or the port runs the original or holds recorded values; also when the last `gate` of this port failed on `behavior`, `batch`, `canary` or `held-out` (a note with `only` or `partial`). `force` goes past those too and says so in the result `notes` and the audit log. While the unit is on, edits to the original functions have no effect.
 
 May overwrite files, runs cargo and the built module.
 
@@ -197,13 +197,13 @@ May overwrite files, runs cargo and the built module.
 | `crate` | string | yes | Folder of the generated crate (holds rust-anything.json). |
 | `only` | string[] |  | Switch on only these exported functions. |
 | `partial` | boolean |  | Switch on only the functions whose recorded cases all match; leave the rest in the original. |
-| `force` | boolean |  | Switch it on even when recorded cases differ. |
+| `force` | boolean |  | Switch it on even when recorded cases differ. Only the user decides this: refused unless they started the server with `--allow-loosening`. |
 
 ## Switch a unit off
 
 Tool `disable` · CLI `rust-anything disable`
 
-Switch a unit off: removes exactly the lines enable added, leaving the source files byte for byte as they were.
+Switch a unit off: removes exactly the lines enable added, leaving the source files byte for byte as they were. Refuses, without changing a file, when the block was edited or lost a marker line, and names the line.
 
 May overwrite files.
 
@@ -215,7 +215,7 @@ May overwrite files.
 
 Tool `report` · CLI `rust-anything report`
 
-Write `<crate>/report/REPORT.md` and `card.svg` for a pull request or README: the unit, recorded cases matched (diff), speedup call included (bench), fallback rate, on or off, and the machine with its core count. Builds first; every number comes from this run.
+Write `<crate>/report/REPORT.md` and `card.svg` for a pull request or README: the unit, recorded cases matched (diff), speedup call included (bench), fallback rate, on or off, and the machine with its core count. Accepted differences are named by hash and line in known-diffs.jsonl, not by input. Builds first; every number comes from this run.
 
 Runs the original's code or commands.
 
@@ -252,7 +252,7 @@ Runs the original's code or commands.
 
 Tool `fuzz` · CLI `rust-anything fuzz`
 
-Live differential test: generate fresh inputs from a new seed (the record generator, without the cases already recorded), run them through the original and the built port, and report mismatches the recording missed. Returns the seed to replay, counts and the first mismatches; `keep` appends mismatching (or all) fresh cases to cases.jsonl so the next diff and gate check them. Works wherever record and diff do on this machine (TS/JS, Python, C, Go, Ruby, Java, Kotlin, PHP, C#, PowerShell, Swift).
+Live differential test: generate fresh inputs from a new seed (the record generator, without the cases already recorded; for TS/JS and Python also inputs around the constants in the source and the port), run them through the original and the built port, and report mismatches the recording missed. Returns the seed to replay, counts and the first mismatches; `keep` appends mismatching (or all) fresh cases to cases.jsonl so the next diff and gate check them. Works wherever record and diff do on this machine (TS/JS, Python, C, Go, Ruby, Java, Kotlin, PHP, C#, PowerShell, Swift).
 
 Runs the original's code or commands.
 
@@ -275,7 +275,7 @@ Runs the original's code or commands.
 
 Tool `shadow` · CLI `rust-anything shadow`
 
-Generate a drop-in shadow (a TS or Python module, Go package, Ruby file, Java classes or C file) that runs the original and the Rust port side by side and reports mismatches. TS, Python, Go and Ruby read RUST_ANYTHING_MODE=old|shadow|new at runtime; Java and Kotlin read the JVM property -Drust-anything.mode=old|shadow|new; a C shadow has no switch and always returns the original's result. RUST_ANYTHING_UNIT_<NAME>=original sends one unit to the original, in every shadow but C. TS/JS and Python shadows append each mismatching function call to the file RUST_ANYTHING_SHADOW_JOURNAL names, which fuzz's `journal` turns into cases; a class method or constructor mismatch is reported but not journaled.
+Generate a drop-in shadow (a TS or Python module, Go package, Ruby file, Java classes or C file) that runs the original and the Rust port side by side and reports mismatches. TS, Python, Go and Ruby read RUST_ANYTHING_MODE=old|shadow|new at runtime; Java and Kotlin read the JVM property -Drust-anything.mode=old|shadow|new; a C shadow has no switch and always returns the original's result. RUST_ANYTHING_UNIT_<NAME>=original sends one unit to the original, in every shadow but C. TS/JS and Python shadows append each mismatching function call to the file RUST_ANYTHING_SHADOW_JOURNAL names, which fuzz's `journal` turns into cases; a class method or constructor mismatch is reported but not journaled. While a TS/JS or Python unit is on (`enable`), its original runs Rust itself: those calls are not compared, and `notes` says so. `disable` it first.
 
 Runs gofmt for generated Go modules.
 
@@ -404,7 +404,7 @@ Lay out installable packages for a gated port; writes files only, never builds o
 
 Tool `gate` · CLI `rust-anything gate`
 
-Definition of done: fmt, clippy -D warnings, cargo test, unsafe with SAFETY comments only (with Anneal installed and anneal/request.json in the crate, an `anneal` line says what it proved: a warning unless gate-settings.json sets "anneal": "require"), no unimplemented functions, build, API present, recorded behavior matches, held-out inputs (fresh ones from a new seed, recorded ones with one change, and each TS/JS or Python class explored again with values drawn from the seed) match the original (TypeScript/JavaScript napi and Python PyO3 ports; other languages skip the check with a note, and `held_out_cases: 0` turns it off), no recorded values hard-coded in the port, the port neither runs the original, starts any other program nor reads the recording, no tests or assertions removed since the last passing gate, and a recording that is the one `record` wrote (fingerprint present, original unchanged, no case edited, removed, dropped or missing for an export). `comparison` and `notes` say what the verdict leaned on (float tolerance, key order, known differences, known failures, accept_* flags, escape-hatch comments). `progress` counts passing, known-failing (listed in known-failures.txt) and failing cases; a listed case that no longer fails fails the gate with the line to delete. A failed gate sets isError and `verdict: "fail"`.
+Definition of done: fmt, clippy -D warnings, cargo test, unsafe with SAFETY comments only (with Anneal installed and anneal/request.json in the crate, an `anneal` line says what it proved: a warning unless gate-settings.json sets "anneal": "require"), no unimplemented functions, build, API present, recorded behavior matches, up to 8 recorded calls per function replayed with a changed answer are each reported as different (`canary`: a port that matches one returns what the replay expects instead of computing it; skipped when no function returns plain text, a number or a boolean), held-out inputs (fresh ones from a new seed, ones around the constants in the source and the port, recorded ones with one change, and each TS/JS or Python class explored again with values drawn from the seed) match the original (TypeScript/JavaScript napi and Python PyO3 ports; other languages skip the check with a note, and `held_out_cases: 0` turns it off), no recorded values hard-coded in the port, the port neither runs the original, starts any other program nor reads the recording, no tests or assertions removed since the last passing gate, and a recording that is the one `record` wrote (fingerprint present, original unchanged, no case edited, removed, dropped or missing for an export). `comparison` and `notes` say what the verdict leaned on (float tolerance, key order, known differences, known failures, accept_* flags, escape-hatch comments). Warnings that do not fail the gate name what no comparison covers: `error cases` an error path no recorded call reached, `side effects` a direct call that changes a file, uses the network or starts a program (TypeScript, JavaScript and Python, direct calls only). A recorded result that is itself a function fails `function results`. `progress` counts passing, known-failing (listed in known-failures.txt) and failing cases; a listed case that no longer fails fails the gate with the line to delete. A failed gate sets isError and `verdict: "fail"`. `say` is the answer in words, to pass on to the user as it is; `claims` holds its parts, each with an `outcome` and an evidence `level` (`tested` is the most a replay gives, `unknown` means it did not run).
 
 Runs the original's code or commands.
 
@@ -412,20 +412,20 @@ Runs the original's code or commands.
 | --- | --- | --- | --- |
 | `crate` | string | yes | Folder of the generated crate (holds rust-anything.json). |
 | `node_args` | string[] |  | Extra arguments for node, e.g. ["--import=tsx"]. |
-| `accept_known_diffs` | integer |  | Number of entries added to known-diffs.jsonl since the last passing gate, or, when the entries accept more than a tenth of the cases, the number of cases they accept. Without it, those fail the gate. |
-| `accept_smaller_recording` | boolean |  | The recording has fewer cases than at the last passing gate, and that is meant. |
-| `accept_dropped` | integer |  | record could not record this many generated cases and you have looked at them. |
-| `held_out_cases` | integer |  | Fresh inputs per function (and as many perturbed recorded ones) the held-out check runs after behavior passes (default 50); 0 turns it off. |
+| `accept_known_diffs` | integer |  | Number of entries added to known-diffs.jsonl since the last passing gate, or, when the entries accept more than a tenth of the cases, the number of cases they accept. Without it, those fail the gate. Only the user decides this: refused unless they started the server with `--allow-loosening`. |
+| `accept_smaller_recording` | boolean |  | The recording has fewer cases than at the last passing gate, and that is meant. Only the user decides this: refused unless they started the server with `--allow-loosening`. |
+| `accept_dropped` | integer |  | record could not record this many generated cases and you have looked at them. Only the user decides this: refused unless they started the server with `--allow-loosening`. |
+| `held_out_cases` | integer |  | Fresh inputs per function (and up to as many around constants, and as many perturbed recorded ones) the held-out check runs after behavior passes (default 50); 0 turns it off. |
 | `held_out_seed` | integer |  | Draw the held-out inputs from this seed to replay a failing run (the failure prints it); the clock otherwise, on every run. |
-| `accept_known_failures` | integer |  | Number of entries added to known-failures.txt since the last passing gate. Without it, those fail the gate: a case that starts failing is a regression. |
-| `accept_missing_baseline` | string |  | The tests baseline (.rust-anything/tests.json) is gone although the last gate here passed, for this reason, which goes into the verdict and the audit log. |
+| `accept_known_failures` | integer |  | Number of entries added to known-failures.txt since the last passing gate. Without it, those fail the gate: a case that starts failing is a regression. Only the user decides this: refused unless they started the server with `--allow-loosening`. |
+| `accept_missing_baseline` | string |  | The tests baseline (.rust-anything/tests.json) is gone although the last gate here passed, for this reason, which goes into the verdict and the audit log. Only the user decides this: refused unless they started the server with `--allow-loosening`. |
 | `history` | boolean |  | Return the passing, known-failing and failing counts of the last gate runs (.rust-anything/progress.jsonl) instead of running the gate. |
 
 ## Check that diff and gate catch planted bugs
 
 Tool `selftest` · CLI `rust-anything selftest`
 
-Check the checking: bridge and record a tiny built-in original in a scratch folder (TS/JS and Python, each when node or python is on PATH; other languages are listed as `not_run`), then plant deliberately wrong ports and tamper with the recording, and require `diff` or `gate` to refuse each one: a no-op port, an always-throws port, the wrong error type, a hard-coded table of the recorded results (also with every line marked `// recorded-literal:`), a port that exits the process, shells out to the original, includes cases.jsonl or prints extra output, a port that differs only outside the recording, deleted recorded-from.json or cases (also under a `legacy_recording` mark), added known-diffs entries and a raised float tolerance; one correct port must pass. Returns one row per planted bug (`caught`, `not-caught`, `known-gap`, `passed`, `failed` or `unexpected`, with the check that refused it) and `passed`; a documented known gap is reported but only fails the run with `strict`. Takes minutes: it builds real ports.
+Check the checking: bridge and record a tiny built-in original in a scratch folder (TS/JS and Python, each when node or python is on PATH; other languages are listed as `not_run`), then plant deliberately wrong ports and tamper with the recording, and require `diff` or `gate` to refuse each one: a no-op port, an always-throws port, the wrong error type, a hard-coded table of the recorded results (also with every line marked `// recorded-literal:`), a port that exits the process, shells out to the original, includes cases.jsonl or prints extra output, a port that looks for the answers in the replay's arguments, writes its own result or is put in place with an old file date, a port that differs only outside the recording, a port without an error the original throws on one rare input, deleted recorded-from.json or cases (also under a `legacy_recording` mark), added known-diffs entries and a raised float tolerance; one correct port must pass. Returns one row per planted bug (`caught`, `not-caught`, `known-gap`, `passed`, `failed` or `unexpected`, with the check that refused it) and `passed`; a documented known gap is reported but only fails the run with `strict`. Takes minutes: it builds real ports.
 
 Runs the original's code or commands.
 
@@ -440,7 +440,7 @@ Runs the original's code or commands.
 
 Tool `app_record` · CLI `rust-anything app record`
 
-Record a whole CLI or server's behavior (with optional HTTP, SMTP and database effects): run the original on its own documented examples, an inputs file and semantic traps (non-ASCII and emoji, negative division, overflow, float extremes, map order), twice each. What differs between runs is reported by kind in `noise`: values (now [..] wildcards), order (lines compared in any order) and lines (a ... that matches anything): show every one to the user. Cases are trycmd files in `<repo>/rust/app-cases/` for CLIs (argv, stdin, env, files in; stdout, stderr, exit code, files out) or HTTP cases in `<repo>/rust/app-cases/http/`, with recorded effects alongside.
+Record a whole CLI or server's behavior (with optional HTTP, SMTP and database effects): run the original on its own documented examples, an inputs file and semantic traps (non-ASCII and emoji, negative division, overflow, float extremes, map order), in two passes more than a second apart. What differs between runs is reported by kind in `noise`: values (now [..] wildcards), order (lines compared in any order) and lines (a ... that matches anything): show every one to the user. Cases are trycmd files in `<repo>/rust/app-cases/` for CLIs (argv, stdin, env, files in; stdout, stderr, exit code, files out) or HTTP cases in `<repo>/rust/app-cases/http/`, with recorded effects alongside. For a CLI recorded without `fresh`, `fresh_missing` names repository files that errors point at and the `fresh` values to record again with, and `failed_examples` names documented examples that failed: check both before porting. `personal_data` appears when the supplied inputs hold what looks like an email address, card number, private key or access key (kinds and counts, never values): tell the user. Its absence proves nothing.
 
 Runs the original's code or commands.
 

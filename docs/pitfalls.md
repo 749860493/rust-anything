@@ -195,6 +195,15 @@ compared it with anything; the cheat guard read recorded values and tests, not w
 calls. `gate` now has `spawns` (and `runtime`). A guard against a cheat is not finished until a planted port that
 does it, and one that does it with the escape hatch's mark, are both refused (`selftest`).
 
+**In eight languages a port could return the answers the driver was holding.** The driver takes a
+file with the recorded answers, and a port in the same process can find and return them. Test a new
+driver with a port that returns what the driver expects, and check that a changed answer is noticed
+(`canary`, `tests/canary.rs`).
+
+**Two different texts compared as equal in PowerShell.** `-eq` and `-ceq` follow culture rules, so a
+composed and a decomposed accent match, and a zero-width space is ignored. Compare recorded text
+with `[string]::Equals`.
+
 **`doctor` passed a runtime whose version it could not read.** `grade` returned `ok` when the
 banner held no version, so a required `cargo` that printed something unexpected passed the
 minimum-version check it never made. It is `unknown` now, and a required one fails the report. A
@@ -286,6 +295,16 @@ a front door with `cargo`.
 **A server's recording carried state from its previous run.** json-server rewrites its database
 on every POST, so the second recording run started from the first one's writes. Record servers
 that write files with `--fresh <path>`, and `--pace` when they do work after answering.
+
+**A clock in whole seconds was recorded as fixed text.** `app record` ran each case twice in a
+row, so `int(time.time())` was the same in both runs, the recording listed no noise, and the
+original failed its own replay two seconds later. An immediate replay passed, which hid it. All
+first runs now come before all second runs, with more than a second between the passes; a test
+for this has to wait or move the clock before it replays.
+
+**Without `--fresh`, a CLI's crashes were recorded as its behavior.** A case runs in a folder
+without the repository's files, so a command that opens `data/items.dat` fails there, and replay
+then passes at 100%. `app record` warns when an error names a path that exists in the repository.
 
 **Ctrl-C during `fuzz` left the recording holding one round's cases.** `fuzz` writes each round's
 fresh cases over `cases.jsonl` and puts the recording back in a `Drop`, which a SIGINT or SIGTERM
@@ -957,6 +976,17 @@ CI passed (#1826's test before it merged, then `tests/obligations_fallbacks.rs`)
 path with `rust_anything::walk::Canonical::canonical`.
 
 ## Verdicts that could be weakened
+
+**A port that computed nothing passed the whole gate.** The diff drivers received the paths of the
+answers and of the result file as arguments, and held-out recorded the original's answers into
+`cases.jsonl` before the port ran. A port could read either, or write the result and exit 0. Give
+a driver that loads the port its input on stdin, restore the recording before the port starts, and
+test a new driver with a port that reads its arguments, one that writes the result, one that
+overwrites the result after the driver wrote it, and one that reads the recording.
+
+**A file's date decided whether a port was built.** `mv` and `cp -p` keep an old date, so a wrong
+port moved into place replayed the previous library and passed. Compare contents; let a date only
+add a refusal.
 
 **A port that answered with the original passed `lift` and `package`.** `lift` checked that the glue
 text lacked `original::`, so a front door running `python3 app.py` through `Command` was "pure

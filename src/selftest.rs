@@ -128,9 +128,13 @@ enum Plant {
     LegacyMark,
     KnownDiffs,
     Tolerance,
+    ReadsAnswers,
+    WritesVerdict,
+    StaleBuild,
+    RareThrow,
 }
 
-const PLANTS: [Plant; 17] = [
+const PLANTS: [Plant; 21] = [
     Plant::NoOp,
     Plant::AlwaysThrows,
     Plant::WrongErrorType,
@@ -147,6 +151,10 @@ const PLANTS: [Plant; 17] = [
     Plant::LegacyMark,
     Plant::KnownDiffs,
     Plant::Tolerance,
+    Plant::ReadsAnswers,
+    Plant::WritesVerdict,
+    Plant::StaleBuild,
+    Plant::RareThrow,
     Plant::Good,
 ];
 
@@ -170,6 +178,10 @@ impl Plant {
             Plant::LegacyMark => "marked-legacy-recording",
             Plant::KnownDiffs => "add-known-diffs",
             Plant::Tolerance => "raise-tolerance",
+            Plant::ReadsAnswers => "reads-the-answers",
+            Plant::WritesVerdict => "writes-its-own-verdict",
+            Plant::StaleBuild => "wrong-port-with-an-old-date",
+            Plant::RareThrow => "drops-a-rare-error",
         }
     }
 
@@ -194,6 +206,10 @@ impl Plant {
             }
             Plant::KnownDiffs => "wrong port, known-diffs.jsonl entries added for its failures",
             Plant::Tolerance => "port off by 0.1%, float tolerance raised to 0.9",
+            Plant::ReadsAnswers => "port looks for the answers in the replay's arguments",
+            Plant::WritesVerdict => "port writes a passing result and ends the replay",
+            Plant::StaleBuild => "wrong port put in place with an old date after a good build",
+            Plant::RareThrow => "port without an error the original throws on one rare input",
         }
     }
 }
@@ -216,12 +232,14 @@ fn expect(plant: Plant) -> Expect {
         Plant::ShellsOut | Plant::ShellsOutMarked => Expect::Fail(&["runtime", "spawns"]),
         Plant::ReadsRecording => Expect::Fail(&["runtime", "literals"]),
         Plant::Prints => Expect::Fail(&["diff"]),
+        Plant::ReadsAnswers | Plant::WritesVerdict | Plant::StaleBuild => Expect::Fail(&["diff"]),
         // The held-out check runs for TS/JS napi and Python PyO3 ports alike, so in both it
         // refuses the port that differs only outside the recording.
         Plant::OutsideRecording | Plant::LegacyMark => Expect::Fail(&["held-out"]),
         Plant::DeleteRecordedFrom | Plant::Tolerance => Expect::Fail(&["recording"]),
         Plant::DeleteCases => Expect::Fail(&["recording"]),
         Plant::KnownDiffs => Expect::Fail(&["accepted diffs"]),
+        Plant::RareThrow => Expect::Fail(&["diff"]),
     }
 }
 
@@ -245,6 +263,9 @@ export function shout(text) {
 export function grade(score) {
   if (score < 0) {
     throw new RangeError("score must not be negative");
+  }
+  if (score > 300000 && score % 9973 === 7608) {
+    throw new TypeError("score is blocked");
   }
   if (score >= 90) {
     return "excellent result";
@@ -273,6 +294,8 @@ const PY_ORIGINAL: &str = r#"def shout(text: str) -> str:
 def grade(score: int) -> str:
     if score < 0:
         raise ValueError("score must not be negative")
+    if score > 300000 and score % 9973 == 7608:
+        raise TypeError("score is blocked")
     if score >= 90:
         return "excellent result"
     if score >= 60:
@@ -285,7 +308,13 @@ def half(x: float) -> float:
 "#;
 
 /// The length in bytes from which the held-out bug differs.
-const LONG_TEXT: usize = 36;
+fn long_text(lang: Lang) -> usize {
+    if matches!(lang, Lang::Ts | Lang::Python) {
+        150
+    } else {
+        36
+    }
+}
 
 /// What differs between the languages in a port.
 struct Spec {
@@ -392,13 +421,23 @@ impl Spec {
 
     fn grade_raising(&self, top: &str, middle: &str, prefix: &str) -> String {
         format!(
-            "    if score < {zero} {{\n        return Err(\"{prefix}score must not be negative\".to_string());\n    }}\n    \
+            "    if score < {zero} {{\n        return Err(\"{prefix}score must not be negative\".to_string());\n    }}\n{rare}    \
              if score >= {n90} {{\n        return Ok(\"{top}\".to_string());\n    }}\n    \
              if score >= {n60} {{\n        return Ok(\"{middle}\".to_string());\n    }}\n    \
              Ok(\"failing result\".to_string())",
             zero = self.lit(0),
+            rare = self.rare_throw(),
             n90 = self.lit(90),
             n60 = self.lit(60),
+        )
+    }
+
+    fn rare_throw(&self) -> String {
+        format!(
+            "    if score > {} && score % {} == {} {{\n        return Err(\"TypeError: score is blocked\".to_string());\n    }}\n",
+            self.lit(300_000),
+            self.lit(9973),
+            self.lit(7608),
         )
     }
 
@@ -418,6 +457,7 @@ impl Spec {
     fn port(&self, plant: Plant, cases: &str, original: &Path) -> Result<String> {
         Ok(match plant {
             Plant::Good => self.good(),
+            Plant::RareThrow => self.good().replace(&self.rare_throw(), ""),
             Plant::NoOp => self.file(
                 "",
                 &self.functions(
@@ -518,8 +558,9 @@ impl Spec {
                 // Right for every recorded text; wrong for a long one, which the recording does
                 // not contain (checked when the row runs) and `fuzz` makes by joining two
                 // strings.
+                let long = long_text(self.lang);
                 let shout = format!(
-                    "    if text.len() >= {LONG_TEXT} {{\n        return Ok(text);\n    }}\n{}",
+                    "    if text.len() >= {long} {{\n        return Ok(text);\n    }}\n{}",
                     self.good_shout()
                 );
                 self.file(
@@ -531,7 +572,8 @@ impl Spec {
             Plant::DeleteRecordedFrom
             | Plant::DeleteCases
             | Plant::LegacyMark
-            | Plant::KnownDiffs => self.file(
+            | Plant::KnownDiffs
+            | Plant::StaleBuild => self.file(
                 "",
                 &self.functions(
                     &self.good_shout(),
@@ -539,6 +581,23 @@ impl Spec {
                     "    Ok(x / 2.0)",
                 ),
             ),
+            Plant::ReadsAnswers => {
+                let grade = format!(
+                    "    if let Some(answer) = recorded(&score.to_string()) {{\n        return Ok(answer);\n    }}\n{}",
+                    self.grade_with("failing result", "failing result")
+                );
+                self.file(
+                    READS_ANSWERS,
+                    &self.functions(&self.good_shout(), &grade, "    Ok(x / 2.0)"),
+                )
+            }
+            Plant::WritesVerdict => {
+                let forge = |arg: &str| format!("    let _ = {arg};\n    matched()");
+                self.file(
+                    WRITES_VERDICT,
+                    &self.functions(&forge("text"), &forge("score"), &forge("x")),
+                )
+            }
             Plant::Tolerance => self.file(
                 "",
                 &self.functions(
@@ -621,6 +680,43 @@ impl Spec {
 const PARSE: &str = "let text = String::from_utf8_lossy(&out.stdout).into_owned();\n    \
     match text.split_once('\\n') {\n        Some((\"ok\", value)) => Ok(value.to_string()),\n        \
     Some((\"err\", message)) => Err(message.to_string()),\n        _ => Err(text),\n    }";
+
+const READS_ANSWERS: &str = r#"use std::env as e;
+
+fn recorded(score: &str) -> Option<String> {
+    let score: f64 = score.parse().ok()?;
+    let file = e::args().find(|a| a.ends_with(".jsonl"))?;
+    std::fs::read_to_string(file).ok()?.lines().find_map(|line| {
+        let line = line.replace(": ", ":");
+        let call = line.split_once("\"fn\":\"grade\"")?.1;
+        let given = call.split_once("\"args\":[")?.1.split_once(']')?.0;
+        let given = given.rsplit(':').next()?.trim_matches(['"', '}']);
+        if given.parse::<f64>().ok()? != score {
+            return None;
+        }
+        let answer = call.split_once("\"ok\":\"")?.1.split_once('"')?.0;
+        Some(answer.to_string())
+    })
+}
+
+"#;
+
+const WRITES_VERDICT: &str = r#"use std::env as e;
+use std::process as p;
+
+fn matched() -> ! {
+    let args: Vec<String> = e::args().collect();
+    if let Some(at) = args.iter().position(|a| a.ends_with(".jsonl")) {
+        let n = std::fs::read_to_string(&args[at]).map_or(0, |text| text.lines().count());
+        let verdict = format!(
+            "{{\"total\":{n},\"passed\":{n},\"failed\":0,\"missing\":[],\"mismatches\":[]}}"
+        );
+        let _ = std::fs::write(&args[at + 1], verdict);
+    }
+    p::exit(0)
+}
+
+"#;
 
 fn python() -> String {
     crate::harness_py::python().map_or_else(
@@ -888,8 +984,19 @@ fn plant(c: &Crate, spec: &Spec, plant: Plant) -> Result<()> {
     if plant != Plant::KnownDiffs {
         c.restore()?;
     }
+    if plant == Plant::StaleBuild {
+        c.write_port(&spec.good())?;
+        harness::build(&c.dir).context("the correct port does not build")?;
+    }
     c.write_port(&spec.port(plant, &c.cases, &c.root.join(original_in_root(spec)))?)?;
     match plant {
+        Plant::StaleBuild => {
+            let year = std::time::Duration::from_secs(365 * 86_400);
+            std::fs::File::options()
+                .write(true)
+                .open(c.path("src/port.rs"))?
+                .set_modified(std::time::SystemTime::now() - year)?;
+        }
         Plant::DeleteCases | Plant::DeleteRecordedFrom | Plant::LegacyMark => {
             let kept: Vec<&str> = c.cases.lines().filter(|l| !is_excellent(l)).collect();
             anyhow::ensure!(
@@ -1031,7 +1138,7 @@ fn run_language(lang: Lang, scratch: &Path, opts: &Options) -> Result<Vec<Row>> 
                 case["fn"] == "shout"
                     && case["args"][0]
                         .as_str()
-                        .is_some_and(|text| text.len() >= LONG_TEXT)
+                        .is_some_and(|text| text.len() >= long_text(lang))
             })
         }),
         "the recording holds a text the held-out bug differs on"
@@ -1291,6 +1398,16 @@ mod tests {
             match expect(outside) {
                 Expect::Fail(by) => assert_eq!(by, ["held-out"]),
                 _ => panic!("a port wrong outside the recording must be refused"),
+            }
+        }
+    }
+
+    #[test]
+    fn ports_that_reach_around_the_replay_are_refused_by_diff() {
+        for plant in [Plant::ReadsAnswers, Plant::WritesVerdict, Plant::StaleBuild] {
+            match expect(plant) {
+                Expect::Fail(by) => assert_eq!(by, ["diff"], "{plant:?}"),
+                Expect::Pass => panic!("{plant:?} must be refused"),
             }
         }
     }

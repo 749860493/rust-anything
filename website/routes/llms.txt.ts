@@ -4,7 +4,15 @@ import { proSkills, skillGroups } from '../lib/proSkills'
 
 const BODY = `# Rust Anything
 
-> Rewrite an app in Rust one piece at a time, checked against the original at every step. Rust Anything records what the original code does (returns, errors, side effects, HTTP responses), then replays every recorded case against the Rust port. A passing gate means the configured checks passed. Review accepted differences, known failures, skipped cases and fallback separately. The CLI is free and open source (MIT). Verified on real code in TypeScript/JavaScript, Python, Go, Ruby, Java, C, C# and PHP; tested on fixtures in Kotlin, PowerShell and Swift.
+> Rewrite an app in Rust one piece at a time, checked against the original at every step. Rust Anything records what the original code does (returns, errors, side effects, HTTP responses), then replays every recorded case against the Rust port. A passing gate means the configured checks passed. Read its last lines too: they name what it did not check, such as error paths and conditions no recorded input reached, or a file write it cannot compare. Review accepted differences, known failures, skipped cases and fallback separately. The CLI is free and open source (MIT). Verified on real code in TypeScript/JavaScript, Python, Go, Ruby, Java, C, C# and PHP; tested on fixtures in Kotlin, PowerShell and Swift.
+
+## Research a release
+
+Use get_github_release via https://rustanything.ai/mcp for the release tag, publication date, checkedAt and source URL. If fallback is true, verify the snapshot against [GitHub releases](https://github.com/erkamyaman/rust-anything/releases). The documentation version can differ from the latest published release. Cite the specific tag and use get_port_evidence to check measured results. [Open issues](https://github.com/erkamyaman/rust-anything/issues) describe proposals and reports, not shipped features. Never send source code, credentials or private repository URLs to these public tools.
+
+## Public agent access
+
+Request text/markdown on documentation URLs and cite canonical HTML. Public data at https://rustanything.ai/api/agent-index.json. Connect to https://rustanything.ai/mcp for read-only documentation tools (get_site_overview, search_docs, get_language_support, get_benchmarks, get_port_evidence, get_install_instructions, get_migration_guide, explain_gate, compare_products). Repository operations require the separate local CLI.
 
 ## Install
 
@@ -26,6 +34,7 @@ Install Rust Anything (npm i -g rust-anything, or cargo install rust-anything) a
 - \`rust-anything record <crate>\`: record what the original returns, throws and does
 - \`rust-anything diff <crate>\`: replay every recorded case against the port
 - \`rust-anything gate <crate>\`: fail ports with copied answers, unsafe code or missing tests
+- \`rust-anything equiv <crate> --base <ref>\`: compare a changed port with an earlier one on recorded and new inputs
 - \`rust-anything app lift\`: turn a whole server into one Rust binary
 
 ## Docs

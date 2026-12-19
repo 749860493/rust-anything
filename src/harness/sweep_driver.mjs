@@ -1,12 +1,6 @@
-// Embedded after CODEC_JS and batch_sweep.mjs by run_bench_js.
-import {readFileSync, writeFileSync} from 'node:fs'
-import {pathToFileURL} from 'node:url'
-
-const [modulesPath, nativePath, casesPath, outPath, minMs] = process.argv.slice(2)
-const config = JSON.parse(readFileSync(modulesPath, 'utf8'))
+// Embedded after CODEC_JS, bench_input.mjs and batch_sweep.mjs by run_bench_js.
 const {name, item, class: className, arity, sizes, booleanBytes} = config.sweep
-const selected = readFileSync(casesPath, 'utf8').split('\n').filter(l => l.trim())
-  .map(l => JSON.parse(l)).filter(row => row.fn === name && !Object.hasOwn(row, 'class'))
+const selected = cases.filter(row => row.fn === name && !Object.hasOwn(row, 'class'))
 if (selected.length === 0) throw new Error('No recorded calls for ' + name)
 const primitive = value => ['number', 'string', 'boolean'].includes(typeof value)
 const rows = [], expected = []
@@ -24,9 +18,7 @@ for (const [i, row] of selected.entries()) {
   expected.push(result)
 }
 const fixed = rows[0].filter((_, i) => i !== item)
-// A CommonJS export may be available only on the default object, as in record.
-const mod = await import(pathToFileURL(config.functions[name]).href)
-const original = mod[name] ?? mod.default?.[name]
+const original = exported(await import(pathToFileURL(config.functions[name]).href), name)
 const native = (await import(pathToFileURL(nativePath).href)).default
 const Batch = native[className]
 if (typeof original !== 'function' || typeof Batch !== 'function') throw new Error('Missing original or built batch export for ' + name)
@@ -35,5 +27,5 @@ const batch = (data, start, end) => {
   for (let i = start; i < end; i++) values[i - start] = data[i][item]
   return new Batch(values).run(...fixed)
 }
-const result = await sweep({rows, expected, original, batch, sizes, booleanBytes, minMs:Number(minMs)})
-writeFileSync(outPath, JSON.stringify(result))
+const result = await sweep({rows, expected, original, batch, sizes, booleanBytes, minMs})
+writeTimings(result)

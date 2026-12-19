@@ -2266,7 +2266,10 @@ fn case_slug(req: &Req) -> String {
         .split(['/', '?'])
         .find(|s| !s.is_empty())
         .unwrap_or("root");
-    app::slug(&format!("{} {first}", req.method))
+    match app::slug(&format!("{} {first}", req.method)) {
+        name if name.is_empty() => app::slug(&req.method),
+        name => name,
+    }
 }
 
 /// The headers a case expects, whether the original's runs disagreed on any, and the headers one
@@ -2423,6 +2426,7 @@ pub(crate) fn record(
     let mut taken = BTreeSet::new();
     let mut counts = [0usize; 3];
     let mut bases = Vec::new();
+    let mut supplied = Vec::new();
     let mut push = |kind: usize, given: Option<String>, req: Req, flow: Option<Flow>| -> bool {
         // Requests run in name order against one server, so state carries from case to case:
         // an input repeating an earlier request (a read after a write) is a case of its own.
@@ -2437,6 +2441,9 @@ pub(crate) fn record(
             None => format!("{prefix}-{:03}-{}", counts[kind], case_slug(&req)),
         };
         let name = app::reserve_case_name(&mut taken, name, counts[kind]);
+        if kind == 1 {
+            supplied.push(name.clone());
+        }
         planned.push((name, req, flow));
         true
     };
@@ -2490,6 +2497,7 @@ pub(crate) fn record(
         sandbox: opts.sandbox,
     };
     let one = run_all(&config.run, &launch, repo, fixed, &reqs, timeout)?;
+    app::wait_between_passes()?;
     let two = run_all(&config.run, &launch, repo, fixed, &reqs, timeout)?;
 
     let dir = cases.join(HTTP_DIR);
@@ -2508,7 +2516,10 @@ pub(crate) fn record(
         noise: Vec::new(),
         unstable: Vec::new(),
         same_failure: None,
+        fresh_missing: None,
+        failed_examples: Vec::new(),
         timed_out: Vec::new(),
+        supplied,
         recorded: Vec::new(),
         skipped_examples: skipped_lines,
         stale: Vec::new(),
