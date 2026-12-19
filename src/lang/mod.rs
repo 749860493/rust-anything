@@ -921,6 +921,9 @@ fn strip_digit_underscores(s: &str, is_digit: fn(u8) -> bool) -> Option<String> 
 }
 
 fn parse_radix_int(sign: &str, digits: &str, base: u32, is_digit: fn(u8) -> bool) -> Option<i64> {
+    if digits.starts_with(['+', '-']) {
+        return None;
+    }
     let cleaned = strip_digit_underscores(digits, is_digit)?;
     i64::from_str_radix(&format!("{sign}{cleaned}"), base).ok()
 }
@@ -936,6 +939,9 @@ pub(crate) fn parse_int_literal(value: &str) -> Option<i64> {
     } else {
         ("", v)
     };
+    if rest.starts_with(['+', '-']) {
+        return None;
+    }
     if let Some(d) = rest.strip_prefix("0x").or_else(|| rest.strip_prefix("0X")) {
         return parse_radix_int(sign, d, 16, |b| b.is_ascii_hexdigit());
     }
@@ -963,6 +969,9 @@ pub(crate) fn numeric_literal_type(value: &str) -> Option<&'static str> {
     } else {
         ("", v)
     };
+    if rest.starts_with(['+', '-']) {
+        return None;
+    }
     if rest.starts_with("0x")
         || rest.starts_with("0X")
         || rest.starts_with("0b")
@@ -1142,5 +1151,17 @@ mod tests {
         let gradle = ["./gradlew".to_string(), "run".to_string()];
         assert_eq!(Lang::for_workload(&dir, &gradle), Lang::Kotlin);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn numeric_literal_helpers_reject_double_signs() {
+        for bad in ["+-1", "++1", "--1", "-+1", "+0x-1", "-0b+1"] {
+            assert_eq!(super::parse_int_literal(bad), None, "{bad}");
+            assert_eq!(super::numeric_literal_type(bad), None, "{bad}");
+        }
+        assert_eq!(super::numeric_literal_type("+-1.5"), None);
+        assert_eq!(super::numeric_literal_type("++1.5"), None);
+        assert_eq!(super::parse_int_literal("-0x1_0"), Some(-16));
+        assert_eq!(super::numeric_literal_type("-1.5"), Some("number"));
     }
 }
