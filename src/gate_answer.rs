@@ -196,6 +196,11 @@ fn headline(outcome: &GateOutcome) -> String {
 }
 
 fn verdict(outcome: &GateOutcome) -> String {
+    if let Some(changed) = outcome.original.as_ref().and_then(|o| o.changed_line()) {
+        let mut said = changed;
+        said[..1].make_ascii_uppercase();
+        return format!("Not ready. {said}.");
+    }
     match outcome.answer {
         Answer::Matches => listed(outcome, "accepted difference").map_or_else(
             || "Matches the original on everything tried.".into(),

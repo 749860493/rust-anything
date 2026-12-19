@@ -1433,7 +1433,7 @@ fn recorded_classes_and_rich_values_are_the_same_when_asked_again() {
     let same = |dir: &Path| {
         for _ in 0..2 {
             let o = held_out(dir, 5);
-            assert_eq!(o.asked_again, 50, "{o:?}");
+            assert!(o.recorded > 50 && o.asked_again == o.recorded, "{o:?}");
             assert_eq!(
                 (o.changed, o.varies, o.nondeterministic, o.depends_on_order),
                 (0, 0, 0, false),

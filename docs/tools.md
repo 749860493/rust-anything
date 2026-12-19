@@ -317,6 +317,22 @@ Runs gofmt for generated Go modules.
 | `until` | string |  | TS/JS and Python: compare until the end of this UTC day (YYYY-MM-DD); after it the original runs alone. |
 | `side_effects` | string[] |  | TS/JS and Python: exports or classes with side effects (writes, sends, charges). The original runs alone for them and the port is never called. |
 
+## Check unit drift
+
+Tool `drift` · CLI `rust-anything drift`
+
+Whether the original still gives the recorded answers: asks it every recorded input of one unit again and lists each answer that is different now in `cases`, with the input, `was`, `now` and `port` (`old`, `new` or `neither`: which of the two the built port gives; `port_not_checked` says why when it was not asked). Finds what a file check cannot: a package update, another runtime version, a data file. `drifted` is true when an answer changed; `unstable` counts inputs the original answers differently from one run to the next, which is not a change. Writes no file of the recording, so one that is out of date stays so (`recording_problems`): `record` again to follow the original. No change found means no recorded answer changed, not that the original is the same. For a whole CLI or server use `app_drift`.
+
+Runs the original's code or commands.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `crate` | string | yes | Folder of the generated crate (holds rust-anything.json). |
+| `resolve_from` | string |  | Resolve npm packages the original imports from this folder's node_modules. |
+| `sandbox` | boolean |  | Run the original as record's sandbox does: no network, its repository read-only and a CPU limit and, on Linux only, a memory limit. |
+| `all` | boolean |  | List every case, not only the first 20. |
+| `node_args` | string[] |  | Extra arguments for node, e.g. ["--import=tsx"]. |
+
 ## Map the port
 
 Tool `map` · CLI `rust-anything map`
@@ -624,7 +640,7 @@ May overwrite files, runs the original's code or commands.
 
 Tool `app_drift` · CLI `rust-anything app drift`
 
-Check that the recording still describes the original and the port still matches: replays the original against rust/app-cases (cases it no longer matches changed upstream, listed in `changed`; cases whose recording was edited, skipped or removed are listed apart in `recording`), lists examples in its docs that no case records (`new`), and replays the build (`failing`, each with a verdict: "original changed, port still old" or "port regression"). Writes rust/app-cases/drift-report.md and leaves replay-report.md as it was. For CLIs and servers; for units, `map` lists every port whose original changed (`changed_upstream`).
+Check that the recording still describes the original and the port still matches: replays the original against rust/app-cases (cases it no longer matches changed upstream, listed in `changed`; cases whose recording was edited, skipped or removed are listed apart in `recording`), lists examples in its docs that no case records (`new`), and replays the build (`failing`, each with a verdict: "original changed, port still old" or "port regression"). Writes rust/app-cases/drift-report.md and leaves replay-report.md as it was. For CLIs and servers; for one unit, `drift` asks the original its recorded inputs again, and `map` lists every port whose source changed (`changed_upstream`).
 
 Runs the original's code or commands.
 

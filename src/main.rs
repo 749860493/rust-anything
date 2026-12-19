@@ -925,6 +925,32 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Ask the original every recorded input again and show each answer that is different now: the
+    /// input, the old answer, the new one, and which of the two the built port gives. Exits 1 when
+    /// an answer changed or the original is unstable. It changes no file of the recording, so a
+    /// recording that is out of date stays out of date. For a unit; `app drift` checks the
+    /// recorded cases of a whole CLI or server.
+    Drift {
+        /// Crate folder made by `bridge`.
+        #[arg(default_value = ".", value_parser = absolute)]
+        crate_dir: PathBuf,
+        /// Resolve npm packages the original imports from this folder's `node_modules`.
+        #[arg(long)]
+        resolve_from: Option<PathBuf>,
+        /// Run the original as `record --sandbox` does: no network, its repository read-only and a
+        /// CPU limit and, on Linux only, a memory limit.
+        #[arg(long)]
+        sandbox: bool,
+        /// Print every case, not only the first 20 (`--json` always lists them all).
+        #[arg(long)]
+        all: bool,
+        /// Print the machine-readable report as JSON.
+        #[arg(long)]
+        json: bool,
+        /// Extra arguments for node, e.g. `--node-arg=--import=tsx`.
+        #[arg(long = "node-arg", allow_hyphen_values = true)]
+        node_args: Vec<String>,
+    },
     /// Map the port: every unit of the original, the crate that ports it, its cases and last
     /// diff and gate, its last switch from the audit log, the whole app's glue, and which recordings the
     /// original changed past since they were made. Commit the map (`--write`) to see upstream changes in it.
@@ -1548,7 +1574,8 @@ enum AppCmd {
     /// Check that the recording still describes the original and the port still matches:
     /// replays the original against rust/app-cases (cases it no longer matches changed upstream),
     /// lists examples in its docs that no case records, and replays the build. Writes
-    /// rust/app-cases/drift-report.md; exits 1 on any change. For CI after a lift.
+    /// rust/app-cases/drift-report.md; exits 1 on any change. For CI after a lift. For a whole CLI
+    /// or server; `rust-anything drift <crate>` asks the original of one unit.
     Drift {
         /// Repository root.
         #[arg(default_value = ".")]
@@ -3654,6 +3681,32 @@ fn run() -> Result<ExitCode> {
                 print!("{}", rust_anything::setup::text(&report));
             }
             if !report.failed.is_empty() {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+        Cmd::Drift {
+            crate_dir,
+            resolve_from,
+            sandbox,
+            all,
+            json,
+            node_args,
+        } => {
+            let outcome = rust_anything::ask_again::drift(&rust_anything::ask_again::Options {
+                crate_dir: &crate_dir,
+                resolve_from: resolve_from.as_deref(),
+                node_args: &node_args,
+                sandbox,
+            })?;
+            if json {
+                say!("{}", serde_json::to_string_pretty(&outcome)?);
+            } else {
+                say_raw!(
+                    "{}",
+                    rust_anything::ask_again::text(&outcome, &crate_dir, all)
+                );
+            }
+            if !outcome.clean() {
                 return Ok(ExitCode::FAILURE);
             }
         }
