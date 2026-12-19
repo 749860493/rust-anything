@@ -4,6 +4,7 @@
 
 - `analyze --whole-app` names the target of a Poetry script written as a table (`reference` or
   `callable`).
+- A `requirements.txt` whose last line ends in a backslash keeps that requirement.
 
 ## 6.3.0 (2026-12-18)
 

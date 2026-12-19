@@ -371,12 +371,17 @@ fn requirements_from(
     };
     let dir = key.parent().unwrap_or(Path::new(""));
     let mut continued = String::new();
-    for physical in super::without_bom(&text).lines() {
+    let mut lines = super::without_bom(&text).lines().peekable();
+    while let Some(mut physical) = lines.next() {
         if !physical.trim_start().starts_with('#')
             && let Some(prefix) = physical.strip_suffix('\\')
         {
-            continued.push_str(prefix);
-            continue;
+            if lines.peek().is_some() {
+                continued.push_str(prefix);
+                continue;
+            }
+            // With no line left to join, pip reads what it has.
+            physical = prefix;
         }
         let joined;
         let line = if continued.is_empty() {
@@ -9869,5 +9874,23 @@ def nested_shadow() -> str:
 
         assert_eq!(pkg.name, "demo");
         assert_eq!(pkg.deps, vec!["requests", "httpx", "click"]);
+    }
+
+    #[test]
+    fn a_trailing_backslash_at_the_end_of_requirements_drops_nothing() {
+        let root = crate::app::temp_dir("requirements-backslash").unwrap();
+        for text in [
+            "flask\nrequests \\",
+            "flask\nrequests \\\n",
+            "flask\nreq\\\nuests\\",
+        ] {
+            std::fs::write(root.join("requirements.txt"), text).unwrap();
+            assert_eq!(
+                read_package(&root, "").deps,
+                ["flask", "requests"],
+                "{text:?}"
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
