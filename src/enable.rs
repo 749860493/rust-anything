@@ -1211,6 +1211,16 @@ mod tests {
     }
 
     #[test]
+    fn a_name_exported_only_as_a_type_is_no_second_name() {
+        let locals = crate::ts::exports::export_locals(
+            "a.ts",
+            "export function f(s: string) { return s }\nexport type { f as A }\nexport { type f as B, f as c }\n",
+        );
+        let names: Vec<&str> = locals.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["f", "c"]);
+    }
+
+    #[test]
     fn one_of_two_names_of_the_same_function_is_not_switched_alone() {
         let source = "function a(s) { return s }\nfunction c(s) { return s }\nexports.a = a\nexports.b = a\nexports.c = c\n";
         if Command::new("node").arg("--version").output().is_err() {

@@ -38,10 +38,10 @@ pub(crate) fn find<'a>(
             .into_iter()
             .filter(|path| repo.join(path).exists())
             .filter(|path| {
-                !case
-                    .held
-                    .iter()
-                    .any(|held| held.starts_with(path) || Path::new(path).starts_with(held))
+                !case.held.iter().any(|held| {
+                    held.starts_with(path)
+                        || (held.file_name().is_some() && Path::new(path).starts_with(held))
+                })
             })
             .collect();
         if !named.is_empty() {
@@ -341,9 +341,11 @@ mod tests {
         let without = find(Vec::new());
         let with = find(vec![Path::new("data/a.txt")]);
         let folder = find(vec![Path::new("data")]);
+        let whole = ["", "."].map(|all| find(vec![Path::new(all)]));
         std::fs::remove_dir_all(&repo).unwrap();
         assert_eq!(without.unwrap().paths, ["data/a.txt"]);
         assert_eq!(with, None);
         assert_eq!(folder, None);
+        assert!(whole.iter().all(Option::is_some), "{whole:?}");
     }
 }

@@ -462,7 +462,7 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
          const shadowStats: {{ calls: number, mismatches: number, alreadyRust?: number }} = {{ calls: 0, mismatches: 0 }}\n\
          const alreadyRust = new Set<string>()\n\
          function sameFunction(name: string, legacy: unknown): boolean {{\n\
-         \x20 if (legacy !== native[name]) return false\n\
+         \x20 if (legacy !== native[name] && !Object.values(native).includes(legacy)) return false\n\
          \x20 shadowStats.alreadyRust = (shadowStats.alreadyRust ?? 0) + 1\n\
          \x20 if (!alreadyRust.has(name)) {{\n\
          \x20   alreadyRust.add(name)\n\
@@ -848,8 +848,9 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
             })
             .collect();
         code.push_str(&format!(
-            "\nfor (const [key, value] of Object.entries({{ ...(legacy{i} as any).default, {} }})) \
-             Object.defineProperty({default_local}, key, {{ value, writable: true, enumerable: true, configurable: true }})\n",
+            "\n{{\n  const own: any = {{ ...(legacy{i} as any).default, {} }}\n  \
+             for (const key of Reflect.ownKeys(own)) \
+             Object.defineProperty({default_local}, key, {{ value: own[key], writable: true, enumerable: true, configurable: true }})\n}}\n",
             ported.join(", ")
         ));
     }

@@ -819,8 +819,12 @@ pub(crate) fn export_locals(path: &str, source: &str) -> Vec<(String, String)> {
     let ret = Parser::new(&allocator, source, source_type).parse();
     for statement in &ret.program.body {
         match statement {
-            Statement::ExportNamedDeclaration(export) => {
-                out.extend(export.specifiers.iter().map(|spec| {
+            Statement::ExportNamedDeclaration(export) if !export.export_kind.is_type() => {
+                let values = export
+                    .specifiers
+                    .iter()
+                    .filter(|s| !s.export_kind.is_type());
+                out.extend(values.map(|spec| {
                     (
                         spec.exported.name().to_string(),
                         spec.local.name().to_string(),
@@ -860,6 +864,10 @@ fn is_module_exports(e: &Expression) -> bool {
 
 fn is_exports(e: &Expression) -> bool {
     is_module_exports(e) || matches!(e, Expression::Identifier(o) if o.name == "exports")
+}
+
+fn is_the_exports_name(value: &Expression) -> bool {
+    matches!(value, Expression::Identifier(o) if o.name == "exports")
 }
 
 fn fills_exports(value: &Expression) -> bool {
@@ -955,6 +963,8 @@ fn assign_commonjs<'b, 'a>(
     let same = is_exports(value) || fills_exports(value);
     if whole && !same {
         *attached = again;
+    } else if whole && is_the_exports_name(value) {
+        *attached = true;
     } else if again {
         *attached = whole || is_module_exports(value) || (*attached && same);
     }
@@ -2111,6 +2121,10 @@ mod tests {
             (
                 "module.exports = (s) => s\nexports = module.exports\nexports.back = (s) => s\n",
                 vec![("default", true), ("back", false)],
+            ),
+            (
+                "module.exports = {}\nmodule.exports = exports\nexports.a = (s) => s\n",
+                vec![("a", false)],
             ),
             (
                 "exports = exports\nexports.a = (s) => s\n",

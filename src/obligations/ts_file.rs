@@ -940,10 +940,8 @@ impl Walk<'_> {
 fn only_reads(options: &ObjectExpression) -> bool {
     options.properties.iter().all(|property| match property {
         ObjectPropertyKind::ObjectProperty(p) => match static_key(&p.key).as_deref() {
-            Some("write" | "append" | "truncate" | "create" | "createNew") => {
-                matches!(&p.value, Expression::BooleanLiteral(b) if !b.value)
-            }
-            key => key.is_some(),
+            Some("read" | "mode") => true,
+            _ => matches!(&p.value, Expression::BooleanLiteral(b) if !b.value),
         },
         ObjectPropertyKind::SpreadProperty(_) => false,
     })
@@ -1177,7 +1175,7 @@ impl<'a> Visit<'a> for Walk<'_> {
     }
 
     fn visit_variable_declaration(&mut self, it: &VariableDeclaration<'a>) {
-        if self.owners.is_empty() && self.classes.is_empty() {
+        if self.owners.is_empty() && self.classes.is_empty() && !self.scopes.in_function() {
             for one in &it.declarations {
                 if let BindingPattern::BindingIdentifier(id) = &one.id
                     && !is_function_value(one.init.as_ref())
@@ -1209,7 +1207,8 @@ impl<'a> Visit<'a> for Walk<'_> {
     }
 
     fn visit_switch_statement(&mut self, it: &SwitchStatement<'a>) {
-        self.block(|w| walk::walk_switch_statement(w, it));
+        self.visit_expression(&it.discriminant);
+        self.block(|w| it.cases.iter().for_each(|case| w.visit_switch_case(case)));
     }
 
     fn visit_catch_clause(&mut self, it: &CatchClause<'a>) {

@@ -526,7 +526,8 @@ impl Search<'_> {
                 .into_iter()
                 .filter(|h| {
                     let site = self.copies.sites.get(h / 2);
-                    site.is_some_and(|s| s.outcomes().contains(&(h % 2 == 1)))
+                    !self.unsure.contains(&(h / 2))
+                        && site.is_some_and(|s| s.outcomes().contains(&(h % 2 == 1)))
                 })
                 .collect();
             let values = reach["values"]
@@ -849,6 +850,15 @@ pub(crate) fn search(opts: &RecordOptions, manifest: &Manifest, cases: &[Value])
     if opts.module.is_some() {
         return Ok(none(Some(Reach::unknown(
             "the original runs from another file (`--module`)",
+        ))));
+    }
+    if !crate::obligations::unit_sources::read(manifest)
+        .outside
+        .is_empty()
+    {
+        return Ok(none(Some(Reach::unknown(
+            "the original changes files, uses the network or starts programs, so it is not run an \
+             extra time for this",
         ))));
     }
     let _deadline = harness::Deadline::at(Instant::now() + limit);

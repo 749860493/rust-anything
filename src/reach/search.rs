@@ -563,6 +563,7 @@ mod tests {
         args.extend((0..30).map(|n| json!(n)));
         let args = Value::Array(args);
         let site = Site {
+            secret: false,
             file: "a.ts".into(),
             line: 1,
             column: 1,
