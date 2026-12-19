@@ -146,4 +146,20 @@ if (personal) {
     ).results[0].url.includes("/tr/"),
   );
 }
+
+// Exercise the local worker's request boundaries before deployment.
+if (new URL(base).hostname === '127.0.0.1') {
+  for (const [headers, body, status] of [
+    [{ Origin: 'https://unrelated.invalid' }, '{}', 403],
+    [{ 'Content-Type': 'text/plain' }, '{}', 415],
+    [{}, 'x'.repeat(16385), 413],
+  ]) {
+    const response = await fetch(base + '/mcp', { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body });
+    assert.equal(response.status, status);
+  }
+}
+
+const releaseInfo = await call('get_github_release');
+assert.ok(releaseInfo.release.checkedAt && releaseInfo.release.tag);
+assert.ok(releaseInfo.release.url.startsWith('https://github.com/erkamyaman/rust-anything/releases/'));
 console.log(base, paths.length, "pages checked,", tools.length, "tools passed");

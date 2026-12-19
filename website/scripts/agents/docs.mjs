@@ -87,6 +87,7 @@ const tools = [
     "get_site_overview",
     "Return the documentation version, locales and source links.",
   ),
+  tool("get_github_release", "Find the latest published GitHub release, its date, source and snapshot freshness."),
   tool(
     "search_docs",
     "Search titles, headings and body text. Defaults to English.",
@@ -230,6 +231,11 @@ async function call(name, args, assets) {
     };
   };
   switch (name) {
+    case "get_github_release": {
+      const key = "erkamyaman/rust-anything/releases/latest";
+      const release = (await github(key)) ?? saved[key];
+      return { repository: "https://github.com/erkamyaman/rust-anything", documentationVersion: version, release, fallback: release.fallback === true };
+    }
     case "get_site_overview":
       return {
         version,
