@@ -289,7 +289,8 @@ fn manifest_entries(root: &Path, lang: Lang) -> Vec<EntryPoint> {
             let names = c.get(1).or(c.get(2)).map_or("", |m| m.as_str());
             for name in names
                 .split([',', ' ', '\n'])
-                .map(|n| n.trim().trim_matches(['"', '\'']))
+                .map(|n| n.trim().trim_end_matches(".freeze"))
+                .map(|n| n.trim_matches(['"', '\'']))
                 .filter(|n| !n.is_empty())
             {
                 out.push(EntryPoint {
@@ -1352,6 +1353,14 @@ mod tests {
         assert_eq!(
             gem_executables(&format!("  s.bindir = \"exe\"\n{list}")),
             ["exe/demo"]
+        );
+    }
+
+    #[test]
+    fn frozen_gemspec_executables_keep_their_names() {
+        assert_eq!(
+            gem_executables("  s.executables = [\"one\".freeze, 'two'.freeze]"),
+            ["bin/one", "bin/two"]
         );
     }
 }
