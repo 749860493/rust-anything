@@ -768,8 +768,9 @@ enum Cmd {
         /// Print each check as a JSON line as soon as it is known, then a `result` line.
         #[arg(long, conflicts_with = "json")]
         json_events: bool,
-        /// Fresh inputs per function (and as many perturbed recorded ones) the held-out check
-        /// runs after `behavior` passes, from a seed taken from the clock; 0 turns it off.
+        /// Fresh inputs per function (and up to as many around constants, and as many perturbed
+        /// recorded ones) the held-out check runs after `behavior` passes, from a seed taken from
+        /// the clock; 0 turns it off.
         #[arg(long, default_value_t = rust_anything::gate::HELD_OUT_CASES, value_name = "N")]
         held_out_cases: usize,
         /// Draw the held-out inputs from this seed, to replay a failing run (printed with it).

@@ -2368,6 +2368,8 @@ pub struct HeldOutCounts {
     #[serde(default)]
     pub nondeterministic: usize,
     #[serde(default)]
+    pub unanswered: usize,
+    #[serde(default)]
     pub asked_again: usize,
     #[serde(default)]
     pub changed: usize,
@@ -3659,6 +3661,7 @@ fn held_out_check(
         ill_typed: outcome.ill_typed,
         boundary: outcome.boundary,
         nondeterministic: outcome.nondeterministic,
+        unanswered: outcome.unanswered,
         asked_again: outcome.asked_again,
         changed: outcome.changed + outcome.varies,
     });
@@ -3694,6 +3697,23 @@ fn held_out_check(
     } else {
         left_out
     };
+    let no_answer = (outcome.unanswered > 0).then(|| {
+        format!(
+            "the original gave no answer to {} (too slow, or it ended)",
+            crate::report::count(outcome.unanswered, "new input")
+        )
+    });
+    let left_out = no_answer.iter().fold(left_out, |text, why| {
+        format!("{text}; {why}, so the port was not compared there")
+    });
+    let no_answer = no_answer.map(|why| {
+        Claim::not_run(
+            "held-out-not-compared",
+            Against::Original,
+            "new inputs without an answer",
+            why,
+        )
+    });
     let original = crate::fuzz::original_problems(&outcome);
     if total == 0 && original.is_empty() {
         let reason = "nothing new to try";
@@ -3754,7 +3774,8 @@ fn held_out_check(
                     p.scope,
                     p.reason.clone(),
                 )
-            }));
+            }))
+            .chain(no_answer);
         return Check::new(
             name,
             false,
@@ -3786,7 +3807,9 @@ fn held_out_check(
                 outcome.seed
             )
         };
-        return Check::new(name, true, detail).with_claim(claim);
+        return Check::new(name, true, detail)
+            .with_claim(claim)
+            .with_claims(no_answer);
     }
     let show = |m: &serde_json::Value| {
         let args = m["args"]

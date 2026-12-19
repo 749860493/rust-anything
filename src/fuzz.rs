@@ -1626,6 +1626,7 @@ pub struct HeldOutOutcome {
     pub constants: Boundary,
     pub domains: Vec<CompleteDomain>,
     pub nondeterministic: usize,
+    pub unanswered: usize,
     pub asked_again: usize,
     pub changed: usize,
     pub varies: usize,
@@ -2109,6 +2110,9 @@ pub(crate) fn held_out_reviewed(
     }
     outcome.asked_again = sample.len();
     outcome.nondeterministic = round.nondeterministic;
+    outcome.unanswered = cases
+        .len()
+        .saturating_sub(lines(&round.ran).count() + round.nondeterministic);
     let mut again = Given::of(&round.again, manifest.language);
     if sample.iter().any(|&i| {
         let (input, line) = &asked[i];

@@ -320,6 +320,55 @@ fn a_port_that_loops_on_an_unseen_input_fails_the_check_instead_of_hanging_gate(
     std::fs::remove_dir_all(&repo).unwrap();
 }
 
+#[test]
+fn new_inputs_the_original_never_answers_are_counted_and_not_called_tried() {
+    if !common::have("node") {
+        return;
+    }
+    let (repo, dir) = recorded_from(
+        "held-out-no-answer",
+        "export function twice(n: number): number {\n  while (n === 7 * 11) {}\n  return n * 2\n}\n",
+        "pub fn twice(n: f64) -> Result<f64, String> {\n    if n == 77.0 {\n        return Ok(0.0);\n    }\n    Ok(n * 2.0)\n}\n",
+        20,
+    );
+    let before = std::fs::read(dir.join(harness::CASES)).unwrap();
+    let out = common::cli()
+        .args(["gate", "--json", "--held-out-seed", &SEED.to_string()])
+        .arg(&dir)
+        .env("RUST_ANYTHING_CASE_TIMEOUT", "1")
+        .output()
+        .unwrap();
+    let result: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)));
+    let held_out = result["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "held-out")
+        .unwrap_or_else(|| panic!("{result}"));
+    assert_eq!(held_out["passed"], true, "{held_out}");
+    assert_eq!(result["held_out"]["unanswered"], 1, "{result}");
+    let why = "the original gave no answer to 1 new input";
+    assert!(
+        held_out["detail"].as_str().unwrap().contains(why),
+        "{held_out}"
+    );
+    assert!(result["say"].as_str().unwrap().contains(why), "{result}");
+    let claim = result["claims"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "held-out-not-compared")
+        .unwrap_or_else(|| panic!("{result}"));
+    assert_eq!(
+        (&claim["outcome"], &claim["level"]),
+        (&"not_run".into(), &"unknown".into()),
+        "{claim}"
+    );
+    assert_eq!(std::fs::read(dir.join(harness::CASES)).unwrap(), before);
+    std::fs::remove_dir_all(&repo).unwrap();
+}
+
 /// A Python caller may pass ints to `float` parameters, and int-ness leaks into an unconverted
 /// sum, so `sum3` returns `float(...)` as a port taking `f64` does. `tag` has a keyword-only
 /// parameter, to check those cases survive the draws.
