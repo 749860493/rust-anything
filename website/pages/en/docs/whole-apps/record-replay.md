@@ -5,7 +5,7 @@ description: app record runs the whole app on its documented examples, your inpu
 
 # Record and replay
 
-`record` and `diff` prove one unit; `app record` and `app replay` prove the app, for CLIs and servers in any language: the app is a black box, run by its command.
+`record` and `diff` check one unit; `app record` and `app replay` check the app, for CLIs and servers in any language: the app is a black box, run by its command.
 
 ```sh
 rust-anything app record . -- python3 cli.py          # the command that runs the original

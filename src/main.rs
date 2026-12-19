@@ -898,7 +898,7 @@ enum Cmd {
         #[command(subcommand)]
         command: Box<AppCmd>,
     },
-    /// Serve every step as MCP tools over stdio.
+    /// Serve the porting steps as MCP tools over stdio.
     Mcp {
         /// Let the tools take `force` and the `accept_*` arguments, which go past a check. Without
         /// it they are refused and the agent is told to ask you.

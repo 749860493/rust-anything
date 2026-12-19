@@ -5,7 +5,8 @@ Port a whole CLI, server or library, unit by unit, until it is pure Rust. Back t
 ## Port a whole app
 
 The goal is a pure Rust app that behaves like the original, with the original kept as reference.
-Your agent writes the Rust; rust-anything orders the work, scaffolds it, and proves every step.
+Your agent writes the Rust; rust-anything orders the work, scaffolds it, and checks every step
+against the original.
 The [whole-app skill](../skills/rust-anything/whole-app.md) walks the agent through it, starting
 with the decisions only you can make:
 
@@ -84,8 +85,8 @@ and entry points, every external dependency (imported or declared) with its Rust
 the port order as pieces (units that import each other move together), and numbered decisions
 with a recommended answer: keep units, blocked units, dependencies with no or a partial crate.
 
-Then prove the whole program from the outside. `record` and `diff` prove one unit; `app record`
-and `app replay` prove the app, for any program, in any language (the app is a
+Then check the whole program from the outside. `record` and `diff` check one unit; `app record`
+and `app replay` check the app, for any program, in any language (the app is a
 black box):
 
 ```sh
@@ -279,7 +280,7 @@ rust-anything app lift .
 
 ### Servers
 
-The same commands prove HTTP servers. `--http` says the command starts a server; it takes its
+The same commands check HTTP servers. `--http` says the command starts a server; it takes its
 port from `PORT` or `{port}` in the command (`--port` for one that always listens on the same
 port):
 

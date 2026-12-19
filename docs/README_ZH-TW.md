@@ -262,15 +262,17 @@ rust-anything app inspect trace-01 --status 404
 | `rust-anything report <crate>` | `REPORT.md` 和一張用於 pull request 的卡片 |
 | `rust-anything contract` | 各自獨立檢查[原始錄製與建置好的橋接](how-it-works.md#check-one-boundary-in-two-jobs) |
 | `rust-anything app inspect` | 依狀態、方法和延遲篩選[離線 HTTP 追蹤紀錄](whole-apps.md#inspect-a-capture-offline) |
-| `rust-anything app shadow-replay` | 依序[重播錄製的相依呼叫](shadow-replay.md)，找出第一個不一致之處。需從原始碼建置。 |
-| `rust-anything app client-check` | 對照七份離線測試計畫[檢查用戶端行為](shadow-replay.md#check-a-client-port)。需從原始碼建置。 |
+| `rust-anything app shadow-replay` | 依序[重播錄製的相依呼叫](shadow-replay.md)，找出第一個不一致之處。 |
+| `rust-anything app client-check` | 對照七份離線測試計畫[檢查用戶端行為](shadow-replay.md#check-a-client-port)。 |
 | `rust-anything app shadow` | 在原始程式回應的同時，比對[某條 route 下每第 N 個讀取請求](whole-apps.md#shadow-live-traffic) |
 | `rust-anything app capture` | 追蹤一個本機伺服器，並可選擇儲存 HTTP 案例供重播 |
 | `rust-anything app record` / `front-door` / `wire` / `replay` / `lift` / `drift` | 移植整個 CLI 或伺服器 |
+| `rust-anything app handoff <repo> --build <binary>` | 檢查原始程式和移植版能否讀取彼此的檔案，用於上線前和回復（CLI） |
 | `rust-anything obligations <repo>` | 原始程式提供的東西，加上 `--check` 時說明還有什麼在擋住 `app lift` |
 | `rust-anything result <id>` | 讀取一個大到無法整體回傳的結果的一部分（`--detail summary` 或 `auto` 會保存它），依 JSON pointer、`--match` 與分頁 |
 | `rust-anything rules <repo> --add "<rule>"` | 你修正過的行為，之後每次移植都會保留 |
 | `rust-anything map <repo>` | 每個單元、它的 crate、案例和最近一次 diff |
+| `rust-anything drift <crate>` | 用每個已記錄的輸入重新詢問原始程式，並顯示每個改變的答案：舊的、新的，以及移植版給出哪一個 |
 | `rust-anything cases <crate>` | 依函式：案例數、拋出例外的比例、最常見的錯誤；`--stats` 加上每個參數與結果的值類型；`--minimize` 列出沒有帶來新內容的案例 |
 | `rust-anything log <repo>` | 每一次啟用或關閉，以及每個 wire、lift 和 gate 的結果，來自 `rust/audit.jsonl` |
 | `rust-anything setup` / `doctor` / `mcp` | 為代理安裝、檢查執行環境、MCP 伺服器 |

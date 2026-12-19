@@ -264,15 +264,17 @@ rust-anything app inspect trace-01 --status 404
 | `rust-anything report <crate>` | `REPORT.md` وبطاقة لطلب سحب (pull request) |
 | `rust-anything contract` | يفحص [تسجيل الأصل والجسر المبني](how-it-works.md#check-one-boundary-in-two-jobs) كلًّا على حدة |
 | `rust-anything app inspect` | يصفّي [آثار HTTP غير المتصلة](whole-apps.md#inspect-a-capture-offline) حسب الحالة والطريقة وزمن الاستجابة |
-| `rust-anything app shadow-replay` | [يعيد تشغيل استدعاءات الاعتماديات المسجّلة](shadow-replay.md) بالترتيب ويحدد أول عدم تطابق. يتطلب البناء من المصدر. |
-| `rust-anything app client-check` | [يفحص سلوك العميل](shadow-replay.md#check-a-client-port) مقابل سبع خطط اختبار غير متصلة. يتطلب البناء من المصدر. |
+| `rust-anything app shadow-replay` | [يعيد تشغيل استدعاءات الاعتماديات المسجّلة](shadow-replay.md) بالترتيب ويحدد أول عدم تطابق. |
+| `rust-anything app client-check` | [يفحص سلوك العميل](shadow-replay.md#check-a-client-port) مقابل سبع خطط اختبار غير متصلة. |
 | `rust-anything app shadow` | يقارن [كل طلب قراءة رقم N ضمن مسار واحد](whole-apps.md#shadow-live-traffic) بينما يجيب الأصل |
 | `rust-anything app capture` | يتتبّع خادمًا محليًا واحدًا ويحفظ اختياريًا حالات HTTP من أجل replay |
 | `rust-anything app record` / `front-door` / `wire` / `replay` / `lift` / `drift` | ينقل أداة CLI أو خادمًا بالكامل |
+| `rust-anything app handoff <repo> --build <binary>` | يتحقق من أن الأصل والنقل يقرأ كلٌّ منهما ملفات الآخر، قبل الإطلاق وعند التراجع (أدوات CLI) |
 | `rust-anything obligations <repo>` | يسرد ما يقدّمه الأصل، ومع `--check` ما الذي لا يزال يمنع `app lift` |
 | `rust-anything result <id>` | يقرأ جزءًا من نتيجة أكبر من أن تُعطى كاملة (يحفظها `--detail summary` أو `auto`)، بمؤشر JSON و`--match` وبالصفحات |
 | `rust-anything rules <repo> --add "<rule>"` | سلوك صحّحته، تحتفظ به كل عملية نقل لاحقة |
 | `rust-anything map <repo>` | كل وحدة، وحزمتها crate، وحالاتها، وآخر diff |
+| `rust-anything drift <crate>` | يسأل الأصل عن كل مدخل مسجَّل من جديد ويعرض كل إجابة تغيّرت: القديمة والجديدة وأيّهما يعطيها النقل |
 | `rust-anything cases <crate>` | لكل دالة: الحالات، ونسبة ما رمى خطأ، وأكثر الأخطاء تكرارًا؛ يضيف `--stats` أنواع القيم لكل وسيط ونتيجة؛ ويسرد `--minimize` الحالات التي لا تضيف شيئًا جديدًا |
 | `rust-anything log <repo>` | كل تفعيل أو إيقاف، وكل نتيجة لـ wire وlift وgate، من `rust/audit.jsonl` |
 | `rust-anything setup` / `doctor` / `mcp` | التثبيت للوكلاء، وفحص بيئات التشغيل، وخادم MCP |

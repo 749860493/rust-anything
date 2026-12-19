@@ -262,15 +262,17 @@ Gaps-ஐக் கண்டுபிடிக்கவும் propose பண�
 | `rust-anything report <crate>` | `REPORT.md` மற்றும் pull request-க்கான ஒரு card |
 | `rust-anything contract` | [Original recording-ஐயும் build ஆன bridge-ஐயும்](how-it-works.md#check-one-boundary-in-two-jobs) தனித்தனியா check பண்ணும் |
 | `rust-anything app inspect` | [Offline HTTP traces](whole-apps.md#inspect-a-capture-offline)-ஐ status, method, latency படி filter பண்ணும் |
-| `rust-anything app shadow-replay` | [Record ஆன dependency calls-ஐ வரிசையா replay பண்ணி](shadow-replay.md) முதல் mismatch-ஐக் கண்டுபிடிக்கும். Source build மட்டும். |
-| `rust-anything app client-check` | ஏழு offline test plans-க்கு எதிரா [client behavior-ஐ check பண்ணும்](shadow-replay.md#check-a-client-port). Source build மட்டும். |
+| `rust-anything app shadow-replay` | [Record ஆன dependency calls-ஐ வரிசையா replay பண்ணி](shadow-replay.md) முதல் mismatch-ஐக் கண்டுபிடிக்கும். |
+| `rust-anything app client-check` | ஏழு offline test plans-க்கு எதிரா [client behavior-ஐ check பண்ணும்](shadow-replay.md#check-a-client-port). |
 | `rust-anything app shadow` | Original பதில் சொல்லும்போதே [ஒரு route-ல ஒவ்வொரு Nth read request-ஐயும்](whole-apps.md#shadow-live-traffic) ஒப்பிடும் |
 | `rust-anything app capture` | ஒரு local server-ஐ trace பண்ணி, வேணும்னா replay-க்கு HTTP cases-ஐ save பண்ணும் |
 | `rust-anything app record` / `front-door` / `wire` / `replay` / `lift` / `drift` | ஒரு முழு CLI இல்ல server-ஐ port பண்ணும் |
+| `rust-anything app handoff <repo> --build <binary>` | Original-உம் port-உம் ஒன்னோட files-ஐ இன்னொன்னு படிக்க முடியுதான்னு check பண்ணும், rollout-க்கு முன்னாடியும் rollback-க்கும் (CLI) |
 | `rust-anything obligations <repo>` | original என்னென்ன கொடுக்குது, `--check` கூட இன்னும் `app lift`-ஐ எது block பண்ணுது |
 | `rust-anything result <id>` | முழுதாகத் தர முடியாத அளவு பெரிய முடிவின் ஒரு பகுதியைப் படிக்கிறது (`--detail summary` அல்லது `auto` அதை வைத்திருக்கும்), JSON pointer, `--match` மற்றும் பக்கங்களாக |
 | `rust-anything rules <repo> --add "<rule>"` | நீங்க திருத்துன behavior, அப்புறம் வர்ற எல்லா ports-லயும் இருக்கும் |
 | `rust-anything map <repo>` | ஒவ்வொரு unit, அதோட crate, cases மற்றும் கடைசி diff |
+| `rust-anything drift <crate>` | Record பண்ண ஒவ்வொரு input-ஐயும் original-கிட்ட திரும்பக் கேட்டு, மாறின ஒவ்வொரு பதிலையும் காட்டும்: பழசு, புதுசு, port எதைத் தருது |
 | `rust-anything cases <crate>` | ஒவ்வொரு function-க்கும்: cases, error எறிந்தவற்றின் பங்கு, அதிகம் வந்த errors; `--stats` ஒவ்வொரு argument மற்றும் முடிவுக்கும் மதிப்பு வகைகளைச் சேர்க்கும்; `--minimize` புதிதாக எதையும் சேர்க்காத cases-ஐப் பட்டியலிடும் |
 | `rust-anything log <repo>` | `rust/audit.jsonl`-ல இருந்து ஒவ்வொரு on/off, wire, lift மற்றும் gate result |
 | `rust-anything setup` / `doctor` / `mcp` | Agents-க்கு install, runtimes check, MCP server |

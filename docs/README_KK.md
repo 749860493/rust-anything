@@ -262,15 +262,17 @@ CLI немесе сервер үшін `app record` нақты өзара әре
 | `rust-anything report <crate>` | `REPORT.md` және pull request үшін карта |
 | `rust-anything contract` | [Түпнұсқа жазба мен құрастырылған көпірді](how-it-works.md#check-one-boundary-in-two-jobs) бір-бірінен тәуелсіз тексереді |
 | `rust-anything app inspect` | [Офлайн HTTP іздерін](whole-apps.md#inspect-a-capture-offline) күй, әдіс және кідіріс бойынша сүзеді |
-| `rust-anything app shadow-replay` | [Жазылған тәуелділік шақыруларын ретімен қайта ойнатып](shadow-replay.md), бірінші сәйкессіздікті табады. Тек бастапқы кодтан құрастырғанда. |
-| `rust-anything app client-check` | [Клиент мінез-құлқын](shadow-replay.md#check-a-client-port) жеті офлайн тест жоспарымен тексереді. Тек бастапқы кодтан құрастырғанда. |
+| `rust-anything app shadow-replay` | [Жазылған тәуелділік шақыруларын ретімен қайта ойнатып](shadow-replay.md), бірінші сәйкессіздікті табады. |
+| `rust-anything app client-check` | [Клиент мінез-құлқын](shadow-replay.md#check-a-client-port) жеті офлайн тест жоспарымен тексереді. |
 | `rust-anything app shadow` | Түпнұсқа жауап беріп тұрғанда [бір маршруттағы әр N-ші оқу сұрауын](whole-apps.md#shadow-live-traffic) салыстырады |
 | `rust-anything app capture` | Бір жергілікті серверді бақылап, қаласаңыз қайта ойнату үшін HTTP жағдайларын сақтайды |
 | `rust-anything app record` / `front-door` / `wire` / `replay` / `lift` / `drift` | Тұтас CLI-ды немесе серверді порттайды |
+| `rust-anything app handoff <repo> --build <binary>` | Түпнұсқа мен порттың бір-бірінің файлдарын оқи алатынын тексереді, іске қосар алдында және кері қайту үшін (CLI) |
 | `rust-anything obligations <repo>` | Түпнұсқаның ұсынатыны, `--check` арқылы `app lift` алдында әлі не кедергі болып тұрғаны |
 | `rust-anything result <id>` | Толық беруге тым үлкен нәтиженің бір бөлігін оқиды (`--detail summary` не `auto` оны сақтайды): JSON pointer, `--match` және беттер арқылы |
 | `rust-anything rules <repo> --add "<rule>"` | Сіз түзеткен мінез-құлық, кейінгі әр порт сақтайды |
 | `rust-anything map <repo>` | Әр бірлік, оның crate-і, жағдайлары және соңғы diff |
+| `rust-anything drift <crate>` | Жазылған әр кірісті түпнұсқадан қайта сұрап, өзгерген әр жауапты көрсетеді: ескісі, жаңасы және порт қайсысын беретіні |
 | `rust-anything cases <crate>` | Әр функция бойынша: жағдайлар, қате лақтырғандардың үлесі, жиі кездесетін қателер; `--stats` әр аргумент пен нәтиже бойынша мән түрлерін қосады; `--minimize` жаңа ештеңе қоспайтын жағдайларды тізеді |
 | `rust-anything log <repo>` | Әр қосу немесе өшіру, әр wire, lift және gate нәтижесі, `rust/audit.jsonl` ішінен |
 | `rust-anything setup` / `doctor` / `mcp` | Агенттерге орнату, орындау орталарын тексеру, MCP сервері |

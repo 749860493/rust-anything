@@ -264,15 +264,17 @@ rust-anything app inspect trace-01 --status 404
 | `rust-anything report <crate>` | `REPORT.md` ۋە pull request ئۈچۈن كارتا |
 | `rust-anything contract` | [ئەسلىي خاتىرە ۋە قۇرۇلغان كۆۋرۈكنى](how-it-works.md#check-one-boundary-in-two-jobs) ئايرىم-ئايرىم تەكشۈرىدۇ |
 | `rust-anything app inspect` | [تورسىز HTTP ئىزلىرىنى](whole-apps.md#inspect-a-capture-offline) ھالەت، ئۇسۇل ۋە كېچىكىش بويىچە سۈزىدۇ |
-| `rust-anything app shadow-replay` | [خاتىرىلەنگەن بېقىنىش چاقىرىشلىرىنى](shadow-replay.md) تەرتىپ بويىچە قايتا ئىجرا قىلىپ، بىرىنچى ماس كەلمەسلىكنى تاپىدۇ. مەنبەدىن قۇرۇش كېرەك. |
-| `rust-anything app client-check` | [خېرىدار ھەرىكىتىنى](shadow-replay.md#check-a-client-port) يەتتە تورسىز سىناق پىلانىغا سېلىشتۇرۇپ تەكشۈرىدۇ. مەنبەدىن قۇرۇش كېرەك. |
+| `rust-anything app shadow-replay` | [خاتىرىلەنگەن بېقىنىش چاقىرىشلىرىنى](shadow-replay.md) تەرتىپ بويىچە قايتا ئىجرا قىلىپ، بىرىنچى ماس كەلمەسلىكنى تاپىدۇ. |
+| `rust-anything app client-check` | [خېرىدار ھەرىكىتىنى](shadow-replay.md#check-a-client-port) يەتتە تورسىز سىناق پىلانىغا سېلىشتۇرۇپ تەكشۈرىدۇ. |
 | `rust-anything app shadow` | ئەسلىي پروگرامما جاۋاب بېرىۋاتقاندا [بىر route ئاستىدىكى ھەر N-ئوقۇش تەلىپىنى](whole-apps.md#shadow-live-traffic) سېلىشتۇرىدۇ |
 | `rust-anything app capture` | بىر يەرلىك مۇلازىمېتىرنى ئىز قوغلايدۇ ۋە خالىسا قايتا ئىجرا ئۈچۈن HTTP ئەھۋاللىرىنى ساقلايدۇ |
 | `rust-anything app record` / `front-door` / `wire` / `replay` / `lift` / `drift` | پۈتۈن بىر CLI ياكى مۇلازىمېتىرنى كۆچۈرىدۇ |
+| `rust-anything app handoff <repo> --build <binary>` | ئەسلى بىلەن كۆچۈرۈلمىنىڭ بىر-بىرىنىڭ ھۆججەتلىرىنى ئوقۇيالايدىغانلىقىنى تەكشۈرىدۇ، ئىشقا كىرىشتۈرۈشتىن بۇرۇن ۋە قايتۇرۇش ئۈچۈن (CLI) |
 | `rust-anything obligations <repo>` | ئەسلىي پروگرامما تەمىنلىگەن نەرسىلەر، `--check` بىلەن `app lift` نى يەنە نېمىنىڭ توسۇۋاتقانلىقى |
 | `rust-anything result <id>` | پۈتۈن بېرىشكە بەك چوڭ نەتىجىنىڭ بىر قىسمىنى ئوقۇيدۇ (`--detail summary` ياكى `auto` ئۇنى ساقلايدۇ)، JSON pointer، `--match` ۋە بەتلەر بىلەن |
 | `rust-anything rules <repo> --add "<rule>"` | سىز تۈزەتكەن ھەرىكەت، كېيىنكى ھەر بىر كۆچۈرمىدە ساقلىنىدۇ |
 | `rust-anything map <repo>` | ھەر بىر بىرلىك، ئۇنىڭ crate ى، ئەھۋاللىرى ۋە ئاخىرقى diff |
+| `rust-anything drift <crate>` | خاتىرىلەنگەن ھەر بىر كىرگۈزۈشنى ئەسلىدىن قايتا سوراپ، ئۆزگەرگەن ھەر بىر جاۋابنى كۆرسىتىدۇ: كونىسى، يېڭىسى ۋە كۆچۈرۈلمىنىڭ قايسىسىنى بېرىدىغانلىقى |
 | `rust-anything cases <crate>` | ھەر بىر فۇنكسىيە بويىچە: ئەھۋاللار، خاتالىق تاشلىغانلارنىڭ نىسبىتى، ئەڭ كۆپ خاتالىقلار؛ `--stats` ھەر بىر پارامېتىر ۋە نەتىجىنىڭ قىممەت تۈرلىرىنى قوشىدۇ؛ `--minimize` يېڭى نەرسە قوشمايدىغان ئەھۋاللارنى تىزىدۇ |
 | `rust-anything log <repo>` | ھەر بىر قوزغىتىش ياكى تاقاش، ھەر بىر wire، lift ۋە gate نەتىجىسى، `rust/audit.jsonl` دىن |
 | `rust-anything setup` / `doctor` / `mcp` | ۋاكالەتچىلەر ئۈچۈن ئورنىتىش، ئىجرا مۇھىتىنى تەكشۈرۈش، MCP مۇلازىمېتىرى |

@@ -262,15 +262,17 @@ rust-anything app inspect trace-01 --status 404
 | `rust-anything report <crate>` | `REPORT.md` और pull request के लिए एक कार्ड |
 | `rust-anything contract` | [मूल की रिकॉर्डिंग और बने हुए ब्रिज](how-it-works.md#check-one-boundary-in-two-jobs) को अलग-अलग जाँचता है |
 | `rust-anything app inspect` | [ऑफ़लाइन HTTP trace](whole-apps.md#inspect-a-capture-offline) को स्टेटस, मेथड और लेटेंसी से फ़िल्टर करता है |
-| `rust-anything app shadow-replay` | [रिकॉर्ड की गई dependency कॉल](shadow-replay.md) क्रम से फिर चलाता है और पहला मेल न खाने वाला बिंदु ढूँढता है। सोर्स बिल्ड। |
-| `rust-anything app client-check` | सात ऑफ़लाइन टेस्ट योजनाओं के सामने [क्लाइंट का व्यवहार जाँचता है](shadow-replay.md#check-a-client-port)। सोर्स बिल्ड। |
+| `rust-anything app shadow-replay` | [रिकॉर्ड की गई dependency कॉल](shadow-replay.md) क्रम से फिर चलाता है और पहला मेल न खाने वाला बिंदु ढूँढता है। |
+| `rust-anything app client-check` | सात ऑफ़लाइन टेस्ट योजनाओं के सामने [क्लाइंट का व्यवहार जाँचता है](shadow-replay.md#check-a-client-port)। |
 | `rust-anything app shadow` | मूल के जवाब देते समय [एक route के हर N-वें read रिक्वेस्ट](whole-apps.md#shadow-live-traffic) की तुलना करता है |
 | `rust-anything app capture` | एक लोकल सर्वर को trace करता है और चाहें तो replay के लिए HTTP केस सेव करता है |
 | `rust-anything app record` / `front-door` / `wire` / `replay` / `lift` / `drift` | पूरी CLI या सर्वर पोर्ट करता है |
+| `rust-anything app handoff <repo> --build <binary>` | जाँचता है कि ओरिजिनल और पोर्ट एक-दूसरे की फ़ाइलें पढ़ सकते हैं, रोलआउट से पहले और रोलबैक के लिए (CLI) |
 | `rust-anything obligations <repo>` | मूल कोड क्या-क्या देता है, और `--check` के साथ `app lift` को अब भी क्या रोक रहा है |
 | `rust-anything result <id>` | इतने बड़े नतीजे का हिस्सा पढ़ता है जो पूरा नहीं दिया जा सकता (`--detail summary` या `auto` उसे रखता है), JSON pointer, `--match` और पेजों से |
 | `rust-anything rules <repo> --add "<rule>"` | आपका सुधारा हुआ व्यवहार, बाद के हर पोर्ट में रखा जाता है |
 | `rust-anything map <repo>` | हर यूनिट, उसका crate, केस और आख़िरी diff |
+| `rust-anything drift <crate>` | ओरिजिनल से हर रिकॉर्ड किया गया इनपुट दोबारा पूछता है और हर बदला हुआ जवाब दिखाता है: पुराना, नया और पोर्ट कौन सा देता है |
 | `rust-anything cases <crate>` | हर फ़ंक्शन के लिए: केस, कितने केसों ने त्रुटि फेंकी, सबसे आम त्रुटियाँ; `--stats` हर आर्ग्युमेंट और परिणाम के मान-प्रकार जोड़ता है; `--minimize` उन केसों की सूची देता है जो कुछ नया नहीं जोड़ते |
 | `rust-anything log <repo>` | हर चालू या बंद करना, हर wire, lift और gate नतीजा, `rust/audit.jsonl` से |
 | `rust-anything setup` / `doctor` / `mcp` | एजेंटों के लिए इंस्टॉल, रनटाइम जाँच, MCP सर्वर |

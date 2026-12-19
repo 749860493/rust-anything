@@ -264,15 +264,17 @@ rust-anything app inspect trace-01 --status 404
 | `rust-anything report <crate>` | `REPORT.md` و یک کارت برای pull request |
 | `rust-anything contract` | [ضبط نسخهٔ اصلی و پل ساخته‌شده](how-it-works.md#check-one-boundary-in-two-jobs) را جداگانه بررسی می‌کند |
 | `rust-anything app inspect` | [traceهای HTTP آفلاین](whole-apps.md#inspect-a-capture-offline) را بر اساس وضعیت، متد و تأخیر فیلتر می‌کند |
-| `rust-anything app shadow-replay` | [فراخوانی‌های ضبط‌شدهٔ وابستگی‌ها را](shadow-replay.md) به ترتیب دوباره اجرا می‌کند و اولین عدم تطابق را پیدا می‌کند. نیازمند build از سورس. |
-| `rust-anything app client-check` | [رفتار کلاینت را](shadow-replay.md#check-a-client-port) در برابر هفت طرح تست آفلاین بررسی می‌کند. نیازمند build از سورس. |
+| `rust-anything app shadow-replay` | [فراخوانی‌های ضبط‌شدهٔ وابستگی‌ها را](shadow-replay.md) به ترتیب دوباره اجرا می‌کند و اولین عدم تطابق را پیدا می‌کند. |
+| `rust-anything app client-check` | [رفتار کلاینت را](shadow-replay.md#check-a-client-port) در برابر هفت طرح تست آفلاین بررسی می‌کند. |
 | `rust-anything app shadow` | [هر N-امین درخواست خواندن زیر یک route](whole-apps.md#shadow-live-traffic) را مقایسه می‌کند در حالی که نسخهٔ اصلی پاسخ می‌دهد |
 | `rust-anything app capture` | یک سرور محلی را trace می‌کند و در صورت نیاز موردهای HTTP را برای replay ذخیره می‌کند |
 | `rust-anything app record` / `front-door` / `wire` / `replay` / `lift` / `drift` | پورت یک CLI یا سرور کامل |
+| `rust-anything app handoff <repo> --build <binary>` | بررسی می‌کند که نسخهٔ اصلی و پورت فایل‌های یکدیگر را می‌خوانند، پیش از انتشار و برای بازگشت (CLI) |
 | `rust-anything obligations <repo>` | آنچه نسخهٔ اصلی ارائه می‌دهد، و با `--check` آنچه هنوز جلوی `app lift` را می‌گیرد |
 | `rust-anything result <id>` | بخشی از نتیجه‌ای را می‌خواند که بزرگ‌تر از آن است که کامل داده شود (`--detail summary` یا `auto` آن را نگه می‌دارد)، با JSON pointer، `--match` و صفحه‌ها |
 | `rust-anything rules <repo> --add "<rule>"` | رفتاری که اصلاح کرده‌اید، در همهٔ پورت‌های بعدی حفظ می‌شود |
 | `rust-anything map <repo>` | هر واحد، crate آن، موردها و آخرین diff |
+| `rust-anything drift <crate>` | هر ورودی ضبط‌شده را دوباره از نسخهٔ اصلی می‌پرسد و هر پاسخ تغییرکرده را نشان می‌دهد: قدیم، جدید و اینکه پورت کدام را می‌دهد |
 | `rust-anything cases <crate>` | برای هر تابع: موردها، سهم موردهایی که خطا پرتاب کردند، خطاهای پرتکرار؛ `--stats` نوع مقدارها را برای هر آرگومان و نتیجه اضافه می‌کند؛ `--minimize` موردهایی را فهرست می‌کند که چیز تازه‌ای اضافه نمی‌کنند |
 | `rust-anything log <repo>` | هر روشن یا خاموش کردن، و هر نتیجهٔ wire، lift و gate، از `rust/audit.jsonl` |
 | `rust-anything setup` / `doctor` / `mcp` | نصب برای ایجنت‌ها، بررسی محیط‌های اجرا، سرور MCP |
