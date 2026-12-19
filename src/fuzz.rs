@@ -207,8 +207,6 @@ impl RestorePoint {
         self.put_back()
     }
 
-    /// Put the files back and keep the guard: the port runs after this, so it cannot read the
-    /// original's answers to the new inputs from them.
     fn rewind(&self) -> Result<()> {
         for (path, saved) in &self.files {
             match saved {

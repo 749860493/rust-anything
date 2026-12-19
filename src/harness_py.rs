@@ -403,7 +403,7 @@ pub(crate) fn diff_from(
     let (dir, name) = package(crate_dir, manifest);
     let out = crate::harness::fresh_result(crate_dir, "diff")?;
     let input = crate::harness::driver_input(
-        &serde_json::json!({
+        serde_json::json!({
             "out_path": crate::harness::utf8(&out)?,
             "package_dir": crate::harness::utf8(&dir)?,
             "name": name,
@@ -1402,7 +1402,8 @@ def same_effects(expected, actual, before, now, sort):
 def read_input():
     # Read the whole input before loading the port, including module initialization.
     settings = json.loads(sys.stdin.buffer.readline())
-    return {**settings, "recorded": sys.stdin.buffer.read().decode("utf-8").split("\n")}
+    recorded = sys.stdin.buffer.read(settings.pop("size"))
+    return {**settings, "recorded": recorded.decode("utf-8").split("\n")}
 
 
 def diff(recorded, out_path, package_dir, name, key_order, sources=(), error_text="classes"):
@@ -1568,6 +1569,29 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(text, DRIVER_PY);
         assert_eq!(left, ["driver.py"], "nothing but the driver is left");
+    }
+
+    #[test]
+    fn the_diff_driver_does_not_wait_for_the_end_of_its_input() {
+        if !crate::harness::test_support::runs("python3") {
+            return;
+        }
+        let dir = crate::app::temp_dir("open-input-python").unwrap();
+        let (driver, out) = (driver(&dir).unwrap(), dir.join("out.json"));
+        let input = crate::harness::driver_input(
+            serde_json::json!({"out_path": out, "package_dir": dir, "name": "json",
+                "key_order": "keep", "sources": [], "error_text": "classes"}),
+            "{\"fn\":\"dumps\",\"args\":[1],\"ok\":\"1\"}\n",
+        );
+        let ended = crate::harness::test_support::ends_with_open_input(
+            Command::new("python3").arg(&driver).arg("diff"),
+            &input,
+        );
+        let report = std::fs::read_to_string(&out);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(ended, "the driver waited for the end of its input");
+        let report: serde_json::Value = serde_json::from_str(&report.unwrap()).unwrap();
+        assert_eq!(report["total"], 1, "{report}");
     }
 
     fn manifest(crate_name: &str) -> Manifest {

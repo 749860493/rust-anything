@@ -3461,8 +3461,6 @@ fn replay(opts: &DiffOptions) -> Result<(DiffOutcome, String)> {
     })
 }
 
-/// Replays `text`, a recording that need not be the one in `cases.jsonl`, and returns the driver's
-/// result before any tolerance or `known-diffs.jsonl` entry is applied.
 pub fn diff_text(opts: &DiffOptions, manifest: &Manifest, text: &str) -> Result<DiffOutcome> {
     diff_text_within(opts, manifest, text, None)
 }
@@ -3512,7 +3510,6 @@ fn check_replayable(opts: &DiffOptions, manifest: &Manifest) -> Result<()> {
     Ok(())
 }
 
-/// [`with_recording_text`] for a driver that takes its cases from a file.
 pub(crate) fn with_recording(
     crate_dir: &Path,
     run: impl FnOnce(PathBuf) -> Result<DiffOutcome>,
@@ -3642,7 +3639,7 @@ fn run_diff_driver(
     )?;
     let out = fresh_result(opts.crate_dir, "diff")?;
     let input = driver_input(
-        &json!({
+        json!({
             "module": utf8(&module)?,
             "out_path": utf8(&out)?,
             "key_order": if ignores_key_order(opts) { "sort" } else { "keep" },
@@ -3673,9 +3670,8 @@ fn run_diff_driver(
     read_driver_result(opts.crate_dir, &out, "node", output)
 }
 
-/// What the Node and Python drivers read from stdin before they load the port: a line of settings,
-/// then the recording. The port shares their process, and arguments are readable from there.
-pub(crate) fn driver_input(settings: &Value, text: &str) -> Vec<u8> {
+pub(crate) fn driver_input(mut settings: Value, text: &str) -> Vec<u8> {
+    settings["size"] = json!(text.len());
     format!("{settings}\n{text}").into_bytes()
 }
 
@@ -6350,23 +6346,27 @@ import { openSync, readSync, writeFileSync, writeSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
 const readInput = () => {
-  const chunks = []
-  const chunk = Buffer.alloc(1 << 16)
-  for (;;) {
-    let size
-    try {
-      size = readSync(0, chunk)
+  const fill = (buffer) => {
+    for (let filled = 0; filled < buffer.length;) {
+      let size
+      try {
+        size = readSync(0, buffer, filled, buffer.length - filled)
+      }
+      catch (error) {
+        if (error.code === 'EAGAIN') continue
+        if (error.code !== 'EOF') throw error
+        size = 0
+      }
+      if (size === 0) throw new Error('the input of the diff driver was cut short')
+      filled += size
     }
-    catch (error) {
-      if (error.code === 'EAGAIN') continue
-      if (error.code === 'EOF') break
-      throw error
-    }
-    if (size === 0) break
-    chunks.push(Buffer.from(chunk.subarray(0, size)))
+    return buffer
   }
-  const [settings, ...lines] = Buffer.concat(chunks).toString('utf8').split('\n')
-  return { ...JSON.parse(settings), cases: lines.filter(l => l.trim()).map(l => JSON.parse(l)) }
+  const line = []
+  for (const byte = Buffer.alloc(1); fill(byte)[0] !== 10;) line.push(byte[0])
+  const settings = JSON.parse(Buffer.from(line).toString('utf8'))
+  const lines = fill(Buffer.alloc(settings.size)).toString('utf8').split('\n')
+  return { ...settings, cases: lines.filter(l => l.trim()).map(l => JSON.parse(l)) }
 }
 // Consume the checked input before any port initialization runs.
 const { module: modulePath, out_path: outPath, key_order: keyOrder, error_text: errorText, cases } = readInput()
@@ -6476,6 +6476,36 @@ writeFileSync(outPath, JSON.stringify(summary, null, 2))
 "#;
 
 #[cfg(test)]
+pub(crate) mod test_support {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    pub(crate) fn runs(program: &str) -> bool {
+        Command::new(program)
+            .arg("--version")
+            .output()
+            .is_ok_and(|out| out.status.success())
+    }
+
+    pub(crate) fn ends_with_open_input(cmd: &mut Command, input: &[u8]) -> bool {
+        use std::io::Write as _;
+        let mut child = cmd.stdin(Stdio::piped()).spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input).unwrap();
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(30) {
+            if child.try_wait().unwrap().is_some() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
+        false
+    }
+}
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn all_replayed_requires_every_case_without_exceptions() {
@@ -6498,6 +6528,41 @@ mod tests {
             why: "not run".into(),
         });
         assert!(!d.all_replayed());
+    }
+
+    #[test]
+    fn the_diff_driver_does_not_wait_for_the_end_of_its_input() {
+        if !crate::harness::test_support::runs("node") {
+            return;
+        }
+        let dir = crate::app::temp_dir("open-input-node").unwrap();
+        let (script, port, out) = (
+            dir.join("diff.mjs"),
+            dir.join("port.cjs"),
+            dir.join("out.json"),
+        );
+        let driver = [
+            super::CODEC_JS,
+            super::ERROR_JS,
+            super::POST_JS,
+            crate::pin::PIN_JS,
+            super::DIFF_JS,
+        ];
+        std::fs::write(&script, driver.join("\n")).unwrap();
+        std::fs::write(&port, "exports.same = (x) => x").unwrap();
+        let input = super::driver_input(
+            json!({"module": port, "out_path": out, "key_order": "keep", "error_text": "classes"}),
+            "{\"fn\":\"same\",\"args\":[\"\u{e9}\"],\"ok\":\"\u{e9}\"}\n",
+        );
+        let ended = crate::harness::test_support::ends_with_open_input(
+            std::process::Command::new("node").arg(&script),
+            &input,
+        );
+        let report = std::fs::read_to_string(&out);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(ended, "the driver waited for the end of its input");
+        let report: serde_json::Value = serde_json::from_str(&report.unwrap()).unwrap();
+        assert_eq!(report["passed"], 1, "{report}");
     }
 
     /// The watchdog stops timing at the line the driver writes after its last case; a driver that
