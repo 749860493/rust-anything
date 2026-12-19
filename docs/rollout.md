@@ -33,7 +33,7 @@ A traffic move that cannot be withdrawn in seconds is a risk on its own. With Ru
 
 These switches change which code answers. They do not undo data.
 
-## What a rollback does not cover: data
+## Data a rollback does not cover
 
 Files, database rows, caches and queued messages the port has already written stay as the port
 wrote them. After a switch back, the original reads them, and it may crash on them or read them
@@ -149,6 +149,6 @@ last rows are what Rust Anything does not stop.
 | Something the original offers that no case exercises (an export, a flag, a route, an environment variable) | `gate`'s `coverage` check for exports; `obligations --check`, which `app lift` also runs |
 | The port is slower as its callers call it | `bench`, bridge included, and `gate`'s `budgets` check against the budgets in `gate-settings.json` |
 | A move that cannot be undone | `RUST_ANYTHING_UNIT_<NAME>=original`, `disable`, `log`: the code only, not the data |
-| After a rollback, the original cannot read what the port wrote | Not checked. Try both directions by hand before a command that writes goes live ([What a rollback does not cover](#what-a-rollback-does-not-cover-data)) |
+| After a rollback, the original cannot read what the port wrote | Not checked. Try both directions by hand before a command that writes goes live ([Data a rollback does not cover](#data-a-rollback-does-not-cover)) |
 | A hand-written version of a routine the original took from its standard library (Ruby sees no extension in `..png`) | `gate`'s `stdlib copies` check names the copy and the inputs where it usually differs (a note, or a failure with `"block_stdlib_copies": true`); a case with that input, added with `--inputs`, proves it |
 | Load, concurrency, memory and failure behavior | Not compared. Load tests, fault injection and a failover rehearsal ([Behavior beyond output](porting-guide.md#behavior-beyond-output)) |
