@@ -634,6 +634,29 @@ def standard_value(v, stack):
     return None
 
 
+def instance_fields(instance):
+    """Include inherited and private slots, preserving existing dictionary entries."""
+    try:
+        fields = dict(object.__getattribute__(instance, "__dict__"))
+    except AttributeError:
+        fields = {}
+    for klass in type(instance).__mro__:
+        own = klass.__dict__
+        slots = own.get("__slots__", ())
+        for name in (slots,) if isinstance(slots, str) else slots:
+            prefix = klass.__name__.lstrip("_")
+            if name.startswith("__") and not name.endswith("__") and prefix:
+                name = f"_{prefix}{name}"
+            slot = own.get(name)
+            if name in fields or not inspect.ismemberdescriptor(slot):
+                continue
+            try:
+                fields[name] = slot.__get__(instance, klass)
+            except AttributeError:
+                pass
+    return fields
+
+
 # Set only in the isolated native diff process. Never substitute stand-ins
 # while recording the original or calling it in a benchmark.
 NATIVE_REPLAY = False
@@ -1045,29 +1068,6 @@ def shown_args(c):
     if c.get("class"):
         return [c.get("ctor"), c.get("calls")]
     return c["args"] + [c["kwargs"]] if c.get("kwargs") else c["args"]
-
-
-def instance_fields(instance):
-    """Include inherited and private slots, preserving existing dictionary entries."""
-    try:
-        fields = dict(object.__getattribute__(instance, "__dict__"))
-    except AttributeError:
-        fields = {}
-    for klass in type(instance).__mro__:
-        own = klass.__dict__
-        slots = own.get("__slots__", ())
-        for name in (slots,) if isinstance(slots, str) else slots:
-            prefix = klass.__name__.lstrip("_")
-            if name.startswith("__") and not name.endswith("__") and prefix:
-                name = f"_{prefix}{name}"
-            slot = own.get(name)
-            if name in fields or not inspect.ismemberdescriptor(slot):
-                continue
-            try:
-                fields[name] = slot.__get__(instance, klass)
-            except AttributeError:
-                pass
-    return fields
 
 
 def fields_of(instance, ignore=()):

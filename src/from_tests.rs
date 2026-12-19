@@ -1277,16 +1277,13 @@ func rustAnythingCaptureCall(name string, ptrs ...any) {
 // HELPERS
 "#;
 
-fn python_hook() -> String {
+pub(crate) fn python_hook() -> String {
     let driver = crate::harness_py::DRIVER_PY;
-    // From the marker list `enc` reads to `dec`: the encoder and every name it uses.
+    // From the driver's first line to `dec`: the encoder, every name it uses and the modules it
+    // imports.
     let enc = driver
-        .find("MARKERS = frozenset(")
-        .and_then(|start| {
-            driver[start..]
-                .find("\ndef dec(")
-                .map(|end| &driver[start..start + end])
-        })
+        .find("\ndef dec(")
+        .map(|end| &driver[..end])
         .unwrap_or("def enc(v, stack=()):\n    return v\n");
     let tail = PY_HOOK_TAIL
         .replace("__MAX_SEEN__", &MAX_SEEN_PER_FN.to_string())
@@ -1306,8 +1303,6 @@ import math
 import os
 import sys
 import threading
-
-BIG = 2 ** 53
 "#;
 
 const PY_HOOK_TAIL: &str = r#"
@@ -1479,6 +1474,47 @@ mod tests {
     use super::*;
 
     const LIB: &str = "export function add(a: number, b: number): number {\n  return a + b\n}\n";
+
+    #[test]
+    fn the_python_hook_captures_a_dataclass_argument() {
+        let Ok(python) = crate::harness_py::python() else {
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!(
+            "rust-anything-from-tests-dataclass-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hook = dir.join("hook.py");
+        std::fs::write(&hook, python_hook()).unwrap();
+        let capture = dir.join("capture.jsonl");
+        // `enc` reaches `dataclasses.is_dataclass` for an object; the call must not be dropped.
+        let script = "import dataclasses, importlib.util, json, sys\n\
+            spec = importlib.util.spec_from_file_location('hook', sys.argv[1])\n\
+            m = importlib.util.module_from_spec(spec)\n\
+            spec.loader.exec_module(m)\n\
+            @dataclasses.dataclass\n\
+            class Point:\n    x: int\n    y: int\n\
+            def norm(p):\n    return p.x + p.y\n\
+            m._wrap('norm', norm)(Point(1, 2))\n\
+            case = json.loads(open(sys.argv[2], encoding='utf-8').readline())\n\
+            assert case['args'] == [{'$object': 'Point', 'attrs': {'x': 1, 'y': 2}}], case\n";
+        let output = Command::new(python)
+            .arg("-c")
+            .arg(script)
+            .arg(&hook)
+            .arg(&capture)
+            .env("RUST_ANYTHING_CAPTURE", &capture)
+            .env_remove("RUST_ANYTHING_CAPTURE_FUNCS")
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 
     fn unit(name: &str, source: &str) -> (PathBuf, Manifest) {
         let root = std::env::temp_dir().join(format!(

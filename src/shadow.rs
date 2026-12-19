@@ -1231,15 +1231,13 @@ fn shadow_python(
 
 /// Builds `BIG`, `enc`, `enc_str`, `standard_value` from `harness_py::DRIVER_PY` so shadow
 /// comparisons stay in sync with the Python driver, paired with the shadow-only helpers below.
+/// The slice starts at the driver's first line, so it brings the modules `enc` uses.
 fn py_helpers() -> String {
     let driver = crate::harness_py::DRIVER_PY;
-    let start = driver
-        .find("BIG = ")
-        .expect("harness_py::DRIVER_PY must define BIG");
-    let end = driver[start..]
+    let end = driver
         .find("\ndef dec(")
         .expect("harness_py::DRIVER_PY must define dec after standard_value");
-    let driver_enc = &driver[start..start + end];
+    let driver_enc = &driver[..end];
     let start = driver
         .find("def error_type(")
         .expect("harness_py::DRIVER_PY must define error_type");
@@ -1512,6 +1510,100 @@ mod tests {
         assert_eq!(
             out["stats"],
             serde_json::json!({ "calls": 2, "mismatches": 0 })
+        );
+    }
+
+    #[test]
+    fn the_sliced_python_driver_defines_every_name_it_reads() {
+        let Some(python) = python() else {
+            return;
+        };
+        // Runs a slice alone and follows each global name the roots load, through the functions
+        // the slice defines: a name neither defined nor built in fails only on the value that
+        // reaches it (an object reached `dataclasses` and `instance_fields`, #2730).
+        let check = "import builtins, dis, sys, types\n\
+                     ns = {'__name__': 'sliced', '__file__': sys.argv[1]}\n\
+                     exec(compile(open(sys.argv[1], encoding='utf-8').read(), 'sliced', 'exec'), ns)\n\
+                     missing, seen = set(), set(sys.argv[2:])\n\
+                     def walk(code):\n\
+                     \x20   for ins in dis.get_instructions(code):\n\
+                     \x20       if ins.opname not in ('LOAD_GLOBAL', 'LOAD_NAME'):\n\
+                     \x20           continue\n\
+                     \x20       name = ins.argval\n\
+                     \x20       if name not in ns:\n\
+                     \x20           if not hasattr(builtins, name):\n\
+                     \x20               missing.add(name)\n\
+                     \x20       elif isinstance(ns[name], types.FunctionType) and name not in seen:\n\
+                     \x20           seen.add(name)\n\
+                     \x20           walk(ns[name].__code__)\n\
+                     \x20   for const in code.co_consts:\n\
+                     \x20       if isinstance(const, types.CodeType):\n\
+                     \x20           walk(const)\n\
+                     for root in sys.argv[2:]:\n\
+                     \x20   walk(ns[root].__code__)\n\
+                     print(sorted(missing))\n";
+        let dir =
+            std::env::temp_dir().join(format!("rust-anything-sliced-py-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (label, text, roots) in [
+            ("shadow", super::py_helpers(), &["enc", "same"][..]),
+            (
+                "from-tests hook",
+                crate::from_tests::python_hook(),
+                &["enc"][..],
+            ),
+        ] {
+            let file = dir.join("sliced.py");
+            std::fs::write(&file, text).unwrap();
+            let out = std::process::Command::new(python)
+                .args(["-c", check])
+                .arg(&file)
+                .args(roots)
+                .env_remove("RUST_ANYTHING_CAPTURE")
+                .env_remove("RUST_ANYTHING_CAPTURE_FUNCS")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{label}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "[]", "{label}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn python_shadow_compares_an_object_result() {
+        if python().is_none() {
+            return;
+        }
+        let source = "import dataclasses\n\n\n@dataclasses.dataclass\nclass Point:\n    x: int\n    y: int\n\n\n\
+                      def right(x):\n    return Point(x, x + 1)\n\n\n\
+                      def wrong(x):\n    return Point(x, x + 1)\n";
+        let stand_in = "import dataclasses\n\n\n@dataclasses.dataclass\nclass Point:\n    x: int\n    y: int\n\n\n\
+                        def right(x):\n    return Point(x, x + 1)\n\n\n\
+                        def wrong(x):\n    return Point(x, x)\n";
+        let script = "import json, sys\n\
+                      sys.path.insert(0, sys.argv[1])\n\
+                      import orig_shadow as s\n\
+                      seen = []\n\
+                      s.on_mismatch(seen.append)\n\
+                      s.right(1)\n\
+                      s.wrong(1)\n\
+                      print(json.dumps({\"stats\": s.stats, \"seen\": seen}))\n";
+        let out = python_shadow("objects", source, stand_in, script);
+        assert_eq!(
+            out["stats"],
+            serde_json::json!({ "calls": 2, "mismatches": 1 }),
+            "{out}"
+        );
+        let seen = &out["seen"][0];
+        assert_eq!(seen["fn"], "wrong", "{out}");
+        assert_eq!(
+            seen["actual"],
+            serde_json::json!({ "ok": { "$object": "Point", "attrs": { "x": 1, "y": 1 } } }),
+            "{out}"
         );
     }
 
