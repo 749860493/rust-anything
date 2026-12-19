@@ -8,6 +8,24 @@ use rust_anything::recording;
 use std::process::Command;
 
 #[test]
+fn minimizing_away_the_last_case_preserves_the_final_newline_setting() -> anyhow::Result<()> {
+    let dir = common::Scratch::unique("ra-minimize-last");
+    let path = dir.join(rust_anything::harness::CASES);
+    let a = r#"{"fn":"f","args":[1],"ok":2}"#;
+    let b = r#"{"fn":"f","args":[0],"ok":0}"#;
+    for eol in ["\n", "\r\n"] {
+        for end in ["", eol] {
+            let kept = format!("\u{feff}{a}{eol}{b}");
+            std::fs::write(&path, format!("{kept}{eol}{a}{end}"))?;
+            let result = rust_anything::cases::minimize(&dir, true)?;
+            assert_eq!((result.kept, result.dropped[0].line), (2, 3));
+            assert_eq!(std::fs::read_to_string(&path)?, format!("{kept}{end}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn diff_replays_minimized_cases_with_their_original_bom_and_line_endings() -> anyhow::Result<()> {
     use rust_anything::cases;
     use std::fs;
@@ -53,6 +71,9 @@ fn diff_replays_minimized_cases_with_their_original_bom_and_line_endings() -> an
         let verified = recording::verify(&dir, &manifest, Default::default());
         assert!(verified.ok(), "{:?}", verified.problems);
         assert_eq!(verified.cases, 2);
+        let report = rust_anything::confidence::inspect(&dir, &[])?;
+        assert_eq!(report.recording, "verified");
+        assert!(report.coverage.is_some());
         assert_eq!(cases::read(&dir)?.len(), 2);
         assert!(!cases::minimize(&dir, true)?.written);
     }

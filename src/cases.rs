@@ -772,8 +772,8 @@ fn case_display_name(case: &Value) -> String {
 }
 
 /// `cases --minimize`: what dropping the cases that add nothing new would remove from the
-/// recording, and with `write`, the recording without them. The kept lines stay byte for byte,
-/// and `recorded-from.json` gets the new hash, so `diff` and `gate` still trust the recording.
+/// recording, and with `write`, the recording without them. Preserve each retained case's bytes,
+/// the separators between cases and whether the file ends in a newline. Update the saved hash.
 pub fn minimize(crate_dir: &Path, write: bool) -> Result<Minimized> {
     let path = crate_dir.join(CASES);
     if !path.exists() {
@@ -836,6 +836,13 @@ fn write_minimized(
         {
             if !line.trim().is_empty() && !gone.contains(&(i + 1)) {
                 out.push_str(line);
+            }
+        }
+        // If the last case was dropped, its preceding separator is now at EOF.
+        if !text.ends_with('\n') && out.ends_with('\n') {
+            out.pop();
+            if out.ends_with('\r') {
+                out.pop();
             }
         }
         let tmp = crate_dir.join(format!(".{CASES}.minimize.{}.tmp", std::process::id()));
