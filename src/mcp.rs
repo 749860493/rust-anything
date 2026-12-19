@@ -694,7 +694,10 @@ const FAILURES: &[FailureKind] = &[
     FailureKind {
         code: "stale_build",
         retryable: false,
-        matches: |t| t.contains("is older than the crate's sources"),
+        matches: |t| {
+            t.contains("is older than the crate's sources")
+                || t.contains("would not test the current port")
+        },
         next: Some("rust-anything build {path}"),
         next_for_repo: None,
     },
@@ -2457,6 +2460,7 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 held_out_seed: opt_u64(args, "held_out_seed")?,
                 accept_known_failures: opt_usize(args, "accept_known_failures")?,
                 accept_missing_baseline: opt_string(args, "accept_missing_baseline")?,
+                trust: Default::default(),
             },
         )?)?,
         "app_record" => {

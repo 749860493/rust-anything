@@ -110,6 +110,8 @@ container. While you work, and when a port you are making needs a fix in rust-an
   - `tests/fuzz.rs`: `fuzz` and `record --pin-clock`.
   - `tests/explore.rs`: `record`'s state exploration of TS and Python classes, a port that keeps
     the wrong state failing `diff`, and `explore`'s text, JSON and DOT output.
+  - `tests/guard.rs`: `gate --base` in a Git repository: a branch that deletes tests, records less
+    and narrows the domain passes plain `gate` on a fresh clone and fails against its base.
   - `tests/audit.rs`: the audit log (`rust/audit.jsonl`) that `enable`/`disable` append to, and
     what `log` and the MCP `log` tool read back from it.
   - `tests/sandbox.rs`: `record --sandbox` and `app record --sandbox` (no network, read-only
@@ -201,6 +203,7 @@ container. While you work, and when a port you are making needs a fix in rust-an
     `bridge` first).
   - `tests/error_messages.rs`: recorded exception messages and the comparison verdict.
   - `tests/go_shadow.rs`: the Go shadow wrapper running a port once per call.
+  - `tests/built_from.rs` checks that a library is bound to its sources by content, not by date.
   - `tests/confidence.rs` checks saved evidence and next-step diagnosis.
   - `tests/held_out.rs`: fresh gate inputs and ports that only match their recordings.
   - `tests/known_failures.rs`: `known-failures.txt` in `diff` and `gate`, the ratchet when a listed

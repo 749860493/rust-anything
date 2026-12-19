@@ -705,16 +705,15 @@ fn placeholders_check(dir: &Path) -> Check {
             }
         }
     }
-    Check {
-        name: "placeholders",
-        passed: found.is_empty(),
-        detail: if found.is_empty() {
+    Check::new(
+        "placeholders",
+        found.is_empty(),
+        if found.is_empty() {
             "no todo! or unimplemented!".into()
         } else {
             format!("todo! or unimplemented! at {}", found.join(", "))
         },
-        fix: None,
-    }
+    )
 }
 
 fn approved_cases_fail(failed: usize, total: usize) -> String {
@@ -789,12 +788,9 @@ pub fn check(dir: &Path, case: Option<&str>) -> Result<CheckOutcome> {
         }
         Err(e) => {
             build_fix = crate::gate::spawn_fix(&e);
-            checks.push(Check {
-                name: "build",
-                passed: false,
-                detail: tail(&format!("{e:#}"), 15),
-                fix: build_fix.clone(),
-            });
+            checks.push(
+                Check::new("build", false, tail(&format!("{e:#}"), 15)).with_fix(build_fix.clone()),
+            );
             false
         }
     };

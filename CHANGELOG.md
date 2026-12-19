@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- `diff`, `fuzz` and `gate` no longer tell a TypeScript/JavaScript or Python port where the recorded answers or the result file are, and refuse a result their own driver did not write. Before this, a port written to cheat could read the answers, or write its own passing result, and pass `gate` without computing anything. The other languages still hand the port's process a file with the answers.
+- `fuzz` and `held-out` keep the original's answers to new inputs in memory and put `cases.jsonl` back before the port starts, so a port cannot read them there.
+- A source file put in place with an older date (`mv port.rs.bak port.rs`, `cp -p`, `tar x`, a restored backup) was treated as already built, so `build`, `diff` and `gate` could test the previous library and pass. `build` now records the content hashes of the sources and of the installed library in `.rust-anything/built-from.json`, recompiles when the sources differ, and `diff`, `gate`, `fuzz` and `bench` refuse a library that does not match. **A crate built by an older release needs one `rust-anything build`.**
+- Saved `gate`, `diff` and `mutate` results carry `verifier_id`, a hash of the rust-anything program, the Rust toolchain, the Cargo settings and the runtime that made them. Results made by another setup, including every result from an older release, show as stale in `confidence`. Run `gate` again once after upgrading.
+- New `gate --base <ref>` compares what the gate checks with a commit and fails on each change that makes it easier to pass or changes what it compares with: fewer recorded cases, tests or exports, a larger tolerance, new accepted differences, a changed original, dependency or build setting. `--accept-trust-changes <sha256>` accepts one exact list after the owner has read it. The GitHub Action has matching inputs, `base` and `accept-trust-changes`. Before this, a branch could delete tests and record fewer cases and still pass on a fresh clone.
+- `gate` ends with a plain answer: what matched, what was tried, what was not tried, and what the result rests on. `gate --json` has the same in `answer`, `say` and `claims` (`rust-anything/claims@1`). Every claim is `tested`, `measured`, `inferred`, `bounded`, `proven` or `unknown`, and a comparison with the original is never more than `tested`.
+- Every check in `gate --json` has an `outcome` (`passed`, `failed`, `not_run`, `unsupported`, `warning`), and where they apply a `reason`, `owner_options` and `duration_ms`. `passed` means what it did before. A check that did not run is printed as `skip`, not `pass`, and is `<skipped>` in JUnit.
+- `gate`'s `fix` no longer suggests a way to loosen a check. Those options are in `owner_options`, shown as "only the owner decides".
+- `gate --summary-file FILE` appends the answer as Markdown, for example to `$GITHUB_STEP_SUMMARY`. It holds counts and check names, no input and no result, and the file must be outside the crate.
+- `gate`'s `runtime` check fails a port that reads the arguments of the process replaying it, or ends that process, when the original does not. A file read the original does not explain is a warning.
+- The audit log records the port version, the seed and counts of the new inputs, which checks did not run, and whether the commit holds the code.
+- `spec approve` and `spec check` no longer run for ever when a case's input folder holds a symlink to itself or a folder above it.
+- `worth-it` states the size of the files behind its rough token cost correctly: 53 to 122 non-blank lines, not 100 to 200. The figures themselves are unchanged.
+
 ## 6.3.0 (2026-12-18)
 
 6.2.0 was tagged but never published, so this release also ships everything listed under 6.2.0.

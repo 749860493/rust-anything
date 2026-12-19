@@ -41,6 +41,7 @@ fn bridged(name: &str) -> PathBuf {
     // an empty one marks the crate as built, which `diff` and `bench` check before starting node.
     let lib = bridge::Manifest::load(&dir).unwrap().lib_name();
     std::fs::write(dir.join(format!("{lib}.node")), "").unwrap();
+    rust_anything::built_from::record(&dir).unwrap();
     dir
 }
 
@@ -875,6 +876,7 @@ fn an_error_message_with_a_lone_surrogate_is_recorded_as_a_port_can_give_it() {
     // A JS stand-in replaces the compiled module; an empty `.node` marks the crate as built.
     let lib = Manifest::load(&dir).unwrap().lib_name();
     std::fs::write(dir.join(format!("{lib}.node")), "").unwrap();
+    rust_anything::built_from::record(&dir).unwrap();
     let inputs = root.join("inputs.jsonl");
     std::fs::write(&inputs, "{\"fn\":\"half\",\"args\":[\"\u{1F600}x\"]}\n").unwrap();
     let mut manifest = Manifest::load(&dir).unwrap();
@@ -971,6 +973,7 @@ fn printed_text_with_a_lone_surrogate_is_recorded_as_the_program_prints_it() {
     // A JS stand-in replaces the compiled module; an empty `.node` marks the crate as built.
     let lib = Manifest::load(&dir).unwrap().lib_name();
     std::fs::write(dir.join(format!("{lib}.node")), "").unwrap();
+    rust_anything::built_from::record(&dir).unwrap();
     let inputs = root.join("inputs.jsonl");
     std::fs::write(&inputs, "{\"fn\":\"show\",\"args\":[\"\u{1F600}x\"]}\n").unwrap();
     let recorded = harness::record(&RecordOptions {
@@ -1061,6 +1064,7 @@ fn diff_stops_a_port_that_loops_on_one_case_and_names_it() {
     // A JS stand-in replaces the compiled module; an empty `.node` marks the crate as built.
     let lib = Manifest::load(&dir).unwrap().lib_name();
     std::fs::write(dir.join(format!("{lib}.node")), "").unwrap();
+    rust_anything::built_from::record(&dir).unwrap();
     let diff = |port: &str| {
         std::fs::write(dir.join("index.cjs"), port).unwrap();
         let started = std::time::Instant::now();
@@ -1153,6 +1157,7 @@ fn diff_narrows_to_one_function_and_shows_each_difference() {
     );
     let lib = Manifest::load(&dir).unwrap().lib_name();
     std::fs::write(dir.join(format!("{lib}.node")), "").unwrap();
+    rust_anything::built_from::record(&dir).unwrap();
     std::fs::write(
         dir.join("index.cjs"),
         "exports.twice = n => n * 3\n\
