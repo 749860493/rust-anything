@@ -13,6 +13,7 @@
 //! truncated statement cannot be read: the path stays without a case. There is no "the owner's
 //! only path" rule: a path without a readable message is never bound alone.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
@@ -178,6 +179,7 @@ pub(super) struct Index<'a> {
     siblings: BTreeMap<(String, String), Vec<Sibling>>,
     /// Python cases record the error in the form `Type: message`.
     python: bool,
+    locals: RefCell<BTreeMap<String, Vec<(String, String)>>>,
 }
 
 impl<'a> Index<'a> {
@@ -210,6 +212,7 @@ impl<'a> Index<'a> {
             crates,
             siblings,
             python: lang == Lang::Python,
+            locals: RefCell::default(),
         }
     }
 
@@ -359,7 +362,10 @@ impl<'a> Index<'a> {
         let file = file_of(o);
         let owner = o.name.as_str();
         let statement = o.detail.as_deref().unwrap_or_default();
-        let candidate = (owner != "(module)").then(|| error_candidate(owner, statement));
+        let covering: Vec<&UnitCrate> = self.covering(&file, o.unit.as_deref()).collect();
+        let names = self.called_as(&covering, &file, owner);
+        let called = names.first().map_or(owner, String::as_str);
+        let candidate = (owner != "(module)").then(|| error_candidate(called, statement));
         let uncovered = |note: String| Verdict::uncovered(note, candidate.clone());
         if owner == "(module)" {
             return uncovered(
@@ -422,6 +428,36 @@ impl<'a> Index<'a> {
         uncovered(note)
     }
 
+    /// The names the bridge exports the function `owner` of `file` by.
+    fn called_as(&self, covering: &[&UnitCrate], file: &str, owner: &str) -> Vec<String> {
+        let exports = || {
+            covering
+                .iter()
+                .flat_map(|c| c.manifest.exports.iter().map(move |f| (*c, f)))
+                .filter(|(_, f)| same_file(&f.file, file))
+        };
+        if exports().any(|(_, f)| f.name == owner) {
+            return vec![owner.to_string()];
+        }
+        let Some((c, _)) = exports()
+            .next()
+            .filter(|(c, _)| c.manifest.language == Lang::Ts)
+        else {
+            return Vec::new();
+        };
+        let mut locals = self.locals.borrow_mut();
+        let bound = locals.entry(file.to_string()).or_insert_with(|| {
+            crate::recording::original_text(&c.manifest.root.join(file))
+                .map(|text| crate::ts::exports::commonjs_locals(file, &text))
+                .unwrap_or_default()
+        });
+        bound
+            .iter()
+            .filter(|(name, local)| local == owner && exports().any(|(_, f)| f.name == *name))
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
     /// The recorded failures of the owner, or why they cannot be read.
     fn failures(&self, o: &Obligation, file: &str, owner: &str) -> Result<Seen, String> {
         let covering: Vec<&UnitCrate> = self.covering(file, o.unit.as_deref()).collect();
@@ -446,20 +482,15 @@ impl<'a> Index<'a> {
             }
             return Ok(out);
         }
-        let bridged = covering.iter().any(|c| {
-            c.manifest
-                .exports
-                .iter()
-                .any(|f| same_file(&f.file, file) && f.name == owner)
-        });
-        if !bridged {
+        let names = self.called_as(&covering, file, owner);
+        if names.is_empty() {
             return Err(format!(
                 "`{owner}` is not an exported function of a bridged unit: bind a case"
             ));
         }
         for c in &covering {
             for case in &c.cases {
-                if is_call(&case.value, "fn", owner) {
+                if names.iter().any(|name| is_call(&case.value, "fn", name)) {
                     record(&mut out, c.reference(case.line), &case.value, self.python);
                 }
             }

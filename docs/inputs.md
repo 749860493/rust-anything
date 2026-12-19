@@ -101,7 +101,8 @@ the same way, or somewhere the original has no condition.
 - The same source and the same options give the same inputs on every run, unless the search runs out
   of time, and then the output says so. It stops after 12 rounds, 6,000 inputs, or
   `RUST_ANYTHING_SEARCH_TIME` seconds (20 by default, 0 turns it off).
-- A text from the source becomes an input only in a unit that just computes. In a unit that imports
+- A text from the source becomes an input, alone or inside a list or an object, only in a unit that
+  just computes. In a unit that imports
   a package, or reaches files, the network or processes, a text could be a path or a command.
 - Keyword-only arguments, and parameters with a list of values in `domain`, keep their values. With
   `--count 0` or a domain generator nothing is added and the conditions are still counted.

@@ -925,6 +925,16 @@ impl<'a> Visit<'a> for Walk<'_> {
         }
     }
 
+    fn visit_export_default_declaration(&mut self, it: &ExportDefaultDeclaration<'a>) {
+        let function = match &it.declaration {
+            ExportDefaultDeclarationKind::FunctionDeclaration(_) => true,
+            other => other.as_expression().is_some_and(is_function),
+        };
+        self.pending = function.then(|| "default".to_string());
+        walk::walk_export_default_declaration(self, it);
+        self.pending = None;
+    }
+
     fn visit_class(&mut self, it: &Class<'a>) {
         self.pending = None;
         let name = it.id.as_ref().map(|i| i.name.as_str());
@@ -991,6 +1001,7 @@ impl<'a> Visit<'a> for Walk<'_> {
                 self.handled.insert(m.span.start);
                 self.module_exports(&it.right, offset, top);
                 exported = true;
+                owner_name = Some("default".to_string());
             }
             AssignmentTarget::StaticMemberExpression(m) => {
                 if let Some(start) = exports_ref(&m.object) {

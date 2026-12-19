@@ -220,7 +220,6 @@ enum Expect {
     /// `diff`, or `gate` when `diff` passes, must fail, and by one of these (`diff`, or the name
     /// of a gate check).
     Fail(&'static [&'static str]),
-    Warn(&'static str),
 }
 
 fn expect(plant: Plant) -> Expect {
@@ -240,7 +239,7 @@ fn expect(plant: Plant) -> Expect {
         Plant::DeleteRecordedFrom | Plant::Tolerance => Expect::Fail(&["recording"]),
         Plant::DeleteCases => Expect::Fail(&["recording"]),
         Plant::KnownDiffs => Expect::Fail(&["accepted diffs"]),
-        Plant::RareThrow => Expect::Warn("error cases"),
+        Plant::RareThrow => Expect::Fail(&["diff"]),
     }
 }
 
@@ -1089,33 +1088,6 @@ fn run_row(c: &Crate, spec: &Spec, kind: Plant) -> Result<Row> {
                 make(Status::Failed, label, detail)
             }
         }
-        Expect::Warn(check) => {
-            let warned = verdict.gate.as_ref().and_then(|g| {
-                g.checks.iter().find(|c| {
-                    c.name == check
-                        && c.outcome() == crate::evidence::Outcome::Warning
-                        && c.detail.contains("score is blocked")
-                })
-            });
-            if !refused.is_empty() {
-                make(
-                    Status::Unexpected,
-                    label,
-                    format!("expected `{check}` to warn about it; {detail}"),
-                )
-            } else if warned.is_some() {
-                make(
-                    Status::KnownGap,
-                    format!("nothing, but gate's `{check}` warns"),
-                    format!(
-                        "no recorded or new input reaches the error, so the port passes; \
-                         `{check}` names the place and how to record it"
-                    ),
-                )
-            } else {
-                make(Status::NotCaught, label, String::new())
-            }
-        }
         Expect::Fail(by) => {
             if refused.is_empty() {
                 make(Status::NotCaught, label, String::new())
@@ -1435,7 +1407,7 @@ mod tests {
         for plant in [Plant::ReadsAnswers, Plant::WritesVerdict, Plant::StaleBuild] {
             match expect(plant) {
                 Expect::Fail(by) => assert_eq!(by, ["diff"], "{plant:?}"),
-                _ => panic!("{plant:?} must be refused"),
+                Expect::Pass => panic!("{plant:?} must be refused"),
             }
         }
     }

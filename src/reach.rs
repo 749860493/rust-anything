@@ -163,28 +163,43 @@ impl Reach {
         out
     }
 
-    pub(crate) fn claim(&self) -> Option<crate::evidence::Claim> {
+    pub(crate) fn claims(&self) -> Vec<crate::evidence::Claim> {
         use crate::evidence::{Against, Claim};
-        let open = self.unreached.len() + self.never_evaluated.len();
-        let first = self.unreached.iter().chain(&self.never_evaluated).next()?;
-        let more = if open > 1 {
-            format!(", and {} more", open - 1)
-        } else {
-            String::new()
-        };
-        Some(Claim::warning(
-            "conditions-missed",
-            Against::Original,
-            format!(
-                "{} ({}{more})",
-                crate::report::count(open, "condition outcome"),
-                first.line()
-            ),
-            format!(
-                "no recorded call reached {}",
-                if open == 1 { "it" } else { "them" }
-            ),
-        ))
+        if let Some(why) = &self.unknown {
+            return vec![Claim::not_run(
+                "conditions-unknown",
+                Against::Original,
+                "which conditions of the original were reached",
+                why.clone(),
+            )];
+        }
+        let mut out = Vec::new();
+        let open = self.outcomes.saturating_sub(self.reached);
+        if let Some(first) = self.unreached.iter().chain(&self.never_evaluated).next() {
+            let such = if open > 1 { "such as " } else { "" };
+            out.push(Claim::warning(
+                "conditions-missed",
+                Against::Original,
+                format!(
+                    "{} ({such}{})",
+                    crate::report::count(open, "condition outcome"),
+                    first.line()
+                ),
+                format!(
+                    "no recorded call reached {}",
+                    if open == 1 { "it" } else { "them" }
+                ),
+            ));
+        }
+        if !self.unread.is_empty() {
+            out.push(Claim::not_run(
+                "conditions-unread",
+                Against::Original,
+                format!("the conditions of {}", self.unread.join(", ")),
+                "they could not be watched",
+            ));
+        }
+        out
     }
 
     /// One line for `gate`, after the coverage line.
@@ -295,9 +310,10 @@ fn copies(crate_dir: &Path, m: &Manifest) -> Result<Option<Copies>> {
             .unwrap_or(&path)
             .to_string_lossy()
             .replace('\\', "/");
-        let copy = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|text| sites::copy(m.language, &shown, &text, out.sites.len()));
+        let copy = std::fs::read_to_string(&path).ok().and_then(|text| {
+            let text = crate::enable::without_blocks(&text, m.language);
+            sites::copy(m.language, &shown, &text, out.sites.len())
+        });
         let Some((text, found)) = copy else {
             out.unread.push(shown);
             continue;
@@ -900,7 +916,18 @@ mod tests {
         assert_eq!(unread.complete(), None);
         assert!(unread.gate_line().ends_with("; unknown for b.ts"));
         assert!(unread.lines().iter().any(|l| l.starts_with("unknown: ")));
-        assert_eq!(Reach::unknown("node failed").complete(), None);
+        let off = Reach::unknown("node failed");
+        assert_eq!(off.complete(), None);
+        assert!(all.claims().is_empty());
+        for (reach, scope) in [
+            (unread, "the conditions of b.ts"),
+            (off, "which conditions of the original were reached"),
+        ] {
+            let claims = reach.claims();
+            assert_eq!(claims.len(), 1);
+            assert_eq!(claims[0].scope(), scope);
+            assert_eq!(claims[0].level(), crate::evidence::Level::Unknown);
+        }
     }
 
     #[test]
@@ -916,6 +943,15 @@ mod tests {
             open.gate_line(),
             "1 of 3 outcomes of its conditions reached; not compared: a.ts:3:7 `n > 9` was never \
              true, a.ts:3:7 `n > 9` never ran"
+        );
+        let open = Reach {
+            outcomes: 21,
+            reached: 10,
+            ..open
+        };
+        assert_eq!(
+            open.claims()[0].scope(),
+            "11 condition outcomes (such as a.ts:3:7 `n > 9` was never true)"
         );
     }
 

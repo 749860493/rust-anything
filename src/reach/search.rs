@@ -438,6 +438,26 @@ fn general(source: &Source, here: &Value, rng: &mut Rng) -> Vec<Value> {
     out
 }
 
+/// Whether `value` holds a text that `here` does not, at any depth.
+fn new_text(value: &Value, here: &Value) -> bool {
+    fn holds(value: &Value, text: &str) -> bool {
+        match value {
+            Value::String(s) => s == text,
+            Value::Array(all) => all.iter().any(|v| holds(v, text)),
+            Value::Object(all) => all.iter().any(|(k, v)| k == text || holds(v, text)),
+            _ => false,
+        }
+    }
+    match value {
+        Value::String(s) => !holds(here, s),
+        Value::Array(all) => all.iter().any(|v| new_text(v, here)),
+        Value::Object(all) => all
+            .iter()
+            .any(|(k, v)| !holds(here, k) || new_text(v, here)),
+        _ => false,
+    }
+}
+
 /// Argument lists for `goal` from `args`, the ones the condition asks for first. `others` are
 /// argument lists of the same function.
 pub(crate) fn changed(
@@ -462,7 +482,7 @@ pub(crate) fn changed(
         let Some(here) = at(args, &p.path) else {
             continue;
         };
-        let allowed = |v: &Value| source.texts || !v.is_string();
+        let allowed = |v: &Value| source.texts || !new_text(v, here);
         direct.extend(
             asked(goal, here, rng)
                 .into_iter()

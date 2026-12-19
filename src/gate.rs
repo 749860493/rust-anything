@@ -2026,9 +2026,13 @@ fn source_cases(crate_dir: &Path) -> usize {
         .lines()
         .filter_map(|l| crate::harness::parse_deep(l).ok())
         .filter(|c| {
-            [crate::inputs::BOUNDARY, crate::inputs::DOMAIN]
-                .iter()
-                .any(|s| c[crate::recording::FROM]["source"] == *s)
+            [
+                crate::inputs::BOUNDARY,
+                crate::inputs::DOMAIN,
+                crate::reach::SEARCH,
+            ]
+            .iter()
+            .any(|s| c[crate::recording::FROM]["source"] == *s)
         })
         .count()
 }
@@ -5415,7 +5419,7 @@ fn coverage_check(crate_dir: &Path, manifest: &Manifest) -> Check {
             true,
             line.unwrap_or_else(|| "every export has a recorded case".into()),
         )
-        .with_claims(reach.as_ref().and_then(crate::reach::Reach::claim));
+        .with_claims(reach.iter().flat_map(crate::reach::Reach::claims));
     }
     let mut named: Vec<String> = missing
         .iter()
@@ -9372,6 +9376,30 @@ mod guard_tests {
             "{:?}",
             tampered_preflight.problems
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn fewer_searched_cases_do_not_read_as_a_recording_that_shrank() {
+        let (dir, _) = crate_with("gate-fewer-searched", "1");
+        let case = |n: usize, from: &str| {
+            format!("{{\"fn\":\"f\",\"args\":[{n}],\"ok\":1,\"from\":{{\"source\":\"{from}\"}}}}\n")
+        };
+        let write = |inputs: usize, searched: usize| {
+            let mut text: String = (0..inputs).map(|n| case(n, "inputs")).collect();
+            text.extend((0..searched).map(|n| case(100 + n, "search")));
+            std::fs::write(dir.join(CASES), text).unwrap();
+        };
+        write(5, 4);
+        let before = TestCounts {
+            recorded_cases: Some(9),
+            source_cases: Some(source_cases(&dir)),
+            ..TestCounts::default()
+        };
+        write(5, 1);
+        assert!(lost_only_source_cases(&dir, &before, 6));
+        write(4, 4);
+        assert!(!lost_only_source_cases(&dir, &before, 8));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

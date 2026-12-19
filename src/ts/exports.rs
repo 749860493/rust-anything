@@ -789,7 +789,26 @@ fn functions(path: &str, source: &str, declarations: bool) -> Vec<ExportedFn> {
             out.push(entry);
         }
     }
+    for entry in &mut out {
+        if entry.blocker.is_none() && !oxc_syntax::identifier::is_identifier_name(&entry.name) {
+            entry.blocker = Some("its export name is not a JavaScript identifier".into());
+        }
+    }
     out
+}
+
+/// The exported name and the local name of each CommonJS export that has one.
+pub(crate) fn commonjs_locals(path: &str, source: &str) -> Vec<(String, String)> {
+    let source_type = SourceType::from_path(path).unwrap_or_else(|_| SourceType::ts());
+    let allocator = Allocator::default();
+    let ret = Parser::new(&allocator, source, source_type).parse();
+    commonjs_of(&ret.program)
+        .into_iter()
+        .filter_map(|e| match e.value {
+            Expression::Identifier(id) => Some((e.name, id.name.to_string())),
+            _ => None,
+        })
+        .collect()
 }
 
 fn is_module_exports(e: &Expression) -> bool {

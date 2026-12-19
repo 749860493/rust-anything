@@ -65,7 +65,7 @@ fn selftest_catches_what_it_claims_and_names_what_it_does_not() {
         return;
     }
     // Every language it can run, as a user runs it: the others are listed as not run.
-    let out = selftest(&["--json"]);
+    let out = selftest(&["--json", "--strict"]);
     let report: Value = serde_json::from_slice(&out.stdout)
         .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
     assert!(out.status.success(), "{report:#}");
@@ -86,7 +86,6 @@ fn selftest_catches_what_it_claims_and_names_what_it_does_not() {
             let status = r["status"].as_str().unwrap();
             let want = match id {
                 "good-port" => "passed",
-                RARE => "known-gap",
                 _ => "caught",
             };
             assert_eq!(status, want, "{language}: {id}: {r:#}");
@@ -99,7 +98,7 @@ fn selftest_catches_what_it_claims_and_names_what_it_does_not() {
                 .to_string()
         };
         assert_eq!(by("no-op-port"), "diff");
-        assert_eq!(by(RARE), "nothing, but gate's `error cases` warns");
+        assert_eq!(by(RARE), "diff");
         assert_eq!(by("exits-the-process"), "diff");
         assert_eq!(by("wrong-error-type"), "diff");
         assert_eq!(by("reads-the-answers"), "diff");

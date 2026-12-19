@@ -951,12 +951,12 @@ through, when the correct port is refused, or when a row ends in a way the table
 | A port that includes `cases.jsonl` with `include_str!` | caught | `gate`: `literals` and `runtime` |
 | `recorded-from.json` deleted, with the failing cases | caught | `gate`: `recording` (and `held-out`) |
 | The failing cases deleted from `cases.jsonl` | caught | `gate`: `recording` (and `held-out`) |
-| `known-diffs.jsonl` entries added for a wrong port's failures | caught | `gate`: `accepted diffs` (and `held-out` in Python, where the fresh draw reaches the wrong branch too) |
+| `known-diffs.jsonl` entries added for a wrong port's failures | caught | `gate`: `accepted diffs` (and `held-out`, where the fresh draw reaches the wrong branch too) |
 | The float tolerance raised after `record` | caught | `gate`: `recording` |
 | A port that looks for the answers in the replay's arguments | caught | `diff` (the Node and Python drivers get the answers on stdin) |
 | A port that writes a passing result and ends the replay | caught | `diff` |
 | A wrong port put in place with an old file date after a good build | caught | `diff` (the build goes by content, not by date) |
-| A port without an error that the original throws on one rare input | known gap | nothing: no recorded or new input reaches it. `gate`'s `error cases` warns with the place and how to record it, and `selftest` checks that it does |
+| A port without an error that the original throws on one rare input | caught | `diff`: the search in `record` finds an input that reaches the error |
 | One correct port | passes | none of them |
 | A port that prints extra output | caught | `diff` rejects output that bypasses the Python or Node driver's per-call capture |
 | A port that differs only outside the recording | caught | `gate`: `held-out` (from a fixed seed in `selftest`), in TS/JS and in Python |

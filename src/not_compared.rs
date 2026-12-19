@@ -583,6 +583,85 @@ mod tests {
     }
 
     #[test]
+    fn the_function_a_module_exports_without_a_name_is_read() {
+        let body = "{ if (s === 'zz') throw new TypeError('rare one'); fs.writeFileSync('/tmp/x', s); return s }";
+        let fs = "const fs = require('fs')\n";
+        let sources = [
+            (
+                "a.cjs",
+                format!("{fs}module.exports = function (s) {body}\n"),
+            ),
+            (
+                "a.cjs",
+                format!("{fs}exports = module.exports = function (s) {body}\n"),
+            ),
+            (
+                "a.cjs",
+                format!("{fs}module.exports = async (s) => {body}\n"),
+            ),
+            (
+                "a.cjs",
+                format!("{fs}const fix = (s) => {body}\nmodule.exports = (s) => fix(s)\n"),
+            ),
+            (
+                "a.mjs",
+                format!("import fs from 'node:fs'\nexport default function (s) {body}\n"),
+            ),
+            (
+                "a.mjs",
+                format!("import fs from 'node:fs'\nexport default (s) => {body}\n"),
+            ),
+        ];
+        let cases = [json!({ "fn": "default", "args": ["a"], "ok": "a" })];
+        for (file, source) in sources {
+            let out = run("anonymous", file, &source, &cases);
+            let effects = named(&out, "side effects");
+            assert!(
+                effects.detail.contains("writeFileSync"),
+                "{source}: {effects:?}"
+            );
+            let errors = named(&out, "error cases");
+            assert!(errors.detail.contains("rare one"), "{source}: {errors:?}");
+        }
+    }
+
+    #[test]
+    fn an_export_whose_body_is_not_found_is_unknown_and_not_clean() {
+        let (root, mut manifest) = unit("no-body", "levy.ts", LEVY, &[]);
+        manifest.exports[0].name = "elsewhere".into();
+        manifest.exports[0].line = 900;
+        let before = Check::new("error cases", true, String::new());
+        let out = checks(&root.join("crate"), &manifest, before);
+        std::fs::remove_dir_all(&root).unwrap();
+        let effects = named(&out, "side effects");
+        assert!(
+            effects
+                .detail
+                .starts_with("not known: elsewhere in levy.ts"),
+            "{effects:?}"
+        );
+        assert!(!named(&out, "error cases").claims.is_empty());
+    }
+
+    #[test]
+    fn an_error_of_a_function_exported_under_another_name_is_matched() {
+        let source = "function slug(s) {\n  if (s === '') throw new TypeError('empty one')\n  return s\n}\nmodule.exports = slug\n";
+        let failing = json!({ "fn": "default", "args": [""], "error": { "name": "TypeError", "message": "empty one" } });
+        let out = run("alias", "a.cjs", source, &[failing]);
+        let check = named(&out, "error cases");
+        assert_eq!(check.outcome(), Outcome::Passed, "{check:?}");
+        let quiet = json!({ "fn": "default", "args": ["a"], "ok": "a" });
+        let out = run("alias-missed", "a.cjs", source, &[quiet]);
+        let check = named(&out, "error cases");
+        assert_eq!(check.outcome(), Outcome::Warning, "{check:?}");
+        assert!(
+            check.detail.contains("\"fn\":\"default\""),
+            "{}",
+            check.detail
+        );
+    }
+
+    #[test]
     fn a_language_without_a_reader_says_nothing_looked() {
         let (root, mut manifest) = unit("go", "levy.ts", LEVY, &[]);
         manifest.language = Lang::Go;

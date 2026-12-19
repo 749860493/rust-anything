@@ -50,7 +50,9 @@ pub(crate) fn read(manifest: &Manifest) -> UnitSources {
             {
                 out.unread.push(file.clone());
             }
-            let roots = roots(&ported, &facts.bodies, &text);
+            let (roots, missing) = roots(&ported, &facts.bodies, &text);
+            out.unread
+                .extend(missing.iter().map(|name| format!("{name} in {file}")));
             let reached = outside::reached(&calls, roots);
             for r in facts.raises {
                 if reached.contains(&r.owner) {
@@ -118,9 +120,10 @@ fn roots(
     ported: &[(String, u32, bool)],
     bodies: &[(String, (usize, usize))],
     text: &str,
-) -> BTreeSet<String> {
+) -> (BTreeSet<String>, Vec<String>) {
     let lines = super::facts::Lines::new(text);
     let mut out = BTreeSet::new();
+    let mut missing = Vec::new();
     for (name, line, class) in ported {
         if *class {
             let member = format!("{name}.");
@@ -134,15 +137,16 @@ fn roots(
         } else if bodies.iter().any(|(owner, _)| owner == name) {
             out.insert(name.clone());
         } else {
-            out.extend(
-                bodies
-                    .iter()
-                    .filter(|(_, (from, _))| {
-                        u32::try_from(*from).is_ok_and(|f| lines.at(f) == *line)
-                    })
-                    .map(|(owner, _)| owner.clone()),
-            );
+            let there: Vec<String> = bodies
+                .iter()
+                .filter(|(_, (from, _))| u32::try_from(*from).is_ok_and(|f| lines.at(f) == *line))
+                .map(|(owner, _)| owner.clone())
+                .collect();
+            if there.is_empty() {
+                missing.push(name.clone());
+            }
+            out.extend(there);
         }
     }
-    out
+    (out, missing)
 }

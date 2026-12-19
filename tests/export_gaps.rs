@@ -402,3 +402,69 @@ fn the_python_shadow_still_loads_with_the_names_bridge_keeps() {
     assert!(out.status.success(), "{out:?}");
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "8 8");
 }
+
+#[test]
+fn a_name_that_is_no_identifier_stays_in_the_original_and_the_rest_works() {
+    if !common::have("node") {
+        return;
+    }
+    let source = "/** @param {string} s @returns {string} */\n\
+         exports['to-kebab'] = function (s) { return s + '-' }\n\
+         /** @param {string} s @returns {string} */\n\
+         exports.delete = function (s) { return s + 'd' }\n\
+         /** @param {string} s @returns {string} */\n\
+         exports.plain = function (s) { return s + 'p' }\n";
+    let root = project("odd-names", "a.cjs", source);
+    let dir = bridged(&root, "a.cjs");
+    let manifest = Manifest::load(&dir).unwrap();
+    let names: Vec<&str> = manifest.exports.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["delete", "plain"]);
+    assert_eq!(manifest.js_only[0].name, "to-kebab");
+    assert!(
+        manifest.js_only[0]
+            .reason
+            .contains("not a JavaScript identifier")
+    );
+    let check = Command::new("node")
+        .arg("--check")
+        .arg(dir.join("index.cjs"))
+        .output()
+        .unwrap();
+    assert!(check.status.success(), "{check:?}");
+    std::fs::write(
+        dir.join("index.cjs"),
+        "exports.delete = (s) => s + 'd'\nexports.plain = (s) => s\n",
+    )
+    .unwrap();
+    let path = shadow::shadow(&dir, None).unwrap().path;
+    let out = node(
+        &root,
+        &format!(
+            "import({:?}).then((m) => {{ m.onMismatch(() => {{}}); \
+             console.log(m.delete('a'), m.plain('a'), m['to-kebab']('a'), m.shadowStats.mismatches) }})",
+            path.to_str().unwrap()
+        ),
+    );
+    assert_eq!(out, "ad ap a- 1");
+}
+
+#[test]
+fn a_property_the_original_sets_on_its_function_stays_out_of_the_rust_module() {
+    if !common::have("node") {
+        return;
+    }
+    let root = project("own-property", "a.js", SLUG);
+    let dir = bridged(&root, "a.js");
+    let whole = rust_anything::codegen::whole_module_cjs(&Manifest::load(&dir).unwrap());
+    std::fs::write(
+        root.join("rust.cjs"),
+        format!("module.exports = {{ default: function slug(s) {{ return s }}, shout: () => 'rust' }}\n{whole}"),
+    )
+    .unwrap();
+    let out = node(
+        &root,
+        "const m = require('./rust.cjs'); m.default.shout = () => 'js'; \
+         console.log(m('a'), m.name, m.length, m.shout())",
+    );
+    assert_eq!(out, "a slug 1 rust");
+}

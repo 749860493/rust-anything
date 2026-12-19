@@ -118,6 +118,27 @@ const CREDIT_PY: &str = "def credit(income: int, dependents: int, status: str) -
     return dependents * 500 if status == \"joint\" and dependents >= 3 and income > 75000 else 0\n";
 
 #[test]
+fn the_search_reaches_the_functions_of_a_commonjs_module() {
+    if !common::have("node") {
+        return;
+    }
+    let source = "module.exports = function (amount) {\n  \
+        if (amount > 500000 && amount % 9973 === 5) throw new TypeError('frozen amount')\n  \
+        return amount\n}\n\
+        module.exports.fee = function (amount) {\n  \
+        return amount > 700000 && amount % 9967 === 7 ? 1 : 0\n}\n";
+    let u = unit("reach-cjs", "fee.cjs", source);
+    let reach = record(&u.dir, 20).reach.unwrap();
+    assert_eq!(reach.complete(), Some(true), "{reach:?}");
+    let searched: Vec<Value> = cases(&u.dir)
+        .into_iter()
+        .filter(|c| c["from"]["source"] == "search")
+        .collect();
+    let has = |name: &str| searched.iter().any(|c| c["fn"] == name);
+    assert!(has("default") && has("fee"), "{searched:?}");
+}
+
+#[test]
 fn a_python_port_wrong_behind_three_joined_conditions_fails_and_a_correct_one_passes() {
     if common::python().is_none() {
         return;
@@ -293,4 +314,59 @@ fn source_texts_stay_out_of_a_unit_that_reaches_outside() {
             .iter()
             .any(|r| r.condition.contains("secret-place"))
     );
+}
+
+#[test]
+fn source_texts_stay_out_of_lists_and_objects_too() {
+    let ts = "import { rmSync } from 'node:fs'\n\
+        export function clean(args: string[], to: { path: string }): string {\n  \
+        if (args.includes('--purge-it')) { rmSync('/nowhere-at-all', { force: true }); return 'purged' }\n  \
+        if (to.path === '--purge-it') return 'same'\n  \
+        return args.length > 3 ? 'many' : 'few'\n}\n";
+    let py = "import os\n\n\ndef clean(args: list[str]) -> str:\n    \
+        if \"--purge-it\" in args:\n        os.remove(\"/nowhere-at-all\")\n        return \"purged\"\n    \
+        return \"many\" if len(args) > 3 else \"few\"\n";
+    for (name, file, source, runs) in [
+        ("reach-list-ts", "clean.ts", ts, common::have("node")),
+        ("reach-list-py", "clean.py", py, common::python().is_some()),
+    ] {
+        if !runs {
+            continue;
+        }
+        let u = unit(name, file, source);
+        let reach = record(&u.dir, 20).reach.unwrap();
+        let text = std::fs::read_to_string(u.dir.join("cases.jsonl")).unwrap();
+        assert!(!text.contains("--purge-it"), "{file}");
+        assert!(
+            reach
+                .unreached
+                .iter()
+                .any(|r| r.condition.contains("--purge-it")),
+            "{reach:?}"
+        );
+        assert!(text.contains("many"), "{file}");
+    }
+}
+
+#[test]
+fn the_block_of_a_unit_that_is_on_is_not_the_original() {
+    if !common::have("node") {
+        return;
+    }
+    let source = "export function sign(n: number): string {\n  return n > 0 ? 'up' : 'down'\n}\n";
+    let u = unit("reach-on", "sign.ts", source);
+    let before = record(&u.dir, 20).reach.unwrap();
+    std::fs::write(u.dir.join("index.cjs"), "exports.sign = () => 'rust'\n").unwrap();
+    rust_anything::enable::enable(&u.dir).unwrap();
+    assert_ne!(
+        std::fs::read_to_string(u.repo.join("sign.ts")).unwrap(),
+        source
+    );
+    let on = record(&u.dir, 20).reach.unwrap();
+    assert_eq!(
+        (on.outcomes, on.reached),
+        (before.outcomes, before.reached),
+        "{on:?}"
+    );
+    assert!(on.unread.is_empty() && on.unreached.is_empty(), "{on:?}");
 }

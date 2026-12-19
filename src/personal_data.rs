@@ -232,9 +232,10 @@ pub(crate) fn likely(text: &str) -> bool {
 
 fn supplied(case: &Value) -> bool {
     use crate::inputs::{BOUNDARY, DOMAIN};
+    use crate::reach::SEARCH;
     case[crate::recording::FROM]["source"]
         .as_str()
-        .is_some_and(|source| ![BOUNDARY, DOMAIN, "fuzz", "generated"].contains(&source))
+        .is_some_and(|source| ![BOUNDARY, DOMAIN, SEARCH, "fuzz", "generated"].contains(&source))
 }
 
 pub fn in_cases(cases: &[Value]) -> Option<Found> {
@@ -442,6 +443,7 @@ mod tests {
             json!({"fn": "f", "args": ["ann@corp.com"], "ok": 1}),
             json!({"fn": "f", "args": ["ann@corp.com"], "ok": 1, "from": {"source": "boundary"}}),
             json!({"fn": "f", "args": ["x"], "ok": "ann@corp.com", "from": {"source": "inputs"}}),
+            json!({"fn": "f", "args": ["ann@corp.com"], "ok": 1, "from": {"source": "search"}}),
         ];
         let found = in_cases(&cases).unwrap();
         assert_eq!(found.cases, 3);
