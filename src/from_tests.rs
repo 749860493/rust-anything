@@ -1134,7 +1134,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"unicode"
+	rustAnythingCapUnicode "unicode"
 )
 
 var (
@@ -1484,7 +1484,12 @@ mod tests {
     #[test]
     fn go_hook_imports_shared_helper_dependencies() {
         let hook = go_hook("example", "[]");
-        assert!(hook.contains("\n\t\"unicode\"\n"), "{hook}");
+        assert!(
+            hook.contains("\n\trustAnythingCapUnicode \"unicode\"\n"),
+            "{hook}"
+        );
+        assert!(hook.contains("rustAnythingCapUnicode.IsLetter"), "{hook}");
+        assert!(!hook.contains("\n\t\"unicode\"\n"), "{hook}");
     }
 
     fn unit(name: &str, source: &str) -> (PathBuf, Manifest) {

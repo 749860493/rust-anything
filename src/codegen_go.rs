@@ -358,7 +358,7 @@ func rustAnythingValidJSONTag(name string) bool {
 		if strings.ContainsRune("!#$%&()*+-./:;<=>?@[]^_{|}~ ", c) {
 			continue
 		}
-		if !unicode.IsLetter(c) && !unicode.IsDigit(c) {
+		if !rustAnythingUnicode.IsLetter(c) && !rustAnythingUnicode.IsDigit(c) {
 			return false
 		}
 	}
@@ -575,7 +575,7 @@ pub fn wrapper(m: &Manifest, api: &crate::codegen::PortApi) -> String {
          char *rust_anything_call(const char *name, const char *args);\n\
          void rust_anything_free(char *ptr);\n\
          void rust_anything_take(void *held, uint8_t *out);\n{typed_c}*/\nimport \"C\"\n\n\
-         import (\n\t\"encoding/binary\"\n\t\"encoding/json\"\n\t\"errors\"\n{extra_imports}\t\"math\"\n\t\"reflect\"\n\t\"runtime\"\n\t\"sync\"\n\t\"unicode\"\n\t\"unsafe\"\n)\n\nvar _ = binary.LittleEndian\nvar _ = runtime.KeepAlive\nvar _ sync.RWMutex\n\n\
+         import (\n\t\"encoding/binary\"\n\t\"encoding/json\"\n\t\"errors\"\n{extra_imports}\t\"math\"\n\t\"reflect\"\n\t\"runtime\"\n\t\"sync\"\n\trustAnythingUnicode \"unicode\"\n\t\"unsafe\"\n)\n\nvar _ = binary.LittleEndian\nvar _ = runtime.KeepAlive\nvar _ sync.RWMutex\n\n\
          var RustAnythingStdout interface{{ Write([]byte) (int, error) }}\n",
         pkg = package_name(m),
         unit = m.unit,
@@ -1605,7 +1605,7 @@ pub fn driver(m: &Manifest, import_path: &str) -> String {
             let ty = qualify(&results[0]);
             let _ = writeln!(
                 diff_types,
-                "\t\tif value, ok := values[\"ok\"]; ok {{ values[\"ok\"] = rustAnythingNormalizeMapNulls(value, reflect.TypeOf((*{ty})(nil)).Elem()) }}"
+                "\t\tif value, ok := values[\"ok\"]; ok {{\n\t\t\tdeclared := reflect.TypeOf((*{ty})(nil)).Elem()\n\t\t\tif rustAnythingTypeHasStringMap(declared) {{ values[\"ok\"] = rustAnythingNormalizeMapNulls(value, declared) }}\n\t\t}}"
             );
         } else if !results.is_empty() {
             let types = results
@@ -1618,7 +1618,7 @@ pub fn driver(m: &Manifest, import_path: &str) -> String {
                 .join(", ");
             let _ = writeln!(
                 diff_types,
-                "\t\tif value, ok := values[\"ok\"]; ok {{ values[\"ok\"] = rustAnythingNormalizeMapNullList(value, {types}) }}"
+                "\t\tif value, ok := values[\"ok\"]; ok {{\n\t\t\tdeclared := []reflect.Type{{{types}}}\n\t\t\tif rustAnythingTypesHaveStringMap(declared...) {{ values[\"ok\"] = rustAnythingNormalizeMapNullList(value, declared...) }}\n\t\t}}"
             );
         }
         if !f.params.is_empty() {
@@ -1633,7 +1633,7 @@ pub fn driver(m: &Manifest, import_path: &str) -> String {
                 .join(", ");
             let _ = writeln!(
                 diff_types,
-                "\t\tif value, ok := values[\"args_after\"]; ok {{ values[\"args_after\"] = rustAnythingNormalizeMapNullList(value, {types}) }}"
+                "\t\tif value, ok := values[\"args_after\"]; ok {{\n\t\t\tdeclared := []reflect.Type{{{types}}}\n\t\t\tif rustAnythingTypesHaveStringMap(declared...) {{ values[\"args_after\"] = rustAnythingNormalizeMapNullList(value, declared...) }}\n\t\t}}"
             );
         }
         let _ = writeln!(cases, "\tcase \"{}\":", f.name);
@@ -1754,7 +1754,7 @@ import (
 	"reflect"
 	"strings"
 	"time"
-	"unicode"
+	rustAnythingUnicode "unicode"
 	"unicode/utf8"
 
 	pkg "IMPORT_PATH"
@@ -1989,6 +1989,51 @@ func rustAnythingJSONValue(value any) (any, bool) {
 		return value, false
 	}
 	return decoded, true
+}
+
+func rustAnythingTypeHasStringMap(declared reflect.Type) bool {
+	return rustAnythingTypeHasStringMapSeen(declared, map[reflect.Type]bool{})
+}
+
+func rustAnythingTypeHasStringMapSeen(declared reflect.Type, seen map[reflect.Type]bool) bool {
+	for declared.Kind() == reflect.Pointer {
+		declared = declared.Elem()
+	}
+	if seen[declared] {
+		return false
+	}
+	seen[declared] = true
+	switch declared.Kind() {
+	case reflect.Map:
+		return declared.Key().Kind() == reflect.String
+	case reflect.Slice, reflect.Array:
+		return rustAnythingTypeHasStringMapSeen(declared.Elem(), seen)
+	case reflect.Struct:
+		for i := 0; i < declared.NumField(); i++ {
+			field := declared.Field(i)
+			if field.IsExported() && field.Tag.Get("json") != "-" && rustAnythingTypeHasStringMapSeen(field.Type, seen) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func rustAnythingTypesHaveStringMap(declared ...reflect.Type) bool {
+	for _, item := range declared {
+		if rustAnythingTypeHasStringMap(item) {
+			return true
+		}
+	}
+	return false
+}
+
+func rustAnythingCopyDiffCase(values map[string]any) map[string]any {
+	out := make(map[string]any, len(values))
+	for key, value := range values {
+		out[key] = value
+	}
+	return out
 }
 
 // rustAnythingNormalizeMapNulls applies the bridge's map representation while diffing. Go nil
@@ -2368,8 +2413,6 @@ func diff(cases, out string) {
 			delete(got, "effects_error")
 			legacy++
 		}
-		rustAnythingNormalizeDiffCase(name, expected)
-		rustAnythingNormalizeDiffCase(name, got)
 		// This is evidence from record, never a property the port can assert.
 		delete(got, "sentinel_placeholder")
 		if s, ok := got["sentinel"].(string); ok && got["error"] == s && string(c["sentinel_placeholder"]) == "true" {
@@ -2378,32 +2421,41 @@ func diff(cases, out string) {
 				got["error"] = c["error"]
 			}
 		}
-		if e, ok := got["error"]; ok && os.Getenv("RUST_ANYTHING_ERROR_TEXT") == "ignore" {
-			if want, ok := expected["error"]; ok && !strings.Contains(fmt.Sprint(e), "Rust panic:") {
-				got["error"] = want
-				if canon(expected) == canon(got) {
+		compExpected := rustAnythingCopyDiffCase(expected)
+		compGot := rustAnythingCopyDiffCase(got)
+		rustAnythingNormalizeDiffCase(name, compExpected)
+		rustAnythingNormalizeDiffCase(name, compGot)
+		if e, ok := compGot["error"]; ok && os.Getenv("RUST_ANYTHING_ERROR_TEXT") == "ignore" {
+			if want, ok := compExpected["error"]; ok && !strings.Contains(fmt.Sprint(e), "Rust panic:") {
+				compGot["error"] = want
+				if canon(compExpected) == canon(compGot) {
 					passed++
 					continue
 				}
-				got["error"] = e
+				compGot["error"] = e
 			}
 		}
 		same := false
-		if p, panicked := got["panic"]; panicked {
-			if want, ok := expected["panic"]; ok && !strings.Contains(fmt.Sprint(p), "Rust panic:") {
+		if p, panicked := compGot["panic"]; panicked {
+			if want, ok := compExpected["panic"]; ok && !strings.Contains(fmt.Sprint(p), "Rust panic:") {
 				// Ignore panic text for comparison, while keeping it in mismatch reports.
-				got["panic"] = want
-				same = canon(expected) == canon(got)
-				got["panic"] = p
+				compGot["panic"] = want
+				same = canon(compExpected) == canon(compGot)
+				compGot["panic"] = p
 			}
 		} else {
-			same = canon(expected) == canon(got)
+			same = canon(compExpected) == canon(compGot)
 		}
 		if same {
 			passed++
 		} else {
 			failed++
-			mismatches = append(mismatches, map[string]any{"fn": name, "args": args, "expected": expected, "actual": got})
+			mismatch := map[string]any{"fn": name, "args": args, "expected": expected, "actual": got}
+			if canon(compExpected) != canon(expected) || canon(compGot) != canon(got) {
+				mismatch["compare_expected"] = compExpected
+				mismatch["compare_actual"] = compGot
+			}
+			mismatches = append(mismatches, mismatch)
 		}
 	}
 	if progress != nil {
@@ -3222,6 +3274,191 @@ func Lookup(id int) (string, error) {
             "{summary}"
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn diff_reports_keep_recorded_struct_order_and_null_maps() {
+        if !std::process::Command::new("perl")
+            .args(["-e", "alarm 900; exec @ARGV", "go", "version"])
+            .output()
+            .is_ok_and(|output| output.status.success())
+        {
+            return;
+        }
+        let dir = crate::app::temp_dir("go-diff-original-values").unwrap();
+        std::fs::create_dir_all(dir.join("values")).unwrap();
+        std::fs::create_dir_all(dir.join("drv")).unwrap();
+        let src = r#"package values
+
+type Result struct {
+	Z int `json:"z"`
+	A map[string]int `json:"a"`
+}
+
+func Value() Result { return Result{Z: 1, A: nil} }
+func Filled() Result { return Result{Z: 1, A: map[string]int{"x": 3}} }
+"#;
+        std::fs::write(dir.join("go.mod"), "module example.com/app\n\ngo 1.22\n").unwrap();
+        std::fs::write(dir.join("values/values.go"), src).unwrap();
+        let manifest = Manifest {
+            schema: String::new(),
+            root: dir.clone(),
+            root_written: None,
+            unit: "values/".into(),
+            language: crate::lang::Lang::Go,
+            kind: crate::bridge::Kind::Ffi,
+            crate_name: "values-rs".into(),
+            exports: crate::lang::go::exports("values/values.go", src),
+            classes: vec![],
+            js_only: vec![],
+            batches: vec![],
+            allocator: Default::default(),
+            float_tolerance: None,
+            ignore_key_order: false,
+            messages: false,
+            no_messages: false,
+            end_state: None,
+            domain: Default::default(),
+        };
+        std::fs::write(
+            dir.join("drv/main.go"),
+            driver(&manifest, "example.com/app/values"),
+        )
+        .unwrap();
+        let cases = dir.join("cases.jsonl");
+        let out = dir.join("out.json");
+        std::fs::write(
+            &cases,
+            concat!(
+                "{\"fn\":\"Value\",\"args\":[],\"ok\":{\"z\":2,\"a\":null}}\n",
+                "{\"fn\":\"Filled\",\"args\":[],\"ok\":{\"z\":2,\"a\":{\"x\":3}}}\n"
+            ),
+        )
+        .unwrap();
+        let status = std::process::Command::new("perl")
+            .current_dir(&dir)
+            .args([
+                "-e",
+                "alarm 900; exec @ARGV",
+                "go",
+                "run",
+                "./drv",
+                "diff",
+                cases.to_str().unwrap(),
+                out.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success(), "go driver diff failed to run");
+        let report = std::fs::read_to_string(out).unwrap();
+        assert!(
+            report.contains(r#""expected":{"ok":{"z":2,"a":null}}"#),
+            "{report}"
+        );
+        assert!(
+            report.contains(r#""actual":{"ok":{"z":1,"a":null}}"#),
+            "{report}"
+        );
+        assert!(
+            report.contains(r#""compare_expected":{"ok":{"a":{},"z":2}}"#),
+            "{report}"
+        );
+        assert!(
+            report.contains(r#""compare_actual":{"ok":{"a":{},"z":1}}"#),
+            "{report}"
+        );
+        let summary: serde_json::Value = serde_json::from_str(&report).unwrap();
+        let filled = summary["mismatches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|mismatch| mismatch["fn"] == "Filled")
+            .unwrap();
+        assert!(filled.get("compare_expected").is_none(), "{filled}");
+        assert!(filled.get("compare_actual").is_none(), "{filled}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn diff_normalizes_nil_maps_in_args_after() {
+        if !std::process::Command::new("perl")
+            .args(["-e", "alarm 900; exec @ARGV", "go", "version"])
+            .output()
+            .is_ok_and(|output| output.status.success())
+        {
+            return;
+        }
+        let dir = crate::app::temp_dir("go-diff-args-after-maps").unwrap();
+        std::fs::create_dir_all(dir.join("values")).unwrap();
+        std::fs::create_dir_all(dir.join("drv")).unwrap();
+        let src = r#"package values
+
+import "os"
+
+func SortWithNilMap(values []map[string]int) {
+	if os.Getenv("RUST_ANYTHING_DIFF_EMPTY") != "" {
+		values[0] = map[string]int{}
+	}
+}
+"#;
+        std::fs::write(dir.join("go.mod"), "module example.com/app\n\ngo 1.22\n").unwrap();
+        std::fs::write(dir.join("values/values.go"), src).unwrap();
+        let manifest = Manifest {
+            schema: String::new(),
+            root: dir.clone(),
+            root_written: None,
+            unit: "values/".into(),
+            language: crate::lang::Lang::Go,
+            kind: crate::bridge::Kind::Ffi,
+            crate_name: "values-rs".into(),
+            exports: crate::lang::go::exports("values/values.go", src),
+            classes: vec![],
+            js_only: vec![],
+            batches: vec![],
+            allocator: Default::default(),
+            float_tolerance: None,
+            ignore_key_order: false,
+            messages: false,
+            no_messages: false,
+            end_state: None,
+            domain: Default::default(),
+        };
+        std::fs::write(
+            dir.join("drv/main.go"),
+            driver(&manifest, "example.com/app/values"),
+        )
+        .unwrap();
+        let cases = dir.join("cases.jsonl");
+        let out = dir.join("out.json");
+        std::fs::write(
+            &cases,
+            "{\"fn\":\"SortWithNilMap\",\"args\":[[null]],\"ok\":null,\"post\":true,\"args_after\":[[null]]}\n",
+        )
+        .unwrap();
+        let status = std::process::Command::new("perl")
+            .current_dir(&dir)
+            .env("RUST_ANYTHING_DIFF_EMPTY", "1")
+            .args([
+                "-e",
+                "alarm 900; exec @ARGV",
+                "go",
+                "run",
+                "./drv",
+                "diff",
+                cases.to_str().unwrap(),
+                out.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success(), "go driver diff failed to run");
+        let summary: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(out).unwrap()).unwrap();
+        assert_eq!(
+            (summary["failed"].as_u64(), summary["passed"].as_u64()),
+            (Some(0), Some(1)),
+            "{summary}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

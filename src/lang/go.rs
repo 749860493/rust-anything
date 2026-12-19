@@ -1063,7 +1063,7 @@ fn collect_structs(out: &mut Structs, defined: &mut Defined, root: Node, source:
                             if keys.iter().any(|seen| seen == &key) {
                                 tag_reason.get_or_insert_with(|| {
                                     format!(
-                                        "uses the type `{type_name}`, where two fields share the JSON name `{key}`, and encoding/json drops both"
+                                        "uses the type `{type_name}`, where two fields map to the JSON name `{key}`"
                                     )
                                 });
                             }
@@ -5184,6 +5184,25 @@ func Echo(v Labels) Labels { return v }"#,
                 ("Punctuation".into(), "int".into(), "valid-name!".into()),
             ]
         );
+    }
+
+    #[test]
+    fn json_name_collisions_stay_in_go_with_an_accurate_reason() {
+        let source = String::from(
+            r#"package x
+type Labels struct {
+    Emoji int `json:"🔥"`
+    Middle int
+    Winner int `json:"Emoji"`
+}
+func Echo(v Labels) Labels { return v }"#,
+        );
+        let exports = exports("x.go", &source);
+        assert_eq!(
+            exports[0].blocker.as_deref(),
+            Some("uses the type `Labels`, where two fields map to the JSON name `Emoji`")
+        );
+        assert!(struct_fields(&[source], "Labels").is_none());
     }
 
     #[test]
