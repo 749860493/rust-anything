@@ -4630,7 +4630,10 @@ mod fresh_cases_tests {
             "[package]\nname = \"dep\"\nversion = \"0.1.0\"\n",
         )
         .unwrap();
-        let deps = path_dependencies(&[root.canonicalize().unwrap()], &rust_dir.canonicalize().unwrap());
+        let deps = path_dependencies(
+            &[root.canonicalize().unwrap()],
+            &rust_dir.canonicalize().unwrap(),
+        );
         assert_eq!(deps, vec![dep.canonicalize().unwrap()]);
     }
 }

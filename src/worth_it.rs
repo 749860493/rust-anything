@@ -839,6 +839,7 @@ mod tests {
         assert_eq!(v["candidates"][0]["class"], "recommended");
         assert_eq!(v["profile"]["hot"][0]["name"], "parse");
         assert_eq!(v["command"], v["profile"]["command"]);
+    }
 
     #[test]
     fn in_command_matches_dot_slash_files() {
@@ -847,6 +848,5 @@ mod tests {
         assert!(in_command(root, &run("./bench.py"), "./bench.py"));
         assert!(in_command(root, &run("bench.py"), "./bench.py"));
         assert!(!in_command(root, &run("bench.py"), "./lib.py"));
-    }
     }
 }

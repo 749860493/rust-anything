@@ -2283,6 +2283,9 @@ mod helper;
         )
         .unwrap();
         let dep = unit_dependency("../u", scratch.path());
-        assert_eq!(dep.get("default-features").and_then(|v| v.as_bool()), Some(false));
+        assert_eq!(
+            dep.get("default-features").and_then(|v| v.as_bool()),
+            Some(false)
+        );
     }
 }

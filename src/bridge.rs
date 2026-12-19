@@ -1201,9 +1201,8 @@ impl Manifest {
     /// caller that opens the file itself.
     pub fn parse(text: &str, crate_dir: &Path) -> Result<Self> {
         let path = crate_dir.join(MANIFEST);
-        let mut raw: serde_json::Value =
-            serde_json::from_str(crate::lang::without_bom(text))
-                .with_context(|| format!("parsing {}", path.display()))?;
+        let mut raw: serde_json::Value = serde_json::from_str(crate::lang::without_bom(text))
+            .with_context(|| format!("parsing {}", path.display()))?;
         // Read by `recording::verify` straight from the file.
         if let Some(fields) = raw.as_object_mut() {
             fields.remove("legacy_recording");

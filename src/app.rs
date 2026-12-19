@@ -8140,6 +8140,9 @@ mod tests {
         )
         .unwrap();
         let bases = bases_read(scratch.path(), &std::collections::BTreeSet::new());
-        assert!(bases.contains(&scratch.path().join("fixtures")), "{bases:?}");
+        assert!(
+            bases.contains(&scratch.path().join("fixtures")),
+            "{bases:?}"
+        );
     }
 }

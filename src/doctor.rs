@@ -1882,7 +1882,7 @@ fn read_entry(agent: Agent, path: &Path) -> Result<Option<Entry>, Unreadable> {
         }));
     }
     if agent == Agent::OpenCode {
-        let doc = setup::parse_jsonc(&text)
+        let doc = setup::parse_jsonc(text)
             .map_err(|e| Unreadable::Syntax(format!("can't read {}: {e}", path.display())))?;
         // Current OpenCode keeps servers under `mcp.servers`; older files list them in `mcp`.
         let mcp = &doc["mcp"];
@@ -1906,7 +1906,7 @@ fn read_entry(agent: Agent, path: &Path) -> Result<Option<Entry>, Unreadable> {
                 || server["enabled"].as_bool() == Some(false),
         }));
     }
-    let doc = setup::parse_jsonc(&text)
+    let doc = setup::parse_jsonc(text)
         .map_err(|e| Unreadable::Syntax(format!("can't read {}: {e}", path.display())))?;
     let servers = match doc.get("mcpServers") {
         None => return Ok(None),
@@ -3232,7 +3232,9 @@ mod tests {
         let path = dir.join("config.toml");
         std::fs::write(
             &path,
-            format!("\u{feff}[mcp_servers.{NAME}]\ncommand = \"rust-anything\"\nargs = [\"mcp\"]\n"),
+            format!(
+                "\u{feff}[mcp_servers.{NAME}]\ncommand = \"rust-anything\"\nargs = [\"mcp\"]\n"
+            ),
         )
         .unwrap();
         let entry = read_entry(Agent::Codex, &path).unwrap().unwrap();
