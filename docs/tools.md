@@ -245,7 +245,7 @@ May overwrite files.
 
 Tool `report` · CLI `rust-anything report`
 
-Write `<crate>/report/REPORT.md` and `card.svg` for a pull request or README: the unit, recorded cases matched (diff), speedup call included (bench), fallback rate, on or off, and the machine with its core count. Accepted differences are named by hash and line in known-diffs.jsonl, not by input. Builds first; every number comes from this run.
+Write `<crate>/report/REPORT.md` and `card.svg` for a pull request or README: the unit, recorded cases matched (diff), speedup call included (bench), fallback rate, on or off, and the machine with its core count. Accepted differences are named by hash and line in known-diffs.jsonl, not by input. What was checked and what is not known come from the last `gate` of this version of the port; without one the page says so, and this tool does not run it. Builds first; every number comes from this run.
 
 Runs the original's code or commands.
 
@@ -321,7 +321,7 @@ Runs gofmt for generated Go modules.
 
 Tool `map` · CLI `rust-anything map`
 
-Port map of a repository: each unit of the original with the crate that ports it, its functions in Rust and kept in the original, its cases and last diff, the whole app's glue (Rust only, or still handing cases to the original), the units not ported yet in the order analyze suggests, every port whose original changed since it was recorded (`changed_upstream`: re-record it and diff), and each port's last switch from the audit log (`last_change`). Read-only; the CLI's `map --write` saves it as rust/PORT_MAP.md.
+Port map of a repository: each unit of the original with the crate that ports it, its functions in Rust and kept in the original, its cases and last diff, the whole app's glue (Rust only, or still handing cases to the original), the units not ported yet in the order analyze suggests, every port whose original changed since it was recorded (`changed_upstream`: re-record it and diff), and each port's last switch from the audit log (`last_change`). `logged_gate` is a gate result from the committed audit log that nobody checked on this machine: run `gate` before relying on it. Read-only; the CLI's `map --write` saves it as rust/PORT_MAP.md.
 
 Read-only.
 
@@ -357,7 +357,7 @@ Inspect recorded input variety and gaps without executing the port.
 
 Tool `confidence` · CLI `rust-anything confidence`
 
-Summarize current evidence and limits for one bridge. A successful inspection never authorizes rollout.
+Summarize current evidence and limits for one bridge. `logged_gate` comes from the committed audit log and was not checked here. A successful inspection never authorizes rollout.
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -368,7 +368,7 @@ Summarize current evidence and limits for one bridge. A successful inspection ne
 
 Tool `next` · CLI `rust-anything next`
 
-Diagnose one next step without executing it. Honor review_required and inspect argv before use.
+Diagnose one next step without executing it. At a repository root it picks the most urgent unfinished port. `settles` says whether `argv` changes the answer; no `argv` means a person decides. Honor review_required and inspect argv before use.
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
