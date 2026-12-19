@@ -1738,9 +1738,10 @@ fn record_node(
             if let Some(dir) = &resolve_from {
                 cmd.env("RUST_ANYTHING_RESOLVE_FROM", dir);
             }
-            if let Some(copies) = reach {
-                cmd.env(crate::reach::ENV, copies);
-            }
+            match reach {
+                Some(copies) => cmd.env(crate::reach::ENV, copies),
+                None => cmd.env_remove(crate::reach::ENV),
+            };
             crate::pin::apply(&mut cmd, opts.crate_dir)?;
             crate::enable::original_only(&mut cmd, &Manifest::load(opts.crate_dir)?);
             Ok(cmd)
@@ -4936,6 +4937,10 @@ impl Deadline {
         Self(DEADLINE.replace(Some(end)))
     }
 
+    pub(crate) fn passed() -> bool {
+        Self::left().is_some_and(|left| left.is_zero())
+    }
+
     fn left() -> Option<std::time::Duration> {
         DEADLINE
             .get()
@@ -4994,7 +4999,7 @@ pub(crate) fn record_cases(
         if crate::mcp::cancelled() {
             bail!("{what} was stopped: the call was cancelled");
         }
-        if Deadline::left().is_some_and(|left| left.is_zero()) {
+        if Deadline::passed() {
             bail!("{what} was stopped: no time left");
         }
         attempt += 1;
@@ -6386,8 +6391,9 @@ for (const [index, c] of inputs.entries()) {
     }
     pinCase(index)
     const run = await runScenario(Class, c)
+    const conditions = seen()
     if (run === undefined) continue
-    lines.push(JSON.stringify({ class: c.class, ctor: c.ctor, calls: c.calls, results: run.results, ...(run.state !== undefined ? { state: run.state } : {}), ...seen() }))
+    lines.push(JSON.stringify({ class: c.class, ctor: c.ctor, calls: c.calls, results: run.results, ...(run.state !== undefined ? { state: run.state } : {}), ...conditions }))
     continue
   }
   const fn = exported(mod, c.fn)
@@ -6401,11 +6407,12 @@ for (const [index, c] of inputs.entries()) {
   const stop = captureStdout()
   const result = await callRecord(() => fn(...args))
   const printed = stop()
+  const conditions = seen()
   if (result === undefined) continue
   const after = changedArgs(before, args)
   // `post`: this line holds what the call changed and printed (`args_after` when an argument
   // changed, `stdout` when it printed), so the port is compared on both.
-  lines.push(JSON.stringify({ fn: c.fn, args: c.args, ...result, post: true, ...(after ? { args_after: after } : {}), ...(printed ? { stdout: printed } : {}), ...seen() }))
+  lines.push(JSON.stringify({ fn: c.fn, args: c.args, ...result, post: true, ...(after ? { args_after: after } : {}), ...(printed ? { stdout: printed } : {}), ...conditions }))
 }
 "#;
 

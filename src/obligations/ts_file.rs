@@ -11,12 +11,14 @@ use std::sync::LazyLock;
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     Argument, AssignmentExpression, AssignmentTarget, BindingIdentifier, BindingPattern,
-    CallExpression, Class, ClassElement, Declaration, ExportAllDeclaration,
-    ExportDefaultDeclaration, ExportDefaultDeclarationKind, ExportFromDeclaration, Expression,
-    Function, IdentifierReference, ImportDeclaration, ImportDeclarationSpecifier, MethodDefinition,
+    BlockStatement, CallExpression, CatchClause, Class, ClassElement, Declaration,
+    ExportAllDeclaration, ExportDefaultDeclaration, ExportDefaultDeclarationKind,
+    ExportFromDeclaration, Expression, ForInStatement, ForOfStatement, ForStatement, Function,
+    IdentifierReference, ImportDeclaration, ImportDeclarationSpecifier, MethodDefinition,
     MethodDefinitionKind, NewExpression, ObjectExpression, ObjectProperty, ObjectPropertyKind,
-    PropertyDefinition, PropertyKey, Statement, StaticMemberExpression, TSAccessibility,
-    TSNamespaceDeclaration, TSNamespaceDeclarationBody, ThrowStatement, VariableDeclarator,
+    PropertyDefinition, PropertyKey, Statement, StaticBlock, StaticMemberExpression,
+    SwitchStatement, TSAccessibility, TSModuleBlock, TSNamespaceDeclaration,
+    TSNamespaceDeclarationBody, ThrowStatement, VariableDeclaration, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
@@ -76,7 +78,7 @@ const MAX_BRACKET_NESTING: usize = 1000;
 /// An estimate that also counts those inside strings and comments: being wrong this way costs
 /// one site too many, never a file read halfway. Angle brackets do not count: `a < b` closes
 /// none, and an ordinary file would pass the limit through comparisons alone.
-fn nests_too_deep(source: &str) -> Option<u32> {
+pub(super) fn nests_too_deep(source: &str) -> Option<u32> {
     let mut depth = 0usize;
     let mut line = 1u32;
     for byte in source.bytes() {
@@ -132,6 +134,7 @@ fn read_file(path: &str, source: &str) -> FileFacts {
         named: Vec::new(),
         unresolved: Vec::new(),
         relative: Vec::new(),
+        aliases: Vec::new(),
     };
     module.collect_locals(&ret.program.body);
     for statement in &ret.program.body {
@@ -170,6 +173,9 @@ fn read_file(path: &str, source: &str) -> FileFacts {
         unresolved: Vec::new(),
         raises: Vec::new(),
         bodies: Vec::new(),
+        values: Vec::new(),
+        hoisting: false,
+        var: false,
         scopes: Scopes::default(),
         owners: Vec::new(),
         classes: Vec::new(),
@@ -178,6 +184,10 @@ fn read_file(path: &str, source: &str) -> FileFacts {
         unreadable: Vec::new(),
     };
     walk.visit_program(&ret.program);
+    let mut aliases = module.aliases;
+    if source.contains("exports") {
+        aliases.extend(crate::ts::exports::commonjs_locals(path, source));
+    }
 
     // A CommonJS assignment read here replaces what `exported_functions` says about it: it gives
     // the line of the assignment and, for a reassignment, the last one wins.
@@ -198,6 +208,8 @@ fn read_file(path: &str, source: &str) -> FileFacts {
         relative_reexports: module.relative,
         raises: walk.raises,
         bodies: walk.bodies,
+        values: walk.values,
+        aliases,
         calls: walk.scopes.finish(),
         unreadable: walk.unreadable,
     }
@@ -220,6 +232,7 @@ struct Module<'p, 'a, 'm> {
     named: Vec<Named>,
     unresolved: Vec<(u32, String)>,
     relative: Vec<(u32, String)>,
+    aliases: Vec<(String, String)>,
 }
 
 /// The names a binding pattern declares. `false` when the pattern is deeper than the bound: the
@@ -361,6 +374,7 @@ impl<'p, 'a> Module<'p, 'a, '_> {
 
     /// `export { local as exported }`.
     fn listed(&mut self, local: &str, exported: &str, line: u32) {
+        self.aliases.push((exported.to_string(), local.to_string()));
         if self.functions.contains(exported) {
             return;
         }
@@ -410,6 +424,16 @@ impl<'p, 'a> Module<'p, 'a, '_> {
     }
 
     fn default(&mut self, e: &ExportDefaultDeclaration, line: u32) {
+        let local = match &e.declaration {
+            ExportDefaultDeclarationKind::FunctionDeclaration(f) => f.id.as_ref().map(|i| i.name),
+            ExportDefaultDeclarationKind::ClassDeclaration(c) => c.id.as_ref().map(|i| i.name),
+            other => match other.as_expression().map(Expression::get_inner_expression) {
+                Some(Expression::Identifier(id)) => Some(id.name),
+                _ => None,
+            },
+        };
+        self.aliases
+            .extend(local.map(|local| ("default".to_string(), local.to_string())));
         match &e.declaration {
             ExportDefaultDeclarationKind::FunctionDeclaration(f) => {
                 let local = f.id.as_ref().map(|i| i.name.to_string());
@@ -616,6 +640,10 @@ struct Walk<'s> {
     unresolved: Vec<(u32, String)>,
     raises: Vec<Raise>,
     bodies: Vec<(String, (usize, usize))>,
+    values: Vec<(String, (usize, usize))>,
+    /// The names of a `var` are bound to the function, not to the block that holds them.
+    hoisting: bool,
+    var: bool,
     scopes: Scopes,
     /// The enclosing named functions; an anonymous function adds none.
     owners: Vec<String>,
@@ -692,10 +720,33 @@ fn reference(e: &Expression, depth: usize) -> Option<Reference> {
 }
 
 impl Walk<'_> {
+    fn bind(&mut self, name: &str, value: Option<Reference>) {
+        if self.var {
+            self.scopes.bind_in_function(name, value);
+        } else {
+            self.scopes.bind(name, value);
+        }
+    }
+
+    fn block(&mut self, inside: impl FnOnce(&mut Self)) {
+        self.scopes.enter(false);
+        inside(self);
+        self.scopes.leave();
+    }
+
+    fn function(&mut self, inside: impl FnOnce(&mut Self)) {
+        let outer = (self.hoisting, self.var);
+        (self.hoisting, self.var) = (false, false);
+        self.scopes.enter(true);
+        inside(self);
+        self.scopes.leave();
+        (self.hoisting, self.var) = outer;
+    }
+
     fn bind_value(&mut self, pattern: &BindingPattern, value: Reference) {
         match pattern {
             BindingPattern::BindingIdentifier(id) => {
-                self.scopes.bind(id.name.as_str(), Some(value));
+                self.bind(id.name.as_str(), Some(value));
             }
             BindingPattern::ObjectPattern(object) => {
                 for property in &object.properties {
@@ -703,7 +754,7 @@ impl Walk<'_> {
                         && let BindingPattern::BindingIdentifier(id) = &property.value
                     {
                         let member = value.clone().member(&key);
-                        self.scopes.bind(id.name.as_str(), Some(member));
+                        self.bind(id.name.as_str(), Some(member));
                     }
                 }
             }
@@ -720,6 +771,10 @@ impl Walk<'_> {
                 let class = match &m.object {
                     Expression::ThisExpression(_) => self.classes.last().cloned().flatten(),
                     Expression::Identifier(id) => Some(id.name.to_string()),
+                    Expression::NewExpression(made) => match &made.callee {
+                        Expression::Identifier(id) => Some(id.name.to_string()),
+                        _ => None,
+                    },
                     _ => None,
                 };
                 names.extend(class.map(|class| format!("{class}.{}", m.property.name)));
@@ -739,6 +794,7 @@ impl Walk<'_> {
             }
             if i == 1 && !spread {
                 mode = match argument.as_expression() {
+                    Some(Expression::ObjectExpression(o)) if only_reads(o) => Mode::Absent,
                     Some(Expression::StringLiteral(s)) => {
                         Mode::Written(s.value.display().to_string())
                     }
@@ -881,6 +937,18 @@ impl Walk<'_> {
     }
 }
 
+fn only_reads(options: &ObjectExpression) -> bool {
+    options.properties.iter().all(|property| match property {
+        ObjectPropertyKind::ObjectProperty(p) => match static_key(&p.key).as_deref() {
+            Some("write" | "append" | "truncate" | "create" | "createNew") => {
+                matches!(&p.value, Expression::BooleanLiteral(b) if !b.value)
+            }
+            key => key.is_some(),
+        },
+        ObjectPropertyKind::SpreadProperty(_) => false,
+    })
+}
+
 fn is_require(call: &CallExpression) -> bool {
     matches!(&call.callee, Expression::Identifier(id) if id.name == "require")
 }
@@ -908,9 +976,7 @@ impl<'a> Visit<'a> for Walk<'_> {
         if let Some(id) = it.id.as_ref().filter(|_| it.is_declaration()) {
             self.scopes.bind(id.name.as_str(), None);
         }
-        self.scopes.enter();
-        walk::walk_function(self, it, flags);
-        self.scopes.leave();
+        self.function(|w| walk::walk_function(w, it, flags));
         if named {
             self.owners.pop();
         }
@@ -921,9 +987,7 @@ impl<'a> Visit<'a> for Walk<'_> {
         let named = name.is_some();
         self.body(name.as_deref(), it.span.start, it.span.end);
         self.owners.extend(name);
-        self.scopes.enter();
-        walk::walk_arrow_function_expression(self, it);
-        self.scopes.leave();
+        self.function(|w| walk::walk_arrow_function_expression(w, it));
         if named {
             self.owners.pop();
         }
@@ -991,7 +1055,15 @@ impl<'a> Visit<'a> for Walk<'_> {
         if let Some(value) = it.init.as_ref().and_then(|e| reference(e, 0)) {
             self.bind_value(&it.id, value);
         }
-        walk::walk_variable_declarator(self, it);
+        let outer = std::mem::replace(&mut self.hoisting, self.var);
+        self.visit_binding_pattern(&it.id);
+        self.hoisting = outer;
+        if let Some(annotation) = &it.type_annotation {
+            self.visit_ts_type_annotation(annotation);
+        }
+        if let Some(init) = &it.init {
+            self.visit_expression(init);
+        }
         self.pending = None;
     }
 
@@ -1097,7 +1169,59 @@ impl<'a> Visit<'a> for Walk<'_> {
     }
 
     fn visit_binding_identifier(&mut self, it: &BindingIdentifier<'a>) {
-        self.scopes.bind(it.name.as_str(), None);
+        if self.hoisting {
+            self.scopes.bind_in_function(it.name.as_str(), None);
+        } else {
+            self.scopes.bind(it.name.as_str(), None);
+        }
+    }
+
+    fn visit_variable_declaration(&mut self, it: &VariableDeclaration<'a>) {
+        if self.owners.is_empty() && self.classes.is_empty() {
+            for one in &it.declarations {
+                if let BindingPattern::BindingIdentifier(id) = &one.id
+                    && !is_function_value(one.init.as_ref())
+                {
+                    let span = (it.span.start as usize, it.span.end as usize);
+                    self.values.push((id.name.to_string(), span));
+                }
+            }
+        }
+        let outer = std::mem::replace(&mut self.var, it.kind.is_var());
+        walk::walk_variable_declaration(self, it);
+        self.var = outer;
+    }
+
+    fn visit_block_statement(&mut self, it: &BlockStatement<'a>) {
+        self.block(|w| walk::walk_block_statement(w, it));
+    }
+
+    fn visit_for_statement(&mut self, it: &ForStatement<'a>) {
+        self.block(|w| walk::walk_for_statement(w, it));
+    }
+
+    fn visit_for_in_statement(&mut self, it: &ForInStatement<'a>) {
+        self.block(|w| walk::walk_for_in_statement(w, it));
+    }
+
+    fn visit_for_of_statement(&mut self, it: &ForOfStatement<'a>) {
+        self.block(|w| walk::walk_for_of_statement(w, it));
+    }
+
+    fn visit_switch_statement(&mut self, it: &SwitchStatement<'a>) {
+        self.block(|w| walk::walk_switch_statement(w, it));
+    }
+
+    fn visit_catch_clause(&mut self, it: &CatchClause<'a>) {
+        self.block(|w| walk::walk_catch_clause(w, it));
+    }
+
+    fn visit_static_block(&mut self, it: &StaticBlock<'a>) {
+        self.function(|w| walk::walk_static_block(w, it));
+    }
+
+    fn visit_ts_module_block(&mut self, it: &TSModuleBlock<'a>) {
+        self.function(|w| walk::walk_ts_module_block(w, it));
     }
 
     fn visit_import_declaration(&mut self, it: &ImportDeclaration<'a>) {

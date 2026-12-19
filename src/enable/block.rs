@@ -216,7 +216,9 @@ fn tokens(text: &str, lang: Lang) -> Vec<(Token, usize)> {
                     ')' | ']' | '}' => open = open.saturating_sub(1),
                     _ => {}
                 }
-                if !matches!(c, '(' | ')' | '{' | '}' | ',' | ';') {
+                let before = &content[..content.len() - rest.len()];
+                let call = c == '(' && before.ends_with(|b| word(b) || matches!(b, ')' | ']'));
+                if call || !matches!(c, '(' | ')' | '{' | '}' | ',' | ';') {
                     out.push((Token::Mark(c), line));
                 }
                 c.len_utf8()
@@ -374,6 +376,22 @@ pub(super) fn read(text: &str, crate_name: &str, lang: Lang) -> State {
     };
     let starts = lines_with(&|line| line.contains(&start_tag));
     let ends = lines_with(&|line| line.trim_end().ends_with(&end_tag));
+    let mixed = starts
+        .iter()
+        .map(|at| (at, &start_tag))
+        .chain(ends.iter().map(|at| (at, &end_tag)))
+        .find(|(at, tag)| {
+            let line = text.lines().nth(**at).unwrap_or_default();
+            line.split_once(tag.as_str())
+                .is_none_or(|(before, _)| before.trim() != comment)
+        });
+    if let Some((at, _)) = mixed {
+        return State::Broken(format!(
+            "line {} holds other text next to the marker of the block, and removing the block would \
+             delete it. Put the marker back on its own line",
+            at + 1
+        ));
+    }
     let inside = |first: usize, last: usize| -> Vec<(Token, usize)> {
         let body: Vec<&str> = text
             .lines()
@@ -460,7 +478,22 @@ pub(super) fn read(text: &str, crate_name: &str, lang: Lang) -> State {
 fn leftover(text: &str, crate_name: &str, lang: Lang) -> State {
     let name = match lang {
         Lang::Python => python_function(crate_name),
-        Lang::Powershell => return State::Off,
+        Lang::Powershell => {
+            let found: Vec<_> = tokens(text, lang)
+                .into_iter()
+                .filter(|(token, _)| !matches!(token, Token::Comment(_)))
+                .collect();
+            let shape = &shapes(crate_name, lang)[0];
+            return (0..found.len())
+                .find(|at| follow(shape, &found[*at..], lang).complete)
+                .map_or(State::Off, |at| {
+                    State::Broken(format!(
+                        "both marker lines of the block are missing, and its code is still there, \
+                         from {}. Delete the block by hand",
+                        quote_line(text, found[at].1)
+                    ))
+                });
+        }
         _ => js_variable(crate_name),
     };
     if !text.contains(&name) {
@@ -565,6 +598,18 @@ mod tests {
     }
 
     #[test]
+    fn a_powershell_block_without_its_marker_lines_is_still_seen() {
+        let body = powershell("RUST_ANYTHING_UNIT_TEXT", "x.ps1");
+        let text = format!("function A {{}}\n{body}function B {{}}\n");
+        assert!(matches!(
+            read(&text, "text-rs", Lang::Powershell),
+            State::Broken(why) if why.contains("marker lines")
+        ));
+        let own = "if ($env:RUST_ANYTHING_UNIT_TEXT -ne 'original') { 'on' }\n";
+        assert_eq!(read(own, "text-rs", Lang::Powershell), State::Off);
+    }
+
+    #[test]
     fn windows_line_ends_do_not_make_a_block_look_edited() {
         let text = python_text().replace('\n', "\r\n");
         assert!(matches!(
@@ -580,6 +625,9 @@ mod tests {
             text.replace("            raise\n", "            return\n"),
             text.replace("    sys.path.insert(0, at)\n", ""),
             text.replace("    globals().update", "globals().update"),
+            text.replace("\n_rust_anything_text_rs()\n", "\n_rust_anything_text_rs\n"),
+            text.replace("# >>>", "x = 1 # >>>"),
+            text.replace("# <<<", "x = 1 # <<<"),
             text.replace("[\"a\"]", "[\"a\"] + EXTRA"),
             text.replace("del _rust_anything_text_rs\n", ""),
         ] {

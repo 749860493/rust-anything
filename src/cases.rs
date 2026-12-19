@@ -173,7 +173,7 @@ pub fn summary_lines(summaries: &[Summary]) -> Vec<String> {
 pub fn almost_only_errors(summaries: &[Summary]) -> Vec<&Summary> {
     summaries
         .iter()
-        .filter(|s| s.cases >= MIN_CASES && s.cases - s.threw <= (s.cases / 20).max(1))
+        .filter(|s| s.cases >= MIN_CASES && (s.cases - s.threw) * 20 <= s.cases)
         .collect()
 }
 
@@ -914,6 +914,24 @@ mod tests {
             cases.push(json!({"fn": "chunk", "args": [[], 0], "error": "ValueError: size must be positive"}));
         }
         cases
+    }
+
+    #[test]
+    fn almost_only_errors_means_at_most_one_return_in_twenty() {
+        for (cases, threw, said) in [(5, 4, false), (5, 5, true), (19, 18, false), (20, 19, true)] {
+            let one = Summary {
+                name: "f".into(),
+                cases,
+                threw,
+                top_errors: Vec::new(),
+                sources: BTreeMap::new(),
+            };
+            assert_eq!(
+                !almost_only_errors(&[one]).is_empty(),
+                said,
+                "{threw}/{cases}"
+            );
+        }
     }
 
     #[test]

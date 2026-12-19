@@ -33,6 +33,7 @@ fn pythons() -> Vec<String> {
     for bin in [
         "/usr/bin/python3",
         "python3",
+        "python",
         "python3.9",
         "python3.10",
         "python3.11",
@@ -45,7 +46,7 @@ fn pythons() -> Vec<String> {
             && out.status.success()
         {
             let version = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !seen.contains(&version) {
+            if version.starts_with("Python 3") && !seen.contains(&version) {
                 seen.push(version);
                 found.push(bin.to_string());
             }

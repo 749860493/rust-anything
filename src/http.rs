@@ -2426,6 +2426,7 @@ pub(crate) fn record(
     let mut taken = BTreeSet::new();
     let mut counts = [0usize; 3];
     let mut bases = Vec::new();
+    let mut supplied = Vec::new();
     let mut push = |kind: usize, given: Option<String>, req: Req, flow: Option<Flow>| -> bool {
         // Requests run in name order against one server, so state carries from case to case:
         // an input repeating an earlier request (a read after a write) is a case of its own.
@@ -2440,6 +2441,9 @@ pub(crate) fn record(
             None => format!("{prefix}-{:03}-{}", counts[kind], case_slug(&req)),
         };
         let name = app::reserve_case_name(&mut taken, name, counts[kind]);
+        if kind == 1 {
+            supplied.push(name.clone());
+        }
         planned.push((name, req, flow));
         true
     };
@@ -2515,6 +2519,7 @@ pub(crate) fn record(
         fresh_missing: None,
         failed_examples: Vec::new(),
         timed_out: Vec::new(),
+        supplied,
         recorded: Vec::new(),
         skipped_examples: skipped_lines,
         stale: Vec::new(),

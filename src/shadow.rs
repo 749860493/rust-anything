@@ -27,6 +27,14 @@ fn switched_on(crate_dir: &Path, manifest: &Manifest) -> Vec<String> {
     {
         return Vec::new();
     }
+    if crate::enable::is_damaged(crate_dir, manifest) {
+        return vec![format!(
+            "the block `enable` wrote into the original of {} was edited or is incomplete, so some \
+             calls may reach the Rust port and some not. `rust-anything disable {}` says which line.",
+            manifest.crate_name,
+            crate::app::cli_path(crate_dir)
+        )];
+    }
     vec![format!(
         "{} is switched on, so the original's file already runs the Rust port. The shadow does not \
          compare calls to a switched function, and an original that calls one reaches Rust too. Run \
@@ -770,14 +778,42 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
             shadow_helper = shadow_helper
         ));
     }
-    for j in manifest.js_only.iter().filter(|j| j.name != "default") {
+    let defaults: Vec<&&str> = files
+        .iter()
+        .filter(|file| {
+            manifest
+                .js_only
+                .iter()
+                .any(|j| j.name == "default" && j.file == **file)
+                || has_default_export(&manifest.root.join(file))
+        })
+        .collect();
+    let own_default = defaults.len() != 1 || manifest.exports.iter().any(|f| f.name == "default");
+    let in_commonjs = |j: &crate::bridge::JsOnly| {
+        files
+            .iter()
+            .position(|file| *file == j.file)
+            .is_some_and(|i| commonjs.contains(&i))
+    };
+    let default_written = !own_default
+        && manifest
+            .js_only
+            .iter()
+            .any(|j| j.name == "default" && in_commonjs(j));
+    for j in manifest
+        .js_only
+        .iter()
+        .filter(|j| j.name != "default" || default_written)
+    {
         // A quoted alias or keyword can be an export name without being a legal local
         // binding. The `export *` below already forwards it from the original.
-        if !crate::ts::exports::valid_module_binding(&j.name) {
+        if !crate::ts::exports::valid_module_binding(&j.name) && !in_commonjs(j) {
             continue;
         }
         let i = files.iter().position(|file| *file == j.file).unwrap_or(0);
-        let original = if commonjs.contains(&i) {
+        let original = if j.name == "default" {
+            format!("{shadow_helper}.exported(legacy{i}, 'default') ?? (legacy{i} as any).default")
+        } else if commonjs.contains(&i) {
             format!(
                 "{shadow_helper}.exported(legacy{i}, {})",
                 serde_json::json!(j.name)
@@ -812,27 +848,15 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
             })
             .collect();
         code.push_str(&format!(
-            "\nObject.assign({default_local}, legacy{i}.default, {{ {} }})\n",
+            "\nfor (const [key, value] of Object.entries({{ ...(legacy{i} as any).default, {} }})) \
+             Object.defineProperty({default_local}, key, {{ value, writable: true, enumerable: true, configurable: true }})\n",
             ported.join(", ")
         ));
     }
-    let defaults: Vec<&&str> = files
-        .iter()
-        .filter(|file| {
-            manifest
-                .js_only
-                .iter()
-                .any(|j| j.name == "default" && j.file == **file)
-                || has_default_export(&manifest.root.join(file))
-        })
-        .collect();
     for file in &files {
         let target = relative(&dir, &manifest.root.join(file));
         code.push_str(&format!("\nexport * from '{target}'\n"));
-        if defaults.len() == 1
-            && defaults[0] == file
-            && !manifest.exports.iter().any(|f| f.name == "default")
-        {
+        if !own_default && !default_written && defaults[0] == file {
             code.push_str(&format!("export {{ default }} from '{target}'\n"));
         }
     }

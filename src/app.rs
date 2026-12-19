@@ -2369,6 +2369,9 @@ pub struct RecordOutcome {
     pub failed_examples: Vec<String>,
     /// Cases not written: the original timed out or did not answer.
     pub timed_out: Vec<String>,
+    /// The cases made from `--inputs`.
+    #[serde(skip)]
+    pub supplied: Vec<String>,
     /// The cases this recording wrote.
     pub recorded: Vec<String>,
     /// `curl` lines in the README or scripts the recorder could not read (an option it does not
@@ -3282,6 +3285,10 @@ pub(crate) fn wait_between_passes() -> Result<()> {
         );
         std::thread::sleep(left.min(Duration::from_millis(50)));
     }
+    ensure!(
+        !crate::mcp::cancelled(),
+        "the recording was stopped: the call was cancelled"
+    );
     Ok(())
 }
 
@@ -3559,6 +3566,10 @@ fn record_locked(opts: &RecordOptions, repo: &Path) -> Result<RecordOutcome> {
         fresh_missing: None,
         failed_examples: Vec::new(),
         timed_out: Vec::new(),
+        supplied: planned[counts[0]..counts[0] + counts[1]]
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect(),
         recorded: Vec::new(),
         skipped_examples: Vec::new(),
         stale: Vec::new(),
@@ -3643,6 +3654,7 @@ fn record_locked(opts: &RecordOptions, repo: &Path) -> Result<RecordOutcome> {
                         .files
                         .keys()
                         .chain(rec.written.keys())
+                        .chain(case.remove.iter())
                         .map(PathBuf::as_path)
                         .collect(),
                 }),
@@ -6275,6 +6287,7 @@ mod tests {
             fresh_missing: None,
             failed_examples: Vec::new(),
             timed_out: Vec::new(),
+            supplied: Vec::new(),
             recorded: vec!["no-args".to_string()],
             skipped_examples: Vec::new(),
             stale: Vec::new(),
@@ -7440,6 +7453,7 @@ mod tests {
             fresh_missing: None,
             failed_examples: Vec::new(),
             timed_out: Vec::new(),
+            supplied: Vec::new(),
             recorded: vec!["new".to_string()],
             skipped_examples: Vec::new(),
             stale: Vec::new(),

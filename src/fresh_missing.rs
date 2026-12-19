@@ -37,7 +37,12 @@ pub(crate) fn find<'a>(
         let named: Vec<String> = named_paths(case.error, run)
             .into_iter()
             .filter(|path| repo.join(path).exists())
-            .filter(|path| !case.held.iter().any(|held| held.starts_with(path)))
+            .filter(|path| {
+                !case
+                    .held
+                    .iter()
+                    .any(|held| held.starts_with(path) || Path::new(path).starts_with(held))
+            })
             .collect();
         if !named.is_empty() {
             cases.push(case.name.to_string());
@@ -90,7 +95,47 @@ fn named_paths(error: &str, run: &[String]) -> BTreeSet<String> {
     found
 }
 
+const INTERPRETERS: [&str; 17] = [
+    "python",
+    "pypy",
+    "node",
+    "nodejs",
+    "deno",
+    "bun",
+    "ruby",
+    "php",
+    "perl",
+    "java",
+    "sh",
+    "bash",
+    "zsh",
+    "dash",
+    "pwsh",
+    "powershell",
+    "tsx",
+];
+
+const SCRIPTS: [&str; 14] = [
+    "py", "js", "mjs", "cjs", "ts", "mts", "cts", "tsx", "rb", "php", "go", "jar", "sh", "ps1",
+];
+
 fn program(run: &[String]) -> &[String] {
+    let name = run
+        .first()
+        .and_then(|word| Path::new(word).file_name()?.to_str())
+        .map(str::to_lowercase)
+        .unwrap_or_default();
+    let name = name
+        .strip_suffix(".exe")
+        .unwrap_or(&name)
+        .trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    if !INTERPRETERS.contains(&name) {
+        let script = run.iter().skip(1).position(|word| {
+            let ending = Path::new(word).extension().and_then(|e| e.to_str());
+            ending.is_some_and(|e| SCRIPTS.contains(&e))
+        });
+        return &run[..script.map_or(run.len().min(1), |at| at + 2)];
+    }
     let script = run
         .iter()
         .skip(1)
@@ -100,21 +145,28 @@ fn program(run: &[String]) -> &[String] {
 }
 
 fn quoted(line: &str) -> Vec<&str> {
+    let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
     let mut out = Vec::new();
-    let mut rest = line;
-    while let Some(at) = rest.find(['\'', '"', '`']) {
-        let quote = rest[at..].chars().next().unwrap_or('"');
-        let Some(end) = rest[at + 1..].find(quote) else {
-            rest = &rest[at + 1..];
+    let mut at = 0;
+    while let Some(found) = line[at..].find(['\'', '"', '`']) {
+        let open = at + found;
+        at = open + 1;
+        if word(line[..open].chars().next_back()) {
+            continue;
+        }
+        let quote = &line[open..at];
+        let close = line[at..]
+            .match_indices(quote)
+            .map(|(i, _)| at + i)
+            .find(|close| !word(line[close + 1..].chars().next()));
+        let Some(close) = close else {
             continue;
         };
-        let inner = &rest[at + 1..at + 1 + end];
-        if inner.contains(' ')
-            && (inner.contains('/') || inner.contains('\\') || inner.contains('.'))
-        {
+        let inner = &line[at..close];
+        if inner.contains(' ') && inner.contains(['/', '\\', '.']) {
             out.push(inner);
         }
-        rest = &rest[at + 1..];
+        at = close + 1;
     }
     out
 }
@@ -251,6 +303,22 @@ mod tests {
         let python = run(&["python3", "-u", "app.py", "config.json"]);
         let found = named_paths(error, &python);
         assert!(found.contains("config.json") && !found.contains("app.py"));
+        let launched = run(&["uv", "run", "app.py", "config.json"]);
+        let found = named_paths(error, &launched);
+        assert!(found.contains("config.json") && !found.contains("app.py"));
+        let own = run(&["bin/tool", "config.json"]);
+        assert!(named_paths("tool: config.json: not found", &own).contains("config.json"));
+    }
+
+    #[test]
+    fn the_text_between_two_quoted_paths_is_not_a_path() {
+        for line in [
+            "cannot copy 'my data/a.txt' to nowhere/b.txt or 'my data/c.txt'",
+            "can't copy 'my data/a.txt' to nowhere/b.txt or 'my data/c.txt'",
+        ] {
+            assert_eq!(quoted(line), ["my data/a.txt", "my data/c.txt"], "{line}");
+        }
+        assert_eq!(quoted("open 'bob's data/a.txt'"), ["bob's data/a.txt"]);
     }
 
     #[test]
@@ -272,8 +340,10 @@ mod tests {
         };
         let without = find(Vec::new());
         let with = find(vec![Path::new("data/a.txt")]);
+        let folder = find(vec![Path::new("data")]);
         std::fs::remove_dir_all(&repo).unwrap();
         assert_eq!(without.unwrap().paths, ["data/a.txt"]);
         assert_eq!(with, None);
+        assert_eq!(folder, None);
     }
 }

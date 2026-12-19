@@ -96,6 +96,9 @@ impl Graph {
         let mut starts = 0;
         for (node, called) in self.nodes.iter().zip(called) {
             let own_stop = node.file == "~" && node.name.contains("'disable' of '_lsprof");
+            if own_stop && called > 0 {
+                return Some("the run changed the profiler while it was measured".into());
+            }
             match node.calls.checked_sub(called) {
                 Some(missing) if own_stop && missing <= 1 => {}
                 Some(missing) => starts += missing,
@@ -216,6 +219,20 @@ mod tests {
             &[(0, 1, 2)],
         );
         assert_eq!(g.gap(), None);
+        let by_the_run = graph(
+            &[
+                ("<exec>", 1),
+                ("v", 1),
+                ("<method 'disable' of '_lsprof.Profiler' objects>", 1),
+            ],
+            &[(0, 1, 1), (1, 2, 1)],
+        );
+        assert!(
+            by_the_run
+                .gap()
+                .unwrap()
+                .contains("the run changed the profiler")
+        );
     }
 
     #[test]

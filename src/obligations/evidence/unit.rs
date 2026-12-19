@@ -537,20 +537,20 @@ impl Index<'_> {
         let Some(seen) = constructed.or_else(|| self.failures(o, &file, &o.name).ok()) else {
             return Reach::Unknown(note);
         };
-        let (ty, quoted) = (simple_name(&ty), format!("'{message}'"));
+        let quote = if message.contains('\'') { '"' } else { '\'' };
+        let (ty, quoted) = (simple_name(&ty), format!("{quote}{message}{quote}"));
+        let key =
+            |f: &Failure| ty == "KeyError" && f.message == quoted && f.ty.as_deref() == Some(ty);
         let own = self
             .siblings
             .get(&(file, o.name.clone()))
             .map_or(&[][..], Vec::as_slice);
         let is_this = |f: &Failure| {
             let typed = f.ty.as_deref();
-            (ty == "KeyError" && f.message == quoted && typed == Some(ty))
-                || (ctor
-                    && f.message == message
-                    && typed.is_none_or(|t| t == ty)
-                    && !own
-                        .iter()
-                        .any(|s| s.id != o.id && competes(s, f, &message, ty)))
+            (key(f) || (ctor && f.message == message && typed.is_none_or(|t| t == ty)))
+                && !own
+                    .iter()
+                    .any(|s| s.id != o.id && competes(s, f, &message, ty))
         };
         if seen.failures.iter().any(is_this) {
             return Reach::Reached;
@@ -560,10 +560,9 @@ impl Index<'_> {
                 matches!(&s.thrown, Thrown::Simple { message, .. } if s.id != o.id && *message == f.message)
             })
         };
-        let may_be_this = seen
-            .failures
-            .iter()
-            .any(|f| f.message == message || (!BUILT_IN_ERRORS.contains(&ty) && !explained(f)));
+        let may_be_this = seen.failures.iter().any(|f| {
+            f.message == message || key(f) || (!BUILT_IN_ERRORS.contains(&ty) && !explained(f))
+        });
         if may_be_this || !seen.opaque.is_empty() {
             return Reach::Unknown(note);
         }

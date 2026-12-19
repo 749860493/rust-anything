@@ -3266,12 +3266,29 @@ fn bridge_selected(
         )
         .collect();
     defined.sort();
+    if let Some(left) = gaps
+        .functions()
+        .find(|l| l.conditional && keep_reason(&opts.keep, &l.name).is_some())
+        && !defined.iter().any(|(name, _)| *name == left.name)
+    {
+        bail!(
+            "--keep `{}`: it is defined only under a condition ({}:{}), so it stays in the original \
+             and cannot get an entry of its own",
+            left.name,
+            left.file,
+            left.line
+        );
+    }
     check_keep(
         &opts.keep,
         &defined
             .iter()
             .map(|(name, _)| *name)
-            .chain(gaps.functions().map(|l| l.name.as_str()))
+            .chain(
+                gaps.functions()
+                    .filter(|l| !l.conditional)
+                    .map(|l| l.name.as_str()),
+            )
             .collect::<Vec<_>>(),
         &unit.id,
     )?;

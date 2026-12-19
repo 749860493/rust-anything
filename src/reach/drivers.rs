@@ -6,8 +6,10 @@ pub const ENV: &str = "RUST_ANYTHING_REACH";
 /// Added to the `record` driver of Node. Each call's outcomes and operands go on its line.
 pub const JS: &str = r#"
 const reachFiles = process.env.RUST_ANYTHING_REACH ? JSON.parse(process.getBuiltinModule('node:fs').readFileSync(process.env.RUST_ANYTHING_REACH, 'utf8')) : null
-const seen = () => globalThis.__ra ? { reach: globalThis.__ra.take() } : {}
+let takeSeen
+const seen = () => takeSeen ? { reach: takeSeen() } : {}
 if (reachFiles) {
+  const { isProxy } = process.getBuiltinModule('node:util').types
   const plain = (x, deep = true) => {
     if (x === null || typeof x === 'boolean') return x
     if (x === undefined) return { $undefined: true }
@@ -15,14 +17,16 @@ if (reachFiles) {
     if (typeof x === 'bigint') return { $bigint: String(x) }
     if (typeof x === 'string') return x.length <= 300 ? x : { $long: x.length }
     if (!deep) return null
-    if (x instanceof RegExp) return { $regex: x.source, flags: x.flags }
-    if (Array.isArray(x)) return { $items: x.slice(0, 40).map(y => plain(y, false)) }
-    if (x instanceof Set) return { $items: [...x].slice(0, 40).map(y => plain(y, false)) }
-    if (x instanceof Map) return { $items: [...x.keys()].slice(0, 40).map(y => plain(y, false)) }
-    const proto = typeof x === 'object' ? Object.getPrototypeOf(x) : undefined
+    if (typeof x !== 'object' || isProxy(x)) return null
+    const proto = Object.getPrototypeOf(x)
+    if (proto === RegExp.prototype) return { $regex: x.source, flags: x.flags }
+    if (proto === Array.prototype) return { $items: x.slice(0, 40).map(y => plain(y, false)) }
+    if (proto === Set.prototype) return { $items: [...x].slice(0, 40).map(y => plain(y, false)) }
+    if (proto === Map.prototype) return { $items: [...x.keys()].slice(0, 40).map(y => plain(y, false)) }
     if (proto === Object.prototype || proto === null) return { $items: Object.keys(x).slice(0, 40) }
     return null
   }
+  const sample = (x) => { try { return plain(x) } catch { return null } }
   const held = []
   let hits = new Set()
   let values = []
@@ -34,7 +38,7 @@ if (reachFiles) {
     const n = counts.get(id) ?? 0
     if (n < 3) {
       counts.set(id, n + 1)
-      values.push([id, (held[site] ?? []).map(x => { try { return plain(x) } catch { return null } })])
+      values.push([id, (held[site] ?? []).map(sample)])
     }
     held[site] = undefined
   }
@@ -48,7 +52,7 @@ if (reachFiles) {
       const n = counts.get(site * 2) ?? 0
       if (n < 3) {
         counts.set(site * 2, n + 1)
-        values.push([site * 2, [plain(x)]])
+        values.push([site * 2, [sample(x)]])
       }
       return x
     },
@@ -59,13 +63,13 @@ if (reachFiles) {
       note(site, on === x)
       return x
     },
-    take: () => {
-      const out = { files: [...loadedFiles], hits: [...hits].sort((a, b) => a - b), values }
-      hits = new Set()
-      values = []
-      counts = new Map()
-      return out
-    },
+  }
+  takeSeen = () => {
+    const out = { files: [...loadedFiles], hits: [...hits].sort((a, b) => a - b), values }
+    hits = new Set()
+    values = []
+    counts = new Map()
+    return out
   }
   const { default: Module } = await import('node:module')
   const compile = Module.prototype._compile
@@ -100,7 +104,8 @@ def start(path):
     with open(path, encoding="utf-8") as f:
         copies = json.load(f)
     held = {}
-    state = {"hits": set(), "values": [], "counts": {}}
+    state = {"hits": set(), "values": [], "counts": {}, "unsure": set()}
+    built_in = type(int.__bool__)
     pattern_type = type(re.compile(""))
 
     def plain(x, deep=True):
@@ -118,13 +123,14 @@ def start(path):
             return x if len(x) <= 300 else {"$long": len(x)}
         if not deep:
             return None
-        if isinstance(x, pattern_type):
-            return {"$regex": x.pattern, "flags": ""} if isinstance(x.pattern, str) else None
+        if type(x) is pattern_type:
+            text = plain(x.pattern) if type(x.pattern) is str else None
+            return {"$regex": text, "flags": ""} if type(text) is str else None
         if type(x) in (list, tuple):
             return {"$items": [plain(y, False) for y in x[:40]]}
         if type(x) in (set, frozenset):
             return {"$items": sorted((plain(y, False) for y in x), key=repr)[:40]}
-        if isinstance(x, dict):
+        if type(x) is dict:
             return {"$items": [plain(y, False) for y in list(x)[:40]]}
         return None
 
@@ -142,8 +148,27 @@ def start(path):
         held.setdefault(site, {})[i] = x
         return x
 
+    def truth(x):
+        if x is None or x is True or x is False:
+            return bool(x)
+        for name in ("__bool__", "__len__"):
+            for base in type(x).__mro__:
+                if name in base.__dict__:
+                    if type(base.__dict__[name]) is not built_in:
+                        return None
+                    try:
+                        return bool(x)
+                    except Exception:
+                        return None
+        return True
+
     def t(site, x):
-        note(site, bool(x))
+        outcome = truth(x)
+        if outcome is None:
+            held.pop(site, None)
+            state["unsure"].add(site)
+        else:
+            note(site, outcome)
         return x
 
     def c(site, x):
@@ -177,8 +202,9 @@ def start(path):
     loader.get_code = instrumented
 
     def take():
-        out = {"files": sorted(loaded), "hits": sorted(state["hits"]), "values": state["values"]}
-        state.update(hits=set(), values=[], counts={})
+        out = {key: sorted(state[key]) for key in ("hits", "unsure")}
+        out.update(files=sorted(loaded), values=state["values"])
+        state.update(hits=set(), values=[], counts={}, unsure=set())
         return out
 
     return take

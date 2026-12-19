@@ -292,7 +292,9 @@ pub(crate) fn only_computes(m: &Manifest) -> bool {
     let files: Vec<PathBuf> = m
         .exports
         .iter()
-        .map(|f| m.root.join(&f.file))
+        .map(|f| &f.file)
+        .chain(m.classes.iter().map(|c| &c.file))
+        .map(|file| m.root.join(file))
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect();

@@ -1,6 +1,7 @@
 //! Inputs for an outcome no recorded input reached yet, made from one that came close: the values
 //! both sides of the condition had on that input say what to change.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
@@ -459,25 +460,44 @@ fn new_text(value: &Value, here: &Value) -> bool {
     }
 }
 
-/// Argument lists for `goal` from `args`, the ones the condition asks for first. `others` are
+/// One way to change a list of arguments. The list is only copied when the change is tried.
+#[derive(Clone)]
+pub(crate) struct Change<'a> {
+    path: Vec<Step>,
+    value: Cow<'a, Value>,
+    also: Option<(usize, &'a Value)>,
+}
+
+impl Change<'_> {
+    pub fn apply(self, args: &mut Value) {
+        if let Some(slot) = at_mut(args, &self.path) {
+            *slot = self.value.into_owned();
+        }
+        if let Some((i, value)) = self.also
+            && let Some(slot) = args.get_mut(i)
+        {
+            *slot = value.clone();
+        }
+    }
+}
+
+/// Changes of `args` for `goal`, the ones the condition asks for first. `others` are
 /// argument lists of the same function.
-pub(crate) fn changed(
+pub(crate) fn changes<'a>(
     goal: &Goal,
-    args: &Value,
-    others: &[&Value],
+    args: &'a Value,
+    others: &[&'a Value],
     source: &Source,
     fixed: &dyn Fn(usize) -> bool,
     rng: &mut Rng,
-) -> Vec<Value> {
+) -> Vec<Change<'a>> {
     let places = places(args, fixed);
     let mut direct = Vec::new();
     let mut rest = Vec::new();
-    let put = |path: &[Step], value: Value| {
-        let mut out = args.clone();
-        if let Some(slot) = at_mut(&mut out, path) {
-            *slot = value;
-        }
-        out
+    let put = |path: &[Step], value: Cow<'a, Value>| Change {
+        path: path.to_vec(),
+        value,
+        also: None,
     };
     for p in &places {
         let Some(here) = at(args, &p.path) else {
@@ -488,7 +508,7 @@ pub(crate) fn changed(
             asked(goal, here, rng)
                 .into_iter()
                 .filter(allowed)
-                .map(|v| put(&p.path, v)),
+                .map(|v| put(&p.path, Cow::Owned(v))),
         );
         for q in &places {
             if let Some(v) = at(args, &q.path)
@@ -496,32 +516,32 @@ pub(crate) fn changed(
                 && v != here
                 && std::mem::discriminant(v) == std::mem::discriminant(here)
             {
-                rest.push(put(&p.path, v.clone()));
+                rest.push(put(&p.path, Cow::Borrowed(v)));
             }
         }
         for other in others {
             if let Some(v) = at(other, &p.path).filter(|v| *v != here) {
-                rest.push(put(&p.path, v.clone()));
+                rest.push(put(&p.path, Cow::Borrowed(v)));
             }
         }
         rest.extend(
             general(source, here, rng)
                 .into_iter()
                 .filter(allowed)
-                .map(|v| put(&p.path, v)),
+                .map(|v| put(&p.path, Cow::Owned(v))),
         );
     }
-    let pairs: Vec<Value> = direct.clone();
-    for _ in 0..pairs.len().min(12) {
-        let base = &pairs[rng.below(pairs.len())];
+    let single = direct.len();
+    let length = args.as_array().map_or(0, Vec::len);
+    for _ in 0..single.min(12) {
+        let base = rng.below(single);
         if let Some(other) = others.get(rng.below(others.len())) {
-            let mut out = base.clone();
-            if let Some(list) = out.as_array_mut() {
-                let i = rng.below(list.len());
-                if let Some(v) = other.get(i).filter(|_| !fixed(i)) {
-                    list[i] = v.clone();
-                    direct.push(out);
-                }
+            let i = rng.below(length);
+            if let Some(v) = other.get(i).filter(|_| !fixed(i)) {
+                direct.push(Change {
+                    also: Some((i, v)),
+                    ..direct[base].clone()
+                });
             }
         }
     }
@@ -535,6 +555,41 @@ pub(crate) fn changed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changes_do_not_copy_a_large_neighbour() {
+        let big: Vec<Value> = (0..20_000).map(|n| json!(n)).collect();
+        let mut args = vec![json!(big)];
+        args.extend((0..30).map(|n| json!(n)));
+        let args = Value::Array(args);
+        let site = Site {
+            file: "a.ts".into(),
+            line: 1,
+            column: 1,
+            text: String::new(),
+            test: Test::Truthy,
+        };
+        let goal = Goal {
+            site: &site,
+            operands: &[],
+            subject: None,
+        };
+        let source = Source {
+            constants: &[],
+            texts: true,
+        };
+        let made = changes(&goal, &args, &[], &source, &|_| false, &mut Rng::new(1));
+        assert!(made.len() > 700, "{}", made.len());
+        let owned = made
+            .iter()
+            .filter(|c| matches!(&c.value, Cow::Owned(v) if v.as_array().is_some_and(|a| a.len() > 1000)))
+            .count();
+        assert!(owned <= 4, "{owned}");
+        let mut one = args.clone();
+        let change = made.into_iter().find(|c| c.path.len() == 1).unwrap();
+        change.apply(&mut one);
+        assert_ne!(one, args);
+    }
 
     #[test]
     fn a_huge_repetition_count_neither_overflows_nor_loops() {
