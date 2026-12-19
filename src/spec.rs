@@ -1521,11 +1521,9 @@ fn real() {
         let result = case_hash(&cases, "hello");
         let _ = std::fs::remove_dir_all(&root);
 
-        let error = result
-            .err()
-            .map(|error| format!("{error:#}"))
-            .unwrap_or_else(|| "case hash accepted a directory symlink cycle".to_string());
-        assert!(error.contains("cycle"), "{error}");
+        let error = result.expect_err("case hash must reject directory symlink cycles");
+        let error = format!("{error:#}");
+        assert!(error.contains("directory symlink cycle"), "{error}");
     }
 
     #[cfg(unix)]
