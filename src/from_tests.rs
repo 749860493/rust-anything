@@ -1484,14 +1484,10 @@ mod tests {
 
     #[test]
     fn the_python_hook_captures_an_enum_member_argument_as_its_value() {
-        let Ok(python) = crate::harness_py::python() else {
+        let Some(python) = find_python() else {
             return;
         };
-        let dir = std::env::temp_dir().join(format!(
-            "rust-anything-from-tests-hook-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::app::temp_dir("from-tests-enum").unwrap();
         let hook = dir.join("hook.py");
         std::fs::write(&hook, python_hook()).unwrap();
         let capture = dir.join("capture.jsonl");
@@ -1505,7 +1501,8 @@ mod tests {
             def pick(level, *, color):\n    return level\n\
             m._wrap('pick', pick)(Level.HIGH, color=Color.RED)\n\
             case = json.loads(open(sys.argv[2], encoding='utf-8').readline())\n\
-            assert (case['args'], case['kwargs']) == ([2], {'color': 'red'}), case\n";
+            if (case['args'], case['kwargs']) != ([2], {'color': 'red'}):\n\
+            \x20   raise SystemExit(repr(case))\n";
         let output = Command::new(python)
             .arg("-c")
             .arg(script)
@@ -1513,6 +1510,7 @@ mod tests {
             .arg(&capture)
             .env("RUST_ANYTHING_CAPTURE", &capture)
             .env_remove("RUST_ANYTHING_CAPTURE_FUNCS")
+            .env_remove(MAX_BYTES_ENV)
             .output()
             .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
