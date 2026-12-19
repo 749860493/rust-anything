@@ -110,6 +110,8 @@ container. While you work, and when a port you are making needs a fix in rust-an
   - `tests/fuzz.rs`: `fuzz` and `record --pin-clock`.
   - `tests/explore.rs`: `record`'s state exploration of TS and Python classes, a port that keeps
     the wrong state failing `diff`, and `explore`'s text, JSON and DOT output.
+  - `tests/guard.rs`: `gate --base` in a Git repository: a branch that deletes tests, records less
+    and narrows the domain passes plain `gate` on a fresh clone and fails against its base.
   - `tests/audit.rs`: the audit log (`rust/audit.jsonl`) that `enable`/`disable` append to, and
     what `log` and the MCP `log` tool read back from it.
   - `tests/sandbox.rs`: `record --sandbox` and `app record --sandbox` (no network, read-only

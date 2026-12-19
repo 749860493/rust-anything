@@ -2129,7 +2129,7 @@ fn reviewed_diffs_check(
     if entries == 0 {
         return None;
     }
-    let baseline = tests_baseline(crate_dir);
+    let baseline = tests_baseline(crate_dir).or_else(|| opts.trust.reviewed.clone());
     let added = known_diffs_added(ids, baseline.as_ref());
     let said = opts.accept_known_diffs.unwrap_or(0);
     let before = baseline
@@ -2396,6 +2396,7 @@ pub struct GateOptions {
     /// `--accept-missing-baseline REASON`: the tests baseline is gone although the last gate here
     /// passed, for this reason.
     pub accept_missing_baseline: Option<String>,
+    pub trust: crate::guard::Trust,
 }
 
 impl Default for GateOptions {
@@ -2408,6 +2409,7 @@ impl Default for GateOptions {
             held_out_seed: None,
             accept_known_failures: None,
             accept_missing_baseline: None,
+            trust: crate::guard::Trust::default(),
         }
     }
 }
@@ -2614,7 +2616,7 @@ fn stable_gate_inputs(dir: &Path, had_lockfile: bool, before: Option<String>) ->
 }
 
 /// The app a unit crate was lifted into, when `app lift` has made `rust/app` pure Rust.
-fn lifted_into(crate_dir: &Path) -> Option<String> {
+pub(crate) fn lifted_into(crate_dir: &Path) -> Option<String> {
     let repo = crate_dir.parent()?.parent()?;
     let state = crate::front_door::State::load(repo).ok()?;
     let name = crate_dir.file_name()?.to_str()?;
@@ -2696,7 +2698,7 @@ fn static_checks(
     if tests_baseline(crate_dir).is_none() {
         if last_gate_passed_here(crate_dir) {
             checks.extend(missing_baseline_check(crate_dir, opts, notes));
-        } else if passed_before(crate_dir, &manifest.crate_name) {
+        } else if opts.trust.base.is_none() && passed_before(crate_dir, &manifest.crate_name) {
             notes.push(
                 "the tests baseline is missing although this crate passed gate before: tests or \
                  assertions removed since then are not noticed"
@@ -2790,7 +2792,9 @@ fn reviewed_failures_check(
         return None;
     }
     let mut problems = p.fixed_lines();
-    let before = tests_baseline(crate_dir).and_then(|b| b.known_failures);
+    let before = tests_baseline(crate_dir)
+        .or_else(|| opts.trust.reviewed.clone())
+        .and_then(|b| b.known_failures);
     let has_baseline = before.is_some();
     let added = before.map_or(p.listed, |before| {
         let before: HashSet<String> = before.into_iter().collect();
@@ -3085,6 +3089,9 @@ fn lifted_checks(crate_dir: &Path, app: &str, opts: &GateOptions) -> Result<Gate
     checks.extend(timed_if(|| advisories_check(crate_dir)));
     checks.push(timed(|| ported_check(crate_dir)));
     let mut notes = Vec::new();
+    let (guard, opts) = crate::guard::check(crate_dir, opts, &mut notes);
+    checks.extend(guard);
+    let opts = &opts;
     add_anneal(crate_dir, &mut checks, &mut notes);
     let mut ran = vec!["fmt", "clippy", "cargo test", "unsafe", "ported"];
     if checks.iter().any(|c| c.name == crate::anneal::NAME) {
@@ -3145,6 +3152,8 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
     let lockfile = timed_if(|| lockfile_check(crate_dir));
     let mut cases = None;
     let mut notes = Vec::new();
+    let (guard, opts) = crate::guard::check(crate_dir, opts, &mut notes);
+    let opts = &opts;
     let target = crate::cache::target_for(crate_dir)?.dir;
     let pyo3_python = crate::harness_py::pyo3_python(manifest.kind)?;
     let mut checks = crate::batch_check::without_generated_test(crate_dir, || {
@@ -3153,6 +3162,7 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
     checks.extend(lockfile);
     checks.extend(timed_if(|| advisories_check(crate_dir)));
     checks.push(timed(|| ported_check(crate_dir)));
+    checks.extend(guard);
     add_anneal(crate_dir, &mut checks, &mut notes);
     let mut sent = 0;
     emit(crate_dir, &checks, &mut sent);
@@ -3721,7 +3731,7 @@ fn held_out_check(
 
 /// How many lines carry a `// recorded-literal:` and a `// INFALLIBLE:` comment in the crate, for
 /// the verdict: each is a place the guard was told to look away.
-fn marker_counts(crate_dir: &Path) -> (usize, usize) {
+pub(crate) fn marker_counts(crate_dir: &Path) -> (usize, usize) {
     let (mut literals, mut infallible) = (0, 0);
     for file in source_rs(crate_dir) {
         let Ok(text) = std::fs::read_to_string(&file) else {
@@ -3735,7 +3745,7 @@ fn marker_counts(crate_dir: &Path) -> (usize, usize) {
 }
 
 /// `a/b/../c` as `a/c`, without touching the disk.
-fn lexical(path: &Path) -> PathBuf {
+pub(crate) fn lexical(path: &Path) -> PathBuf {
     use std::path::Component;
     let mut out = PathBuf::new();
     for c in path.components() {

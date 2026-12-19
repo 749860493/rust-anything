@@ -2457,6 +2457,7 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 held_out_seed: opt_u64(args, "held_out_seed")?,
                 accept_known_failures: opt_usize(args, "accept_known_failures")?,
                 accept_missing_baseline: opt_string(args, "accept_missing_baseline")?,
+                trust: Default::default(),
             },
         )?)?,
         "app_record" => {
