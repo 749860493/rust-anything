@@ -586,7 +586,7 @@ pub fn inspect(dir: &Path, intervals: &[coverage::Interval]) -> Result<Report> {
         (None, None)
     };
     let build = build(dir, &m);
-    let id = if verified && build == "present" {
+    let id = if matches!(recording, "verified" | "legacy") && build == "present" {
         state::replay_id(dir)
     } else {
         None
