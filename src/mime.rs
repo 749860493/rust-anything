@@ -959,7 +959,19 @@ mod tests {
             SCANNED.with(|n| n.set(0));
             let decoded = decode_header_value(value);
             let scanned = SCANNED.with(std::cell::Cell::get);
-            assert_eq!(&decoded, value, "{}", &value[..12]);
+            if decoded != *value {
+                let offset = decoded
+                    .bytes()
+                    .zip(value.bytes())
+                    .position(|(a, b)| a != b)
+                    .unwrap_or(decoded.len().min(value.len()));
+                panic!(
+                    "{}: the decoded text differs from the input at byte {offset} ({} bytes decoded, {} in the input)",
+                    &value[..12],
+                    decoded.len(),
+                    value.len()
+                );
+            }
             // Each byte is examined a bounded number of times; the rescanning decoder examined
             // them on the order of `len^2 / 2` times.
             assert!(
