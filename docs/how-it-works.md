@@ -1053,7 +1053,8 @@ usually lives outside the recording, so know where the edges are:
 - **What changes between runs.** Unit `record` runs each case once and saves the value it got,
   so a result that depends on the clock or on random numbers can never match: record with
   `record --pin-clock` (TS/JS with the napi bridge, and Python), or pass the time and the seed in
-  as parameters. `app record` runs the original twice and sorts out what differed: changed values
+  as parameters. `app record` runs the original twice, in two passes more than a second apart, and
+  sorts out what differed: changed values
   (times, ids) become wildcards; the same lines in another order (hash maps, concurrency) are
   compared in any order, so a port still has to produce exactly those lines; a different number
   of lines becomes `...`, which matches anything. `app record` lists each kind: look at every

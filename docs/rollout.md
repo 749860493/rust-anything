@@ -31,6 +31,39 @@ A traffic move that cannot be withdrawn in seconds is a risk on its own. With Ru
 - `disable <crate>` removes the block `enable` added, byte for byte;
 - `log <repo>` lists every switch on or off, wire, lift and gate result from `rust/audit.jsonl`.
 
+These switches change which code answers. They do not undo data.
+
+## What a rollback does not cover: data
+
+Files, database rows, caches and queued messages the port has already written stay as the port
+wrote them. After a switch back, the original reads them, and it may crash on them or read them
+wrong. Nothing in Rust Anything checks this. In `app replay` every CLI case starts from the same
+snapshot, so no case reads what another build wrote, and a server is replayed with one build from
+start to end. A port can pass every case and still write a file the original cannot read, most
+easily where a normalizer hides the difference: `--normalize timestamps` accepts a time written in
+another format.
+
+Before a command or route that writes goes live, try both directions by hand on a copy of the data.
+For a CLI that keeps its notes in `data/`:
+
+```sh
+mkdir handoff && cp -R data handoff/ && cd handoff
+../rust/app/target/release/app add "from the port"     # the port writes
+python3 ../journal.py last                             # the original reads it: your rollback
+python3 ../journal.py add "from the original"          # the original writes
+../rust/app/target/release/app last                    # the port reads it: your rollout
+```
+
+Do it for every command that writes, each followed by every command that reads the same data, and
+compare with the original reading its own writes. A few pairs that work do not show that all of
+them do.
+
+- While a rollback is still possible, keep the port writing the original's format. Change the
+  format after the original is gone.
+- Take a backup before the port's first live write, and note the time. Switching back does not
+  repair a wrong row, and the time tells you which rows to look at.
+- An email, a webhook or a charge the port sent cannot be taken back either.
+
 ## Pin each session to one side
 
 Shopify hashed each buyer's session to pick its renderer, so a buyer stays on one side for the
@@ -112,6 +145,7 @@ last rows are what Rust Anything does not stop.
 | A correction the user made is lost in the next unit | `rules`: every later prompt carries `rust/RULES.md` |
 | Something the original offers that no case exercises (an export, a flag, a route, an environment variable) | `gate`'s `coverage` check for exports; `obligations --check`, which `app lift` also runs |
 | The port is slower as its callers call it | `bench`, bridge included, and `gate`'s `budgets` check against the budgets in `gate-settings.json` |
-| A move that cannot be undone | `RUST_ANYTHING_UNIT_<NAME>=original`, `disable`, `log` |
+| A move that cannot be undone | `RUST_ANYTHING_UNIT_<NAME>=original`, `disable`, `log`: the code only, not the data |
+| After a rollback, the original cannot read what the port wrote | Not checked. Try both directions by hand before a command that writes goes live ([What a rollback does not cover](#what-a-rollback-does-not-cover-data)) |
 | A hand-written version of a routine the original took from its standard library (Ruby sees no extension in `..png`) | `gate`'s `stdlib copies` check names the copy and the inputs where it usually differs (a note, or a failure with `"block_stdlib_copies": true`); a case with that input, added with `--inputs`, proves it |
 | Load, concurrency, memory and failure behavior | Not compared. Load tests, fault injection and a failover rehearsal ([Behavior beyond output](porting-guide.md#behavior-beyond-output)) |
