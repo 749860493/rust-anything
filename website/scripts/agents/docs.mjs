@@ -72,7 +72,15 @@ if (!languages.some((x) => x.title === "Swift") || !evidence.length)
   throw Error("Missing case studies or language matrix");
 writeFileSync(
   root + "/agent-data.json",
-  JSON.stringify({ updated, version, locales, languages, evidence, pages }),
+  JSON.stringify({
+    saved: JSON.parse(read("scripts/agents/snapshot.json")),
+    updated,
+    version,
+    locales,
+    languages,
+    evidence,
+    pages,
+  }),
 );
 const tools = [
   tool(
@@ -204,7 +212,7 @@ async function markdown(path, assets, next) {
 
 async function call(name, args, assets) {
   const origin = "https://rustanything.ai";
-  const { version, locales, languages, evidence } = await (
+  const { saved, version, locales, languages, evidence } = await (
     await assets("/agent-data.json")
   ).json();
   const filter = (items, term) =>
@@ -225,7 +233,9 @@ async function call(name, args, assets) {
     case "get_site_overview":
       return {
         version,
-        latestRelease: await github("erkamyaman/rust-anything/releases/latest"),
+        latestRelease:
+          (await github("erkamyaman/rust-anything/releases/latest")) ??
+          saved["erkamyaman/rust-anything/releases/latest"],
         locales,
         index: origin + "/api/agent-index.json",
         docs: origin + "/llms.txt",
