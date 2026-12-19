@@ -15,3 +15,4 @@ jobs:
         with:
           node-version: 24
       - run: node website/scripts/agents/check.mjs https://rustanything.ai
+      - run: node website/scripts/agents/check-a2a.mjs https://rustanything.ai

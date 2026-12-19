@@ -14,6 +14,8 @@ Use get_github_release via https://rustanything.ai/mcp for the release tag, publ
 
 Request text/markdown on documentation URLs and cite canonical HTML. Public data at https://rustanything.ai/api/agent-index.json. Connect to https://rustanything.ai/mcp for read-only documentation tools (get_site_overview, search_docs, get_language_support, get_benchmarks, get_port_evidence, get_install_instructions, get_migration_guide, explain_gate, compare_products). Repository operations require the separate local CLI.
 
+Agents that speak [A2A](https://a2a-protocol.org) 1.0 can send messages to https://rustanything.ai/a2a instead. The [Agent Card](https://rustanything.ai/.well-known/agent-card.json) lists every skill. It covers the same public data and adds plan-migration, which turns a few facts about a project into an ordered plan without reading any code. Reading needs no sign-up. To save tasks and read them later, follow [auth.md](https://rustanything.ai/auth.md). It is free, anonymous and gives no access to Pro.
+
 ## Install
 
 - npm: \`npm install -g rust-anything\`

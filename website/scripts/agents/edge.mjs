@@ -176,7 +176,12 @@ export function createAgent(site) {
     origin +
     '/llms.txt>; rel="service-doc", <' +
     origin +
-    '/.well-known/agent-skills/index.json>; rel="describedby"';
+    '/.well-known/agent-skills/index.json>; rel="describedby"' +
+    (site.a2a
+      ? ", <" +
+        origin +
+        '/.well-known/agent-card.json>; rel="service-desc"; type="application/a2a-agent-card+json"'
+      : "");
   const alternates = new Map(
     Object.entries(paths).map(([path, alt]) => [alt, path]),
   );
@@ -194,6 +199,13 @@ export function createAgent(site) {
     )
       return assets("/agent-data.json");
     if (path === "/mcp") return rpc(req, site, assets);
+    if (env.AGENT && site.a2a?.paths.includes(path)) {
+      try {
+        return await env.AGENT.fetch(req);
+      } catch {
+        return json({ error: "temporarily_unavailable" }, 503);
+      }
+    }
     if (!["GET", "HEAD"].includes(req.method)) return next();
     const head = (res) =>
       req.method === "HEAD" ? new Response(null, res) : res;

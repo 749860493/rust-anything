@@ -126,6 +126,18 @@ const tools = [
     "Compare the open-source CLI, Rustify and Pro using their public guides.",
   ),
 ];
+const agentPaths = [
+  ...read("agent/src/lib.rs")
+    .match(/pub const PATHS[^=]*= &\[([\s\S]*?)\];/)[1]
+    .matchAll(/"([^"]+)"/g),
+].map((m) => m[1]);
+const a2a = {
+  name: "Rust Anything agent",
+  description:
+    "Answer questions about Rust Anything and draft migration plans over A2A 1.0.",
+  example: "Plan a Rust migration for one Python module",
+  paths: [...agentPaths, "/a2a"],
+};
 const entry = `
 import App from './index.js'
 export default class extends App {
@@ -147,10 +159,15 @@ writeFileSync(
     call,
     markdown,
     entry,
+    a2a,
   }),
 );
 const config = JSON.parse(read("dist/ssr/wrangler.json"));
 config.main = "public-agent.js";
+config.services = [
+  ...(config.services ?? []),
+  { binding: "AGENT", service: "rust-anything-agent" },
+];
 config.observability = {
   enabled: true,
   logs: { enabled: true, invocation_logs: false },
