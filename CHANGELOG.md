@@ -59,6 +59,9 @@
 - `worth-it` and `go` use one rule for which functions can be ported. `worth-it` could name a function `go` then refused: one without arguments, one that hands its work to a pool, or one in a workload script given by its full path. `go` now passes over a function in a file with a syntax error, which `bridge` refuses, and takes the next one.
 - `worth-it` answers "Keep the original" when half of the run or more waits on child processes, as `go` already did.
 - `selftest` has one new row, `drops-a-rare-error`: a port without an error the original throws for about 1 in 10,000 numbers above 300,000. `diff` refuses it, because the search in `record` finds an input that gets there.
+- The Go bridge accepts maps keyed by exported defined string types (for example,
+  `type UserID string`), including nil maps at any nesting depth; unexported key types stay in Go
+  (#2680).
 
 ## 6.3.0 (2026-12-18)
 
