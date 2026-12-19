@@ -8,6 +8,11 @@ const SOURCE: &str = r#"package maps
 
 type UserID string
 
+type Entry struct {
+	Meta  map[string]int `json:"meta"`
+	Extra map[string]int `json:"extra,omitempty"`
+}
+
 func Plain(values map[string]int) map[string]int { return values }
 
 func Defined(values map[UserID]int) map[UserID]int { return values }
@@ -15,11 +20,24 @@ func Defined(values map[UserID]int) map[UserID]int { return values }
 func PlainNested(values map[string]map[string]int) map[string]map[string]int { return values }
 
 func Nested(values map[UserID]map[string]int) map[UserID]map[string]int { return values }
+
+func Entries(values map[UserID]Entry) map[UserID]Entry { return values }
+
+func Nil() map[string]int { return nil }
+
+func Empty() map[string]int { return map[string]int{} }
 "#;
 
 const PORT: &str = r#"#![forbid(unsafe_code)]
 
 use std::collections::HashMap;
+
+#[derive(serde::Deserialize, serde::Serialize)]
+pub struct Entry {
+    pub meta: HashMap<String, i64>,
+    #[serde(default)]
+    pub extra: HashMap<String, i64>,
+}
 
 pub fn plain(values: HashMap<String, i64>) -> Result<HashMap<String, i64>, String> {
     Ok(values)
@@ -39,6 +57,20 @@ pub fn nested(
     values: HashMap<String, HashMap<String, i64>>,
 ) -> Result<HashMap<String, HashMap<String, i64>>, String> {
     Ok(values)
+}
+
+pub fn entries(
+    values: HashMap<String, Entry>,
+) -> Result<HashMap<String, Entry>, String> {
+    Ok(values)
+}
+
+pub fn nil() -> Result<HashMap<String, i64>, String> {
+    Ok(HashMap::new())
+}
+
+pub fn empty() -> Result<HashMap<String, i64>, String> {
+    Ok(HashMap::new())
 }
 "#;
 
@@ -88,6 +120,13 @@ func TestNilAndEmptyMaps(t *testing.T) {
 			t.Fatalf("%s nested nil map = %#v, want a non-nil empty map", name, values)
 		}
 	}
+	entries := Entries(map[UserID]Entry{"x": {}})
+	if values := entries["x"].Meta; values == nil || len(values) != 0 {
+		t.Fatalf("Entries nested struct nil map = %#v, want a non-nil empty map", values)
+	}
+	if values := entries["x"].Extra; values == nil || len(values) != 0 {
+		t.Fatalf("Entries omitempty nil map = %#v, want a non-nil empty map", values)
+	}
 }
 "#;
 
@@ -116,6 +155,30 @@ fn nil_and_empty_string_key_maps_cross_the_go_bridge_as_empty_maps() {
     .unwrap();
     std::fs::write(out.join("src/port.rs"), PORT).unwrap();
     bridge::refresh(&out).unwrap();
+    let inputs = root.join("map-results.jsonl");
+    std::fs::write(
+        &inputs,
+        "{\"fn\":\"Nil\",\"args\":[]}\n{\"fn\":\"Empty\",\"args\":[]}\n",
+    )
+    .unwrap();
+    harness::record(&harness::RecordOptions {
+        crate_dir: &out,
+        count: 0,
+        inputs: Some(&inputs),
+        module: None,
+        resolve_from: None,
+        node_args: &[],
+        sandbox: false,
+    })
+    .unwrap();
+    let recorded: Vec<serde_json::Value> = std::fs::read_to_string(out.join("cases.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let result = |name: &str| &recorded.iter().find(|case| case["fn"] == name).unwrap()["ok"];
+    assert_eq!(result("Nil"), &serde_json::Value::Null, "{recorded:?}");
+    assert_eq!(result("Empty"), &serde_json::json!({}), "{recorded:?}");
     harness::build(&out).unwrap();
     std::fs::write(out.join("go/maps_test.go"), GO_TEST).unwrap();
     let result = process::output(
