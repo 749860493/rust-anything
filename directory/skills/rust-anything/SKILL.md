@@ -115,7 +115,12 @@ rust-anything analyze <repo> --json            # you: schema rust-anything/analy
 - Only for trusted JS/TS N-API ports, `rust-anything mutate <crate> --limit 8` builds and runs
   deliberate changes in private copies. The CLI also accepts `--variant <FILE>` for a replacement
   `src/port.rs`. Review survivors and inconclusive trials with a person before deciding what
-  to test next. A local assessment never approves rollout.
+  to test next. `--hunt` looks for an input that tells each survivor apart and prints the command
+  that records it. A local assessment never approves rollout.
+- When you change a port that already passes, for example to make it faster, keep the old file and
+  run `rust-anything equiv <crate> --reference <FILE>` (or `--base <ref>`; TS/JS N-API and PyO3
+  ports). It shows an input where the two differ. A match is with the old port only, so run `diff`
+  and `gate` again.
 <!-- skillunit:end cli-verification -->
 - Call out `keep` units (UI, editor code: they stay in the source language), `blocked` units and
   their reason, and dependencies with fit `none` or `unknown`. Do not hand-roll a missing crate
