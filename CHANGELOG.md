@@ -2,9 +2,8 @@
 
 ## Unreleased
 
-- The Go bridge accepts maps keyed by exported defined string types (for example,
-  `type UserID string`), including nil maps at any nesting depth; unexported key types stay in Go
-  (#2680).
+- The MCP server refuses a request line over 32 MiB with `-32600` instead of holding it whole, and refuses a `tools/call` with `-32000` while 32 calls are already running. Before this, a client could make the server buffer a line of any length and start one thread per call without limit. A line that is not UTF-8 is a parse error, not the end of the server.
+- The HTTP effect sink reads at most 256 KiB of request line and headers together, and the same for the trailers after a chunked body. A longer head is answered `431 Request Header Fields Too Large`, and a chunk size line or trailer section past the limit is answered `400`. Before this, a client could grow the sink's memory without bound through headers alone, while the body was already capped at 16 MiB. The number of chunks is not limited.
 - `diff`, `fuzz` and `gate` no longer tell a TypeScript/JavaScript or Python port where the recorded answers or the result file are, and refuse a result their own driver did not write. Before this, a port written to cheat could read the answers, or write its own passing result, and pass `gate` without computing anything. The other languages still hand the port's process a file with the answers, and `canary` catches a port that returns them.
 - **Breaking for MCP clients:** the MCP server refuses `force` (`enable`, `bridge`) and the `accept_*` arguments of `gate` with the code `owner_decision_required`, because they go past a check and that is the user's decision. Start it as `rust-anything mcp --allow-loosening` to allow them. The command line is unchanged.
 - `gate` has a new check, `canary`. After `behavior` passes, it replays up to 8 recorded calls per function (200 in total) with a changed expected answer. A port that matches a changed answer returns what the replay expects instead of computing it, and the gate fails. Before this, a port written to read the recorded answers could pass the whole gate without computing anything in Go, C, Java, Ruby, PHP, C#, Swift and PowerShell. Functions that return only lists, objects or errors are not covered, and a port that reads `cases.jsonl` in the crate folder is not stopped.
@@ -57,7 +56,56 @@
 - A shadow of an export whose name is a reserved word, such as `exports.delete`, loads. A shadow also passes on `exports.default` and names such as `exports["to-kebab"]` that stay in the original, and no longer stops when the original's default function has a property that cannot be assigned, such as `name`.
 - `diff` and `bench` call a default export of the port as a function, for `export default function` and `exports.default = ..`.
 - A correct port of an untyped function that returns `f64` failed `gate` on clippy, in generated code. Run `rust-anything refresh <crate>` to get the new line.
+- New `rust-anything projects <folder>...` lists the projects in one or more folders: language, commit, unit counts, commands found in the project's files, and what to do next. It runs no project code, writes nothing and sends nothing. `--results FILE` reads an answer saved from `worth-it --json`, which counts while the project's source is the one that was measured. A project that cannot be read is listed under `skipped` with the reason. Over MCP it is the tool `projects`.
+- `worth-it` gives each function and each run a class: `recommended` (worth trying one port), `experimental`, `unsuitable` or `not-measured`. `worth-it --json` adds `class`, `candidates` (every function `go` would accept), `root`, `language`, `command`, `at`, `commit`, `source` (a fingerprint of the source files, taken before the run) and `profile`, the whole `profile --json` of the same run. Over MCP it is the new tool `worth_it`.
+- `worth-it` and `go` use one rule for which functions can be ported. `worth-it` could name a function `go` then refused: one without arguments, one that hands its work to a pool, or one in a workload script given by its full path. `go` now passes over a function in a file with a syntax error, which `bridge` refuses, and takes the next one.
+- `worth-it` answers "Keep the original" when half of the run or more waits on child processes, as `go` already did.
 - `selftest` has one new row, `drops-a-rare-error`: a port without an error the original throws for about 1 in 10,000 numbers above 300,000. `diff` refuses it, because the search in `record` finds an input that gets there.
+- The Go bridge accepts maps keyed by exported defined string types (for example,
+  `type UserID string`), including nil maps at any nesting depth; unexported key types stay in Go
+  (#2680).
+- Go files such as `api_linux.pb.go` are read as Linux-only, as the go tool does: the
+  `_GOOS`/`_GOARCH` suffix is the one before the name's first dot.
+- A Go struct field tagged `json:"-,"` is bridged under the key `-`; only the tag `json:"-"` hides
+  a field.
+- `analyze --whole-app` lists a Go `cmd/` folder only when it holds a `main` package.
+- `psycopg2-binary` is recognised as `psycopg2`.
+- The crate table names `mysql_async` and `sqlx` for the MySQL drivers of Python, Go, Java and
+  Ruby.
+- `analyze --whole-app` finds a Java `main` with its modifiers in any order (`static public void
+  main`).
+- Swift packages declared by registry id (`.package(id: "scope.name", ...)`) are listed as
+  dependencies.
+- `analyze --whole-app` names the target of a Poetry script written as a table (`reference` or
+  `callable`).
+- A `requirements.txt` whose last line ends in a backslash keeps that requirement.
+- `install_requires = file: requirements.txt` in a `setup.cfg` is followed.
+- A Python `Literal` whose string holds a bracket (`Literal["["] | None`) gets its type.
+- `analyze --whole-app` finds a Ruby script guarded by `$0 == __FILE__` or `$PROGRAM_NAME ==
+  __FILE__`, in either order.
+- `analyze --whole-app` places gemspec `executables` in the gem's `bindir`, `bin` by default,
+  instead of always `exe`.
+- Gemspec `executables` written with `.freeze` keep their names.
+- Gemspec `executables` are read from `%w{}`, `%w<>` and `%w||` lists too.
+- Two `.csproj` files in one folder both count: the second one's dependencies were dropped.
+- A `>` inside an attribute of a `PackageReference` no longer hides the attributes after it.
+- `analyze --whole-app` reads an `<OutputType>` that has a `Condition`.
+- `analyze --whole-app` no longer calls a `Microsoft.NET.Sdk.WebAssembly` project a server.
+- `analyze --whole-app` lists a .NET worker service (`Microsoft.NET.Sdk.Worker`) as an entry
+  point.
+- The SMTP effects sink decodes RFC 2047 encoded words in linear time. A header with many `=?`
+  and no `?=` after them took time quadratic in its length (78 s for 390 KB in a debug build).
+- Java typed JNI bridges report an `int`, `short` or `byte` result that does not fit the Java
+  type instead of truncating it, so a port that skips Java's integer wrap now fails diff.
+- A port of an HTTP app that repeats a `Content-Type` parameter with different values no longer matches an original that sends one of them. The same bytes on both sides still match.
+- `package` refuses to write or delete through a symlink inside its output folder.
+- The SMTP effects sink answers `552` to a message over 16 MiB instead of holding it whole.
+- `app serve`, `shadow` and the other HTTP servers check a request's length and framing before they answer `100 Continue`.
+- JSON and TOML files that start with a UTF-8 byte order mark are read: `Cargo.toml`, `pyproject.toml`, `rust-anything.json`, case files, saved results and the agent's MCP settings.
+- More calls count as clock or random reads: `Calendar.getInstance()` in Java and Kotlin, `tempfile` names and `os.getrandom` in Python, and `rand`, `random`, `gettimeofday`, `clock_gettime` and `.shuffle()` in Swift.
+- The batch check stops with an error when `src/port.rs` cannot be read. It used to skip the check.
+- The Go driver builds for a module whose `go` line is older than 1.18.
+- `analyze` no longer reports a command line for a `package.json` with an empty `bin`.
 
 ## 6.3.0 (2026-12-18)
 

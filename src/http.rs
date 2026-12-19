@@ -72,8 +72,8 @@ pub(crate) fn is_unknown_route_trap(args: &[String]) -> bool {
 /// parameter names in any letter case, the charset's value too, spaces around `;` and `=` and the
 /// order of the parameters ignored, a quoted value read as RFC 9110 reads it (a `;` inside quotes
 /// is part of the value, `\x` is `x`), and `charset=utf-8` on JSON the same as no charset (JSON is UTF-8).
-pub(crate) fn same_media_type(expected: &str, actual: &str) -> bool {
-    fn parse(value: &str) -> (String, BTreeMap<String, String>) {
+pub(crate) fn same_media_type(expected: &str, actual: &str) -> Option<bool> {
+    fn parse(value: &str) -> Option<(String, BTreeMap<String, String>)> {
         let mut parts = split_form_segments(value).into_iter();
         let essence = parts.next().unwrap_or_default().trim().to_ascii_lowercase();
         let mut params = BTreeMap::new();
@@ -86,15 +86,24 @@ pub(crate) fn same_media_type(expected: &str, actual: &str) -> bool {
             } else {
                 val
             };
-            params.insert(name, val);
+            // A repeated name makes the media type ambiguous, so it is not read as the last value.
+            if params.insert(name, val).is_some() {
+                return None;
+            }
         }
         let json = essence == "application/json" || essence.ends_with("+json");
         if json && params.get("charset").is_some_and(|c| c == "utf-8") {
             params.remove("charset");
         }
-        (essence, params)
+        Some((essence, params))
     }
-    expected == actual || parse(expected) == parse(actual)
+    if expected == actual {
+        return Some(true);
+    }
+    match (parse(expected), parse(actual)) {
+        (Some(expected), Some(actual)) => Some(expected == actual),
+        _ => None,
+    }
 }
 
 /// A parameter value as RFC 9110 reads it: a quoted string loses its quotes and each
@@ -1022,8 +1031,8 @@ pub(crate) fn read_request<S: TimedRead + Write>(stream: &mut S) -> Result<Incom
     );
     let mut fields = BTreeMap::<String, (&str, String)>::new();
     let mut framing = BTreeMap::new();
-    let mut transfer_encoding = Vec::new();
     let mut content_lengths = Vec::new();
+    let mut transfer_encoding = Vec::new();
     let mut nominated = BTreeSet::new();
     for line in lines {
         let Some((k, v)) = line.split_once(':') else {
@@ -1069,13 +1078,37 @@ pub(crate) fn read_request<S: TimedRead + Write>(stream: &mut S) -> Result<Incom
             headers.insert(name.to_string(), value);
         }
     }
+
+    // Validate every framing header before sending an interim 100 response.
+    let content_length = if content_lengths.is_empty() {
+        None
+    } else {
+        let parse = |value: &str| -> Result<usize> {
+            let value = value.trim();
+            ensure!(
+                !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()),
+                "invalid Content-Length"
+            );
+            value.parse().context("invalid Content-Length")
+        };
+        let mut values = content_lengths.iter().flat_map(|value| value.split(','));
+        let length = parse(values.next().unwrap_or_default())?;
+        for other in values {
+            ensure!(
+                parse(other)? == length,
+                "conflicting Content-Length headers"
+            );
+        }
+        Some(length)
+    };
+
     let transfer_codings = transfer_codings(&transfer_encoding)?;
     ensure!(
         transfer_codings.is_empty() || version != "HTTP/1.0",
         "Transfer-Encoding is not valid for HTTP/1.0"
     );
     ensure!(
-        transfer_codings.is_empty() || content_lengths.is_empty(),
+        transfer_codings.is_empty() || content_length.is_none(),
         "Transfer-Encoding with Content-Length"
     );
     if let Some(last) = transfer_codings.last() {
@@ -1095,33 +1128,21 @@ pub(crate) fn read_request<S: TimedRead + Write>(stream: &mut S) -> Result<Incom
             return Err(UnsupportedTransferCoding.into());
         }
     }
+
     if framing
         .get("expect")
-        .is_some_and(|e| e.eq_ignore_ascii_case("100-continue"))
+        .is_some_and(|value| value.eq_ignore_ascii_case("100-continue"))
     {
         stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
     }
-    let chunked = !transfer_codings.is_empty();
-    let body = if chunked {
+
+    let body = if !transfer_codings.is_empty() {
         let (body, _) = read_chunked(stream, rest, None)?;
         Some(body)
-    } else if !content_lengths.is_empty() {
-        let parse = |value: &str| -> Result<usize> {
-            let value = value.trim();
-            ensure!(
-                !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()),
-                "invalid Content-Length"
-            );
-            value.parse().context("invalid Content-Length")
-        };
-        let mut values = content_lengths.iter().flat_map(|value| value.split(','));
-        let len = parse(values.next().unwrap_or_default())?;
-        for other in values {
-            ensure!(parse(other)? == len, "conflicting Content-Length headers");
-        }
+    } else if let Some(length) = content_length {
         let mut rest = rest;
-        fill(stream, &mut rest, len, None)?;
-        rest.truncate(len);
+        fill(stream, &mut rest, length, None)?;
+        rest.truncate(length);
         Some(rest)
     } else {
         None
@@ -3272,21 +3293,34 @@ pub(crate) fn replay(
                             let wild = e.contains("[..]")
                                 && !spec.literals.contains(&format!("header {key}"));
                             let same = if wild {
-                                app::line_matches(&e, &a)
+                                Some(app::line_matches(&e, &a))
                             } else if key == "content-type" {
                                 same_media_type(&e, &a)
                             } else {
-                                e == a
+                                Some(e == a)
                             };
-                            if !same {
-                                let literal = if wild {
-                                    e.split("[..]").next().unwrap_or_default()
-                                } else {
-                                    &e
-                                };
-                                let at = crate::mismatch::text_at("text", literal, &a);
-                                problems
-                                    .push(Problem::new(field, format!("- {e}\n+ {a}\n")).at(at));
+                            match same {
+                                Some(true) => {}
+                                Some(false) => {
+                                    let literal = if wild {
+                                        e.split("[..]").next().unwrap_or_default()
+                                    } else {
+                                        &e
+                                    };
+                                    let at = crate::mismatch::text_at("text", literal, &a);
+                                    problems.push(
+                                        Problem::new(field, format!("- {e}\n+ {a}\n")).at(at),
+                                    );
+                                }
+                                None => problems.push(
+                                    Problem::new(
+                                        field,
+                                        format!(
+                                            "invalid Content-Type: duplicate parameter names\n- {e}\n+ {a}\n"
+                                        ),
+                                    )
+                                    .at(crate::mismatch::At::new("duplicate parameter")),
+                                ),
                             }
                         }
                     }
@@ -3501,7 +3535,31 @@ mod tests {
 
     #[test]
     fn content_types_compare_as_media_types() {
-        let same = |e: &str, a: &str| same_media_type(e, a);
+        let same = |e: &str, a: &str| same_media_type(e, a) == Some(true);
+        // A repeated parameter name is ambiguous: only the same bytes match it.
+        assert_eq!(
+            same_media_type(
+                "text/plain; profile=first; profile=second",
+                "text/plain; profile=second"
+            ),
+            None
+        );
+        assert!(!same(
+            "text/plain; profile=first; profile=second",
+            "text/plain; profile=second"
+        ));
+        assert!(!same(
+            "text/plain; profile=same; profile=same",
+            "text/plain; profile=same"
+        ));
+        assert!(same(
+            "text/plain; profile=first; PROFILE=second",
+            "text/plain; profile=first; PROFILE=second"
+        ));
+        assert!(same(
+            "text/plain; profile=first; profile=second",
+            "text/plain; profile=first; profile=second"
+        ));
         assert!(same("application/json; charset=utf-8", "application/json"));
         assert!(same("application/json", "application/json;charset=UTF-8"));
         assert!(same("Text/HTML;Charset=UTF-8", "text/html; charset=utf-8"));
@@ -4328,6 +4386,50 @@ binary = true
         assert!(response("Content-Length: 3\r\nContent-Length: 4").is_err());
         let matching = response("Content-Length: 3\r\nContent-Length: 03").unwrap();
         assert_eq!(matching.body, b"abc");
+    }
+
+    #[test]
+    fn invalid_request_framing_is_rejected_before_100_continue() {
+        let requests = [
+            "Content-Length: invalid",
+            "Content-Length: 3\r\nContent-Length: 4",
+            "Content-Length: 3, 4",
+            "Content-Length: 3\r\nTransfer-Encoding: chunked",
+            "Transfer-Encoding:",
+            "Transfer-Encoding: gzip, chunked",
+            "Transfer-Encoding: chunked, gzip",
+            "Transfer-Encoding: chunked;foo=bar",
+            "Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked",
+        ];
+        for headers in requests {
+            let raw = format!("POST /upload HTTP/1.1\r\nExpect: 100-continue\r\n{headers}\r\n\r\n");
+            let mut c = client(raw.as_bytes());
+            assert!(
+                read_request(&mut c).is_err(),
+                "request should be rejected: {headers}"
+            );
+            assert!(
+                c.heard.is_empty(),
+                "sent 100 Continue for invalid framing: {headers}"
+            );
+        }
+    }
+
+    #[test]
+    fn valid_content_length_expectation_receives_100_continue() {
+        let mut c = client(
+            b"POST /upload HTTP/1.1\r\nExpect: 100-continue\r\nContent-Length: 3\r\n\r\nabc",
+        );
+        let req = read_request(&mut c).unwrap().req;
+        assert_eq!(req.body.as_deref(), Some("abc"));
+        assert_eq!(c.heard, b"HTTP/1.1 100 Continue\r\n\r\n");
+
+        let mut c = client(
+            b"POST /upload HTTP/1.1\r\nExpect: 100-continue\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n",
+        );
+        let req = read_request(&mut c).unwrap().req;
+        assert_eq!(req.body_bytes().unwrap().unwrap(), b"abc");
+        assert_eq!(c.heard, b"HTTP/1.1 100 Continue\r\n\r\n");
     }
 
     #[test]

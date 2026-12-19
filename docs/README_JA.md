@@ -246,6 +246,7 @@ CLI やサーバーでは、`app record` が実際のやり取りを記録しま
 | --- | --- |
 | `rust-anything go -- <workload>` | ワークロードをプロファイルし、移植を準備する。`--agent` を付けると、エージェントに検証とベンチマークまで実行させる。 |
 | `rust-anything worth-it <repo> -- <workload>` | 移植する価値はあるか？ 計測した上限、移植に最適な関数、おおよそのトークンコスト（`--target 1.5`） |
+| `rust-anything projects <folder>` | フォルダー内のプロジェクトを一覧表示：言語、移植できそうなユニットの数、保存済みの `worth-it` の結果（`--results`）。読み取るだけで、プロジェクトのコードは実行しません |
 | `rust-anything analyze <repo>` | 優先順位付きの移行プラン: ユニット、準備状況、リスク、依存関係 |
 | `rust-anything profile <repo> -- <workload>` | 実際のワークロードで何がホットか、何を移植またはバッチ化するか |
 | `rust-anything bridge <repo> <unit>` | 1 つのユニット用のバインディング付き Rust クレート、スタブは `src/port.rs` |

@@ -246,6 +246,7 @@ Bo'shliqlarni topish va taklif qilingan istisnolarni ko'rib chiqish uchun `rust-
 | --- | --- |
 | `rust-anything go -- <workload>` | Yuklamani profillaydi va portni tayyorlaydi. Agentni tekshiruv va benchmark orqali o'tkazish uchun `--agent` qo'shing. |
 | `rust-anything worth-it <repo> -- <workload>` | Portlashga arziydimi? O'lchangan chegara, portlash uchun eng yaxshi funksiya va taxminiy token narxi (`--target 1.5`) |
+| `rust-anything projects <folder>` | Papkadagi loyihalar ro'yxati: tili, nechta birlik portlashga yaroqli ko'rinishi va saqlangan `worth-it` natijalari (`--results`). Faqat o'qiydi, loyiha kodini ishga tushirmaydi |
 | `rust-anything analyze <repo>` | Tartiblangan migratsiya rejasi: birliklar, tayyorlik, xavflar, bog'liqliklar |
 | `rust-anything profile <repo> -- <workload>` | Real yuklama ostida nima eng qaynoq, nimani portlash yoki guruhlash kerak |
 | `rust-anything bridge <repo> <unit>` | Bitta birlik uchun bog'lamalari bor Rust crate, stub'lar `src/port.rs` ichida |

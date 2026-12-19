@@ -2069,7 +2069,7 @@ fn failure_ids(entries: &[crate::known_failures::Entry]) -> Vec<String> {
 pub(crate) fn tests_baseline(crate_dir: &Path) -> Option<TestCounts> {
     std::fs::read_to_string(crate_dir.join(TESTS_BASELINE))
         .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
+        .and_then(|t| serde_json::from_str(crate::lang::without_bom(&t)).ok())
 }
 
 /// Consume each reviewed entry at most once. A count-only baseline cannot tell which
@@ -4290,7 +4290,11 @@ impl PathDep {
 fn named_path_deps(dir: &Path) -> Vec<(String, String)> {
     let Some(doc) = std::fs::read_to_string(dir.join("Cargo.toml"))
         .ok()
-        .and_then(|t| t.parse::<toml_edit::DocumentMut>().ok())
+        .and_then(|t| {
+            crate::lang::without_bom(&t)
+                .parse::<toml_edit::DocumentMut>()
+                .ok()
+        })
     else {
         return Vec::new();
     };
@@ -4814,7 +4818,8 @@ pub(crate) fn evidence_sources(dir: &Path) -> Result<Vec<PathBuf>> {
         }
         anyhow::ensure!(seen.len() <= 64, "evidence exceeds 64 local crates");
         let manifest = root.join("Cargo.toml");
-        let doc = std::fs::read_to_string(&manifest)?.parse::<toml_edit::DocumentMut>()?;
+        let manifest_text = std::fs::read_to_string(&manifest)?;
+        let doc = crate::lang::without_bom(&manifest_text).parse::<toml_edit::DocumentMut>()?;
         pending.extend(cargo_input_paths(
             &root,
             &doc,
@@ -4853,7 +4858,7 @@ fn cargo_findings(crate_dir: &Path) -> (Vec<String>, Vec<String>) {
     let Ok(text) = std::fs::read_to_string(crate_dir.join("Cargo.toml")) else {
         return (found, notes);
     };
-    let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
+    let Ok(doc) = crate::lang::without_bom(&text).parse::<toml_edit::DocumentMut>() else {
         found.push("Cargo.toml cannot be read".into());
         return (found, notes);
     };
@@ -10243,5 +10248,24 @@ mod known_failures_tests {
             assert_eq!(walked(&dir, "lib.mjs"), ["lib.mjs", "mid.mjs"]);
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn cargo_toml_readers_strip_utf8_bom() {
+        let scratch = crate::harness::Scratch(crate::app::temp_dir("gate-cargo-bom").unwrap());
+        std::fs::write(
+            scratch.path().join("Cargo.toml"),
+            "\u{feff}[package]\nname = \"g\"\nversion = \"0.1.0\"\n[dependencies]\nhelper = { path = \"../helper\" }\n",
+        )
+        .unwrap();
+        assert_eq!(
+            named_path_deps(scratch.path()),
+            vec![("helper".into(), "../helper".into())]
+        );
+        let (found, _) = cargo_findings(scratch.path());
+        assert!(
+            !found.iter().any(|f| f.contains("cannot be read")),
+            "{found:?}"
+        );
     }
 }

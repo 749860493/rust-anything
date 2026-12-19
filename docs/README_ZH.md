@@ -246,6 +246,7 @@ rust-anything app inspect trace-01 --status 404
 | --- | --- |
 | `rust-anything go -- <workload>` | 分析负载并准备移植。加上 `--agent` 可让代理一路完成验证和基准测试。 |
 | `rust-anything worth-it <repo> -- <workload>` | 值得移植吗？实测上限、最值得移植的函数，以及粗略的 token 成本（`--target 1.5`） |
+| `rust-anything projects <folder>` | 列出文件夹中的项目：语言、看起来可移植的单元数量，以及已保存的 `worth-it` 结果（`--results`）。只读取文件，不运行项目代码 |
 | `rust-anything analyze <repo>` | 按优先级排序的迁移计划：单元、就绪程度、风险、依赖 |
 | `rust-anything profile <repo> -- <workload>` | 真实负载下哪些代码最热，以及哪些该移植或批量调用 |
 | `rust-anything bridge <repo> <unit>` | 带单个单元绑定的 Rust crate，桩代码在 `src/port.rs` |

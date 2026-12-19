@@ -113,13 +113,29 @@ pub struct Outcome {
     pub next: String,
 }
 
+fn crosses(h: &Hot) -> bool {
+    h.unit.is_some() && h.portable && h.js_only.is_none() && h.exported && !h.params.is_empty()
+}
+
+fn parse_error(h: &Hot) -> Option<String> {
+    h.code.is_some_and(|c| c.parse_error).then(|| {
+        format!(
+            "`{}` has a syntax error or is not UTF-8, so its list of functions may be incomplete \
+             (see `rust-anything analyze`)",
+            h.file
+        )
+    })
+}
+
+pub fn accepts(h: &Hot) -> bool {
+    crosses(h) && !h.defer_port() && parse_error(h).is_none()
+}
+
 /// The function to port: the first hot one (most time, so the outermost loop) that is exported
 /// by a portable unit, can cross the bridge, and takes arguments to record.
 pub fn pick(report: &Report, function: Option<&str>) -> Result<Pick> {
-    let crosses = |h: &&Hot| {
-        h.unit.is_some() && h.portable && h.js_only.is_none() && h.exported && !h.params.is_empty()
-    };
-    let eligible = |h: &&Hot| crosses(h) && !h.defer_port();
+    let crosses = |h: &&Hot| crosses(h);
+    let eligible = |h: &&Hot| accepts(h);
     if function.is_none()
         && report.child_pct >= 50.0
         && let Some(summary) = report.child_summary()
@@ -160,6 +176,9 @@ pub fn pick(report: &Report, function: Option<&str>) -> Result<Pick> {
                     crate::profile::CHILD_ADVICE
                 );
             }
+            if let Some(why) = report.hot.iter().filter(|h| crosses(h)).find_map(parse_error) {
+                return format!("no hot function to port: {why}. Fix the file and run `go` again.");
+            }
             format!(
                 "no hot function to port: none of the {} is exported by a portable \
                  unit, can cross the bridge and takes arguments. `rust-anything profile` shows why.",
@@ -185,6 +204,9 @@ pub fn pick(report: &Report, function: Option<&str>) -> Result<Pick> {
                 hot.child_pct.unwrap_or_default(),
                 crate::profile::CHILD_ADVICE
             );
+        }
+        if let Some(why) = parse_error(hot).filter(|_| crosses(&hot)) {
+            bail!("`{}` cannot be bridged: {why}", hot.name);
         }
         bail!("`{}` cannot be bridged: {}", hot.name, hot.advice);
     }
@@ -1066,7 +1088,7 @@ struct Baseline {
 impl Baseline {
     fn read(crate_dir: &Path) -> Option<Self> {
         let text = std::fs::read_to_string(crate_dir.join(crate::gate::TESTS_BASELINE)).ok()?;
-        let counts = serde_json::from_str(&text).ok()?;
+        let counts = serde_json::from_str(crate::lang::without_bom(&text)).ok()?;
         Some(Self { text, counts })
     }
 
@@ -1331,7 +1353,7 @@ fn failed_check(c: &crate::gate::Check) -> String {
 /// The Python script the workload runs, from the repository root (`app.py` for `python3 app.py`).
 /// `None` for `-m module` and for pytest, which import the files they run instead of running one
 /// as `__main__`.
-fn entry_script(root: &Path, command: &[String]) -> Option<String> {
+pub(crate) fn entry_script(root: &Path, command: &[String]) -> Option<String> {
     for word in command {
         let base = word.rsplit(['/', '\\']).next().unwrap_or(word);
         if word == "-m" || base == "pytest" || base == "py.test" {
@@ -1856,6 +1878,7 @@ mod tests {
     fn hot(name: &str, pct: f64, unit: bool, params: &[&str], batch: Option<&str>) -> Hot {
         Hot {
             ceiling: None,
+            code: None,
             name: name.into(),
             file: "app.py".into(),
             line: 1,
@@ -1991,6 +2014,23 @@ mod tests {
         assert!(pick(&r, Some("load")).is_err());
         assert!(pick(&r, Some("missing")).is_err());
         assert!(pick(&r, None).is_err());
+    }
+
+    #[test]
+    fn a_function_in_a_file_that_does_not_parse_is_passed_over() {
+        let mut broken = hot("parse", 90.0, true, &["s"], None);
+        broken.code = Some(crate::profile::CodeState {
+            status: crate::analyze::Status::Caution,
+            action: Some(crate::analyze::Action::Defer),
+            parse_error: true,
+        });
+        let mut r = report(vec![broken]);
+        for name in [None, Some("parse")] {
+            let reason = pick(&r, name).unwrap_err().to_string();
+            assert!(reason.contains("`app.py` has a syntax error"), "{reason}");
+        }
+        r.hot.push(hot("render", 40.0, true, &["s"], None));
+        assert_eq!(pick(&r, None).unwrap().function, "render");
     }
 
     #[test]
@@ -2706,5 +2746,23 @@ mod tests {
             failed_check(&check),
             "gate check `fmt` fails: src/port.rs is not formatted"
         );
+    }
+
+    #[test]
+    fn baseline_read_strips_utf8_bom() {
+        let scratch = crate::harness::Scratch(crate::app::temp_dir("go-baseline-bom").unwrap());
+        let path = scratch.path().join(crate::gate::TESTS_BASELINE);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let counts = crate::gate::TestCounts {
+            tests: 2,
+            asserts: 3,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&counts).unwrap();
+        std::fs::write(&path, format!("\u{feff}{json}")).unwrap();
+        let baseline = Baseline::read(scratch.path()).unwrap();
+        assert_eq!(baseline.counts.tests, 2);
+        assert_eq!(baseline.counts.asserts, 3);
+        assert!(crate::gate::tests_baseline(scratch.path()).is_some());
     }
 }

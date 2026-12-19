@@ -417,6 +417,16 @@ fn manifests(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+pub(crate) fn ported_units(root: &Path) -> usize {
+    manifests(root)
+        .iter()
+        .filter_map(|dir| Manifest::load(dir).ok())
+        .filter(|m| std::fs::canonicalize(&m.root).is_ok_and(|r| r == root))
+        .map(|m| m.unit)
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+}
+
 fn glue(root: &Path) -> Vec<Glue> {
     let units = root.join(APP_DIR).join("src/units");
     let Ok(entries) = std::fs::read_dir(&units) else {
@@ -1142,7 +1152,7 @@ fn details(out: &mut String, map: &PortMap, links: &Links) -> std::fmt::Result {
                     format!("failed ({})", list(&g.failed))
                 };
                 if let Some(b) = &g.behavior {
-                    let _ = write!(s, ", {}/{} cases match", b.matched, b.total);
+                    let _ = write!(s, ", {}", matched_cases(b.matched, b.total));
                 }
                 let _ = write!(s, ", {}{}", date(&g.at), previous(&g.port, p));
                 s
@@ -1746,6 +1756,37 @@ mod tests {
                 .collect();
             assert_eq!(printed, [line], "{text}");
         }
+    }
+
+    #[test]
+    fn one_case_reads_one_case_matches_on_the_last_gate_line_too() {
+        // Issue #2143 fixed the Last diff line. The Last gate line prints the same count, so a
+        // one-case recording still read `1/1 cases match` there.
+        let mut map = empty_map();
+        map.ports = vec![Port {
+            cases: 1,
+            last_gate: Some(LastGate {
+                passed: true,
+                failed: Vec::new(),
+                behavior: Some(crate::audit::Count {
+                    matched: 1,
+                    total: 1,
+                }),
+                at: "2026-12-06T09:00:00Z".into(),
+                port: "now".into(),
+            }),
+            ..sample_port("src/a.ts", "rust/a-rs")
+        }];
+        let text = markdown(&map);
+        let printed: Vec<&str> = text
+            .lines()
+            .filter(|l| l.starts_with("- **Last gate:**"))
+            .collect();
+        assert_eq!(
+            printed,
+            ["- **Last gate:** passed, 1/1 case matches, 2026-12-06"],
+            "{text}"
+        );
     }
 
     #[test]

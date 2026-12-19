@@ -164,6 +164,36 @@ Runs the original's code or commands.
 | `pprof` | string |  | Path to a regular file containing a symbolized pprof CPU profile (protobuf, optionally gzip). MCP uses stdin for JSON-RPC. Use the CLI to import from stdin. |
 | `strip_prefix` | string |  | Map this profile source directory (for example `/app`) to the repository root. Only with `pprof`. |
 
+## Is Rust worth it?
+
+Tool `worth_it` · CLI `rust-anything worth-it`
+
+Is a Rust port worth it for this project? Runs a real workload once under the profiler and answers from the ceiling: the most the whole run could speed up if a function took no time at all (a real port lands below it). `class` is `recommended` (worth trying one port), `experimental`, `unsuitable` or `not-measured`, and `why` has the number behind it. `candidates` lists every function `go` would accept, highest ceiling first, each with its own class; `profile` is the whole `profile` answer of the same run. Save the answer as a file and pass it to `projects` as `results`. Ask the user before running a command you found in the project: it runs their code.
+
+Runs the original's code or commands.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `root` | string | yes | Repository root. |
+| `command` | string[] | yes | The workload, run in root: ["python3", "bench.py"]. |
+| `target` | number |  | How much faster the whole run has to get to be worth it: above 1, at most 100 (default 1.3). |
+| `lang` | string |  | Detected from the command and the repository when omitted. |
+
+## List projects
+
+Tool `projects` · CLI `rust-anything projects`
+
+List the projects in one or more folders, to see where to look first. Reads only: it runs no project code, writes nothing and sends nothing. A project is a folder with `.git` or a project file (package.json, pyproject.toml, go.mod...). Each has its language, commit, unit counts from `analyze`, the number of units ported, a `class` with its `why`, `commands` found in its files (suggestions: ask the user before you run one) and the `next` step. Without a measured run a project is `not-measured`, or `unsuitable` when none of its code can be ported: the scan says nothing about speed. Pass saved `worth_it` answers as `results` for the measured classes; one counts only while the source is the one that was measured. `skipped` names what could not be read, and why. The list holds local paths: keep it on the user's machine.
+
+Read-only.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `folder` | string[] | yes | Folders to look in. |
+| `depth` | integer |  | How many folders deep to look (default 3). |
+| `results` | string[] |  | Files saved from `worth_it` or `rust-anything worth-it --json`. |
+| `target` | number |  | How much faster the whole run has to get to be worth it: above 1, at most 100 (default 1.3). |
+
 ## Port the hot path end to end
 
 Tool `go` · CLI `rust-anything go`

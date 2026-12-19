@@ -122,6 +122,8 @@ container. While you work, and when a port you are making needs a fix in rust-an
     source tree); skipped where bubblewrap or sandbox-exec cannot run.
   - `tests/profile.rs`: `profile` on real Python (cProfile) and Node (`--cpu-prof`) workloads, and
     the hints `go` and `profile` give for a workload they cannot run.
+  - `tests/projects.rs`: `projects` on folders of small projects (nested, unreadable, linked), with
+    saved `worth-it --json` answers, and that it runs and writes nothing.
   - `tests/profile_nesting.rs`: which functions `profile` says can run inside which, on real Python
     workloads that nest, that do not, and that it must call unknown.
   - `tests/profile_hotpath.rs`: `profile --hotpath` builds an instrumented copy of a crate and
@@ -188,6 +190,7 @@ container. While you work, and when a port you are making needs a fix in rust-an
   - `tests/go_internal_packages.rs`, `tests/go_mod_directives.rs`, `tests/go_module_paths.rs` and
     `tests/go_record_cgo.rs`: recording Go modules (internal packages, `go.mod` directives,
     versioned paths with spaces, cgo).
+  - `tests/go_maps.rs`: nil and empty Go maps reach the port as empty maps.
   - `tests/go_unsigned.rs`: Go `uint64`, `uint` and `uintptr` keep their range in the port.
   - `tests/java_package_declaration.rs` and `tests/java_replay.rs`: Java recording with comments in
     the package declaration, and replay that tells `null` from a rejected argument.

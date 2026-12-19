@@ -151,6 +151,95 @@ impl Drop for TestCall {
     }
 }
 
+/// The longest request line the server reads. A line is held in memory whole before it is
+/// parsed, so a client (or a prompt that drives one) must not be able to make it unbounded.
+const MAX_REQUEST_BYTES: usize = 32 * 1024 * 1024;
+
+/// How many tool calls run at once, one thread each. The next one is refused until one finishes.
+const MAX_RUNNING_CALLS: usize = 32;
+
+enum RequestLine {
+    End,
+    Text(String),
+    TooLong,
+    NotUtf8,
+}
+
+/// A scratch buffer that grew past this is handed to the request instead of being kept.
+const KEEP_SCRATCH_BYTES: usize = 64 * 1024;
+
+/// One line of input without its line ending (`\n` or `\r\n`), reading at most
+/// `MAX_REQUEST_BYTES` of it: the ending does not count against the limit. The rest of a longer
+/// line is read and dropped without being kept.
+fn read_request_line(input: &mut impl BufRead, raw: &mut Vec<u8>) -> std::io::Result<RequestLine> {
+    // Room for the longest line ending, so the limit applies to the payload alone.
+    const KEPT: usize = MAX_REQUEST_BYTES + 2;
+    raw.clear();
+    let mut seen = 0usize;
+    let mut too_long = false;
+    let mut saw_lf = false;
+    loop {
+        let (used, newline) = {
+            let buf = match input.fill_buf() {
+                Ok(buf) => buf,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            };
+            if buf.is_empty() {
+                if seen == 0 {
+                    return Ok(RequestLine::End);
+                }
+                (0, true)
+            } else {
+                let end = buf.iter().position(|b| *b == b'\n');
+                let take = end.map_or(buf.len(), |i| i + 1);
+                seen = seen.saturating_add(take);
+                saw_lf = end.is_some();
+                if seen > KEPT {
+                    too_long = true;
+                    raw.clear();
+                } else if !too_long {
+                    raw.extend_from_slice(&buf[..take]);
+                }
+                (take, end.is_some())
+            }
+        };
+        input.consume(used);
+        if newline {
+            break;
+        }
+    }
+    if too_long {
+        // The line is refused, so do not keep the buffer that grew to the limit for it.
+        raw.shrink_to(KEEP_SCRATCH_BYTES);
+        return Ok(RequestLine::TooLong);
+    }
+    if saw_lf {
+        // Remove exactly the LF that ended the line and a CR just before it. At EOF without an
+        // LF there is no ending to remove, so every byte counts against the limit.
+        raw.pop();
+        if matches!(raw.last(), Some(b'\r')) {
+            raw.pop();
+        }
+    }
+    if raw.len() > MAX_REQUEST_BYTES {
+        raw.clear();
+        raw.shrink_to(KEEP_SCRATCH_BYTES);
+        return Ok(RequestLine::TooLong);
+    }
+    if raw.capacity() > KEEP_SCRATCH_BYTES {
+        // Move the bytes into the request instead of copying them and keeping a large buffer.
+        return Ok(match String::from_utf8(std::mem::take(raw)) {
+            Ok(text) => RequestLine::Text(text),
+            Err(_) => RequestLine::NotUtf8,
+        });
+    }
+    Ok(match std::str::from_utf8(raw) {
+        Ok(text) => RequestLine::Text(text.to_string()),
+        Err(_) => RequestLine::NotUtf8,
+    })
+}
+
 fn serve_io(
     input: impl BufRead,
     output: impl Write + Send + 'static,
@@ -172,8 +261,31 @@ fn serve_io(
     });
     let running = Running::default();
     let mut workers: Vec<(Arc<Cancel>, JoinHandle<()>)> = Vec::new();
-    for line in input.lines() {
-        let line = line?;
+    let mut input = input;
+    let mut raw = Vec::new();
+    loop {
+        let line = match read_request_line(&mut input, &mut raw)? {
+            RequestLine::End => break,
+            RequestLine::TooLong => {
+                let _ = tx.send(error(
+                    Value::Null,
+                    -32600,
+                    &format!(
+                        "request too large: a request line is at most {MAX_REQUEST_BYTES} bytes"
+                    ),
+                ));
+                continue;
+            }
+            RequestLine::Text(line) => line,
+            RequestLine::NotUtf8 => {
+                let _ = tx.send(error(
+                    Value::Null,
+                    -32700,
+                    "parse error: the request is not UTF-8",
+                ));
+                continue;
+            }
+        };
         if line.trim().is_empty() {
             continue;
         }
@@ -187,6 +299,16 @@ fn serve_io(
         match request["method"].as_str() {
             Some("tools/call") if request.get("id").is_some() => {
                 workers.retain(|(_, worker)| !worker.is_finished());
+                if workers.len() >= MAX_RUNNING_CALLS {
+                    let _ = tx.send(error(
+                        request["id"].clone(),
+                        -32000,
+                        &format!(
+                            "too many tool calls are running ({MAX_RUNNING_CALLS}); retry when one has finished"
+                        ),
+                    ));
+                    continue;
+                }
                 workers.push(spawn_call(
                     request,
                     tx.clone(),
@@ -962,7 +1084,9 @@ const TOOL_META: &[ToolMeta] = &[
         [false, false, true, true],
     )
     .note("Runs the built port against recorded cases"),
+    meta("projects", "List projects", [true, false, true, false]),
     meta("profile", "Profile workload", [false, false, true, true]),
+    meta("worth_it", "Is Rust worth it?", [false, false, true, true]),
     meta(
         "go",
         "Port the hot path end to end",
@@ -1228,6 +1352,26 @@ fn tool_schemas() -> Value {
                 "pprof": { "type": "string", "description": "Path to a regular file containing a symbolized pprof CPU profile (protobuf, optionally gzip). MCP uses stdin for JSON-RPC. Use the CLI to import from stdin." },
                 "strip_prefix": { "type": "string", "description": "Map this profile source directory (for example `/app`) to the repository root. Only with `pprof`." },
             }, "required": ["root"] },
+        },
+        {
+            "name": "worth_it",
+            "description": "Is a Rust port worth it for this project? Runs a real workload once under the profiler and answers from the ceiling: the most the whole run could speed up if a function took no time at all (a real port lands below it). `class` is `recommended` (worth trying one port), `experimental`, `unsuitable` or `not-measured`, and `why` has the number behind it. `candidates` lists every function `go` would accept, highest ceiling first, each with its own class; `profile` is the whole `profile` answer of the same run. Save the answer as a file and pass it to `projects` as `results`. Ask the user before running a command you found in the project: it runs their code.",
+            "inputSchema": { "type": "object", "properties": {
+                "root": { "type": "string", "description": "Repository root." },
+                "command": { "type": "array", "items": { "type": "string" }, "description": "The workload, run in root: [\"python3\", \"bench.py\"]." },
+                "target": { "type": "number", "description": "How much faster the whole run has to get to be worth it: above 1, at most 100 (default 1.3)." },
+                "lang": { "type": "string", "enum": ["ts", "python", "go", "java", "ruby"], "description": "Detected from the command and the repository when omitted." },
+            }, "required": ["root", "command"] },
+        },
+        {
+            "name": "projects",
+            "description": "List the projects in one or more folders, to see where to look first. Reads only: it runs no project code, writes nothing and sends nothing. A project is a folder with `.git` or a project file (package.json, pyproject.toml, go.mod...). Each has its language, commit, unit counts from `analyze`, the number of units ported, a `class` with its `why`, `commands` found in its files (suggestions: ask the user before you run one) and the `next` step. Without a measured run a project is `not-measured`, or `unsuitable` when none of its code can be ported: the scan says nothing about speed. Pass saved `worth_it` answers as `results` for the measured classes; one counts only while the source is the one that was measured. `skipped` names what could not be read, and why. The list holds local paths: keep it on the user's machine.",
+            "inputSchema": { "type": "object", "properties": {
+                "folder": { "type": "array", "items": { "type": "string" }, "description": "Folders to look in." },
+                "depth": { "type": "integer", "description": "How many folders deep to look (default 3)." },
+                "results": { "type": "array", "items": { "type": "string" }, "description": "Files saved from `worth_it` or `rust-anything worth-it --json`." },
+                "target": { "type": "number", "description": "How much faster the whole run has to get to be worth it: above 1, at most 100 (default 1.3)." },
+            }, "required": ["folder"] },
         },
         {
             "name": "go",
@@ -1685,6 +1829,15 @@ fn positive_u64(args: &Value, key: &str) -> Result<Option<u64>> {
     Ok(value)
 }
 
+fn target_arg(args: &Value) -> Result<f64> {
+    match args.get("target") {
+        None | Some(Value::Null) => Ok(crate::worth_it::DEFAULT_TARGET),
+        Some(v) => v
+            .as_f64()
+            .with_context(|| format!("`target` must be a number, not {v}")),
+    }
+}
+
 fn positive_usize(args: &Value, key: &str) -> Result<Option<usize>> {
     let value = opt_usize(args, key)?;
     anyhow::ensure!(value != Some(0), "`{key}` must be at least 1, not 0");
@@ -2034,6 +2187,27 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                     serde_json::to_value(crate::profile::profile(&root, &command, lang)?)?
                 }
             }
+        }
+        "worth_it" => {
+            let command = strings("command")?;
+            anyhow::ensure!(!command.is_empty(), "`command` must be a nonempty array");
+            serde_json::to_value(crate::worth_it::run(
+                &path("root")?,
+                &command,
+                lang_arg(args)?,
+                target_arg(args)?,
+            )?)?
+        }
+        "projects" => {
+            let paths = |key: &str| -> Result<Vec<PathBuf>> {
+                Ok(strings(key)?.into_iter().map(PathBuf::from).collect())
+            };
+            serde_json::to_value(crate::projects::list(&crate::projects::Options {
+                folders: &paths("folder")?,
+                depth: opt_usize(args, "depth")?.unwrap_or(crate::projects::DEFAULT_DEPTH),
+                results: &paths("results")?,
+                target: target_arg(args)?,
+            })?)?
         }
         "build" => {
             let crate_dir = path("crate")?;
@@ -3769,6 +3943,8 @@ mod tests {
                 "build",
                 "diff",
                 "profile",
+                "worth_it",
+                "projects",
                 "go",
                 "enable",
                 "disable",
@@ -4042,6 +4218,8 @@ mod tests {
             |n: &str| tools.iter().find(|t| t["name"] == n).unwrap()["annotations"].clone();
         assert_eq!(by_name("analyze")["readOnlyHint"], true);
         assert_eq!(by_name("analyze")["openWorldHint"], false);
+        assert_eq!(by_name("projects")["readOnlyHint"], true);
+        assert_eq!(by_name("projects")["openWorldHint"], false);
         for n in [
             "record",
             "diff",
@@ -4050,6 +4228,7 @@ mod tests {
             "bench",
             "fuzz",
             "profile",
+            "worth_it",
             "app_record",
             "app_replay",
         ] {
@@ -5080,6 +5259,167 @@ mod tests {
         );
         assert!(messages.iter().all(|m| m["id"] != 1), "{messages:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_request_line_over_the_limit_is_refused_and_the_next_one_is_answered() {
+        let mut input = vec![b'x'; MAX_REQUEST_BYTES + 10];
+        input.push(b'\n');
+        input.extend_from_slice(
+            format!(
+                "{}\n",
+                json!({ "jsonrpc": "2.0", "id": 7, "method": "ping" })
+            )
+            .as_bytes(),
+        );
+        let out = Shared::default();
+        serve_io(std::io::Cursor::new(input), out.clone(), false).unwrap();
+        let text = String::from_utf8(lock(&out.0).clone()).unwrap();
+        let messages: Vec<Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(messages[0]["error"]["code"], -32600, "{text}");
+        assert!(
+            messages
+                .iter()
+                .any(|m| m["id"] == 7 && m.get("result").is_some()),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_line_at_the_limit_and_one_without_a_final_newline_are_read() {
+        let mut raw = Vec::new();
+        let mut input = std::io::Cursor::new(b"abc\r\nlast".to_vec());
+        let mut next = |input: &mut std::io::Cursor<Vec<u8>>| match read_request_line(
+            input, &mut raw,
+        )
+        .unwrap()
+        {
+            RequestLine::Text(t) => Some(t),
+            RequestLine::End => None,
+            _ => panic!("unexpected"),
+        };
+        assert_eq!(next(&mut input).as_deref(), Some("abc"));
+        assert_eq!(next(&mut input).as_deref(), Some("last"));
+        assert_eq!(next(&mut input), None);
+    }
+
+    #[test]
+    fn the_line_ending_does_not_count_against_the_request_limit() {
+        for ending in [&b""[..], b"\n", b"\r\n"] {
+            let mut line = vec![b' '; MAX_REQUEST_BYTES];
+            line.extend_from_slice(ending);
+            let mut raw = Vec::new();
+            let mut input = std::io::Cursor::new(line);
+            match read_request_line(&mut input, &mut raw).unwrap() {
+                RequestLine::Text(t) => assert_eq!(t.len(), MAX_REQUEST_BYTES, "{ending:?}"),
+                _ => panic!("a line of exactly the limit was refused with {ending:?}"),
+            }
+            let mut line = vec![b' '; MAX_REQUEST_BYTES + 1];
+            line.extend_from_slice(ending);
+            let mut input = std::io::Cursor::new(line);
+            assert!(
+                matches!(
+                    read_request_line(&mut input, &mut raw).unwrap(),
+                    RequestLine::TooLong
+                ),
+                "one byte over the limit was read with {ending:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_over_long_line_is_drained_across_many_small_reads() {
+        // The newline must arrive more than one reader buffer after the provisional limit, so a
+        // regression that stopped draining as soon as the limit was crossed would be caught.
+        const CHUNK_BYTES: usize = 4096;
+        let mut data = vec![b'x'; MAX_REQUEST_BYTES + CHUNK_BYTES + 100];
+        data.push(b'\n');
+        data.extend_from_slice(b"next\n");
+        let mut input = std::io::BufReader::with_capacity(CHUNK_BYTES, std::io::Cursor::new(data));
+        let mut raw = Vec::new();
+        assert!(matches!(
+            read_request_line(&mut input, &mut raw).unwrap(),
+            RequestLine::TooLong
+        ));
+        assert!(
+            raw.capacity() <= KEEP_SCRATCH_BYTES,
+            "the refused line left {} bytes of scratch",
+            raw.capacity()
+        );
+        match read_request_line(&mut input, &mut raw).unwrap() {
+            RequestLine::Text(t) => assert_eq!(t, "next"),
+            _ => panic!("the line after the refused one was not read"),
+        }
+    }
+
+    #[test]
+    fn a_carriage_return_at_the_end_of_the_input_counts_against_the_limit() {
+        // Without a final LF there is no line ending to remove, so a trailing CR is payload.
+        let mut raw = Vec::new();
+        let mut line = vec![b' '; MAX_REQUEST_BYTES];
+        line.push(b'\r');
+        let mut input = std::io::Cursor::new(line);
+        assert!(
+            matches!(
+                read_request_line(&mut input, &mut raw).unwrap(),
+                RequestLine::TooLong
+            ),
+            "a trailing CR past the limit was read as a request"
+        );
+        // The same bytes followed by LF are a CRLF ending, which does not count.
+        let mut line = vec![b' '; MAX_REQUEST_BYTES];
+        line.extend_from_slice(b"\r\n");
+        let mut input = std::io::Cursor::new(line);
+        match read_request_line(&mut input, &mut raw).unwrap() {
+            RequestLine::Text(t) => assert_eq!(t.len(), MAX_REQUEST_BYTES),
+            _ => panic!("an exact-limit request with CRLF was refused"),
+        }
+    }
+
+    #[test]
+    fn a_large_request_does_not_leave_a_large_scratch_buffer() {
+        let mut data = vec![b' '; 1 << 20];
+        data.extend_from_slice(b"\nping\n");
+        let mut input = std::io::Cursor::new(data);
+        let mut raw = Vec::new();
+        assert!(matches!(
+            read_request_line(&mut input, &mut raw).unwrap(),
+            RequestLine::Text(_)
+        ));
+        assert!(raw.capacity() <= KEEP_SCRATCH_BYTES, "{}", raw.capacity());
+        assert!(matches!(
+            read_request_line(&mut input, &mut raw).unwrap(),
+            RequestLine::Text(_)
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn calls_over_the_limit_are_refused_while_the_others_run() {
+        let call = |id: usize| {
+            (
+                None,
+                json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call",
+                    "params": { "name": "test_child", "arguments": { "sh": "sleep 30" } } }),
+            )
+        };
+        let mut lines: Vec<(Option<&Path>, Value)> =
+            (1..=MAX_RUNNING_CALLS + 1).map(call).collect();
+        for id in 1..=MAX_RUNNING_CALLS {
+            lines.push((
+                None,
+                json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": id } }),
+            ));
+        }
+        let (messages, _) = serve_lines(&lines);
+        let refused = messages
+            .iter()
+            .find(|m| m["id"] == MAX_RUNNING_CALLS + 1)
+            .unwrap_or_else(|| panic!("no answer to the call over the limit: {messages:?}"));
+        assert_eq!(refused["error"]["code"], -32000, "{refused}");
     }
 
     #[test]

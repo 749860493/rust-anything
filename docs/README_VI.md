@@ -246,6 +246,7 @@ Chạy `rust-anything obligations . --check` để tìm khoảng trống và rev
 | --- | --- |
 | `rust-anything go -- <workload>` | Profile một workload và chuẩn bị một bản port. Thêm `--agent` để chạy một agent qua bước xác minh và benchmark. |
 | `rust-anything worth-it <repo> -- <workload>` | Port có đáng không? Mức trần đo được, hàm tốt nhất để port và chi phí token ước tính (`--target 1.5`) |
+| `rust-anything projects <folder>` | Liệt kê các dự án trong một thư mục: ngôn ngữ, bao nhiêu đơn vị trông có thể port và các kết quả `worth-it` đã lưu (`--results`). Chỉ đọc, không chạy mã của dự án |
 | `rust-anything analyze <repo>` | Kế hoạch chuyển đổi được xếp hạng: unit, mức sẵn sàng, rủi ro, phụ thuộc |
 | `rust-anything profile <repo> -- <workload>` | Phần nào nóng dưới một workload thật, và nên port hoặc gộp lời gọi phần nào |
 | `rust-anything bridge <repo> <unit>` | Crate Rust có binding cho một unit, stub trong `src/port.rs` |
