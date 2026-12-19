@@ -110,6 +110,8 @@
   case where the original raised it. The bindings import only modules the original itself imports.
 
 Thanks to everyone whose pull requests are in this release: @brixtonpham (#2527, #2528, #2530, #2588, #2598, #2599, #2612, #2613, #2614, #2615), @tannn86 (#2567, #2568, #2569, #2570, #2571, #2572, #2574, #2575), @verusferro (#2532, #2533, #2534, #2535, #2564, #2565, #2566), @leninworld (#2537, #2605, #2606, #2618, #2622), @XiaoBinGan (#2529, #2619, #2620, #2623), @Jackzigen (#2591, #2592, #2593), @tridev-tej (#2604, #2608, #2610), @remedialchaos (#2531, #2589), @ducnt3 (#2595), @ege-arhan (#2611), @josbiz (#2590) and @quatrecentdouze (#2602).
+- Java typed JNI bridges report an `int`, `short` or `byte` result that does not fit the Java
+  type instead of truncating it, so a port that skips Java's integer wrap now fails diff.
 
 ## 6.2.0 (2026-12-16)
 
