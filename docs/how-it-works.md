@@ -812,10 +812,16 @@ checks for each of these.
   secret-looking environment variable. The original answers every new input twice, each time in a
   new process. Inputs it answers differently are not compared: the check fails, names the original
   as the cause, and still says how many inputs the port was compared on. Inputs it gives no answer to
-  (too slow, or it ended) are counted and listed as not compared; each can cost up to 10 seconds. Up to 50 recorded inputs are
-  asked again as well. When an answer is not the recorded one, every recorded input runs again in
-  recorded order. If the answers then agree, the check only notes that the original depends on the
-  calls before it; if not, it says how many recorded answers the original does not give. Each TS/JS and Python class
+  (too slow, or it ended) are counted and listed as not compared; each can cost up to 10 seconds. Every recorded input is
+  asked again as well: up to 50 of them after the new inputs, then all of them in recorded order.
+  If only the first 50 differ, the check notes that the original depends on the calls before it. If
+  an answer in recorded order is not the recorded one, the check fails and its first line says that
+  the original changed, not the port; `rust-anything drift` shows the cases
+  ([Keep up with the original](#keep-up-with-the-original)). An answer that also differs from one
+  run to the next is called unstable instead. A slow original gets 20 seconds for this. Past them
+  the verdict reads `asked again 50 of 1144 recorded inputs`, and the rest is listed as not known.
+  When `behavior` fails, the recorded inputs are asked again too, so a changed original is named
+  there as well. Each TS/JS and Python class
   is also explored again with argument values drawn from the seed, and its runs the recording does
   not hold go through both sides ([Every state of a class](#every-state-of-a-class)). Only arguments typed as
   strings, numbers, booleans and lists of those are changed; structured values, lists of them,
@@ -1208,6 +1214,28 @@ recording cannot be trusted (fingerprint missing, cases edited, removed or dropp
 
 After an upstream change: pull it, run `map`, and for each port marked **changed** run `record`
 again, then `diff`. The new mismatches are exactly what changed upstream; port those.
+
+`map --check` and `diff` look at files. They cannot see a package update, another runtime version
+or a data file that changes an answer. `rust-anything drift <crate>` asks instead: it runs every
+recorded input through the original again and lists the answers that are different now.
+
+```
+The original changed: 1 of 305 recorded answers is different now.
+
+productUrl("a²b x½ y①")  (case 212)
+  was   "/p/a²b-x½-y①"
+  now   "/p/a²b-x1-2-y①"
+  port  still gives the old answer
+```
+
+`port` says which of the two answers the built port gives: the old one, the new one or neither.
+Without a current build the cases are still listed. An answer that differs from one run to the next
+is `unstable`, which says nothing about a change. The command exits 1 when an answer changed or is
+unstable. It asks only what was recorded, so "no recorded answer changed" does not mean that the
+original is the same. It leaves the recording as it was: a recording that is out of date stays out
+of date until you run `record`. An older rust-anything may have written an answer another way, so
+on a recording marked `legacy_recording` a difference can come from the tool; the output says so. `--json` gives every case. `gate` asks the same questions in its
+[`held-out`](#what-gate-refuses-to-count) check.
 
 For a whole CLI or server, `app drift` replays the original and the build against the recorded
 cases and lists documented examples no case records; see

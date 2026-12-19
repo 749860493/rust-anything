@@ -78,6 +78,15 @@ recording only because that recording compares errors loosely, and failed 13 of 
 a non-array for `entries: readonly Entry[]`. A new input source is tried on every demo fixture
 (`rust-anything gate demo/fixtures/*-rs`) before it is pushed.
 
+**A changed original passed `gate` by luck, and a failure blamed the port.** `held-out` asked the
+original 50 random recorded inputs again, so a package update that changed one answer of 260 passed
+7 gates of 12, and most of the failures opened with "differ from the original". It now asks every
+recorded input again, in recorded order and in its own process, and a changed original is the first
+line. Two asks less than a second apart agree on a clock read in seconds, so the second one waits
+(`app::wait_between_passes`) before an answer is called changed and not unstable. A pass that ran
+out of time is no result: look at the deadline after the driver returns too, because an input the
+deadline killed last reads as an input the original no longer answers.
+
 **`profile` advised porting a function that was waiting.** A loop of `execSync("sleep 0.2")`
 took 41% of a run and was "port it", and `go` picked it when it was the hottest; the same loop in
 Rust still waits for every process. `profile` now counts the time under Node's blocking
