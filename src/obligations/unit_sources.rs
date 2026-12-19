@@ -50,7 +50,7 @@ pub(crate) fn read(manifest: &Manifest) -> UnitSources {
             {
                 out.unread.push(file.clone());
             }
-            let (roots, missing) = roots(&ported, &facts.bodies, &text);
+            let (roots, missing) = roots(&ported, &facts, &text);
             out.unread
                 .extend(missing.iter().map(|name| format!("{name} in {file}")));
             let reached = outside::reached(&calls, roots);
@@ -118,15 +118,25 @@ fn ported(manifest: &Manifest) -> BTreeMap<String, Vec<(String, u32, bool)>> {
 
 fn roots(
     ported: &[(String, u32, bool)],
-    bodies: &[(String, (usize, usize))],
+    facts: &super::facts::FileFacts,
     text: &str,
 ) -> (BTreeSet<String>, Vec<String>) {
     let lines = super::facts::Lines::new(text);
+    let bodies = &facts.bodies;
     let mut out = BTreeSet::new();
     let mut missing = Vec::new();
     for (name, line, class) in ported {
         if *class {
-            let member = format!("{name}.");
+            let alias = facts
+                .aliases
+                .iter()
+                .rev()
+                .find(|(public, _)| public == name);
+            let local = alias.map_or(name, |(_, local)| local);
+            if !bodies.iter().any(|(owner, _)| owner == local) {
+                missing.push(name.clone());
+            }
+            let member = format!("{local}.");
             out.extend(
                 bodies
                     .iter()
@@ -149,4 +159,22 @@ fn roots(
         }
     }
     (out, missing)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_class_exported_under_another_name_brings_its_methods() {
+        let text = "class Inner {\n  get() { throw new Error('x') }\n}\nexport { Inner as Box }\nexport default Inner\n";
+        let facts = ts_file::read("a.ts", text);
+        for name in ["Box", "default"] {
+            let (found, missing) = roots(&[(name.to_string(), 1, true)], &facts, text);
+            assert!(found.contains("Inner.get"), "{name}: {found:?}");
+            assert_eq!(missing, Vec::<String>::new());
+        }
+        let (found, missing) = roots(&[("Gone".to_string(), 1, true)], &facts, text);
+        assert_eq!((found.len(), missing), (0, vec!["Gone".to_string()]));
+    }
 }

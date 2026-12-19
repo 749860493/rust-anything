@@ -34,7 +34,10 @@ binary for this machine. A wheel is not built or run by `package`; its note says
 
 The notes also name the exports of the original that the package does not have: functions and
 classes kept in the original, others the crate never mentions, and constants (TS/JS and Python).
-Someone who replaces the original package with this one has to import those from the original.
+Someone who replaces the original package with this one still needs them. When both packages can be
+installed under different names, import them from the original. When this one takes the original's
+import name, as a Python wheel does, first move them to a module that stays, or keep the original
+under another name.
 
 ## Python (PyO3)
 

@@ -171,6 +171,15 @@ pub fn is_enabled(crate_dir: &Path) -> Result<bool> {
     }))
 }
 
+pub(crate) fn is_damaged(crate_dir: &Path, manifest: &Manifest) -> bool {
+    files(manifest).iter().any(|f| {
+        std::fs::read(manifest.root.join(f)).is_ok_and(|bytes| {
+            source_text(&bytes, manifest.language)
+                .is_ok_and(|text| matches!(block_state(manifest, f, &text), State::Broken(_)))
+        })
+    }) && is_enabled(crate_dir).unwrap_or(false)
+}
+
 /// Sets the unit's kill switch on a command that runs the original, so a recording, diff or
 /// bench of an enabled unit measures the original, not the port.
 pub fn original_only(cmd: &mut Command, manifest: &Manifest) {
@@ -291,24 +300,38 @@ pub fn enable_only(
             None => all.clone(),
         };
         let bindings = bindings(&manifest, file, &base, &all);
-        let mut swap = Vec::new();
+        let locals = if manifest.language == Lang::Ts {
+            crate::ts::exports::export_locals(file, &base)
+        } else {
+            Vec::new()
+        };
+        let mut swap: Vec<&str> = Vec::new();
+        let mut same = Vec::new();
         for n in &wanted {
             let n = *n;
-            let twin = all.iter().find(|other| {
-                !wanted.contains(other)
-                    && matches!((bindings.get(n), bindings.get(**other)),
-                        (Some(Ok(one)), Some(Ok(two))) if one == two)
-            });
-            if let Some(twin) = twin {
+            let found = bindings.get(n);
+            let local = found.and_then(|b| b.as_deref().ok()).unwrap_or(n);
+            let mut twins = locals
+                .iter()
+                .filter(|(name, from)| from == local && name != n)
+                .map(|(name, _)| name.as_str());
+            if let Some(twin) = twins.clone().find(|twin| !wanted.contains(twin)) {
                 out.skipped.push(format!(
-                    "{n}: `{twin}`, which is not switched on, is the same function in {file}, so both would change; select both"
+                    "{n}: `{twin}`, which stays in the original, is the same function in {file}, so both would change{}",
+                    if all.contains(&twin) { "; select both" } else { "" }
                 ));
                 continue;
             }
-            match bindings.get(n) {
+            if let Some(twin) = twins.find(|twin| swap.contains(twin)) {
+                out.notes.push(format!(
+                    "`{n}` and `{twin}` are the same function in {file}, so both names run the port of `{twin}`"
+                ));
+                same.push(n);
+                continue;
+            }
+            match found {
                 Some(Err(reason)) => out.skipped.push(format!("{n}: {reason}")),
-                found => {
-                    let local = found.and_then(|b| b.as_deref().ok()).unwrap_or(n);
+                _ => {
                     if declared(&base, local, manifest.language) {
                         swap.push(n);
                     } else {
@@ -326,7 +349,8 @@ pub fn enable_only(
             }
             continue;
         }
-        out.functions.extend(swap.iter().map(|n| n.to_string()));
+        out.functions
+            .extend(swap.iter().chain(&same).map(|n| n.to_string()));
         switching.push((file, path, bytes, text, base, swap, bindings));
     }
     refuse_damaged(&manifest, &crate_dir, "enable", &damaged)?;
@@ -1195,7 +1219,7 @@ mod tests {
         let (dir, file) = js_fixture(source, &["a", "b", "c"]);
         std::fs::write(
             dir.path().join("index.cjs"),
-            "const f = (s) => s\nmodule.exports = { a: f, b: f, c: f }\n",
+            "module.exports = { a: (s) => s + 'a', b: (s) => s + 'b', c: (s) => s }\n",
         )
         .unwrap();
         let only = |names: &[&str]| {
@@ -1210,7 +1234,17 @@ mod tests {
         );
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(!text.contains("a = __rustAnything_a_rs.a"), "{text}");
-        assert_eq!(only(&["a", "b"]).functions, ["a", "b"]);
+        std::fs::write(&file, format!("{source}exports.kept = c\n")).unwrap();
+        let one = only(&["a", "b", "c"]);
+        assert_eq!(one.functions, ["a", "b"]);
+        assert!(one.skipped[0].contains("`kept`"), "{one:?}");
+        disable(dir.path()).unwrap();
+        std::fs::write(&file, source).unwrap();
+        let both = only(&["a", "b"]);
+        assert_eq!(both.functions, ["a", "b"]);
+        assert!(both.notes[0].contains("run the port of `a`"), "{both:?}");
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("__rustAnything_a_rs.b"), "{text}");
         disable(dir.path()).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), source);
     }
@@ -1220,7 +1254,7 @@ mod tests {
         let source = "function a(s) { return s }\nlet mine\nexports.a = a\nexports.b = a\n";
         let (dir, file) = js_fixture(source, &["a", "b"]);
         let manifest = Manifest::load(dir.path()).unwrap();
-        let swap = ["a", "b"];
+        let swap = ["a"];
         let unit = swap.map(String::from);
         let names = Names {
             unit: &unit,
@@ -1231,15 +1265,15 @@ mod tests {
         let block = js_block(&manifest, dir.path(), root, &names, "S", false, &bound);
         let block = block.replace(".S !==", ".RUST_ANYTHING_UNIT_A !==");
         let text = insert(source, &block, Lang::Ts);
-        assert!(text.contains("a = __rustAnything_a_rs.b"), "{text}");
+        assert!(text.contains("a = __rustAnything_a_rs.a"), "{text}");
         assert!(matches!(
             block_state(&manifest, "a.cjs", &text),
             State::On { .. }
         ));
         for added in ["mine = __rustAnything_a_rs.a", "a = __rustAnything_a_rs.a"] {
             let edited = text.replace(
-                "a = __rustAnything_a_rs.b",
-                &format!("a = __rustAnything_a_rs.b; {added}"),
+                "a = __rustAnything_a_rs.a",
+                &format!("a = __rustAnything_a_rs.a; {added}"),
             );
             std::fs::write(&file, &edited).unwrap();
             let refused = disable(dir.path()).unwrap_err().to_string();

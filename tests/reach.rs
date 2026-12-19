@@ -324,38 +324,265 @@ fn a_condition_that_holds_a_secret_is_named_without_it() {
     let source = "export function check(given: string, n: number): number {\n  \
         if (n === 81234 && given === 'hunter2!') return 0\n  \
         const password = given.trim()\n  \
-        if (password === 'hunter2!') return 1\n  \
+        if (password === 'swordfish') return 1\n  \
         if (given === 'sk_not_a_real_key_0123456789') return 2\n  \
         return given === 'plain word' ? 3 : 4\n}\n";
     let u = unit("reach-secret", "check.ts", source);
-    let reach = record(&u.dir, 1).reach.unwrap();
-    let all = serde_json::to_string(&reach).unwrap();
-    assert!(!all.contains("sk_not_a_real"), "{all}");
-    for shown in reach.unreached.iter().chain(&reach.never_evaluated) {
-        if shown.condition.contains("password") {
-            assert_eq!(shown.condition, "password === '[hidden]'");
+    record(&u.dir, 1);
+    let saved = std::fs::read_to_string(u.dir.join(".rust-anything/recorded-from.json"))
+        .or_else(|_| std::fs::read_to_string(u.dir.join("recorded-from.json")))
+        .unwrap();
+    for secret in ["hunter2", "swordfish", "sk_not_a_real"] {
+        assert!(!saved.contains(secret), "{secret}: {saved}");
+    }
+}
+
+const ONCE: &str = "class Once:\n    def __init__(self):\n        self.asked = 0\n\n    \
+    def __bool__(self):\n        self.asked += 1\n        return self.asked == 1\n\n\n";
+
+#[test]
+fn a_python_value_is_asked_for_its_truth_once() {
+    if common::python().is_none() {
+        return;
+    }
+    for condition in ["box", "box and n > -99999", "(box and not n < -99999)"] {
+        let source = format!(
+            "{ONCE}def look(n: int) -> str:\n    box = Once()\n    if {condition}:\n        \
+             return \"first %d\" % (n % 3)\n    if n < 0:\n        return \"minus\"\n    \
+             return \"second\"\n"
+        );
+        let u = unit("reach-truth", "look.py", &source);
+        let reach = record(&u.dir, 20).reach.unwrap();
+        for asked in ["box", "self.asked == 1"] {
+            assert!(
+                reach
+                    .unreached
+                    .iter()
+                    .any(|r| r.condition == asked && r.never == "false"),
+                "{condition}: {asked}: {reach:?}"
+            );
         }
     }
 }
 
 #[test]
-fn a_python_value_is_asked_for_its_truth_once() {
-    if !common::have("python3") {
+fn a_python_value_that_is_returned_is_never_asked_by_the_search() {
+    if common::python().is_none() {
         return;
     }
-    let source = "class Once:\n    def __init__(self):\n        self.asked = 0\n\n    \
-        def __bool__(self):\n        self.asked += 1\n        return self.asked == 1\n\n\n\
-        def look(n: int) -> str:\n    box = Once()\n    if box:\n        \
-        return \"first %d\" % (n % 3)\n    return \"second\"\n";
-    let u = unit("reach-truth", "look.py", source);
+    let source = format!(
+        "{ONCE}class Odd:\n    def __bool__(self):\n        raise ValueError(\"ambiguous\")\n\n    \
+         def __gt__(self, other):\n        return Odd()\n\n\ndef look(n: int) -> str:\n    \
+         box = Once() and n\n    odd = Odd() > 3\n    if n > 10:\n        \
+         return type(odd).__name__\n    return str(box == n)\n"
+    );
+    let u = unit("reach-returned", "look.py", &source);
     let reach = record(&u.dir, 20).reach.unwrap();
+    assert_eq!((reach.outcomes, reach.reached), (6, 4), "{reach:?}");
     assert!(
         reach
             .unreached
             .iter()
-            .any(|r| r.condition == "box" && r.never == "false"),
+            .any(|r| r.condition == "self.asked == 1" && r.never == "false"),
         "{reach:?}"
     );
+    assert_eq!(reach.unread, ["look.py:19:11", "look.py:20:11"]);
+    assert_eq!(reach.complete(), Some(false));
+}
+
+#[test]
+fn a_sample_the_original_does_not_take_never_changes_the_answer() {
+    if !common::have("node") {
+        return;
+    }
+    let source = "class Shy extends Set<number> {\n  \
+        [Symbol.iterator](): any { throw new Error('not for you') }\n}\n\
+        export function look(n: number): string {\n  \
+        switch (new Shy() as any) { case 1: return 'one'; default: return n > 2 ? 'a' : 'b' }\n}\n";
+    let u = unit("reach-sample", "look.ts", source);
+    let reach = record(&u.dir, 20).reach.unwrap();
+    assert_eq!((reach.outcomes, reach.reached), (4, 3), "{reach:?}");
+    assert_eq!(reach.unreached[0].condition, "case 1");
+}
+
+#[test]
+fn a_default_without_statements_is_watched() {
+    if !common::have("node") {
+        return;
+    }
+    let source = "export function look(flag: 0 | 1): number {\n  \
+        switch (flag) { case 0: return 0; default: }\n  return 5\n}\n";
+    let u = unit("reach-default", "look.ts", source);
+    let reach = record(&u.dir, 20).reach.unwrap();
+    assert_eq!((reach.outcomes, reach.reached), (2, 2), "{reach:?}");
+}
+
+#[test]
+fn the_originals_own_global_does_not_stop_a_recording_without_a_search() {
+    if !common::have("node") {
+        return;
+    }
+    let source = "export function one(n: number): number {\n  return n > 1 ? 1 : 2\n}\n\
+        ;(globalThis as any).__ra = {}\n";
+    let u = unit("reach-own-global", "one.ts", source);
+    let out = cli(&u.dir, "0");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!cases(&u.dir).is_empty());
+}
+
+#[test]
+fn an_inherited_search_setting_does_not_reach_an_ordinary_recording() {
+    for (file, source, runs) in [
+        ("fee.ts", FEE_TS, common::have("node")),
+        ("credit.py", CREDIT_PY, common::python().is_some()),
+    ] {
+        if !runs {
+            continue;
+        }
+        let u = unit("reach-inherited", file, source);
+        let out = Command::new(env!("CARGO_BIN_EXE_rust-anything"))
+            .args(["record", u.dir.to_str().unwrap(), "--count", "5"])
+            .env("RUST_ANYTHING_SEARCH_TIME", "0")
+            .env("RUST_ANYTHING_REACH", "/nowhere/reach.json")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{file}: {said}");
+        assert!(cases(&u.dir).iter().all(|c| c.get("reach").is_none()));
+    }
+}
+
+#[test]
+fn a_call_that_cannot_be_recorded_gives_its_conditions_to_no_other() {
+    if !common::have("node") {
+        return;
+    }
+    let source = "export function look(n: number): any {\n  if (n === 4242) {\n    \
+        return { get broken() { throw new Error('no') } }\n  }\n  return 1\n}\n";
+    let u = unit("reach-skipped", "look.ts", source);
+    let inputs = u.repo.join("inputs.jsonl");
+    let lines = "{\"fn\":\"look\",\"args\":[4242]}\n{\"fn\":\"look\",\"args\":[1]}\n";
+    std::fs::write(&inputs, lines).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_rust-anything"))
+        .args(["record", u.dir.to_str().unwrap(), "--count", "0"])
+        .args(["--allow-dropped", "1", "--inputs"])
+        .arg(&inputs)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let reach = rust_anything::reach::saved(&u.dir).unwrap();
+    assert_eq!(reach.unreached[0].never, "true", "{reach:?}");
+}
+
+#[test]
+fn the_same_input_twice_counts_for_each_call() {
+    if common::python().is_none() {
+        return;
+    }
+    let source = "import itertools\n\nturns = itertools.count(1)\n\n\ndef look(n: int) -> str:\n    \
+        return \"second\" if next(turns) == 2 else \"other\"\n";
+    let u = unit("reach-twice", "look.py", source);
+    let inputs = u.repo.join("inputs.jsonl");
+    std::fs::write(&inputs, "{\"fn\":\"look\",\"args\":[1]}\n".repeat(2)).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_rust-anything"))
+        .args([
+            "record",
+            u.dir.to_str().unwrap(),
+            "--count",
+            "0",
+            "--inputs",
+        ])
+        .arg(&inputs)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(cases(&u.dir).len(), 2);
+    let reach = rust_anything::reach::saved(&u.dir).unwrap();
+    assert_eq!(reach.complete(), Some(true), "{reach:?}");
+}
+
+#[test]
+fn a_file_that_cannot_be_read_as_text_is_unknown_without_any_condition() {
+    if common::python().is_none() {
+        return;
+    }
+    let u = unit(
+        "reach-bytes",
+        "look.py",
+        "def look(n: int) -> int:\n    return n + 1\n",
+    );
+    assert_eq!(record(&u.dir, 5).reach, None);
+    std::fs::write(
+        u.repo.join("look.py"),
+        b"# -*- coding: latin-1 -*-\n# caf\xe9\ndef look(n: int) -> int:\n    return n + 1\n",
+    )
+    .unwrap();
+    let reach = record(&u.dir, 5).reach.unwrap();
+    assert_eq!(reach.unread, ["look.py"]);
+    assert_eq!(reach.complete(), None);
+    assert!(
+        reach.gate_line().starts_with("unknown"),
+        "{}",
+        reach.gate_line()
+    );
+}
+
+#[test]
+fn a_search_that_cannot_be_prepared_does_not_stop_the_recording() {
+    if !common::have("node") {
+        return;
+    }
+    let u = unit("reach-setup", "fee.ts", FEE_TS);
+    std::fs::create_dir_all(u.dir.join(".rust-anything/reach.json")).unwrap();
+    let reach = record(&u.dir, 20).reach.unwrap();
+    assert!(reach.unknown.is_some(), "{reach:?}");
+    assert!(!cases(&u.dir).is_empty());
+}
+
+#[test]
+fn a_search_without_time_to_prepare_says_so_and_the_recording_goes_on() {
+    if !common::have("node") {
+        return;
+    }
+    let u = unit("reach-no-time", "fee.ts", FEE_TS);
+    let out = cli(&u.dir, "0.000001");
+    assert!(out.status.success());
+    let reach = rust_anything::reach::saved(&u.dir).unwrap();
+    assert!(
+        reach
+            .unknown
+            .as_deref()
+            .is_some_and(|why| why.contains("RUST_ANYTHING_SEARCH_TIME")),
+        "{reach:?}"
+    );
+    assert!(!cases(&u.dir).is_empty());
+}
+
+#[test]
+fn source_texts_stay_out_of_a_class_that_reaches_outside() {
+    if !common::have("node") {
+        return;
+    }
+    let source = "import { existsSync } from 'node:fs'\n\
+        export class Files {\n  private n: number\n  constructor(n: number) { this.n = n }\n  \
+        look(path: string): number {\n    if (path.startsWith('secret-place')) return 1\n    \
+        return existsSync('/') ? this.n : 4\n  }\n}\n";
+    let u = unit("reach-class", "files.ts", source);
+    record(&u.dir, 20);
+    let text = std::fs::read_to_string(u.dir.join("cases.jsonl")).unwrap();
+    assert!(text.contains("Files") && !text.contains("secret-place"));
 }
 
 #[test]

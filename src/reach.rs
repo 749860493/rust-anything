@@ -11,7 +11,7 @@ mod drivers;
 mod search;
 mod sites;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -221,6 +221,13 @@ impl Reach {
         if rest > 0 {
             open.push(format!("{rest} more"));
         }
+        if self.outcomes == 0 && !self.unread.is_empty() {
+            return format!(
+                "unknown which outcomes of the conditions of {} were reached (they could not be \
+                 watched)",
+                self.unread.join(", ")
+            );
+        }
         let mut line = format!(
             "{} of {} of its conditions reached",
             self.reached,
@@ -253,6 +260,7 @@ struct Seen {
 #[derive(Clone, Debug)]
 struct Tried {
     case: Value,
+    size: usize,
     hits: Vec<usize>,
     values: Vec<Seen>,
 }
@@ -306,6 +314,7 @@ fn copies(crate_dir: &Path, m: &Manifest) -> Result<Option<Copies>> {
     paths.sort();
     paths.dedup();
     for path in paths {
+        anyhow::ensure!(!harness::Deadline::passed(), "no time left");
         let shown = path
             .strip_prefix(&root)
             .unwrap_or(&path)
@@ -335,7 +344,7 @@ fn copies(crate_dir: &Path, m: &Manifest) -> Result<Option<Copies>> {
         out.sites.extend(found);
     }
     if out.sites.is_empty() {
-        return Ok(None);
+        return Ok((!out.unread.is_empty()).then_some(out));
     }
     std::fs::create_dir_all(crate_dir.join(WORK_DIR))?;
     std::fs::write(&out.map, serde_json::to_string(&map)?)?;
@@ -475,6 +484,7 @@ struct Search<'a> {
     recorded: Vec<bool>,
     counts: Vec<usize>,
     loaded: HashSet<usize>,
+    unsure: HashSet<usize>,
     environment: Vec<(String, String)>,
     rng: Rng,
 }
@@ -488,16 +498,19 @@ impl Search<'_> {
         let m = self.unit.manifest;
         harness::record_reaching(self.opts, m, cases, Some(&self.copies.map))?;
         let text = std::fs::read_to_string(self.opts.crate_dir.join(harness::CASES))?;
-        let mut answers: HashMap<String, Value> = HashMap::new();
+        let mut answers: HashMap<String, VecDeque<Value>> = HashMap::new();
         for line in text.lines() {
             if let Ok(mut case) = harness::parse_deep(line) {
                 let reach = case["reach"].take();
-                answers.entry(self.id(&case)).or_insert(reach);
+                answers.entry(self.id(&case)).or_default().push_back(reach);
             }
         }
         let mut added = Vec::new();
         for case in cases {
-            let Some(reach) = answers.remove(&self.id(case)) else {
+            let Some(reach) = answers
+                .get_mut(&self.id(case))
+                .and_then(VecDeque::pop_front)
+            else {
                 continue;
             };
             let numbers = |v: &Value| -> Vec<usize> {
@@ -508,9 +521,13 @@ impl Search<'_> {
                     .collect()
             };
             self.loaded.extend(numbers(&reach["files"]));
+            self.unsure.extend(numbers(&reach["unsure"]));
             let hits: Vec<usize> = numbers(&reach["hits"])
                 .into_iter()
-                .filter(|h| *h < self.counts.len())
+                .filter(|h| {
+                    let site = self.copies.sites.get(h / 2);
+                    site.is_some_and(|s| s.outcomes().contains(&(h % 2 == 1)))
+                })
                 .collect();
             let values = reach["values"]
                 .as_array()
@@ -526,6 +543,7 @@ impl Search<'_> {
             added.push(self.pool.len());
             self.pool.push(Tried {
                 case: case.clone(),
+                size: case.to_string().len(),
                 hits,
                 values,
             });
@@ -548,6 +566,7 @@ impl Search<'_> {
 
     fn goals(&self) -> Vec<usize> {
         let mut out: Vec<usize> = (0..self.copies.sites.len())
+            .filter(|s| !self.unsure.contains(s))
             .flat_map(|s| {
                 self.copies.sites[s]
                     .outcomes()
@@ -582,14 +601,14 @@ impl Search<'_> {
                     operands: v.operands.clone(),
                     on: subject.and_then(|_| v.operands.first().cloned()),
                 };
-                found.push((distance(&v.operands), t.case.to_string().len(), near));
+                found.push((distance(&v.operands), t.size, near));
             } else if anywhere {
                 let near = Near {
                     tried: i,
                     operands: Vec::new(),
                     on: None,
                 };
-                found.push((f64::MAX, t.case.to_string().len(), near));
+                found.push((f64::MAX, t.size, near));
             }
         }
         found.sort_by(|a, b| {
@@ -608,77 +627,90 @@ impl Search<'_> {
             .collect()
     }
 
-    fn candidates(&mut self, goal: usize) -> Vec<Value> {
+    fn candidates(&mut self, goal: usize, most: usize) -> Vec<Value> {
         let near = self.near(goal);
-        let site = self.copies.sites[goal / 2].clone();
-        let mut lists: Vec<std::vec::IntoIter<Value>> = Vec::new();
+        let Self {
+            unit,
+            copies,
+            pool,
+            known,
+            rng: seeds,
+            environment,
+            texts,
+            ..
+        } = self;
+        let language = unit.manifest.language;
+        let site = &copies.sites[goal / 2];
+        let mut lists = Vec::new();
         for Near {
             tried,
             operands,
             on,
-        } in near
+        } in &near
         {
-            let base = self.pool[tried].case.clone();
-            let mut rng = Rng::new(self.rng.below(1 << 30) as u64);
+            let base = &pool[*tried].case;
+            let mut rng = Rng::new(seeds.below(1 << 30) as u64);
             let others: Vec<usize> = (0..6)
-                .map(|_| rng.below(self.pool.len()))
-                .filter(|k| same_owner(&self.pool[*k].case, &base))
+                .map(|_| rng.below(pool.len()))
+                .filter(|k| same_owner(&pool[*k].case, base))
                 .collect();
-            for (path, signature, file) in self.unit.lists(&base) {
+            for (path, signature, file) in unit.lists(base) {
                 let at = pointer(&path);
                 let Some(args) = base.pointer(&at) else {
                     continue;
                 };
+                if harness::Deadline::passed() {
+                    return Vec::new();
+                }
                 let given: Vec<&Value> = others
                     .iter()
-                    .filter_map(|k| self.pool[*k].case.pointer(&at))
+                    .filter_map(|k| pool[*k].case.pointer(&at))
                     .collect();
-                let made = search::changed(
+                let made = search::changes(
                     &search::Goal {
-                        site: &site,
-                        operands: &operands,
+                        site,
+                        operands,
                         subject: on.as_ref(),
                     },
                     args,
                     &given,
                     &search::Source {
-                        constants: &self.unit.constants[file],
-                        texts: self.texts,
+                        constants: &unit.constants[file],
+                        texts: *texts,
                     },
                     &|i| signature.fixed.get(i).copied().unwrap_or(true),
                     &mut rng,
                 );
-                let types = &self.unit.types[file];
-                let cases: Vec<Value> = made
-                    .into_iter()
-                    .filter(|a| {
-                        a.as_array()
-                            .is_some_and(|a| crate::fuzz::call_conforms(a, signature.params, types))
-                    })
-                    .filter_map(|a| {
-                        let mut case = base.clone();
-                        *case.pointer_mut(&at)? = a;
-                        if let Some(fields) = case.as_object_mut() {
-                            fields.remove(crate::recording::FROM);
-                        }
-                        Some(case)
-                    })
-                    .collect();
-                lists.push(cases.into_iter());
+                let types = &unit.types[file];
+                lists.push(made.into_iter().filter_map(move |change| {
+                    let mut case = base.clone();
+                    let args = case.pointer_mut(&at)?;
+                    change.apply(args);
+                    if !crate::fuzz::call_conforms(args.as_array()?, signature.params, types) {
+                        return None;
+                    }
+                    if let Some(fields) = case.as_object_mut() {
+                        fields.remove(crate::recording::FROM);
+                    }
+                    Some(case)
+                }));
             }
         }
+        let most = most.min(PER_GOAL);
         let mut out = Vec::new();
-        while out.len() < PER_GOAL {
+        while out.len() < most {
             let before = out.len();
             for list in &mut lists {
                 for case in list.by_ref() {
-                    let id = crate::fuzz::case_id_for_language(&case, self.unit.manifest.language);
-                    if self.known.insert(id) {
+                    if harness::Deadline::passed() {
+                        return Vec::new();
+                    }
+                    if known.insert(crate::fuzz::case_id_for_language(&case, language)) {
                         out.push(case);
                         break;
                     }
                 }
-                if out.len() >= PER_GOAL {
+                if out.len() >= most {
                     break;
                 }
             }
@@ -687,7 +719,7 @@ impl Search<'_> {
             }
         }
         out.retain(|c| {
-            harness::recorded_secrets(&c.to_string(), self.environment.iter().cloned()).is_empty()
+            harness::recorded_secrets(&c.to_string(), environment.iter().cloned()).is_empty()
         });
         out
     }
@@ -700,18 +732,20 @@ impl Search<'_> {
                 break;
             }
             let mut batch = Vec::new();
+            let most = PER_ROUND.min(MAX_TRIED - *tried);
             for goal in goals {
-                if batch.len() >= PER_ROUND.min(MAX_TRIED - *tried) {
+                if batch.len() >= most || harness::Deadline::passed() {
                     break;
                 }
-                batch.extend(self.candidates(goal));
+                batch.extend(self.candidates(goal, most - batch.len()));
             }
+            anyhow::ensure!(!harness::Deadline::passed(), "no time left");
             if batch.is_empty() {
                 break;
             }
             let mut found = self.run(&batch, false)?;
             *tried += batch.len();
-            found.sort_by_key(|i| (self.pool[*i].case.to_string().len(), *i));
+            found.sort_by_key(|i| (self.pool[*i].size, *i));
             idle += 1;
             for i in found {
                 let rare = self.pool[i].hits.iter().any(|h| self.counts[*h] < WANTED);
@@ -738,8 +772,13 @@ impl Search<'_> {
             }
         }
         out.unread.sort();
+        let mut unsure = Vec::new();
         for (s, site) in self.copies.sites.iter().enumerate() {
             if out.unread.contains(&site.file) {
+                continue;
+            }
+            if self.unsure.contains(&s) {
+                unsure.push(format!("{}:{}:{}", site.file, site.line, site.column));
                 continue;
             }
             let outcomes = site.outcomes();
@@ -767,6 +806,7 @@ impl Search<'_> {
                 _ => {}
             }
         }
+        out.unread.extend(unsure);
         out
     }
 }
@@ -811,8 +851,17 @@ pub(crate) fn search(opts: &RecordOptions, manifest: &Manifest, cases: &[Value])
             "the original runs from another file (`--module`)",
         ))));
     }
-    let Some(copies) = copies(opts.crate_dir, manifest)? else {
-        return Ok(none(None));
+    let _deadline = harness::Deadline::at(Instant::now() + limit);
+    let copies = match copies(opts.crate_dir, manifest) {
+        Ok(Some(copies)) if copies.sites.is_empty() => {
+            return Ok(none(Some(Reach {
+                unread: copies.unread.clone(),
+                ..Reach::default()
+            })));
+        }
+        Ok(Some(copies)) => copies,
+        Ok(None) => return Ok(none(None)),
+        Err(e) => return Ok(none(Some(failed(&e, limit)))),
     };
     let point = crate::fuzz::RestorePoint::save(opts.crate_dir)?;
     let outcome = searched(opts, manifest, cases, copies, limit);
@@ -821,12 +870,25 @@ pub(crate) fn search(opts: &RecordOptions, manifest: &Manifest, cases: &[Value])
         outcome?;
         anyhow::bail!("record was stopped: the call was cancelled");
     }
-    Ok(outcome.unwrap_or_else(|e| {
-        let why = format!("{e:#}");
-        none(Some(Reach::unknown(
-            why.lines().next().unwrap_or("the copies did not run"),
-        )))
-    }))
+    Ok(outcome.unwrap_or_else(|e| none(Some(failed(&e, limit)))))
+}
+
+fn failed(error: &anyhow::Error, limit: Duration) -> Reach {
+    Reach::unknown(why_stopped(error, limit))
+}
+
+fn why_stopped(error: &anyhow::Error, limit: Duration) -> String {
+    let why = format!("{error:#}");
+    if why.contains("no time left") {
+        return format!(
+            "it took more than {} seconds, so another run may keep other inputs ({TIME} sets the limit)",
+            limit.as_secs_f64()
+        );
+    }
+    why.lines()
+        .next()
+        .unwrap_or("the copies did not run")
+        .to_string()
 }
 
 fn searched(
@@ -837,7 +899,6 @@ fn searched(
     limit: Duration,
 ) -> Result<Found> {
     let _leftovers = crate::fuzz::Leftovers::of(opts.crate_dir);
-    let _deadline = harness::Deadline::at(Instant::now() + limit);
     let outcomes = copies.sites.len() * 2;
     let mut s = Search {
         opts,
@@ -849,6 +910,7 @@ fn searched(
         recorded: Vec::new(),
         counts: vec![0; outcomes],
         loaded: HashSet::new(),
+        unsure: HashSet::new(),
         environment: harness::unicode_env().collect(),
         rng: Rng::new(SEED),
     };
@@ -865,17 +927,7 @@ fn searched(
     reach.tried = tried;
     reach.kept = kept.len();
     reach.stopped = match ended {
-        Err(e) if format!("{e:#}").contains("no time left") => Some(format!(
-            "it took more than {} seconds, so another run may keep other inputs ({TIME} sets the limit)",
-            limit.as_secs_f64()
-        )),
-        Err(e) => Some(
-            format!("{e:#}")
-                .lines()
-                .next()
-                .unwrap_or_default()
-                .to_string(),
-        ),
+        Err(e) => Some(why_stopped(&e, limit)),
         Ok(()) if !searching && manifest.domain.generator.is_some() => {
             Some("the domain has a generator, so no input is added to it".into())
         }
@@ -969,6 +1021,70 @@ mod tests {
         assert_eq!(
             open.claims()[0].scope(),
             "11 condition outcomes (such as a.ts:3:7 `n > 9` was never true)"
+        );
+    }
+
+    #[test]
+    fn a_condition_shows_plain_words_and_hides_other_texts() {
+        let shown = |lang: Lang, file: &str, text: &str| -> Vec<String> {
+            let (_, found) = sites::copy(lang, file, text, 7).unwrap();
+            found
+                .into_iter()
+                .filter(|s| !s.outcomes().is_empty())
+                .map(|s| s.text)
+                .collect()
+        };
+        for (condition, wanted) in [
+            ("a === 'not-found'", "a === 'not-found'"),
+            ("a === '--dry-run'", "a === '--dry-run'"),
+            ("a === 'v12'", "a === 'v12'"),
+            ("a === 'ab12'", "a === '[hidden]'"),
+            ("a === 'aBcDeFgH'", "a === '[hidden]'"),
+            ("a === \"it's 4 me\"", "a === \"[hidden]\""),
+            ("token === 'open'", "token === '[hidden]'"),
+            ("a === `x${`k3y-${b}`}9`", "a === `[hidden]`"),
+            ("a /* was 'k3yk3y' */ === b", "a === b"),
+            (r"/^\d{4}-\d{2}$/.test(a)", r"/^\d{4}-\d{2}$/.test(a)"),
+            ("/^abcdefghij0123456789$/.test(a)", "/[hidden]/.test(a)"),
+        ] {
+            let source = format!("export const f = (a, b, token) => ({condition}) ? 1 : 2\n");
+            assert_eq!(shown(Lang::Ts, "a.ts", &source), [wanted], "{condition}");
+        }
+        assert_eq!(
+            shown(
+                Lang::Ts,
+                "a.ts",
+                "const f = (a) => `${a === 'k3yk3y' ? 1 : 2}`\n"
+            ),
+            ["a === '[hidden]'"]
+        );
+        assert_eq!(
+            shown(
+                Lang::Ts,
+                "a.ts",
+                "function f(password, a) { switch (password) { case 'swordfish': return 1 } }\n"
+            ),
+            ["case '[hidden]'"]
+        );
+        let (_, found) = sites::copy(
+            Lang::Ts,
+            "a.tsx",
+            "const f = (a) => <b>isn't k3yk3y isn't</b> === a ? 1 : 2\n",
+            7,
+        )
+        .unwrap();
+        assert_eq!(found[0].text, "<b> </b> === a");
+        assert_eq!(
+            shown(
+                Lang::Python,
+                "a.py",
+                "def f(a, b):\n    return 1 if a == f\"{b}-k3y\" or b == 'plain word' or a == \"\"\"k3yk3y\"\"\" else 2\n"
+            ),
+            [
+                "a == f\"[hidden]\"",
+                "b == 'plain word'",
+                "a == \"\"\"[hidden]\"\"\""
+            ]
         );
     }
 

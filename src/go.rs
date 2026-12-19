@@ -315,8 +315,10 @@ fn without_local_paths(text: &str, root: &Path, home: Option<&Path>) -> String {
                     .rsplit(|c: char| c.is_whitespace() || "\"'`=:,;()[]{}".contains(c))
                     .next()
                     .unwrap_or_default();
-                let inside = before.contains('/') && before.contains(|c| c != '/');
-                let whole = !inside
+                let flag = before.starts_with('-') && !before.contains('/');
+                let starts =
+                    flag || !before.contains(|c: char| c.is_alphanumeric() || "-_.~".contains(c));
+                let whole = starts
                     && !after.starts_with(|c: char| c.is_alphanumeric() || "-_.".contains(c));
                 kept.push_str(if whole { short } else { &full });
                 rest = after;
@@ -2533,7 +2535,11 @@ mod tests {
         let text = task(&root.join("rust").join("score-rs"), &pick, &command);
         assert!(!text.contains(&*home.to_string_lossy()), "{text}");
         assert!(text.contains("of this crate (rust/score-rs)"), "{text}");
-        assert!(text.contains("node ./bench.mjs ~/data.json"), "{text}");
+        assert!(
+            text.replace('\\', "/")
+                .contains("node ./bench.mjs ~/data.json"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -2547,6 +2553,10 @@ mod tests {
         assert_eq!(
             short("/mnt/h/ann/x -I/h/ann/lib --out=/h/ann/o file:///h/ann/f"),
             "/mnt/h/ann/x -I~/lib --out=~/o file://~/f"
+        );
+        assert_eq!(
+            short("node backup/w/shop/a.mjs ../w/shop/b -L/w/shop @/w/shop/c"),
+            "node backup/w/shop/a.mjs ../w/shop/b -L. @./c"
         );
         assert_eq!(
             without_local_paths("node /a/b", Path::new("/"), Some(Path::new("/"))),

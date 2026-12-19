@@ -1195,13 +1195,17 @@ for (file, line, name), (cc, nc, tt, ct, callers) in stats.items():
     })
 json.dump(out, open(sys.argv[2], "w"))
 if os.path.exists(sys.argv[1] + ".graph"):
-    with open(sys.argv[1] + ".graph", "rb") as fp:
-        nodes, edges, greenlet = marshal.load(fp)
-    with open(sys.argv[2] + ".graph", "w") as fp:
-        json.dump({
+    try:
+        with open(sys.argv[1] + ".graph", "rb") as fp:
+            nodes, edges, greenlet = marshal.load(fp)
+        text = json.dumps({
             "nodes": [{"file": f, "line": l, "name": n, "calls": c} for f, l, n, c in nodes],
             "edges": edges, "greenlet": greenlet,
-        }, fp)
+        })
+        with open(sys.argv[2] + ".graph", "w") as fp:
+            fp.write(text)
+    except Exception:
+        pass
 "#;
 
 fn python_graph(work: &Path) -> Option<nesting::Graph> {

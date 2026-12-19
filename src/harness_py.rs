@@ -287,9 +287,10 @@ pub fn record(
                 .env("PYTHONHASHSEED", "0")
                 // Recording must not leave `__pycache__` folders in the source tree.
                 .env("PYTHONDONTWRITEBYTECODE", "1");
-            if let Some(copies) = reach {
-                cmd.env(crate::reach::ENV, copies);
-            }
+            match reach {
+                Some(copies) => cmd.env(crate::reach::ENV, copies),
+                None => cmd.env_remove(crate::reach::ENV),
+            };
             crate::pin::apply(&mut cmd, crate_dir)?;
             crate::enable::original_only(&mut cmd, &Manifest::load(crate_dir)?);
             Ok(cmd)

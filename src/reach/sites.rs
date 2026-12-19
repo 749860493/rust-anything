@@ -4,11 +4,14 @@
 //! `a > b` becomes `t(4, (v(4, 0, (a)) > v(4, 1, (b))))`. It is run to choose inputs and to count
 //! outcomes, never to record: `cases.jsonl` always comes from the original file.
 
+use std::collections::HashSet;
+
 use oxc_ast::ast::{
     Argument, BinaryExpression, BinaryOperator, CallExpression, CatchClause, ChainElement,
     ChainExpression, ConditionalExpression, DoWhileStatement, Expression, ForStatement,
-    IfStatement, LogicalExpression, LogicalOperator, SwitchStatement, TSEnumDeclaration, TSType,
-    UnaryOperator, WhileStatement,
+    IfStatement, JSXText, LogicalExpression, LogicalOperator, Program, RegExpLiteral,
+    StringLiteral, SwitchStatement, TSEnumDeclaration, TSType, TemplateLiteral, UnaryOperator,
+    WhileStatement,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::{GetSpan, SourceType, Span};
@@ -19,7 +22,9 @@ use tree_sitter::Node;
 use crate::lang::{Lang, syntax};
 
 const SHOWN_CHARS: usize = 60;
-const LONG_WORD: usize = 20;
+const SHORT_TEXT: usize = 3;
+const LONG_RUN: usize = 20;
+const HIDDEN: &str = "[hidden]";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Test {
@@ -83,42 +88,119 @@ struct Copy<'t> {
     text: &'t str,
     file: &'t str,
     prefix: &'static str,
+    parts: Vec<Part>,
     sites: Vec<Site>,
     wraps: Vec<Wrap>,
     first: usize,
 }
 
-fn without_secrets(condition: &str) -> std::borrow::Cow<'_, str> {
-    static TEXT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r#"'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`"#).unwrap()
-    });
-    let names = TEXT.replace_all(condition, "").to_uppercase();
-    let secret = crate::app::SECRET_NAME_PARTS
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Text,
+    Pattern,
+    Comment,
+}
+
+#[derive(Clone, Copy)]
+struct Part {
+    start: usize,
+    end: usize,
+    kind: Kind,
+}
+
+fn names_a_secret(code: &str) -> bool {
+    let code = code.to_uppercase();
+    crate::app::SECRET_NAME_PARTS
         .iter()
-        .any(|part| names.contains(part));
-    TEXT.replace_all(condition, |found: &regex::Captures| {
-        let text = &found[0];
-        let inner = &text[1..text.len() - 1];
-        let long = inner.len() >= LONG_WORD && !inner.contains(char::is_whitespace);
-        if !inner.is_empty() && (secret || long || crate::personal_data::likely(inner)) {
-            let quote = &text[..1];
-            format!("{quote}[hidden]{quote}")
-        } else {
-            text.to_string()
+        .any(|part| code.contains(part))
+}
+
+fn plain_words(text: &str) -> bool {
+    static WORDS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        let word = r"(?:\p{Lu}?\p{Ll}{1,19}|\p{Lu}{1,19}|\p{Lo}{1,19})";
+        regex::Regex::new(&format!(
+            r"^[-./:@_]{{0,2}}{word}(?:[-_ .:/]{word})*[:/=]?$"
+        ))
+        .expect("a fixed pattern")
+    });
+    text.chars().count() <= SHORT_TEXT || WORDS.is_match(text)
+}
+
+fn may_show(part: Kind, inner: &str) -> bool {
+    match part {
+        Kind::Text => plain_words(inner),
+        Kind::Pattern => {
+            !crate::personal_data::likely(inner)
+                && !inner
+                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .any(|run| run.len() >= LONG_RUN)
         }
-    })
+        Kind::Comment => false,
+    }
+}
+
+/// A literal of the source, without what it holds when that may be a secret.
+fn literal(text: &str, kind: Kind, secret: bool) -> String {
+    let open = text.find(['\'', '"', '`', '/']).unwrap_or(0);
+    let quotes = if text[open..].starts_with("\"\"\"") || text[open..].starts_with("'''") {
+        3
+    } else {
+        1
+    };
+    let close = text
+        .rfind(['\'', '"', '`', '/'])
+        .map_or(text.len(), |at| at + 1 - quotes);
+    let Some(inner) = text.get(open + quotes..close) else {
+        return HIDDEN.into();
+    };
+    if inner.is_empty() || (!secret && may_show(kind, inner)) {
+        return text.into();
+    }
+    format!("{}{HIDDEN}{}", &text[..open + quotes], &text[close..])
 }
 
 impl Copy<'_> {
+    /// The source from `start` to `end` on one line, without comments and without texts that may
+    /// be secrets. `on` is what a `case` is compared with.
+    fn shown(&self, start: usize, end: usize, on: &str) -> String {
+        let first = self.parts.partition_point(|p| p.start < start);
+        let mut inside: Vec<Part> = Vec::new();
+        for part in self.parts[first..].iter().take_while(|p| p.start < end) {
+            if inside.last().is_none_or(|last| last.end <= part.start) {
+                inside.push(*part);
+            }
+        }
+        let mut code = on.to_string();
+        let mut at = start;
+        for part in &inside {
+            code += &self.text[at..part.start];
+            at = part.end;
+        }
+        code += self.text.get(at..end).unwrap_or_default();
+        let secret = names_a_secret(&code);
+        let mut out = String::new();
+        let mut at = start;
+        for part in &inside {
+            out += &self.text[at..part.start];
+            out += &match part.kind {
+                Kind::Comment => " ".to_string(),
+                kind => literal(&self.text[part.start..part.end], kind, secret),
+            };
+            at = part.end;
+        }
+        out += self.text.get(at..end).unwrap_or_default();
+        out.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
     fn site(&mut self, start: usize, end: usize, test: Test) -> usize {
         let before = &self.text[..start];
         let line = before.matches('\n').count() + 1;
         let column = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
-        let whole = self.text[start..end]
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        let whole = without_secrets(&whole);
+        let on = match test {
+            Test::Case(_, Some(subject)) => &self.sites[subject - self.first].text,
+            _ => "",
+        };
+        let whole = self.shown(start, end, on);
         let mut text: String = whole.chars().take(SHOWN_CHARS).collect();
         if text.len() < whole.len() {
             text.push_str("...");
@@ -196,12 +278,72 @@ fn js(file: &str, text: &str, first: usize) -> Option<(String, Vec<Site>)> {
         text,
         file,
         prefix: "globalThis.__ra.",
+        parts: js_parts(&ret.program),
         sites: Vec::new(),
         wraps: Vec::new(),
         first,
     });
     v.visit_program(&ret.program);
     Some(v.0.finish())
+}
+
+#[derive(Default)]
+struct Literals(Vec<Part>);
+
+impl Literals {
+    fn add(&mut self, span: Span, kind: Kind) {
+        let (start, end) = range(span);
+        self.0.push(Part { start, end, kind });
+    }
+}
+
+impl<'a> Visit<'a> for Literals {
+    fn visit_string_literal(&mut self, it: &StringLiteral<'a>) {
+        self.add(it.span, Kind::Text);
+    }
+
+    fn visit_template_literal(&mut self, it: &TemplateLiteral<'a>) {
+        self.add(it.span, Kind::Text);
+        walk::walk_template_literal(self, it);
+    }
+
+    fn visit_reg_exp_literal(&mut self, it: &RegExpLiteral<'a>) {
+        self.add(it.span, Kind::Pattern);
+    }
+
+    fn visit_jsx_text(&mut self, it: &JSXText<'a>) {
+        self.add(it.span, Kind::Comment);
+    }
+}
+
+fn js_parts(program: &Program) -> Vec<Part> {
+    let mut found = Literals::default();
+    found.visit_program(program);
+    for comment in &program.comments {
+        found.add(comment.span, Kind::Comment);
+    }
+    in_order(found.0)
+}
+
+fn in_order(mut parts: Vec<Part>) -> Vec<Part> {
+    parts.sort_by_key(|p| (p.start, std::cmp::Reverse(p.end)));
+    parts
+}
+
+fn python_parts(node: Node, out: &mut Vec<Part>) {
+    let kind = match node.kind() {
+        "string" => Some(Kind::Text),
+        "comment" => Some(Kind::Comment),
+        _ => None,
+    };
+    out.extend(kind.map(|kind| Part {
+        start: node.start_byte(),
+        end: node.end_byte(),
+        kind,
+    }));
+    for child in syntax::named_children(node) {
+        python_parts(child, out);
+    }
 }
 
 struct Js<'t>(Copy<'t>);
@@ -411,15 +553,14 @@ impl<'a> Visit<'a> for Js<'_> {
         self.0.wrap(start, end, &format!("d({subject}"));
         for case in &it.cases {
             let Some(test) = &case.test else {
-                if let Some(first) = case.consequent.first() {
-                    let site = self.0.site(
-                        case.span.start as usize,
-                        case.span.start as usize + 7,
-                        Test::Branch(Some(subject)),
-                    );
-                    let at = first.span().start as usize;
-                    self.0.insert(at, format!("{}h({site}); ", self.0.prefix));
-                }
+                let site = self.0.site(
+                    case.span.start as usize,
+                    case.span.start as usize + 7,
+                    Test::Branch(Some(subject)),
+                );
+                let first = case.consequent.first();
+                let at = first.map_or(case.span.end, |s| s.span().start) as usize;
+                self.0.insert(at, format!("{}h({site}); ", self.0.prefix));
                 continue;
             };
             let literal = match test.get_inner_expression() {
@@ -457,19 +598,29 @@ fn python(file: &str, text: &str, first: usize) -> Option<(String, Vec<Site>)> {
     if tree.root_node().has_error() {
         return None;
     }
-    let mut v = Python(Copy {
-        text,
-        file,
-        prefix: "_ra_",
-        sites: Vec::new(),
-        wraps: Vec::new(),
-        first,
-    });
+    let mut parts = Vec::new();
+    python_parts(tree.root_node(), &mut parts);
+    let mut v = Python {
+        copy: Copy {
+            text,
+            file,
+            prefix: "_ra_",
+            parts: in_order(parts),
+            sites: Vec::new(),
+            wraps: Vec::new(),
+            first,
+        },
+        only_tested: HashSet::new(),
+    };
     v.visit(tree.root_node());
-    Some(v.0.finish())
+    Some(v.copy.finish())
 }
 
-struct Python<'t>(Copy<'t>);
+struct Python<'t> {
+    copy: Copy<'t>,
+    /// Nodes whose value is only tested for truth, so a `bool` can stand in for it.
+    only_tested: HashSet<usize>,
+}
 
 fn field<'t>(node: Node<'t>, name: &str) -> Option<Node<'t>> {
     node.child_by_field_name(name)
@@ -477,12 +628,13 @@ fn field<'t>(node: Node<'t>, name: &str) -> Option<Node<'t>> {
 
 impl Python<'_> {
     fn truth(&mut self, node: Node, test: Test) -> usize {
-        self.probe(node, test, "t")
-    }
-
-    fn probe(&mut self, node: Node, test: Test, call: &str) -> usize {
-        let site = self.0.site(node.start_byte(), node.end_byte(), test);
-        self.0.wrap(
+        let call = if self.only_tested.contains(&node.id()) {
+            "c"
+        } else {
+            "t"
+        };
+        let site = self.copy.site(node.start_byte(), node.end_byte(), test);
+        self.copy.wrap(
             node.start_byte(),
             node.end_byte(),
             &format!("{call}({site}"),
@@ -491,7 +643,7 @@ impl Python<'_> {
     }
 
     fn operand(&mut self, site: usize, n: usize, node: Node) {
-        self.0.wrap(
+        self.copy.wrap(
             node.start_byte(),
             node.end_byte(),
             &format!("v({site}, {n}"),
@@ -499,6 +651,9 @@ impl Python<'_> {
     }
 
     fn condition(&mut self, node: Node, only: bool) {
+        if only {
+            self.only_tested.insert(node.id());
+        }
         match node.kind() {
             "parenthesized_expression" => {
                 for inner in syntax::named_children(node) {
@@ -520,7 +675,7 @@ impl Python<'_> {
             "comparison_operator" | "true" | "false" | "integer" => {}
             "call" if self.call_test(node).is_some() => {}
             _ => {
-                let site = self.probe(node, Test::Truthy, if only { "c" } else { "t" });
+                let site = self.truth(node, Test::Truthy);
                 self.operand(site, 0, node);
             }
         }
@@ -528,7 +683,7 @@ impl Python<'_> {
 
     fn call_test(&self, node: Node) -> Option<Test> {
         let function = field(node, "function").filter(|f| f.kind() == "attribute")?;
-        let name = syntax::text(field(function, "attribute")?, self.0.text);
+        let name = syntax::text(field(function, "attribute")?, self.copy.text);
         method(name).filter(|t| !matches!(t, Test::Holds) && name != "test" && name != "exec")
     }
 
@@ -536,7 +691,7 @@ impl Python<'_> {
         let mut cursor = node.walk();
         let operators: Vec<String> = node
             .children_by_field_name("operators", &mut cursor)
-            .map(|o| syntax::text(o, self.0.text).to_string())
+            .map(|o| syntax::text(o, self.copy.text).to_string())
             .collect();
         let operands: Vec<Node> = syntax::named_children(node)
             .into_iter()
@@ -574,21 +729,21 @@ impl Python<'_> {
             return;
         };
         let at = first.start_byte();
-        let line = self.0.text[..at].rfind('\n').map_or(0, |i| i + 1);
-        let indent = &self.0.text[line..at];
+        let line = self.copy.text[..at].rfind('\n').map_or(0, |i| i + 1);
+        let indent = &self.copy.text[line..at];
         let then = if indent.trim().is_empty() {
             format!("\n{indent}")
         } else {
             "; ".into()
         };
-        let end = self.0.text[label.start_byte()..]
+        let end = self.copy.text[label.start_byte()..]
             .find('\n')
             .map_or(label.end_byte(), |n| label.start_byte() + n)
             .min(label.end_byte());
         let site = self
-            .0
+            .copy
             .site(node.start_byte(), end.max(node.start_byte()), test);
-        self.0.insert(at, format!("_ra_h({site}){then}"));
+        self.copy.insert(at, format!("_ra_h({site}){then}"));
     }
 
     fn visit(&mut self, node: Node) {
@@ -620,7 +775,7 @@ impl Python<'_> {
             }
             "boolean_operator" => {
                 if let Some(left) = field(node, "left") {
-                    self.condition(left, false);
+                    self.condition(left, self.only_tested.contains(&node.id()));
                 }
             }
             "comparison_operator" => self.comparison(node),
@@ -669,8 +824,10 @@ impl Python<'_> {
             .collect();
         let subject = match subjects[..] {
             [one] if one.kind() != "list_splat" => {
-                let site = self.0.site(one.start_byte(), one.end_byte(), Test::Subject);
-                self.0
+                let site = self
+                    .copy
+                    .site(one.start_byte(), one.end_byte(), Test::Subject);
+                self.copy
                     .wrap(one.start_byte(), one.end_byte(), &format!("d({site}"));
                 Some(site)
             }
@@ -687,7 +844,7 @@ impl Python<'_> {
                 .into_iter()
                 .find(|n| n.kind() == "case_pattern");
             let Some(pattern) = pattern else { continue };
-            let literal = python_literal(syntax::text(pattern, self.0.text));
+            let literal = python_literal(syntax::text(pattern, self.copy.text));
             self.branch(
                 clause,
                 pattern,

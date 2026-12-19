@@ -125,6 +125,35 @@ fn record_and_report_name_kinds_and_never_values() {
 }
 
 #[test]
+fn a_supplied_input_with_the_name_of_a_generated_case_is_read() {
+    if !common::have("node") {
+        return;
+    }
+    let dir = common::Scratch::unique("rust-anything-personal-name");
+    let root: &Path = &dir;
+    write(&root.join("app.mjs"), "console.log(process.argv.length);\n");
+    let inputs = root.join("inputs.jsonl");
+    write(
+        &inputs,
+        &format!("{{\"name\":\"trap-001-contact\",\"args\":[\"ask\",\"{EMAIL}\"]}}\n"),
+    );
+    let out = tool(&[
+        "app",
+        "record",
+        root.to_str().unwrap(),
+        "--inputs",
+        inputs.to_str().unwrap(),
+        "--",
+        "node",
+        "app.mjs",
+    ]);
+    let shown = text(&out);
+    assert!(out.status.success(), "{shown}");
+    assert!(shown.contains("an email address in 1"), "{shown}");
+    holds_no_value(&shown);
+}
+
+#[test]
 fn app_record_names_kinds_and_keeps_values_out_of_case_names() {
     if !common::have("node") {
         return;

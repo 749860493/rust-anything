@@ -96,9 +96,11 @@ not reached by any recorded input, so no port is compared there (add an input wi
 In `reach`, `unreached` lists the conditions that went one way only and the branches that never
 ran, and `never_evaluated` the conditions no recorded input got to at all.
 
-The condition is copied from the source, so a text in it that looks like a secret is shown as
-`[hidden]`: one compared with a name such as `password` or `token`, one of 20 characters or more
-without a space, or an access key. A short secret under another name is still shown.
+The condition is copied from the source without its comments. A text in it is shown only when it has
+at most three characters or is made of plain words (`not-found`, `--dry-run`). Every other text is
+shown as `[hidden]`, and so is every text compared with a name such as `password` or `token`, and a
+regular expression that holds 20 letters and digits in a row. A password made of plain words under
+another name is still shown. The place is always there, so you can look it up.
 
 Some of these can never happen (a check for a wrong type, for example). The tool cannot tell, so it
 names them. Reaching every outcome is not a proof either. A port can still be wrong when two
@@ -113,7 +115,9 @@ the same way, or somewhere the original has no condition.
   a package, or reaches files, the network or processes, a text could be a path or a command.
 - Keyword-only arguments, and parameters with a list of values in `domain`, keep their values. With
   `--count 0` or a domain generator nothing is added and the conditions are still counted.
-- A file that did not parse, or whose copy did not run, is listed as unknown.
+- A file that could not be read or did not parse, or whose copy did not run, is listed as unknown. So
+  is a Python condition whose value decides its own truth (`__bool__`, `__len__`) where the original
+  does not ask for it: asking could change the answer.
 
 ## What `record --messages` costs
 

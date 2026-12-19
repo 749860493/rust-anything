@@ -526,6 +526,28 @@ mod tests {
     }
 
     #[test]
+    fn a_python_key_with_an_apostrophe_and_two_raises_of_one_key_are_read() {
+        let source = "def find(a: str) -> str:\n    if a == '':\n        raise KeyError(\"can't\")\n    return a\n";
+        let cases = [json!({ "fn": "find", "args": [""], "error": "KeyError: \"can't\"" })];
+        let out = run("key-apostrophe", "find.py", source, &cases);
+        let check = named(&out, "error cases");
+        assert!(check.claims.is_empty(), "{check:?}");
+
+        let source = "def find(a: str) -> str:\n    if a == '':\n        raise KeyError('empty')\n    if a == 'x':\n        raise KeyError('empty')\n    return a\n";
+        let cases = [json!({ "fn": "find", "args": [""], "error": "KeyError: 'empty'" })];
+        let out = run("key-twins", "find.py", source, &cases);
+        let check = named(&out, "error cases");
+        assert_eq!(check.outcome(), Outcome::Passed, "{check:?}");
+        assert!(
+            check
+                .detail
+                .contains("not known whether a recorded call reached 2 error paths"),
+            "{}",
+            check.detail
+        );
+    }
+
+    #[test]
     fn an_error_of_a_constructor_is_read_from_the_first_result() {
         let source = "export class Box {\n  private n: number\n  constructor(n: number) {\n    if (n < 1) throw new RangeError('too small')\n    this.n = n\n  }\n  get(): number { return this.n }\n}\n";
         let ok = json!({

@@ -1550,7 +1550,8 @@ pub fn whole_module_cjs(m: &Manifest) -> &'static str {
          for (const key of ['name', 'length']) \
          Object.defineProperty(whole, key, { value: inner[key], configurable: true })\n  \
          for (const [key, value] of Object.entries(module.exports)) \
-         Object.defineProperty(whole, key, { value, writable: true, enumerable: true, configurable: true })\n  \
+         if (key === 'prototype') whole.prototype = value\n  \
+         else Object.defineProperty(whole, key, { value, writable: true, enumerable: true, configurable: true })\n  \
          module.exports = whole\n}\n"
     } else {
         ""

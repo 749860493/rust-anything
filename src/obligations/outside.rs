@@ -163,7 +163,8 @@ pub(super) fn ts_effect(call: &Call) -> Option<Effect> {
             if starts(&[
                 "write", "remove", "mkdir", "rename", "copyFile", "truncate", "makeTemp", "create",
                 "symlink", "link", "chmod", "chown", "utime",
-            ]) {
+            ]) || (matches!(member, "open" | "openSync") && call.mode.writes())
+            {
                 Some(Effect::File)
             } else if starts(&["connect", "listen", "serve"]) {
                 Some(Effect::Network)
@@ -294,8 +295,9 @@ pub(super) fn python_calls(source: &str, tree: &tree_sitter::Tree) -> Vec<Call> 
     let lines = Lines::new(source);
     let own = Bound::read(root, source);
     let uses_pathlib = own
-        .imported
+        .scopes
         .values()
+        .flat_map(|names| names.imported.values())
         .any(|path| path.starts_with("pathlib"));
     let mut out = Vec::new();
     syntax::walk(root, |node| {
@@ -333,6 +335,15 @@ pub(super) fn python_calls(source: &str, tree: &tree_sitter::Tree) -> Vec<Call> 
             })
         {
             names.push(format!("{class}.{member}"));
+        }
+        if let Some(member) = member
+            && let Some(made) = function
+                .child_by_field_name("object")
+                .filter(|o| o.kind() == "call")
+                .and_then(|o| o.child_by_field_name("function"))
+                .filter(|f| f.kind() == "identifier")
+        {
+            names.push(format!("{}.{member}", text(made, source)));
         }
         let arguments = node
             .child_by_field_name("arguments")
@@ -384,40 +395,76 @@ fn python_mode(arguments: &[Node], at: usize, source: &str) -> Mode {
     }
 }
 
-struct Bound {
+#[derive(Default)]
+struct Names {
     imported: HashMap<String, String>,
     defined: HashSet<String>,
 }
 
+#[derive(Default)]
+struct Bound {
+    scopes: HashMap<usize, Names>,
+}
+
+const SCOPES: [&str; 3] = ["function_definition", "lambda", "class_definition"];
+
+fn scopes_of(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
+    std::iter::successors(node.parent(), Node::parent)
+        .filter(|n| SCOPES.contains(&n.kind()) || n.parent().is_none())
+}
+
+fn scope_of(node: Node) -> usize {
+    scopes_of(node).next().unwrap_or(node).id()
+}
+
 impl Bound {
     fn read(root: Node, source: &str) -> Self {
-        let mut out = Self {
-            imported: HashMap::new(),
-            defined: HashSet::new(),
-        };
-        syntax::walk(root, |node| match node.kind() {
-            "import_statement" | "import_from_statement" => out.import(node, source),
-            "function_definition" | "class_definition" | "assignment" => {
-                let field = if node.kind() == "assignment" {
-                    "left"
-                } else {
-                    "name"
-                };
-                let inside = std::iter::successors(node.parent(), Node::parent)
-                    .any(|n| matches!(n.kind(), "function_definition" | "class_definition"));
-                if let Some(name) = node.child_by_field_name(field)
-                    && name.kind() == "identifier"
-                    && !inside
-                {
-                    out.defined.insert(text(name, source).to_string());
+        let mut out = Self::default();
+        syntax::walk(root, |node| {
+            let mut define = |scope: usize, name: Node| {
+                if name.kind() == "identifier" {
+                    let name = text(name, source).to_string();
+                    out.scopes.entry(scope).or_default().defined.insert(name);
+                }
+            };
+            match node.kind() {
+                "function_definition" | "class_definition" | "assignment" => {
+                    let field = if node.kind() == "assignment" {
+                        "left"
+                    } else {
+                        "name"
+                    };
+                    if let Some(name) = node.child_by_field_name(field) {
+                        define(scope_of(node), name);
+                    }
+                }
+                "import_statement" | "import_from_statement" => out.import(node, source),
+                _ => {}
+            }
+            if matches!(node.kind(), "function_definition" | "lambda") {
+                let parameters = node
+                    .child_by_field_name("parameters")
+                    .map(named_children)
+                    .unwrap_or_default();
+                for p in parameters {
+                    let name = p
+                        .child_by_field_name("name")
+                        .or_else(|| p.named_child(0))
+                        .unwrap_or(p);
+                    let name = text(name, source).to_string();
+                    out.scopes
+                        .entry(node.id())
+                        .or_default()
+                        .defined
+                        .insert(name);
                 }
             }
-            _ => {}
         });
         out
     }
 
     fn import(&mut self, node: Node, source: &str) {
+        let names = self.scopes.entry(scope_of(node)).or_default();
         let module = node.child_by_field_name("module_name");
         let from = module.map_or(String::new(), |m| format!("{}.", text(m, source)));
         for child in named_children(node) {
@@ -442,7 +489,8 @@ impl Bound {
                     (first, first)
                 }
             };
-            self.imported
+            names
+                .imported
                 .insert(local.to_string(), format!("{from}{path}"));
         }
     }
@@ -456,11 +504,14 @@ impl Bound {
             return None;
         }
         let name = text(first, source);
-        if self.defined.contains(name) || is_local(callee, name, source) {
-            return None;
-        }
-        let path = match self.imported.get(name) {
-            Some(path) => path.as_str(),
+        let bound = scopes_of(callee)
+            .enumerate()
+            .filter(|(i, scope)| *i == 0 || scope.kind() != "class_definition")
+            .filter_map(|(_, scope)| self.scopes.get(&scope.id()))
+            .find(|names| names.defined.contains(name) || names.imported.contains_key(name));
+        let path = match bound {
+            Some(names) if names.defined.contains(name) => return None,
+            Some(names) => names.imported.get(name)?.as_str(),
             None if name == "open" && first == callee => "open",
             None => return None,
         };
@@ -505,32 +556,6 @@ fn owner_of(node: Node, source: &str) -> (String, Option<String>) {
         Some(class) => (format!("{class}.{name}"), Some(class)),
         None => (name.to_string(), None),
     }
-}
-
-fn is_local(node: Node, name: &str, source: &str) -> bool {
-    std::iter::successors(node.parent(), Node::parent)
-        .filter(|n| matches!(n.kind(), "function_definition" | "lambda"))
-        .any(|function| {
-            let taken = function
-                .child_by_field_name("parameters")
-                .map(named_children)
-                .unwrap_or_default()
-                .into_iter()
-                .any(|p| {
-                    let named = p
-                        .child_by_field_name("name")
-                        .or_else(|| p.named_child(0))
-                        .unwrap_or(p);
-                    text(named, source) == name
-                });
-            let mut assigned = false;
-            syntax::walk(function, |n| {
-                assigned |= n.kind() == "assignment"
-                    && n.child_by_field_name("left")
-                        .is_some_and(|l| l.kind() == "identifier" && text(l, source) == name);
-            });
-            taken || assigned
-        })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -587,6 +612,7 @@ const FOLLOWED: usize = 16;
 pub(super) struct Scopes {
     parents: Vec<usize>,
     open: Vec<usize>,
+    functions: Vec<usize>,
     bound: HashMap<(usize, String), Option<Reference>>,
     calls: Vec<(usize, Option<Reference>, Call)>,
 }
@@ -596,13 +622,25 @@ impl Scopes {
         self.open.last().copied().unwrap_or(0)
     }
 
-    pub fn enter(&mut self) {
+    pub fn enter(&mut self, function: bool) {
         self.parents.push(self.here());
-        self.open.push(self.parents.len());
+        let opened = self.parents.len();
+        self.open.push(opened);
+        if function {
+            self.functions.push(opened);
+        }
     }
 
     pub fn leave(&mut self) {
-        self.open.pop();
+        let closed = self.open.pop();
+        if self.functions.last().copied() == closed {
+            self.functions.pop();
+        }
+    }
+
+    pub fn bind_in_function(&mut self, name: &str, to: Option<Reference>) {
+        let here = self.functions.last().copied().unwrap_or(0);
+        self.bound.entry((here, name.to_string())).or_insert(to);
     }
 
     pub fn bind(&mut self, name: &str, to: Option<Reference>) {
@@ -866,5 +904,65 @@ mod tests {
         let class = "import { rmSync } from 'fs'\nexport class Box {\n  get(a: string) { return this.drop(a) }\n  private drop(a: string) { rmSync(a) }\n}\n";
         let calls = super::super::ts_file::read("a.ts", class).calls;
         assert!(reached(&calls, BTreeSet::from(["Box.get".to_string()])).contains("Box.drop"));
+    }
+    #[test]
+    fn a_name_in_an_inner_scope_does_not_hide_the_module_outside_it() {
+        use Effect::File;
+        for source in [
+            "import fs from 'fs'\nexport function f(a: string) { { const fs = 1; void fs }\n fs.rmSync(a) }",
+            "import fs from 'fs'\nexport function f(a: string) { for (const fs of []) { void fs }\n fs.rmSync(a) }",
+            "import fs from 'fs'\nexport function f(a: string) { try { a } catch (fs) { void fs }\n fs.rmSync(a) }",
+            "import fs from 'fs'\nexport function f(a: string) { switch (a) { case 'x': let fs; }\n fs.rmSync(a) }",
+        ] {
+            assert_eq!(ts(source), one("f", 3, File, "fs.rmSync"), "{source}");
+        }
+        let hidden = "import fs from 'fs'\nexport function f(a: any) { if (a) { var fs = a.door }\n fs.rmSync(a) }";
+        assert_eq!(ts(hidden), []);
+        for source in [
+            "import os\ndef f(a):\n    def g():\n        os = a\n        return os\n    os.remove(a)\n",
+            "import os\ndef g():\n    import door as os\n    return os\n\ndef f(a): os.remove(a)\n",
+            "def f(a):\n    import os\n    g = lambda os: os\n\n\n    os.remove(a)\n",
+            "import os\nclass C:\n    os = 1\n    def f(self, a):\n\n        os.remove(a)\n",
+        ] {
+            let found = py(source);
+            assert_eq!(found.len(), 1, "{source}: {found:?}");
+            assert_eq!(found[0].3, "os.remove", "{source}");
+        }
+    }
+
+    #[test]
+    fn deno_open_writes_only_with_options_that_can_write() {
+        for (options, writes) in [
+            ("", false),
+            (", { read: true }", false),
+            (", { write: false }", false),
+            (", { write: true }", true),
+            (", { append: true }", true),
+            (", options", true),
+            (", { ...options }", true),
+        ] {
+            for name in ["open", "openSync"] {
+                let source = format!(
+                    "export function f(a: string, options: object) {{\n return Deno.{name}(a{options}) }}"
+                );
+                let want = if writes {
+                    one("f", 2, Effect::File, &format!("Deno.{name}"))
+                } else {
+                    Vec::new()
+                };
+                assert_eq!(ts(&source), want, "{source}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_method_called_on_a_new_object_is_reached() {
+        let source = "import os\nclass Box:\n    def drop(self, a): os.remove(a)\n\ndef f(a): Box().drop(a)\n";
+        let tree = crate::lang::python::parse(source).unwrap();
+        let calls = python_calls(source, &tree);
+        assert!(reached(&calls, BTreeSet::from(["f".to_string()])).contains("Box.drop"));
+        let source = "import { rmSync } from 'fs'\nclass Box { drop(a: string) { rmSync(a) } }\nexport function f(a: string) { new Box().drop(a) }\n";
+        let calls = super::super::ts_file::read("a.ts", source).calls;
+        assert!(reached(&calls, BTreeSet::from(["f".to_string()])).contains("Box.drop"));
     }
 }

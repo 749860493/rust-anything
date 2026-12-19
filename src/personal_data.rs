@@ -305,11 +305,6 @@ fn in_app_case(dir: &Path, name: &str) -> anyhow::Result<BTreeSet<Kind>> {
     Ok(found)
 }
 
-static NOT_SUPPLIED: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:(?:example|trap)-[0-9]{3,}(?:-|$)|no-args$)")
-        .expect("the generated case name pattern")
-});
-
 pub fn in_app_recording(outcome: &mut crate::app::RecordOutcome) -> Option<Found> {
     for label in &mut outcome.duplicate_inputs {
         if likely(label) {
@@ -324,7 +319,7 @@ pub fn in_app_recording(outcome: &mut crate::app::RecordOutcome) -> Option<Found
     let cases: Vec<BTreeSet<Kind>> = outcome
         .recorded
         .iter()
-        .filter(|name| !NOT_SUPPLIED.is_match(name))
+        .filter(|name| outcome.supplied.contains(name))
         .filter_map(|name| {
             in_app_case(&outcome.dir, name)
                 .inspect_err(|_| unread += 1)

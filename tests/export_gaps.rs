@@ -467,4 +467,76 @@ fn a_property_the_original_sets_on_its_function_stays_out_of_the_rust_module() {
          console.log(m('a'), m.name, m.length, m.shout())",
     );
     assert_eq!(out, "a slug 1 rust");
+    std::fs::write(
+        root.join("rust.cjs"),
+        format!("module.exports = {{ default: (s) => s, prototype: () => 'p' }}\n{whole}"),
+    )
+    .unwrap();
+    let code = "const m = require('./rust.cjs'); console.log(m('a'), m.prototype())";
+    assert_eq!(node(&root, code), "a p");
+}
+
+#[test]
+fn a_shadow_passes_on_what_the_original_keeps() {
+    if !common::have("node") {
+        return;
+    }
+    let typed = "/** @param {string} s @returns {string} */\n";
+    for (name, source, port, code, want) in [
+        (
+            "kept-default",
+            format!(
+                "{typed}exports.a = function (s) {{ return s + 'a' }}\nexports.default = function () {{ return typeof this }}\n"
+            ),
+            "exports.a = (s) => s + 'a'\n",
+            "typeof m.default, m.default()",
+            "function object",
+        ),
+        (
+            "kept-quoted",
+            format!(
+                "const local = (s) => s + 'k'\n{typed}function ok(s) {{ return s + 'o' }}\nconst api = {{ 'not-valid': local, ok }}\nmodule.exports = api\n"
+            ),
+            "exports.ok = (s) => s + 'o'\n",
+            "m['not-valid']('a'), m.ok('a')",
+            "ak ao",
+        ),
+        (
+            "own-name",
+            format!(
+                "{typed}function slug(s) {{ return s + 's' }}\nObject.defineProperty(slug, 'name', {{ value: 'mine', enumerable: true }})\nmodule.exports = slug\n"
+            ),
+            "module.exports = (s) => s + 's'\nmodule.exports.default = module.exports\n",
+            "m.default('a'), m.default.name",
+            "as mine",
+        ),
+    ] {
+        let root = project(name, "a.cjs", &source);
+        let dir = bridged(&root, "a.cjs");
+        std::fs::write(dir.join("index.cjs"), port).unwrap();
+        let path = shadow::shadow(&dir, None).unwrap().path;
+        let script = format!(
+            "import({:?}).then((m) => console.log({code}))",
+            path.to_str().unwrap()
+        );
+        assert_eq!(node(&root, &script), want, "{name}");
+    }
+}
+
+#[test]
+fn a_reason_for_an_export_under_a_condition_is_refused() {
+    let Some(_) = common::python() else {
+        return;
+    };
+    let root = project(
+        "keep-condition",
+        "words.py",
+        "import sys\n\ndef double(n: int) -> int:\n    return n * 2\n\n\n\
+         if sys.platform == \"none\":\n    extra = double\n",
+    );
+    let refused = try_bridge(&root, "words.py", &["extra: stays"]).unwrap_err();
+    assert!(
+        refused.to_string().contains("under a condition"),
+        "{refused:#}"
+    );
 }

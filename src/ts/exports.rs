@@ -811,6 +811,47 @@ pub(crate) fn commonjs_locals(path: &str, source: &str) -> Vec<(String, String)>
         .collect()
 }
 
+/// Each exported name and the local name it takes its value from.
+pub(crate) fn export_locals(path: &str, source: &str) -> Vec<(String, String)> {
+    let mut out = commonjs_locals(path, source);
+    let source_type = SourceType::from_path(path).unwrap_or_else(|_| SourceType::ts());
+    let allocator = Allocator::default();
+    let ret = Parser::new(&allocator, source, source_type).parse();
+    for statement in &ret.program.body {
+        match statement {
+            Statement::ExportNamedDeclaration(export) => {
+                out.extend(export.specifiers.iter().map(|spec| {
+                    (
+                        spec.exported.name().to_string(),
+                        spec.local.name().to_string(),
+                    )
+                }));
+            }
+            Statement::ExportDeclaration(export) => {
+                if let Declaration::FunctionDeclaration(f) = &export.declaration
+                    && let Some(id) = &f.id
+                {
+                    out.push((id.name.to_string(), id.name.to_string()));
+                }
+            }
+            Statement::ExportDefaultDeclaration(export) => {
+                let local = match &export.declaration {
+                    ExportDefaultDeclarationKind::FunctionDeclaration(f) => {
+                        f.id.as_ref().map(|id| id.name.to_string())
+                    }
+                    other => match other.as_expression() {
+                        Some(Expression::Identifier(id)) => Some(id.name.to_string()),
+                        _ => None,
+                    },
+                };
+                out.extend(local.map(|local| ("default".to_string(), local)));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 fn is_module_exports(e: &Expression) -> bool {
     matches!(e, Expression::StaticMemberExpression(m)
         if m.property.name == "exports"
@@ -819,6 +860,20 @@ fn is_module_exports(e: &Expression) -> bool {
 
 fn is_exports(e: &Expression) -> bool {
     is_module_exports(e) || matches!(e, Expression::Identifier(o) if o.name == "exports")
+}
+
+fn fills_exports(value: &Expression) -> bool {
+    let Expression::CallExpression(call) = value else {
+        return false;
+    };
+    matches!(&call.callee, Expression::StaticMemberExpression(m)
+        if m.property.name == "assign"
+            && matches!(&m.object, Expression::Identifier(o) if o.name == "Object"))
+        && call
+            .arguments
+            .first()
+            .and_then(|a| a.as_expression())
+            .is_some_and(|first| is_exports(first.get_inner_expression()))
 }
 
 fn names_exports(value: &Expression) -> bool {
@@ -897,10 +952,11 @@ fn assign_commonjs<'b, 'a>(
         }
         value = assign.right.get_inner_expression();
     }
-    if whole && !is_exports(value) {
+    let same = is_exports(value) || fills_exports(value);
+    if whole && !same {
         *attached = again;
     } else if again {
-        *attached = whole || is_module_exports(value);
+        *attached = whole || is_module_exports(value) || (*attached && same);
     }
     for (target, at) in targets {
         let Some(name) = target else {
@@ -1009,12 +1065,12 @@ pub(crate) fn commonjs_of<'b, 'a>(program: &'b Program<'a>) -> Vec<CommonJs<'b, 
     let Some(local) = whole_name(&out) else {
         return out;
     };
-    if let Some(object) = object_named(program, local) {
-        let later = std::mem::take(&mut out);
-        assign_object(&mut out, object);
-        for export in later.into_iter().filter(|e| !e.whole) {
-            assign_name(&mut out, export.name, export.value, export.at);
-        }
+    let object = object_named(program, local);
+    let (whole, mut writes): (Vec<_>, Vec<_>) =
+        std::mem::take(&mut out).into_iter().partition(|e| e.whole);
+    match object {
+        Some(object) => assign_object(&mut out, object),
+        None => out = whole,
     }
     for expression in statements() {
         let mut value = expression.get_inner_expression();
@@ -1023,9 +1079,16 @@ pub(crate) fn commonjs_of<'b, 'a>(program: &'b Program<'a>) -> Vec<CommonJs<'b, 
             names.extend(property_of(&assign.left, local).map(|n| (n, assign.span.start)));
             value = assign.right.get_inner_expression();
         }
-        for (name, at) in names {
-            assign_name(&mut out, name, value, at);
-        }
+        writes.extend(names.into_iter().map(|(name, at)| CommonJs {
+            name,
+            value,
+            at,
+            whole: false,
+        }));
+    }
+    writes.sort_by_key(|write| write.at);
+    for write in writes {
+        assign_name(&mut out, write.name, write.value, write.at);
     }
     out
 }
@@ -1159,7 +1222,18 @@ impl<'a> oxc_ast_visit::Visit<'a> for OwnThis {
     fn visit_function(&mut self, _: &oxc_ast::ast::Function<'a>, _: oxc_syntax::scope::ScopeFlags) {
     }
 
-    fn visit_class(&mut self, _: &oxc_ast::ast::Class<'a>) {}
+    fn visit_class(&mut self, class: &oxc_ast::ast::Class<'a>) {
+        if let Some(heritage) = &class.heritage {
+            self.visit_class_heritage(heritage);
+        }
+        for element in &class.body.body {
+            if element.computed()
+                && let Some(key) = element.property_key()
+            {
+                self.visit_property_key(key);
+            }
+        }
+    }
 }
 
 fn function_uses_this(f: &oxc_ast::ast::Function) -> bool {
@@ -2039,6 +2113,14 @@ mod tests {
                 vec![("default", true), ("back", false)],
             ),
             (
+                "exports = exports\nexports.a = (s) => s\n",
+                vec![("a", false)],
+            ),
+            (
+                "module.exports = Object.assign(exports, {})\nexports.a = (s) => s\n",
+                vec![("a", false)],
+            ),
+            (
                 "exports.a = (s) => s\nmodule.exports = Object.assign(exports, { b: 1 })\n",
                 vec![("a", false)],
             ),
@@ -2054,6 +2136,45 @@ mod tests {
             let want: Vec<(String, bool)> =
                 want.into_iter().map(|(n, w)| (n.to_string(), w)).collect();
             assert_eq!(names(source), want, "{source}");
+        }
+    }
+
+    #[test]
+    fn the_last_write_to_a_commonjs_name_is_the_one_read() {
+        for (source, arity) in [
+            (
+                "const api = {}\napi.f = () => 1\nmodule.exports = api\nmodule.exports.f = (a, b) => a\n",
+                2,
+            ),
+            (
+                "const api = {}\nmodule.exports = api\nmodule.exports.f = (a, b) => a\napi.f = () => 1\n",
+                0,
+            ),
+        ] {
+            let found = exported_functions("a.js", source);
+            assert_eq!(found.len(), 1, "{source}");
+            assert_eq!(found[0].params.len(), arity, "{source}");
+        }
+    }
+
+    #[test]
+    fn a_computed_class_key_reads_the_receiver_of_the_function_around_it() {
+        for (source, blocked) in [
+            (
+                "exports.pick = function () { class C { [this.key]() {} } return new C() }\n",
+                true,
+            ),
+            (
+                "exports.pick = function () { class C { get() { return this.key } } return new C().get() }\n",
+                false,
+            ),
+        ] {
+            let found = exported_functions("a.js", source);
+            let on_itself = found[0]
+                .blocker
+                .as_deref()
+                .is_some_and(|b| b.contains("uses `this`"));
+            assert_eq!(on_itself, blocked, "{source}");
         }
     }
 

@@ -2275,6 +2275,16 @@ fn a_typescript_shadow_of_a_switched_on_unit_does_not_count_rust_against_rust() 
         serde_json::json!({"calls": 0, "mismatches": 0, "alreadyRust": 2})
     );
     assert_eq!(stderr.matches("not comparing count").count(), 1, "{stderr}");
+
+    let original = root.join(&bridge::Manifest::load(&crate_dir).unwrap().unit);
+    let text = std::fs::read_to_string(&original).unwrap();
+    let end = text.lines().find(|l| l.starts_with("// <<<")).unwrap();
+    std::fs::write(&original, text.replace(end, "")).unwrap();
+    std::fs::remove_file(&shadow.path).unwrap();
+    let notes = rust_anything::shadow::shadow(&crate_dir, None)
+        .unwrap()
+        .notes;
+    assert!(notes[0].contains("edited or is incomplete"), "{notes:?}");
     std::fs::remove_dir_all(root).unwrap();
 }
 

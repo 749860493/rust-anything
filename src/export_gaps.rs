@@ -133,7 +133,11 @@ pub fn account(root: &Path, lang: Lang, named: &[(&str, &str)], files: &[String]
         };
         let mut seen = HashSet::new();
         for export in read.named {
-            let head = export.name.split('.').next().unwrap_or(&export.name);
+            let head = if shapes.contains_key(&export.name) {
+                export.name.as_str()
+            } else {
+                export.name.split('.').next().unwrap_or(&export.name)
+            };
             if named.contains(&(slashed(file), export.name.as_str()))
                 || named.contains(&(slashed(file), head))
                 || !seen.insert(head.to_string())
@@ -141,14 +145,18 @@ pub fn account(root: &Path, lang: Lang, named: &[(&str, &str)], files: &[String]
                 continue;
             }
             let shape = shapes.get(head);
-            if let Some(Shape::From { module, name }) = shape
-                && targets(lang, file, module)
+            let ported_there = matches!(shape, Some(Shape::From { module, name })
+                if targets(lang, file, module)
                     .into_iter()
-                    .any(|target| named.contains(&(target, name.as_str())))
-            {
+                    .any(|target| named.contains(&(target, name.as_str()))));
+            if ported_there && matches!(shape, Some(Shape::From { name, .. }) if name == head) {
                 continue;
             }
             let (reason, constant) = match shape {
+                Some(Shape::From { module, name }) if ported_there => (
+                    format!("another name for `{name}` of `{module}`, which has its own entry"),
+                    false,
+                ),
                 Some(shape) => shape.reason(),
                 None => (unread(export.detail.as_deref()), false),
             };
@@ -181,6 +189,29 @@ pub fn account(root: &Path, lang: Lang, named: &[(&str, &str)], files: &[String]
     out
 }
 
+fn of_the_unit(lang: Lang, name: &str) -> bool {
+    let Some((stem, extension)) = name.rsplit_once('.') else {
+        return false;
+    };
+    match lang {
+        Lang::Python => {
+            extension == "py"
+                && !stem.starts_with("test_")
+                && !stem.ends_with("_test")
+                && !matches!(stem, "conftest" | "setup" | "__main__")
+        }
+        Lang::Ts => {
+            matches!(
+                extension,
+                "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs"
+            ) && ![".d", ".test", ".spec", ".config", ".stories", ".bench"]
+                .iter()
+                .any(|end| stem.ends_with(end))
+        }
+        _ => false,
+    }
+}
+
 pub fn of_crate(manifest: &Manifest) -> Account {
     let named: Vec<(&str, &str)> = manifest
         .exports
@@ -204,8 +235,18 @@ pub fn of_crate(manifest: &Manifest) -> Account {
         .map(|(file, _)| file.to_string())
         .filter(|f| !f.is_empty())
         .collect();
-    if manifest.root.join(&manifest.unit).is_file() {
+    let unit = manifest.root.join(&manifest.unit);
+    if unit.is_file() {
         files.push(manifest.unit.clone());
+    }
+    for entry in std::fs::read_dir(&unit).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if of_the_unit(manifest.language, &name) && entry.path().is_file() {
+            files.push(match manifest.unit.trim_matches(['.', '/']) {
+                "" => name,
+                folder => format!("{folder}/{name}"),
+            });
+        }
     }
     files.sort_unstable();
     files.dedup();
@@ -340,6 +381,12 @@ impl Shape {
     }
 }
 
+#[derive(Default)]
+struct Locals<'b, 'a> {
+    map: HashMap<String, Bound<'b, 'a>>,
+    known: std::cell::RefCell<HashMap<(String, usize), Shape>>,
+}
+
 enum Bound<'b, 'a> {
     Value(&'b Expression<'a>),
     Shape(Shape),
@@ -357,7 +404,7 @@ fn ts_shapes(path: &str, source: &str) -> TsExports {
     let source_type = SourceType::from_path(path).unwrap_or_else(|_| SourceType::ts());
     let allocator = Allocator::default();
     let ret = Parser::new(&allocator, source, source_type).parse();
-    let mut locals: HashMap<String, Bound> = HashMap::new();
+    let mut locals = Locals::default();
     let mut exported: Vec<(String, Bound)> = Vec::new();
     let mut names: Vec<(String, String)> = Vec::new();
     for statement in &ret.program.body {
@@ -377,7 +424,9 @@ fn ts_shapes(path: &str, source: &str) -> TsExports {
                         }
                     };
                     let module = module.clone();
-                    locals.insert(local, Bound::Shape(Shape::From { module, name }));
+                    locals
+                        .map
+                        .insert(local, Bound::Shape(Shape::From { module, name }));
                 }
             }
             Statement::ExportFromDeclaration(export) => {
@@ -399,7 +448,7 @@ fn ts_shapes(path: &str, source: &str) -> TsExports {
                 }
             }
             Statement::ExportDeclaration(export) => {
-                for name in declare(&export.declaration, &mut locals) {
+                for name in declare(&export.declaration, &mut locals.map) {
                     names.push((name.clone(), name));
                 }
             }
@@ -419,20 +468,26 @@ fn ts_shapes(path: &str, source: &str) -> TsExports {
                 exported.push(("default".into(), Bound::Value(&export.expression)));
             }
             Statement::VariableDeclaration(vars) => {
-                declare_variables(vars, &mut locals);
+                declare_variables(vars, &mut locals.map);
             }
             Statement::FunctionDeclaration(f) => {
                 if let Some(id) = &f.id {
-                    locals.insert(id.name.to_string(), Bound::Shape(Shape::other(A_FUNCTION)));
+                    locals
+                        .map
+                        .insert(id.name.to_string(), Bound::Shape(Shape::other(A_FUNCTION)));
                 }
             }
             Statement::ClassDeclaration(c) => {
                 if let Some(id) = &c.id {
-                    locals.insert(id.name.to_string(), Bound::Shape(Shape::other(A_CLASS)));
+                    locals
+                        .map
+                        .insert(id.name.to_string(), Bound::Shape(Shape::other(A_CLASS)));
                 }
             }
             Statement::TSEnumDeclaration(e) => {
-                locals.insert(e.id.name.to_string(), Bound::Shape(Shape::Constant));
+                locals
+                    .map
+                    .insert(e.id.name.to_string(), Bound::Shape(Shape::Constant));
             }
             _ => {}
         }
@@ -511,15 +566,23 @@ fn declare_variables<'b, 'a>(
     names
 }
 
-fn local_shape(name: &str, locals: &HashMap<String, Bound>, hops: usize) -> Shape {
-    match locals.get(name) {
-        Some(Bound::Value(value)) if hops < MAX_HOPS => shape_of(value, locals, hops + 1),
+fn local_shape(name: &str, locals: &Locals, hops: usize) -> Shape {
+    match locals.map.get(name) {
+        Some(Bound::Value(value)) if hops < MAX_HOPS => {
+            let key = (name.to_string(), hops);
+            if let Some(shape) = locals.known.borrow().get(&key) {
+                return shape.clone();
+            }
+            let shape = shape_of(value, locals, hops + 1);
+            locals.known.borrow_mut().insert(key, shape.clone());
+            shape
+        }
         Some(Bound::Shape(shape)) => shape.clone(),
         _ => Shape::other("set when the module loads"),
     }
 }
 
-fn shape_of(value: &Expression, locals: &HashMap<String, Bound>, hops: usize) -> Shape {
+fn shape_of(value: &Expression, locals: &Locals, hops: usize) -> Shape {
     match value.get_inner_expression() {
         Expression::StringLiteral(_)
         | Expression::NumericLiteral(_)
@@ -587,11 +650,7 @@ fn shape_of(value: &Expression, locals: &HashMap<String, Bound>, hops: usize) ->
     }
 }
 
-fn called(
-    call: &oxc_ast::ast::CallExpression,
-    locals: &HashMap<String, Bound>,
-    hops: usize,
-) -> Shape {
+fn called(call: &oxc_ast::ast::CallExpression, locals: &Locals, hops: usize) -> Shape {
     let first = call.arguments.first().and_then(Argument::as_expression);
     match (&call.callee, first) {
         (Expression::Identifier(id), Some(Expression::StringLiteral(module)))
@@ -640,6 +699,75 @@ const PYTHON_DATA: &[&str] = &[
     "bytes",
 ];
 
+fn python_shape(
+    value: tree_sitter::Node,
+    source: &str,
+    known: &HashMap<String, Shape>,
+    depth: usize,
+) -> Shape {
+    let text = |node: tree_sitter::Node| source[node.byte_range()].to_string();
+    let all_data = |node: tree_sitter::Node| {
+        depth < MAX_HOPS
+            && crate::lang::syntax::named_children(node)
+                .into_iter()
+                .filter(|child| child.kind() != "comment")
+                .all(|child| match child.kind() {
+                    "identifier" => known.get(&text(child)) == Some(&Shape::Constant),
+                    _ => python_shape(child, source, known, depth + 1) == Shape::Constant,
+                })
+    };
+    match value.kind() {
+        "string"
+        | "concatenated_string"
+        | "integer"
+        | "float"
+        | "true"
+        | "false"
+        | "none"
+        | "ellipsis"
+        | "unary_operator"
+        | "binary_operator"
+        | "comparison_operator"
+        | "not_operator" => Shape::Constant,
+        "parenthesized_expression" | "pair" if all_data(value) => Shape::Constant,
+        "list" | "tuple" | "set" | "dictionary" | "expression_list" => {
+            if all_data(value) {
+                Shape::Constant
+            } else {
+                Shape::other("a collection that can hold functions")
+            }
+        }
+        "subscript" => {
+            let of = value.child_by_field_name("value").map(text);
+            let of = of.as_deref().unwrap_or_default();
+            let last = of.rsplit('.').next().unwrap_or(of);
+            if matches!(
+                last,
+                "list" | "dict" | "tuple" | "set" | "frozenset" | "type" | "environ"
+            ) || (last.starts_with(|c: char| c.is_ascii_uppercase())
+                && last.contains(|c: char| c.is_ascii_lowercase()))
+            {
+                Shape::Constant
+            } else {
+                Shape::other("set when the module loads")
+            }
+        }
+        "lambda" => Shape::other("a `lambda`"),
+        "identifier" | "attribute" => Shape::other(format!("another name for `{}`", text(value))),
+        "call" => {
+            let callee = value.child_by_field_name("function").map(text);
+            let callee = callee.as_deref().unwrap_or("a function");
+            let last = callee.rsplit('.').next().unwrap_or(callee);
+            if PYTHON_DATA.contains(&last) {
+                Shape::Constant
+            } else {
+                Shape::other(made_by(last))
+            }
+        }
+        _ => Shape::other("set when the module loads"),
+    }
+}
+
 fn python_shapes(source: &str) -> HashMap<String, Shape> {
     let mut out = HashMap::new();
     let Some(tree) = crate::lang::python::parse(source) else {
@@ -681,26 +809,7 @@ fn python_shapes(source: &str) -> HashMap<String, Shape> {
         if left.kind() != "identifier" {
             continue;
         }
-        let shape = match right.kind() {
-            "lambda" => Shape::other("a `lambda`"),
-            "identifier" | "attribute" => {
-                Shape::other(format!("another name for `{}`", text(right)))
-            }
-            "call" => {
-                let callee = right.child_by_field_name("function").map(text);
-                let callee = callee.as_deref().unwrap_or("a function");
-                let last = callee.rsplit('.').next().unwrap_or(callee);
-                if PYTHON_DATA.contains(&last) {
-                    Shape::Constant
-                } else {
-                    Shape::other(made_by(last))
-                }
-            }
-            "conditional_expression" | "boolean_operator" | "await" => {
-                Shape::other("set when the module loads")
-            }
-            _ => Shape::Constant,
-        };
+        let shape = python_shape(right, source, &out, 0);
         out.insert(text(left), shape);
     }
     out
@@ -822,6 +931,74 @@ mod tests {
                 ("short", false)
             ]
         );
+    }
+
+    #[test]
+    fn python_data_is_a_constant_and_what_may_hold_code_is_not() {
+        let shapes = python_shapes(
+            "from typing import Dict\nRATE = 2\nNAMES = ['a', RATE]\nTABLE = {'a': (1, 2)}\n\
+             Alias = Dict[str, int]\n_handlers = [lambda n: n]\nhandler = _handlers[0]\n\
+             ROUTES = {'a': print}\nsquares = [f for f in ROUTES]\n",
+        );
+        let mut constant: Vec<&str> = shapes
+            .iter()
+            .filter(|(_, shape)| **shape == Shape::Constant)
+            .map(|(name, _)| name.as_str())
+            .collect();
+        constant.sort_unstable();
+        assert_eq!(constant, ["Alias", "NAMES", "RATE", "TABLE"]);
+    }
+
+    #[test]
+    fn lists_of_lists_are_read_once() {
+        let mut source = String::from("const a0 = 1\n");
+        for n in 1..=7 {
+            let inner = vec![format!("a{}", n - 1); 24].join(", ");
+            source.push_str(&format!("const a{n} = [{inner}]\n"));
+        }
+        source.push_str("export { a7 }\n");
+        let started = std::time::Instant::now();
+        assert_eq!(ts_shapes("a.ts", &source).shapes["a7"], Shape::Constant);
+        assert!(started.elapsed().as_secs() < 10);
+    }
+
+    #[test]
+    fn a_dot_in_a_key_and_a_new_name_for_a_ported_function_are_reported() {
+        let manifest = serde_json::json!({ "language": "ts", "kind": "napi" });
+        let source = "const f = make()\nexports['api.v2'] = wrap(f)\n";
+        let account = crate_of("gaps-dot", "a.js", source, manifest);
+        assert_eq!(shown(&account), [("api.v2", false)]);
+
+        let root = crate::app::temp_dir("gaps-alias").unwrap();
+        std::fs::write(root.join("a.ts"), "export function f() { return 1 }\n").unwrap();
+        let barrel = "export { f } from './a'\nexport { f as alias } from './a'\n";
+        std::fs::write(root.join("index.ts"), barrel).unwrap();
+        let files = ["a.ts".to_string(), "index.ts".to_string()];
+        let account = super::account(&root, Lang::Ts, &[("a.ts", "f")], &files);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(shown(&account), [("alias", false)]);
+        assert!(account.left_out[0].reason.contains("another name for `f`"));
+    }
+
+    #[test]
+    fn a_file_of_the_unit_without_an_entry_in_the_manifest_is_read() {
+        let root = crate::app::temp_dir("gaps-folder").unwrap();
+        std::fs::create_dir_all(root.join("pkg")).unwrap();
+        for (file, text) in [
+            ("pkg/__init__.py", "RATE = 2\n"),
+            ("pkg/words.py", "def one(n):\n    return n\n"),
+            ("pkg/test_words.py", "def helper():\n    pass\n"),
+        ] {
+            std::fs::write(root.join(file), text).unwrap();
+        }
+        let manifest = serde_json::json!({
+            "schema": crate::bridge::SCHEMA, "root": root, "unit": "pkg", "crate_name": "demo",
+            "language": "python", "kind": "pyo3", "exports": [],
+            "js_only": [{ "name": "one", "file": "pkg/words.py", "line": 1, "reason": "r" }]
+        });
+        let account = of_crate(&serde_json::from_value(manifest).unwrap());
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(shown(&account), [("RATE", true)]);
     }
 
     #[test]
