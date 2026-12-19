@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
-use rust_anything::{audit::Count, gate::HeldOutCounts};
+use rust_anything::{audit::Count, evidence::Outcome, gate::HeldOutCounts};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
@@ -52,6 +52,7 @@ struct Fixed {
 struct Check {
     name: String,
     passed: bool,
+    outcome: Option<Outcome>,
     #[serde(rename = "detail")]
     _detail: String,
     #[serde(rename = "fix")]
@@ -95,6 +96,12 @@ fn checks(input: &str) -> Result<Vec<Check>> {
             "invalid gate check name"
         );
         ensure!(names.insert(id), "duplicate gate check");
+        ensure!(
+            check
+                .outcome
+                .is_none_or(|o| (o == Outcome::Failed) != check.passed),
+            "gate check outcome disagrees with its verdict"
+        );
     }
     let failures = checks.iter().filter(|c| !c.passed).map(|c| &c.name);
     ensure!(
@@ -219,11 +226,13 @@ pub(crate) fn write(path: &Path) -> Result<()> {
     // Validate the entire report before emitting even a partial test suite.
     let checks = checks(rust_anything::lang::without_bom(&input))?;
     let failures = checks.iter().filter(|c| !c.passed).count();
+    let skipped = |c: &Check| c.outcome.is_some_and(Outcome::skipped);
+    let skips = checks.iter().filter(|c| skipped(c)).count();
     let mut out = std::io::stdout().lock();
     writeln!(out, r#"<?xml version="1.0" encoding="UTF-8"?>"#)?;
     writeln!(
         out,
-        r#"<testsuite name="rust-anything gate" tests="{}" failures="{failures}" errors="0">"#,
+        r#"<testsuite name="rust-anything gate" tests="{}" failures="{failures}" errors="0" skipped="{skips}">"#,
         checks.len()
     )?;
     for check in checks {
@@ -238,7 +247,14 @@ pub(crate) fn write(path: &Path) -> Result<()> {
             out,
             r#"  <testcase classname="rust-anything.gate" name="{name}""#
         )?;
-        if check.passed {
+        if skipped(&check) {
+            let why = if check.outcome == Some(Outcome::Unsupported) {
+                "Gate check not supported here"
+            } else {
+                "Gate check did not run"
+            };
+            writeln!(out, r#"><skipped message="{why}"/></testcase>"#)?;
+        } else if check.passed {
             writeln!(out, "/>")?;
         } else {
             writeln!(out, r#"><failure message="Gate check failed"/></testcase>"#)?;
