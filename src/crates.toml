@@ -434,7 +434,7 @@ crates = "image"
 fit = "partial"
 
 [[python]]
-names = ["sqlalchemy", "psycopg2", "psycopg"]
+names = ["sqlalchemy", "psycopg2", "psycopg2-binary", "psycopg"]
 crates = "sqlx"
 fit = "partial"
 note = "ORM layers port by hand."

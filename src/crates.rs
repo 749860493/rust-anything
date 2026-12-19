@@ -594,4 +594,11 @@ mod tests {
         assert_eq!(find("python", "pillow").map(|m| m.crates), Some("image"));
         assert!(find("python", "left-pad").is_none());
     }
+
+    #[test]
+    fn psycopg2_binary_is_psycopg2() {
+        let row = |name| find("python", name).map(|m| m.row);
+        assert!(row("psycopg2").is_some());
+        assert_eq!(row("psycopg2-binary"), row("psycopg2"));
+    }
 }
