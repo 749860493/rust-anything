@@ -22,6 +22,7 @@ const STATIC = [
   '/icon-512.png',
   '/apple-touch-icon.png',
   '/logo-mark.png',
+  '/logo-mark-96.webp',
   '/og-home.png',
   '/llms-full.txt',
   '/reports/checkout-migration-v6.pdf',

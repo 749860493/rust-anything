@@ -75,3 +75,36 @@ test('all published pages, translations and search results resolve', async ({ pa
   )
   expect(errors).toEqual([])
 })
+
+test('English-only pages redirect from every language', async ({ request }) => {
+  for (const [from, to] of [
+    ['/ja/pro', '/pro'],
+    ['/zh-tw/brand', '/brand'],
+    ['/tr/verify?from=old', '/verify?from=old'],
+    ['/ta/about', '/about'],
+  ]) {
+    const response = await request.get(from, { maxRedirects: 0 })
+    expect(response.status()).toBe(301)
+    expect(response.headers().location).toBe(to)
+  }
+})
+
+test('the sitemap dates its pages and the heading font is preloaded', async ({ request }) => {
+  const sitemap = await (await request.get('/sitemap.xml')).text()
+  expect(sitemap).toMatch(/\/docs\/introduction\/install<\/loc><lastmod>\d{4}-\d{2}-\d{2}<\/lastmod>/)
+  const home = await (await request.get('/')).text()
+  const font = home.match(/<link rel="preload" href="([^"]+\.woff2)" as="font"/)?.[1]
+  expect(font).toBeTruthy()
+  expect((await request.get(font!)).ok()).toBe(true)
+})
+
+test('the page outline is in the server HTML and stays hidden on pages without one', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 412, height: 823 }, javaScriptEnabled: false })
+  const page = await context.newPage()
+  await page.goto('/docs/introduction/install')
+  await expect(page.locator('.toc-inline')).toBeVisible()
+  await page.goto('/ko/docs/concepts/limits')
+  await expect(page.locator('#main-content h2[id], #main-content h3[id]')).toHaveCount(0)
+  await expect(page.locator('.toc-inline')).toBeHidden()
+  await context.close()
+})

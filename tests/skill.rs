@@ -253,10 +253,13 @@ fn english_website_language_overview_matches_the_status_table() {
             .and_then(|line| line.split('|').nth(2))
             .map(str::trim)
             .unwrap();
-        let website_link = format!("| [{name}](");
+        let website_links = [format!("| [{name}]("), format!("| [{name} (")];
         let shown = body
             .lines()
-            .find(|line| line.starts_with(&source_label) || line.starts_with(&website_link))
+            .find(|line| {
+                line.starts_with(&source_label)
+                    || website_links.iter().any(|link| line.starts_with(link))
+            })
             .and_then(|line| line.split('|').nth(2))
             .map(str::trim);
         if shown != Some(expected) {
@@ -281,7 +284,7 @@ fn english_website_php_and_csharp_pages_describe_unit_bridges() {
     ] {
         assert!(
             page.lines()
-                .any(|line| line == format!("title: {language}")),
+                .any(|line| line == format!("title: Port {language} to Rust")),
             "{language} has an outdated title"
         );
         assert!(page.lines().any(|line| line == format!("# {language}")));
