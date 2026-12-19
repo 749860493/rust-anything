@@ -412,7 +412,8 @@ fn legacy_build_holds(lines: &[&str], tag_on: fn(&str) -> bool) -> bool {
 
 /// Whether a file name's `_GOOS`, `_GOARCH` or `_GOOS_GOARCH` suffix names this host.
 fn file_suffix_holds(name: &str) -> bool {
-    let stem = name.strip_suffix(".go").unwrap_or(name);
+    // The go tool cuts the name at its first dot, so `api_linux.pb.go` is built on Linux only.
+    let stem = name.split('.').next().unwrap_or(name);
     let stem = stem.strip_suffix("_test").unwrap_or(stem);
     let parts: Vec<&str> = stem.split('_').collect();
     if parts.len() >= 3 {
@@ -5375,5 +5376,18 @@ require ()\n";
         let use_fn = out.iter().find(|f| f.name == "Use").unwrap();
         let why = use_fn.blocker.as_deref().unwrap_or("");
         assert!(why.contains("different fields"), "{why}");
+    }
+
+    #[test]
+    fn a_goos_suffix_before_a_second_extension_still_constrains_the_file() {
+        let base = "package demo\n";
+        for os in ["windows", "linux", "darwin"] {
+            assert_eq!(
+                host_applies(&format!("api_{os}.pb.go"), base),
+                target().matches_os(os),
+                "{os}"
+            );
+        }
+        assert!(host_applies("api.linux.go", base));
     }
 }
