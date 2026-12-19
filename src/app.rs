@@ -2360,6 +2360,10 @@ pub struct RecordOutcome {
     /// line of that error.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub same_failure: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fresh_missing: Option<crate::fresh_missing::FreshMissing>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed_examples: Vec<String>,
     /// Cases not written: the original timed out or did not answer.
     pub timed_out: Vec<String>,
     /// The cases this recording wrote.
@@ -3549,6 +3553,8 @@ fn record_locked(opts: &RecordOptions, repo: &Path) -> Result<RecordOutcome> {
         noise: Vec::new(),
         unstable: Vec::new(),
         same_failure: None,
+        fresh_missing: None,
+        failed_examples: Vec::new(),
         timed_out: Vec::new(),
         recorded: Vec::new(),
         skipped_examples: Vec::new(),
@@ -3599,6 +3605,46 @@ fn record_locked(opts: &RecordOptions, repo: &Path) -> Result<RecordOutcome> {
         leaked.join(", ")
     );
     outcome.same_failure = same_failure(settled.iter().map(|(_, _, rec)| rec));
+    if config.fresh.is_empty() {
+        let documented: BTreeSet<&String> = planned
+            .iter()
+            .take(counts[0])
+            .map(|(name, _)| name)
+            .collect();
+        let failed: Vec<_> = settled
+            .iter()
+            .filter(|(_, _, rec)| rec.status != Status::Code(0))
+            .map(|(name, case, rec)| {
+                let said = if rec.stderr.trim_ascii().is_empty() {
+                    &rec.stdout
+                } else {
+                    &rec.stderr
+                };
+                (*name, case, rec, String::from_utf8_lossy(said))
+            })
+            .collect();
+        outcome.failed_examples = failed
+            .iter()
+            .filter(|(name, ..)| documented.contains(name))
+            .map(|(name, ..)| (*name).clone())
+            .collect();
+        outcome.fresh_missing = crate::fresh_missing::find(
+            &repo,
+            &config.run,
+            failed
+                .iter()
+                .map(|(name, case, rec, error)| crate::fresh_missing::Failed {
+                    name,
+                    error,
+                    held: case
+                        .files
+                        .keys()
+                        .chain(rec.written.keys())
+                        .map(PathBuf::as_path)
+                        .collect(),
+                }),
+        );
+    }
     let mut meta = CaseMeta::load(&dir).unwrap_or_default().unwrap_or_default();
     meta.original = original_runtime(&repo, &config.run);
     let mut across_lines: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -6223,6 +6269,8 @@ mod tests {
             noise: Vec::new(),
             unstable: Vec::new(),
             same_failure: None,
+            fresh_missing: None,
+            failed_examples: Vec::new(),
             timed_out: Vec::new(),
             recorded: vec!["no-args".to_string()],
             skipped_examples: Vec::new(),
@@ -7386,6 +7434,8 @@ mod tests {
             noise: Vec::new(),
             unstable: Vec::new(),
             same_failure: None,
+            fresh_missing: None,
+            failed_examples: Vec::new(),
             timed_out: Vec::new(),
             recorded: vec!["new".to_string()],
             skipped_examples: Vec::new(),

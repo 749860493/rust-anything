@@ -255,3 +255,110 @@ fn a_server_clock_is_noise_and_its_state_still_follows_the_requests() {
     );
     std::fs::remove_dir_all(&repo).unwrap();
 }
+
+const STOCK: &str = r#"import argparse, sys
+p = argparse.ArgumentParser(prog="stock.py")
+p.add_argument("verb", choices=["list", "count", "help-me", "quiet"])
+verb = p.parse_args().verb
+if verb == "list":
+    print(open("data/items.dat").read(), end="")
+elif verb == "count":
+    try:
+        print(len(open("stock.ini").read()))
+    except OSError:
+        sys.exit("cannot read stock.ini")
+elif verb == "quiet":
+    try:
+        open("data/items.dat")
+    except OSError:
+        sys.exit("no stock")
+else:
+    print("usage")
+"#;
+
+#[test]
+fn a_record_without_fresh_names_the_files_the_app_could_not_open() {
+    if !common::have("python3") {
+        return;
+    }
+    let repo = folder(
+        "fresh",
+        &[
+            ("stock.py", STOCK),
+            ("data/items.dat", "A1|4\n"),
+            ("stock.ini", "unit=kg\n"),
+            (
+                "README.md",
+                "```console\n$ python3 stock.py list\n$ python3 stock.py count\n$ python3 stock.py help-me\n$ python3 stock.py quiet\n```\n",
+            ),
+        ],
+    );
+    let run = ["--no-traps", "--", "python3", "stock.py"];
+    let outcome = record(&repo, &run);
+    assert_eq!(
+        outcome["fresh_missing"],
+        serde_json::json!({
+            "cases": ["example-001-list", "example-002-count"],
+            "paths": ["data/items.dat", "stock.ini"],
+            "fresh": ["data", "stock.ini"],
+        }),
+        "{outcome}"
+    );
+    assert_eq!(
+        outcome["failed_examples"],
+        serde_json::json!(["example-001-list", "example-002-count", "example-004-quiet"]),
+        "{outcome}"
+    );
+    let said = cli(&repo, &[&["app", "record", "."], &run[..]].concat());
+    let said = String::from_utf8_lossy(&said.stdout).into_owned();
+    assert_eq!(
+        said.matches("--fresh data --fresh stock.ini").count(),
+        1,
+        "{said}"
+    );
+    assert!(said.contains("Warning: 2 cases failed"), "{said}");
+
+    let with = record(
+        &repo,
+        &[&["--fresh", "data", "--fresh", "stock.ini"], &run[..]].concat(),
+    );
+    std::fs::remove_dir_all(&repo).unwrap();
+    assert_eq!(with["fresh_missing"], serde_json::Value::Null, "{with}");
+    assert_eq!(with["failed_examples"], serde_json::Value::Null, "{with}");
+}
+
+#[test]
+fn an_example_that_fails_on_purpose_does_not_ask_for_fresh() {
+    if !common::have("python3") {
+        return;
+    }
+    let repo = folder(
+        "purpose",
+        &[
+            ("stock.py", STOCK),
+            ("data/items.dat", "A1|4\n"),
+            ("stock.ini", "unit=kg\n"),
+            (
+                "README.md",
+                "```console\n$ python3 stock.py help-me\n$ python3 stock.py data\n```\n",
+            ),
+        ],
+    );
+    let run = ["--no-traps", "--", "python3", "stock.py"];
+    let outcome = record(&repo, &run);
+    let said = cli(&repo, &[&["app", "record", "."], &run[..]].concat());
+    std::fs::remove_dir_all(&repo).unwrap();
+    let said = String::from_utf8_lossy(&said.stdout).into_owned();
+    assert_eq!(
+        outcome["fresh_missing"],
+        serde_json::Value::Null,
+        "{outcome}"
+    );
+    assert_eq!(
+        outcome["failed_examples"],
+        serde_json::json!(["example-002-data"]),
+        "{outcome}"
+    );
+    assert!(!said.contains("Warning"), "{said}");
+    assert!(said.contains("1 documented example failed"), "{said}");
+}

@@ -1164,9 +1164,9 @@ enum ObligationsCmd {
 #[derive(Subcommand)]
 #[allow(clippy::large_enum_variant)]
 enum AppCmd {
-    /// Run the original CLI or server on cases (its own examples, `--inputs`, semantic traps),
-    /// twice each, and store them in `<repo>/rust/app-cases/`: trycmd files for a CLI, HTTP
-    /// cases in `http/` for a server.
+    /// Run the original CLI or server on cases (its own examples, `--inputs`, semantic traps), in
+    /// two passes more than a second apart, and store them in `<repo>/rust/app-cases/`: trycmd
+    /// files for a CLI, HTTP cases in `http/` for a server.
     /// `rust-anything app record . -- python3 cli.py`
     Record {
         /// Repository root.
@@ -1235,7 +1235,8 @@ enum AppCmd {
         /// database file, a public folder): snapshotted into `files/` (`http/files/` for a
         /// server) and copied into a fresh working directory before every case (CLIs) or start
         /// (servers). A CLI's written files are what differs from it afterwards, and the files
-        /// it removed are compared too. Repeatable; saved with the cases.
+        /// it removed are compared too; a server's written files are compared only through
+        /// `--db-dump`. Repeatable; saved with the cases.
         #[arg(long, conflicts_with = "no_fresh")]
         fresh: Vec<String>,
         /// Clear the saved `--fresh` paths and remove the saved snapshot.
@@ -4023,6 +4024,15 @@ fn run_app(command: AppCmd) -> Result<ExitCode> {
                 say!(
                     "Warning: every case failed with the same exit code and the same error, which ends `{last}`: the original may never have run. Check the command (a missing module, a wrong path) before porting against this recording."
                 );
+            }
+            if let Some(missing) = &outcome.fresh_missing {
+                say!("{}", rust_anything::fresh_missing::warning(missing));
+            }
+            if let Some(note) = rust_anything::fresh_missing::failed_examples_note(
+                &outcome.failed_examples,
+                outcome.fresh_missing.as_ref(),
+            ) {
+                say!("{note}");
             }
             for (kind, what) in [
                 (

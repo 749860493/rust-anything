@@ -55,6 +55,7 @@ pub mod equiv;
 pub mod error_paths;
 pub mod evidence;
 pub mod explore;
+pub mod fresh_missing;
 pub mod from_tests;
 pub mod front_door;
 pub mod front_door_http;
