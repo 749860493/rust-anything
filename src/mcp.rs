@@ -177,6 +177,7 @@ fn read_request_line(input: &mut impl BufRead, raw: &mut Vec<u8>) -> std::io::Re
     raw.clear();
     let mut seen = 0usize;
     let mut too_long = false;
+    let mut saw_lf = false;
     loop {
         let (used, newline) = {
             let buf = match input.fill_buf() {
@@ -193,6 +194,7 @@ fn read_request_line(input: &mut impl BufRead, raw: &mut Vec<u8>) -> std::io::Re
                 let end = buf.iter().position(|b| *b == b'\n');
                 let take = end.map_or(buf.len(), |i| i + 1);
                 seen = seen.saturating_add(take);
+                saw_lf = end.is_some();
                 if seen > KEPT {
                     too_long = true;
                     raw.clear();
@@ -208,10 +210,17 @@ fn read_request_line(input: &mut impl BufRead, raw: &mut Vec<u8>) -> std::io::Re
         }
     }
     if too_long {
+        // The line is refused, so do not keep the buffer that grew to the limit for it.
+        raw.shrink_to(KEEP_SCRATCH_BYTES);
         return Ok(RequestLine::TooLong);
     }
-    while matches!(raw.last(), Some(b'\n' | b'\r')) {
+    if saw_lf {
+        // Remove exactly the LF that ended the line and a CR just before it. At EOF without an
+        // LF there is no ending to remove, so every byte counts against the limit.
         raw.pop();
+        if matches!(raw.last(), Some(b'\r')) {
+            raw.pop();
+        }
     }
     if raw.len() > MAX_REQUEST_BYTES {
         raw.clear();
@@ -5262,18 +5271,50 @@ mod tests {
 
     #[test]
     fn an_over_long_line_is_drained_across_many_small_reads() {
-        let mut data = vec![b'x'; MAX_REQUEST_BYTES + 100];
+        // The newline must arrive more than one reader buffer after the provisional limit, so a
+        // regression that stopped draining as soon as the limit was crossed would be caught.
+        const CHUNK_BYTES: usize = 4096;
+        let mut data = vec![b'x'; MAX_REQUEST_BYTES + CHUNK_BYTES + 100];
         data.push(b'\n');
         data.extend_from_slice(b"next\n");
-        let mut input = std::io::BufReader::with_capacity(4096, std::io::Cursor::new(data));
+        let mut input = std::io::BufReader::with_capacity(CHUNK_BYTES, std::io::Cursor::new(data));
         let mut raw = Vec::new();
         assert!(matches!(
             read_request_line(&mut input, &mut raw).unwrap(),
             RequestLine::TooLong
         ));
+        assert!(
+            raw.capacity() <= KEEP_SCRATCH_BYTES,
+            "the refused line left {} bytes of scratch",
+            raw.capacity()
+        );
         match read_request_line(&mut input, &mut raw).unwrap() {
             RequestLine::Text(t) => assert_eq!(t, "next"),
             _ => panic!("the line after the refused one was not read"),
+        }
+    }
+
+    #[test]
+    fn a_carriage_return_at_the_end_of_the_input_counts_against_the_limit() {
+        // Without a final LF there is no line ending to remove, so a trailing CR is payload.
+        let mut raw = Vec::new();
+        let mut line = vec![b' '; MAX_REQUEST_BYTES];
+        line.push(b'\r');
+        let mut input = std::io::Cursor::new(line);
+        assert!(
+            matches!(
+                read_request_line(&mut input, &mut raw).unwrap(),
+                RequestLine::TooLong
+            ),
+            "a trailing CR past the limit was read as a request"
+        );
+        // The same bytes followed by LF are a CRLF ending, which does not count.
+        let mut line = vec![b' '; MAX_REQUEST_BYTES];
+        line.extend_from_slice(b"\r\n");
+        let mut input = std::io::Cursor::new(line);
+        match read_request_line(&mut input, &mut raw).unwrap() {
+            RequestLine::Text(t) => assert_eq!(t.len(), MAX_REQUEST_BYTES),
+            _ => panic!("an exact-limit request with CRLF was refused"),
         }
     }
 
