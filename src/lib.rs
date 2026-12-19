@@ -101,6 +101,7 @@ pub(crate) mod nested;
 pub mod node_engines;
 pub mod obligations;
 pub mod package;
+pub mod personal_data;
 pub mod pin;
 pub mod port_map;
 pub mod process;

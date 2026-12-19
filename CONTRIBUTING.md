@@ -244,6 +244,8 @@ container. While you work, and when a port you are making needs a fix in rust-an
   - `tests/post_call_state.rs`: recorded argument mutation and stdout across languages.
   - `tests/printers_doc.rs`: the guide's list of captured stdout calls matched against the code.
   - `tests/pyo3_name.rs`: PyO3 crates whose name matches one of their exports.
+  - `tests/personal_data.rs`: the warning about likely personal data and keys in supplied inputs, and
+    that no value reaches the output, a case's file name or `report`.
   - `tests/recording_races.rs`: concurrent recording and the state left after a failed record.
   - `tests/risks_doc.rs`: risk titles and severities in the guide matched against the code.
   - `tests/ruby_unsigned.rs`: Ruby results above the signed 64-bit range.

@@ -112,6 +112,8 @@ pub struct RecordOutcome {
     pub explore_skipped: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub boundary: Option<crate::inputs::Boundary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub personal_data: Option<crate::personal_data::Found>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -1628,6 +1630,7 @@ fn summarize(
         nested: 0,
         per_function,
         engine_limits,
+        personal_data: crate::personal_data::in_cases(&cases),
         functions: crate::cases::summaries(&cases),
         regex_functions,
         decoded: Vec::new(),

@@ -54,6 +54,12 @@ string replaced, a number's sign flipped, a boolean negated, list items swapped,
 A parameter whose type holds a string literal is never changed. It has no `--generator`: the
 declared types are its domain.
 
+**Keep real people out of your inputs.** `cases.jsonl` is meant to be committed and holds every
+input as given. `record` warns when the inputs you supplied hold what looks like an email address, a
+card number, a private key or an access key, by kind and number of cases and never by value. It
+looks for those four only, so no warning is no proof that there is nothing. Use made-up values, with
+addresses at `example.com`, and record again.
+
 **Narrow the domain in the types.** A `string` parameter that reaches `new RegExp` or a parser gets
 emoji, separators and half-strings, and the port must then match the original's parser on all of
 them (the maskito port re-created V8's regex parser this way). Where the real domain is smaller,

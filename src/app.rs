@@ -2266,6 +2266,9 @@ pub(crate) fn given_slug(text: &str) -> String {
 
 fn slug_max(text: &str, max: usize) -> String {
     let mut out = String::new();
+    if crate::personal_data::likely(text) {
+        return out;
+    }
     for c in text.chars() {
         if c.is_ascii_alphanumeric() {
             out.push(c.to_ascii_lowercase());
