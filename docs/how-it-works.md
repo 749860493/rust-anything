@@ -71,6 +71,23 @@ analyze --whole-app ──> app record ──> app front-door ──> per unit: 
 | Cache | `rust-anything clean` | Removes the build folder every port and bridge shares ([One build cache](#one-build-cache)) |
 | Agents | `rust-anything setup` | Registers the MCP server (`rust-anything mcp`, every step as a tool) and the workflow skill ([`skills/rust-anything/SKILL.md`](../skills/rust-anything/SKILL.md)) with your coding agents |
 
+### Can two shares be added?
+
+A function's share includes the functions it calls. If `parse` runs inside `load`, adding both counts
+`parse` twice. `profile --json` answers this for Python:
+
+- `nesting.status` is `complete`: `hot[].above` lists every hot function that can be on the stack
+  above this one. Two functions that do not list each other never ran inside each other, so their
+  shares add up.
+- `nesting.status` is `unknown`: do not add shares. `reason` says why: the run started threads,
+  forked, loaded greenlet, changed the profiler, or has calls without a recorded caller.
+- No `nesting` field: the report comes from an older version. Treat it as unknown.
+
+Other languages and imported pprof files are always `unknown`. `above` is a list of what is possible,
+so two functions that share a helper can look nested when they never were. It covers the run you
+profiled: another input can take another path. Native code that starts its own threads is not
+detected.
+
 ### Check one boundary in two jobs
 
 The generated `rust-anything.json` describes the exported functions, classes, types and
@@ -1026,6 +1043,9 @@ recording:
   and no recorded failure has that message, so a port without the error passes. Record an input that
   gets there with `record --inputs`, or accept it with `obligations waive <id> --reason "<why>"`. An
   error whose message is computed cannot be matched to a recorded call, and is listed as not known.
+- **A condition no recorded call decided one way** (`coverage`). TypeScript, JavaScript and Python
+  only. `record` searches for inputs that get there and names the ones it did not find. Add an input
+  with `record --inputs`. [How the search works](inputs.md).
 - **A direct call that changes something outside** (`side effects`, a warning). TypeScript,
   JavaScript and Python only, and direct calls only: a file written, a request sent, a program
   started by the ported functions or by functions of the same file they call. In the other languages
