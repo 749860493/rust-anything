@@ -29,7 +29,8 @@ reading `MAP.md`, then `HANDOFF.md` when there is one.
 
 `rust-anything map --write` generates `rust/PORT_MAP.md` from the crates themselves: functions in
 Rust and kept in the original, cases, last `diff`, glue that still falls back, units not ported,
-and ports whose original changed upstream. Run it at each checkpoint and check `MAP.md` against
+and ports whose original changed upstream. A gate that "passed in the log" was not checked on this
+machine: run `gate` before you rely on it. Run it at each checkpoint and check `MAP.md` against
 it; the generated file is the measured state, `MAP.md` is the plan and the claims.
 
 ## 1. Grill the user
