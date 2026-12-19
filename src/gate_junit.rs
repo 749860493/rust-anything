@@ -195,18 +195,14 @@ fn checks(input: &str) -> Result<Vec<Check>> {
     }
     if let Some(raw) = report.held_out {
         let h: HeldOutCounts = object(raw.get())?;
-        let total = h
-            .fresh
-            .checked_add(h.explored)
-            .and_then(|n| n.checked_add(h.perturbed))
-            .context("invalid held-out total")?;
+        let total = h.compared().context("invalid held-out total")?;
         // Missing exports can fail this check even with zero mismatches.
         ensure!(
             names.contains("held-out")
                 && h.requested > 0
                 && h.failed.checked_add(h.accepted).is_some_and(|n| n <= total)
                 && (h.failed == 0 || failed("held-out"))
-                && (total > 0 || !failed("held-out")),
+                && (total > 0 || h.nondeterministic > 0 || h.changed > 0 || !failed("held-out")),
             "held-out counts disagree with the gate"
         );
     }

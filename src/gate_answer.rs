@@ -516,6 +516,7 @@ mod tests {
             accepted: 0,
             failed: 2,
             ill_typed: 0,
+            ..HeldOutCounts::default()
         });
         assert_eq!(elsewhere.answer, Answer::Differs);
         assert!(text(&elsewhere).contains("2 of 150 new inputs differ"));

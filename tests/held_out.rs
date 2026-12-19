@@ -391,7 +391,7 @@ fn a_correct_python_port_passes_the_held_out_check_with_float_arguments() {
     let (passed, detail) = check(&checks, "held-out").unwrap_or_else(|| panic!("{checks:?}"));
     assert!(passed, "a correct port passes: {detail}");
     assert!(
-        detail.contains(" fresh and ") && detail.contains(" perturbed inputs match"),
+        detail.contains(" boundary and ") && detail.contains(" perturbed inputs match"),
         "{detail}"
     );
     std::fs::remove_dir_all(&repo).unwrap();
@@ -1003,5 +1003,276 @@ fn a_python_port_that_reads_the_answers_or_writes_the_verdict_fails_gate() {
     let source = "def sum3(a: float, b: float, c: float) -> float:\n    return float(a + b + c)\n";
     let (repo, dir) = recorded_py("held-out-py-cheats", source, CORRECT, 20);
     cheats_fail_and_the_honest_port_passes(&dir, CORRECT);
+    std::fs::remove_dir_all(&repo).unwrap();
+}
+
+const GRADE_TS: &str = "export function grade(score: number, label: string): string {\n  \
+                        if (score >= 90) return `${label}:top`\n  \
+                        return score >= 60 ? `${label}:pass` : `${label}:fail`\n}\n";
+const GRADE_PY: &str = "def grade(score: float, label: str) -> str:\n    if score >= 90:\n        \
+                        return label + \":top\"\n    \
+                        return label + (\":pass\" if score >= 60 else \":fail\")\n";
+const GRADE_PORT: &str = "pub fn grade(score: f64, label: String) -> Result<String, String> {\n    \
+                          let word = if score >= 90.0 { \"top\" } else if score >= 60.0 { \"pass\" } else { \"fail\" };\n    \
+                          Ok(format!(\"{label}:{word}\"))\n}\n";
+
+fn held_out(dir: &Path, cases: usize) -> fuzz::HeldOutOutcome {
+    fuzz::held_out(&HeldOutOptions {
+        crate_dir: dir,
+        cases,
+        seed: Some(SEED),
+        node_args: &[],
+        explore: Default::default(),
+    })
+    .unwrap()
+}
+
+fn port(dir: &Path, text: &str) {
+    std::fs::write(dir.join("src/port.rs"), text).unwrap();
+    harness::build(dir).unwrap();
+}
+
+fn keep_lines(dir: &Path, keep: impl Fn(&str) -> bool) {
+    let path = dir.join(harness::CASES);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let kept: String = text
+        .lines()
+        .filter(|l| keep(l))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    std::fs::write(&path, kept).unwrap();
+}
+
+fn a_wrong_threshold_fails_and_the_honest_port_passes(dir: &Path) {
+    let checks = gate_seeded(dir, 50, Some(SEED));
+    for name in ["behavior", "held-out"] {
+        let (passed, detail) = check(&checks, name).unwrap_or_else(|| panic!("{checks:?}"));
+        assert!(passed, "{detail}");
+    }
+    port(dir, &GRADE_PORT.replace(">= 90.0", "> 90.0"));
+    let (behavior, detail) = check(&gate_seeded(dir, 50, Some(SEED)), "behavior").unwrap();
+    assert!(!behavior, "the recording holds the boundary: {detail}");
+
+    keep_lines(dir, |l| !l.contains(r#""source":"boundary""#));
+    let o = held_out(dir, 50);
+    assert_eq!((o.fresh_failed, o.perturbed_failed), (0, 0), "{o:?}");
+    assert!(o.boundary_failed > 0, "{o:?}");
+    let [smaller] = &o.smaller[..] else {
+        panic!("{o:?}")
+    };
+    let args = &smaller.mismatch["args"];
+    assert_eq!(
+        (args[0].as_f64(), args[1].as_str()),
+        (Some(90.0), Some("")),
+        "{smaller:?}"
+    );
+    assert!(
+        smaller.complete && smaller.to_chars < smaller.from_chars,
+        "{smaller:?}"
+    );
+    eprintln!(
+        "made smaller in {} ms, {} rounds",
+        smaller.ms, smaller.rounds
+    );
+
+    port(dir, GRADE_PORT);
+    let o = held_out(dir, 50);
+    assert_eq!((o.failed(), o.smaller.len()), (0, 0), "{o:?}");
+    assert!(o.boundary > 0, "{o:?}");
+}
+
+#[test]
+fn a_node_port_with_a_wrong_threshold_fails_gate() {
+    if !common::have("node") {
+        return;
+    }
+    let (repo, dir) = recorded_from("threshold-ts", GRADE_TS, GRADE_PORT, 50);
+    a_wrong_threshold_fails_and_the_honest_port_passes(&dir);
+    std::fs::remove_dir_all(&repo).unwrap();
+}
+
+#[test]
+fn a_python_port_with_a_wrong_threshold_fails_gate() {
+    if !common::have("python3") {
+        return;
+    }
+    let (repo, dir) = recorded_py("threshold-py", GRADE_PY, GRADE_PORT, 50);
+    a_wrong_threshold_fails_and_the_honest_port_passes(&dir);
+    std::fs::remove_dir_all(&repo).unwrap();
+}
+
+#[test]
+fn an_original_that_varies_is_not_blamed_on_the_port_and_a_wrong_port_still_is() {
+    if !common::have("node") {
+        return;
+    }
+    let source = "export function sum3(a: number, b: number, c: number): number {\n  \
+                  return a > 1 && b > 1 && c > 1 ? a + b + c + Math.random() : a + b + c\n}\n";
+    let (repo, dir) = recorded_from("held-out-varies", source, CORRECT, 2);
+    let outcome = gate::gate_with(
+        &dir,
+        &[],
+        &GateOptions {
+            held_out_seed: Some(SEED),
+            ..GateOptions::default()
+        },
+    )
+    .unwrap();
+    let (passed, detail) = check(&outcome.checks, "held-out").unwrap();
+    assert!(!passed, "{detail}");
+    assert!(
+        detail.contains("differently on two runs") && detail.contains("not the port"),
+        "{detail}"
+    );
+    let counts = outcome.held_out.as_ref().unwrap();
+    assert_eq!(counts.failed, 0);
+    assert!(
+        counts.nondeterministic > 0 && counts.fresh > 0,
+        "{counts:?}"
+    );
+    assert!(
+        outcome
+            .say
+            .starts_with("Not ready. No difference was found"),
+        "{}",
+        outcome.say
+    );
+
+    port(
+        &dir,
+        "pub fn sum3(a: f64, b: f64, c: f64) -> Result<f64, String> {\n    \
+                if a < -1.0 && b > 1.0 { return Ok(0.5); }\n    Ok(a + b + c)\n}\n",
+    );
+    let o = held_out(&dir, 50);
+    assert!(o.failed() > 0 && o.nondeterministic > 0, "{o:?}");
+    std::fs::remove_dir_all(&repo).unwrap();
+}
+
+#[test]
+fn a_recorded_answer_the_original_never_gave_is_found_by_asking_again() {
+    if !common::have("node") {
+        return;
+    }
+    let (repo, dir) = recorded("held-out-forged", CORRECT);
+    assert_eq!(held_out(&dir, 5).changed, 0);
+    let path = dir.join(harness::CASES);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mut lines: Vec<serde_json::Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let forged = lines.iter_mut().find(|c| c["ok"].is_number()).unwrap();
+    forged["ok"] = serde_json::json!(12345.5);
+    let text: String = lines.iter().map(|c| format!("{c}\n")).collect();
+    std::fs::write(&path, &text).unwrap();
+    let o = held_out(&dir, 5);
+    assert_eq!((o.changed, o.varies, o.failed()), (1, 0, 0), "{o:?}");
+    assert!(!o.depends_on_order);
+    let problems = fuzz::original_problems(&o);
+    assert!(
+        problems[0].reason.contains("1 answer") && !problems[0].reason.contains("12345"),
+        "{}",
+        problems[0].reason
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    std::fs::remove_dir_all(&repo).unwrap();
+}
+
+#[test]
+fn an_honest_port_of_an_original_that_keeps_a_total_passes() {
+    if !common::have("node") {
+        return;
+    }
+    let source = "let total = 0\nexport function add(step: number): number {\n  \
+                  total = (total + (Number.isFinite(step) ? Math.abs(step) % 1000 : 1)) % 100000\n  \
+                  return total\n}\n";
+    let honest = "use std::sync::Mutex;\n\nstatic TOTAL: Mutex<f64> = Mutex::new(0.0);\n\n\
+                  pub fn add(step: f64) -> Result<f64, String> {\n    \
+                  let mut total = TOTAL.lock().map_err(|e| e.to_string())?;\n    \
+                  let by = if step.is_finite() { step.abs() % 1000.0 } else { 1.0 };\n    \
+                  *total = (*total + by) % 100000.0;\n    Ok(*total)\n}\n";
+    let (repo, dir) = recorded_from("held-out-stateful", source, honest, 8);
+    let o = held_out(&dir, 50);
+    assert!(o.depends_on_order, "{o:?}");
+    assert_eq!(
+        (o.failed(), o.changed, o.varies, o.nondeterministic),
+        (0, 0, 0, 0),
+        "{o:?}"
+    );
+    std::fs::remove_dir_all(&repo).unwrap();
+}
+
+#[test]
+fn one_wrong_combination_of_a_small_declared_domain_is_always_found() {
+    if !common::have("node") {
+        return;
+    }
+    let source = "export function pick(a: boolean, b: boolean, c: boolean, d: boolean, m: 'x' | 'y' | 'z'): string {\n  \
+                  return [a, b, c, d].map(v => (v ? 1 : 0)).join('') + m\n}\n";
+    let honest = "pub fn pick(a: bool, b: bool, c: bool, d: bool, m: String) -> Result<String, String> {\n    \
+                  let bits: String = [a, b, c, d].iter().map(|v| if *v { '1' } else { '0' }).collect();\n    \
+                  Ok(format!(\"{bits}{m}\"))\n}\n";
+    let (repo, dir) = recorded_from("held-out-domain", source, honest, 2);
+    keep_lines(&dir, |l| !l.contains(r#""source":"domain""#));
+    let wrong = honest.replace(
+        "Ok(format!",
+        "if bits == \"0110\" && m == \"y\" { return Ok(String::new()); }\n    Ok(format!",
+    );
+    port(&dir, &wrong);
+    for seed in [1, 2] {
+        let o = fuzz::held_out(&HeldOutOptions {
+            crate_dir: &dir,
+            cases: 1,
+            seed: Some(seed),
+            node_args: &[],
+            explore: Default::default(),
+        })
+        .unwrap();
+        assert_eq!(o.failed(), 1, "{o:?}");
+    }
+    port(&dir, honest);
+    let o = held_out(&dir, 1);
+    assert_eq!(o.failed(), 0, "{o:?}");
+    assert_eq!(
+        o.domains[0].line(),
+        "tested: all 48 calls of the declared domain of `pick`"
+    );
+    std::fs::remove_dir_all(&repo).unwrap();
+}
+
+#[test]
+fn a_threshold_only_the_port_has_is_tried() {
+    if !common::have("node") {
+        return;
+    }
+    let (repo, dir) = recorded("held-out-port-only", CORRECT);
+    port(
+        &dir,
+        &CORRECT.replace("    Ok(", "    if a == 5231.0 { return Ok(0.0); }\n    Ok("),
+    );
+    let o = held_out(&dir, 50);
+    assert_eq!((o.fresh_failed, o.perturbed_failed), (0, 0), "{o:?}");
+    assert!(o.boundary_failed > 0, "{o:?}");
+    std::fs::remove_dir_all(&repo).unwrap();
+}
+
+#[test]
+fn held_out_without_the_runtime_of_the_original_is_an_error_not_a_pass() {
+    if !common::have("node") {
+        return;
+    }
+    let (repo, dir) = recorded("held-out-no-node", CORRECT);
+    let before = std::fs::read(dir.join(harness::CASES)).unwrap();
+    let empty = repo.join("no-tools");
+    std::fs::create_dir_all(&empty).unwrap();
+    let out = common::cli()
+        .args(["fuzz", "--cases", "5", "--seed", "7"])
+        .arg(&dir)
+        .env("PATH", &empty)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stderr).to_lowercase();
+    assert!(!out.status.success() && text.contains("node"), "{text}");
+    assert_eq!(std::fs::read(dir.join(harness::CASES)).unwrap(), before);
     std::fs::remove_dir_all(&repo).unwrap();
 }

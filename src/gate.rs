@@ -2321,7 +2321,7 @@ pub fn tests_check(crate_dir: &Path) -> Check {
 }
 
 /// Actual held-out comparisons. A disabled or skipped check contributes no evidence.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HeldOutCounts {
     pub requested: usize,
     pub seed: u64,
@@ -2331,6 +2331,23 @@ pub struct HeldOutCounts {
     pub accepted: usize,
     pub failed: usize,
     pub ill_typed: usize,
+    #[serde(default)]
+    pub boundary: usize,
+    #[serde(default)]
+    pub nondeterministic: usize,
+    #[serde(default)]
+    pub asked_again: usize,
+    #[serde(default)]
+    pub changed: usize,
+}
+
+impl HeldOutCounts {
+    pub fn compared(&self) -> Option<usize> {
+        self.fresh
+            .checked_add(self.boundary)?
+            .checked_add(self.explored)?
+            .checked_add(self.perturbed)
+    }
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -3590,6 +3607,10 @@ fn held_out_check(
         accepted: outcome.accepted,
         failed,
         ill_typed: outcome.ill_typed,
+        boundary: outcome.boundary,
+        nondeterministic: outcome.nondeterministic,
+        asked_again: outcome.asked_again,
+        changed: outcome.changed + outcome.varies,
     });
     // Calls outside the signature (a non-array for an array parameter) are not held-out inputs:
     // say how many were left out, so the verdict does not read as covering them.
@@ -3609,7 +3630,22 @@ fn held_out_check(
         ),
         None => left_out,
     };
-    if total == 0 {
+    let left_out = outcome
+        .domains
+        .iter()
+        .map(crate::inputs::CompleteDomain::line)
+        .chain(outcome.constants.lines())
+        .fold(left_out, |text, line| format!("{text}; {line}"));
+    let left_out = if outcome.depends_on_order {
+        format!(
+            "{left_out}; a recorded input was answered differently after other calls and as \
+             recorded in recorded order, so the original's answers depend on the calls before them"
+        )
+    } else {
+        left_out
+    };
+    let original = crate::fuzz::original_problems(&outcome);
+    if total == 0 && original.is_empty() {
         let reason = "nothing new to try";
         return Check::not_run(
             name,
@@ -3623,6 +3659,7 @@ fn held_out_check(
     }
     let drawn: Vec<&str> = [
         ("fresh", outcome.fresh),
+        ("boundary", outcome.boundary),
         ("explored", outcome.explored),
         ("perturbed", outcome.perturbed),
     ]
@@ -3646,17 +3683,45 @@ fn held_out_check(
             crate::recording::KNOWN_DIFFS
         )
     };
-    let kinds = |fresh: String, explored: String, perturbed: String| {
-        if outcome.explored == 0 {
-            format!("{fresh} fresh and {perturbed} perturbed")
-        } else {
-            format!("{fresh} fresh, {explored} explored and {perturbed} perturbed")
+    let kinds = |fresh: String, boundary: String, explored: String, perturbed: String| {
+        let mut out = format!("{fresh} fresh");
+        if outcome.boundary > 0 {
+            out.push_str(&format!(", {boundary} boundary"));
         }
+        if outcome.explored > 0 {
+            out.push_str(&format!(", {explored} explored"));
+        }
+        format!("{out} and {perturbed} perturbed")
     };
+    if !original.is_empty() && failed == 0 && outcome.missing.is_empty() {
+        let claims = (total > 0)
+            .then_some(claim)
+            .into_iter()
+            .chain(original.iter().map(|p| {
+                Claim::not_run(
+                    "held-out-not-compared",
+                    Against::Original,
+                    p.scope,
+                    p.reason.clone(),
+                )
+            }));
+        return Check::new(
+            name,
+            false,
+            format!(
+                "{}\nno difference was found in the port: it was compared on {} ({secs:.1}s){left_out}",
+                crate::fuzz::problem_text(&original),
+                crate::report::count(total, "new input"),
+            ),
+        )
+        .with_claims(claims)
+        .with_fix(Some(crate::fuzz::problem_fix(&outcome, crate_dir)));
+    }
     if failed == 0 && outcome.missing.is_empty() {
         let matched = total - outcome.accepted.min(total);
         let inputs = kinds(
             outcome.fresh.to_string(),
+            outcome.boundary.to_string(),
             outcome.explored.to_string(),
             outcome.perturbed.to_string(),
         );
@@ -3690,7 +3755,11 @@ fn held_out_check(
             m["actual"]
         )
     };
-    let mut detail = match outcome.mismatches.first() {
+    let smallest = outcome
+        .smaller
+        .iter()
+        .min_by_key(|s| s.mismatch["args"].to_string().len());
+    let mut detail = match smallest.map(|s| &s.mismatch).or(outcome.mismatches.first()) {
         Some(m) => format!(
             "{failed} of {total} inputs the recording does not hold differ from the original; \
              shortest: {}",
@@ -3703,18 +3772,38 @@ fn held_out_check(
     };
     let inputs = kinds(
         format!("{} of {}", outcome.fresh_failed, outcome.fresh),
+        format!("{} of {}", outcome.boundary_failed, outcome.boundary),
         format!("{} of {}", outcome.explored_failed, outcome.explored),
         format!("{} of {}", outcome.perturbed_failed, outcome.perturbed),
     );
+    if let Some(s) = smallest {
+        detail.push_str(&format!("\n{}", s.note()));
+    }
     detail.push_str(&format!(
         "\n{inputs} inputs differ{explained} (seed {}, {secs:.1}s){left_out}",
         outcome.seed
     ));
-    for m in outcome.mismatches.iter().skip(1).take(4) {
+    for m in outcome
+        .mismatches
+        .iter()
+        .skip(usize::from(smallest.is_none()))
+        .take(4)
+    {
         detail.push_str(&format!("\nalso: {}", show(m)));
+    }
+    if !original.is_empty() {
+        detail.push_str(&format!("\n{}", crate::fuzz::problem_text(&original)));
     }
     Check::new(name, false, detail)
         .with_claim(claim)
+        .with_claims(original.iter().map(|p| {
+            Claim::not_run(
+                "held-out-not-compared",
+                Against::Original,
+                p.scope,
+                p.reason.clone(),
+            )
+        }))
         .with_fix(Some(format!(
             "make the port compute what the original computes: it matches the recorded cases and \
              not these inputs, which are drawn again on every gate. Replay this draw with \

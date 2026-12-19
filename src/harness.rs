@@ -4847,6 +4847,30 @@ impl Rng {
     }
 }
 
+thread_local! {
+    static DEADLINE: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+pub(crate) struct Deadline(Option<std::time::Instant>);
+
+impl Deadline {
+    pub(crate) fn at(end: std::time::Instant) -> Self {
+        Self(DEADLINE.replace(Some(end)))
+    }
+
+    fn left() -> Option<std::time::Duration> {
+        DEADLINE
+            .get()
+            .map(|end| end.saturating_duration_since(std::time::Instant::now()))
+    }
+}
+
+impl Drop for Deadline {
+    fn drop(&mut self) {
+        DEADLINE.set(self.0);
+    }
+}
+
 /// How long one recorded case may run before the original is stopped on it:
 /// `RUST_ANYTHING_CASE_TIMEOUT` seconds, 10 by default.
 pub(crate) fn case_timeout() -> std::time::Duration {
@@ -4891,6 +4915,9 @@ pub(crate) fn record_cases(
     while start < cases.len() {
         if crate::mcp::cancelled() {
             bail!("{what} was stopped: the call was cancelled");
+        }
+        if Deadline::left().is_some_and(|left| left.is_zero()) {
+            bail!("{what} was stopped: no time left");
         }
         attempt += 1;
         let run_dir = if sandbox.is_some() {
@@ -4956,7 +4983,7 @@ pub(crate) fn record_cases(
             let expired = match current {
                 Some((_, since)) => since.elapsed() > timeout,
                 None => spawned_at.elapsed() > timeout.max(std::time::Duration::from_secs(30)),
-            };
+            } || Deadline::left().is_some_and(|left| left.is_zero());
             if expired {
                 crate::process::kill_group(child.id());
                 let _ = child.kill();
