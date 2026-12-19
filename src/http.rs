@@ -71,11 +71,7 @@ pub(crate) fn is_unknown_route_trap(args: &[String]) -> bool {
 /// parameter names in any letter case, the charset's value too, spaces around `;` and `=` and the
 /// order of the parameters ignored, a quoted value read as RFC 9110 reads it (a `;` inside quotes
 /// is part of the value, `\x` is `x`), and `charset=utf-8` on JSON the same as no charset (JSON is UTF-8).
-pub(crate) fn same_media_type(expected: &str, actual: &str) -> bool {
-    // Identical wire values are an exact match even if they contain duplicate parameters.
-    if expected == actual {
-        return true;
-    }
+pub(crate) fn same_media_type(expected: &str, actual: &str) -> Option<bool> {
     fn parse(value: &str) -> Option<(String, BTreeMap<String, String>)> {
         let mut parts = split_form_segments(value).into_iter();
         let essence = parts.next().unwrap_or_default().trim().to_ascii_lowercase();
@@ -101,7 +97,10 @@ pub(crate) fn same_media_type(expected: &str, actual: &str) -> bool {
         }
         Some((essence, params))
     }
-    matches!((parse(expected), parse(actual)), (Some(expected), Some(actual)) if expected == actual)
+    match (parse(expected), parse(actual)) {
+        (Some(expected), Some(actual)) => Some(expected == actual),
+        _ => None,
+    }
 }
 
 /// A parameter value as RFC 9110 reads it: a quoted string loses its quotes and each
@@ -3055,21 +3054,34 @@ pub(crate) fn replay(
                             let wild = e.contains("[..]")
                                 && !spec.literals.contains(&format!("header {key}"));
                             let same = if wild {
-                                app::line_matches(&e, &a)
+                                Some(app::line_matches(&e, &a))
                             } else if key == "content-type" {
                                 same_media_type(&e, &a)
                             } else {
-                                e == a
+                                Some(e == a)
                             };
-                            if !same {
-                                let literal = if wild {
-                                    e.split("[..]").next().unwrap_or_default()
-                                } else {
-                                    &e
-                                };
-                                let at = crate::mismatch::text_at("text", literal, &a);
-                                problems
-                                    .push(Problem::new(field, format!("- {e}\n+ {a}\n")).at(at));
+                            match same {
+                                Some(true) => {}
+                                Some(false) => {
+                                    let literal = if wild {
+                                        e.split("[..]").next().unwrap_or_default()
+                                    } else {
+                                        &e
+                                    };
+                                    let at = crate::mismatch::text_at("text", literal, &a);
+                                    problems.push(
+                                        Problem::new(field, format!("- {e}\n+ {a}\n")).at(at),
+                                    );
+                                }
+                                None => problems.push(
+                                    Problem::new(
+                                        field,
+                                        format!(
+                                            "invalid Content-Type: duplicate parameter names\n- {e}\n+ {a}\n"
+                                        ),
+                                    )
+                                    .at(crate::mismatch::At::new("duplicate parameter")),
+                                ),
                             }
                         }
                     }
@@ -3284,9 +3296,8 @@ mod tests {
 
     #[test]
     fn content_types_compare_as_media_types() {
-        let same = |e: &str, a: &str| same_media_type(e, a);
-        // Duplicate parameter names are rejected when normalization would be needed, but
-        // byte-identical values remain an exact replay match.
+        let same = |e: &str, a: &str| same_media_type(e, a) == Some(true);
+        // Duplicate parameter names are invalid even when both wire values are identical.
         assert!(!same(
             "text/plain; profile=first; profile=second",
             "text/plain; profile=second"
@@ -3299,10 +3310,17 @@ mod tests {
             "text/plain; profile=first; PROFILE=second",
             "text/plain; profile=first; profile=second"
         ));
-        assert!(same(
+        assert!(!same(
             "text/plain; profile=first; profile=second",
             "text/plain; profile=first; profile=second"
         ));
+        assert_eq!(
+            same_media_type(
+                "text/plain; profile=first; profile=second",
+                "text/plain; profile=first; profile=second"
+            ),
+            None
+        );
         assert!(same("application/json; charset=utf-8", "application/json"));
         assert!(same("application/json", "application/json;charset=UTF-8"));
         assert!(same("Text/HTML;Charset=UTF-8", "text/html; charset=utf-8"));
