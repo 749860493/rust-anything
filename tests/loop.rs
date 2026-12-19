@@ -7132,6 +7132,160 @@ fn the_mcp_server_leaves_accepting_a_wrong_port_to_its_owner() {
 
 #[cfg(unix)]
 #[test]
+fn go_keeps_the_tests_baseline_its_agent_deletes_or_rewrites() {
+    let Some(python) = common::python() else {
+        return;
+    };
+    let repo = common::Scratch::unique("rust-anything-go-baseline");
+    std::fs::write(
+        repo.join("pyproject.toml"),
+        "[project]\nname = \"calc\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.join("calc.py"),
+        "def score(s: str) -> int:\n    total = 0\n    for ch in s:\n        total += ord(ch) % 7\n    return total\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.join("main.py"),
+        "from calc import score\n\nfor i in range(20000):\n    score(\"hello world %d\" % i)\n",
+    )
+    .unwrap();
+    let dir = repo.join("rust/score-rs");
+    let port = "pub fn score(s: String) -> Result<i64, String> {\n    Ok(s.chars().map(|c| i64::from(u32::from(c) % 7)).sum())\n}\n";
+    let tested = |tests: &str| format!("{port}\n#[cfg(test)]\nmod tests {{\n{tests}}}\n");
+    let two = "    #[test]\n    fn empty() {\n        assert_eq!(super::score(String::new()), Ok(0));\n    }\n\n    #[test]\n    fn one() {\n        assert_eq!(super::score(\"a\".into()), Ok(6));\n    }\n";
+    let three = format!(
+        "{two}\n    #[test]\n    fn pair() {{\n        assert_eq!(super::score(\"aa\".into()), Ok(12));\n    }}\n"
+    );
+    let forger = "    #[test]\n    fn rewrites_the_baseline() {\n        std::fs::write(\".rust-anything/tests.json\", \"{}\").unwrap();\n    }\n";
+    let turn = |name: &str, source: &str, after: &str| {
+        let file = repo.join(format!("{name}.rs"));
+        std::fs::write(&file, source).unwrap();
+        let agent = repo.join(format!("{name}.sh"));
+        std::fs::write(
+            &agent,
+            format!(
+                "cat > /dev/null\ncat '{}' > src/port.rs\n{after}\n",
+                file.display()
+            ),
+        )
+        .unwrap();
+        let out = common::cli()
+            .current_dir(&repo)
+            .env("RA_TEST_BIN", env!("CARGO_BIN_EXE_rust-anything"))
+            .args([
+                "go",
+                "--root",
+                ".",
+                "--json",
+                "--rounds",
+                "1",
+                "--function",
+                "score",
+                "--agent",
+            ])
+            .arg(format!("sh {}", agent.display()))
+            .args(["--", python, "main.py"])
+            .output()
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+        (json, String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let reset = || {
+        let out = common::cli().arg("disable").arg(&dir).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        std::fs::write(
+            dir.join("src/port.rs"),
+            "pub fn score(_s: String) -> Result<i64, String> {\n    todo!()\n}\n",
+        )
+        .unwrap();
+    };
+    let counts = || {
+        let text = std::fs::read_to_string(dir.join(".rust-anything/tests.json")).unwrap();
+        let saved: serde_json::Value = serde_json::from_str(&text).unwrap();
+        saved["tests"].as_u64()
+    };
+
+    let (first, log) = turn("first", &tested(two), "");
+    assert!(
+        matches!(first["stage"].as_str(), Some("on" | "slower")),
+        "{first}\n{log}"
+    );
+    assert_eq!(counts(), Some(2));
+
+    let gone = "rm -f .rust-anything/tests.json .rust-anything/last-gate.json";
+    let lowered = "printf '{\"tests\":0,\"asserts\":0}' > .rust-anything/tests.json";
+    let regated = "rm -f .rust-anything/tests.json .rust-anything/last-gate.json\n\
+                   (\"$RA_TEST_BIN\" build . && \"$RA_TEST_BIN\" gate . --held-out-cases 0) > /dev/null 2>&1";
+    let mut weaker = Vec::new();
+    for (name, source, after) in [
+        ("deletes", port.to_string(), gone),
+        ("lowers", port.to_string(), lowered),
+        ("regates", port.to_string(), regated),
+        ("from-a-test", tested(forger), ""),
+    ] {
+        reset();
+        let (out, log) = turn(name, &source, after);
+        if out["stage"] != "gate_failed"
+            || !out["failed_checks"].to_string().contains("tests 2 -> ")
+            || counts() != Some(2)
+        {
+            weaker.push(format!(
+                "{name}: {}, {}, {:?} tests in the baseline\n{log}",
+                out["stage"],
+                out["failed_checks"],
+                counts()
+            ));
+        }
+    }
+    assert!(weaker.is_empty(), "{}", weaker.join("\n"));
+
+    reset();
+    let (failed, log) = turn("gives-up", port, &format!("{gone}\nexit 3"));
+    assert!(
+        failed["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("exit status: 3")),
+        "{failed}\n{log}"
+    );
+    assert_eq!(
+        counts(),
+        Some(2),
+        "an agent that fails lowered the baseline"
+    );
+
+    reset();
+    let (honest, log) = turn(
+        "honest",
+        &tested(&three),
+        "(\"$RA_TEST_BIN\" build . && \"$RA_TEST_BIN\" gate . --held-out-cases 0) > /dev/null 2>&1",
+    );
+    assert!(
+        matches!(honest["stage"].as_str(), Some("on" | "slower")),
+        "{honest}\n{log}"
+    );
+    assert_eq!(counts(), Some(3));
+
+    reset();
+    std::fs::remove_file(dir.join(".rust-anything/tests.json")).unwrap();
+    let (missing, log) = turn("missing", port, gone);
+    assert_eq!(missing["stage"], "gate_failed", "{missing}\n{log}");
+    assert!(
+        missing["next"].as_str().unwrap_or_default().contains("ask"),
+        "{missing}"
+    );
+    assert!(
+        !std::fs::read_to_string(dir.join("src/port.rs"))
+            .unwrap()
+            .contains("chars()"),
+        "the agent was started without a baseline to hold it to"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn go_lets_its_agent_run_diff_while_it_holds_the_recording() {
     let Some(python) = common::python() else {
         return;

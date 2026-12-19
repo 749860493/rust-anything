@@ -715,7 +715,7 @@ const MIN_DIGITS: usize = 5;
 /// Recorded values hard-coded in the port before `literals` fails.
 const LITERALS_FAIL: usize = 3;
 /// Where `gate` keeps the test counts of the last passing run.
-const TESTS_BASELINE: &str = ".rust-anything/tests.json";
+pub(crate) const TESTS_BASELINE: &str = ".rust-anything/tests.json";
 
 /// Rust source without comments, string literals emptied, with the literals it holds.
 #[derive(Default)]
@@ -2262,7 +2262,7 @@ fn write_baseline(
 /// gate passes" and saves the counts it finds then — so the tests removed since the stopped run
 /// are never reported, and the crate is left in the state the failure message tells a person to
 /// make by hand. The copy is renamed over `path` instead, as `state` writes `last-gate.json`.
-fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
+pub(crate) fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut name = path.file_name().unwrap_or_default().to_os_string();
@@ -2278,13 +2278,17 @@ fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
 /// Fails when tests or assertions were removed, tests ignored, or a test newly marked
 /// `#[should_panic]`, since the last passing gate: weakening the tests is not a way to pass.
 pub fn tests_check(crate_dir: &Path) -> Check {
+    tests_check_against(crate_dir, tests_baseline(crate_dir).as_ref())
+}
+
+pub(crate) fn tests_check_against(crate_dir: &Path, before: Option<&TestCounts>) -> Check {
     let now = test_counts(crate_dir);
     let counts = format!(
         "{}, {}",
         crate::report::count(now.tests, "test"),
         crate::report::count(now.asserts, "assertion")
     );
-    let Some(before) = tests_baseline(crate_dir) else {
+    let Some(before) = before else {
         return Check::not_run(
             "tests",
             "no baseline to compare with",
@@ -2718,7 +2722,7 @@ fn static_checks(
 /// Whether the last gate run in this folder passed, or failed on the missing baseline: a passing
 /// gate saved the baseline, so one missing now was deleted, not never made (a fresh clone has
 /// neither file). A gate that failed on it keeps saying so until it is restored or accepted.
-fn last_gate_passed_here(crate_dir: &Path) -> bool {
+pub(crate) fn last_gate_passed_here(crate_dir: &Path) -> bool {
     crate::state::load::<serde_json::Value>(crate_dir, crate::state::LAST_GATE).is_some_and(|g| {
         g["passed"] == true
             || g["failed"]
