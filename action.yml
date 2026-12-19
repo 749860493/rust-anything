@@ -76,7 +76,7 @@ runs:
           echo "::stop-commands::$resume"
           (
             unset GITHUB_ENV GITHUB_PATH GITHUB_OUTPUT GITHUB_STATE GITHUB_STEP_SUMMARY
-            rust-anything gate "$@" -- "$crate"
+            rust-anything gate "$@" -- "$crate" 2>&1
           ) || status=1
           printf '\n::%s::\n' "$resume"
           echo "::endgroup::"

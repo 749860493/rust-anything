@@ -451,13 +451,18 @@ fn obeyed(log: &str) -> Vec<&str> {
 #[test]
 fn what_a_port_prints_is_neither_a_workflow_command_nor_the_summary() {
     let cli = r#"printf '::error::planted\n::add-mask::a\n'
+echo '::error::planted on stderr' >&2
 echo forged >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 echo BASH_ENV=forged >> "${GITHUB_ENV:-/dev/null}"
 [ -z "$GITHUB_ENV$GITHUB_PATH$GITHUB_OUTPUT$GITHUB_STATE$GITHUB_STEP_SUMMARY" ] || echo LEAKED
 printf '::notice::no newline at the end'"#;
     let ran = run_gate_step("untrusted", cli, &[("CRATES", "rust/a")]);
     assert!(ran.passed, "{}", ran.log);
-    assert!(ran.log.contains("::error::planted"), "{}", ran.log);
+    assert!(
+        ran.log.contains("::error::planted on stderr"),
+        "{}",
+        ran.log
+    );
     assert_eq!(
         obeyed(&ran.log),
         ["::group::rust-anything gate rust/a", "::endgroup::"],
