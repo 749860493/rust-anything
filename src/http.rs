@@ -3308,8 +3308,15 @@ mod tests {
         ));
         assert!(!same(
             "text/plain; profile=first; PROFILE=second",
-            "text/plain; profile=first; profile=second"
+            "text/plain; profile=first; PROFILE=second"
         ));
+        assert_eq!(
+            same_media_type(
+                "text/plain; profile=first; PROFILE=second",
+                "text/plain; profile=first; PROFILE=second"
+            ),
+            None
+        );
         assert!(!same(
             "text/plain; profile=first; profile=second",
             "text/plain; profile=first; profile=second"
