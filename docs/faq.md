@@ -8,8 +8,17 @@ Questions people ask about rust-anything. Back to the [README](../README.md).
 records what the original does and checks the Rust against it. You or your agent write the Rust
 in `port.rs`; `diff` and `gate` decide when it is right.
 
-**Does it compare side effects, not just the output?** Stdout, stderr, the exit code, the files
-the app writes and HTTP responses always. Outgoing HTTP calls (webhooks, APIs), email and the
+**Does it compare side effects, not just the output?** It depends on what you record.
+
+For a single unit (`record`, `diff`, `gate`), no. These compare what each call returns, throws and,
+in most languages, prints. A port that skips a file write, a request or a child process still
+passes. In TypeScript, JavaScript and Python, `gate` lists the direct calls of that kind it finds in
+the ported functions (`side effects`) and names them in its answer, so you can check them yourself.
+It reads direct calls only: what another file or a package does is not seen. In the other nine
+languages nothing looks for them, and `gate` says so.
+
+For a whole app (`app record`, `app replay`), yes: stdout, stderr, the exit code, the files the app
+writes and HTTP responses always. Outgoing HTTP calls (webhooks, APIs), email and the
 database when you ask for them: `app record --effects http,smtp` runs local fakes and records what
 reached them per case, in order; `--db-reset` and `--db-dump` reset the database before each case
 and record its state after. Replay compares those too, so a rewrite that returns the same JSON but
