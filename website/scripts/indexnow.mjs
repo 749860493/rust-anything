@@ -6,6 +6,8 @@ const KEY = '5eee689eddaed67a974d765e1249cb21'
 
 async function submit(urls) {
   if (!urls.length) return console.log('indexnow: no pages to submit')
+  const key = await fetch(`https://${HOST}/${KEY}.txt`)
+  if (!key.ok || (await key.text()).trim() !== KEY) throw new Error('the key file is not live yet')
   const response = await fetch('https://api.indexnow.org/indexnow', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json; charset=utf-8' },
