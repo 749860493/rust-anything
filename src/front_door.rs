@@ -952,7 +952,7 @@ pub(crate) fn cargo_build(app_dir: &Path, target_dir: Option<&Path>) -> Result<P
     })
 }
 
-pub(crate) fn release_build(app_dir: &Path) -> Result<PathBuf> {
+pub(crate) fn release_build(app_dir: &Path, binary: &str) -> Result<PathBuf> {
     let target = app_dir.join("target");
     Place::app(app_dir, &target).build(built_from::RELEASE, || {
         let mut cmd = Command::new("cargo");
@@ -961,6 +961,8 @@ pub(crate) fn release_build(app_dir: &Path) -> Result<PathBuf> {
             "--release",
             "--locked",
             "--message-format=json-render-diagnostics",
+            "--bin",
+            binary,
             "--manifest-path",
         ])
         .arg(app_dir.join("Cargo.toml"))

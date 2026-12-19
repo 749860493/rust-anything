@@ -487,7 +487,9 @@ impl Place {
             forgotten_at,
             artifacts,
         };
-        self.save(&builds)?;
+        if self.target.is_dir() {
+            self.save(&builds)?;
+        }
         Ok(builds)
     }
 

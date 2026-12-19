@@ -358,6 +358,20 @@ fn a_moved_build_folder_does_not_keep_a_stale_library() {
     expect("diff", 1);
 }
 
+const SLOWER: &str = "#![allow(long_running_const_eval)]
+const N: u64 = {
+    let mut n = 0;
+    while n < 20_000_000 {
+        n += 1;
+    }
+    n
+};
+
+fn main() {
+    println!(\"{N}\");
+}
+";
+
 struct App {
     _scratch: common::Scratch,
     repo: PathBuf,
@@ -470,6 +484,10 @@ fn a_front_door_built_before_an_old_dated_port_is_compiled_again() {
     let exe = app.file(&format!("debug/{name}{}", std::env::consts::EXE_SUFFIX));
     let built = || exe.metadata().unwrap().modified().unwrap();
     let first = built();
+    assert!(
+        app.file("CACHEDIR.TAG").is_file(),
+        "cargo marks the target folder as a cache only when it makes the folder itself"
+    );
     app.run(&["app", "drift", "."], 0);
     assert_eq!(built(), first, "an unchanged app is not compiled again");
 
@@ -498,6 +516,9 @@ fn package_ships_only_a_binary_of_the_current_sources() {
         std::fs::write(&release, stand_in).unwrap();
         std::fs::set_permissions(&release, std::fs::Permissions::from_mode(0o755)).unwrap();
     };
+    let slower = app.repo.join("rust/app/src/bin/slower.rs");
+    std::fs::create_dir_all(slower.parent().unwrap()).unwrap();
+    std::fs::write(&slower, SLOWER).unwrap();
     let package = ["package", "rust/app", "-o", "out"];
     put();
     let said = app.run(&["package", "rust/app", "-o", "out", "--dry-run"], 0);

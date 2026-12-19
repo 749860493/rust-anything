@@ -221,7 +221,7 @@ pub(super) fn package(app: &Path, opts: &Options) -> Result<Outcome> {
                         built.display()
                     ));
                 } else {
-                    let made = crate::front_door::release_build(app)?;
+                    let made = crate::front_door::release_build(app, &binary)?;
                     ensure!(
                         made.canonicalize()? == built.canonicalize()?,
                         "cargo built {}, and this package ships {}: remove `build.target` from the Cargo configuration",
