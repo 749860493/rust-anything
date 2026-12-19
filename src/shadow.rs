@@ -17,6 +17,23 @@ use crate::harness::CODEC_JS;
 pub struct ShadowOutcome {
     pub path: PathBuf,
     pub exports: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+}
+
+fn switched_on(crate_dir: &Path, manifest: &Manifest) -> Vec<String> {
+    if !crate::enable::is_supported(manifest)
+        || !crate::enable::is_enabled(crate_dir).unwrap_or(false)
+    {
+        return Vec::new();
+    }
+    vec![format!(
+        "{} is switched on, so the original's file already runs the Rust port. The shadow does not \
+         compare calls to a switched function, and an original that calls one reaches Rust too. Run \
+         `rust-anything disable {}` first to compare with the original.",
+        manifest.crate_name,
+        crate::app::cli_path(crate_dir)
+    )]
 }
 
 pub(crate) fn manual_switch_advice(crate_dir: &Path, manifest: &Manifest) -> Option<String> {
@@ -261,6 +278,7 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
         return Ok(ShadowOutcome {
             path: first.context("no class to shadow")?,
             exports: manifest.exports.iter().map(|f| f.name.clone()).collect(),
+            notes: Vec::new(),
         });
     }
     if let Some(advice) = unsupported_shadow_advice(&crate_dir, &manifest) {
@@ -297,6 +315,7 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
         return Ok(ShadowOutcome {
             path,
             exports: manifest.exports.iter().map(|f| f.name.clone()).collect(),
+            notes: Vec::new(),
         });
     }
     if manifest.language == crate::lang::Lang::Go {
@@ -329,6 +348,7 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
         return Ok(ShadowOutcome {
             path,
             exports: manifest.exports.iter().map(|f| f.name.clone()).collect(),
+            notes: Vec::new(),
         });
     }
     let mut files: Vec<&str> = manifest
@@ -403,7 +423,17 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
          \x20   console.warn('[rust-anything] Rust module not loaded, running the original only:', (error as Error).message)\n\
          \x20 }}\n\
          }}\n\
-         const shadowStats = {{ calls: 0, mismatches: 0 }}\n\
+         const shadowStats: {{ calls: number, mismatches: number, alreadyRust?: number }} = {{ calls: 0, mismatches: 0 }}\n\
+         const alreadyRust = new Set<string>()\n\
+         function sameFunction(name: string, legacy: unknown): boolean {{\n\
+         \x20 if (legacy !== native[name]) return false\n\
+         \x20 shadowStats.alreadyRust = (shadowStats.alreadyRust ?? 0) + 1\n\
+         \x20 if (!alreadyRust.has(name)) {{\n\
+         \x20   alreadyRust.add(name)\n\
+         \x20   console.warn(`[rust-anything] not comparing ${{name}}: ${{{crate_name}}} is switched on, so the original's file already runs the Rust port. Run \\`rust-anything disable\\` on that crate to compare again.`)\n\
+         \x20 }}\n\
+         \x20 return true\n\
+         }}\n\
          // Which calls are compared: a share of them (`--sample`), until a day (`--until`), never the\n\
          // exports with side effects (`--side-effects`), which the original runs alone.\n\
          const mirror = {{ sample: {sample}, until: {until} as number | null, sideEffects: new Set<string>({side_effects}) }}\n\
@@ -574,7 +604,7 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
          function call(name: string, legacy: any, args: unknown[]): any {{\n\
          \x20 if (mode === 'old' || !native) return legacy(...args)\n\
          \x20 if (mode === 'new') return native[name](...args)\n\
-         \x20 if (!compares(name)) return legacy(...args)\n\
+         \x20 if (sameFunction(name, legacy) || !compares(name)) return legacy(...args)\n\
          \x20 if (effectful.has(name)) return callEffectful(name, legacy, args)\n\
          \x20 // The original's result is always what callers get; it runs first and may throw, and then\n\
          \x20 // Rust has to fail the same way (the message is compared), which is where a port that\n\
@@ -606,6 +636,7 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
          \x20 {shadow_helper}.onMismatch(handler)\n\
          }}\n",
         native = relative(&dir, &crate_dir.join("index.cjs")),
+        crate_name = serde_json::to_string(&manifest.crate_name)?,
         effectful = serde_json::to_string(
             &manifest
                 .exports
@@ -737,6 +768,7 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
             .map(|f| f.name.clone())
             .chain(manifest.classes.iter().map(|c| format!("class {}", c.name)))
             .collect(),
+        notes: switched_on(&crate_dir, &manifest),
     })
 }
 
@@ -950,6 +982,12 @@ fn shadow_python(
          # Which calls are compared: a share of them (`--sample`), until a day (`--until`), never the\n\
          # exports with side effects (`--side-effects`), which the original runs alone.\n\
          _SAMPLE = {sample}\n_UNTIL = {until}\n_SIDE_EFFECTS = {side_effects}\n\n\
+         _ALREADY_RUST = set()\n\n\n\
+         def _same_function(name, legacy):\n    if legacy is not getattr(_native, name, None):\n        return False\n    stats[\"already_rust\"] = stats.get(\"already_rust\", 0) + 1\n\
+         \x20   if name not in _ALREADY_RUST:\n        _ALREADY_RUST.add(name)\n        try:\n\
+         \x20           print(f\"[rust-anything] not comparing {{name}}: {crate_name} is switched on, so the original's file already runs the Rust port. Run `rust-anything disable` on that crate to compare again.\", file=sys.stderr)\n\
+         \x20       except Exception:  # noqa: BLE001\n            pass\n\
+         \x20   return True\n\n\n\
          # The comparison `diff` and `gate` make, with the settings saved by `record`: floats within\n\
          # _TOLERANCE, keys in any order with _SORT, and an error agreeing by its type, its message\n\
          # compared too with _MESSAGES.\n\
@@ -992,7 +1030,7 @@ fn shadow_python(
          \x20       if not _agrees(want, got):\n            stats[\"mismatches\"] += 1\n            if before is not None:\n                _journal(name, before[0], before[1], want, got)\n            _report(_entry(name, list(args), _snapshot(kwargs), want, got))\n\
          \x20   if raised is not None:\n        raise raised\n    return expected\n\n\n\
          def _call(module, name, args, kwargs):\n    legacy = getattr(_legacy[module], name)\n    if _native is None:\n        return legacy(*args, **kwargs)\n\
-         \x20   if _MODE == \"new\":\n        return getattr(_native, name)(*args, **kwargs)\n    if not _compares(name):\n        return legacy(*args, **kwargs)\n    if name in _EFFECTFUL:\n        return _call_effectful(module, name, args, kwargs)\n    snapshot = _snapshot(kwargs)\n    try:\n        expected = legacy(*args, **kwargs)\n\
+         \x20   if _MODE == \"new\":\n        return getattr(_native, name)(*args, **kwargs)\n    if _same_function(name, legacy) or not _compares(name):\n        return legacy(*args, **kwargs)\n    if name in _EFFECTFUL:\n        return _call_effectful(module, name, args, kwargs)\n    snapshot = _snapshot(kwargs)\n    try:\n        expected = legacy(*args, **kwargs)\n\
          \x20   except (KeyboardInterrupt, SystemExit):\n        raise\n    except BaseException as e:  # noqa: BLE001\n\
          \x20       # The original raised: callers get that, and Rust has to raise the same.\n\
          \x20       _check(name, list(args), snapshot, None, lambda: getattr(_native, name)(*args, **kwargs), e)\n        raise\n\
@@ -1028,6 +1066,7 @@ fn shadow_python(
         },
         messages = if manifest.messages { "True" } else { "False" },
         lib = manifest.lib_name(),
+        crate_name = manifest.crate_name,
         driver_helpers = py_helpers(),
     );
     for f in &manifest.exports {
@@ -1083,6 +1122,7 @@ fn shadow_python(
             .map(|f| f.name.clone())
             .chain(manifest.classes.iter().map(|c| format!("class {}", c.name)))
             .collect(),
+        notes: switched_on(crate_dir, manifest),
     })
 }
 
@@ -1204,6 +1244,7 @@ fn shadow_c(crate_dir: &Path, manifest: &Manifest, out: Option<&Path>) -> Result
     Ok(ShadowOutcome {
         path,
         exports: manifest.exports.iter().map(|f| f.name.clone()).collect(),
+        notes: Vec::new(),
     })
 }
 

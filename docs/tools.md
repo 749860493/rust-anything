@@ -188,7 +188,7 @@ May overwrite files, runs the original's code or commands.
 
 Tool `enable` · CLI `rust-anything enable`
 
-Switch a ported TS/JS, Python or PowerShell unit on: one marked block in each original source file rebinds the unit's functions to the built Rust module, for every caller, with no import changed. `RUST_ANYTHING_MODE=old` or `RUST_ANYTHING_UNIT_<NAME>=original` runs the original for one run. Refuses while recorded cases differ unless `force`, `partial`, or `only` names functions that match, and, as `gate` does, while the recording is stale, edited, empty or missing cases for an export, or the port runs the original or holds recorded values; `force` goes past those too and says so in the result `notes` and the audit log.
+Switch a ported TS/JS, Python or PowerShell unit on: one marked block in each original source file rebinds the unit's functions to the built Rust module, for every caller, with no import changed. `RUST_ANYTHING_MODE=old` or `RUST_ANYTHING_UNIT_<NAME>=original` runs the original for one run. Refuses while recorded cases differ unless `force`, `partial`, or `only` names functions that match, and, as `gate` does, while the recording is stale, edited, empty or missing cases for an export, or the port runs the original or holds recorded values; also when the last `gate` of this port failed on `behavior`, `batch`, `canary` or `held-out` (a note with `only` or `partial`). `force` goes past those too and says so in the result `notes` and the audit log. While the unit is on, edits to the original functions have no effect.
 
 May overwrite files, runs cargo and the built module.
 
@@ -203,7 +203,7 @@ May overwrite files, runs cargo and the built module.
 
 Tool `disable` · CLI `rust-anything disable`
 
-Switch a unit off: removes exactly the lines enable added, leaving the source files byte for byte as they were.
+Switch a unit off: removes exactly the lines enable added, leaving the source files byte for byte as they were. Refuses, without changing a file, when the block was edited or lost a marker line, and names the line.
 
 May overwrite files.
 
@@ -275,7 +275,7 @@ Runs the original's code or commands.
 
 Tool `shadow` · CLI `rust-anything shadow`
 
-Generate a drop-in shadow (a TS or Python module, Go package, Ruby file, Java classes or C file) that runs the original and the Rust port side by side and reports mismatches. TS, Python, Go and Ruby read RUST_ANYTHING_MODE=old|shadow|new at runtime; Java and Kotlin read the JVM property -Drust-anything.mode=old|shadow|new; a C shadow has no switch and always returns the original's result. RUST_ANYTHING_UNIT_<NAME>=original sends one unit to the original, in every shadow but C. TS/JS and Python shadows append each mismatching function call to the file RUST_ANYTHING_SHADOW_JOURNAL names, which fuzz's `journal` turns into cases; a class method or constructor mismatch is reported but not journaled.
+Generate a drop-in shadow (a TS or Python module, Go package, Ruby file, Java classes or C file) that runs the original and the Rust port side by side and reports mismatches. TS, Python, Go and Ruby read RUST_ANYTHING_MODE=old|shadow|new at runtime; Java and Kotlin read the JVM property -Drust-anything.mode=old|shadow|new; a C shadow has no switch and always returns the original's result. RUST_ANYTHING_UNIT_<NAME>=original sends one unit to the original, in every shadow but C. TS/JS and Python shadows append each mismatching function call to the file RUST_ANYTHING_SHADOW_JOURNAL names, which fuzz's `journal` turns into cases; a class method or constructor mismatch is reported but not journaled. While a TS/JS or Python unit is on (`enable`), its original runs Rust itself: those calls are not compared, and `notes` says so. `disable` it first.
 
 Runs gofmt for generated Go modules.
 
