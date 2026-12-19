@@ -1825,6 +1825,7 @@ mod tests {
                 ms: pct,
                 calls: None,
             }],
+            above: None,
             advice: "Hot, outside the analyzed units.".into(),
             portable: unit,
             js_only: None,
@@ -1848,6 +1849,7 @@ mod tests {
             child_pct: 0.0,
             child_processes: Vec::new(),
             source_maps: Vec::new(),
+            nesting: crate::profile::nesting::Nesting::unproven(Lang::Python),
         }
     }
 
