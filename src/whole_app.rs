@@ -133,6 +133,12 @@ fn output_type_is_exe(csproj: &str) -> bool {
         .is_ok_and(|re| re.is_match(csproj))
 }
 
+/// Whether a project file names the SDK `Microsoft.NET.Sdk.<name>`, and not a longer name that
+/// starts with it: `Microsoft.NET.Sdk.WebAssembly` builds for the browser.
+fn uses_sdk(csproj: &str, name: &str) -> bool {
+    Regex::new(&format!(r"Microsoft\.NET\.Sdk\.{name}\b")).is_ok_and(|re| re.is_match(csproj))
+}
+
 /// Entry points named by the manifests.
 fn manifest_entries(root: &Path, lang: Lang) -> Vec<EntryPoint> {
     let mut out = Vec::new();
@@ -250,7 +256,7 @@ fn manifest_entries(root: &Path, lang: Lang) -> Vec<EntryPoint> {
                 .unwrap_or(&project)
                 .trim_end_matches(".csproj")
                 .to_string();
-            if text.contains("Microsoft.NET.Sdk.Web") {
+            if uses_sdk(&text, "Web") {
                 out.push(EntryPoint {
                     kind: "server",
                     path: dir,
@@ -1322,6 +1328,24 @@ mod tests {
             ("<OutputTypeName>Exe</OutputTypeName>", false),
         ] {
             assert_eq!(output_type_is_exe(csproj), exe, "{csproj}");
+        }
+    }
+
+    #[test]
+    fn a_webassembly_project_is_not_a_server() {
+        let kinds = |project: &str| {
+            let dir = repo(&[("App.csproj", project)]);
+            let found = manifest_entries(&dir, Lang::Csharp);
+            std::fs::remove_dir_all(&dir).unwrap();
+            found.into_iter().map(|e| e.kind).collect::<Vec<_>>()
+        };
+        assert!(kinds(r#"<Project Sdk="Microsoft.NET.Sdk.WebAssembly"></Project>"#).is_empty());
+        for web in [
+            r#"<Project Sdk="Microsoft.NET.Sdk.Web"></Project>"#,
+            r#"<Project Sdk="Microsoft.NET.Sdk.Web/8.0.100"></Project>"#,
+            r#"<Project><Sdk Name="Microsoft.NET.Sdk.Web" /></Project>"#,
+        ] {
+            assert_eq!(kinds(web), ["server"], "{web}");
         }
     }
 }

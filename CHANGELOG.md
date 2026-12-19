@@ -5,6 +5,7 @@
 - Two `.csproj` files in one folder both count: the second one's dependencies were dropped.
 - A `>` inside an attribute of a `PackageReference` no longer hides the attributes after it.
 - `analyze --whole-app` reads an `<OutputType>` that has a `Condition`.
+- `analyze --whole-app` no longer calls a `Microsoft.NET.Sdk.WebAssembly` project a server.
 
 ## 6.3.0 (2026-12-18)
 
