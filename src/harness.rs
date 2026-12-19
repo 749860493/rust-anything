@@ -110,6 +110,8 @@ pub struct RecordOutcome {
     pub explored: Vec<crate::explore::Summary>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub explore_skipped: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub boundary: Option<crate::inputs::Boundary>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -1252,8 +1254,29 @@ pub fn record_exploring(
         decoded,
     } = generate_cases(opts, &manifest)?;
     check_original(opts.module, &manifest)?;
-    let graphs = crate::explore::run_original(opts, &manifest, explore, None)?;
     let mut cases = cases;
+    let mut known: std::collections::HashSet<String> = cases
+        .iter()
+        .map(|c| crate::fuzz::case_id_for_language(c, manifest.language))
+        .collect();
+    let crate::inputs::Added {
+        cases: added,
+        boundary,
+        ..
+    } = crate::inputs::added(&crate::inputs::Wanted {
+        opts,
+        manifest: &manifest,
+        port: None,
+        bases: &cases,
+        effects: false,
+        salt: 0,
+    })?;
+    cases.extend(
+        added
+            .into_iter()
+            .filter(|c| known.insert(crate::fuzz::case_id_for_language(c, manifest.language))),
+    );
+    let graphs = crate::explore::run_original(opts, &manifest, explore, None)?;
     for graph in &graphs {
         cases.extend(graph.scenarios());
     }
@@ -1356,6 +1379,10 @@ pub fn record_exploring(
     .flatten();
     outcome.explored = explored;
     outcome.nested = nested;
+    for line in boundary.lines() {
+        eprintln!("{line}");
+    }
+    outcome.boundary = Some(boundary);
     outcome.decoded = decoded;
     outcome.pinned = crate::pin::load(opts.crate_dir)?.filter(|_| crate::pin::supported(&manifest));
     outcome.generated = generated;
@@ -1609,6 +1636,7 @@ fn summarize(
         inapplicable: 0,
         explored: Vec::new(),
         explore_skipped: None,
+        boundary: None,
     })
 }
 
@@ -5800,7 +5828,7 @@ fn unknown_class(manifest: &Manifest, class: &str) -> String {
 }
 
 /// Integral float arguments of `number` parameters, as ints.
-fn intify(params: &[crate::ts::exports::Param], args: &mut Value) {
+pub(crate) fn intify(params: &[crate::ts::exports::Param], args: &mut Value) {
     let Some(items) = args.as_array_mut() else {
         return;
     };
@@ -5818,7 +5846,7 @@ fn intify(params: &[crate::ts::exports::Param], args: &mut Value) {
 
 /// Python keyword-only parameters (after `*`) are passed by name: they move from `args` into
 /// `kwargs`, and an omitted (`undefined`) one is left out.
-fn split_keyword_only(params: &[crate::ts::exports::Param], case: &mut Value) {
+pub(crate) fn split_keyword_only(params: &[crate::ts::exports::Param], case: &mut Value) {
     if !params.iter().any(|p| p.keyword_only) {
         return;
     }

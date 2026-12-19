@@ -73,6 +73,7 @@ pub mod harness_py;
 pub mod harness_ruby;
 pub mod harness_swift;
 pub mod http;
+pub mod inputs;
 #[cfg(test)]
 mod js_number;
 #[cfg(test)]

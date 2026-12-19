@@ -701,7 +701,9 @@ fn record_and_diff_catch_a_behavior_change() {
         sandbox: false,
     })
     .unwrap();
-    assert_eq!(recorded.cases - recorded.traps, 360);
+    let boundary = recorded.boundary.as_ref().unwrap().inputs;
+    assert!(boundary > 0);
+    assert!((360..=360 + boundary).contains(&(recorded.cases - recorded.traps)));
     assert!(recorded.traps > 0);
 
     let diff = |dir: &Path| {
