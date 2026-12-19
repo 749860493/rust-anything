@@ -257,6 +257,7 @@ fn keep_last(
     outcome: &mut DiffOutcome,
     port: String,
     replay_id: Option<String>,
+    verifier_id: Option<String>,
     custom: bool,
 ) {
     let stamp = crate::state::Stamp::of(port, "diff");
@@ -296,6 +297,7 @@ fn keep_last(
             saved["uses_default_receipt"] = preserved.into();
         } else if let Some(id) = replay_id {
             saved["replay_id"] = Value::String(id);
+            saved["verifier_id"] = verifier_id.into();
         }
         saved["mismatches"] = Value::Array(crate::mismatch::sampled(
             &outcome.mismatches,
@@ -1912,7 +1914,7 @@ pub(crate) fn ensure_built(crate_dir: &Path, manifest: &Manifest) -> Result<()> 
         }
         _ => {}
     }
-    Ok(())
+    crate::built_from::require_current(crate_dir, manifest)
 }
 
 /// The library `diff` loads, when it is older than the crate's sources: a forgotten `build`
@@ -1990,15 +1992,7 @@ pub(crate) fn check_freshness(crate_dir: &Path, built: &Path) -> Result<bool> {
     };
     let since_epoch = |t: std::time::SystemTime| t.duration_since(std::time::UNIX_EPOCH).ok();
     let whole_seconds = since_epoch(built_at).is_some_and(|d| d.subsec_nanos() == 0);
-    let mut sources = Vec::new();
-    let mut remaining = crate::gate::MAX_LITERAL_INCLUDES;
-    crate_sources(
-        crate_dir,
-        &mut std::collections::BTreeSet::new(),
-        &mut sources,
-        &mut remaining,
-    )?;
-    for source in sources {
+    for source in build_inputs(crate_dir)? {
         let changed = match std::fs::metadata(&source) {
             Ok(meta) => meta.modified()?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
@@ -2013,6 +2007,18 @@ pub(crate) fn check_freshness(crate_dir: &Path, built: &Path) -> Result<bool> {
         }
     }
     Ok(false)
+}
+
+pub(crate) fn build_inputs(crate_dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut sources = Vec::new();
+    let mut remaining = crate::gate::MAX_LITERAL_INCLUDES;
+    crate_sources(
+        crate_dir,
+        &mut std::collections::BTreeSet::new(),
+        &mut sources,
+        &mut remaining,
+    )?;
+    Ok(sources)
 }
 
 /// The files a crate is built from: its manifest, lockfile, build script and sources, then those
@@ -2099,7 +2105,8 @@ pub fn build(crate_dir: &Path) -> Result<PathBuf> {
     // the crate-local target directory against the caller's cwd, even outside the CLI.
     let crate_dir = std::path::absolute(crate_dir)?;
     let _lock = crate::fuzz::RecordingLock::take(&crate_dir)?;
-    build_unit(&crate_dir)
+    let manifest = Manifest::load(&crate_dir)?;
+    crate::built_from::build(&crate_dir, &manifest, || build_unit(&crate_dir))
         .map_err(|err| explain_linker(err, crate::doctor::missing_command("cc").as_deref()))
 }
 
@@ -3152,6 +3159,9 @@ pub(crate) fn diff_reviewed(opts: &DiffOptions, entries: &[Value]) -> Result<Dif
     } else {
         None
     };
+    let verifier_id = replay_id
+        .as_ref()
+        .and_then(|_| crate::verifier::id(opts.crate_dir));
     let (exact, recording) = replay(opts)?;
     let mut outcome = located(settle_replay(
         opts,
@@ -3186,7 +3196,14 @@ pub(crate) fn diff_reviewed(opts: &DiffOptions, entries: &[Value]) -> Result<Dif
         }
         let replay_id =
             replay_id.filter(|id| crate::state::replay_id(opts.crate_dir).as_ref() == Some(id));
-        keep_last(opts.crate_dir, &mut outcome, port, replay_id, custom);
+        keep_last(
+            opts.crate_dir,
+            &mut outcome,
+            port,
+            replay_id,
+            verifier_id,
+            custom,
+        );
     }
     Ok(outcome)
 }
@@ -3291,7 +3308,7 @@ pub fn diff_android(
         "no recorded cases to compare; run `rust-anything record` first"
     );
     if opts.module.is_none() {
-        keep_last(opts.crate_dir, &mut outcome, port, None, true);
+        keep_last(opts.crate_dir, &mut outcome, port, None, None, true);
     }
     // After `keep_last`, which picks its examples from all of them.
     outcome.mismatches.truncate(SHOWN_MISMATCHES);
@@ -3506,6 +3523,9 @@ fn check_replayable(opts: &DiffOptions, manifest: &Manifest) -> Result<()> {
             built.display(),
             crate::app::cli_path(opts.crate_dir)
         );
+    }
+    if opts.module.is_none() {
+        crate::built_from::require_current(opts.crate_dir, manifest)?;
     }
     Ok(())
 }
@@ -7654,7 +7674,7 @@ name = \"x\"
         let checked = crate::state::port_version(&dir);
         std::fs::write(dir.join("src/port.rs"), "pub fn f() { todo!() }\n").unwrap();
         let mut outcome = super::DiffOutcome::default();
-        super::keep_last(&dir, &mut outcome, checked.clone(), None, false);
+        super::keep_last(&dir, &mut outcome, checked.clone(), None, None, false);
         let saved: serde_json::Value = crate::state::load(&dir, crate::state::LAST_DIFF).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(saved["port"], serde_json::json!(checked));
@@ -7686,7 +7706,7 @@ name = \"x\"
             ..Default::default()
         };
         crate::mismatch::annotate(&mut outcome);
-        super::keep_last(&dir, &mut outcome, "p".into(), None, false);
+        super::keep_last(&dir, &mut outcome, "p".into(), None, None, false);
         let saved: serde_json::Value = crate::state::load(&dir, crate::state::LAST_DIFF).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         let kept = |f: &str| {

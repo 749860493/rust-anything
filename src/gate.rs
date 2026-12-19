@@ -2544,7 +2544,7 @@ pub fn gate_with(
         .and_then(|path| path.try_exists().map_err(Into::into))
         .unwrap_or(true);
     let before = crate::state::gate_source_id(crate_dir, had_lockfile).ok();
-    let stamp = crate::state::Stamp::new(crate_dir, "gate");
+    let stamp = crate::state::Stamp::receipt(crate_dir, "gate");
     let mut outcome = run(crate_dir, node_args, opts)?;
     let repo = crate::rules::repo_of(crate_dir);
     for c in &mut outcome.checks {
@@ -3155,6 +3155,7 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
     let (guard, opts) = crate::guard::check(crate_dir, opts, &mut notes);
     let opts = &opts;
     let target = crate::cache::target_for(crate_dir)?.dir;
+    crate::built_from::before_gate(crate_dir)?;
     let pyo3_python = crate::harness_py::pyo3_python(manifest.kind)?;
     let mut checks = crate::batch_check::without_generated_test(crate_dir, || {
         rust_checks_with_python(crate_dir, &target, pyo3_python.as_deref())
@@ -4367,6 +4368,7 @@ fn gated_crate(dir: &Path) -> Option<String> {
     if last["passed"] != serde_json::Value::Bool(true)
         || stamp["port"].as_str()? != crate::state::port_version(dir)
         || last["gate_input_id"].as_str()? != crate::state::gate_source_id(dir, true).ok()?
+        || !crate::state::same_verifier(dir, &last)
     {
         return None;
     }
@@ -8545,6 +8547,7 @@ mod guard_tests {
             &serde_json::json!({
                 "stamp": {"schema": "gate", "at": "2026-12-07T10:00:00Z", "port": crate::state::port_version(&lib)},
                 "gate_input_id": crate::state::gate_source_id(&lib, true).unwrap(),
+                "verifier_id": crate::verifier::id(&lib).unwrap(),
                 "passed": true,
                 "behavior": {"matched": 200, "total": 200},
             }),
@@ -8622,7 +8625,7 @@ mod guard_tests {
         std::fs::write(lib.join("Cargo.lock"), "version = 3\n").unwrap();
         let outcome = GateOutcome {
             gate_input_id: stable_gate_inputs(&lib, false, Some(before.clone())),
-            stamp: crate::state::Stamp::new(&lib, "gate"),
+            stamp: crate::state::Stamp::receipt(&lib, "gate"),
             passed: true,
             behavior: Some(crate::audit::Count {
                 matched: 200,
@@ -8656,7 +8659,14 @@ mod guard_tests {
         incomplete.as_object_mut().unwrap().remove("gate_input_id");
         crate::state::save(&lib, crate::state::LAST_GATE, &incomplete);
         assert!(gated_crate(&lib).is_none());
+        for made_by in [serde_json::Value::Null, "another release".into()] {
+            let mut other = saved.clone();
+            other["verifier_id"] = made_by;
+            crate::state::save(&lib, crate::state::LAST_GATE, &other);
+            assert!(gated_crate(&lib).is_none());
+        }
         crate::state::save(&lib, crate::state::LAST_GATE, &outcome);
+        assert!(gated_crate(&lib).is_some());
         std::fs::write(&included, "changed").unwrap();
         assert_eq!(crate::state::port_version(&lib), outcome.stamp.port);
         assert!(stable_gate_inputs(&lib, false, Some(before)).is_none());

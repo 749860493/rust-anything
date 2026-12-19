@@ -1787,7 +1787,9 @@ fn error_code(e: &anyhow::Error) -> &'static str {
             }))
     {
         "not_recorded"
-    } else if text.contains("is older than the crate's sources") {
+    } else if text.contains("is older than the crate's sources")
+        || text.contains("would not test the current port")
+    {
         "stale_build"
     } else if text.starts_with("no kept result") || text.starts_with("the kept result") {
         "result_not_kept"

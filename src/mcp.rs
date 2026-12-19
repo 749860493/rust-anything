@@ -694,7 +694,10 @@ const FAILURES: &[FailureKind] = &[
     FailureKind {
         code: "stale_build",
         retryable: false,
-        matches: |t| t.contains("is older than the crate's sources"),
+        matches: |t| {
+            t.contains("is older than the crate's sources")
+                || t.contains("would not test the current port")
+        },
         next: Some("rust-anything build {path}"),
         next_for_repo: None,
     },

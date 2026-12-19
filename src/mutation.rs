@@ -183,6 +183,7 @@ fn build(dir: &Path, target: &Path, lib: &str) -> Result<bool> {
         "Cargo did not compile the trial's src/port.rs"
     );
     harness::install_dated(&built, &dir.join(format!("{lib}.node")), dir, started)?;
+    crate::built_from::record(dir)?;
     Ok(true)
 }
 
