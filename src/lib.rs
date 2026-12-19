@@ -49,6 +49,7 @@ pub mod doctor;
 pub mod drift;
 pub mod effects;
 pub mod enable;
+pub mod equiv;
 pub mod error_paths;
 pub mod evidence;
 pub mod explore;

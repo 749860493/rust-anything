@@ -806,10 +806,15 @@ fn diagnose(
 }
 
 /// Save only completed experiments. Setup failures cannot establish detection.
-pub fn mutate(dir: &Path, limit: usize, variants: &[PathBuf]) -> Result<mutation::Report> {
+pub fn mutate(
+    dir: &Path,
+    limit: usize,
+    variants: &[PathBuf],
+    hunt: bool,
+) -> Result<mutation::Report> {
     let dir = dir.canonicalize()?;
     let previous = receipt_id(&dir);
-    let report = mutation::run(&dir, limit, variants)?;
+    let report = mutation::run(&dir, limit, variants, hunt)?;
     publish_mutation(&dir, previous.as_deref(), report)
 }
 
@@ -1001,6 +1006,8 @@ mod tests {
             invalid: 0,
             inconclusive: 0,
             passed: true,
+            hunt_inputs: None,
+            keep: None,
             saved: false,
             mutants: vec![mutation::Mutant {
                 label: "trial".into(),
@@ -1008,6 +1015,7 @@ mod tests {
                 status: mutation::Status::Detected,
                 detail: String::new(),
                 mismatches: 1,
+                hunt: None,
             }],
         };
         let first = make();

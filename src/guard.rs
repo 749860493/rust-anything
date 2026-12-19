@@ -883,14 +883,14 @@ fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
     Ok(out.stdout)
 }
 
-fn git_line(dir: &Path, args: &[&str]) -> Result<String> {
+pub(crate) fn git_line(dir: &Path, args: &[&str]) -> Result<String> {
     let out = String::from_utf8(git(dir, args)?).context("git printed a name that is not UTF-8")?;
     Ok(out.trim_end_matches(['\n', '\r']).to_string())
 }
 
-type Blob = (String, Option<Vec<u8>>);
+pub(crate) type Blob = (String, Option<Vec<u8>>);
 
-fn blobs(repo: &Path, commit: &str, paths: &[String]) -> Result<Vec<Blob>> {
+pub(crate) fn blobs(repo: &Path, commit: &str, paths: &[String]) -> Result<Vec<Blob>> {
     ensure!(
         !paths.iter().any(|p| p.contains('\n')),
         "a file name with a line break cannot be read from a commit"
@@ -964,7 +964,7 @@ fn under(prefix: &str, name: &str) -> String {
     }
 }
 
-fn tree(repo: &Path, commit: &str, prefix: &str) -> Result<Vec<String>> {
+pub(crate) fn tree(repo: &Path, commit: &str, prefix: &str) -> Result<Vec<String>> {
     let mut args = vec!["ls-tree", "-r", "-z", "--name-only", "--full-tree", commit];
     let folder = format!("{prefix}/");
     if !prefix.is_empty() {
