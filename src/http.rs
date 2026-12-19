@@ -86,8 +86,7 @@ pub(crate) fn same_media_type(expected: &str, actual: &str) -> Option<bool> {
             } else {
                 val
             };
-            // Parameter names are case-insensitive. A duplicate makes the media type
-            // ambiguous, so do not normalize it by silently keeping the last value.
+            // A repeated name makes the media type ambiguous, so it is not read as the last value.
             if params.insert(name, val).is_some() {
                 return None;
             }
@@ -97,6 +96,9 @@ pub(crate) fn same_media_type(expected: &str, actual: &str) -> Option<bool> {
             params.remove("charset");
         }
         Some((essence, params))
+    }
+    if expected == actual {
+        return Some(true);
     }
     match (parse(expected), parse(actual)) {
         (Some(expected), Some(actual)) => Some(expected == actual),
@@ -3534,7 +3536,14 @@ mod tests {
     #[test]
     fn content_types_compare_as_media_types() {
         let same = |e: &str, a: &str| same_media_type(e, a) == Some(true);
-        // Duplicate parameter names are invalid even when both wire values are identical.
+        // A repeated parameter name is ambiguous: only the same bytes match it.
+        assert_eq!(
+            same_media_type(
+                "text/plain; profile=first; profile=second",
+                "text/plain; profile=second"
+            ),
+            None
+        );
         assert!(!same(
             "text/plain; profile=first; profile=second",
             "text/plain; profile=second"
@@ -3543,28 +3552,14 @@ mod tests {
             "text/plain; profile=same; profile=same",
             "text/plain; profile=same"
         ));
-        assert!(!same(
+        assert!(same(
             "text/plain; profile=first; PROFILE=second",
             "text/plain; profile=first; PROFILE=second"
         ));
-        assert_eq!(
-            same_media_type(
-                "text/plain; profile=first; PROFILE=second",
-                "text/plain; profile=first; PROFILE=second"
-            ),
-            None
-        );
-        assert!(!same(
+        assert!(same(
             "text/plain; profile=first; profile=second",
             "text/plain; profile=first; profile=second"
         ));
-        assert_eq!(
-            same_media_type(
-                "text/plain; profile=first; profile=second",
-                "text/plain; profile=first; profile=second"
-            ),
-            None
-        );
         assert!(same("application/json; charset=utf-8", "application/json"));
         assert!(same("application/json", "application/json;charset=UTF-8"));
         assert!(same("Text/HTML;Charset=UTF-8", "text/html; charset=utf-8"));
