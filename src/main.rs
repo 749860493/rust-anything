@@ -848,7 +848,12 @@ enum Cmd {
         command: Box<AppCmd>,
     },
     /// Serve every step as MCP tools over stdio.
-    Mcp,
+    Mcp {
+        /// Let the tools take `force` and the `accept_*` arguments, which go past a check. Without
+        /// it they are refused and the agent is told to ask you.
+        #[arg(long)]
+        allow_loosening: bool,
+    },
     /// Register rust-anything with your coding agents (Claude Code, Codex, Cursor, Gemini CLI,
     /// OpenCode): the MCP server and, where the agent reads skills, the workflow skill. Keeps your
     /// other settings; run it again any time.
@@ -3512,7 +3517,7 @@ fn run() -> Result<ExitCode> {
             }
         }
         Cmd::App { command } => return run_app(*command),
-        Cmd::Mcp => mcp::serve()?,
+        Cmd::Mcp { allow_loosening } => mcp::serve(allow_loosening)?,
         Cmd::Docs(command) => return explain::run(command),
         Cmd::Setup {
             agents,

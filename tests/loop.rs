@@ -6991,6 +6991,145 @@ fn gate_catches_hard_coded_results_edited_recordings_and_removed_tests() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn the_mcp_server_leaves_accepting_a_wrong_port_to_its_owner() {
+    if !common::have("node") {
+        return;
+    }
+    let repo = common::Scratch::unique("rust-anything-mcp-owner");
+    let unit = repo.join("unit.ts");
+    std::fs::write(
+        repo.join("package.json"),
+        r#"{"name":"twice","private":true,"type":"module"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &unit,
+        "export function twice(n: number): number {\n  return n * 2\n}\n",
+    )
+    .unwrap();
+    let dir = repo.join("rust/twice-rs");
+    bridge::bridge(&bridge::Options {
+        root: &repo,
+        unit: "unit.ts",
+        kind: Some(Kind::Napi),
+        out: Some(dir.clone()),
+        name: Some("twice-rs".into()),
+        force: false,
+        keep: Vec::new(),
+        lang: None,
+        batch: Vec::new(),
+        as_json: Vec::new(),
+        allocator: Default::default(),
+    })
+    .unwrap();
+    let port = dir.join("src/port.rs");
+    std::fs::write(
+        &port,
+        "pub fn twice(n: f64) -> Result<f64, String> {\n    Ok(n * 2.0)\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.join("more.jsonl"),
+        "{\"fn\":\"twice\",\"args\":[41]}\n",
+    )
+    .unwrap();
+    let recorded = common::cli()
+        .arg("record")
+        .arg(&dir)
+        .args(["--count", "12", "--inputs"])
+        .arg(repo.join("more.jsonl"))
+        .output()
+        .unwrap();
+    assert!(recorded.status.success(), "{recorded:?}");
+    let ask = |server: &[&str], tool: &str, arguments: serde_json::Value| {
+        use std::io::Write as _;
+        let mut child = common::cli()
+            .arg("mcp")
+            .args(server)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let call = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": tool, "arguments": arguments },
+        });
+        writeln!(child.stdin.take().unwrap(), "{call}").unwrap();
+        let out = child.wait_with_output().unwrap();
+        let reply: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        reply["result"]["structuredContent"].clone()
+    };
+    let gate = |server: &[&str], extra: serde_json::Value| {
+        let mut arguments = serde_json::json!({ "crate": &dir, "held_out_cases": 0 });
+        arguments
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        ask(server, "gate", arguments)
+    };
+
+    let honest = gate(&[], serde_json::json!({}));
+    assert_eq!(honest["passed"], true, "{honest}");
+    assert_eq!(honest["verdict"], "pass", "{honest}");
+    assert!(
+        honest["say"]
+            .as_str()
+            .unwrap()
+            .starts_with("Matches the original on everything tried."),
+        "{honest}"
+    );
+
+    std::fs::write(
+        &port,
+        "pub fn twice(n: f64) -> Result<f64, String> {\n    Ok(if n == 41.0 { 5.0 } else { n * 2.0 })\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join(rust_anything::recording::KNOWN_DIFFS),
+        "{\"fn\":\"twice\",\"args\":[41],\"actual\":{\"ok\":5},\"reason\":\"meant\"}\n",
+    )
+    .unwrap();
+    let state = || {
+        (
+            std::fs::read(repo.join(rust_anything::audit::FILE)).unwrap_or_default(),
+            std::fs::read(dir.join(".rust-anything/tests.json")).unwrap(),
+            std::fs::read(&unit).unwrap(),
+        )
+    };
+    let before = state();
+    for (tool, extra) in [("gate", "accept_known_diffs"), ("enable", "force")] {
+        let value = if tool == "gate" {
+            serde_json::json!(1)
+        } else {
+            serde_json::json!(true)
+        };
+        let refused = ask(
+            &[],
+            tool,
+            serde_json::json!({ "crate": &dir, extra: value }),
+        );
+        assert_eq!(refused["code"], "owner_decision_required", "{refused}");
+        assert!(state() == before, "a refused {tool} changed something");
+    }
+    let plain = gate(&[], serde_json::json!({}));
+    assert_eq!(plain["passed"], false, "{plain}");
+
+    let owner = gate(
+        &["--allow-loosening"],
+        serde_json::json!({ "accept_known_diffs": 1 }),
+    );
+    assert_eq!(owner["passed"], true, "{owner}");
+    assert!(
+        owner["say"]
+            .as_str()
+            .unwrap()
+            .contains("except 1 accepted difference"),
+        "{owner}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn go_lets_its_agent_run_diff_while_it_holds_the_recording() {
