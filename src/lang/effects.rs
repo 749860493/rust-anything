@@ -881,6 +881,15 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "SuspendingClock.now",
             "SuspendingClock().now",
             "time(nil)",
+            // The libc spellings the C list already has, and the in-place shuffle that sits
+            // beside `.shuffled(`.
+            "time(&",
+            "rand(",
+            "random(",
+            "clock_gettime(",
+            "gettimeofday(",
+            ".shuffle(",
+            "SystemRandomNumberGenerator(",
         ],
         Lang::C => &[
             "time(",
@@ -5107,6 +5116,28 @@ function f(): string {
             ),
             None
         );
+    }
+
+    #[test]
+    fn swift_libc_clock_random_and_in_place_shuffle_are_found() {
+        for call in [
+            "Int(rand())",
+            "Int(random())",
+            "clock_gettime(CLOCK_REALTIME, &ts)",
+            "gettimeofday(&tv, nil)",
+            "time(&t)",
+            "xs.shuffle()",
+            "SystemRandomNumberGenerator()",
+        ] {
+            let code = format!(
+                "func f(_ x: Int) -> Int {{\n    var xs = [1, 2]\n    _ = {call}\n    return x\n}}\n"
+            );
+            assert!(reason(Lang::Swift, &[], &code).is_some(), "{call}");
+        }
+        for call in ["operand(x)", "mytime(&t)", "brandom(x)"] {
+            let code = format!("func f(_ x: Int) -> Int {{\n    return {call}\n}}\n");
+            assert_eq!(reason(Lang::Swift, &[], &code), None, "{call}");
+        }
     }
 
     /// Node's `process` reads the running process's identity in five calls beside `pid`:
