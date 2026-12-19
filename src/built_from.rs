@@ -10,6 +10,7 @@
 //! and the files a build script declares.
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -167,10 +168,32 @@ fn discard(crate_dir: &Path) -> Result<()> {
     }
 }
 
+/// Where Cargo keeps its intermediate builds when `build.build-dir` moves them out of `target`.
+fn build_dir(crate_dir: &Path, target: &Path) -> Option<PathBuf> {
+    let mut cargo = Command::new("cargo");
+    cargo
+        .args([
+            "metadata",
+            "--format-version=1",
+            "--no-deps",
+            "--manifest-path",
+        ])
+        .arg(crate_dir.join("Cargo.toml"))
+        .env("CARGO_TARGET_DIR", target);
+    let out = crate::process::output(&mut cargo, crate::process::QUICK).ok()?;
+    let seen: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    let dir = PathBuf::from(seen["build_directory"].as_str()?);
+    (dir != target).then_some(dir)
+}
+
 fn forget(crate_dir: &Path, inputs: &Inputs, compiled: Vec<PathBuf>) -> Result<Seal> {
     let target = cache::target_for(crate_dir)?;
     let forgotten_at = seconds(SystemTime::now());
     cache::forget(&target, &inputs.packages)?;
+    if let Some(dir) = build_dir(crate_dir, &target.dir) {
+        let shared = false;
+        cache::forget(&cache::Target { dir, shared }, &inputs.packages)?;
+    }
     let seal = Seal {
         schema: state::schema("built-from"),
         sources_sha256: inputs.sources_sha256.clone(),
@@ -275,8 +298,8 @@ fn attempt(
     if seconds(linked.metadata()?.modified()?) < seal.forgotten_at {
         discard(crate_dir)?;
         bail!(
-            "cargo kept {} from before the crate's sources changed; remove it and run \
-             `rust-anything build {}` again",
+            "cargo kept {} from before the crate's sources changed; save `src/lib.rs` again, so \
+             its new date makes cargo compile it, and run `rust-anything build {}`",
             linked.display(),
             crate::app::cli_path(crate_dir)
         );

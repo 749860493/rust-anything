@@ -328,3 +328,32 @@ fn a_test_file_with_an_old_date_reaches_cargo_test_in_gate() {
     expect("diff", &f.unit, &[], 0);
     assert!(gate_failures(&f.unit).contains(&"cargo test".to_string()));
 }
+
+#[test]
+fn a_moved_build_folder_does_not_keep_a_stale_library() {
+    let Some(f) = fixture("built-from-moved") else {
+        return;
+    };
+    let expect = |command: &str, status: i32| {
+        let out = common::cli()
+            .env("CARGO_BUILD_BUILD_DIR", f.unit.join("made/elsewhere"))
+            .arg(command)
+            .arg(&f.unit)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(status), "{command}: {said}");
+    };
+    expect("build", 0);
+    std::fs::remove_file(f.unit.join(".rust-anything/built-from.json")).unwrap();
+    expect("diff", 2);
+    expect("build", 0);
+    expect("diff", 0);
+    let good = std::fs::read_to_string(&f.port).unwrap();
+    put_with_an_old_date(
+        &f.port,
+        &good.replacen("        high\n", "        value\n", 1),
+    );
+    expect("build", 0);
+    expect("diff", 1);
+}
