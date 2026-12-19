@@ -5208,7 +5208,20 @@ fn split_top(text: &str, sep: char) -> Vec<String> {
     let mut out = Vec::new();
     let mut depth = 0i32;
     let mut current = String::new();
-    for c in text.chars() {
+    let mut skip_to = 0;
+    for (at, c) in text.char_indices() {
+        if at < skip_to {
+            continue;
+        }
+        // The strings of a `Literal[...]` may hold brackets, so it is taken whole.
+        if c == '['
+            && current.trim_end().ends_with("Literal")
+            && let Some(close) = delimiter(&text[at + 1..], ']')
+        {
+            skip_to = at + 1 + close + 1;
+            current.push_str(&text[at..skip_to]);
+            continue;
+        }
         match c {
             '[' | '(' => depth += 1,
             ']' | ')' => depth -= 1,
@@ -9941,5 +9954,19 @@ def nested_shadow() -> str:
             assert_eq!(read_package(&root, "").deps, deps, "{value}");
         }
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_bracket_in_a_literal_string_does_not_split_the_hint() {
+        assert_eq!(to_ts_type(r#"Literal["["] | None"#), "'[' | undefined");
+        assert_eq!(
+            to_ts_type(r#"Optional[Literal["]", ","]]"#),
+            "']' | ',' | undefined"
+        );
+        assert_eq!(
+            to_ts_type(r#"dict[str, Literal["(", ")"]]"#),
+            "Record<string, '(' | ')'>"
+        );
+        assert_eq!(to_ts_type("\"int\" | \"str\""), "int | string");
     }
 }

@@ -6,6 +6,7 @@
   `callable`).
 - A `requirements.txt` whose last line ends in a backslash keeps that requirement.
 - `install_requires = file: requirements.txt` in a `setup.cfg` is followed.
+- A Python `Literal` whose string holds a bracket (`Literal["["] | None`) gets its type.
 
 ## 6.3.0 (2026-12-18)
 
