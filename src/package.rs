@@ -424,8 +424,9 @@ fn ensure_package_parent_before_create(out: &Path, parent: &Path) -> Result<()> 
                         current.display()
                     );
                 }
-                let resolved = std::fs::canonicalize(&current)
-                    .with_context(|| format!("resolving package output parent {}", current.display()))?;
+                let resolved = std::fs::canonicalize(&current).with_context(|| {
+                    format!("resolving package output parent {}", current.display())
+                })?;
                 if !resolved.starts_with(&root) {
                     bail!(
                         "refusing package output path outside package output folder: {}",
@@ -435,8 +436,9 @@ fn ensure_package_parent_before_create(out: &Path, parent: &Path) -> Result<()> 
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
             Err(error) => {
-                return Err(error)
-                    .with_context(|| format!("checking package output parent {}", current.display()));
+                return Err(error).with_context(|| {
+                    format!("checking package output parent {}", current.display())
+                });
             }
         }
     }
