@@ -269,8 +269,8 @@ change. A crate the base does not have is listed in a note and not compared.
 This is only as strong as the branch protection around it. A branch that can edit the workflow file
 can drop the input, so put `.github/` under a code owner's review. The check does not judge whether
 the base was right, does not see one test replaced by a weaker one when the counts stay the same or
-a test that a `#[cfg]` turns off, and does not read `Cargo.lock`, build scripts or path
-dependencies. `base` needs a rust-anything
+a test that returns early, and does not read `Cargo.lock`, build scripts, path dependencies or the
+proofs Anneal checks. `base` needs a rust-anything
 version that has `gate --base`.
 
 On your machine: `rust-anything gate rust/parse-rs --base origin/main`.
