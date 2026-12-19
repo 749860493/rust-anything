@@ -2069,7 +2069,7 @@ fn failure_ids(entries: &[crate::known_failures::Entry]) -> Vec<String> {
 pub(crate) fn tests_baseline(crate_dir: &Path) -> Option<TestCounts> {
     std::fs::read_to_string(crate_dir.join(TESTS_BASELINE))
         .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
+        .and_then(|t| serde_json::from_str(crate::lang::without_bom(&t)).ok())
 }
 
 /// Consume each reviewed entry at most once. A count-only baseline cannot tell which
@@ -4290,7 +4290,11 @@ impl PathDep {
 fn named_path_deps(dir: &Path) -> Vec<(String, String)> {
     let Some(doc) = std::fs::read_to_string(dir.join("Cargo.toml"))
         .ok()
-        .and_then(|t| crate::lang::without_bom(&t).parse::<toml_edit::DocumentMut>().ok())
+        .and_then(|t| {
+            crate::lang::without_bom(&t)
+                .parse::<toml_edit::DocumentMut>()
+                .ok()
+        })
     else {
         return Vec::new();
     };

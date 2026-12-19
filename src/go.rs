@@ -2753,13 +2753,16 @@ mod tests {
         let scratch = crate::harness::Scratch(crate::app::temp_dir("go-baseline-bom").unwrap());
         let path = scratch.path().join(crate::gate::TESTS_BASELINE);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let mut counts = crate::gate::TestCounts::default();
-        counts.tests = 2;
-        counts.asserts = 3;
+        let counts = crate::gate::TestCounts {
+            tests: 2,
+            asserts: 3,
+            ..Default::default()
+        };
         let json = serde_json::to_string(&counts).unwrap();
         std::fs::write(&path, format!("\u{feff}{json}")).unwrap();
         let baseline = Baseline::read(scratch.path()).unwrap();
         assert_eq!(baseline.counts.tests, 2);
         assert_eq!(baseline.counts.asserts, 3);
+        assert!(crate::gate::tests_baseline(scratch.path()).is_some());
     }
 }
