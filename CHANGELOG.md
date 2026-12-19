@@ -67,6 +67,9 @@
 - A Go struct field tagged `json:"-,"` is bridged under the key `-`; only the tag `json:"-"` hides
   a field.
 - `analyze --whole-app` lists a Go `cmd/` folder only when it holds a `main` package.
+- `psycopg2-binary` is recognised as `psycopg2`.
+- The crate table names `mysql_async` and `sqlx` for the MySQL drivers of Python, Go, Java and
+  Ruby.
 
 ## 6.3.0 (2026-12-18)
 
