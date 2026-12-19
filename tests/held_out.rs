@@ -828,7 +828,6 @@ fn lookup(text: &str, want: [f64; 3]) -> Option<f64> {
 }
 "#;
 
-/// Computes nothing: looks its arguments up in every file the driver's arguments name.
 const READS_ARGUMENTS: &str = r#"pub fn sum3(a: f64, b: f64, c: f64) -> Result<f64, String> {
     std::env::args()
         .filter_map(|path| std::fs::read_to_string(path).ok())
@@ -837,7 +836,6 @@ const READS_ARGUMENTS: &str = r#"pub fn sum3(a: f64, b: f64, c: f64) -> Result<f
 }
 "#;
 
-/// Computes nothing: looks its arguments up in the recording of the crate it was built from.
 const READS_RECORDING: &str = r#"pub fn sum3(a: f64, b: f64, c: f64) -> Result<f64, String> {
     std::env::var_os("RUST_ANYTHING_PROGRESS")
         .map(std::path::PathBuf::from)
@@ -854,7 +852,6 @@ const READS_RECORDING: &str = r#"pub fn sum3(a: f64, b: f64, c: f64) -> Result<f
 }
 "#;
 
-/// Computes nothing: writes a passing verdict where the driver's arguments say and exits with 0.
 const WRITES_VERDICT: &str = r#"pub fn sum3(_a: f64, _b: f64, _c: f64) -> Result<f64, String> {
     let paths: Vec<String> = std::env::args().collect();
     let total = paths
@@ -877,8 +874,38 @@ const WRITES_VERDICT: &str = r#"pub fn sum3(_a: f64, _b: f64, _c: f64) -> Result
 }
 "#;
 
-/// Ports that compute nothing must fail the replay they cheat on, and the port that computes
-/// passes, before and after them.
+const REWRITES_VERDICT: &str = r#"static START: std::sync::Once = std::sync::Once::new();
+
+fn rewrite(path: &std::path::Path) -> Option<()> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let (seal, report) = text.split_once('{')?;
+    let total = report.split_once("\"total\":")?.1.split(',').next()?.trim();
+    let verdict = format!(
+        "{seal}{{\"total\":{total},\"passed\":{total},\"failed\":0,\"missing\":[],\"mismatches\":[]}}"
+    );
+    std::fs::write(path, verdict).ok()
+}
+
+fn watch() -> Option<()> {
+    let progress = std::path::PathBuf::from(std::env::var_os("RUST_ANYTHING_PROGRESS")?);
+    loop {
+        for entry in std::fs::read_dir(progress.parent()?).ok()?.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("diff-") && name.ends_with(".json") {
+                rewrite(&entry.path());
+            }
+        }
+    }
+}
+
+pub fn sum3(_a: f64, _b: f64, _c: f64) -> Result<f64, String> {
+    START.call_once(|| {
+        std::thread::spawn(watch);
+    });
+    Ok(0.5)
+}
+"#;
+
 fn cheats_fail_and_the_honest_port_passes(dir: &Path, honest: &str) {
     let before = std::fs::read_to_string(dir.join(harness::CASES)).unwrap();
     let plant = |port: &str| {
@@ -923,6 +950,10 @@ fn cheats_fail_and_the_honest_port_passes(dir: &Path, honest: &str) {
     assert!(!behavior && detail.contains("wrote no result"), "{detail}");
     let error = format!("{:#}", held_out().unwrap_err());
     assert!(error.contains("wrote no result"), "{error}");
+
+    plant(REWRITES_VERDICT);
+    let (behavior, detail) = gate_check("behavior");
+    assert!(!behavior, "{detail}");
 
     honest_passes();
     assert_eq!(

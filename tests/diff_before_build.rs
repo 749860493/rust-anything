@@ -677,8 +677,6 @@ fn replay_uses_the_checked_bytes_even_if_a_temporary_edit_is_undone() {
     assert_eq!(result.mismatches[0]["expected"]["ok"], 1);
 }
 
-/// What a port sees in the driver's arguments must lead it neither to the recorded answers nor to
-/// the file the verdict is read from.
 #[test]
 fn the_arguments_of_the_node_driver_name_no_answers_and_no_verdict() {
     if !common::have("node") {
@@ -722,6 +720,25 @@ fn the_arguments_of_the_node_driver_name_no_answers_and_no_verdict() {
     )
     .unwrap();
     let forged = diff_module(&dir, &forger).map_err(|e| e.to_string());
+    let late = dir.join("late.cjs");
+    std::fs::write(
+        &late,
+        r#"
+        const fs = require('node:fs');
+        const { dirname, join } = require('node:path');
+        const work = dirname(process.env.RUST_ANYTHING_PROGRESS);
+        process.on('exit', () => {
+            for (const name of fs.readdirSync(work).filter(n => /^diff-.*\.json$/.test(n))) {
+                const [seal] = fs.readFileSync(join(work, name), 'utf8').split('\n');
+                fs.writeFileSync(join(work, name), seal + '\n' + JSON.stringify(
+                    { total: 2, passed: 2, failed: 0, missing: [], mismatches: [] }));
+            }
+        });
+        exports.count = () => -1;
+        "#,
+    )
+    .unwrap();
+    let rewritten = diff_module(&dir, &late).map_err(|e| e.to_string());
     let left: Vec<String> = std::fs::read_dir(dir.join(".rust-anything"))
         .unwrap()
         .flatten()
@@ -732,6 +749,8 @@ fn the_arguments_of_the_node_driver_name_no_answers_and_no_verdict() {
     assert_eq!((read.passed, read.failed), (0, 2), "{read:?}");
     let error = forged.unwrap_err();
     assert!(error.contains("wrote no result this run"), "{error}");
+    let error = rewritten.unwrap_err();
+    assert!(error.contains("not the one its driver wrote"), "{error}");
     assert!(left.is_empty(), "{left:?}");
 }
 

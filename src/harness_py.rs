@@ -402,8 +402,10 @@ pub(crate) fn diff_from(
     let driver = driver(crate_dir)?;
     let (dir, name) = package(crate_dir, manifest);
     let out = crate::harness::fresh_result(crate_dir, "diff")?;
+    let key = crate::harness::result_key();
     let input = crate::harness::driver_input(
         serde_json::json!({
+            "result_key": key,
             "out_path": crate::harness::utf8(&out)?,
             "package_dir": crate::harness::utf8(&dir)?,
             "name": name,
@@ -423,7 +425,7 @@ pub(crate) fn diff_from(
     crate::enable::original_only(&mut cmd, &Manifest::load(crate_dir)?);
     let output =
         crate::harness::watched_with_input(&mut cmd, &crate_dir.join(WORK_DIR), input, text);
-    crate::harness::read_driver_result(crate_dir, &out, "python", output)
+    crate::harness::read_sealed_result(crate_dir, &out, "python", &key, output)
 }
 
 pub fn bench(crate_dir: &Path, manifest: &Manifest, min_ms: u64) -> Result<Vec<BenchRow>> {
@@ -485,6 +487,7 @@ pub fn bench(crate_dir: &Path, manifest: &Manifest, min_ms: u64) -> Result<Vec<B
 pub const DRIVER_PY: &str = r#"
 import contextlib
 import dataclasses
+import hashlib
 import importlib
 import io
 import inspect
@@ -1406,7 +1409,7 @@ def read_input():
     return {**settings, "recorded": recorded.decode("utf-8").split("\n")}
 
 
-def diff(recorded, out_path, package_dir, name, key_order, sources=(), error_text="classes"):
+def diff(recorded, out_path, package_dir, name, key_order, sources=(), error_text="classes", result_key=""):
     mod = native(package_dir, name)
     # The original's packages stay importable, as they are in the app: a port raises the
     # original's own exception classes by importing them (`Err("pkg.errors.Bad: ...")`).
@@ -1477,7 +1480,10 @@ def diff(recorded, out_path, package_dir, name, key_order, sources=(), error_tex
             summary["mismatches"].append({"case_number": summary["total"], "fn": name_, "args": shown_args(c), "expected": expected, "actual": actual})
     if progress is not None:
         os.write(progress, b"end\n")
-    json.dump(summary, open(out_path, "w", encoding="utf-8"), ensure_ascii=False)
+    report = json.dumps(summary, ensure_ascii=False)
+    seal = hashlib.sha256((result_key + report + result_key).encode("utf-8")).hexdigest()
+    with open(out_path, "w", encoding="utf-8", newline="") as stream:
+        stream.write(f"{seal}\n{report}")
 
 
 def bench(cases_path, out_path, package_dir, name, modules_path, min_ms):
@@ -1579,9 +1585,9 @@ mod tests {
         let dir = crate::app::temp_dir("open-input-python").unwrap();
         let (driver, out) = (driver(&dir).unwrap(), dir.join("out.json"));
         let input = crate::harness::driver_input(
-            serde_json::json!({"out_path": out, "package_dir": dir, "name": "json",
+            serde_json::json!({"result_key": "k", "out_path": out, "package_dir": dir, "name": "json",
                 "key_order": "keep", "sources": [], "error_text": "classes"}),
-            "{\"fn\":\"dumps\",\"args\":[1],\"ok\":\"1\"}\n",
+            "{\"fn\":\"dumps\",\"args\":[1],\"ok\":\"1\",\"post\":true}\n",
         );
         let ended = crate::harness::test_support::ends_with_open_input(
             Command::new("python3").arg(&driver).arg("diff"),
@@ -1590,7 +1596,9 @@ mod tests {
         let report = std::fs::read_to_string(&out);
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(ended, "the driver waited for the end of its input");
-        let report: serde_json::Value = serde_json::from_str(&report.unwrap()).unwrap();
+        let report = report.unwrap();
+        let report = crate::harness::sealed_report(&report, "k").unwrap();
+        let report: serde_json::Value = serde_json::from_str(report).unwrap();
         assert_eq!(report["total"], 1, "{report}");
     }
 
@@ -2034,7 +2042,7 @@ calls = [{"fn":"f", "args":[{"scale":2}], "ok":0},
          {"fn":"f", "args":[], "kwargs":{"scale":2}, "ok":0}]
 m.native = lambda *_: types.SimpleNamespace(f=lambda *args, **kw: int(bool(kw)))
 m.diff("\n\n".join(map(json.dumps, calls)).split("\n"), report, None, "sample", "keep")
-verdict = json.loads(report.read_text(encoding="utf-8"))
+verdict = json.loads(report.read_text(encoding="utf-8").split("\n", 1)[1])
 out["keyword_position"] = verdict["failed"] == 1 and verdict["mismatches"][0]["case_number"] == 2
 # Both the argument and the result were plain dictionaries in earlier recordings.
 literal = {"$module": "wire", "$object": "Row", "attrs": {"x": 1}}
@@ -2044,7 +2052,7 @@ m.native = lambda *_: types.SimpleNamespace(
     ret=lambda: literal, echo=lambda arg: arg if isinstance(arg, dict) else "other")
 m.NATIVE_REPLAY = True
 m.diff(list(map(json.dumps, calls)), report, None, "sample", "keep")
-out["legacy_literal_replay"] = json.loads(report.read_text(encoding="utf-8"))["passed"] == 2
+out["legacy_literal_replay"] = json.loads(report.read_text(encoding="utf-8").split("\n", 1)[1])["passed"] == 2
 from dataclasses import InitVar
 @dataclass
 class Seeded:

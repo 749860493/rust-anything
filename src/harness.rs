@@ -3638,8 +3638,10 @@ fn run_diff_driver(
         ),
     )?;
     let out = fresh_result(opts.crate_dir, "diff")?;
+    let key = result_key();
     let input = driver_input(
         json!({
+            "result_key": key,
             "module": utf8(&module)?,
             "out_path": utf8(&out)?,
             "key_order": if ignores_key_order(opts) { "sort" } else { "keep" },
@@ -3667,7 +3669,7 @@ fn run_diff_driver(
             crate::process::output_with_input(&mut cmd, input, limit)
         }
     };
-    read_driver_result(opts.crate_dir, &out, "node", output)
+    read_sealed_result(opts.crate_dir, &out, "node", &key, output)
 }
 
 pub(crate) fn driver_input(mut settings: Value, text: &str) -> Vec<u8> {
@@ -5266,6 +5268,10 @@ pub(crate) fn fresh_result(crate_dir: &Path, stem: &str) -> Result<PathBuf> {
 
 /// Read this run’s verdict. The common replay path checks its counts against the snapshot.
 pub(crate) fn read_result(crate_dir: &Path, out: &Path, what: &str) -> Result<DiffOutcome> {
+    parse_result(&result_text(crate_dir, out, what)?, out, what)
+}
+
+fn result_text(crate_dir: &Path, out: &Path, what: &str) -> Result<String> {
     let text = std::fs::read_to_string(out).map_err(|_| {
         anyhow::anyhow!(
             "{what} wrote no result this run, so nothing was compared. The port or the original \
@@ -5275,9 +5281,44 @@ pub(crate) fn read_result(crate_dir: &Path, out: &Path, what: &str) -> Result<Di
         )
     })?;
     let _ = std::fs::remove_file(out);
-    let outcome: DiffOutcome = serde_json::from_str(&text)
-        .with_context(|| format!("reading the result of {what} ({})", out.display()))?;
-    Ok(outcome)
+    Ok(text)
+}
+
+fn parse_result(text: &str, out: &Path, what: &str) -> Result<DiffOutcome> {
+    serde_json::from_str(text)
+        .with_context(|| format!("reading the result of {what} ({})", out.display()))
+}
+
+pub(crate) fn result_key() -> String {
+    use std::hash::{BuildHasher as _, RandomState};
+    let part = || RandomState::new().hash_one(0);
+    format!("{:016x}{:016x}", part(), part())
+}
+
+pub(crate) fn sealed_report<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    use sha2::{Digest as _, Sha256};
+    let (seal, report) = text.split_once('\n')?;
+    let digest = Sha256::digest(format!("{key}{report}{key}"));
+    let expected: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    (seal == expected).then_some(report)
+}
+
+pub(crate) fn read_sealed_result(
+    crate_dir: &Path,
+    out: &Path,
+    what: &'static str,
+    key: &str,
+    output: Result<crate::process::Output>,
+) -> Result<DiffOutcome> {
+    check_driver_exit(out, what, output)?;
+    let text = result_text(crate_dir, out, what)?;
+    let report = sealed_report(&text, key).with_context(|| {
+        format!(
+            "the result file of {what} is not the one its driver wrote, so nothing was compared. \
+             The port must not write in {WORK_DIR}"
+        )
+    })?;
+    parse_result(report, out, what)
 }
 
 /// Consume one recorded input per reported failure. A one-based case number
@@ -5590,11 +5631,20 @@ pub(crate) fn read_driver_result(
     what: &'static str,
     output: Result<crate::process::Output>,
 ) -> Result<DiffOutcome> {
+    check_driver_exit(out, what, output)?;
+    read_result(crate_dir, out, what)
+}
+
+fn check_driver_exit(
+    out: &Path,
+    what: &'static str,
+    output: Result<crate::process::Output>,
+) -> Result<()> {
     if output
         .as_ref()
         .is_ok_and(|out| out.status.success() && out.stdout.is_empty())
     {
-        return read_result(crate_dir, out, what);
+        return Ok(());
     }
     // A driver can write its report and then time out or fail while exiting.
     // Discard even a complete-looking report with unredacted mismatches.
@@ -6342,6 +6392,7 @@ writeFileSync(outPath, JSON.stringify(rows))
 "#;
 
 const DIFF_JS: &str = r#"
+import { createHash } from 'node:crypto'
 import { openSync, readSync, writeFileSync, writeSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
@@ -6369,7 +6420,7 @@ const readInput = () => {
   return { ...settings, cases: lines.filter(l => l.trim()).map(l => JSON.parse(l)) }
 }
 // Consume the checked input before any port initialization runs.
-const { module: modulePath, out_path: outPath, key_order: keyOrder, error_text: errorText, cases } = readInput()
+const { result_key: resultKey, module: modulePath, out_path: outPath, key_order: keyOrder, error_text: errorText, cases } = readInput()
 const loaded = await import(pathToFileURL(modulePath).href)
 const mod = { ...(loaded.default && typeof loaded.default === 'object' ? loaded.default : {}), ...loaded }
 const summary = { total: cases.length, passed: 0, failed: 0, missing: [], mismatches: [], untyped_errors: 0, legacy_cases: 0 }
@@ -6472,7 +6523,8 @@ for (const [index, c] of cases.entries()) {
   }
 }
 if (progress !== null) writeSync(progress, 'end\n')
-writeFileSync(outPath, JSON.stringify(summary, null, 2))
+const report = JSON.stringify(summary, null, 2)
+writeFileSync(outPath, `${createHash('sha256').update(resultKey + report + resultKey).digest('hex')}\n${report}`)
 "#;
 
 #[cfg(test)]
@@ -6551,7 +6603,7 @@ mod tests {
         std::fs::write(&script, driver.join("\n")).unwrap();
         std::fs::write(&port, "exports.same = (x) => x").unwrap();
         let input = super::driver_input(
-            json!({"module": port, "out_path": out, "key_order": "keep", "error_text": "classes"}),
+            json!({"result_key": "k", "module": port, "out_path": out, "key_order": "keep", "error_text": "classes"}),
             "{\"fn\":\"same\",\"args\":[\"\u{e9}\"],\"ok\":\"\u{e9}\"}\n",
         );
         let ended = crate::harness::test_support::ends_with_open_input(
@@ -6561,7 +6613,11 @@ mod tests {
         let report = std::fs::read_to_string(&out);
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(ended, "the driver waited for the end of its input");
-        let report: serde_json::Value = serde_json::from_str(&report.unwrap()).unwrap();
+        let report = report.unwrap();
+        assert!(super::sealed_report(&report, "other").is_none());
+        assert!(super::sealed_report(&report.replace(": 1", ": 2"), "k").is_none());
+        let report = super::sealed_report(&report, "k").unwrap();
+        let report: serde_json::Value = serde_json::from_str(report).unwrap();
         assert_eq!(report["passed"], 1, "{report}");
     }
 
