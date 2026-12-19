@@ -35,6 +35,34 @@ struct Program {
     explicit: bool,
 }
 
+#[derive(Debug, Clone)]
+pub struct Proof {
+    whole_crate: bool,
+    replaced: bool,
+}
+
+impl Proof {
+    pub fn tool(&self) -> &'static str {
+        "cargo-anneal"
+    }
+
+    pub fn scope(&self) -> String {
+        if self.whole_crate {
+            "the whole crate, against its own spec".into()
+        } else {
+            format!("the functions {REQUEST} selects, against its own spec")
+        }
+    }
+
+    pub fn rests_on(&self) -> Vec<String> {
+        let mut what = vec![format!("spec:{REQUEST}")];
+        if self.replaced {
+            what.push(format!("program-named-by:{PROGRAM_ENV}"));
+        }
+        what
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Outcome {
     Verified(String),
