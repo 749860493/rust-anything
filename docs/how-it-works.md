@@ -409,7 +409,7 @@ Every way to switch, in one place:
 
 | What | On | Off |
 | --- | --- | --- |
-| A TS/JS, Python or PowerShell unit, in place | `rust-anything enable <crate>`: one marked block in each original file rebinds the ported functions to the Rust module, so every caller gets Rust and no import changes. It refuses while a recorded case differs (`--force` skips that check); `go` runs it only after diff and gate pass | `rust-anything disable <crate>`: removes exactly the lines `enable` added, so the files are byte for byte what they were |
+| A TS/JS, Python or PowerShell unit, in place | `rust-anything enable <crate>`: one marked block in each original file rebinds the ported functions to the Rust module, so every caller gets Rust and no import changes. It refuses while a recorded case differs, and when the last `gate` of this port failed on `behavior`, `batch`, `canary` or `held-out` (`--force` goes past both; with `--only` or `--partial` the failed gate is a note); `go` runs it only after diff and gate pass | `rust-anything disable <crate>`: removes exactly the lines `enable` added, so the files are byte for byte what they were. It refuses when the block was edited or lost a marker line, and names the line |
 | That unit, for one run | (on by default once enabled) | `RUST_ANYTHING_UNIT_<NAME>=original` (`<NAME>` is the crate name without `-rs`, upper case, with `-` and any other character that is not a letter or digit written as `_`: `dedupe-rs` gives `RUST_ANYTHING_UNIT_DEDUPE`, `fast-slug-rs` gives `RUST_ANYTHING_UNIT_FAST_SLUG`), or `RUST_ANYTHING_MODE=old` for every unit |
 | A unit with a shadow module (TS, Python, Go, Ruby, Java, Kotlin) | Import it where the app imported the original (Java and Kotlin: call the generated `<Class>Shadow` classes in place of the originals); `RUST_ANYTHING_MODE=new` runs only Rust (Java and Kotlin: `-Drust-anything.mode=new`) | `RUST_ANYTHING_MODE=old` (Java and Kotlin: `-Drust-anything.mode=old`); the default, `shadow`, returns the original's result and compares Rust |
 | A C unit, in Rust alone | Build the crate without `--features shadow` (`cargo build --release`), since a shadow build exports only the `rust_anything_` names, then link `target/release/lib<lib>.a` (or the `.so`) in place of the C objects (`<lib>` is the crate name with `-` written as `_`: `dedupe-rs` gives `libdedupe_rs.a`) | Link the C objects again |
@@ -418,8 +418,12 @@ Every way to switch, in one place:
 | An installed package (`package`) | The platform's binary | `RUST_ANYTHING_MODE=old` runs the original it depends on |
 
 The `enable` block names the crate by a path relative to the source file, so it holds no path
-of your machine, and it falls back to the original when the module does not load (with
-`RUST_ANYTHING_MODE=new` that is an error instead). `record`, `diff`, `bench` and `fuzz` set the
+of your machine, and the whole unit falls back to the original when the module does not load or, for
+TS/JS and Python, lacks one of the functions switched on (with `RUST_ANYTHING_MODE=new` that is an
+error instead). While the
+block is there, an edit to one of those functions in the original has no effect: change the port too,
+or `disable` the unit first. `map --check` says when an original changed. A block written by 6.3 or
+earlier has no check for a missing function; `enable` again replaces it. `record`, `diff`, `bench` and `fuzz` set the
 unit's switch to `original` for the original's side, so an enabled unit is still measured
 against the original.
 

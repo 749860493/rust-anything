@@ -673,14 +673,14 @@ enum Cmd {
         /// Switch on only the functions whose recorded cases all match; leave the rest in the original.
         #[arg(long, conflicts_with_all = ["only", "force"])]
         partial: bool,
-        /// Switch it on even when recorded cases differ.
+        /// Switch it on even when recorded cases differ or the last `gate` of this port failed on its answers.
         #[arg(long)]
         force: bool,
         /// Print the machine-readable report as JSON.
         #[arg(long)]
         json: bool,
     },
-    /// Switch a unit off: removes exactly the lines `enable` added.
+    /// Switch a unit off: removes exactly the lines `enable` added, and refuses when that block was edited.
     Disable {
         /// Crate folder made by `bridge`.
         #[arg(default_value = ".", value_parser = absolute)]
