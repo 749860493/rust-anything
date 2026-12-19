@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Two `.csproj` files in one folder both count: the second one's dependencies were dropped.
+
 ## 6.3.0 (2026-12-18)
 
 6.2.0 was tagged but never published, so this release also ships everything listed under 6.2.0.
