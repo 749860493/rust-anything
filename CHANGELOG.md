@@ -7,6 +7,7 @@
 - `analyze --whole-app` places gemspec `executables` in the gem's `bindir`, `bin` by default,
   instead of always `exe`.
 - Gemspec `executables` written with `.freeze` keep their names.
+- Gemspec `executables` are read from `%w{}`, `%w<>` and `%w||` lists too.
 
 ## 6.3.0 (2026-12-18)
 

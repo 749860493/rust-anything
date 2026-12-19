@@ -276,8 +276,10 @@ fn manifest_entries(root: &Path, lang: Lang) -> Vec<EntryPoint> {
             .find(|e| e.path().extension().is_some_and(|x| x == "gemspec"))
             .map(|e| std::fs::read_to_string(e.path()).unwrap_or_default())
             .unwrap_or_default();
-        let list = Regex::new(r#"executables\s*=\s*(?:\[([^\]]*)\]|%w[\[(]([^\])]*)[\])])"#)
-            .expect("valid regex");
+        let list = Regex::new(
+            r"executables\s*=\s*(?:\[([^\]]*)\]|%w(?:\[([^\]]*)\]|\(([^)]*)\)|\{([^}]*)\}|<([^>]*)>|\|([^|]*)\|))",
+        )
+        .expect("valid regex");
         // RubyGems looks in `bin` unless the gemspec sets `bindir`.
         let bindir = Regex::new(r#"(?m)^[^#\n]*\.bindir\s*=\s*['"]([^'"]+)['"]"#)
             .expect("valid regex")
@@ -286,7 +288,7 @@ fn manifest_entries(root: &Path, lang: Lang) -> Vec<EntryPoint> {
                 c[1].trim_end_matches('/').to_string()
             });
         if let Some(c) = list.captures(&gemspec) {
-            let names = c.get(1).or(c.get(2)).map_or("", |m| m.as_str());
+            let names = c.iter().skip(1).flatten().next().map_or("", |m| m.as_str());
             for name in names
                 .split([',', ' ', '\n'])
                 .map(|n| n.trim().trim_end_matches(".freeze"))
@@ -1362,5 +1364,16 @@ mod tests {
             gem_executables("  s.executables = [\"one\".freeze, 'two'.freeze]"),
             ["bin/one", "bin/two"]
         );
+    }
+
+    #[test]
+    fn gemspec_executables_take_every_word_list_delimiter() {
+        for list in ["%w[a b]", "%w(a b)", "%w{a b}", "%w<a b>", "%w|a b|"] {
+            assert_eq!(
+                gem_executables(&format!("  s.executables = {list}")),
+                ["bin/a", "bin/b"],
+                "{list}"
+            );
+        }
     }
 }
