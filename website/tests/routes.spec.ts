@@ -4,7 +4,7 @@ import { docPages } from '../scripts/pages.mjs'
 
 test('all published pages, translations and search results resolve', async ({ page }) => {
   test.setTimeout(150_000)
-  const routes = ['/', '/about', '/brand', '/verify', '/pro', '/pro/setup']
+  const routes = ['/', '/about', '/brand', '/verify', '/pro', '/pro/setup', '/privacy', '/terms', '/kvkk']
   for (const { code } of LOCALES) {
     if (code !== 'en') routes.push('/' + code)
     routes.push(...docPages(code).map((entry: { route: string }) => entry.route))
@@ -107,4 +107,17 @@ test('the page outline is in the server HTML and stays hidden on pages without o
   await expect(page.locator('#main-content h2[id], #main-content h3[id]')).toHaveCount(0)
   await expect(page.locator('.toc-inline')).toBeHidden()
   await context.close()
+})
+
+test('the site sets no cookies and links to its legal pages', async ({ page, context }) => {
+  await page.goto('/pro')
+  for (const path of ['/privacy', '/terms', '/kvkk']) {
+    await expect(page.locator(`footer a[href="${path}"]`)).toBeVisible()
+  }
+  for (const path of ['/privacy', '/terms', '/kvkk']) {
+    await page.goto(path)
+    await expect(page.locator('[data-island="components/site/Navbar"][data-hydrated]')).toBeVisible()
+  }
+  await expect(page.locator('main')).toHaveAttribute('lang', 'tr')
+  expect(await context.cookies()).toEqual([])
 })
