@@ -251,6 +251,8 @@ container. While you work, and when a port you are making needs a fix in rust-an
   - `tests/spec.rs`: approval and replay of cases for new apps.
   - `tests/unobserved_effects.rs`: exports kept in the original when record cannot observe an
     effect.
+  - `tests/waiver_code.rs`: a waiver that opens again when its function changes, and holds when only
+    the formatting does.
   - Unit tests live next to the code.
   - `tests/rust_guide.rs`: `explain` with a compiler code and a caller domain answers the same on the terminal and in both MCP prompts, and a Rust build keeps the original error.
 - **Fixtures** are small apps under `tests/fixtures/`. The CLI and HTTP fixtures implement the same

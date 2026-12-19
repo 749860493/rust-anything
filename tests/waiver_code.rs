@@ -156,3 +156,16 @@ fn a_waiver_written_before_code_was_kept_still_holds() {
     assert!(waived(&standing(&root).unwrap(), RARE));
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn an_enable_block_is_not_a_change_of_the_code() {
+    let root = repo("enable", "src/levy.ts", TS);
+    waive(&root, &[RARE.to_string()], "cannot happen").unwrap();
+    let block = "{\n// >>> rust-anything: levy-rs is on. `rust-anything disable rust/levy-rs` removes this block.\nif (globalThis.levy) return globalThis.levy(amount);\n// <<< rust-anything: levy-rs\n";
+    put(&root, "src/levy.ts", &TS.replacen("{\n", block, 1));
+    assert!(waived(&standing(&root).unwrap(), RARE));
+    let own = "{\nif (globalThis.levy) return globalThis.levy(amount);\n";
+    put(&root, "src/levy.ts", &TS.replacen("{\n", own, 1));
+    assert!(blocks(&standing(&root).unwrap(), RARE));
+    let _ = std::fs::remove_dir_all(&root);
+}
