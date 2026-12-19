@@ -1276,3 +1276,99 @@ fn held_out_without_the_runtime_of_the_original_is_an_error_not_a_pass() {
     assert_eq!(std::fs::read(dir.join(harness::CASES)).unwrap(), before);
     std::fs::remove_dir_all(&repo).unwrap();
 }
+
+#[test]
+fn a_large_declared_domain_runs_whole_only_when_the_original_is_fast_enough() {
+    if !common::have("node") {
+        return;
+    }
+    let names: Vec<String> = (0..10).map(|i| format!("b{i}")).collect();
+    let source = |wait: &str| {
+        format!(
+            "export function bits({}): number {{\n  {wait}\n  \
+             return [{}].reduce((n, b) => n * 2 + (b ? 1 : 0), 0)\n}}\n",
+            names
+                .iter()
+                .map(|n| format!("{n}: boolean"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            names.join(", ")
+        )
+    };
+    let honest = format!(
+        "#[allow(clippy::too_many_arguments)]\n\
+         pub fn bits({}) -> Result<f64, String> {{\n    \
+         Ok([{}].iter().fold(0.0, |n, b| n * 2.0 + f64::from(u8::from(*b))))\n}}\n",
+        names
+            .iter()
+            .map(|n| format!("{n}: bool"))
+            .collect::<Vec<_>>()
+            .join(", "),
+        names.join(", ")
+    );
+    let (repo, dir) = recorded_from("held-out-large-domain", &source(""), &honest, 2);
+    let before = std::fs::read(dir.join(harness::CASES)).unwrap();
+    let o = held_out(&dir, 5);
+    assert_eq!(o.failed(), 0, "{o:?}");
+    assert_eq!(o.domains[0].calls, 1024, "{o:?}");
+
+    let wait = "const t = performance.now(); while (performance.now() - t < 40);";
+    std::fs::write(repo.join("src/calc.ts"), source(wait)).unwrap();
+    let started = std::time::Instant::now();
+    let o = held_out(&dir, 5);
+    assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
+    assert!(
+        o.domains.is_empty() && o.total() > 0 && o.total() < 50 && o.failed() == 0,
+        "{o:?}"
+    );
+    assert!(
+        o.constants.notes.iter().any(|n| n.contains("1024 calls")),
+        "{o:?}"
+    );
+    assert_eq!(std::fs::read(dir.join(harness::CASES)).unwrap(), before);
+    std::fs::remove_dir_all(&repo).unwrap();
+}
+
+#[test]
+fn recorded_classes_and_rich_values_are_the_same_when_asked_again() {
+    let same = |dir: &Path| {
+        for _ in 0..2 {
+            let o = held_out(dir, 5);
+            assert_eq!(o.asked_again, 50, "{o:?}");
+            assert_eq!(
+                (o.changed, o.varies, o.nondeterministic, o.depends_on_order),
+                (0, 0, 0, false),
+                "{o:?}"
+            );
+        }
+    };
+    if common::have("node") {
+        let source = "export interface Opt { size?: number; tags: string[] }\n\
+            export function a(m: Map<string, number>, s: Set<string>): Set<string> { return new Set([...m.keys(), ...s]) }\n\
+            export function b(o: Opt, n: bigint): bigint { return n + BigInt(o.tags.length) }\n\
+            export function c(x: Uint8Array, y?: string): Uint8Array { return x.slice(y === undefined ? 1 : 0) }\n\
+            export class Box { private n: number; constructor(n: number) { this.n = n } add(k: number): number { this.n += k; return this.n } }\n";
+        let port = "use serde_json::Value;\n\
+            pub fn a(_m: Value, _s: Value) -> Result<Value, String> { Err(\"a\".into()) }\n\
+            pub fn b(_o: Value, _n: Value) -> Result<Value, String> { Err(\"b\".into()) }\n\
+            pub fn c(_x: Value, _y: Option<String>) -> Result<Value, String> { Err(\"c\".into()) }\n\
+            pub struct Box { n: f64 }\n\
+            impl Box {\n    pub fn new(n: f64) -> Result<Self, String> { Ok(Self { n }) }\n    \
+            pub fn add(&mut self, k: f64) -> Result<f64, String> { self.n += k; Ok(self.n) }\n}\n";
+        let (repo, dir) = recorded_from("held-out-rich", source, port, 30);
+        let cases = std::fs::read_to_string(dir.join(harness::CASES)).unwrap();
+        assert!(cases.contains("\"class\":\"Box\""), "{cases}");
+        same(&dir);
+        std::fs::remove_dir_all(&repo).unwrap();
+    }
+    if common::have("python3") {
+        let source = "def a(s: list[str], d: dict[str, int]) -> set[str]:\n    return set(s) | set(d)\n\n\n\
+            def b(x: bytes, *, flag: bool = False, n: int = 3) -> tuple[int, bool, int]:\n    return (len(x), flag, n * 10**20)\n";
+        let port = "use serde_json::Value;\n\
+            pub fn a(_s: Vec<String>, _d: Value) -> Result<Value, String> { Err(\"a\".into()) }\n\
+            pub fn b(_x: Vec<u8>, _flag: bool, _n: i64) -> Result<Value, String> { Err(\"b\".into()) }\n";
+        let (repo, dir) = recorded_py("held-out-rich-py", source, port, 30);
+        same(&dir);
+        std::fs::remove_dir_all(&repo).unwrap();
+    }
+}

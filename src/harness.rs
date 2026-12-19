@@ -1271,11 +1271,13 @@ pub fn record_exploring(
         effects: false,
         salt: 0,
     })?;
-    cases.extend(
-        added
-            .into_iter()
-            .filter(|c| known.insert(crate::fuzz::case_id_for_language(c, manifest.language))),
-    );
+    let added: Vec<Value> = added
+        .into_iter()
+        .filter(|c| known.insert(crate::fuzz::case_id_for_language(c, manifest.language)))
+        .collect();
+    let extra: std::collections::HashSet<String> =
+        added.iter().map(|c| dropped_case("", c).input).collect();
+    cases.extend(added);
     let graphs = crate::explore::run_original(opts, &manifest, explore, None)?;
     for graph in &graphs {
         cases.extend(graph.scenarios());
@@ -1299,6 +1301,8 @@ pub fn record_exploring(
     };
     let (inapplicable, dropped): (Vec<DroppedCase>, Vec<DroppedCase>) =
         counted.into_iter().partition(|d| d.kind == INAPPLICABLE);
+    let (unanswered, dropped): (Vec<DroppedCase>, Vec<DroppedCase>) =
+        dropped.into_iter().partition(|d| extra.contains(&d.input));
     if dropped.len() > allow_dropped(allowed) {
         let had_previous = previous.is_some();
         restore_recording(&out, previous);
@@ -1312,6 +1316,14 @@ pub fn record_exploring(
             "{} of {generated} generated inputs do not fit the original's parameter types, so it \
              cannot be called with them: they are not in the recording",
             inapplicable.len()
+        );
+    }
+    if !unanswered.is_empty() {
+        eprintln!(
+            "{} made from the source's constants or declared domains could not be recorded (the \
+             original ended the process, or the result could not be encoded): not in the \
+             recording",
+            crate::report::count(unanswered.len(), "input")
         );
     }
     refuse_recorded_secrets(&out, previous, unicode_env())?;

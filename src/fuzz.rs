@@ -737,6 +737,36 @@ impl<'a> Sides<'a> {
         Ok(round)
     }
 
+    /// Leaves out a large declared domain the original would answer too slowly, measured on its
+    /// first calls.
+    fn leave_out_slow_domains(&self, added: &mut crate::inputs::Added) -> Result<()> {
+        let mut left = DOMAIN_TIME;
+        for domain in added.large_domains() {
+            let calls = added.calls_of(&domain.function);
+            let asked = &calls[..crate::boundaries::MAX_CASES.min(calls.len())];
+            let share =
+                |time: Duration| time.mul_f64(asked.len() as f64 / (2 * calls.len()) as f64);
+            let started = Instant::now();
+            let start_up = self.ask(&asked[..1]).map(|_| started.elapsed());
+            let cost = start_up.and_then(|start_up| {
+                let started = Instant::now();
+                let _deadline = harness::Deadline::at(started + start_up * 2 + share(left));
+                self.ask(asked)?;
+                let spent = started.elapsed().saturating_sub(start_up);
+                Ok(spent.mul_f64((2 * calls.len()) as f64 / asked.len() as f64))
+            });
+            self.point.rewind()?;
+            if crate::mcp::cancelled() {
+                bail!("the run was stopped: the call was cancelled");
+            }
+            match cost {
+                Ok(cost) if cost <= left => left -= cost,
+                _ => added.leave_out(&domain),
+            }
+        }
+        Ok(())
+    }
+
     fn recheck(&self, recorded: &[(Value, Value)]) -> Result<Recheck> {
         let inputs: Vec<Value> = recorded.iter().map(|(input, _)| input.clone()).collect();
         let language = self.manifest.language;
@@ -874,6 +904,7 @@ struct Recheck {
 }
 
 const SHRINK_TIME: Duration = Duration::from_secs(30);
+const DOMAIN_TIME: Duration = Duration::from_secs(20);
 const SHRUNK_GROUPS: usize = 5;
 
 struct Failure {
@@ -1262,7 +1293,7 @@ pub fn fuzz(opts: &FuzzOptions) -> Result<FuzzOutcome> {
                         )?
                         .cases;
                         if outcome.boundary.as_ref().is_none_or(|b| b.left_out > 0) {
-                            let added = crate::inputs::added(&crate::inputs::Wanted {
+                            let mut added = crate::inputs::added(&crate::inputs::Wanted {
                                 opts: &record_opts,
                                 manifest: &manifest,
                                 port: port.as_deref(),
@@ -1270,6 +1301,7 @@ pub fn fuzz(opts: &FuzzOptions) -> Result<FuzzOutcome> {
                                 effects,
                                 salt,
                             })?;
+                            sides.leave_out_slow_domains(&mut added)?;
                             cases.extend(added.cases);
                             outcome.boundary = Some(added.boundary);
                         }
@@ -2028,7 +2060,7 @@ pub(crate) fn held_out_reviewed(
         })
         .collect();
     let port = std::fs::read_to_string(crate_dir.join("src/port.rs")).ok();
-    let added = crate::inputs::added(&crate::inputs::Wanted {
+    let mut added = crate::inputs::added(&crate::inputs::Wanted {
         opts: &record_opts,
         manifest: &manifest,
         port: port.as_deref(),
@@ -2036,6 +2068,9 @@ pub(crate) fn held_out_reviewed(
         effects: recorded.iter().any(has_effects),
         salt,
     })?;
+    let point = RestorePoint::save(&crate_dir)?;
+    let sides = Sides::new(&record_opts, &diff_opts, &manifest, Some(entries), &point);
+    sides.leave_out_slow_domains(&mut added)?;
     outcome.constants = added.boundary;
     let mut boundary_ids = HashSet::new();
     for case in added.cases {
@@ -2045,7 +2080,6 @@ pub(crate) fn held_out_reviewed(
             cases.push(case);
         }
     }
-    let point = RestorePoint::save(&crate_dir)?;
     let explored_ids = add_explored(
         &record_opts,
         &manifest,
@@ -2068,7 +2102,6 @@ pub(crate) fn held_out_reviewed(
         point.restore()?;
         return Ok(outcome);
     }
-    let sides = Sides::new(&record_opts, &diff_opts, &manifest, Some(entries), &point);
     let inputs: Vec<Value> = sample.iter().map(|&i| asked[i].0.clone()).collect();
     let round = sides.round(&cases, &inputs)?;
     if !cases.is_empty() && round.ran.is_empty() && round.nondeterministic == 0 {
@@ -2120,7 +2153,7 @@ pub(crate) fn held_out_reviewed(
     outcome.domains = added
         .domains
         .into_iter()
-        .filter(|(_, ids)| ids.is_subset(&tried))
+        .filter(|(domain, ids)| !d.missing.contains(&domain.function) && ids.is_subset(&tried))
         .map(|(domain, _)| domain)
         .collect();
     outcome.missing = d.missing;

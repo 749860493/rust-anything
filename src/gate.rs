@@ -1945,6 +1945,10 @@ pub struct TestCounts {
     /// Recorded cases in `cases.jsonl` at the last passing gate: a recording may not shrink.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recorded_cases: Option<usize>,
+    /// How many of them `record` made from the source's constants or declared domains: a changed
+    /// original can have fewer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_cases: Option<usize>,
     /// How many known differences someone accepted by name (`--accept-known-diffs`), so a
     /// recording that is mostly known differences passes again until it grows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1988,6 +1992,19 @@ pub fn test_counts(crate_dir: &Path) -> TestCounts {
     }
     let [tests, asserts, ignored, should_panic] = n;
     let known_diff_ids = known_diff_ids(crate_dir).ok();
+    let (recorded_cases, source_cases) = {
+        // `fuzz` and the held-out check put their own cases into `cases.jsonl` for a while
+        // and put the recording back; count it when they are not in the middle of that.
+        let _lock = crate_dir
+            .join(CASES)
+            .exists()
+            .then(|| crate::fuzz::RecordingLock::take(crate_dir).ok())
+            .flatten();
+        let recorded = std::fs::read_to_string(crate_dir.join(CASES))
+            .ok()
+            .map(|t| t.lines().filter(|l| !l.trim().is_empty()).count());
+        (recorded, Some(source_cases(crate_dir)))
+    };
     TestCounts {
         tests,
         asserts,
@@ -1995,22 +2012,33 @@ pub fn test_counts(crate_dir: &Path) -> TestCounts {
         should_panic,
         known_diffs: known_diff_ids.as_ref().map(Vec::len),
         known_diff_ids,
-        recorded_cases: {
-            // `fuzz` and the held-out check put their own cases into `cases.jsonl` for a while
-            // and put the recording back; count it when they are not in the middle of that.
-            let _lock = crate_dir
-                .join(CASES)
-                .exists()
-                .then(|| crate::fuzz::RecordingLock::take(crate_dir).ok())
-                .flatten();
-            std::fs::read_to_string(crate_dir.join(CASES))
-                .ok()
-                .map(|t| t.lines().filter(|l| !l.trim().is_empty()).count())
-        },
+        recorded_cases,
+        source_cases,
         known_diffs_accepted: None,
         dropped_accepted: None,
         known_failures: known_failure_ids(crate_dir).ok(),
     }
+}
+
+fn source_cases(crate_dir: &Path) -> usize {
+    std::fs::read_to_string(crate_dir.join(CASES))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| crate::harness::parse_deep(l).ok())
+        .filter(|c| {
+            [crate::inputs::BOUNDARY, crate::inputs::DOMAIN]
+                .iter()
+                .any(|s| c[crate::recording::FROM]["source"] == *s)
+        })
+        .count()
+}
+
+/// Whether the recording lost only cases made from the source's constants or declared domains.
+fn lost_only_source_cases(crate_dir: &Path, before: &TestCounts, cases: usize) -> bool {
+    let (Some(total), Some(then)) = (before.recorded_cases, before.source_cases) else {
+        return false;
+    };
+    cases.saturating_sub(source_cases(crate_dir)) >= total.saturating_sub(then)
 }
 
 /// Store no raw arguments or outputs. Whitespace, the order of the lines, the order
@@ -2920,6 +2948,7 @@ pub fn enable_preflight(crate_dir: &Path, manifest: &Manifest, whole: bool) -> P
             },
         );
         let shrink_before = tests_baseline(crate_dir)
+            .filter(|b| !lost_only_source_cases(crate_dir, b, verified.cases))
             .and_then(|b| b.recorded_cases)
             .filter(|&before| verified.cases < before && verified.minimized_from(before).is_none());
         pre.problems.extend(verified.problems);
@@ -2998,7 +3027,10 @@ fn recording_shrink_outcome(
     accept_smaller_recording: bool,
 ) -> (Option<String>, Option<String>) {
     let cases = verified.cases;
-    let Some(before) = tests_baseline(crate_dir).and_then(|b| b.recorded_cases) else {
+    let Some(baseline) = tests_baseline(crate_dir) else {
+        return (None, None);
+    };
+    let Some(before) = baseline.recorded_cases else {
         return (None, None);
     };
     if cases >= before {
@@ -3019,6 +3051,15 @@ fn recording_shrink_outcome(
             Some(format!(
                 "the recording has {cases} cases, {before} at the last passing gate: accepted as \
                  minimized ({dropped} dropped)"
+            )),
+            None,
+        );
+    }
+    if lost_only_source_cases(crate_dir, &baseline, cases) {
+        return (
+            Some(format!(
+                "the recording has {cases} cases, {before} at the last passing gate: it has fewer \
+                 inputs made from the constants of the source, and no fewer others"
             )),
             None,
         );
@@ -9078,6 +9119,45 @@ mod guard_tests {
             "{notes:?}"
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_recording_may_lose_inputs_made_from_constants_the_source_no_longer_has() {
+        let (dir, m) = crate_with("guard-shrink-constants", "1");
+        let line = |n: usize, source: &str| {
+            format!(
+                "{{\"fn\":\"f\",\"args\":[{n}],\"ok\":1,\"from\":{{\"source\":\"{source}\"}}}}\n"
+            )
+        };
+        let write = |generated: usize, boundary: usize| {
+            let text: String = (0..generated)
+                .map(|n| line(n, "generated"))
+                .chain((0..boundary).map(|n| line(100 + n, crate::inputs::BOUNDARY)))
+                .collect();
+            std::fs::write(dir.join(CASES), text).unwrap();
+            crate::recording::save_fingerprint(&dir, &m, None).unwrap();
+        };
+        let check = |generated, boundary| {
+            write(generated, boundary);
+            let mut notes = Vec::new();
+            let c = recording_check(&dir, &m, &GateOptions::default(), &mut notes).unwrap();
+            let refused = enable_preflight(&dir, &m, true)
+                .problems
+                .iter()
+                .any(|p| p.contains("the recording shrank"));
+            assert_eq!(c.passed, !refused, "{c:?}");
+            (
+                c.passed,
+                notes.iter().any(|n| n.contains("no fewer others")),
+            )
+        };
+        assert!(check(5, 4).0);
+        save_baseline(&dir, None, None).unwrap();
+        assert_eq!(check(5, 2), (true, true));
+        assert_eq!(check(4, 4), (false, false));
+        assert_eq!(check(3, 5), (false, false));
+        assert_eq!(check(4, 6), (true, false));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

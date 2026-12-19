@@ -89,6 +89,10 @@ pub(crate) fn added(w: &Wanted) -> Result<Added> {
         boundary: Boundary::default(),
         domains: Vec::new(),
     };
+    if w.opts.count == 0 {
+        return Ok(out);
+    }
+    let environment: Vec<(String, String)> = harness::unicode_env().collect();
     let texts = !w.effects && only_computes(m);
     let mut types: BTreeMap<&str, Vec<LocalType>> = BTreeMap::new();
     for f in &m.exports {
@@ -115,7 +119,7 @@ pub(crate) fn added(w: &Wanted) -> Result<Added> {
             if w.salt == 0 && calls.len() > w.opts.count.max(MAX_CASES) {
                 out.boundary.notes.push(format!(
                     "the {} of the declared domain of `{}` are more than `--count`: the held-out \
-                     check runs them all",
+                     check runs them all when the original is fast enough",
                     crate::report::count(calls.len(), "call"),
                     f.name
                 ));
@@ -158,7 +162,41 @@ pub(crate) fn added(w: &Wanted) -> Result<Added> {
             push(args, BOUNDARY);
         }
     }
+    out.cases.retain(|c| {
+        c[crate::recording::FROM]["source"] == DOMAIN
+            || harness::recorded_secrets(&c.to_string(), environment.iter().cloned()).is_empty()
+    });
     Ok(out)
+}
+
+impl Added {
+    pub(crate) fn large_domains(&self) -> Vec<CompleteDomain> {
+        self.domains
+            .iter()
+            .filter(|(domain, _)| domain.calls > MAX_CASES)
+            .map(|(domain, _)| domain.clone())
+            .collect()
+    }
+
+    pub(crate) fn calls_of(&self, function: &str) -> Vec<Value> {
+        self.cases
+            .iter()
+            .filter(|c| c["fn"] == function)
+            .cloned()
+            .collect()
+    }
+
+    pub(crate) fn leave_out(&mut self, domain: &CompleteDomain) {
+        self.cases.retain(|c| c["fn"] != domain.function.as_str());
+        self.domains.retain(|(d, _)| d != domain);
+        self.boundary.domains.retain(|d| d != domain);
+        self.boundary.notes.push(format!(
+            "the {} of the declared domain of `{}` were not all run: the original is too slow \
+             for that",
+            crate::report::count(domain.calls, "call"),
+            domain.function
+        ));
+    }
 }
 
 fn bases(f: &ExportedFn, cases: &[Value], language: Lang) -> Vec<Value> {
