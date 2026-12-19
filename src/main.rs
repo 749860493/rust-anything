@@ -3400,6 +3400,9 @@ fn run() -> Result<ExitCode> {
                 outcome.path.display(),
                 outcome.exports.join(", ")
             );
+            for note in &outcome.notes {
+                say!("warning: {note}");
+            }
             if outcome.path.extension().is_some_and(|e| e == "java") {
                 say!(
                     "Call the <Class>Shadow classes in place of the originals; compile them with the originals and {}. -Drust-anything.mode=old|shadow|new switches at runtime.",

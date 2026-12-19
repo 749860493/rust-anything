@@ -2188,6 +2188,97 @@ fn the_block_says_that_edits_to_the_original_have_no_effect() {
 }
 
 #[test]
+fn a_python_shadow_of_a_switched_on_unit_does_not_count_rust_against_rust() {
+    let Some(python) = common::python() else {
+        return;
+    };
+    let (root, crate_dir, _) = python_unit("shadow-on-python");
+    let shadow = rust_anything::shadow::shadow(&crate_dir, None).unwrap();
+    assert!(shadow.notes.is_empty(), "{:?}", shadow.notes);
+    let call = || {
+        let out = Command::new(python)
+            .args([
+                "-c",
+                "import json, sys; sys.path.insert(0, sys.argv[1]); import dedupe_shadow as s; s.dedupe(['ab'], 1); s.dedupe(['ab'], 1); print(json.dumps(s.stats))",
+            ])
+            .arg(shadow.path.parent().unwrap())
+            .env("PYTHONDONTWRITEBYTECODE", "1")
+            .env_remove("RUST_ANYTHING_MODE")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{stderr}");
+        let stats: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        (stats, stderr)
+    };
+    let (stats, _) = call();
+    assert_eq!(stats, serde_json::json!({"calls": 2, "mismatches": 2}));
+    enable::enable(&crate_dir).unwrap();
+    let (stats, stderr) = call();
+    assert_eq!(
+        stats,
+        serde_json::json!({"calls": 0, "mismatches": 0, "already_rust": 2})
+    );
+    assert_eq!(
+        stderr.matches("not comparing dedupe").count(),
+        1,
+        "{stderr}"
+    );
+    assert!(stderr.contains("rust-anything disable"), "{stderr}");
+
+    let out = common::cli()
+        .arg("shadow")
+        .arg(&crate_dir)
+        .arg("--out")
+        .arg(root.join("again/dedupe_shadow.py"))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(out.status.success());
+    assert!(
+        stdout.contains("warning: dedupe-rs is switched on"),
+        "{stdout}"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_typescript_shadow_of_a_switched_on_unit_does_not_count_rust_against_rust() {
+    if !common::have("node") {
+        return;
+    }
+    let (root, crate_dir, _) = ts_unit("shadow-on-ts");
+    let shadow = rust_anything::shadow::shadow(&crate_dir, None).unwrap();
+    let call = || {
+        let out = Command::new("node")
+            .args(["--no-warnings", "--input-type=module", "-e"])
+            .arg("import { pathToFileURL } from 'node:url'; const s = await import(pathToFileURL(process.argv[1]).href); s.count('a b'); s.count('a b'); console.log(JSON.stringify(s.shadowStats))")
+            .arg(&shadow.path)
+            .current_dir(&root)
+            .env_remove("RUST_ANYTHING_MODE")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{stderr}");
+        let stats: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        (stats, stderr)
+    };
+    assert_eq!(
+        call().0,
+        serde_json::json!({"calls": 2, "mismatches": 2}),
+        "the stand-in always answers 0"
+    );
+    enable::enable_only(&crate_dir, Some(&["count".into()]), &[]).unwrap();
+    let (stats, stderr) = call();
+    assert_eq!(
+        stats,
+        serde_json::json!({"calls": 0, "mismatches": 0, "alreadyRust": 2})
+    );
+    assert_eq!(stderr.matches("not comparing count").count(), 1, "{stderr}");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn obligations_do_not_list_the_enable_block() {
     if common::python().is_none() || !common::have("node") {
         return;
