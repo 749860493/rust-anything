@@ -4,6 +4,8 @@
 
 - `analyze --whole-app` finds a Java `main` with its modifiers in any order (`static public void
   main`).
+- Swift packages declared by registry id (`.package(id: "scope.name", ...)`) are listed as
+  dependencies.
 
 ## 6.3.0 (2026-12-18)
 
