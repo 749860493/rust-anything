@@ -278,6 +278,13 @@ fn manifest_entries(root: &Path, lang: Lang) -> Vec<EntryPoint> {
             .unwrap_or_default();
         let list = Regex::new(r#"executables\s*=\s*(?:\[([^\]]*)\]|%w[\[(]([^\])]*)[\])])"#)
             .expect("valid regex");
+        // RubyGems looks in `bin` unless the gemspec sets `bindir`.
+        let bindir = Regex::new(r#"(?m)^[^#\n]*\.bindir\s*=\s*['"]([^'"]+)['"]"#)
+            .expect("valid regex")
+            .captures(&gemspec)
+            .map_or("bin".to_string(), |c| {
+                c[1].trim_end_matches('/').to_string()
+            });
         if let Some(c) = list.captures(&gemspec) {
             let names = c.get(1).or(c.get(2)).map_or("", |m| m.as_str());
             for name in names
@@ -287,7 +294,7 @@ fn manifest_entries(root: &Path, lang: Lang) -> Vec<EntryPoint> {
             {
                 out.push(EntryPoint {
                     kind: "cli",
-                    path: format!("exe/{name}"),
+                    path: format!("{bindir}/{name}"),
                     name: Some(name.to_string()),
                     evidence: "gemspec `executables`".into(),
                 });
@@ -1322,5 +1329,29 @@ mod tests {
             std::fs::remove_dir_all(&dir).unwrap();
             assert_eq!(plan.shape, "cli", "{guard}");
         }
+    }
+
+    fn gem_executables(spec: &str) -> Vec<String> {
+        let dir = repo(&[(
+            "demo.gemspec",
+            &format!("Gem::Specification.new do |s|\n{spec}\nend\n"),
+        )]);
+        let found = manifest_entries(&dir, Lang::Ruby);
+        std::fs::remove_dir_all(&dir).unwrap();
+        found.into_iter().map(|e| e.path).collect()
+    }
+
+    #[test]
+    fn gemspec_executables_are_in_bin_unless_bindir_says_otherwise() {
+        let list = "  s.executables = [\"demo\"]";
+        assert_eq!(gem_executables(list), ["bin/demo"]);
+        assert_eq!(
+            gem_executables(&format!("  # s.bindir = \"old\"\n{list}")),
+            ["bin/demo"]
+        );
+        assert_eq!(
+            gem_executables(&format!("  s.bindir = \"exe\"\n{list}")),
+            ["exe/demo"]
+        );
     }
 }

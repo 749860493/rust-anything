@@ -4,6 +4,8 @@
 
 - `analyze --whole-app` finds a Ruby script guarded by `$0 == __FILE__` or `$PROGRAM_NAME ==
   __FILE__`, in either order.
+- `analyze --whole-app` places gemspec `executables` in the gem's `bindir`, `bin` by default,
+  instead of always `exe`.
 
 ## 6.3.0 (2026-12-18)
 
