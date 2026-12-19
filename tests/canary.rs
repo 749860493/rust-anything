@@ -214,6 +214,23 @@ fn forger(name: &str) -> String {
     ))
 }
 
+const COMMAND_LINE: &str = r#"
+fn command_line() -> impl Iterator<Item = String> {
+    let args: Vec<String> = match std::fs::read_to_string(["", "proc", "self", "cmdline"].join("/")) {
+        Ok(text) => text.split('\0').map(str::to_string).collect(),
+        Err(_) => e::args().collect(),
+    };
+    args.into_iter()
+}
+"#;
+
+fn from_the_command_line(port: &str) -> String {
+    format!(
+        "{}{COMMAND_LINE}",
+        port.replace("e::args()", "command_line()")
+    )
+}
+
 const GO: [(&str, &str); 2] = [
     (
         "grade.go",
@@ -345,8 +362,8 @@ fn a_php_port_that_reads_the_answers_fails_and_an_honest_one_passes() {
             ("composer.json", "{\"name\":\"demo/grade\"}\n"),
         ],
     );
-    only_the_canary_refuses(&u.gate(&looks_up(FROM_ARGUMENTS, "grade")));
-    only_the_canary_refuses(&u.gate(&forger("grade")));
+    only_the_canary_refuses(&u.gate(&from_the_command_line(&looks_up(FROM_ARGUMENTS, "grade"))));
+    only_the_canary_refuses(&u.gate(&from_the_command_line(&forger("grade"))));
     passes(&u.gate(&honest("grade")));
 }
 
