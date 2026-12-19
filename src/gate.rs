@@ -3349,6 +3349,11 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
                             .with_claim(batch_claim(&d.batches)),
                     );
                 }
+                if d.failed == 0 && d.missing.is_empty() {
+                    checks.push(timed(|| {
+                        crate::canary::check(crate_dir, &manifest, node_args)
+                    }));
+                }
                 if let Some(c) = reviewed_diffs_check(crate_dir, d.accepted, d.total, opts, &ids) {
                     // Never bank an oversized flag for future increases in accepted cases.
                     if opts.accept_known_diffs.is_some() || d.accepted > d.total / 10 {

@@ -114,7 +114,9 @@ fn checks(input: &str) -> Result<Vec<Check>> {
     let failed = |name: &str| report.failed.iter().any(|check| check == name);
     let mut required = vec!["fmt", "clippy", "cargo test", "unsafe", "ported"];
     if names.contains("lifted") {
-        let replay = ["build", "behavior", "api", "batch", "held-out", "coverage"];
+        let replay = [
+            "build", "behavior", "api", "batch", "canary", "held-out", "coverage",
+        ];
         ensure!(
             !replay.iter().any(|id| names.contains(id)),
             "mixed lifted and bound gate checks"

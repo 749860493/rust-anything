@@ -23,6 +23,7 @@ pub mod boundaries;
 pub mod bridge;
 pub mod built_from;
 pub mod cache;
+pub mod canary;
 pub mod card;
 pub mod cases;
 pub mod client_check;
