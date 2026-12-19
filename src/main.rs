@@ -728,7 +728,7 @@ enum Cmd {
         #[arg(long, value_name = "FILE", conflicts_with_all = [
             "crate_dir", "json", "json_events", "history", "held_out_cases", "held_out_seed",
             "node_args", "accept_known_diffs", "accept_smaller_recording", "accept_dropped",
-            "accept_known_failures", "accept_missing_baseline"
+            "accept_known_failures", "accept_missing_baseline", "summary_file"
         ])]
         junit_from: Option<PathBuf>,
         /// Crate folder made by `bridge`.
@@ -769,6 +769,10 @@ enum Cmd {
         /// passed, for this reason, which goes into the verdict and the audit log.
         #[arg(long, value_name = "REASON")]
         accept_missing_baseline: Option<String>,
+        /// Append the answer as Markdown to this file, e.g. `$GITHUB_STEP_SUMMARY`: counts and
+        /// check names, no input and no result.
+        #[arg(long, value_name = "FILE", conflicts_with = "history")]
+        summary_file: Option<PathBuf>,
         /// Print the passing, known-failing and failing counts of the last gate runs
         /// (.rust-anything/progress.jsonl) instead of running the gate.
         #[arg(long, conflicts_with = "json_events")]
@@ -3403,6 +3407,7 @@ fn run() -> Result<ExitCode> {
             accept_dropped,
             accept_known_failures,
             accept_missing_baseline,
+            summary_file,
             history,
         } => {
             if let Some(path) = junit_from {
@@ -3421,6 +3426,10 @@ fn run() -> Result<ExitCode> {
                 return Ok(ExitCode::SUCCESS);
             }
             gate::set_events(json_events);
+            let mut summary = summary_file
+                .as_deref()
+                .map(rust_anything::gate_answer::Summary::open)
+                .transpose()?;
             let outcome = gate::gate_with(
                 &crate_dir,
                 &node_args,
@@ -3433,7 +3442,11 @@ fn run() -> Result<ExitCode> {
                     accept_known_failures,
                     accept_missing_baseline,
                 },
-            )?;
+            );
+            if let Some(summary) = &mut summary {
+                summary.write(&crate_dir, &outcome)?;
+            }
+            let outcome = outcome?;
             if json_events {
                 let mut line = serde_json::to_value(&outcome)?;
                 line["event"] = "result".into();

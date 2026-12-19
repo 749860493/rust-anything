@@ -20,11 +20,13 @@ fn report(extra: &[&'static str], failed: &[&'static str]) -> Value {
     let checks = BASE
         .iter()
         .chain(extra)
-        .map(|&name| Check {
-            name,
-            passed: !failed.contains(&name),
-            detail: "PRIVATE recorded input".into(),
-            fix: Some("PRIVATE command".into()),
+        .map(|&name| {
+            Check::new(
+                name,
+                !failed.contains(&name),
+                "PRIVATE recorded input".into(),
+            )
+            .with_fix(Some("PRIVATE command".into()))
         })
         .collect();
     serde_json::to_value(GateOutcome {

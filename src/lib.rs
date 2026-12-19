@@ -55,6 +55,7 @@ pub mod front_door;
 pub mod front_door_http;
 pub mod fuzz;
 pub mod gate;
+pub mod gate_answer;
 pub mod gate_settings;
 pub mod go;
 pub mod harness;
