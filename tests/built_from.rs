@@ -357,3 +357,178 @@ fn a_moved_build_folder_does_not_keep_a_stale_library() {
     expect("build", 0);
     expect("diff", 1);
 }
+
+struct App {
+    _scratch: common::Scratch,
+    repo: PathBuf,
+    unit: PathBuf,
+}
+
+const ANSWER: &str = "pub fn answer() -> &'static str {\n    \"hi\"\n}\n";
+
+fn app(name: &str) -> Option<App> {
+    if !common::have("node") || !common::have("cargo") {
+        return None;
+    }
+    let scratch = common::Scratch::unique(name);
+    let repo = scratch.canonicalize().unwrap();
+    let manifest = |package: &str, rest: &str| {
+        format!("[package]\nname = \"{package}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n{rest}")
+    };
+    let unit = format!("{name}-unit");
+    for (file, text) in [
+        (
+            "rust/app/rust-anything.json",
+            format!(
+                r#"{{"schema":"rust-anything/front-door@1","name":"tool","commands":[],"units":[{{"name":"u","crate":"{unit}","path":"../unit","commands":[],"switch":"RUST_ANYTHING_UNIT_U"}}]}}"#
+            ),
+        ),
+        (
+            "rust/app/Cargo.toml",
+            manifest(
+                name,
+                &format!(
+                    "\n[[bin]]\nname = \"{name}\"\npath = \"src/main.rs\"\n\n[dependencies]\nunit = {{ path = \"../unit\", package = \"{unit}\" }}\n\n[workspace]\n"
+                ),
+            ),
+        ),
+        (
+            "rust/app/Cargo.lock",
+            format!(
+                "version = 4\n\n[[package]]\nname = \"{name}\"\nversion = \"0.1.0\"\ndependencies = [\n \"{unit}\",\n]\n\n[[package]]\nname = \"{unit}\"\nversion = \"0.1.0\"\n"
+            ),
+        ),
+        (
+            "rust/app/src/main.rs",
+            "fn main() {\n    println!(\"{}\", unit::answer());\n}\n".into(),
+        ),
+        (
+            "rust/app/src/original.rs",
+            "const RUN: &[&str] = &[\"node\", \"node_modules/tool/bin/tool.js\"];\n".into(),
+        ),
+        ("rust/unit/Cargo.toml", manifest(&unit, "")),
+        ("rust/unit/src/lib.rs", ANSWER.into()),
+        (
+            "node_modules/tool/package.json",
+            r#"{"name":"tool","version":"1.2.3","license":"MIT"}"#.into(),
+        ),
+        (
+            "node_modules/tool/bin/tool.js",
+            "console.log('hi')\n".into(),
+        ),
+    ] {
+        let path = repo.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let out = common::cli()
+        .args(["app", "record"])
+        .arg(&repo)
+        .args(["--", "node", "node_modules/tool/bin/tool.js"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Some(App {
+        _scratch: scratch,
+        unit: repo.join("rust/unit/src/lib.rs"),
+        repo,
+    })
+}
+
+impl App {
+    fn run(&self, args: &[&str], status: i32) -> String {
+        let out = common::cli()
+            .args(args)
+            .current_dir(&self.repo)
+            .output()
+            .unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(out.status.code(), Some(status), "{args:?}: {said}");
+        said
+    }
+
+    fn file(&self, rel: &str) -> PathBuf {
+        self.repo.join("rust/app/target").join(rel)
+    }
+}
+
+#[test]
+fn a_front_door_built_before_an_old_dated_port_is_compiled_again() {
+    let name = "built-from-door";
+    let Some(app) = app(name) else {
+        return;
+    };
+    app.run(&["app", "drift", "."], 0);
+    let exe = app.file(&format!("debug/{name}{}", std::env::consts::EXE_SUFFIX));
+    let built = || exe.metadata().unwrap().modified().unwrap();
+    let first = built();
+    app.run(&["app", "drift", "."], 0);
+    assert_eq!(built(), first, "an unchanged app is not compiled again");
+
+    put_with_an_old_date(&app.unit, &ANSWER.replace("hi", "wrong"));
+    let said = app.run(&["app", "drift", "."], 1);
+    assert!(!said.contains("No drift"), "{said}");
+    put_with_an_old_date(&app.unit, ANSWER);
+    app.run(&["app", "drift", "."], 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn package_ships_only_a_binary_of_the_current_sources() {
+    use std::os::unix::fs::PermissionsExt;
+    let name = "built-from-ship";
+    let Some(app) = app(name) else {
+        return;
+    };
+    if rust_anything::package::host_key().is_none() {
+        return;
+    }
+    let release = app.file(&format!("release/{name}"));
+    std::fs::create_dir_all(release.parent().unwrap()).unwrap();
+    let stand_in = "#!/bin/sh\necho hi\n";
+    let put = || {
+        std::fs::write(&release, stand_in).unwrap();
+        std::fs::set_permissions(&release, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let package = ["package", "rust/app", "-o", "out"];
+    put();
+    let said = app.run(&["package", "rust/app", "-o", "out", "--dry-run"], 0);
+    assert!(
+        said.contains("without --dry-run, package builds it again"),
+        "{said}"
+    );
+    assert_eq!(std::fs::read(&release).unwrap(), stand_in.as_bytes());
+    let said = app.run(&package, 0);
+    assert!(said.contains("Verified: 1/1"), "{said}");
+    assert_ne!(std::fs::read(&release).unwrap(), stand_in.as_bytes());
+
+    let built = std::fs::read(&release).unwrap();
+    let dated = release.metadata().unwrap().modified().unwrap();
+    app.run(&package, 0);
+    assert_eq!(
+        dated,
+        release.metadata().unwrap().modified().unwrap(),
+        "an unchanged binary is not compiled again"
+    );
+    put();
+    app.run(&package, 0);
+    assert_eq!(std::fs::read(&release).unwrap(), built);
+
+    put_with_an_old_date(&app.unit, &ANSWER.replace("hi", "wrong"));
+    let said = app.run(&package, 2);
+    assert!(said.contains("recorded cases fail against"), "{said}");
+
+    std::fs::write(app.repo.join("rust/unit/src/note.txt"), "note").unwrap();
+    let note = "macro_rules! note {\n    () => {\n        include_str!(\"note.txt\")\n    };\n}\n\npub const NOTE: &str = note!();\n";
+    put_with_an_old_date(&app.unit, &format!("{ANSWER}\n{note}"));
+    let said = app.run(&package, 2);
+    assert!(said.contains("is older than"), "{said}");
+}
