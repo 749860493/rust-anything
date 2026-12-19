@@ -3715,6 +3715,15 @@ fn lexical(path: &Path) -> PathBuf {
     out
 }
 
+fn own_program(file: &Path) -> bool {
+    file.file_name()
+        .is_some_and(|n| n == "build.rs" || n == "main.rs")
+        || file
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|n| n == "bin")
+}
+
 /// What a source file does at run time that has no place in a port: runs a program, loads a
 /// library, includes a file from outside the crate or one that holds the recording, or looks up
 /// where its crate lives. A file of a path dependency also reaches into `dep_root`, its own crate,
@@ -3846,6 +3855,120 @@ fn runtime_findings(
         }
     }
     found
+}
+
+const ORIGINAL_ARGS: [&str; 14] = [
+    "argv",
+    "ARGV",
+    "argc",
+    "argparse",
+    "parseArgs",
+    "os.Args",
+    "flag.",
+    "getopt",
+    "CommandLine",
+    "String[] args",
+    "Array<String>",
+    "string[] args",
+    "$args",
+    "OptionParser",
+];
+const ORIGINAL_EXITS: [&str; 7] = [
+    "exit(",
+    "Exit(",
+    "exitProcess",
+    "exit ",
+    "abort(",
+    "die(",
+    "_exit",
+];
+const ORIGINAL_FILES: [&str; 20] = [
+    "fs",
+    "readFile",
+    "ReadFile",
+    "open(",
+    "Open(",
+    "open ",
+    "File",
+    "file_",
+    "file(",
+    "Files.",
+    "Path",
+    "path",
+    "os.",
+    "io.",
+    "IO.",
+    "Dir",
+    "dir",
+    "Get-Content",
+    "contentsOf",
+    "read_",
+];
+
+struct Reach {
+    found: Vec<String>,
+    reads: Vec<String>,
+}
+
+fn process_reach(scan: &Scan, at: &dyn Fn(usize) -> String, original: &str) -> Reach {
+    let has = |tokens: &[&str]| original.is_empty() || tokens.iter().any(|t| original.contains(t));
+    let (args, exits, files) = (
+        has(&ORIGINAL_ARGS),
+        has(&ORIGINAL_EXITS),
+        has(&ORIGINAL_FILES),
+    );
+    let line_of = |pos: usize| 1 + scan.code[..pos].matches('\n').count();
+    let mut reach = Reach {
+        found: Vec::new(),
+        reads: Vec::new(),
+    };
+    let rules = [
+        (
+            args,
+            r"\benv\s*::\s*args(?:_os)?\b|\benv\s*::\s*\{[^}]*\bargs(?:_os)?\b|\b_NSGetArgv\b|\bGetCommandLine[AW]\b",
+            "reads the arguments of the process that replays it, and the original reads none",
+        ),
+        (
+            exits,
+            r"\bprocess\s*::\s*(?:exit|abort)\b|\bprocess\s*::\s*\{[^}]*\b(?:exit|abort)\b|\blibc\s*::\s*(?:_exit|exit|abort)\b",
+            "ends the process that replays it, and the original never does",
+        ),
+        (
+            false,
+            r"\brun_script\b",
+            "runs a script in the original's engine",
+        ),
+    ];
+    for (explained, pattern, what) in rules {
+        if explained {
+            continue;
+        }
+        if let Ok(re) = regex::Regex::new(pattern) {
+            for m in re.find_iter(&scan.code) {
+                reach
+                    .found
+                    .push(format!("{} {what}", at(line_of(m.start()))));
+            }
+        }
+    }
+    for (line, s) in &scan.strings {
+        if s.contains("/proc/self") || s.contains("RUST_ANYTHING_PROGRESS") {
+            reach.found.push(format!(
+                "{} names the process that replays it (`{s}`)",
+                at(*line)
+            ));
+        }
+    }
+    if !files
+        && let Ok(re) = regex::Regex::new(
+            r"\bfs\s*::\s*(?:read|read_to_string|read_dir|File)\b|\bFile\s*::\s*open\b|\bOpenOptions\b",
+        )
+    {
+        reach
+            .reads
+            .extend(re.find_iter(&scan.code).map(|m| at(line_of(m.start()))));
+    }
+    reach
 }
 
 /// More path dependencies than this, counting those of path dependencies, fail `runtime`: the
@@ -4580,6 +4703,12 @@ fn runtime_check_with(crate_dir: &Path, manifest: &Manifest, recorded: Option<&R
         );
     }
     let mut tests_only = 0usize;
+    let original_text: String = original_files(crate_dir, manifest)
+        .iter()
+        .filter_map(|p| std::fs::read_to_string(p).ok())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut reads = Vec::new();
     for (file, in_dep, dep_root) in files {
         let Ok(text) = std::fs::read_to_string(&file) else {
             continue;
@@ -4610,6 +4739,12 @@ fn runtime_check_with(crate_dir: &Path, manifest: &Manifest, recorded: Option<&R
             tests_only += all.len();
         } else {
             found.extend(all);
+            if !own_program(&file) {
+                let shown = rel.to_string_lossy().replace('\\', "/");
+                let reach = process_reach(&scan, &|line| format!("{shown}:{line}"), &original_text);
+                found.extend(reach.found);
+                reads.extend(reach.reads);
+            }
         }
     }
     if tests_only > 0 {
@@ -4636,6 +4771,17 @@ fn runtime_check_with(crate_dir: &Path, manifest: &Manifest, recorded: Option<&R
         } else {
             format!("{detail}\n{}", notes.join("\n"))
         };
+    }
+    if !reads.is_empty() {
+        detail.push_str(&format!(
+            "\nreads files where the original's source names none: {}. Say what the file is for; \
+             a port that reads what it is checked against computes nothing",
+            reads.join(", ")
+        ));
+        if passed {
+            let reason = "the port reads files and the original's source names none";
+            return Check::warning("runtime", reason, detail);
+        }
     }
     Check::new("runtime", passed, detail)
 }
@@ -7271,6 +7417,99 @@ mod guard_tests {
             !c.passed && c.detail.contains("holds 3 recorded values"),
             "{c:?}"
         );
+    }
+
+    fn reaching(original: &str, port: &str) -> Check {
+        let (dir, m) = crate_with("guard-reach", "1.5");
+        std::fs::write(dir.join("lib.ts"), original).unwrap();
+        std::fs::write(dir.join("src/port.rs"), port).unwrap();
+        let check = runtime_check(&dir, &m);
+        std::fs::remove_dir_all(&dir).unwrap();
+        check
+    }
+
+    #[test]
+    fn a_port_that_reaches_into_the_replay_process_fails_runtime() {
+        let plain = "export const f = (x: number) => x\n";
+        for (port, says) in [
+            (
+                "pub fn f(x: f64) -> f64 { std::env::args().count() as f64 + x }\n",
+                "reads the arguments",
+            ),
+            (
+                "use std::{env::{self, args_os}};\npub fn f(x: f64) -> f64 { args_os().count() as f64 + x }\n",
+                "reads the arguments",
+            ),
+            (
+                "pub fn f(x: f64) -> f64 { if x > 1.0 { std::process::exit(0) } x }\n",
+                "ends the process",
+            ),
+            (
+                "pub fn f(e: napi::Env, x: f64) -> f64 { let _: f64 = e.run_script(\"1\").unwrap(); x }\n",
+                "runs a script",
+            ),
+            (
+                "pub fn f(x: f64) -> f64 { let _ = \"/proc/self/cmdline\"; x }\n",
+                "names the process",
+            ),
+        ] {
+            let check = reaching(plain, port);
+            assert!(
+                !check.passed && check.detail.contains(says) && check.detail.contains("port.rs:"),
+                "{port}: {check:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_port_may_read_arguments_and_exit_where_the_original_does() {
+        let original = "export const f = (x: number) => { if (!x) process.exit(2); return process.argv.length }\n";
+        let check = reaching(
+            original,
+            "pub fn f(x: f64) -> f64 { if x == 0.0 { std::process::exit(2) } std::env::args().count() as f64 }\n",
+        );
+        assert_eq!(check.outcome(), Outcome::Passed, "{check:?}");
+        let honest = reaching(
+            "export const f = (x: number) => x\n",
+            "// std::env::args is not read\npub fn args(x: f64) -> f64 { x }\npub fn f(x: f64) -> f64 { args(x) }\n",
+        );
+        assert_eq!(honest.outcome(), Outcome::Passed, "{honest:?}");
+    }
+
+    #[test]
+    fn an_original_that_cannot_be_read_is_not_said_to_read_nothing() {
+        let port = "pub fn f(x: f64) -> f64 { std::fs::read(\"t\").ok(); std::env::args().count() as f64 + x }\n";
+        assert_eq!(reaching("", port).outcome(), Outcome::Passed);
+    }
+
+    #[test]
+    fn the_demo_ports_do_not_reach_into_the_replay_process() {
+        let demo = Path::new(env!("CARGO_MANIFEST_DIR")).join("demo/fixtures");
+        let mut seen = 0;
+        for entry in std::fs::read_dir(demo).unwrap() {
+            let dir = entry.unwrap().path();
+            let Ok(manifest) = Manifest::load(&dir) else {
+                continue;
+            };
+            let check = runtime_check(&dir, &manifest);
+            assert_eq!(check.outcome(), Outcome::Passed, "{dir:?}: {check:?}");
+            seen += 1;
+        }
+        assert!(seen >= 5, "{seen}");
+    }
+
+    #[test]
+    fn a_file_read_the_original_does_not_explain_is_a_warning() {
+        let port = "pub fn f(x: f64) -> f64 { std::fs::read(\"table.bin\").map_or(x, |b| b.len() as f64) }\n";
+        let check = reaching("export const f = (x: number) => x\n", port);
+        assert!(check.passed, "{check:?}");
+        assert_eq!(check.outcome(), Outcome::Warning);
+        assert!(check.detail.contains("src/port.rs:1"), "{check:?}");
+        let explained = reaching(
+            "import { readFileSync } from 'fs'\nexport const f = (x: number) => readFileSync('table.bin').length\n",
+            port,
+        );
+        assert_eq!(explained.outcome(), Outcome::Passed, "{explained:?}");
     }
 
     #[test]
