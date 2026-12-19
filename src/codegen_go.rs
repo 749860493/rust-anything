@@ -305,6 +305,14 @@ func rustAnythingFloatType(t reflect.Type) bool {
 	return t.Kind() == reflect.Float32 || t.Kind() == reflect.Float64
 }
 
+// Report whether slices or arrays eventually contain a string-keyed map.
+func rustAnythingMapType(t reflect.Type) bool {
+	for t.Kind() == reflect.Slice || t.Kind() == reflect.Array {
+		t = t.Elem()
+	}
+	return t.Kind() == reflect.Map && t.Key().Kind() == reflect.String
+}
+
 // rustAnythingDecode decodes JSON into target; floats may be {"$num": "NaN" | "Infinity" | ...}.
 func rustAnythingDecode(raw json.RawMessage, target any) error {
 	rv := reflect.ValueOf(target).Elem()
@@ -394,15 +402,18 @@ func rustAnythingDecode(raw json.RawMessage, target any) error {
 	return json.Unmarshal(raw, target)
 }
 
-// rustAnythingEncode marks the floats JSON cannot carry.
+// rustAnythingEncode marks the floats JSON cannot carry and turns nil string-keyed maps into
+// empty maps, as the binary wire does for Rust's non-optional maps.
 func rustAnythingEncode(v any) any {
 	rv := reflect.ValueOf(v)
-	if !rv.IsValid() || (rv.Kind() != reflect.Array && !rustAnythingFloatType(rv.Type())) {
+	if !rv.IsValid() || (rv.Kind() != reflect.Array && !rustAnythingFloatType(rv.Type()) &&
+		!rustAnythingMapType(rv.Type())) {
 		return v
 	}
-	switch rv.Kind() {
+	kind := rv.Kind()
+	switch kind {
 	case reflect.Array, reflect.Slice:
-		if rv.Kind() == reflect.Slice && rv.IsNil() {
+		if kind == reflect.Slice && rv.IsNil() {
 			return v
 		}
 		items := make([]any, rv.Len())
@@ -412,7 +423,7 @@ func rustAnythingEncode(v any) any {
 		return items
 	case reflect.Map:
 		if rv.IsNil() {
-			return v
+			return map[string]any{}
 		}
 		items := make(map[string]any, rv.Len())
 		for iter := rv.MapRange(); iter.Next(); {
