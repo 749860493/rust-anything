@@ -322,7 +322,7 @@ fn manifest_entries(root: &Path, lang: Lang) -> Vec<EntryPoint> {
             .map(|e| std::fs::read_to_string(e.path()).unwrap_or_default())
             .unwrap_or_default();
         let list = Regex::new(
-            r"executables\s*=\s*(?:\[([^\]]*)\]|%w(?:\[([^\]]*)\]|\(([^)]*)\)|\{([^}]*)\}|<([^>]*)>|\|([^|]*)\|))",
+            r"(?m)^[^#\n]*executables\s*=\s*(?:\[([^\]]*)\]|%w(?:\[([^\]]*)\]|\(([^)]*)\)|\{([^}]*)\}|<([^>]*)>|\|([^|]*)\|))",
         )
         .expect("valid regex");
         // RubyGems looks in `bin` unless the gemspec sets `bindir`.
@@ -334,10 +334,13 @@ fn manifest_entries(root: &Path, lang: Lang) -> Vec<EntryPoint> {
             });
         if let Some(c) = list.captures(&gemspec) {
             let names = c.iter().skip(1).flatten().next().map_or("", |m| m.as_str());
+            let array = c.get(1).is_some();
             for name in names
-                .split([',', ' ', '\n'])
-                .map(|n| n.trim().trim_end_matches(".freeze"))
-                .map(|n| n.trim_matches(['"', '\'']))
+                .split(|ch: char| ch.is_whitespace() || (array && ch == ','))
+                .map(|n| match array {
+                    true => n.trim_end_matches(".freeze").trim_matches(['"', '\'']),
+                    false => n,
+                })
                 .filter(|n| !n.is_empty())
             {
                 out.push(EntryPoint {
@@ -1492,7 +1495,13 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
 
     #[test]
     fn gemspec_executables_take_every_word_list_delimiter() {
-        for list in ["%w[a b]", "%w(a b)", "%w{a b}", "%w<a b>", "%w|a b|"] {
+        assert_eq!(
+            gem_executables("  # s.executables = %w{old}\n  s.executables = %w[demo.freeze]"),
+            ["bin/demo.freeze"]
+        );
+        for list in [
+            "%w[a b]", "%w(a b)", "%w{a b}", "%w<a b>", "%w|a b|", "%w{a\tb}",
+        ] {
             assert_eq!(
                 gem_executables(&format!("  s.executables = {list}")),
                 ["bin/a", "bin/b"],
