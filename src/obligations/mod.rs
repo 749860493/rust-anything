@@ -32,6 +32,7 @@ pub mod evidence;
 mod facts;
 pub(crate) use facts::{STACK_MARGIN, stack_for, with_stack_budget};
 mod gaps;
+mod outside;
 mod py_file;
 mod python;
 pub mod source;
@@ -39,6 +40,7 @@ pub mod standing;
 pub mod surface;
 mod ts;
 mod ts_file;
+pub(crate) mod unit_sources;
 
 use facts::{FileFacts, PythonClass};
 use surface::{Found, Surface};

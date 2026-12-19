@@ -2737,7 +2737,9 @@ fn static_checks(
     checks.push(timed(|| tests_check(crate_dir)));
     let mut error_paths = crate::error_paths::checks(crate_dir, manifest);
     error_paths.retain(|c| c.name != "panics");
-    checks.extend(error_paths);
+    for check in error_paths {
+        checks.extend(crate::not_compared::checks(crate_dir, manifest, check));
+    }
     checks.push(timed(|| panics_check(crate_dir, manifest)));
     checks.extend(timed_if(|| {
         crate::gate_settings::budgets_check(crate_dir, manifest)
@@ -3339,7 +3341,11 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
                             })
                             .flatten(),
                     )
-                    .with_claim(replay_claim(&d))
+                    .with_claim(
+                        replay_claim(&d).rests_on(crate::not_compared::almost_only_errors(
+                            crate_dir, &manifest,
+                        )),
+                    )
                     .with_claims(not_compared_claim(&d))
                     .took_for(replayed),
                 );

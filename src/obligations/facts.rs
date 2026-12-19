@@ -46,6 +46,7 @@ pub(super) struct FileFacts {
     /// The error-raising sites of the whole file; empty for languages without AST reading.
     pub raises: Vec<Raise>,
     pub bodies: Vec<(String, (usize, usize))>,
+    pub calls: Vec<super::outside::Call>,
 }
 
 #[derive(Debug)]

@@ -98,6 +98,7 @@ pub mod mismatch;
 pub mod mutation;
 pub(crate) mod nested;
 pub mod node_engines;
+mod not_compared;
 pub mod obligations;
 pub mod package;
 pub mod pin;
