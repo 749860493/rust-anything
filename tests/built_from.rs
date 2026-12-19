@@ -254,4 +254,77 @@ fn inputs_that_cannot_be_listed_build_but_are_not_replayed() {
     expect("build", &f.unit, &[], 0);
     assert!(!f.unit.join(".rust-anything/built-from.json").exists());
     expect("diff", &f.unit, &[], 2);
+    let said = expect("fuzz", &f.unit, &[], 2);
+    assert!(said.contains("call site of a literal include"), "{said}");
+}
+
+#[test]
+fn files_only_cargo_knows_about_are_bound_by_content_too() {
+    let Some(f) = fixture("built-from-cargo") else {
+        return;
+    };
+    let spaced = f.unit.join("more rust");
+    std::fs::create_dir(&spaced).unwrap();
+    let (module, declared) = (spaced.join("top.rs"), f.unit.join("offset.txt"));
+    let text = |n: i32| format!("pub const TOP: i32 = {n};\n");
+    std::fs::write(&module, text(0)).unwrap();
+    std::fs::write(&declared, "0").unwrap();
+    std::fs::write(
+        f.unit.join("build.rs"),
+        "fn main() {\n    println!(\"cargo:rerun-if-changed=offset.txt\");\n    \
+         let text = std::fs::read_to_string(\"offset.txt\").unwrap();\n    \
+         let out = std::env::var(\"OUT_DIR\").unwrap();\n    \
+         let made = format!(\"pub const OFFSET: i32 = {text};\");\n    \
+         std::fs::write(format!(\"{out}/offset.rs\"), made).unwrap();\n}\n",
+    )
+    .unwrap();
+    edit(
+        &f.port,
+        "use std::ffi",
+        "#[path = \"../more rust/top.rs\"]\nmod top;\nmod made {\n    \
+         include!(concat!(env!(\"OUT_DIR\"), \"/offset.rs\"));\n}\n\nuse std::ffi",
+    );
+    edit(
+        &f.port,
+        "        high\n",
+        "        high + top::TOP + made::OFFSET\n",
+    );
+    expect("build", &f.unit, &[], 0);
+    expect("diff", &f.unit, &[], 0);
+    let seal = f.unit.join(".rust-anything/built-from.json");
+    let first = std::fs::read(&seal).unwrap();
+    expect("build", &f.unit, &[], 0);
+    assert_eq!(std::fs::read(&seal).unwrap(), first);
+
+    for (file, wrong, good) in [
+        (&module, text(1), text(0)),
+        (&declared, "1".into(), "0".into()),
+    ] {
+        put_with_an_old_date(file, &wrong);
+        expect("diff", &f.unit, &[], 2);
+        expect("build", &f.unit, &[], 0);
+        expect("diff", &f.unit, &[], 1);
+        put_with_an_old_date(file, &good);
+        expect("build", &f.unit, &[], 0);
+        expect("diff", &f.unit, &[], 0);
+    }
+}
+
+#[test]
+fn a_test_file_with_an_old_date_reaches_cargo_test_in_gate() {
+    let Some(f) = fixture("built-from-tests") else {
+        return;
+    };
+    let file = f.unit.join("tests/sum.rs");
+    std::fs::create_dir(file.parent().unwrap()).unwrap();
+    let test = |sum: i32| format!("#[test]\nfn sum() {{\n    assert_eq!(1 + 1, {sum});\n}}\n");
+    std::fs::write(&file, test(2)).unwrap();
+    assert!(!gate_failures(&f.unit).contains(&"cargo test".to_string()));
+    let seal = f.unit.join(".rust-anything/built-from.json");
+    let first = std::fs::read(&seal).unwrap();
+    gate_failures(&f.unit);
+    assert_eq!(std::fs::read(&seal).unwrap(), first);
+    put_with_an_old_date(&file, &test(3));
+    expect("diff", &f.unit, &[], 0);
+    assert!(gate_failures(&f.unit).contains(&"cargo test".to_string()));
 }

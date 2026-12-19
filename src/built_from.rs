@@ -6,6 +6,8 @@
 //! build compiled, the crate's earlier builds are dropped from the target folder first, so Cargo
 //! has to compile what is there now. Afterwards it writes `.rust-anything/built-from.json`: the
 //! hashes of the sources and of the installed library. A replay runs only when both still hold.
+//! Cargo's dep-info adds the files a scan of the sources misses: `#[path]` modules outside `src/`
+//! and the files a build script declares.
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -18,6 +20,8 @@ use crate::bridge::{Kind, Manifest};
 use crate::{cache, contract, gate, harness, state};
 
 pub(crate) const FILE: &str = ".rust-anything/built-from.json";
+const UNREADABLE: &str =
+    "cannot list what the library is built from; fix the cause below and build again";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Seal {
@@ -26,6 +30,13 @@ struct Seal {
     /// Apart from the sources: Cargo writes the file during a first build, and compares its
     /// content itself.
     lockfile_sha256: Option<String>,
+    /// Files in `sources_sha256` that only Cargo's dep-info names.
+    #[serde(default)]
+    compiled: Vec<PathBuf>,
+    /// The crate with its tests and dev-dependencies, which `gate` compiles too. `None` when
+    /// they cannot be listed.
+    #[serde(default)]
+    tests_sha256: Option<String>,
     target: PathBuf,
     /// When the crate's earlier builds were dropped, in seconds. A library linked before that
     /// was not compiled from these sources.
@@ -36,37 +47,87 @@ struct Seal {
 
 /// What the crate is built from right now.
 struct Inputs {
+    files: Vec<PathBuf>,
     sources_sha256: String,
     lockfile_sha256: Option<String>,
     packages: Vec<String>,
 }
 
 impl Inputs {
-    fn of(crate_dir: &Path) -> Result<Inputs> {
+    fn of(crate_dir: &Path, compiled: &[PathBuf]) -> Result<Inputs> {
         let dir = crate_dir.canonicalize()?;
         let mut files = harness::build_inputs(&dir)?;
+        files.extend_from_slice(compiled);
         let lockfile = gate::cargo_lockfile(&dir)?;
-        files.retain(|file| file != &lockfile);
-        files.sort();
-        files.dedup();
-        let names = files
-            .iter()
-            .map(|file| {
-                file.strip_prefix(&dir)
-                    .unwrap_or(file)
-                    .to_str()
-                    .context("a source path is not UTF-8")
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let sources_sha256 = fingerprint(&dir, &mut files, &lockfile)?;
         Ok(Inputs {
-            sources_sha256: contract::fingerprint(&dir, &names)?,
+            sources_sha256,
             lockfile_sha256: lockfile
                 .try_exists()?
                 .then(|| digest(&lockfile))
                 .transpose()?,
             packages: files.iter().filter_map(|file| package(file)).collect(),
+            files,
         })
     }
+}
+
+fn fingerprint(dir: &Path, files: &mut Vec<PathBuf>, lockfile: &Path) -> Result<String> {
+    files.retain(|file| file != lockfile);
+    files.sort();
+    files.dedup();
+    let names = files
+        .iter()
+        .map(|file| {
+            file.strip_prefix(dir)
+                .unwrap_or(file)
+                .to_str()
+                .context("a source path is not UTF-8")
+        })
+        .collect::<Result<Vec<_>>>()?;
+    contract::fingerprint(dir, &names)
+}
+
+fn tests(crate_dir: &Path) -> Option<String> {
+    let dir = crate_dir.canonicalize().ok()?;
+    let mut files = gate::evidence_sources(&dir).ok()?;
+    fingerprint(&dir, &mut files, &gate::cargo_lockfile(&dir).ok()?).ok()
+}
+
+/// The files Cargo reports for this library that are neither in `known` nor made by the build.
+fn compiled(
+    crate_dir: &Path,
+    target: &Path,
+    linked: &Path,
+    known: &[PathBuf],
+) -> Result<Vec<PathBuf>> {
+    let (dir, target) = (crate_dir.canonicalize()?, target.canonicalize()?);
+    let made_by_cargo = |file: &Path| {
+        file.ancestors()
+            .take_while(|folder| !dir.starts_with(folder))
+            .any(|folder| folder == target || folder.join("CACHEDIR.TAG").is_file())
+    };
+    let text = match std::fs::read_to_string(linked.with_extension("d")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        text => text.context("reading the files cargo compiled")?,
+    };
+    let mut files: Vec<PathBuf> = text
+        .lines()
+        .filter_map(|line| line.split_once(": "))
+        .flat_map(|(_, files)| {
+            files
+                .replace("\\ ", "\0")
+                .split(' ')
+                .map(|file| PathBuf::from(file.replace('\0', " ")))
+                .collect::<Vec<_>>()
+        })
+        .filter(|file| file.is_absolute() && file.is_file())
+        .filter_map(|file| file.canonicalize().ok())
+        .filter(|file| !known.contains(file) && !made_by_cargo(file))
+        .collect();
+    files.sort();
+    files.dedup();
+    Ok(files)
 }
 
 fn package(file: &Path) -> Option<String> {
@@ -106,7 +167,7 @@ fn discard(crate_dir: &Path) -> Result<()> {
     }
 }
 
-fn forget(crate_dir: &Path, inputs: &Inputs) -> Result<Seal> {
+fn forget(crate_dir: &Path, inputs: &Inputs, compiled: Vec<PathBuf>) -> Result<Seal> {
     let target = cache::target_for(crate_dir)?;
     let forgotten_at = seconds(SystemTime::now());
     cache::forget(&target, &inputs.packages)?;
@@ -114,6 +175,8 @@ fn forget(crate_dir: &Path, inputs: &Inputs) -> Result<Seal> {
         schema: state::schema("built-from"),
         sources_sha256: inputs.sources_sha256.clone(),
         lockfile_sha256: inputs.lockfile_sha256.clone(),
+        compiled,
+        tests_sha256: tests(crate_dir),
         target: target.dir,
         forgotten_at,
         library_sha256: None,
@@ -122,27 +185,37 @@ fn forget(crate_dir: &Path, inputs: &Inputs) -> Result<Seal> {
     Ok(seal)
 }
 
-/// Makes Cargo compile the sources as they are now, in every profile, when they are not the ones
-/// it compiled last.
-pub(crate) fn before_build(crate_dir: &Path) -> Result<()> {
-    prepare(crate_dir).map(drop)
+/// Makes Cargo compile the sources and tests as they are now, in every profile, when they are not
+/// the ones it compiled last.
+pub(crate) fn before_gate(crate_dir: &Path) -> Result<()> {
+    if let Some(seal) = prepare(crate_dir)?
+        && seal.tests_sha256 != tests(crate_dir)
+    {
+        let inputs = Inputs::of(crate_dir, &seal.compiled)?;
+        forget(crate_dir, &inputs, seal.compiled)?;
+    }
+    Ok(())
 }
 
 /// `None` when the inputs cannot be listed: the build may go on, and leaves a library no replay
 /// accepts.
 fn prepare(crate_dir: &Path) -> Result<Option<Seal>> {
-    let Ok(inputs) = Inputs::of(crate_dir) else {
+    let seal = load(crate_dir);
+    let compiled = seal
+        .as_ref()
+        .map_or_else(Vec::new, |seal| seal.compiled.clone());
+    let Ok(inputs) = Inputs::of(crate_dir, &compiled) else {
         discard(crate_dir)?;
         return Ok(None);
     };
     let target = cache::target_for(crate_dir)?.dir;
-    if let Some(seal) = load(crate_dir)
+    if let Some(seal) = seal
         && seal.sources_sha256 == inputs.sources_sha256
         && seal.target == target
     {
         return Ok(Some(seal));
     }
-    forget(crate_dir, &inputs).map(Some)
+    forget(crate_dir, &inputs, compiled).map(Some)
 }
 
 /// Runs `build` on the crate's current sources and records what the library came from.
@@ -151,8 +224,24 @@ pub(crate) fn build(
     manifest: &Manifest,
     build: impl Fn() -> Result<PathBuf>,
 ) -> Result<PathBuf> {
+    for _ in 0..3 {
+        if let Some(path) = attempt(crate_dir, manifest, &build)? {
+            return Ok(path);
+        }
+    }
+    discard(crate_dir)?;
+    bail!("cargo names other source files after every build, so the library cannot be recorded")
+}
+
+/// `None` when Cargo named files the record did not hold yet. They are in it now, and the next
+/// attempt sees a change to one of them since this build read it.
+fn attempt(
+    crate_dir: &Path,
+    manifest: &Manifest,
+    build: &impl Fn() -> Result<PathBuf>,
+) -> Result<Option<PathBuf>> {
     let Some(mut seal) = prepare(crate_dir)? else {
-        return build();
+        return build().map(Some);
     };
     let mut path = build()?;
     let built = |seal: &Seal| -> Result<Option<String>> {
@@ -168,12 +257,13 @@ pub(crate) fn build(
     let library = match built(&seal)? {
         Some(library) => library,
         None => {
-            seal = forget(crate_dir, &Inputs::of(crate_dir)?)?;
+            let inputs = Inputs::of(crate_dir, &seal.compiled)?;
+            seal = forget(crate_dir, &inputs, seal.compiled)?;
             path = build()?;
             built(&seal)?.context("the build left no library to load")?
         }
     };
-    let now = Inputs::of(crate_dir)?;
+    let now = Inputs::of(crate_dir, &seal.compiled)?;
     if now.sources_sha256 != seal.sources_sha256 {
         discard(crate_dir)?;
         bail!(
@@ -191,15 +281,25 @@ pub(crate) fn build(
             crate::app::cli_path(crate_dir)
         );
     }
+    let scanned = Inputs::of(crate_dir, &[])?;
+    let compiled = compiled(crate_dir, &seal.target, &linked, &scanned.files)?;
+    let again = compiled.iter().any(|file| !seal.compiled.contains(file));
+    let sources_sha256 = if compiled == seal.compiled {
+        now.sources_sha256
+    } else {
+        Inputs::of(crate_dir, &compiled)?.sources_sha256
+    };
     save(
         crate_dir,
         &Seal {
+            sources_sha256,
             lockfile_sha256: now.lockfile_sha256,
-            library_sha256: Some(library),
+            compiled,
+            library_sha256: (!again).then_some(library),
             ..seal
         },
     )?;
-    Ok(path)
+    Ok((!again).then_some(path))
 }
 
 fn linked_library(target: &Path, manifest: &Manifest) -> Result<PathBuf> {
@@ -237,21 +337,24 @@ pub(crate) fn require_current(crate_dir: &Path, manifest: &Manifest) -> Result<(
         Some(Seal {
             sources_sha256,
             lockfile_sha256,
+            compiled,
             library_sha256: Some(sealed),
             ..
         }) => {
             if sealed != digest(&library)? {
                 "is not the library the last build installed"
             } else {
-                let now =
-                    Inputs::of(crate_dir).context("cannot read what the library is built from")?;
+                let now = Inputs::of(crate_dir, &compiled).context(UNREADABLE)?;
                 if now.sources_sha256 == sources_sha256 && now.lockfile_sha256 == lockfile_sha256 {
                     return Ok(());
                 }
                 "was built from other contents than the crate's sources have now"
             }
         }
-        _ => "has no record of the sources it was built from",
+        _ => {
+            Inputs::of(crate_dir, &[]).context(UNREADABLE)?;
+            "has no record of the sources it was built from"
+        }
     };
     bail!(
         "{} {why}, so this would not test the current port; run `rust-anything build {}` first",
@@ -265,13 +368,15 @@ pub(crate) fn require_current(crate_dir: &Path, manifest: &Manifest) -> Result<(
 pub fn record(crate_dir: &Path) -> Result<()> {
     let manifest = Manifest::load(crate_dir)?;
     let library = harness::replay_artifact(crate_dir, &manifest).context("no library to record")?;
-    let inputs = Inputs::of(crate_dir)?;
+    let inputs = Inputs::of(crate_dir, &[])?;
     save(
         crate_dir,
         &Seal {
             schema: state::schema("built-from"),
             sources_sha256: inputs.sources_sha256,
             lockfile_sha256: inputs.lockfile_sha256,
+            compiled: Vec::new(),
+            tests_sha256: None,
             target: PathBuf::new(),
             forgotten_at: seconds(SystemTime::now()),
             library_sha256: Some(digest(&library)?),
