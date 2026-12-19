@@ -469,6 +469,13 @@ struct Delims<'a> {
     payload_space: Next,
 }
 
+// Bytes the cached searches examined on this thread, so a test can bound the work done instead
+// of timing it.
+#[cfg(test)]
+thread_local! {
+    static SCANNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The first match at or after a position, kept for the next search from a later position.
 #[derive(Default)]
 struct Next {
@@ -487,7 +494,18 @@ impl Next {
             .from
             .is_some_and(|f| f <= from && self.found.is_none_or(|found| found >= from));
         if !kept {
-            self.found = (from..bytes.len()).find(|&i| at(bytes, i));
+            self.found = (from..bytes.len()).find(|&i| {
+                #[cfg(test)]
+                SCANNED.with(|n| {
+                    n.set(n.get() + 1);
+                    // A rescanning search would run for minutes before the test could say so.
+                    assert!(
+                        n.get() < 50_000_000,
+                        "the delimiter searches rescan the value"
+                    );
+                });
+                at(bytes, i)
+            });
             self.from = Some(from);
         }
         self.found
@@ -938,14 +956,17 @@ mod tests {
             "=?a?Q?x".repeat(57_000) + " ?=",
         ];
         for value in &values {
-            let started = std::time::Instant::now();
+            SCANNED.with(|n| n.set(0));
             let decoded = decode_header_value(value);
-            let took = started.elapsed();
-            assert_eq!(decoded.len(), value.len(), "{}", &value[..12]);
+            let scanned = SCANNED.with(std::cell::Cell::get);
+            assert_eq!(&decoded, value, "{}", &value[..12]);
+            // Each byte is examined a bounded number of times; the rescanning decoder examined
+            // them on the order of `len^2 / 2` times.
             assert!(
-                took < std::time::Duration::from_secs(5),
-                "{}: {took:?}",
-                &value[..12]
+                scanned <= 8 * value.len(),
+                "{}: {scanned} bytes examined for {} bytes",
+                &value[..12],
+                value.len()
             );
         }
     }
