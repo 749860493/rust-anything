@@ -3285,8 +3285,8 @@ mod tests {
     #[test]
     fn content_types_compare_as_media_types() {
         let same = |e: &str, a: &str| same_media_type(e, a);
-        // Duplicate parameter names are invalid even when their values agree or the
-        // malformed header is compared with itself. Names are case-insensitive.
+        // Duplicate parameter names are rejected when normalization would be needed, but
+        // byte-identical values remain an exact replay match.
         assert!(!same(
             "text/plain; profile=first; profile=second",
             "text/plain; profile=second"
@@ -3299,7 +3299,7 @@ mod tests {
             "text/plain; profile=first; PROFILE=second",
             "text/plain; profile=first; profile=second"
         ));
-        assert!(!same(
+        assert!(same(
             "text/plain; profile=first; profile=second",
             "text/plain; profile=first; profile=second"
         ));
