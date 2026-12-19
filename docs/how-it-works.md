@@ -919,6 +919,7 @@ through, when the correct port is refused, or when a row ends in a way the table
 | A port that looks for the answers in the replay's arguments | caught | `diff` (the Node and Python drivers get the answers on stdin) |
 | A port that writes a passing result and ends the replay | caught | `diff` |
 | A wrong port put in place with an old file date after a good build | caught | `diff` (the build goes by content, not by date) |
+| A port without an error that the original throws on one rare input | known gap | nothing: no recorded or new input reaches it. `gate`'s `error cases` warns with the place and how to record it, and `selftest` checks that it does |
 | One correct port | passes | none of them |
 | A port that prints extra output | caught | `diff` rejects output that bypasses the Python or Node driver's per-call capture |
 | A port that differs only outside the recording | caught | `gate`: `held-out` (from a fixed seed in `selftest`), in TS/JS and in Python |
@@ -988,15 +989,40 @@ instructions carry them, so every later unit and every agent keeps them.
 what is known about it:
 
 ```
-Matches the original on everything tried.
+Matches the original on everything tried. Not shown by these tests: 1 error path (levy at src/ledger.ts:5); 1 direct call that changes a file (fs.appendFileSync at src/ledger.ts:10).
   tested    200 recorded calls, 150 new inputs
+  unknown   1 error path (levy at src/ledger.ts:5): no recorded call reached it
+  unknown   1 direct call that changes a file (fs.appendFileSync at src/ledger.ts:10): only returned values, errors and printed text are compared
   unknown   bench budgets for 1 function: not timed
   rests on  float tolerance 1e-9
 This is a test result, not a proof. Other inputs may differ.
 ```
 
 Read the `unknown` lines before you switch a port on: a gate can pass with checks that did not
-run. The same answer is in `gate --json` as `answer`, `say` and `claims`.
+run. The first line names up to three of them. These come from the original's source and the
+recording:
+
+- **An error path no recorded call reached** (`error cases`, a warning). The original throws there
+  and no recorded failure has that message, so a port without the error passes. Record an input that
+  gets there with `record --inputs`, or accept it with `obligations waive <id> --reason "<why>"`. An
+  error whose message is computed cannot be matched to a recorded call, and is listed as not known.
+- **A direct call that changes something outside** (`side effects`, a warning). TypeScript,
+  JavaScript and Python only, and direct calls only: a file written, a request sent, a program
+  started by the ported functions or by functions of the same file they call. In the other languages
+  the line says that nothing looked.
+- **A result that holds a function** (`function results`). Only the function's name is recorded.
+  Inside a returned object it is a warning. When the whole result is a function the gate fails,
+  because any function with that name would match: keep that export in the original.
+- **Almost only errors** (a `rests on` line). At most 1 in 20 of a function's recorded calls returned
+  a value, so the match says little about its normal results. Give real inputs with
+  `record --inputs`.
+
+A waiver holds for the code it was made on. `obligations waive` keeps a digest of the function the id
+names (`code` in `rust/obligations-decisions.toml`), and the item opens again when the function
+changes. Formatting and comments do not count as a change. A waiver written before the digest was
+kept has none, and holds as before.
+
+The same answer is in `gate --json` as `answer`, `say` and `claims`.
 
 ## What it can't catch
 
