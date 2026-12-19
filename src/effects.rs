@@ -1108,10 +1108,10 @@ fn read_smtp_data(reader: &mut impl BufRead) -> std::result::Result<Option<Strin
         // Allow room for dot-stuffing, CRLF, and the normalized newline appended below.
         // The limited reader also bounds a single unterminated DATA line.
         let limit = remaining.saturating_add(4) as u64;
-        let mut line = String::new();
+        let mut line = Vec::new();
         let read = reader
             .take(limit)
-            .read_line(&mut line)
+            .read_until(b'\n', &mut line)
             .map_err(|_| SmtpDataError::Io)?;
         if read == 0 {
             return Ok(None);
@@ -1119,6 +1119,7 @@ fn read_smtp_data(reader: &mut impl BufRead) -> std::result::Result<Option<Strin
         if read > remaining.saturating_add(3) {
             return Err(SmtpDataError::TooLarge);
         }
+        let line = String::from_utf8(line).map_err(|_| SmtpDataError::Io)?;
         let text = line.trim_end_matches(['\r', '\n']);
         if text == "." {
             return Ok(Some(data));
@@ -1792,12 +1793,26 @@ mod tests {
 
     #[test]
     fn smtp_data_rejects_oversized_single_lines_without_unbounded_reads() {
-        let payload = "a".repeat(MAX_SMTP_DATA_BYTES);
+        let payload = "a".repeat(MAX_SMTP_DATA_BYTES + 64);
         let input = format!("{payload}\r\n.\r\n");
+        let mut reader = std::io::Cursor::new(input);
         assert!(matches!(
-            read_smtp_data(&mut std::io::Cursor::new(input)),
+            read_smtp_data(&mut reader),
             Err(SmtpDataError::TooLarge)
         ));
+        assert!(reader.position() <= (MAX_SMTP_DATA_BYTES + 4) as u64);
+    }
+
+    #[test]
+    fn smtp_data_classifies_utf8_split_at_the_limit_as_too_large() {
+        let payload = format!("{}é", "a".repeat(MAX_SMTP_DATA_BYTES + 2));
+        let input = format!("{payload}\r\n.\r\n");
+        let mut reader = std::io::Cursor::new(input);
+        assert!(matches!(
+            read_smtp_data(&mut reader),
+            Err(SmtpDataError::TooLarge)
+        ));
+        assert!(reader.position() <= (MAX_SMTP_DATA_BYTES + 4) as u64);
     }
 
     #[test]
