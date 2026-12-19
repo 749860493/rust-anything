@@ -3428,7 +3428,7 @@ fn run() -> Result<ExitCode> {
             gate::set_events(json_events);
             let mut summary = summary_file
                 .as_deref()
-                .map(rust_anything::gate_answer::Summary::open)
+                .map(|path| rust_anything::gate_answer::Summary::open(path, &crate_dir))
                 .transpose()?;
             let outcome = gate::gate_with(
                 &crate_dir,
@@ -3443,9 +3443,9 @@ fn run() -> Result<ExitCode> {
                     accept_missing_baseline,
                 },
             );
-            if let Some(summary) = &mut summary {
-                summary.write(&crate_dir, &outcome)?;
-            }
+            let summarized = summary
+                .as_mut()
+                .map_or(Ok(()), |summary| summary.write(&crate_dir, &outcome));
             let outcome = outcome?;
             if json_events {
                 let mut line = serde_json::to_value(&outcome)?;
@@ -3462,6 +3462,7 @@ fn run() -> Result<ExitCode> {
                     );
                 }
             }
+            summarized?;
             if !outcome.passed {
                 return Ok(ExitCode::FAILURE);
             }

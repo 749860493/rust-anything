@@ -151,28 +151,31 @@ fn answer(outcome: &GateOutcome) -> Answer {
     }
 }
 
+fn listed(outcome: &GateOutcome, difference: &str) -> Option<String> {
+    let held = outcome.held_out.as_ref().map_or(0, |h| h.accepted);
+    let known = outcome.progress.as_ref().map_or(0, |p| p.known_failing);
+    let found: Vec<String> = [
+        (outcome.accepted + held, difference),
+        (known, "known failure"),
+    ]
+    .into_iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(n, what)| count(n, what))
+    .collect();
+    (!found.is_empty()).then(|| found.join(" and "))
+}
+
 fn headline(outcome: &GateOutcome) -> String {
     match outcome.answer {
-        Answer::Matches => {
-            let held = outcome.held_out.as_ref().map_or(0, |h| h.accepted);
-            let known = outcome.progress.as_ref().map_or(0, |p| p.known_failing);
-            let mut except = Vec::new();
-            if outcome.accepted + held > 0 {
-                except.push(count(outcome.accepted + held, "accepted difference"));
-            }
-            if known > 0 {
-                except.push(count(known, "known failure"));
-            }
-            if except.is_empty() {
-                "Matches the original on everything tried.".into()
-            } else {
-                format!("Matches the original, except {}.", except.join(" and "))
-            }
-        }
+        Answer::Matches => listed(outcome, "accepted difference").map_or_else(
+            || "Matches the original on everything tried.".into(),
+            |except| format!("Matches the original, except {except}."),
+        ),
         Answer::Differs => "Differs from the original.".into(),
-        Answer::NotReady if replayed(outcome) => {
-            "Not ready. No difference was found, but a check failed.".into()
-        }
+        Answer::NotReady if replayed(outcome) => listed(outcome, "listed difference").map_or_else(
+            || "Not ready. No difference was found, but a check failed.".into(),
+            |found| format!("Not ready. The port differs in {found}, and a check failed."),
+        ),
         Answer::NotReady => "Not ready. The comparison has not run.".into(),
         Answer::Unknown if outcome.moved => {
             "Not known. The port or its inputs changed while the checks ran.".into()
@@ -214,7 +217,11 @@ fn assumed(what: &str) -> String {
     let (key, value) = what.split_once(':').unwrap_or((what, ""));
     let key = key.replace('-', " ");
     match value.parse::<usize>() {
-        Ok(1) => format!("1 {}", key.strip_suffix('s').unwrap_or(&key)),
+        Ok(1) => {
+            let plural = key.split(' ').find(|word| word.ends_with('s'));
+            let one = plural.map_or("", |word| &word[..word.len() - 1]);
+            format!("1 {}", key.replacen(plural.unwrap_or(""), one, 1))
+        }
         Ok(n) => format!("{n} {key}"),
         Err(_) if value.is_empty() => key,
         Err(_) => format!("{key} {value}"),
@@ -357,7 +364,18 @@ pub struct Summary {
 }
 
 impl Summary {
-    pub fn open(path: &Path) -> Result<Self> {
+    pub fn open(path: &Path, crate_dir: &Path) -> Result<Self> {
+        let folder = path.parent().filter(|p| !p.as_os_str().is_empty());
+        let real = |p: &Path| p.canonicalize().ok();
+        let place = real(path).or_else(|| real(folder.unwrap_or(Path::new("."))));
+        if let (Some(place), Some(port)) = (place, real(crate_dir)) {
+            anyhow::ensure!(
+                !place.starts_with(&port),
+                "{} is inside the crate this gate checks: give --summary-file a file outside {}",
+                path.display(),
+                crate_dir.display()
+            );
+        }
         let file = std::fs::OpenOptions::new()
             .append(true)
             .create(true)
@@ -557,11 +575,43 @@ mod tests {
     }
 
     #[test]
+    fn a_listed_difference_is_never_called_no_difference() {
+        let mut outcome = settled(
+            vec![
+                replay(200, 0),
+                Check::new("accepted diffs", false, "x".into()),
+            ],
+            Some((200, 200)),
+        );
+        outcome.accepted = 1;
+        assert_eq!(outcome.answer, Answer::NotReady);
+        let shown = text(&outcome);
+        assert!(!shown.contains("No difference was found"), "{shown}");
+        assert!(
+            shown.contains("The port differs in 1 listed difference"),
+            "{shown}"
+        );
+    }
+
+    #[test]
     fn assumptions_read_as_words() {
         for (id, words) in [
             ("float-tolerance:1e-9", "float tolerance 1e-9"),
             ("known-failures:2", "2 known failures"),
             ("known-failures:1", "1 known failure"),
+            (
+                "error-messages-not-compared:1",
+                "1 error message not compared",
+            ),
+            (
+                "functions-kept-in-the-original:1",
+                "1 function kept in the original",
+            ),
+            (
+                "errors-compared-without-a-class:1",
+                "1 error compared without a class",
+            ),
+            ("dropped-inputs:1", "1 dropped input"),
             ("key-order-ignored", "key order ignored"),
             ("domain:format.pattern", "domain format.pattern"),
         ] {
@@ -572,10 +622,20 @@ mod tests {
     #[test]
     fn a_summary_that_cannot_be_opened_is_an_error_before_the_run() {
         let dir = crate::app::temp_dir("gate-summary").unwrap();
-        assert!(Summary::open(&dir.join("no/such/folder.md")).is_err());
+        let port = dir.join("port");
+        std::fs::create_dir(&port).unwrap();
+        assert!(Summary::open(&dir.join("no/such/folder.md"), &port).is_err());
+        let cases = port.join("cases.jsonl");
+        std::fs::write(&cases, "{}\n").unwrap();
+        for inside in [&cases, &port.join("new.md")] {
+            let refused = Summary::open(inside, &port).err().unwrap().to_string();
+            assert!(refused.contains("inside the crate"), "{refused}");
+        }
+        assert!(!port.join("new.md").exists());
+        assert_eq!(std::fs::read_to_string(&cases).unwrap(), "{}\n");
         let path = dir.join("summary.md");
         std::fs::write(&path, "earlier\n").unwrap();
-        let mut summary = Summary::open(&path).unwrap();
+        let mut summary = Summary::open(&path, &port).unwrap();
         summary
             .write(&dir, &Err(anyhow::anyhow!("PRIVATE cause")))
             .unwrap();

@@ -97,6 +97,11 @@ impl Check {
         self
     }
 
+    fn with_claims(mut self, claims: impl IntoIterator<Item = Claim>) -> Self {
+        self.claims.extend(claims);
+        self
+    }
+
     #[must_use]
     pub fn took(self, started: Instant) -> Self {
         self.took_for(started.elapsed())
@@ -3260,6 +3265,7 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
                             .flatten(),
                     )
                     .with_claim(replay_claim(&d))
+                    .with_claims(not_compared_claim(&d))
                     .took_for(replayed),
                 );
                 if !d.batches.is_empty() {
@@ -3373,16 +3379,49 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
 }
 
 fn replay_claim(d: &harness::DiffOutcome) -> Claim {
-    if d.total == 0 {
+    let compared = d.total.saturating_sub(d.not_rerun);
+    if compared == 0 {
         return Claim::not_run(
             "behavior",
             Against::Original,
             "recorded calls",
-            "nothing recorded",
+            if d.total == 0 {
+                "nothing recorded"
+            } else {
+                "the original crashed on every one"
+            },
         );
     }
+    let weaker = [
+        ("errors-compared-without-a-class", d.untyped_errors),
+        ("calls-compared-by-return-value-only", d.legacy_cases),
+    ];
     Claim::tested("behavior", Against::Original, d.failed == 0, "all exports")
-        .inputs(d.total, "recorded", None)
+        .inputs(compared, "recorded", None)
+        .rests_on(
+            weaker
+                .into_iter()
+                .filter(|(_, n)| *n > 0)
+                .map(|(what, n)| format!("{what}:{n}")),
+        )
+}
+
+fn not_compared_claim(d: &harness::DiffOutcome) -> Option<Claim> {
+    let left_out: usize = d.left_out.iter().map(|l| l.cases).sum();
+    let n = left_out
+        + if d.not_rerun < d.total {
+            d.not_rerun
+        } else {
+            0
+        };
+    (n > 0).then(|| {
+        Claim::not_run(
+            "behavior-not-compared",
+            Against::Original,
+            crate::report::count(n, "recorded call"),
+            "left out of the comparison",
+        )
+    })
 }
 
 fn batch_claim(batches: &[crate::batch_check::BatchDiff]) -> Claim {
@@ -3873,15 +3912,9 @@ const ORIGINAL_ARGS: [&str; 14] = [
     "$args",
     "OptionParser",
 ];
-const ORIGINAL_EXITS: [&str; 7] = [
-    "exit(",
-    "Exit(",
-    "exitProcess",
-    "exit ",
-    "abort(",
-    "die(",
-    "_exit",
-];
+const ORIGINAL_EXITS: &str =
+    r"[eE]xit|\babort\b|\bdie\b|\bquit\b|\bFatal|\bFailFast\b|\bfatalError\b";
+const ORIGINAL_SCRIPTS: [&str; 3] = ["runScript", "run_script", "RunScript"];
 const ORIGINAL_FILES: [&str; 20] = [
     "fs",
     "readFile",
@@ -3914,9 +3947,11 @@ fn process_reach(scan: &Scan, at: &dyn Fn(usize) -> String, original: &str) -> R
     let has = |tokens: &[&str]| original.is_empty() || tokens.iter().any(|t| original.contains(t));
     let (args, exits, files) = (
         has(&ORIGINAL_ARGS),
-        has(&ORIGINAL_EXITS),
+        original.is_empty()
+            || regex::Regex::new(ORIGINAL_EXITS).is_ok_and(|re| re.is_match(original)),
         has(&ORIGINAL_FILES),
     );
+    let named = |tokens: &[&str]| tokens.iter().any(|t| original.contains(t));
     let line_of = |pos: usize| 1 + scan.code[..pos].matches('\n').count();
     let mut reach = Reach {
         found: Vec::new(),
@@ -3934,8 +3969,8 @@ fn process_reach(scan: &Scan, at: &dyn Fn(usize) -> String, original: &str) -> R
             "ends the process that replays it, and the original never does",
         ),
         (
-            false,
-            r"\brun_script\b",
+            named(&ORIGINAL_SCRIPTS),
+            r"\.\s*run_script\b|\bnapi_run_script\b",
             "runs a script in the original's engine",
         ),
     ];
@@ -3952,7 +3987,9 @@ fn process_reach(scan: &Scan, at: &dyn Fn(usize) -> String, original: &str) -> R
         }
     }
     for (line, s) in &scan.strings {
-        if s.contains("/proc/self") || s.contains("RUST_ANYTHING_PROGRESS") {
+        if (s.contains("/proc/self") && !original.contains(s.as_str()))
+            || s.contains("RUST_ANYTHING_PROGRESS")
+        {
             reach.found.push(format!(
                 "{} names the process that replays it (`{s}`)",
                 at(*line)
@@ -4705,7 +4742,8 @@ fn runtime_check_with(crate_dir: &Path, manifest: &Manifest, recorded: Option<&R
     let mut tests_only = 0usize;
     let original_text: String = original_files(crate_dir, manifest)
         .iter()
-        .filter_map(|p| std::fs::read_to_string(p).ok())
+        .filter_map(|p| std::fs::read(p).ok())
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
         .collect::<Vec<_>>()
         .join("\n");
     let mut reads = Vec::new();
@@ -5277,7 +5315,7 @@ fn rust_checks_with_python(
     checks.push(
         Check::new(
             "fmt",
-            ok, // The fix line (`cargo fmt --manifest-path ...`) is the advice: it names the crate, which
+            ok,
             // The fix line (`cargo fmt --manifest-path ...`) is the advice: it names the crate, which
             // a bare "run `cargo fmt`" does not when gate runs from another folder.
             if ok {
@@ -7474,6 +7512,85 @@ mod guard_tests {
             "// std::env::args is not read\npub fn args(x: f64) -> f64 { x }\npub fn f(x: f64) -> f64 { args(x) }\n",
         );
         assert_eq!(honest.outcome(), Outcome::Passed, "{honest:?}");
+    }
+
+    #[test]
+    fn a_port_may_name_what_its_original_names() {
+        let boxed = reaching(
+            "import { readFileSync } from 'fs'\nexport const f = () => readFileSync('/proc/self/cgroup', 'utf8').length\n",
+            "pub fn f() -> f64 { std::fs::read(\"/proc/self/cgroup\").map_or(0.0, |b| b.len() as f64) }\n",
+        );
+        assert_eq!(boxed.outcome(), Outcome::Passed, "{boxed:?}");
+        let other = reaching(
+            "import { readFileSync } from 'fs'\nexport const f = () => readFileSync('/proc/self/cgroup', 'utf8').length\n",
+            "pub fn f() -> f64 { std::fs::read(\"/proc/self/cmdline\").map_or(0.0, |b| b.len() as f64) }\n",
+        );
+        assert!(!other.passed, "{other:?}");
+        let named = reaching(
+            "export const f = (x: number) => x\n",
+            "pub fn run_script(x: f64) -> f64 { x }\npub fn f(x: f64) -> f64 { run_script(x) }\n",
+        );
+        assert_eq!(named.outcome(), Outcome::Passed, "{named:?}");
+        let method = reaching(
+            "export class P { runScript(x: number) { return x } }\n",
+            "pub struct P;\nimpl P { pub fn run_script(&self, x: f64) -> f64 { x } pub fn go(&self) -> f64 { self.run_script(1.0) } }\n",
+        );
+        assert_eq!(method.outcome(), Outcome::Passed, "{method:?}");
+        let progress = reaching(
+            "export const f = () => '/proc/self'\n",
+            "pub fn f() -> bool { std::env::var(\"RUST_ANYTHING_PROGRESS\").is_ok() }\n",
+        );
+        assert!(!progress.passed, "{progress:?}");
+    }
+
+    #[test]
+    fn every_way_an_original_ends_its_process_explains_the_port() {
+        let port = "pub fn f() { std::process::exit(1) }\n";
+        for original in [
+            "<?php function f() { exit; }",
+            "def f = exit!\n",
+            "func F() { log.Fatal(1) }",
+            "func f() { fatalError() }",
+            "raise SystemExit",
+        ] {
+            let check = reaching(original, port);
+            assert_eq!(check.outcome(), Outcome::Passed, "{original}: {check:?}");
+        }
+        assert!(!reaching("export const gradient = (x: number) => x\n", port).passed);
+    }
+
+    #[test]
+    fn calls_the_port_never_ran_are_not_counted_as_tested() {
+        let mut d = harness::DiffOutcome {
+            total: 10,
+            passed: 10,
+            not_rerun: 4,
+            untyped_errors: 1,
+            ..Default::default()
+        };
+        assert_eq!(super::replay_claim(&d).input_count(), Some(6));
+        assert_eq!(
+            super::replay_claim(&d).assumptions(),
+            ["errors-compared-without-a-class:1"]
+        );
+        d.left_out = vec![harness::LeftOut {
+            cases: 5,
+            why: "x".into(),
+        }];
+        let rest = super::not_compared_claim(&d).unwrap();
+        assert_eq!(rest.scope(), "9 recorded calls");
+        assert_eq!(rest.level(), crate::evidence::Level::Unknown);
+        d.not_rerun = 10;
+        assert_eq!(
+            super::replay_claim(&d).level(),
+            crate::evidence::Level::Unknown
+        );
+        d = harness::DiffOutcome {
+            total: 3,
+            passed: 3,
+            ..Default::default()
+        };
+        assert!(super::not_compared_claim(&d).is_none());
     }
 
     #[test]
