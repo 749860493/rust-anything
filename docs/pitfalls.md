@@ -107,7 +107,11 @@ judged by its own signature, so `instance()` stayed in Java for returning `Confi
 `getContinuationQuery`, which calls it, was bridged with a clean `String -> String`. Plugins now
 list each export's calls, and `bridge::state_through_calls` keeps a caller of a function that hands
 over a class object, in `bridge`, `analyze` and `profile` alike. A plugin with such a reason fills
-`ExportedFn::calls` and builds the reason with `lang::uses_class`.
+`ExportedFn::calls` and builds the reason with `lang::uses_class`. Python did not fill it, so
+posixpath's `realpath` and `relpath` were bridged while `abspath`, which both call, stayed for
+reading `os.getcwd()`, and their recordings held the record driver's folder. Python follows calls
+to its own module's functions in the plugin (`reads_through_module_calls`), which also sees the
+private helpers no export list holds.
 
 **`bridge` scaffolded a function as pure that read a singleton of another unit.**
 `LocaleManager.instance()` lived outside the bridged package, so no function of the unit took or

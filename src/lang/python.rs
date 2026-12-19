@@ -3160,6 +3160,22 @@ pub fn exports_in(
             _ => {}
         }
     }
+    // An export's own reason is the one its callers quote, so the two messages name the same read.
+    let stated: HashMap<String, String> = functions
+        .iter()
+        .filter_map(|f| {
+            let reason = f.blocker.as_ref()?;
+            reason
+                .starts_with(MACHINE_READ)
+                .then(|| (f.name.clone(), reason.clone()))
+        })
+        .collect();
+    let inherited = reads_through_module_calls(root, source, &aliases, &definition_reads, &stated);
+    for f in &mut functions {
+        if f.blocker.is_none() {
+            f.blocker = inherited.get(&f.name).cloned();
+        }
+    }
     (functions, classes)
 }
 
@@ -3503,6 +3519,91 @@ fn imported_environment_read(
         },
     );
     found
+}
+
+/// What [`reads_through_module_calls`] binds a module-level function's name to: an import path
+/// never holds a NUL.
+const MODULE_FUNCTION: &str = "\0module.";
+
+/// How the reason of a function that reads the machine starts.
+const MACHINE_READ: &str = "reads the environment (";
+
+/// The module-level functions that read the machine through another function of the same
+/// module, with the chain as the reason: posixpath's `realpath` calls `abspath`, which reads
+/// `os.getcwd()`. A private helper counts too. A call is followed only while its name still
+/// means the module's function where the call is made, so a parameter or a local assignment of
+/// that name hides it. `stated` holds the exports' own reasons, which a chain quotes; functions
+/// that read the machine themselves are not listed.
+fn reads_through_module_calls(
+    root: Node,
+    source: &str,
+    module_aliases: &ImportedBindings,
+    definition_reads: &HashMap<usize, String>,
+    stated: &HashMap<String, String>,
+) -> HashMap<String, String> {
+    let definitions: Vec<(&str, Node)> = named_children(root)
+        .into_iter()
+        .filter_map(|item| {
+            let (_, definition) = unwrap_decorated(item, source);
+            if definition.kind() != "function_definition" {
+                return None;
+            }
+            let name = definition.child_by_field_name("name")?;
+            Some((text(name, source), definition))
+        })
+        .collect();
+    let mut bindings = module_aliases.clone();
+    for (name, _) in &definitions {
+        bindings
+            .entry((*name).to_string())
+            .or_insert_with(|| BTreeSet::from([format!("{MODULE_FUNCTION}{name}")]));
+    }
+    let mut reads: HashMap<&str, String> = HashMap::new();
+    let mut callers = Vec::new();
+    for (name, definition) in &definitions {
+        let mut read = stated
+            .get(*name)
+            .or_else(|| definition_reads.get(&definition.id()))
+            .cloned();
+        let mut calls: Vec<String> = Vec::new();
+        visit_imported_uses(*definition, source, bindings.clone(), |node, resolved| {
+            if let Some(callee) = resolved.strip_prefix(MODULE_FUNCTION) {
+                if node.kind() == "call" && !calls.iter().any(|c| c == callee) {
+                    calls.push(callee.to_string());
+                }
+            } else if read.is_none() {
+                read = machine_read_reason(node, &resolved);
+            }
+        });
+        match read {
+            Some(read) => {
+                reads.insert(name, read);
+            }
+            None => callers.push((*name, calls)),
+        }
+    }
+    let mut inherited = HashMap::new();
+    loop {
+        let mut changed = false;
+        for (name, calls) in &callers {
+            if reads.contains_key(name) {
+                continue;
+            }
+            let reason = calls.iter().find_map(|callee| {
+                reads
+                    .get(callee.as_str())
+                    .map(|why| format!("calls `{callee}`, which {why}"))
+            });
+            if let Some(reason) = reason {
+                inherited.insert((*name).to_string(), reason.clone());
+                reads.insert(name, reason);
+                changed = true;
+            }
+        }
+        if !changed {
+            return inherited;
+        }
+    }
 }
 
 /// Resolve imported calls and process values in lexical scope. A nested
@@ -9693,6 +9794,59 @@ def nested_shadow() -> str:
                 .is_some_and(|b| b.starts_with("reads the environment"))
         );
         assert!(get("plain").warnings.is_empty());
+    }
+
+    #[test]
+    fn a_function_that_calls_a_machine_read_of_its_module_stays() {
+        // posixpath: `realpath` and `relpath` call `abspath`, which reads `os.getcwd()`.
+        let source = "import os\n\n\
+            def here(name: str) -> str:\n    return os.path.join(os.getcwd(), name)\n\n\
+            def _home() -> str:\n    return os.environ['HOME']\n\n\
+            def shout(name: str) -> str:\n    return here(name).upper()\n\n\
+            def twice(name: str) -> str:\n    return shout(name) * 2\n\n\
+            def in_home(name: str) -> str:\n    return _home() + name\n\n\
+            def rebound(name: str) -> str:\n    here = str.upper\n    return here(name)\n\n\
+            def nested(name: str) -> str:\n    def inner():\n        return here(name)\n    return inner()\n\n\
+            def plain(name: str) -> str:\n    return name.upper()\n\n\
+            def absolute(path):\n    if isinstance(path, bytes):\n        return os.getcwdb() + path\n    return os.getcwd() + path\n\n\
+            def real(path):\n    return absolute(path)\n";
+        let (fns, _) = exports("paths.py", source);
+        let get = |name: &str| fns.iter().find(|f| f.name == name).unwrap();
+        let env =
+            "reads the environment (`os.getcwd`): the recording would hold this machine's value";
+        assert_eq!(
+            get("shout").blocker.as_deref(),
+            Some(format!("calls `here`, which {env}").as_str())
+        );
+        assert_eq!(
+            get("twice").blocker.as_deref(),
+            Some(format!("calls `shout`, which calls `here`, which {env}").as_str())
+        );
+        assert!(
+            get("in_home")
+                .blocker
+                .as_deref()
+                .is_some_and(|b| b.starts_with("calls `_home`, which reads the environment")),
+            "{:?}",
+            get("in_home").blocker
+        );
+        assert!(
+            get("nested")
+                .blocker
+                .as_deref()
+                .is_some_and(|b| b.starts_with("calls `here`, which")),
+            "{:?}",
+            get("nested").blocker
+        );
+        assert_eq!(get("rebound").blocker, None);
+        assert_eq!(get("plain").blocker, None);
+        // The chain quotes the read the callee's own message names.
+        let absolute = get("absolute").blocker.clone().unwrap();
+        assert!(absolute.starts_with("reads the environment"), "{absolute}");
+        assert_eq!(
+            get("real").blocker,
+            Some(format!("calls `absolute`, which {absolute}"))
+        );
     }
 
     #[test]
