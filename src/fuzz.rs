@@ -1737,11 +1737,17 @@ pub fn problem_fix(o: &HeldOutOutcome, crate_dir: &Path) -> String {
     let dir = crate::app::quoted_cli_path(crate_dir);
     if o.changed > 0 {
         changed_fix(crate_dir)
-    } else {
+    } else if crate::bridge::Manifest::load(crate_dir)
+        .is_ok_and(|m| crate::pin::would_settle(crate_dir, &m))
+    {
         format!(
             "find what makes the original vary (the clock, random numbers, a file). \
              `rust-anything record {dir} --pin-clock` fixes the clock and the random numbers"
         )
+    } else {
+        "find what makes the original vary and make it answer the same for the same input, or \
+         keep that function in the original. Pinning the clock does not reach what it reads"
+            .into()
     }
 }
 

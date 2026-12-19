@@ -15,6 +15,10 @@ use crate::bridge::Manifest;
 use crate::harness::{self, BenchRow};
 use crate::walk::Canonical;
 
+mod checked;
+
+pub use checked::{Checked, Data, NotKnown};
+
 pub const SCHEMA: &str = "rust-anything/report@2";
 
 #[derive(Debug, Serialize)]
@@ -60,6 +64,8 @@ pub struct Card {
     /// Exports kept in the original language, with the reason.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub kept: Vec<crate::bridge::JsOnly>,
+    pub checked: Checked,
+    pub data: Data,
     pub machine: String,
     pub markdown: PathBuf,
     pub svg: PathBuf,
@@ -148,29 +154,46 @@ pub fn report(opts: &Options) -> Result<Card> {
         &manifest,
         crate::recording::VerifyOptions::default(),
     );
-    anyhow::ensure!(
-        verified.ok(),
-        "no report for a recording that cannot be trusted:\n{}",
-        verified.refusal()
-    );
+    let out = opts
+        .out
+        .map_or_else(|| crate_dir.join("report"), Path::to_path_buf);
+    if !verified.ok() {
+        anyhow::bail!(
+            "no report for a recording that cannot be trusted:\n{}{}",
+            verified.refusal(),
+            left_as_it_was(&out, &port, true, &manifest.root)
+        );
+    }
     if let Some(dir) = opts.resolve_from {
         dir.canonical()
             .with_context(|| format!("resolving {}", dir.display()))?;
     }
-    harness::build(&crate_dir)?;
-    let diff = harness::diff(&harness::DiffOptions {
-        crate_dir: &crate_dir,
-        module: None,
-        ignore_key_order: false,
-        node_args: opts.node_args,
-        float_tolerance: None,
-    })?;
-    let bench = harness::bench(&harness::BenchOptions {
-        crate_dir: &crate_dir,
-        min_ms: opts.min_ms,
-        resolve_from: opts.resolve_from,
-        node_args: opts.node_args,
-    })?;
+    let measured = harness::build(&crate_dir).and_then(|_| {
+        let diff = harness::diff(&harness::DiffOptions {
+            crate_dir: &crate_dir,
+            module: None,
+            ignore_key_order: false,
+            node_args: opts.node_args,
+            float_tolerance: None,
+        })?;
+        let bench = harness::bench(&harness::BenchOptions {
+            crate_dir: &crate_dir,
+            min_ms: opts.min_ms,
+            resolve_from: opts.resolve_from,
+            node_args: opts.node_args,
+        })?;
+        Ok((diff, bench))
+    });
+    let (diff, bench) = match measured {
+        Ok(measured) => measured,
+        Err(e) => {
+            let note = left_as_it_was(&out, &port, false, &manifest.root);
+            if note.is_empty() {
+                return Err(e);
+            }
+            anyhow::bail!("{e:#}{note}");
+        }
+    };
     let verdict = harness::verdict(&bench, manifest.language, &crate_dir);
     let per_function = cases_per_function(&crate_dir);
     let comparison = crate::recording::Loosening::read(&crate_dir);
@@ -186,9 +209,8 @@ pub fn report(opts: &Options) -> Result<Card> {
         .iter()
         .map(|f| per_function.get(f).copied().unwrap_or(0))
         .sum();
-    let out = opts
-        .out
-        .map_or_else(|| crate_dir.join("report"), Path::to_path_buf);
+    let checked = checked::checked(&crate_dir, &manifest, &port, diff.total, &diff);
+    let data = checked::data(&crate_dir, comparison.known_diffs)?;
     std::fs::create_dir_all(&out).with_context(|| format!("creating {}", out.display()))?;
     let card = Card {
         schema: SCHEMA,
@@ -225,6 +247,8 @@ pub fn report(opts: &Options) -> Result<Card> {
             })
             .collect(),
         kept: manifest.js_only.clone(),
+        checked,
+        data,
         machine: machine(),
         markdown: out.join("REPORT.md"),
         svg: out.join("card.svg"),
@@ -236,6 +260,28 @@ pub fn report(opts: &Options) -> Result<Card> {
         serde_json::to_string_pretty(&card)? + "\n",
     )?;
     Ok(card)
+}
+
+fn left_as_it_was(out: &Path, port: &str, recording: bool, root: &Path) -> String {
+    let page = out.join("REPORT.md");
+    if !page.is_file() {
+        return String::new();
+    }
+    let saved = crate::state::load::<serde_json::Value>(out, "report.json");
+    if !recording && saved.is_some_and(|card| card["port"] == port) {
+        return String::new();
+    }
+    let shown = match (page.canonical(), root.canonical()) {
+        (Ok(page), Ok(root)) => page
+            .strip_prefix(&root)
+            .map(Path::to_path_buf)
+            .unwrap_or(page),
+        _ => page,
+    };
+    format!(
+        "\n{} is out of date and was left as it was: make the report again once this is settled.",
+        shown.to_string_lossy().replace('\\', "/")
+    )
 }
 
 /// Whether `enable` has switched the unit on: `None` for a unit it cannot switch (the card says
@@ -396,9 +442,11 @@ pub fn markdown(card: &Card) -> String {
     for note in &card.notes {
         let _ = writeln!(out, "Note: {}\n", escape_markdown(note));
     }
+    let differs = card.matched < card.cases && !card.differences.is_empty();
+    checked::markdown(&mut out, &card.checked, &card.data, differs);
     if !card.bench.is_empty() {
         out.push_str(
-            "| Function | Cases | Original per call | Rust per call | Speedup |\n| --- | ---: | ---: | ---: | ---: |\n",
+            "### Speed\n\n| Function | Cases | Original per call | Rust per call | Speedup |\n| --- | ---: | ---: | ---: | ---: |\n",
         );
         for r in &card.bench {
             let speed = if r.failing {
@@ -418,7 +466,7 @@ pub fn markdown(card: &Card) -> String {
         }
         out.push('\n');
     }
-    if card.matched < card.cases && !card.differences.is_empty() {
+    if differs {
         out.push_str(
             "### Remaining differences\n\n| Cases | Id | Difference |\n| ---: | --- | --- |\n",
         );
@@ -696,6 +744,8 @@ mod tests {
             end_state: None,
             intended: Vec::new(),
             kept: Vec::new(),
+            checked: Checked::default(),
+            data: Data::default(),
             machine: "Apple M4, 10 cores, macOS".into(),
             markdown: "REPORT.md".into(),
             svg: "card.svg".into(),

@@ -58,7 +58,8 @@ enum Profile {
 
 #[derive(clap::Args)]
 struct EvidenceArgs {
-    /// Generated bridge directory. For `next` a repository root also works.
+    /// Generated bridge directory. For `next` a repository root also works: it names the most
+    /// urgent unfinished port.
     #[arg(default_value = ".", value_parser = absolute)]
     crate_dir: PathBuf,
     /// Inspect this numeric input domain. Zero-based argument position, repeatable.
@@ -713,7 +714,8 @@ enum Cmd {
         json: bool,
     },
     /// Write a unit's result for a pull request or README: REPORT.md and card.svg with the
-    /// recorded cases matched, the speedup from bench, the fallback rate and the machine.
+    /// recorded cases matched, the speedup from bench, the fallback rate and the machine, and from
+    /// the last `gate` of this version what was checked and what is not known. Does not run the gate.
     Report {
         /// Crate folder made by `bridge`.
         #[arg(default_value = ".", value_parser = absolute)]
@@ -953,7 +955,8 @@ enum Cmd {
     },
     /// Map the port: every unit of the original, the crate that ports it, its cases and last
     /// diff and gate, its last switch from the audit log, the whole app's glue, and which recordings the
-    /// original changed past since they were made. Commit the map (`--write`) to see upstream changes in it.
+    /// original changed past since they were made. A gate known only from the audit log reads as not
+    /// checked on this machine. Commit the map (`--write`) to see upstream changes in it.
     Map {
         /// Repository root, or a crate folder made by `bridge`.
         #[arg(default_value = ".")]

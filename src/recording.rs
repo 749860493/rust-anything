@@ -1251,6 +1251,93 @@ pub fn saved_invocation(crate_dir: &Path) -> Result<Invocation> {
     })
 }
 
+fn holds_supplied(crate_dir: &Path) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Row {
+        from: Option<Value>,
+    }
+    std::fs::read_to_string(crate_dir.join(crate::harness::CASES))
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .any(|line| {
+            serde_json::from_str::<Row>(line).map_or(true, |row| {
+                crate::personal_data::supplied(&json!({ FROM: row.from }))
+            })
+        })
+}
+
+pub(crate) fn record_again(crate_dir: &Path, flag: Option<&str>) -> Option<Vec<String>> {
+    let dir = crate_dir.to_string_lossy().into_owned();
+    let start = ["rust-anything".to_string(), "record".to_string()].into_iter();
+    let Ok(saved) = saved_invocation(crate_dir) else {
+        return (!holds_supplied(crate_dir))
+            .then(|| start.chain(flag.map(Into::into)).chain([dir]).collect());
+    };
+    let Some(flag) = flag else {
+        return Some(start.chain(["--again".into(), dir]).collect());
+    };
+    const SWITCHES: [&str; 8] = [
+        "--messages",
+        "--no-messages",
+        "--ignore-key-order",
+        "--no-ignore-key-order",
+        "--allow-large-tolerance",
+        "--pin-clock",
+        "--no-pin-clock",
+        "--sandbox",
+    ];
+    const NUMBERS: [&str; 5] = [
+        "--count",
+        "--float-tolerance",
+        "--allow-dropped",
+        "--explore-states",
+        "--explore-depth",
+    ];
+    let opposite = flag.replacen("--", "--no-", 1);
+    let here = crate_dir.canonicalize().ok()?;
+    let mut kept = Vec::new();
+    let mut args = saved.args.iter().skip_while(|a| *a != "record").skip(1);
+    while let Some(arg) = args.next() {
+        let (name, joined) = match arg.split_once('=') {
+            Some((name, value)) => (name, Some(value)),
+            None => (arg.as_str(), None),
+        };
+        if SWITCHES.contains(&arg.as_str()) {
+            if arg != flag && *arg != opposite {
+                kept.push(arg.clone());
+            }
+        } else if name == "--inputs" || NUMBERS.contains(&name) {
+            let value = match joined {
+                Some(value) => value,
+                None => args.next()?,
+            };
+            let value = if name == "--inputs" {
+                let path = saved.cwd.join(value).canonicalize().ok()?;
+                path.to_string_lossy().into_owned()
+            } else {
+                value.parse::<f64>().ok()?;
+                value.to_string()
+            };
+            kept.extend([name.to_string(), value]);
+        } else if !saved
+            .cwd
+            .join(arg)
+            .canonicalize()
+            .is_ok_and(|path| path == here)
+        {
+            return None;
+        }
+    }
+    Some(
+        start
+            .chain([flag.to_string()])
+            .chain(kept)
+            .chain([dir])
+            .collect(),
+    )
+}
+
 /// The coverage `record` saved: `{"lines", "reached", "files": [{"file", "lines", "reached",
 /// "missed"}]}`.
 pub fn saved_coverage(crate_dir: &Path) -> Option<Value> {
@@ -4806,6 +4893,56 @@ mod verify_tests {
                 .any(|p| p.contains("holds no recorded case")),
             "{:?}",
             v.problems
+        );
+    }
+
+    #[test]
+    fn a_suggested_recording_keeps_the_inputs_and_never_a_command() {
+        let (dir, _) = recorded("record-again");
+        let dir = dir.canonicalize().unwrap();
+        std::fs::write(dir.join("mine.jsonl"), "").unwrap();
+        let saved = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            save_invocation(&dir, &args, &dir).unwrap();
+            record_again(&dir, Some("--messages"))
+        };
+        let inputs = dir.join("mine.jsonl").to_string_lossy().into_owned();
+        let shown = dir.to_string_lossy().into_owned();
+        for args in [
+            &["record", ".", "--count", "4", "--inputs", "mine.jsonl"][..],
+            &[
+                "record",
+                "--count=4",
+                "--no-messages",
+                "--inputs=mine.jsonl",
+            ],
+        ] {
+            assert_eq!(
+                saved(args).unwrap(),
+                [
+                    "rust-anything",
+                    "record",
+                    "--messages",
+                    "--count",
+                    "4",
+                    "--inputs",
+                    &inputs,
+                    &shown
+                ]
+            );
+        }
+        for refused in [
+            &["record", ".", "--node-arg=--require=./x.js"][..],
+            &["record", ".", "--module", "x.js"],
+            &["record", ".", "--from-tests", "--", "sh", "-c", "true"],
+            &["record", ".", "--count", "--module"],
+            &["record", ".", "--inputs", "gone.jsonl"],
+        ] {
+            assert_eq!(saved(refused), None, "{refused:?}");
+        }
+        assert_eq!(
+            record_again(&dir, None).unwrap(),
+            ["rust-anything", "record", "--again", &shown]
         );
     }
 

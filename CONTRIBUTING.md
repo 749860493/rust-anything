@@ -218,6 +218,7 @@ container. While you work, and when a port you are making needs a fix in rust-an
   - `tests/equiv.rs`: a port compared with a reference port, and inputs that tell a surviving mutant apart.
   - `tests/bench_sealed.rs`: a port that writes its own bench timings is refused.
   - `tests/confidence.rs` checks saved evidence and next-step diagnosis.
+  - `tests/one_status.rs` checks that `map`, `next`, `confidence` and `report` agree on one port, and that a suggested command settles what it is suggested for.
   - `tests/canary.rs`: ports that read the recorded answers or write their own result, per language.
   - `tests/held_out.rs`: fresh gate inputs and ports that only match their recordings.
   - `tests/ask_again.rs`: `drift`, and a `gate` whose original no longer gives the recorded answers.
