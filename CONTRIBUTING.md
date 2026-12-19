@@ -120,6 +120,8 @@ container. While you work, and when a port you are making needs a fix in rust-an
     source tree); skipped where bubblewrap or sandbox-exec cannot run.
   - `tests/profile.rs`: `profile` on real Python (cProfile) and Node (`--cpu-prof`) workloads, and
     the hints `go` and `profile` give for a workload they cannot run.
+  - `tests/profile_nesting.rs`: which functions `profile` says can run inside which, on real Python
+    workloads that nest, that do not, and that it must call unknown.
   - `tests/profile_hotpath.rs`: `profile --hotpath` builds an instrumented copy of a crate and
     replays its recorded cases through hotpath.
   - `tests/js_compat.rs`: `crates/js-compat/src/json.rs` is the generated `src/js.rs`
