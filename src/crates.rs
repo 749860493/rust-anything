@@ -601,4 +601,21 @@ mod tests {
         assert!(row("psycopg2").is_some());
         assert_eq!(row("psycopg2-binary"), row("psycopg2"));
     }
+
+    #[test]
+    fn mysql_drivers_are_mapped_in_every_language_that_has_one() {
+        for (lang, name) in [
+            ("ts", "mysql2"),
+            ("python", "pymysql"),
+            ("python", "mysqlclient"),
+            ("go", "github.com/go-sql-driver/mysql"),
+            ("java", "com.mysql:mysql-connector-j"),
+            ("java", "com.mysql.cj.jdbc.Driver"),
+            ("java", "mysql:mysql-connector-java"),
+            ("ruby", "mysql2"),
+        ] {
+            let found = find(lang, name).map(|m| m.crates);
+            assert_eq!(found, Some("mysql_async, sqlx"), "{lang}: {name}");
+        }
+    }
 }

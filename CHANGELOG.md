@@ -3,6 +3,8 @@
 ## Unreleased
 
 - `psycopg2-binary` is recognised as `psycopg2`.
+- The crate table names `mysql_async` and `sqlx` for the MySQL drivers of Python, Go, Java and
+  Ruby.
 
 ## 6.3.0 (2026-12-18)
 
