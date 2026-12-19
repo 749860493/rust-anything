@@ -559,7 +559,15 @@ fn read_chunked(
     loop {
         let line_end = chunk_line_end(stream, &mut buf, deadline)?;
         let size_text = String::from_utf8_lossy(&buf[..line_end]).into_owned();
-        let size = usize::from_str_radix(size_text.split(';').next().unwrap_or("").trim(), 16)
+        let raw_size = match size_text.split_once(';') {
+            Some((digits, _)) => digits.trim_end_matches([' ', '\t']),
+            None => size_text.as_str(),
+        };
+        ensure!(
+            !raw_size.is_empty() && raw_size.bytes().all(|b| b.is_ascii_hexdigit()),
+            "bad chunk size `{size_text}`"
+        );
+        let size = usize::from_str_radix(raw_size, 16)
             .with_context(|| format!("bad chunk size `{size_text}`"))?;
         buf.drain(..line_end + 2);
         if size == 0 {
@@ -5278,5 +5286,25 @@ binary = true
         for kept in [r#""abc"#, r#""a"b"#, r#""a\"#] {
             assert_eq!(unquote_form_value(kept), kept);
         }
+    }
+
+    #[test]
+    fn read_chunked_rejects_plus_and_invalid_whitespace_in_chunk_size() {
+        for bad in [
+            b"+5\r\nhello\r\n0\r\n\r\n".as_slice(),
+            b" 5\r\nhello\r\n0\r\n\r\n".as_slice(),
+            b"5 \r\nhello\r\n0\r\n\r\n".as_slice(),
+        ] {
+            let mut empty: &[u8] = &[];
+            assert!(
+                read_chunked(&mut empty, bad.to_vec(), None).is_err(),
+                "expected error for {:?}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+        let mut empty: &[u8] = &[];
+        let (body, _) =
+            read_chunked(&mut empty, b"5 ;ext=1\r\nhello\r\n0\r\n\r\n".to_vec(), None).unwrap();
+        assert_eq!(body, b"hello");
     }
 }
