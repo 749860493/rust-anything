@@ -1311,7 +1311,7 @@ fn conforms(v: &Value, shape: &Shape, types: &[LocalType], depth: usize) -> bool
 /// Whether every argument is a value of its parameter's declared type. A rest parameter and
 /// arguments beyond the declared ones are not judged; an optional parameter also takes `null`
 /// and `undefined`.
-fn call_conforms(args: &[Value], params: &[Param], types: &[LocalType]) -> bool {
+pub(crate) fn call_conforms(args: &[Value], params: &[Param], types: &[LocalType]) -> bool {
     args.iter().zip(params).all(|(a, p)| {
         p.rest
             || (p.optional && (a.is_null() || marker(a) == Some("undefined")))
