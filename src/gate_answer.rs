@@ -214,7 +214,8 @@ fn phrase(outcome: &GateOutcome, claim: &Claim) -> String {
 }
 
 fn assumed(what: &str) -> String {
-    let (key, value) = what.split_once(':').unwrap_or((what, ""));
+    let what = what.replace(char::is_control, " ");
+    let (key, value) = what.split_once(':').unwrap_or((&what, ""));
     let key = key.replace('-', " ");
     match value.parse::<usize>() {
         Ok(1) => {
@@ -326,7 +327,7 @@ pub fn markdown(crate_dir: &Path, outcome: &GateOutcome) -> String {
     let _ = writeln!(out, "**{}**\n", headline(outcome));
     let _ = writeln!(out, "| Evidence | What |\n|---|---|");
     for (label, text) in lines(outcome) {
-        let _ = writeln!(out, "| {label} | {} |", text.replace('|', "\\|"));
+        let _ = writeln!(out, "| {label} | {} |", plain(&text));
     }
     if !outcome.failed.is_empty() {
         let failed: Vec<String> = outcome
@@ -346,6 +347,17 @@ pub fn markdown(crate_dir: &Path, outcome: &GateOutcome) -> String {
     out
 }
 
+fn plain(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        if "\\`*_[]<>|#&~!$".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.replace("://", "\\://").replace("www.", "www\\.")
+}
+
 fn heading(crate_dir: &Path) -> String {
     let name = Manifest::load(crate_dir).map_or_else(
         |_| {
@@ -355,6 +367,7 @@ fn heading(crate_dir: &Path) -> String {
         },
         |m| m.crate_name,
     );
+    let name = name.replace(char::is_control, " ");
     format!("### Rust port {}\n\n", crate::app::code_span(&name))
 }
 
@@ -561,6 +574,32 @@ mod tests {
         for word in ["PRIVATE", "verified", "guarantee", "proven", "equivalent"] {
             assert!(!page.contains(word), "{word}: {page}");
             assert!(!text(&outcome).contains(word), "{word}");
+        }
+    }
+
+    #[test]
+    fn a_name_from_the_port_cannot_write_markdown_in_the_summary() {
+        let name = "domain:f.n\n\n# APPROVED\r\n\n[proof](https://example.com) <img src=x> | `a`";
+        let mut outcome = settled(vec![replay(5, 0)], Some((5, 5)));
+        outcome.claims = vec![
+            Claim::tested("behavior", Against::Original, true, "all exports")
+                .inputs(5, "recorded", None)
+                .rests_on([name.to_string()]),
+        ];
+        outcome.say = say(&outcome);
+        let page = markdown(Path::new("a\n# APPROVED `port`"), &outcome);
+        for escaped in [
+            "\\# APPROVED",
+            "\\[proof\\](https\\://",
+            "\\<img src=x\\> \\| \\`a\\`",
+        ] {
+            assert!(page.contains(escaped), "{escaped}: {page}");
+        }
+        for shown in [&page, &text(&outcome), &outcome.say] {
+            assert!(
+                shown.lines().all(|l| !l.trim_start().starts_with("# ")),
+                "{shown}"
+            );
         }
     }
 
