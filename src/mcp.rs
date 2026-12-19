@@ -2350,6 +2350,7 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 &path("crate")?,
                 positive_usize(args, "limit")?.unwrap_or(8),
                 &[],
+                false,
             )?)?
         }
         "cases" if opt_bool(args, "minimize")?.unwrap_or(false) => {

@@ -29,10 +29,11 @@ pub fn schema(command: &str) -> String {
 }
 
 /// The commands whose JSON carries a `schema`, for `--version --json`.
-pub const SCHEMAS: [&str; 25] = [
+pub const SCHEMAS: [&str; 26] = [
     "batch-sweep",
     "coverage",
     "mutate",
+    "equiv",
     "confidence",
     "next",
     "contract",

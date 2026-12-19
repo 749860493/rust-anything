@@ -22,8 +22,8 @@ macro_rules! say_raw {
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use rust_anything::{
-    analyze, app, app_capture, app_shadow, bridge, confidence, coverage, drift, front_door, gate,
-    harness, lift, mcp, mutation, report, shadow,
+    analyze, app, app_capture, app_shadow, bridge, confidence, coverage, drift, equiv, front_door,
+    gate, harness, lift, mcp, mutation, report, shadow,
 };
 
 #[derive(Parser)]
@@ -168,7 +168,34 @@ enum Cmd {
         /// Whole replacement src/port.rs to test instead of automatic edits. Repeatable.
         #[arg(long = "variant", value_name = "FILE", value_parser = absolute)]
         variants: Vec<PathBuf>,
+        /// Look for an input that tells each surviving change from the port, and save it for
+        /// `fuzz --keep`. The recording is not changed.
+        #[arg(long)]
+        hunt: bool,
         /// Print the mutation test results as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Compare the port with a reference port, for example an optimized one with the plain one it
+    /// replaces, on recorded and new inputs in private copies. Says nothing about the original.
+    #[command(group(clap::ArgGroup::new("earlier").required(true)))]
+    Equiv {
+        /// Generated bridge directory (TypeScript/JavaScript napi or Python PyO3).
+        #[arg(default_value = ".", value_parser = absolute)]
+        crate_dir: PathBuf,
+        /// The reference: a whole src/port.rs. The crate's other files are shared.
+        #[arg(long, value_name = "FILE", value_parser = absolute, group = "earlier")]
+        reference: Option<PathBuf>,
+        /// The reference: the crate's src folder in this commit, branch or tag.
+        #[arg(long, value_name = "REF", group = "earlier")]
+        base: Option<String>,
+        /// New inputs per function, besides those around the constants in the sources.
+        #[arg(long, default_value_t = 100)]
+        cases: usize,
+        /// Seed of the new inputs.
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        /// Print the comparison as JSON.
         #[arg(long)]
         json: bool,
     },
@@ -2393,9 +2420,10 @@ fn run() -> Result<ExitCode> {
             crate_dir,
             limit,
             variants,
+            hunt,
             json,
         } => {
-            let report = confidence::mutate(&crate_dir, limit, &variants)?;
+            let report = confidence::mutate(&crate_dir, limit, &variants, hunt)?;
             if json {
                 say!("{}", serde_json::to_string_pretty(&report)?);
             } else {
@@ -2405,6 +2433,33 @@ fn run() -> Result<ExitCode> {
                         "This result was not saved. Check for changed inputs, a newer experiment or a storage problem."
                     );
                 }
+            }
+            if !report.passed {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+        Cmd::Equiv {
+            crate_dir,
+            reference,
+            base,
+            cases,
+            seed,
+            json,
+        } => {
+            let reference = match (&reference, &base) {
+                (Some(file), _) => equiv::Reference::File(file),
+                (None, base) => equiv::Reference::Commit(base.as_deref().unwrap_or_default()),
+            };
+            let report = equiv::run(&equiv::Options {
+                crate_dir: &crate_dir,
+                reference,
+                cases,
+                seed,
+            })?;
+            if json {
+                say!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                say!("{}", equiv::text(&report));
             }
             if !report.passed {
                 return Ok(ExitCode::FAILURE);
