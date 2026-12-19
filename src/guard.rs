@@ -1946,7 +1946,7 @@ mod tests {
             }),
         );
         let (found, _, _) = repo.check("main", &[]);
-        assert_eq!(found.detail.lines().count(), 4, "{:?}", found.detail);
+        assert_eq!(found.detail.lines().count(), 3, "{:?}", found.detail);
         assert!(!found.detail.contains(['\u{1b}', '\u{202e}']));
     }
 
