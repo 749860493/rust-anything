@@ -77,7 +77,7 @@ pub struct Snapshot {
 }
 
 /// Key under which `recorded-from.json` keeps [`Snapshot::digests`].
-const FILE_DIGESTS: &str = "file_sha256";
+pub(crate) const FILE_DIGESTS: &str = "file_sha256";
 
 /// The unit's files and what they hold now; `None` when the unit is not there or a file of it
 /// cannot be read.

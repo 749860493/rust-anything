@@ -728,7 +728,7 @@ enum Cmd {
         #[arg(long, value_name = "FILE", conflicts_with_all = [
             "crate_dir", "json", "json_events", "history", "held_out_cases", "held_out_seed",
             "node_args", "accept_known_diffs", "accept_smaller_recording", "accept_dropped",
-            "accept_known_failures", "accept_missing_baseline"
+            "accept_known_failures", "accept_missing_baseline", "base", "accept_trust_changes"
         ])]
         junit_from: Option<PathBuf>,
         /// Crate folder made by `bridge`.
@@ -769,6 +769,16 @@ enum Cmd {
         /// passed, for this reason, which goes into the verdict and the audit log.
         #[arg(long, value_name = "REASON")]
         accept_missing_baseline: Option<String>,
+        /// Compare what the gate checks with this commit, branch or tag, and fail when a change
+        /// since then makes it easier to pass: fewer cases, tests or exports, a larger tolerance,
+        /// more accepted differences, a changed original or dependency.
+        #[arg(long, value_name = "REF", conflicts_with = "history")]
+        base: Option<String>,
+        /// The SHA-256 `--base` printed under its list of changes, after you have read the list
+        /// (repeat for more crates). Another list has another digest.
+        #[arg(long, value_name = "SHA256", requires = "base",
+              value_parser = rust_anything::guard::parse_digest)]
+        accept_trust_changes: Vec<String>,
         /// Print the passing, known-failing and failing counts of the last gate runs
         /// (.rust-anything/progress.jsonl) instead of running the gate.
         #[arg(long, conflicts_with = "json_events")]
@@ -3403,6 +3413,8 @@ fn run() -> Result<ExitCode> {
             accept_dropped,
             accept_known_failures,
             accept_missing_baseline,
+            base,
+            accept_trust_changes,
             history,
         } => {
             if let Some(path) = junit_from {
@@ -3432,6 +3444,11 @@ fn run() -> Result<ExitCode> {
                     held_out_seed,
                     accept_known_failures,
                     accept_missing_baseline,
+                    trust: rust_anything::guard::Trust {
+                        base,
+                        accepted: accept_trust_changes,
+                        reviewed: None,
+                    },
                 },
             )?;
             if json_events {

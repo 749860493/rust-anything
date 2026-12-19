@@ -56,6 +56,7 @@ pub mod fuzz;
 pub mod gate;
 pub mod gate_settings;
 pub mod go;
+pub mod guard;
 pub mod harness;
 pub mod harness_c;
 pub mod harness_csharp;
