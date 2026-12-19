@@ -206,9 +206,32 @@ fn a_port_that_matches_every_recorded_case_but_not_other_inputs_fails_gate() {
     );
 
     // Turned off, the same port passes that check, and the verdict says it is off.
-    let (off, detail) = check(&gate_with(&dir, 0), "held-out").unwrap();
+    let outcome = gate::gate_with(
+        &dir,
+        &[],
+        &GateOptions {
+            held_out_cases: 0,
+            ..GateOptions::default()
+        },
+    )
+    .unwrap();
+    let (off, detail) = check(&outcome.checks, "held-out").unwrap();
     assert!(off);
     assert!(detail.starts_with("off (--held-out-cases 0)"), "{detail}");
+    let text = gate::text(&outcome);
+    assert!(text.contains("skip  held-out"), "{text}");
+    assert!(text.contains("unknown   new inputs: turned off"), "{text}");
+    let held = outcome
+        .claims
+        .iter()
+        .find(|c| c.id() == "held-out")
+        .unwrap();
+    assert_eq!(held.level(), rust_anything::evidence::Level::Unknown);
+    let log = rust_anything::audit::read(&repo).unwrap();
+    let last = log.entries.last().unwrap();
+    let logged = last.gate.as_ref().unwrap();
+    assert!(logged.not_run.iter().any(|n| n == "held-out"), "{last:?}");
+    assert_eq!(last.port.as_deref(), Some(outcome.stamp.port.as_str()));
     std::fs::remove_dir_all(&repo).unwrap();
 }
 

@@ -2532,12 +2532,10 @@ mod tests {
 
     #[test]
     fn a_failed_gate_check_keeps_its_fix() {
-        let mut check = crate::gate::Check {
-            name: "fmt",
-            passed: false,
-            detail: "src/port.rs is not formatted".into(),
-            fix: Some("cargo fmt --manifest-path rust/slug-rs/Cargo.toml".into()),
-        };
+        let mut check =
+            crate::gate::Check::new("fmt", false, "src/port.rs is not formatted".into()).with_fix(
+                Some("cargo fmt --manifest-path rust/slug-rs/Cargo.toml".into()),
+            );
         assert_eq!(
             failed_check(&check),
             "gate check `fmt` fails: src/port.rs is not formatted\nfix: cargo fmt \
