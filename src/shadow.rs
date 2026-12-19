@@ -1542,9 +1542,7 @@ mod tests {
                      for root in sys.argv[2:]:\n\
                      \x20   walk(ns[root].__code__)\n\
                      print(sorted(missing))\n";
-        let dir =
-            std::env::temp_dir().join(format!("rust-anything-sliced-py-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::app::temp_dir("sliced-py").unwrap();
         for (label, text, roots) in [
             ("shadow", super::py_helpers(), &["enc", "same"][..]),
             (

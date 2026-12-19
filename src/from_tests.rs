@@ -1447,10 +1447,14 @@ class _Loader(importlib.abc.Loader):
 
     def exec_module(self, module):
         self.inner.exec_module(module)
-        for name in self.names:
-            orig = getattr(module, name, None)
-            if callable(orig):
-                setattr(module, name, _wrap(name, orig))
+        _wrap_module(module, self.names)
+
+
+def _wrap_module(module, names):
+    for name in names:
+        orig = getattr(module, name, None)
+        if callable(orig):
+            setattr(module, name, _wrap(name, orig))
 
 
 class _Finder(importlib.abc.MetaPathFinder):
@@ -1467,6 +1471,12 @@ class _Finder(importlib.abc.MetaPathFinder):
 
 if _OUT and _WANT:
     sys.meta_path.insert(0, _Finder())
+    # The finder sees only imports from now on: a unit already loaded, by the hook's own imports
+    # or before the hook ran, is wrapped where it is.
+    for _module in list(sys.modules.values()):
+        _origin = getattr(_module, "__file__", None)
+        if isinstance(_origin, str):
+            _wrap_module(_module, _WANT.get(os.path.realpath(_origin)) or ())
 "#;
 
 #[cfg(test)]
@@ -1477,14 +1487,10 @@ mod tests {
 
     #[test]
     fn the_python_hook_captures_a_dataclass_argument() {
-        let Ok(python) = crate::harness_py::python() else {
+        let Some(python) = find_python() else {
             return;
         };
-        let dir = std::env::temp_dir().join(format!(
-            "rust-anything-from-tests-dataclass-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::app::temp_dir("from-tests-dataclass").unwrap();
         let hook = dir.join("hook.py");
         std::fs::write(&hook, python_hook()).unwrap();
         let capture = dir.join("capture.jsonl");
@@ -1498,7 +1504,8 @@ mod tests {
             def norm(p):\n    return p.x + p.y\n\
             m._wrap('norm', norm)(Point(1, 2))\n\
             case = json.loads(open(sys.argv[2], encoding='utf-8').readline())\n\
-            assert case['args'] == [{'$object': 'Point', 'attrs': {'x': 1, 'y': 2}}], case\n";
+            if case['args'] != [{'$object': 'Point', 'attrs': {'x': 1, 'y': 2}}]:\n\
+            \x20   raise SystemExit(repr(case))\n";
         let output = Command::new(python)
             .arg("-c")
             .arg(script)
@@ -1506,6 +1513,52 @@ mod tests {
             .arg(&capture)
             .env("RUST_ANYTHING_CAPTURE", &capture)
             .env_remove("RUST_ANYTHING_CAPTURE_FUNCS")
+            .env_remove(MAX_BYTES_ENV)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn the_python_hook_wraps_a_unit_loaded_before_it() {
+        let Some(python) = find_python() else {
+            return;
+        };
+        let dir = crate::app::temp_dir("from-tests-loaded").unwrap();
+        let hook = dir.join("hook.py");
+        std::fs::write(&hook, python_hook()).unwrap();
+        let unit = dir.join("early_unit.py");
+        std::fs::write(&unit, "def bump(x):\n    return x + 1\n").unwrap();
+        let unit = std::fs::canonicalize(&unit).unwrap();
+        let capture = dir.join("capture.jsonl");
+        // The unit is in `sys.modules` before the hook runs, as one its own imports load would be.
+        let script = "import importlib.util, json, sys\n\
+            sys.path.insert(0, sys.argv[3])\n\
+            import early_unit\n\
+            spec = importlib.util.spec_from_file_location('hook', sys.argv[1])\n\
+            m = importlib.util.module_from_spec(spec)\n\
+            spec.loader.exec_module(m)\n\
+            early_unit.bump(41)\n\
+            case = json.loads(open(sys.argv[2], encoding='utf-8').readline())\n\
+            if (case['fn'], case['args']) != ('bump', [41]):\n\
+            \x20   raise SystemExit(repr(case))\n";
+        let output = Command::new(python)
+            .arg("-c")
+            .arg(script)
+            .arg(&hook)
+            .arg(&capture)
+            .arg(&dir)
+            .env("RUST_ANYTHING_CAPTURE", &capture)
+            .env(
+                "RUST_ANYTHING_CAPTURE_FUNCS",
+                serde_json::json!({ unit.to_string_lossy(): ["bump"] }).to_string(),
+            )
+            .env_remove(MAX_BYTES_ENV)
             .output()
             .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
