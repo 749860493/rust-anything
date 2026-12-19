@@ -1983,12 +1983,15 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
                     d.into_bytes()
                 };
                 data.push(bytes);
-                headers
-                    .entry("Content-Type".to_string())
-                    .or_insert_with(|| "application/json".to_string());
-                headers
-                    .entry("Accept".to_string())
-                    .or_insert_with(|| "application/json".to_string());
+                if !headers
+                    .keys()
+                    .any(|k| k.eq_ignore_ascii_case("content-type"))
+                {
+                    headers.insert("Content-Type".to_string(), "application/json".to_string());
+                }
+                if !headers.keys().any(|k| k.eq_ignore_ascii_case("accept")) {
+                    headers.insert("Accept".to_string(), "application/json".to_string());
+                }
             }
             "-F" | "--form" => {
                 let spec = next()?;
@@ -5278,5 +5281,39 @@ binary = true
         for kept in [r#""abc"#, r#""a"b"#, r#""a\"#] {
             assert_eq!(unquote_form_value(kept), kept);
         }
+    }
+
+    #[test]
+    fn parse_curl_json_respects_case_insensitive_headers() {
+        let here = Path::new(".");
+        let req = parse_curl(
+            "curl -H 'content-type: application/vnd.api+json' -H 'accept: text/plain' --json '{\"a\":1}' http://127.0.0.1:8080/items",
+            here,
+            here,
+        )
+        .unwrap();
+        assert_eq!(req.headers.len(), 2, "{:?}", req.headers);
+        assert_eq!(
+            req.headers.get("content-type").map(String::as_str),
+            Some("application/vnd.api+json")
+        );
+        assert_eq!(
+            req.headers.get("accept").map(String::as_str),
+            Some("text/plain")
+        );
+        let default_req = parse_curl(
+            "curl --json '{\"a\":1}' http://127.0.0.1:8080/items",
+            here,
+            here,
+        )
+        .unwrap();
+        assert_eq!(
+            default_req.headers.get("Content-Type").map(String::as_str),
+            Some("application/json")
+        );
+        assert_eq!(
+            default_req.headers.get("Accept").map(String::as_str),
+            Some("application/json")
+        );
     }
 }
