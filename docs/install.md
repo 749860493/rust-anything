@@ -229,8 +229,8 @@ cargo install --path . --locked       # in a clone of rust-anything itself
 ## In CI
 
 The repository is also a GitHub Action that runs `rust-anything gate` on each crate and fails the
-job when any of them fails, so a port cannot drift from the original unnoticed. The runner needs
-Rust, plus the runtime of the original (Node is already on GitHub's images):
+job when any of them fails. The runner needs Rust, plus the runtime of the original (Node is
+already on GitHub's images):
 
 ```yaml
 - uses: actions/checkout@v4
@@ -239,9 +239,41 @@ Rust, plus the runtime of the original (Node is already on GitHub's images):
     crates: |
       rust/parse-rs
       rust/format-rs
+    base: ${{ github.event.pull_request.base.sha }}
+    accept-trust-changes: ${{ vars.RUST_ANYTHING_ACCEPTED }}
 ```
 
 `version` picks the npm version to install (default `latest`).
+
+A fresh clone has no record of the last passing gate, so without `base` the gate cannot see that a
+pull request deleted a test or recorded fewer cases. With `base`, `gate --base` compares the crate
+with that commit and fails on each change that makes the gate easier to pass or changes what it
+compares with:
+
+- a recorded call that is gone or has another answer, and a new entry in `known-diffs.jsonl` or
+  `known-failures.txt`
+- in `rust-anything.json`: an export or batch that is gone or has another signature, a larger
+  tolerance, a narrower domain, ignored key order or error messages, another original
+- fewer tests or assertions, more ignored or `should_panic` tests, more `recorded-literal`,
+  `INFALLIBLE` or `SPAWNS` marks
+- a looser `gate-settings.json`, a new waiver, attestation, size allowance or binding
+- a changed original, pinned clock, `.cargo/config.toml`, `rust-toolchain.toml` or `clippy.toml`,
+  and a new or changed dependency or build setting in `Cargo.toml`
+- a crate newly marked lifted in `rust/app/rust-anything.json`, which skips the replay
+
+Some of these are meant. The check prints the list and its SHA-256. After reading the list, the
+owner adds that digest to the repository variable (`RUST_ANYTHING_ACCEPTED` above; several are
+separated by spaces). Another list has another digest, so an old approval does not cover a new
+change. A crate the base does not have is listed in a note and not compared.
+
+This is only as strong as the branch protection around it. A branch that can edit the workflow file
+can drop the input, so put `.github/` under a code owner's review. The check does not judge whether
+the base was right, does not see one test replaced by a weaker one when the counts stay the same or
+a test that a `#[cfg]` turns off, and does not read `Cargo.lock`, build scripts or path
+dependencies. `base` needs a rust-anything
+version that has `gate --base`.
+
+On your machine: `rust-anything gate rust/parse-rs --base origin/main`.
 
 ## Development
 
