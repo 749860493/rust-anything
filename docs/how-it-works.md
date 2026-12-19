@@ -17,7 +17,9 @@ callers, read the `gate` report for [exceptions and skipped cases](#what-loosens
 The [two-input walkthrough](examples/first-port.md) shows how to fix a mismatch and
 check the same inputs again. Callers keep the original API throughout.
 
-`diff` gives the driver a private copy of the recording. Restoring a temporary edit
+`diff` gives the driver its own copy of the recording: on standard input for
+TypeScript/JavaScript and Python, read before the port is loaded, and as a private file for
+the other languages. Restoring a temporary edit
 to the original file cannot change the expected result in that copy. Functions need
 an argument array, including `[]` for a call without arguments. Class scenarios
 need constructor arguments and a method name and argument array for each call.
@@ -916,6 +918,22 @@ lists them and `rules <repo> --add "<rule>"` appends one (an exact duplicate is 
 folder stands for its repository). `go` puts them in `TASK.md`, and the MCP server's prompts and
 instructions carry them, so every later unit and every agent keeps them.
 
+## What a passing gate says
+
+`gate` answers two questions. The checks say whether the port may go on. The closing lines say
+what is known about it:
+
+```
+Matches the original on everything tried.
+  tested    200 recorded calls, 150 new inputs
+  unknown   bench budgets for 1 function: not timed
+  rests on  float tolerance 1e-9
+This is a test result, not a proof. Other inputs may differ.
+```
+
+Read the `unknown` lines before you switch a port on: a gate can pass with checks that did not
+run. The same answer is in `gate --json` as `answer`, `say` and `claims`.
+
 ## What it can't catch
 
 Passing means the Rust matches every case that was recorded, nothing more. What bites rewrites
@@ -926,6 +944,14 @@ usually lives outside the recording, so know where the edges are:
   crate to run the original, or loads it some way no pattern lists (a dynamic library, an
   embedded interpreter), is not seen; read the port's dependencies and `src/` before switching it
   on.
+- **A port written to cheat.** The port runs in the same process as the driver that compares it.
+  For TypeScript/JavaScript and Python the driver reads the answers and the result path from
+  standard input, the result carries a seal, and the answers to new inputs stay in memory. A port
+  can still read `cases.jsonl` on disk and pass the recorded part; `held-out` then fails it for
+  the napi and PyO3 bridges. A Python port can find the current case in the interpreter's stack
+  frames. In the other languages the port's process holds a file with the answers, and the result
+  file has no seal. Unsafe code or a build script can do anything. These checks stop shortcuts;
+  they are not a sandbox.
 - **What a unit prints.** A unit's `diff` compares what each function returns or throws and, in
   the languages listed under [What a call is compared on](#what-a-call-is-compared-on), what it
   wrote to standard output. Python and Node replay also detect direct writes to process stdout,
