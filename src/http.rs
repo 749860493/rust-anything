@@ -72,6 +72,10 @@ pub(crate) fn is_unknown_route_trap(args: &[String]) -> bool {
 /// order of the parameters ignored, a quoted value read as RFC 9110 reads it (a `;` inside quotes
 /// is part of the value, `\x` is `x`), and `charset=utf-8` on JSON the same as no charset (JSON is UTF-8).
 pub(crate) fn same_media_type(expected: &str, actual: &str) -> bool {
+    // Identical wire values are an exact match even if they contain duplicate parameters.
+    if expected == actual {
+        return true;
+    }
     fn parse(value: &str) -> Option<(String, BTreeMap<String, String>)> {
         let mut parts = split_form_segments(value).into_iter();
         let essence = parts.next().unwrap_or_default().trim().to_ascii_lowercase();
