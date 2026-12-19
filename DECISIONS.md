@@ -61,6 +61,10 @@ Choices made so far, with reasons. Each one can be revisited.
 | L23 | Outcome and evidence level are two fields, built only by the constructors in `src/evidence.rs`. Replay, held-out and mutation give at most `tested`; `proven` needs a result only `anneal.rs` can make; a check that did not run is `unknown`. | A test result read as a proof is worse than no label. One scale would have put "not run" somewhere between pass and fail. |
 | L24 | `gate --base` compares with exactly the commit named, not the merge base, and approval is the SHA-256 of the printed list. Neither is an MCP option. | It works in a shallow clone and needs no guess; a count could be reused for another change, and a file in the branch could be edited by the branch. Accepting a weaker check is the owner's decision. |
 | L25 | A replay accepts a library by the content hashes `build` recorded, never by dates. | Dates survive `mv`, `cp -p` and `tar`, and a wrong port passed because of it. |
+| L26 | The MCP server refuses arguments by name (`force`, `accept_*`), and a start option opens them, not an argument. | An agent that can accept its own differences gets a passing gate without fixing the port, and the agent writes the arguments. A new argument with such a name is refused without being added to a list. An agent with a shell can still run the command line: the refusal makes the decision visible and is not a sandbox. |
+| L27 | `equiv` reuses the `diff` drivers instead of a new Rust-to-Rust harness, saves no receipt, and is never read by `gate` or `confidence`. | Both ports go through the same binding and the same rules as `diff`, and a match with a reference must not look like a match with the original. |
+| L28 | Inputs found by `mutate --hunt` are offered and never added to the recording automatically. | The expected answer must come from the original. |
+| L29 | `canary` changes the expected answer and replays, instead of hiding the recording from each driver. | It works the same way in every language whose driver takes a file, and it can be tested with one port that cheats. |
 
 ## Learned from porting x18n's core
 

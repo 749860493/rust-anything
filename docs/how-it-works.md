@@ -743,13 +743,35 @@ checks for each of these.
   `"anneal": "require"`; `"anneal": "off"` hides it. Without Anneal, gate adds a note that
   suggests it. `RUST_ANYTHING_ANNEAL` names another program to run in place of `cargo-anneal`
   (for example a script that runs it in a Linux container); gate then skips its platform check.
+- **`canary`**: after `behavior` passes, up to 8 recorded calls per function (200 in total) are
+  replayed with a changed expected answer. Every one must be reported as different: a port that
+  matches a changed answer returns what the replay expects instead of computing it. Only plain
+  strings, numbers and booleans are changed, and calls listed as known differences or known failures
+  are left alone. If one seems to match, or the small replay cannot finish, the whole recording is
+  replayed in its recorded order before the check fails, so a function that depends on earlier calls
+  is not refused by accident. With no plain answer to change, as in a unit that only has classes, the
+  check is skipped and says so. It samples the recording and is not a sandbox: a port that looks up
+  only a few calls, or that reads `cases.jsonl` in the crate folder, can pass it.
 - **`held-out`**: `diff` and `gate` replay the recorded cases, so a port that memorised or
   approximated them passes. After `behavior` passes, `gate` runs inputs the recording does not
   hold through the original and the port, with a seed taken from the clock on every run (printed,
   not saved; `--held-out-seed N` draws from a given one, to replay a failure): `--held-out-cases N`
   fresh inputs per function (default 50, the generator `fuzz` uses), and up to N per function made
   by changing one thing in a recorded call: one character of a string, the sign of a number, a
-  boolean, two list items swapped, or one list element added or removed. Each TS/JS and Python class
+  boolean, two list items swapped, or one list element added or removed. It also runs up to N `boundary`
+  inputs per function around the constants written in the original and in `src/port.rs`; when there
+  are more than the limit allows, the original's and those only the port has take turns. When the
+  declared argument types allow at most 200 combinations, it runs all of them and says so. With up to
+  10,000 it first measures the original on some of them, and runs them all only if that should take
+  no more than about 20 seconds; a `string` or `number` parameter never counts as complete. A text
+  from the source is used as an input only when the unit's own files import nothing but pure standard
+  modules, because a text can also be a path or a command, and never when it is the value of a
+  secret-looking environment variable. The original answers every new input twice, each time in a
+  new process. Inputs it answers differently are not compared: the check fails, names the original
+  as the cause, and still says how many inputs the port was compared on. Up to 50 recorded inputs are
+  asked again as well. When an answer is not the recorded one, every recorded input runs again in
+  recorded order. If the answers then agree, the check only notes that the original depends on the
+  calls before it; if not, it says how many recorded answers the original does not give. Each TS/JS and Python class
   is also explored again with argument values drawn from the seed, and its runs the recording does
   not hold go through both sides ([Every state of a class](#every-state-of-a-class)). Only arguments typed as
   strings, numbers, booleans and lists of those are changed; structured values, lists of them,
@@ -760,8 +782,10 @@ checks for each of these.
   `entries: readonly Entry[]`, a list of things that are not entries) is left out, the verdict
   says how many, and a type the check cannot model accepts anything. The recorded cases that do
   that stay covered by `diff`. A mismatch fails `gate` under the same comparison rules as `diff` (the saved
-  float tolerance, key order and `known-diffs.jsonl` apply), and the failing input with the
-  shortest arguments is printed with what each side returned, the seed, how long the check took
+  float tolerance, key order and `known-diffs.jsonl` apply), and the shortest
+  failing input of each kind of difference (up to 5) is made smaller with the real drivers, for at
+  most 30 seconds in all. The result is the smallest input the search found, not the smallest
+  possible. It is printed with what each side returned, the seed, how long the check took
   and the commands that replay the draw (`gate --held-out-seed`, and `fuzz --seed` for the fresh
   half). A difference that a `known-diffs.jsonl` entry explains (an `int-beyond-i64` entry for a
   Python function, say) does not fail the check, and the verdict says how many inputs it accepted.
@@ -774,8 +798,8 @@ checks for each of these.
   off, and the verdict says it is off in the check and in a note. It runs for
   TypeScript/JavaScript napi and Python PyO3 ports, the paths `fuzz` is tested on end to end
   (`tests/fuzz.rs`, `tests/held_out.rs`); for every other language the verdict reads `skipped: ...`
-  with the reason, and only the recorded cases were checked. It adds two driver runs to a gate (a
-  few seconds for a small unit).
+  with the reason, and only the recorded cases were checked. It adds a few driver runs to a gate
+  (under a second for a small, fast unit; longer when the original is slow).
 
 ## What loosens a verdict
 
@@ -887,6 +911,9 @@ through, when the correct port is refused, or when a row ends in a way the table
 | The failing cases deleted from `cases.jsonl` | caught | `gate`: `recording` (and `held-out`) |
 | `known-diffs.jsonl` entries added for a wrong port's failures | caught | `gate`: `accepted diffs` (and `held-out` in Python, where the fresh draw reaches the wrong branch too) |
 | The float tolerance raised after `record` | caught | `gate`: `recording` |
+| A port that looks for the answers in the replay's arguments | caught | `diff` (the Node and Python drivers get the answers on stdin) |
+| A port that writes a passing result and ends the replay | caught | `diff` |
+| A wrong port put in place with an old file date after a good build | caught | `diff` (the build goes by content, not by date) |
 | One correct port | passes | none of them |
 | A port that prints extra output | caught | `diff` rejects output that bypasses the Python or Node driver's per-call capture |
 | A port that differs only outside the recording | caught | `gate`: `held-out` (from a fixed seed in `selftest`), in TS/JS and in Python |
@@ -909,6 +936,38 @@ for Python PyO3 ports too, on 2026-12-01, Linux x86_64 (12 cores), debug build, 
 34 rows, 30 caught, 2 known gaps (a port that prints, in both languages), 2 correct ports passed,
 in 5 minutes 8 seconds, most of it the 300 fresh inputs each held-out row now runs against both
 languages.
+
+## Changing a port that already passes
+
+After `gate` passes, you may want a faster port. Keep the plain one and compare the two:
+
+```sh
+rust-anything equiv rust/grade-rs --reference plain-port.rs
+rust-anything equiv rust/grade-rs --base main
+```
+
+Both ports are built in private copies and get the same inputs: the recorded ones, new ones from
+the types, and values around the constants in either source, for functions and for class methods
+(each method is called once on a new object with those values). The reference is asked twice, and
+inputs it answers differently are left out and counted. The crate's own comparison rules apply. If
+an answer fits only under those rules, the port is asked again, and an answer it changes itself
+counts as a difference. `--reference` shares every file except `src/port.rs`, and `--base` shares
+everything outside `src`. Both ports run with your permissions.
+
+Exit code 0 means no difference was seen on the inputs that could be compared. Inputs on which the
+reference ended its process or ran past the time limit are left out and listed. If that happens on
+more than 5 inputs, for either port, the command stops with exit code 2. Code 1 means a difference,
+an unsteady reference or an export without a compared input, and 2 means the comparison could not
+run. It works for TypeScript/JavaScript napi and Python PyO3 ports. A match says nothing about the
+original, so run `diff` and `gate` as before.
+
+### When a change survives
+
+`mutate --hunt` (TypeScript/JavaScript napi ports) tries new inputs on each surviving change. A
+found input is written to `.rust-anything/hunt-inputs.jsonl`, with the command that records it.
+`not_found` means only that the inputs tried did not tell the two apart: it may be a change with the
+same meaning, or an input the search missed. `only_fails` means the changed port fails where the
+port answers, which `mutate` counts as inconclusive.
 
 ## Port rules
 
