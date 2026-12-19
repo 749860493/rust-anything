@@ -701,6 +701,7 @@ impl Reader<'_> {
         let Ok(text) = std::fs::read_to_string(self.root.join(path)) else {
             return Loaded::Unreadable;
         };
+        let text = crate::enable::without_blocks(&text, self.lang);
         if self.lang == Lang::Python {
             // One parse serves the facts, the surface and the imports of the file.
             let tree = crate::lang::python::parse(&text);

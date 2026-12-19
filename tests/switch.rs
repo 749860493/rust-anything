@@ -2186,3 +2186,25 @@ fn the_block_says_that_edits_to_the_original_have_no_effect() {
         std::fs::remove_dir_all(root).unwrap();
     }
 }
+
+#[test]
+fn obligations_do_not_list_the_enable_block() {
+    if common::python().is_none() || !common::have("node") {
+        return;
+    }
+    for (root, crate_dir, _) in [python_unit("oblige-python"), ts_unit("oblige-ts")] {
+        let lang = bridge::Manifest::load(&crate_dir).unwrap().language;
+        let list = || {
+            let ledger = rust_anything::obligations::ledger(&root, Some(lang)).unwrap();
+            let mut ids: Vec<String> = ledger.obligations.iter().map(|o| o.id.clone()).collect();
+            ids.extend(ledger.unresolved.iter().map(|u| u.reason.clone()));
+            ids.sort();
+            ids
+        };
+        let before = list();
+        assert!(!before.is_empty());
+        enable::enable(&crate_dir).unwrap();
+        assert_eq!(list(), before);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
