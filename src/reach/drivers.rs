@@ -15,12 +15,12 @@ if (reachFiles) {
     if (x === undefined) return { $undefined: true }
     if (typeof x === 'number') return Number.isFinite(x) ? x : null
     if (typeof x === 'bigint') return { $bigint: String(x) }
-    if (typeof x === 'string') return x.length <= 300 ? x : { $long: x.length }
+    if (typeof x === 'string') return x.length > 300 ? { $long: x.length } : x.isWellFormed?.() === false ? null : x
     if (!deep) return null
     if (typeof x !== 'object' || isProxy(x)) return null
     const proto = Object.getPrototypeOf(x)
     if (proto === RegExp.prototype) return { $regex: x.source, flags: x.flags }
-    if (proto === Array.prototype) return { $items: x.slice(0, 40).map(y => plain(y, false)) }
+    if (proto === Array.prototype) return { $items: Array.from({ length: Math.min(x.length, 40) }, (_, i) => plain(Object.getOwnPropertyDescriptor(x, i)?.value, false)) }
     if (proto === Set.prototype) return { $items: [...x].slice(0, 40).map(y => plain(y, false)) }
     if (proto === Map.prototype) return { $items: [...x.keys()].slice(0, 40).map(y => plain(y, false)) }
     if (proto === Object.prototype || proto === null) return { $items: Object.keys(x).slice(0, 40) }
@@ -107,6 +107,8 @@ def start(path):
     state = {"hits": set(), "values": [], "counts": {}, "unsure": set()}
     built_in = type(int.__bool__)
     pattern_type = type(re.compile(""))
+    parents = type.__dict__["__mro__"].__get__
+    names = type.__dict__["__dict__"].__get__
 
     def plain(x, deep=True):
         if x is None or isinstance(x, bool):
@@ -152,9 +154,9 @@ def start(path):
         if x is None or x is True or x is False:
             return bool(x)
         for name in ("__bool__", "__len__"):
-            for base in type(x).__mro__:
-                if name in base.__dict__:
-                    if type(base.__dict__[name]) is not built_in:
+            for base in parents(type(x)):
+                if name in names(base):
+                    if type(names(base)[name]) is not built_in:
                         return None
                     try:
                         return bool(x)

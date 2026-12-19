@@ -445,17 +445,37 @@ impl<'a> Index<'a> {
         else {
             return Vec::new();
         };
+        self.public_names(c, file, owner)
+            .into_iter()
+            .filter(|name| exports().any(|(_, f)| f.name == *name))
+            .collect()
+    }
+
+    fn public_names(&self, c: &UnitCrate, file: &str, local: &str) -> Vec<String> {
         let mut locals = self.locals.borrow_mut();
         let bound = locals.entry(file.to_string()).or_insert_with(|| {
             crate::recording::original_text(&c.manifest.root.join(file))
-                .map(|text| crate::ts::exports::commonjs_locals(file, &text))
+                .map(|text| crate::ts::exports::export_locals(file, &text))
                 .unwrap_or_default()
         });
         bound
             .iter()
-            .filter(|(name, local)| local == owner && exports().any(|(_, f)| f.name == *name))
+            .filter(|(_, from)| from == local)
             .map(|(name, _)| name.clone())
             .collect()
+    }
+
+    fn class_name(&self, covering: &[&UnitCrate], file: &str, local: &str) -> String {
+        let bridged = |name: &str| !classes_of(covering, file, name).is_empty();
+        if bridged(local) {
+            return local.to_string();
+        }
+        covering
+            .iter()
+            .filter(|c| c.manifest.language == Lang::Ts)
+            .flat_map(|c| self.public_names(c, file, local))
+            .find(|name| bridged(name))
+            .unwrap_or_else(|| local.to_string())
     }
 
     /// The recorded failures of the owner, or why they cannot be read.
@@ -463,6 +483,7 @@ impl<'a> Index<'a> {
         let covering: Vec<&UnitCrate> = self.covering(file, o.unit.as_deref()).collect();
         let mut out = Seen::default();
         if let Some((class, method)) = owner.split_once('.') {
+            let class = &*self.class_name(&covering, file, class);
             let classes = classes_of(&covering, file, class);
             let listed = classes.iter().any(|(_, k)| {
                 k.methods

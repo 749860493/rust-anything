@@ -325,6 +325,8 @@ fn a_condition_that_holds_a_secret_is_named_without_it() {
         if (n === 81234 && given === 'hunter2!') return 0\n  \
         const password = given.trim()\n  \
         if (password === 'swordfish') return 1\n  \
+        switch (given + n + given.length + given.length + given.length + given.length + given.length + password) {\n    \
+        case 'opensesame': return 5\n  }\n  \
         if (given === 'sk_not_a_real_key_0123456789') return 2\n  \
         return given === 'plain word' ? 3 : 4\n}\n";
     let u = unit("reach-secret", "check.ts", source);
@@ -332,7 +334,7 @@ fn a_condition_that_holds_a_secret_is_named_without_it() {
     let saved = std::fs::read_to_string(u.dir.join(".rust-anything/recorded-from.json"))
         .or_else(|_| std::fs::read_to_string(u.dir.join("recorded-from.json")))
         .unwrap();
-    for secret in ["hunter2", "swordfish", "sk_not_a_real"] {
+    for secret in ["hunter2", "swordfish", "opensesame", "sk_not_a_real"] {
         assert!(!saved.contains(secret), "{secret}: {saved}");
     }
 }
@@ -587,13 +589,13 @@ fn source_texts_stay_out_of_a_class_that_reaches_outside() {
 
 #[test]
 fn source_texts_stay_out_of_lists_and_objects_too() {
-    let ts = "import { rmSync } from 'node:fs'\n\
+    let ts = "import { existsSync } from 'node:fs'\n\
         export function clean(args: string[], to: { path: string }): string {\n  \
-        if (args.includes('--purge-it')) { rmSync('/nowhere-at-all', { force: true }); return 'purged' }\n  \
+        if (args.includes('--purge-it')) { return existsSync('/nowhere-at-all') ? 'there' : 'purged' }\n  \
         if (to.path === '--purge-it') return 'same'\n  \
         return args.length > 3 ? 'many' : 'few'\n}\n";
     let py = "import os\n\n\ndef clean(args: list[str]) -> str:\n    \
-        if \"--purge-it\" in args:\n        os.remove(\"/nowhere-at-all\")\n        return \"purged\"\n    \
+        if \"--purge-it\" in args:\n        os.path.exists(\"/nowhere-at-all\")\n        return \"purged\"\n    \
         return \"many\" if len(args) > 3 else \"few\"\n";
     for (name, file, source, runs) in [
         ("reach-list-ts", "clean.ts", ts, common::have("node")),
@@ -638,4 +640,36 @@ fn the_block_of_a_unit_that_is_on_is_not_the_original() {
         "{on:?}"
     );
     assert!(on.unread.is_empty() && on.unreached.is_empty(), "{on:?}");
+}
+
+#[test]
+fn an_original_that_writes_files_is_not_run_an_extra_time() {
+    let ts = "import { existsSync, writeFileSync } from 'node:fs'\n\
+        export function once(p: string): boolean {\n  if (existsSync(p)) return false\n  \
+        writeFileSync(p, 'x')\n  return true\n}\n";
+    let py = "import os\n\ndef once(p: str) -> bool:\n    if os.path.exists(p):\n        \
+        return False\n    os.mkdir(p)\n    return True\n";
+    for (name, file, source) in [("once-ts", "once.ts", ts), ("once-py", "once.py", py)] {
+        if !common::have("node") || common::python().is_none() {
+            return;
+        }
+        let u = unit(name, file, source);
+        let made = u.repo.join("made");
+        let inputs = u.repo.join("in.jsonl");
+        let line = serde_json::json!({ "fn": "once", "args": [made.to_str().unwrap()] });
+        std::fs::write(&inputs, format!("{line}\n")).unwrap();
+        let outcome = harness::record(&RecordOptions {
+            crate_dir: &u.dir,
+            count: 0,
+            inputs: Some(&inputs),
+            module: None,
+            resolve_from: None,
+            node_args: &[],
+            sandbox: false,
+        })
+        .unwrap();
+        assert_eq!(cases(&u.dir)[0]["ok"], true, "{name}");
+        let why = outcome.reach.unwrap().unknown.unwrap();
+        assert!(why.contains("changes files"), "{why}");
+    }
 }

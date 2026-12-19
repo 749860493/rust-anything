@@ -317,7 +317,8 @@ fn python_tokens(node: Node, source: &str, out: &mut Vec<u8>) {
         .children(&mut cursor)
         .filter(|c| c.kind() != "comment")
         .collect();
-    let one_tuple = node.kind() == "tuple" && children.len() <= 4;
+    let one_tuple = (node.kind() == "tuple" && children.len() <= 4)
+        || (node.kind() == "subscript" && children.len() <= 5);
     for (i, child) in children.iter().enumerate() {
         let closes = children
             .get(i + 1)
@@ -425,6 +426,9 @@ fn ts_tokens(source: &[u8], marks: &[Mark], (from, to): Span, out: &mut Vec<u8>)
             && before.last() == Some(&b',')
             && !matches!(before.iter().rev().nth(1), None | Some(b',' | b'['))
         {
+            out.pop();
+        }
+        if c == b'}' && out[start..].last() == Some(&b';') {
             out.pop();
         }
         out.push(c);

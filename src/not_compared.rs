@@ -217,6 +217,14 @@ fn side_effects(manifest: &Manifest, sources: &UnitSources) -> Check {
         );
     }
     let calls = &sources.outside;
+    let unread = if sources.unread.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\nthere can be more: {} could not be read whole",
+            sources.unread.join(", ")
+        )
+    };
     let claims = {
         let mut by_effect: BTreeMap<_, Vec<String>> = BTreeMap::new();
         for (file, o) in calls {
@@ -243,7 +251,7 @@ fn side_effects(manifest: &Manifest, sources: &UnitSources) -> Check {
         name,
         "the original changes something the recording does not hold",
         format!(
-            "the original makes {} whose effect is not compared, so a port that skips it still matches; compare it by hand or with a test of your own (direct calls only):\n{}",
+            "the original makes {} whose effect is not compared, so a port that skips it still matches; compare it by hand or with a test of your own (direct calls only):\n{}{unread}",
             count(calls.len(), "direct call"),
             listed(
                 calls.iter().map(|(file, o)| format!(

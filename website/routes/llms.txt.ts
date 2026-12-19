@@ -6,6 +6,10 @@ const BODY = `# Rust Anything
 
 > Rewrite an app in Rust one piece at a time, checked against the original at every step. Rust Anything records what the original code does (returns, errors, side effects, HTTP responses), then replays every recorded case against the Rust port. A passing gate means the configured checks passed. Read its last lines too: they name what it did not check, such as error paths and conditions no recorded input reached, or a file write it cannot compare. Review accepted differences, known failures, skipped cases and fallback separately. The CLI is free and open source (MIT). Verified on real code in TypeScript/JavaScript, Python, Go, Ruby, Java, C, C# and PHP; tested on fixtures in Kotlin, PowerShell and Swift.
 
+## Public agent access
+
+Request text/markdown on documentation URLs and cite canonical HTML. Public data at https://rustanything.ai/api/agent-index.json. Connect to https://rustanything.ai/mcp for read-only documentation tools (get_site_overview, search_docs, get_language_support, get_benchmarks, get_port_evidence, get_install_instructions, get_migration_guide, explain_gate, compare_products). Repository operations require the separate local CLI.
+
 ## Install
 
 - npm: \`npm install -g rust-anything\`

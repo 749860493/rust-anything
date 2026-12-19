@@ -3268,8 +3268,8 @@ fn bridge_selected(
     defined.sort();
     if let Some(left) = gaps
         .functions()
-        .find(|l| l.conditional && keep_reason(&opts.keep, &l.name).is_some())
-        && !defined.iter().any(|(name, _)| *name == left.name)
+        .filter(|l| l.conditional && keep_reason(&opts.keep, &l.name).is_some())
+        .find(|l| !defined.iter().any(|(name, _)| *name == l.name))
     {
         bail!(
             "--keep `{}`: it is defined only under a condition ({}:{}), so it stays in the original \

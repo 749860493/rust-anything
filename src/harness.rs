@@ -6407,9 +6407,12 @@ for (const [index, c] of inputs.entries()) {
   const stop = captureStdout()
   const result = await callRecord(() => fn(...args))
   const printed = stop()
-  const conditions = seen()
-  if (result === undefined) continue
+  if (result === undefined) {
+    seen()
+    continue
+  }
   const after = changedArgs(before, args)
+  const conditions = seen()
   // `post`: this line holds what the call changed and printed (`args_after` when an argument
   // changed, `stdout` when it printed), so the port is compared on both.
   lines.push(JSON.stringify({ fn: c.fn, args: c.args, ...result, post: true, ...(after ? { args_after: after } : {}), ...(printed ? { stdout: printed } : {}), ...conditions }))

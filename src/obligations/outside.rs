@@ -638,6 +638,10 @@ impl Scopes {
         }
     }
 
+    pub fn in_function(&self) -> bool {
+        !self.functions.is_empty()
+    }
+
     pub fn bind_in_function(&mut self, name: &str, to: Option<Reference>) {
         let here = self.functions.last().copied().unwrap_or(0);
         self.bound.entry((here, name.to_string())).or_insert(to);
@@ -913,6 +917,7 @@ mod tests {
             "import fs from 'fs'\nexport function f(a: string) { for (const fs of []) { void fs }\n fs.rmSync(a) }",
             "import fs from 'fs'\nexport function f(a: string) { try { a } catch (fs) { void fs }\n fs.rmSync(a) }",
             "import fs from 'fs'\nexport function f(a: string) { switch (a) { case 'x': let fs; }\n fs.rmSync(a) }",
+            "import fs from 'fs'\nexport function f(a: string) {\n switch (fs.rmSync(a)) { case undefined: let fs; } }",
         ] {
             assert_eq!(ts(source), one("f", 3, File, "fs.rmSync"), "{source}");
         }
@@ -938,6 +943,7 @@ mod tests {
             (", { write: false }", false),
             (", { write: true }", true),
             (", { append: true }", true),
+            (", { flags: 'a' }", true),
             (", options", true),
             (", { ...options }", true),
         ] {

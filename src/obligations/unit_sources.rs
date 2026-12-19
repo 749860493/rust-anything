@@ -126,13 +126,13 @@ fn roots(
     let mut out = BTreeSet::new();
     let mut missing = Vec::new();
     for (name, line, class) in ported {
+        let alias = facts
+            .aliases
+            .iter()
+            .rev()
+            .find(|(public, _)| public == name);
+        let local = alias.map_or(name, |(_, local)| local);
         if *class {
-            let alias = facts
-                .aliases
-                .iter()
-                .rev()
-                .find(|(public, _)| public == name);
-            let local = alias.map_or(name, |(_, local)| local);
             if !bodies.iter().any(|(owner, _)| owner == local) {
                 missing.push(name.clone());
             }
@@ -144,8 +144,8 @@ fn roots(
                     .filter(|owner| owner.starts_with(&member))
                     .cloned(),
             );
-        } else if bodies.iter().any(|(owner, _)| owner == name) {
-            out.insert(name.clone());
+        } else if bodies.iter().any(|(owner, _)| owner == local) {
+            out.insert(local.clone());
         } else {
             let there: Vec<String> = bodies
                 .iter()
@@ -174,6 +174,10 @@ mod tests {
             assert!(found.contains("Inner.get"), "{name}: {found:?}");
             assert_eq!(missing, Vec::<String>::new());
         }
+        let text = "function api() { throw new Error('a') }\nfunction impl() { throw new Error('b') }\nexport { impl as api }\n";
+        let other = ts_file::read("a.ts", text);
+        let (found, _) = roots(&[("api".to_string(), 2, false)], &other, text);
+        assert_eq!(found, BTreeSet::from(["impl".to_string()]));
         let (found, missing) = roots(&[("Gone".to_string(), 1, true)], &facts, text);
         assert_eq!((found.len(), missing), (0, vec!["Gone".to_string()]));
     }

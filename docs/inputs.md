@@ -113,6 +113,8 @@ the same way, or somewhere the original has no condition.
 - A text from the source becomes an input, alone or inside a list or an object, only in a unit that
   just computes. In a unit that imports
   a package, or reaches files, the network or processes, a text could be a path or a command.
+- An original that directly changes files, uses the network or starts programs is not searched, because
+  an extra run could change what the recording sees. Its conditions are listed as unknown.
 - Keyword-only arguments, and parameters with a list of values in `domain`, keep their values. With
   `--count 0` or a domain generator nothing is added and the conditions are still counted.
 - A file that could not be read or did not parse, or whose copy did not run, is listed as unknown. So

@@ -63,6 +63,7 @@ pub struct Site {
     pub line: u32,
     pub column: u32,
     pub text: String,
+    pub secret: bool,
     pub test: Test,
 }
 
@@ -161,8 +162,8 @@ fn literal(text: &str, kind: Kind, secret: bool) -> String {
 
 impl Copy<'_> {
     /// The source from `start` to `end` on one line, without comments and without texts that may
-    /// be secrets. `on` is what a `case` is compared with.
-    fn shown(&self, start: usize, end: usize, on: &str) -> String {
+    /// be secrets, and whether the code names one. `on`: what a `case` is compared with does.
+    fn shown(&self, start: usize, end: usize, on: bool) -> (String, bool) {
         let first = self.parts.partition_point(|p| p.start < start);
         let mut inside: Vec<Part> = Vec::new();
         for part in self.parts[first..].iter().take_while(|p| p.start < end) {
@@ -170,14 +171,14 @@ impl Copy<'_> {
                 inside.push(*part);
             }
         }
-        let mut code = on.to_string();
+        let mut code = String::new();
         let mut at = start;
         for part in &inside {
             code += &self.text[at..part.start];
             at = part.end;
         }
         code += self.text.get(at..end).unwrap_or_default();
-        let secret = names_a_secret(&code);
+        let secret = on || names_a_secret(&code);
         let mut out = String::new();
         let mut at = start;
         for part in &inside {
@@ -189,7 +190,8 @@ impl Copy<'_> {
             at = part.end;
         }
         out += self.text.get(at..end).unwrap_or_default();
-        out.split_whitespace().collect::<Vec<_>>().join(" ")
+        let line = out.split_whitespace().collect::<Vec<_>>().join(" ");
+        (line, secret)
     }
 
     fn site(&mut self, start: usize, end: usize, test: Test) -> usize {
@@ -197,10 +199,10 @@ impl Copy<'_> {
         let line = before.matches('\n').count() + 1;
         let column = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
         let on = match test {
-            Test::Case(_, Some(subject)) => &self.sites[subject - self.first].text,
-            _ => "",
+            Test::Case(_, Some(subject)) => self.sites[subject - self.first].secret,
+            _ => false,
         };
-        let whole = self.shown(start, end, on);
+        let (whole, secret) = self.shown(start, end, on);
         let mut text: String = whole.chars().take(SHOWN_CHARS).collect();
         if text.len() < whole.len() {
             text.push_str("...");
@@ -210,6 +212,7 @@ impl Copy<'_> {
             line: u32::try_from(line).unwrap_or(u32::MAX),
             column: u32::try_from(column).unwrap_or(u32::MAX),
             text,
+            secret,
             test,
         });
         self.first + self.sites.len() - 1
