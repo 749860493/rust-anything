@@ -613,9 +613,16 @@ mod tests {
             ("java", "com.mysql.cj.jdbc.Driver"),
             ("java", "mysql:mysql-connector-java"),
             ("ruby", "mysql2"),
+            ("python", "mysql-connector-python"),
+            ("python", "aiomysql"),
         ] {
             let found = find(lang, name).map(|m| m.crates);
             assert_eq!(found, Some("mysql_async, sqlx"), "{lang}: {name}");
         }
+        for name in ["mysql:mysql-connector-java", "com.mysql:mysql-connector-j"] {
+            let found = crate::lang::java::lookup(name).map(|m| m.crates);
+            assert_eq!(found, Some("mysql_async, sqlx"), "{name}");
+        }
+        assert!(find("java", "com.mysqltools").is_none());
     }
 }

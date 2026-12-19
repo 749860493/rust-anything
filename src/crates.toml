@@ -1021,7 +1021,8 @@ crates = "redis"
 fit = "good"
 
 [[java]]
-prefixes = ["com.mysql", "mysql:"]
+names = ["mysql", "com.mysql"]
+prefixes = ["com.mysql.", "com.mysql:", "mysql:"]
 crates = "mysql_async, sqlx"
 fit = "good"
 
