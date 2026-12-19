@@ -1405,7 +1405,7 @@ fn tool_schemas() -> Value {
         },
         {
             "name": "report",
-            "description": "Write `<crate>/report/REPORT.md` and `card.svg` for a pull request or README: the unit, recorded cases matched (diff), speedup call included (bench), fallback rate, on or off, and the machine with its core count. Accepted differences are named by hash and line in known-diffs.jsonl, not by input. Builds first; every number comes from this run.",
+            "description": "Write `<crate>/report/REPORT.md` and `card.svg` for a pull request or README: the unit, recorded cases matched (diff), speedup call included (bench), fallback rate, on or off, and the machine with its core count. Accepted differences are named by hash and line in known-diffs.jsonl, not by input. What was checked and what is not known come from the last `gate` of this version of the port; without one the page says so, and this tool does not run it. Builds first; every number comes from this run.",
             "inputSchema": { "type": "object", "properties": {
                 "crate": crate_dir,
                 "out": { "type": "string", "description": "Output folder; defaults to `<crate>/report`." },
@@ -1459,7 +1459,7 @@ fn tool_schemas() -> Value {
         },
         {
             "name": "map",
-            "description": "Port map of a repository: each unit of the original with the crate that ports it, its functions in Rust and kept in the original, its cases and last diff, the whole app's glue (Rust only, or still handing cases to the original), the units not ported yet in the order analyze suggests, every port whose original changed since it was recorded (`changed_upstream`: re-record it and diff), and each port's last switch from the audit log (`last_change`). Read-only; the CLI's `map --write` saves it as rust/PORT_MAP.md.",
+            "description": "Port map of a repository: each unit of the original with the crate that ports it, its functions in Rust and kept in the original, its cases and last diff, the whole app's glue (Rust only, or still handing cases to the original), the units not ported yet in the order analyze suggests, every port whose original changed since it was recorded (`changed_upstream`: re-record it and diff), and each port's last switch from the audit log (`last_change`). `logged_gate` is a gate result from the committed audit log that nobody checked on this machine: run `gate` before relying on it. Read-only; the CLI's `map --write` saves it as rust/PORT_MAP.md.",
             "inputSchema": { "type": "object", "properties": {
                 "repo": { "type": "string", "description": "Repository root, or a crate folder made by `bridge`." },
                 "crates": { "type": "array", "items": { "type": "string" }, "description": "Folders with crates kept outside the repository." }
@@ -1479,12 +1479,12 @@ fn tool_schemas() -> Value {
         },
         {
             "name": "confidence",
-            "description": "Summarize current evidence and limits for one bridge. A successful inspection never authorizes rollout.",
+            "description": "Summarize current evidence and limits for one bridge. `logged_gate` comes from the committed audit log and was not checked here. A successful inspection never authorizes rollout.",
             "inputSchema": { "type":"object", "properties":{"crate":crate_dir,"intervals":intervals}, "required":["crate"] }
         },
         {
             "name": "next",
-            "description": "Diagnose one next step without executing it. Honor review_required and inspect argv before use.",
+            "description": "Diagnose one next step without executing it. At a repository root it picks the most urgent unfinished port. `settles` says whether `argv` changes the answer; no `argv` means a person decides. Honor review_required and inspect argv before use.",
             "inputSchema": { "type":"object", "properties":{"crate":{"type":"string","description":"Repository root or generated bridge."},"intervals":intervals}, "required":["crate"] }
         },
         {
@@ -5908,6 +5908,21 @@ mod tests {
             prefix["structuredContent"]["code"], "invalid_arguments",
             "{prefix}"
         );
+    }
+
+    #[test]
+    fn every_command_next_says_settles_something_is_a_tool() {
+        let tools = tools();
+        let names: Vec<&str> = tools
+            .as_array()
+            .or_else(|| tools["tools"].as_array())
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        for command in ["record", "build", "diff", "gate", "bench", "mutate"] {
+            assert!(names.contains(&command), "{command}: {names:?}");
+        }
     }
 
     #[test]

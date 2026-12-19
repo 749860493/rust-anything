@@ -76,7 +76,10 @@ impl Parts {
 /// The id for a result about the crate in `crate_dir`, `None` when a part of it cannot be read.
 /// Cargo takes its settings and toolchain from the folder the command runs in, so this does too.
 pub(crate) fn id(crate_dir: &Path) -> Option<String> {
-    let manifest = Manifest::load(crate_dir).ok()?;
+    id_for(Manifest::load(crate_dir).ok()?.language)
+}
+
+pub(crate) fn id_for(language: crate::lang::Lang) -> Option<String> {
     let cwd = std::env::current_dir().ok()?;
     let rustc = std::env::var_os("RUSTC")
         .filter(|program| !program.is_empty())
@@ -85,7 +88,7 @@ pub(crate) fn id(crate_dir: &Path) -> Option<String> {
         let program = scope.spawn(program);
         let rustc = scope.spawn(|| answer(&rustc, "-vV"));
         let cargo = scope.spawn(|| answer("cargo".as_ref(), "-V"));
-        let runtime = crate::recording::runtime_identity(manifest.language);
+        let runtime = crate::recording::runtime_identity(language);
         (program.join(), rustc.join(), cargo.join(), runtime)
     });
     let parts = Parts {
