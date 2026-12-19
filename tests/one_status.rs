@@ -222,6 +222,28 @@ fn node_runs_types() -> bool {
     )
 }
 
+fn save_passed_gate(root: &Path, dir: &Path) {
+    let (code, out, err) = run_in(root, &["diff", "rust/a-rs", "--json"]);
+    assert_eq!(code, 0, "{out}\n{err}");
+    let receipt: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join(state::LAST_DIFF)).unwrap())
+            .unwrap();
+    let checks: Vec<Value> = ["build", "recording", "behavior", "api"]
+        .iter()
+        .map(|name| json!({ "name": name, "passed": true }))
+        .collect();
+    state::save(
+        dir,
+        state::LAST_GATE,
+        &json!({
+            "schema": state::schema("gate"), "port": receipt["port"], "at": receipt["at"],
+            "replay_id": receipt["replay_id"], "verifier_id": receipt["verifier_id"],
+            "passed": true, "failed": [], "behavior": { "matched": 1, "total": 1 },
+            "checks": checks,
+        }),
+    );
+}
+
 #[test]
 fn map_confidence_and_next_agree_on_a_saved_gate() {
     if !node_runs_types() {
@@ -237,25 +259,7 @@ fn map_confidence_and_next_agree_on_a_saved_gate() {
     .unwrap();
     std::fs::write(dir.join("index.cjs"), "exports.add = (a, b) => a + b\n").unwrap();
     common::mark_built(&dir);
-    let (code, out, err) = run_in(&root, &["diff", "rust/a-rs", "--json"]);
-    assert_eq!(code, 0, "{out}\n{err}");
-    let receipt: Value =
-        serde_json::from_str(&std::fs::read_to_string(dir.join(state::LAST_DIFF)).unwrap())
-            .unwrap();
-    let checks: Vec<Value> = ["build", "recording", "behavior", "api"]
-        .iter()
-        .map(|name| json!({ "name": name, "passed": true }))
-        .collect();
-    state::save(
-        &dir,
-        state::LAST_GATE,
-        &json!({
-            "schema": state::schema("gate"), "port": receipt["port"], "at": receipt["at"],
-            "replay_id": receipt["replay_id"], "verifier_id": receipt["verifier_id"],
-            "passed": true, "failed": [], "behavior": { "matched": 1, "total": 1 },
-            "checks": checks,
-        }),
-    );
+    save_passed_gate(&root, &dir);
     let status =
         || json_of(&root, &["confidence", "rust/a-rs", "--json"])["gate"]["status"].clone();
     assert_eq!(status(), "current");
@@ -277,6 +281,21 @@ fn map_confidence_and_next_agree_on_a_saved_gate() {
     let next = json_of(&root, &["next", ".", "--json"]);
     assert_eq!(next["code"], "build", "{next}");
     assert_eq!(next["crate"], "rust/a-rs", "{next}");
+
+    let path = dir.join(bridge::MANIFEST);
+    let mut manifest: Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    manifest["legacy_recording"] = true.into();
+    std::fs::write(&path, manifest.to_string()).unwrap();
+    std::fs::write(dir.join(recording::RECORDED_FROM), "{}").unwrap();
+    common::mark_built(&dir);
+    save_passed_gate(&root, &dir);
+    let seen = json_of(&root, &["confidence", "rust/a-rs", "--json"]);
+    assert_eq!(seen["recording"], "legacy", "{seen}");
+    assert_eq!(seen["gate"]["status"], "current", "{seen}");
+    assert_eq!(seen["assessment"], "blocked", "{seen}");
+    assert_eq!(seen["next"]["code"], "verify_recording", "{seen}");
+    assert_eq!(port_of(&root)["last_gate_status"], "current");
 }
 
 #[test]

@@ -435,14 +435,8 @@ fn port(
             runtime: false,
         },
     );
-    let standing = crate::confidence::standing(
-        dir,
-        m,
-        &version,
-        checked.cases,
-        checked.ok() && !checked.legacy,
-        verifier,
-    );
+    let standing =
+        crate::confidence::standing(dir, m, &version, checked.cases, checked.ok(), verifier);
     let last_diff = recording::last_diff(dir);
     let last_gate: Option<LastGate> = crate::state::load(dir, crate::state::LAST_GATE);
     Port {
