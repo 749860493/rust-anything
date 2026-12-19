@@ -540,6 +540,9 @@ fn manifest_targets(
             let mut found = Vec::new();
             strings(value, &mut found);
             for target in found {
+                if target.is_empty() {
+                    continue;
+                }
                 targets.push((field, families.clone(), target));
             }
         }
@@ -583,6 +586,7 @@ pub(super) fn declares_bin(root: &Path, workspace: &Workspace) -> bool {
             .is_some_and(|j| {
                 j.get("bin").is_some_and(|bin| match bin {
                     serde_json::Value::Object(entries) => !entries.is_empty(),
+                    serde_json::Value::String(target) => !target.is_empty(),
                     other => !other.is_null(),
                 })
             })

@@ -362,7 +362,7 @@ fn bin_manifest_shapes_keep_their_existing_cli_detection() {
         ("missing", None, Completeness::NoneFound),
         ("null", Some("null"), Completeness::NoneFound),
         ("empty-object", Some("{}"), Completeness::NoneFound),
-        ("empty-string", Some("\"\""), Completeness::Unknown),
+        ("empty-string", Some("\"\""), Completeness::NoneFound),
         (
             "empty-target",
             Some(r#"{"tool":""}"#),
@@ -370,15 +370,15 @@ fn bin_manifest_shapes_keep_their_existing_cli_detection() {
         ),
         ("array", Some("[]"), Completeness::Unknown),
         ("number", Some("1"), Completeness::Unknown),
-        ("string", Some(r#""cli.js""#), Completeness::Unknown),
+        ("string", Some(r#""src/index.ts""#), Completeness::Unknown),
         (
             "object",
-            Some(r#"{"tool":"cli.js"}"#),
+            Some(r#"{"tool":"src/index.ts"}"#),
             Completeness::Unknown,
         ),
         (
             "mixed-object",
-            Some(r#"{"bad":null,"tool":"cli.js"}"#),
+            Some(r#"{"bad":null,"tool":"src/index.ts"}"#),
             Completeness::Unknown,
         ),
     ] {
@@ -387,15 +387,27 @@ fn bin_manifest_shapes_keep_their_existing_cli_detection() {
         let repo = Repo::new(
             &format!("bin-shape-{tag}"),
             &[
-                ("package.json", manifest.as_str()),
-                ("src/index.ts", "export const value = 1\n"),
+                (
+                    "package.json",
+                    r#"{"name":"root","private":true,"workspaces":["packages/tool"]}"#,
+                ),
+                ("packages/tool/package.json", manifest.as_str()),
+                ("packages/tool/src/index.ts", "export const value = 1\n"),
             ],
         );
         let ledger = repo.ledger();
+        if matches!(tag, "string" | "object" | "mixed-object") {
+            assert!(
+                unresolved(&ledger, Family::Command).is_empty(),
+                "{tag}: {:#?}",
+                ledger.unresolved
+            );
+        }
         assert_eq!(
             report(&ledger, Family::Command).completeness,
             expected,
-            "{tag}: {manifest}"
+            "{tag}: {manifest}: {:#?}",
+            report(&ledger, Family::Command)
         );
     }
 }
