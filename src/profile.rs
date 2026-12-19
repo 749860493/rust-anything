@@ -1065,6 +1065,13 @@ prof = cProfile.Profile()
 
 def save():
     prof.dump_stats(out)
+    try:
+        save_graph()
+    except Exception:
+        if os.path.exists(out + ".graph"):
+            os.remove(out + ".graph")
+
+def save_graph():
     entries = prof.getstats()
     ids, nodes, edges = {}, [], []
     def node(code):

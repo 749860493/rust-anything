@@ -19,6 +19,7 @@ use tree_sitter::Node;
 use crate::lang::{Lang, syntax};
 
 const SHOWN_CHARS: usize = 60;
+const LONG_WORD: usize = 20;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Test {
@@ -87,6 +88,27 @@ struct Copy<'t> {
     first: usize,
 }
 
+fn without_secrets(condition: &str) -> std::borrow::Cow<'_, str> {
+    static TEXT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`"#).unwrap()
+    });
+    let names = TEXT.replace_all(condition, "").to_uppercase();
+    let secret = crate::app::SECRET_NAME_PARTS
+        .iter()
+        .any(|part| names.contains(part));
+    TEXT.replace_all(condition, |found: &regex::Captures| {
+        let text = &found[0];
+        let inner = &text[1..text.len() - 1];
+        let long = inner.len() >= LONG_WORD && !inner.contains(char::is_whitespace);
+        if !inner.is_empty() && (secret || long || crate::personal_data::likely(inner)) {
+            let quote = &text[..1];
+            format!("{quote}[hidden]{quote}")
+        } else {
+            text.to_string()
+        }
+    })
+}
+
 impl Copy<'_> {
     fn site(&mut self, start: usize, end: usize, test: Test) -> usize {
         let before = &self.text[..start];
@@ -96,6 +118,7 @@ impl Copy<'_> {
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
+        let whole = without_secrets(&whole);
         let mut text: String = whole.chars().take(SHOWN_CHARS).collect();
         if text.len() < whole.len() {
             text.push_str("...");
@@ -454,9 +477,16 @@ fn field<'t>(node: Node<'t>, name: &str) -> Option<Node<'t>> {
 
 impl Python<'_> {
     fn truth(&mut self, node: Node, test: Test) -> usize {
+        self.probe(node, test, "t")
+    }
+
+    fn probe(&mut self, node: Node, test: Test, call: &str) -> usize {
         let site = self.0.site(node.start_byte(), node.end_byte(), test);
-        self.0
-            .wrap(node.start_byte(), node.end_byte(), &format!("t({site}"));
+        self.0.wrap(
+            node.start_byte(),
+            node.end_byte(),
+            &format!("{call}({site}"),
+        );
         site
     }
 
@@ -468,29 +498,29 @@ impl Python<'_> {
         );
     }
 
-    fn condition(&mut self, node: Node) {
+    fn condition(&mut self, node: Node, only: bool) {
         match node.kind() {
             "parenthesized_expression" => {
                 for inner in syntax::named_children(node) {
                     if inner.kind() != "comment" {
-                        self.condition(inner);
+                        self.condition(inner, only);
                     }
                 }
             }
             "not_operator" => {
                 if let Some(inner) = field(node, "argument") {
-                    self.condition(inner);
+                    self.condition(inner, true);
                 }
             }
             "boolean_operator" => {
                 if let Some(right) = field(node, "right") {
-                    self.condition(right);
+                    self.condition(right, only);
                 }
             }
             "comparison_operator" | "true" | "false" | "integer" => {}
             "call" if self.call_test(node).is_some() => {}
             _ => {
-                let site = self.truth(node, Test::Truthy);
+                let site = self.probe(node, Test::Truthy, if only { "c" } else { "t" });
                 self.operand(site, 0, node);
             }
         }
@@ -571,7 +601,7 @@ impl Python<'_> {
             | "decorator" => return,
             "if_statement" | "elif_clause" | "while_statement" => {
                 if let Some(c) = field(node, "condition") {
-                    self.condition(c);
+                    self.condition(c, true);
                 }
             }
             "conditional_expression" => {
@@ -580,17 +610,17 @@ impl Python<'_> {
                     .filter(|n| n.kind() != "comment")
                     .nth(1)
                 {
-                    self.condition(c);
+                    self.condition(c, true);
                 }
             }
             "assert_statement" | "if_clause" => {
                 if let Some(c) = node.named_child(0) {
-                    self.condition(c);
+                    self.condition(c, true);
                 }
             }
             "boolean_operator" => {
                 if let Some(left) = field(node, "left") {
-                    self.condition(left);
+                    self.condition(left, false);
                 }
             }
             "comparison_operator" => self.comparison(node),

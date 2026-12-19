@@ -280,18 +280,31 @@ pub fn enable_only(
         let text = source_text(&bytes, manifest.language)
             .with_context(|| format!("reading {}", path.display()))?
             .into_owned();
-        if let State::Broken(why) = block::read(&text, &manifest.crate_name, manifest.language) {
+        if let State::Broken(why) = block_state(&manifest, file, &text) {
             damaged.push((path, why));
             continue;
         }
         let base = remove(&text, &manifest.crate_name).unwrap_or_else(|| text.clone());
+        let all = names;
         let wanted: Vec<&str> = match &selected {
-            Some(chosen) => names.into_iter().filter(|n| chosen.contains(n)).collect(),
-            None => names,
+            Some(chosen) => all.iter().copied().filter(|n| chosen.contains(n)).collect(),
+            None => all.clone(),
         };
-        let bindings = bindings(&manifest, file, &base, &wanted);
+        let bindings = bindings(&manifest, file, &base, &all);
         let mut swap = Vec::new();
-        for n in wanted {
+        for n in &wanted {
+            let n = *n;
+            let twin = all.iter().find(|other| {
+                !wanted.contains(other)
+                    && matches!((bindings.get(n), bindings.get(**other)),
+                        (Some(Ok(one)), Some(Ok(two))) if one == two)
+            });
+            if let Some(twin) = twin {
+                out.skipped.push(format!(
+                    "{n}: `{twin}`, which is not switched on, is the same function in {file}, so both would change; select both"
+                ));
+                continue;
+            }
             match bindings.get(n) {
                 Some(Err(reason)) => out.skipped.push(format!("{n}: {reason}")),
                 found => {
@@ -647,7 +660,7 @@ pub fn disable(crate_dir: &Path) -> Result<Switched> {
         };
         let text = source_text(&bytes, manifest.language)
             .with_context(|| format!("decoding {} before disable", path.display()))?;
-        match block::read(&text, &manifest.crate_name, manifest.language) {
+        match block_state(&manifest, file, &text) {
             State::Off => {}
             State::Broken(why) => damaged.push((path, why)),
             State::On { names } => {
@@ -666,6 +679,31 @@ pub fn disable(crate_dir: &Path) -> Result<Switched> {
     }
     refuse_damaged(&manifest, &crate_dir, "disable", &damaged)?;
     commit(&crate_dir, "disable", out, &edits)
+}
+
+fn block_state(manifest: &Manifest, file: &str, text: &str) -> State {
+    let state = block::read(text, &manifest.crate_name, manifest.language);
+    if manifest.language != Lang::Ts || !matches!(state, State::On { .. }) {
+        return state;
+    }
+    let base = remove(text, &manifest.crate_name).unwrap_or_default();
+    let mut seen = Vec::new();
+    for found in block::assigned(text, &manifest.crate_name) {
+        let bound = bindings(manifest, file, &base, &[&found.export]);
+        let local = bound.get(&found.export).and_then(|b| b.as_deref().ok());
+        if seen.contains(&found.export)
+            || (found.to != found.export && local != Some(found.to.as_str()))
+        {
+            return State::Broken(format!(
+                "the block was edited: {} gives a Rust function to a name `enable` did not switch, \
+                 and removing the block would delete that line. Move your own lines out of the \
+                 block, or delete the block by hand",
+                found.at
+            ));
+        }
+        seen.push(found.export);
+    }
+    state
 }
 
 fn refuse_damaged(
@@ -1122,6 +1160,95 @@ mod tests {
         std::fs::write(&second, "function B {}\n").unwrap();
         assert_eq!(disable(dir.path()).unwrap().functions, ["A"]);
         assert_eq!(std::fs::read_to_string(first).unwrap(), original);
+    }
+
+    fn js_fixture(source: &str, names: &[&str]) -> (crate::harness::Scratch, PathBuf) {
+        let scratch = crate::harness::Scratch(crate::app::temp_dir("enable-js").unwrap());
+        let dir = scratch.path().canonical().unwrap();
+        let exports: Vec<_> = names
+            .iter()
+            .map(|name| crate::ts::exports::ExportedFn {
+                file: "a.cjs".into(),
+                name: name.to_string(),
+                line: 1,
+                ..Default::default()
+            })
+            .collect();
+        let manifest = serde_json::json!({
+            "schema": crate::bridge::SCHEMA, "root": "source", "unit": ".",
+            "language": Lang::Ts, "kind": Kind::Napi, "crate_name": "a-rs",
+            "exports": exports
+        });
+        std::fs::write(dir.join(crate::bridge::MANIFEST), manifest.to_string()).unwrap();
+        std::fs::create_dir_all(dir.join("source")).unwrap();
+        let file = dir.join("source/a.cjs");
+        std::fs::write(&file, source).unwrap();
+        (scratch, file)
+    }
+
+    #[test]
+    fn one_of_two_names_of_the_same_function_is_not_switched_alone() {
+        let source = "function a(s) { return s }\nfunction c(s) { return s }\nexports.a = a\nexports.b = a\nexports.c = c\n";
+        if Command::new("node").arg("--version").output().is_err() {
+            return;
+        }
+        let (dir, file) = js_fixture(source, &["a", "b", "c"]);
+        std::fs::write(
+            dir.path().join("index.cjs"),
+            "const f = (s) => s\nmodule.exports = { a: f, b: f, c: f }\n",
+        )
+        .unwrap();
+        let only = |names: &[&str]| {
+            let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+            enable_only(dir.path(), Some(&names), &[]).unwrap()
+        };
+        let one = only(&["a", "c"]);
+        assert_eq!(one.functions, ["c"]);
+        assert!(
+            one.skipped.iter().any(|s| s.contains("select both")),
+            "{one:?}"
+        );
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("a = __rustAnything_a_rs.a"), "{text}");
+        assert_eq!(only(&["a", "b"]).functions, ["a", "b"]);
+        disable(dir.path()).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), source);
+    }
+
+    #[test]
+    fn a_line_added_to_the_block_that_uses_a_rust_function_is_not_deleted() {
+        let source = "function a(s) { return s }\nlet mine\nexports.a = a\nexports.b = a\n";
+        let (dir, file) = js_fixture(source, &["a", "b"]);
+        let manifest = Manifest::load(dir.path()).unwrap();
+        let swap = ["a", "b"];
+        let unit = swap.map(String::from);
+        let names = Names {
+            unit: &unit,
+            file: &swap,
+        };
+        let root = file.parent().unwrap();
+        let bound = bindings(&manifest, "a.cjs", source, &swap);
+        let block = js_block(&manifest, dir.path(), root, &names, "S", false, &bound);
+        let block = block.replace(".S !==", ".RUST_ANYTHING_UNIT_A !==");
+        let text = insert(source, &block, Lang::Ts);
+        assert!(text.contains("a = __rustAnything_a_rs.b"), "{text}");
+        assert!(matches!(
+            block_state(&manifest, "a.cjs", &text),
+            State::On { .. }
+        ));
+        for added in ["mine = __rustAnything_a_rs.a", "a = __rustAnything_a_rs.a"] {
+            let edited = text.replace(
+                "a = __rustAnything_a_rs.b",
+                &format!("a = __rustAnything_a_rs.b; {added}"),
+            );
+            std::fs::write(&file, &edited).unwrap();
+            let refused = disable(dir.path()).unwrap_err().to_string();
+            assert!(refused.contains("nothing was changed"), "{refused}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), edited);
+        }
+        std::fs::write(&file, &text).unwrap();
+        disable(dir.path()).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), source);
     }
 
     #[test]

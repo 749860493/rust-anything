@@ -29,7 +29,9 @@ pub(crate) fn checks(crate_dir: &Path, manifest: &Manifest, error_cases: Check) 
         _ => error_cases,
     };
     let side_effects = side_effects(manifest, &sources);
-    let results = cases.and_then(|cases| function_results(&cases));
+    let results = cases
+        .filter(|_| manifest.language == crate::lang::Lang::Ts)
+        .and_then(|cases| function_results(&cases));
     let mut out = vec![error_cases.took(started), side_effects];
     out.extend(results);
     out
@@ -197,15 +199,22 @@ fn side_effects(manifest: &Manifest, sources: &UnitSources) -> Check {
         ));
     }
     if sources.outside.is_empty() {
-        let detail = if sources.unread.is_empty() {
-            "found no direct call that changes a file, uses the network or starts a program (direct calls only: what another file or a package does is not read)".into()
-        } else {
-            format!(
-                "not known: {} could not be read whole",
-                sources.unread.join(", ")
-            )
-        };
-        return Check::new(name, true, detail);
+        if !sources.unread.is_empty() {
+            return Check::warning(
+                name,
+                "the original could not be read whole",
+                format!(
+                    "not known: {} could not be read whole",
+                    sources.unread.join(", ")
+                ),
+            );
+        }
+        return Check::new(
+            name,
+            true,
+            "found no direct call that changes a file, uses the network or starts a program (direct calls only: what a method of another object, another file or a package does is not read)"
+                .into(),
+        );
     }
     let calls = &sources.outside;
     let claims = {
@@ -261,7 +270,10 @@ fn holds_function(value: &Value) -> bool {
     is_function(value)
         || match value {
             Value::Array(items) => items.iter().any(holds_function),
-            Value::Object(map) => map.values().any(holds_function),
+            Value::Object(map) => match (map.len(), map.get("$object")) {
+                (1, Some(Value::Object(data))) => data.values().any(holds_function),
+                _ => map.values().any(holds_function),
+            },
             _ => false,
         }
 }
@@ -700,7 +712,13 @@ mod tests {
         assert!(check.passed && check.outcome() == Outcome::Warning);
         assert_eq!(check.claims.len(), 1);
 
-        assert!(results(&[json!({ "fn": "box", "args": [], "ok": { "n": 1 } })]).is_none());
+        for data in [
+            json!({ "n": 1 }),
+            json!({ "$object": { "$function": "status" } }),
+            json!([{ "$object": { "$function": "status" } }]),
+        ] {
+            assert!(results(&[json!({ "fn": "box", "args": [], "ok": data })]).is_none());
+        }
     }
 
     #[test]

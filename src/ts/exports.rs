@@ -821,6 +821,18 @@ fn is_exports(e: &Expression) -> bool {
     is_module_exports(e) || matches!(e, Expression::Identifier(o) if o.name == "exports")
 }
 
+fn names_exports(value: &Expression) -> bool {
+    struct Find(bool);
+    impl<'a> oxc_ast_visit::Visit<'a> for Find {
+        fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
+            self.0 |= id.name == "exports" || id.name == "module";
+        }
+    }
+    let mut find = Find(false);
+    oxc_ast_visit::Visit::visit_expression(&mut find, value);
+    find.0
+}
+
 /// What a CommonJS assignment targets: `Some(None)` for `module.exports = ...`,
 /// `Some(Some(name))` for `exports.name = ...`, `None` when it is not one.
 fn commonjs_target(left: &oxc_ast::ast::AssignmentTarget) -> Option<Option<String>> {
@@ -845,6 +857,16 @@ fn commonjs_target(left: &oxc_ast::ast::AssignmentTarget) -> Option<Option<Strin
     }
 }
 
+fn through_exports(left: &oxc_ast::ast::AssignmentTarget) -> bool {
+    use oxc_ast::ast::AssignmentTarget;
+    let object = match left {
+        AssignmentTarget::StaticMemberExpression(m) => &m.object,
+        AssignmentTarget::ComputedMemberExpression(m) => &m.object,
+        _ => return false,
+    };
+    matches!(object, Expression::Identifier(id) if id.name == "exports")
+}
+
 pub(crate) struct CommonJs<'b, 'a> {
     pub(crate) name: String,
     pub(crate) value: &'b Expression<'a>,
@@ -852,15 +874,33 @@ pub(crate) struct CommonJs<'b, 'a> {
     whole: bool,
 }
 
-fn assign_commonjs<'b, 'a>(out: &mut Vec<CommonJs<'b, 'a>>, expression: &'b Expression<'a>) {
+fn assign_commonjs<'b, 'a>(
+    out: &mut Vec<CommonJs<'b, 'a>>,
+    expression: &'b Expression<'a>,
+    attached: &mut bool,
+) {
+    use oxc_ast::ast::AssignmentTarget;
     let mut targets = Vec::new();
+    let mut whole = false;
+    let mut again = false;
     let mut value = expression.get_inner_expression();
     while let Expression::AssignmentExpression(assign) = value {
         if assign.operator != oxc_syntax::operator::AssignmentOperator::Assign {
             return;
         }
-        targets.extend(commonjs_target(&assign.left).map(|t| (t, assign.span.start)));
+        let target = commonjs_target(&assign.left);
+        whole |= target == Some(None);
+        again |= matches!(&assign.left,
+            AssignmentTarget::AssignmentTargetIdentifier(id) if id.name == "exports");
+        if *attached || !through_exports(&assign.left) {
+            targets.extend(target.map(|t| (t, assign.span.start)));
+        }
         value = assign.right.get_inner_expression();
+    }
+    if whole && !is_exports(value) {
+        *attached = again;
+    } else if again {
+        *attached = whole || is_module_exports(value);
     }
     for (target, at) in targets {
         let Some(name) = target else {
@@ -882,7 +922,11 @@ fn assign_commonjs<'b, 'a>(out: &mut Vec<CommonJs<'b, 'a>>, expression: &'b Expr
                     });
                 }
                 _ => {
-                    out.retain(|e| e.name != "default");
+                    if names_exports(value) {
+                        out.retain(|e| e.name != "default");
+                    } else {
+                        out.clear();
+                    }
                     out.push(CommonJs {
                         name: "default".into(),
                         value,
@@ -958,8 +1002,9 @@ pub(crate) fn commonjs_of<'b, 'a>(program: &'b Program<'a>) -> Vec<CommonJs<'b, 
         })
     };
     let mut out = Vec::new();
+    let mut attached = true;
     for expression in statements() {
-        assign_commonjs(&mut out, expression);
+        assign_commonjs(&mut out, expression, &mut attached);
     }
     let Some(local) = whole_name(&out) else {
         return out;
@@ -1004,9 +1049,10 @@ pub(crate) fn replaced_exports(program: &Program) -> Vec<String> {
 
 pub(crate) fn exports_a_named_object(program: &Program) -> bool {
     let mut out = Vec::new();
+    let mut attached = true;
     for statement in &program.body {
         if let Statement::ExpressionStatement(e) = statement {
-            assign_commonjs(&mut out, &e.expression);
+            assign_commonjs(&mut out, &e.expression, &mut attached);
         }
     }
     whole_name(&out).is_some_and(|name| object_named(program, name).is_some())
@@ -1979,6 +2025,22 @@ mod tests {
             (
                 "exports.gone = (s) => s\nmodule.exports = (s) => s\n",
                 vec![("default", true)],
+            ),
+            (
+                "exports.gone = (s) => s\nmodule.exports = make((s) => s)\n",
+                vec![],
+            ),
+            (
+                "module.exports = (s) => s\nexports.lost = (s) => s\nmodule.exports.kept = (s) => s\n",
+                vec![("default", true), ("kept", false)],
+            ),
+            (
+                "module.exports = (s) => s\nexports = module.exports\nexports.back = (s) => s\n",
+                vec![("default", true), ("back", false)],
+            ),
+            (
+                "exports.a = (s) => s\nmodule.exports = Object.assign(exports, { b: 1 })\n",
+                vec![("a", false)],
             ),
             (
                 "const lib = require('lib')\nmodule.exports = lib\nexports.n = 1\n",

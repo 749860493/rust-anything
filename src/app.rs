@@ -3739,7 +3739,7 @@ fn literal_wildcards(case: &Case, one: &Run, two: &Run, rec: &Recorded) -> Vec<S
 }
 
 /// Parts of an environment variable's name that say its value is a secret.
-const SECRET_NAME_PARTS: [&str; 8] = [
+pub(crate) const SECRET_NAME_PARTS: [&str; 8] = [
     "SECRET",
     "TOKEN",
     "PASSWORD",

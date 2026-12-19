@@ -146,6 +146,11 @@ def start(path):
         note(site, bool(x))
         return x
 
+    def c(site, x):
+        x = bool(x)
+        note(site, x)
+        return x
+
     def h(site):
         note(site, True)
 
@@ -157,7 +162,8 @@ def start(path):
         return x
 
     loaded = set()
-    builtins._ra_v, builtins._ra_t, builtins._ra_h, builtins._ra_d, builtins._ra_f = v, t, h, d, loaded.add
+    builtins._ra_v, builtins._ra_t, builtins._ra_c = v, t, c
+    builtins._ra_h, builtins._ra_d, builtins._ra_f = h, d, loaded.add
     loader = importlib.machinery.SourceFileLoader
     get_code = loader.get_code
 

@@ -14,7 +14,8 @@ For a single unit (`record`, `diff`, `gate`), no. These compare what each call r
 in most languages, prints. A port that skips a file write, a request or a child process still
 passes. In TypeScript, JavaScript and Python, `gate` lists the direct calls of that kind it finds in
 the ported functions (`side effects`) and names them in its answer, so you can check them yourself.
-It reads direct calls only: what another file or a package does is not seen. In the other nine
+It reads direct calls only: what a method of another object, another file or a package does is not
+seen. In the other nine
 languages nothing looks for them, and `gate` says so.
 
 For a whole app (`app record`, `app replay`), yes: stdout, stderr, the exit code, the files the app

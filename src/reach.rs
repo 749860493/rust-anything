@@ -32,6 +32,7 @@ pub const SEARCH: &str = "search";
 /// Seconds the search may take; 0 turns it off.
 pub const TIME: &str = "RUST_ANYTHING_SEARCH_TIME";
 const DEFAULT_TIME: Duration = Duration::from_secs(20);
+const LONGEST_TIME: Duration = Duration::from_secs(86_400);
 const SEED: u64 = 0x5EA2_C4ED;
 const WANTED: usize = 3;
 const MAX_ROUNDS: usize = 12;
@@ -778,9 +779,16 @@ pub(crate) struct Found {
 fn time_limit() -> Duration {
     std::env::var(TIME)
         .ok()
-        .and_then(|v| v.parse::<f64>().ok())
-        .and_then(|s| (s >= 0.0 && s.is_finite()).then(|| Duration::from_secs_f64(s)))
+        .and_then(|v| limit_of(&v))
         .unwrap_or(DEFAULT_TIME)
+}
+
+fn limit_of(seconds: &str) -> Option<Duration> {
+    seconds
+        .parse::<f64>()
+        .ok()
+        .and_then(|s| Duration::try_from_secs_f64(s).ok())
+        .map(|limit| limit.min(LONGEST_TIME))
 }
 
 /// Runs `cases`, the inputs `record` is about to record, through the copies and searches for
@@ -898,6 +906,15 @@ mod tests {
             column: 7,
             condition: "n > 9".into(),
             never: never.into(),
+        }
+    }
+
+    #[test]
+    fn a_search_time_out_of_range_never_panics() {
+        assert_eq!(limit_of("0"), Some(Duration::ZERO));
+        assert_eq!(limit_of("1e10"), Some(LONGEST_TIME));
+        for bad in ["1e30", "-1", "NaN", "inf", "soon"] {
+            assert_eq!(limit_of(bad), None, "{bad}");
         }
     }
 

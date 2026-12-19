@@ -236,9 +236,10 @@ fn sample(hir: &regex_syntax::hir::Hir, turn: usize, rng: &mut Rng, out: &mut St
             }
         }
         HirKind::Repetition(r) => {
-            let most = r.max.unwrap_or(r.min + 3).min(r.min + 3);
+            let cap = r.min.saturating_add(3);
+            let most = r.max.unwrap_or(cap).min(cap);
             let n = r.min + rng.below((most - r.min) as usize + 1) as u32;
-            for _ in 0..n {
+            for _ in 0..n.min(MAX_TEXT as u32 + 1) {
                 sample(&r.sub, turn, rng, out);
             }
         }
@@ -529,4 +530,24 @@ pub(crate) fn changed(
     }
     direct.extend(rest);
     direct
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_huge_repetition_count_neither_overflows_nor_loops() {
+        for pattern in ["^a{4294967295}$", "^(?:){4294967295}$", "^a{4294967294,}$"] {
+            assert!(
+                samples(pattern, &mut Rng::new(1))
+                    .is_none_or(|found| { found.iter().all(|text| text.len() <= MAX_TEXT) })
+            );
+        }
+        assert!(
+            samples("^a{2,3}$", &mut Rng::new(1))
+                .unwrap()
+                .contains(&"aa".into())
+        );
+    }
 }

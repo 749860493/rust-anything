@@ -6165,7 +6165,8 @@ const enc = (v, stack = []) => {
   if (v instanceof RegExp) return { $regexp: { source: v.source, flags: v.flags } }
   if (v instanceof Error) return { $error: v.message }
   const plain = Object.fromEntries(Object.keys(v).map(k => [k, enc(v[k], next)]))
-  return looksLikeMarker(plain) ? { $object: plain } : plain
+  const isFunctionMarker = '$function' in plain && Object.keys(plain).length === 1
+  return looksLikeMarker(plain) || isFunctionMarker ? { $object: plain } : plain
 }
 const MARKERS = ['$undefined', '$num', '$bigint', '$utf16', '$map', '$set', '$date', '$regexp', '$bytes', '$buffer', '$typed', '$object']
 const looksLikeMarker = (v) => {
@@ -8027,7 +8028,8 @@ name = \"x\"
             r#"
 const assert = (ok, what) => { if (!ok) { console.error(what); process.exit(1) } }
 const round = v => dec(JSON.parse(JSON.stringify(enc(v))))
-const plain = [{ $date: '2024-01-01T00:00:00.000Z' }, { $undefined: true }, { $bigint: '7' }, { $map: [['a', 1]] }, { $set: [1, 2] }, { $object: 1 }]
+const plain = [{ $date: '2024-01-01T00:00:00.000Z' }, { $undefined: true }, { $bigint: '7' }, { $map: [['a', 1]] }, { $set: [1, 2] }, { $object: 1 }, { $function: 'status' }]
+assert(JSON.stringify(enc({ $function: 'f' })) !== JSON.stringify(enc(function f() {})), 'a function is not data')
 for (const v of plain) assert(JSON.stringify(round(v)) === JSON.stringify(v), 'plain ' + JSON.stringify(v))
 const wide = dec({ $date: '2024-01-01T00:00:00.000Z', tz: 'UTC' })
 assert(wide.tz === 'UTC' && typeof wide.$date === 'string', 'sibling keys are data')

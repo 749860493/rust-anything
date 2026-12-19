@@ -3,8 +3,8 @@ use std::path::Path;
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    Argument, BindingPattern, Declaration, ExportDefaultDeclarationKind, Expression,
-    ImportDeclarationSpecifier, ObjectPropertyKind, Statement, VariableDeclaration,
+    Argument, ArrayExpressionElement, BindingPattern, Declaration, ExportDefaultDeclarationKind,
+    Expression, ImportDeclarationSpecifier, ObjectPropertyKind, Statement, VariableDeclaration,
 };
 use oxc_parser::Parser;
 use oxc_span::SourceType;
@@ -70,6 +70,27 @@ impl Account {
     }
 }
 
+fn targets(lang: Lang, file: &str, module: &str) -> Vec<String> {
+    if lang != Lang::Python {
+        return crate::obligations::import_candidates(file, module);
+    }
+    let name = module.trim_start_matches('.');
+    let dots = module.len() - name.len();
+    let mut folders: Vec<&str> = file.split('/').collect();
+    if dots == 0 || dots > folders.len() {
+        return Vec::new();
+    }
+    folders.truncate(folders.len() - dots);
+    folders.extend(name.split('.').filter(|part| !part.is_empty()));
+    let base = folders.join("/");
+    vec![
+        format!("{base}.py"),
+        format!("{base}/__init__.py")
+            .trim_start_matches('/')
+            .to_string(),
+    ]
+}
+
 pub fn account(root: &Path, lang: Lang, named: &[(&str, &str)], files: &[String]) -> Account {
     let mut out = Account::default();
     if !matches!(lang, Lang::Ts | Lang::Python) {
@@ -121,7 +142,7 @@ pub fn account(root: &Path, lang: Lang, named: &[(&str, &str)], files: &[String]
             }
             let shape = shapes.get(head);
             if let Some(Shape::From { module, name }) = shape
-                && crate::obligations::import_candidates(file, module)
+                && targets(lang, file, module)
                     .into_iter()
                     .any(|target| named.contains(&(target, name.as_str())))
             {
@@ -141,7 +162,7 @@ pub fn account(root: &Path, lang: Lang, named: &[(&str, &str)], files: &[String]
             });
         }
         for (line, module) in read.stars {
-            if !crate::obligations::import_candidates(file, &module)
+            if !targets(lang, file, &module)
                 .iter()
                 .any(|target| files.contains(&target))
             {
@@ -507,13 +528,25 @@ fn shape_of(value: &Expression, locals: &HashMap<String, Bound>, hops: usize) ->
         | Expression::BigIntLiteral(_)
         | Expression::RegExpLiteral(_)
         | Expression::TemplateLiteral(_)
-        | Expression::ArrayExpression(_)
         | Expression::UnaryExpression(_)
         | Expression::BinaryExpression(_) => Shape::Constant,
         Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_) => {
             Shape::other(A_FUNCTION)
         }
         Expression::ClassExpression(_) => Shape::other(A_CLASS),
+        Expression::ArrayExpression(list) => {
+            let holds_code = list.elements.iter().any(|e| match e {
+                ArrayExpressionElement::Elision(_) => false,
+                e => e.as_expression().is_none_or(|e| {
+                    hops >= MAX_HOPS || shape_of(e, locals, hops + 1) != Shape::Constant
+                }),
+            });
+            if holds_code {
+                Shape::other("a list that can hold functions")
+            } else {
+                Shape::Constant
+            }
+        }
         Expression::ObjectExpression(object) => {
             let holds_code = object.properties.iter().any(|p| match p {
                 ObjectPropertyKind::SpreadProperty(_) => true,
@@ -710,6 +743,7 @@ mod tests {
              export const two = memo(one)\n\
              export const alias = one\n\
              export const api = { one }\n\
+             export const all = [one]\n\
              export const RATE = 2, LIST = [1], TABLE = Object.freeze({ a: 1 })\n\
              export enum Mode { A }\n\
              export namespace ns { export function f() { return 1 } }\n\
@@ -726,6 +760,7 @@ mod tests {
                 ("two", false),
                 ("alias", false),
                 ("api", false),
+                ("all", false),
                 ("RATE", true),
                 ("LIST", true),
                 ("TABLE", true),
@@ -746,6 +781,21 @@ mod tests {
         );
         assert!(reason("memo").contains("`./memo`"), "{}", reason("memo"));
         assert!(reason("default").contains("`one`"), "{}", reason("default"));
+    }
+
+    #[test]
+    fn a_relative_python_import_is_found_from_the_importing_file() {
+        let of = |file: &str, module: &str| targets(Lang::Python, file, module);
+        assert_eq!(
+            of("pkg/__init__.py", ".b"),
+            ["pkg/b.py", "pkg/b/__init__.py"]
+        );
+        assert_eq!(
+            of("pkg/sub/a.py", "..x.y"),
+            ["pkg/x/y.py", "pkg/x/y/__init__.py"]
+        );
+        assert_eq!(of("a.py", ".b")[0], "b.py");
+        assert!(of("a.py", "...b").is_empty() && of("a.py", "json").is_empty());
     }
 
     #[test]

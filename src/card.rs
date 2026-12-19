@@ -15,7 +15,7 @@ use crate::bridge::Manifest;
 use crate::harness::{self, BenchRow};
 use crate::walk::Canonical;
 
-pub const SCHEMA: &str = "rust-anything/report@1";
+pub const SCHEMA: &str = "rust-anything/report@2";
 
 #[derive(Debug, Serialize)]
 pub struct Card {

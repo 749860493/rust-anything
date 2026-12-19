@@ -117,6 +117,7 @@ pub(super) fn ts_effect(call: &Call) -> Option<Effect> {
                 "rm",
                 "unlink",
                 "mkdir",
+                "mkdtemp",
                 "rename",
                 "copyFile",
                 "cp",
@@ -159,10 +160,15 @@ pub(super) fn ts_effect(call: &Call) -> Option<Effect> {
             _ => None,
         },
         "Deno" => {
-            if starts(&["write", "remove", "mkdir", "rename", "copyFile", "truncate"]) {
+            if starts(&[
+                "write", "remove", "mkdir", "rename", "copyFile", "truncate", "makeTemp", "create",
+                "symlink", "link", "chmod", "chown", "utime",
+            ]) {
                 Some(Effect::File)
-            } else if member == "connect" || member == "listen" {
+            } else if starts(&["connect", "listen", "serve"]) {
                 Some(Effect::Network)
+            } else if matches!(member, "Command" | "run" | "kill") {
+                Some(Effect::Process)
             } else {
                 None
             }
@@ -753,6 +759,21 @@ mod tests {
                 "import axios from 'axios'\nexport function f(a: string) { return axios.post(a) }",
                 Network,
                 "axios.post",
+            ),
+            (
+                "import fs from 'fs'\nexport function f(a: string) { return fs.mkdtempSync(a) }",
+                File,
+                "fs.mkdtempSync",
+            ),
+            (
+                "import fs from 'fs'\nexport function f(a: [string, string]) { return fs.openSync(...a, 'r') }",
+                File,
+                "fs.openSync",
+            ),
+            (
+                "export function f(a: string) {\n return new Deno.Command(a) }",
+                Process,
+                "Deno.Command",
             ),
         ] {
             assert_eq!(ts(source), one("f", 2, effect, call), "{source}");

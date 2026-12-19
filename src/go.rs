@@ -288,8 +288,14 @@ fn without_local_paths(text: &str, root: &Path, home: Option<&Path>) -> String {
             let mut rest = out.as_str();
             while let Some(at) = rest.find(&*full) {
                 let after = &rest[at + full.len()..];
-                let whole = !after.starts_with(|c: char| c.is_alphanumeric() || "-_.".contains(c));
                 kept.push_str(&rest[..at]);
+                let before = kept
+                    .rsplit(|c: char| c.is_whitespace() || "\"'`=:,;()[]{}".contains(c))
+                    .next()
+                    .unwrap_or_default();
+                let inside = before.contains('/') && before.contains(|c| c != '/');
+                let whole = !inside
+                    && !after.starts_with(|c: char| c.is_alphanumeric() || "-_.".contains(c));
                 kept.push_str(if whole { short } else { &full });
                 rest = after;
             }
@@ -2497,6 +2503,10 @@ mod tests {
         assert_eq!(
             short("/w/shop/a /w/shop-old/b /h/ann/c /h/anna/d"),
             "./a /w/shop-old/b ~/c /h/anna/d"
+        );
+        assert_eq!(
+            short("/mnt/h/ann/x -I/h/ann/lib --out=/h/ann/o file:///h/ann/f"),
+            "/mnt/h/ann/x -I~/lib --out=~/o file://~/f"
         );
         assert_eq!(
             without_local_paths("node /a/b", Path::new("/"), Some(Path::new("/"))),

@@ -60,7 +60,7 @@ pub(crate) fn find<'a>(
 }
 
 fn named_paths(error: &str, run: &[String]) -> BTreeSet<String> {
-    let mut own: BTreeSet<String> = run
+    let mut own: BTreeSet<String> = program(run)
         .iter()
         .filter_map(|word| Path::new(word).file_name()?.to_str())
         .map(str::to_string)
@@ -78,7 +78,7 @@ fn named_paths(error: &str, run: &[String]) -> BTreeSet<String> {
     for line in lines {
         let lower = line.to_lowercase();
         let not_found = NOT_FOUND.iter().any(|phrase| lower.contains(phrase));
-        for word in words(line) {
+        for word in quoted(line).into_iter().chain(words(line)) {
             if let Some(path) = as_path(word)
                 && (not_found || path.contains('/') || path.contains('.'))
                 && !own.contains(path.as_str())
@@ -88,6 +88,35 @@ fn named_paths(error: &str, run: &[String]) -> BTreeSet<String> {
         }
     }
     found
+}
+
+fn program(run: &[String]) -> &[String] {
+    let script = run
+        .iter()
+        .skip(1)
+        .position(|word| !word.starts_with('-'))
+        .map_or(run.len(), |at| at + 2);
+    &run[..script]
+}
+
+fn quoted(line: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = line;
+    while let Some(at) = rest.find(['\'', '"', '`']) {
+        let quote = rest[at..].chars().next().unwrap_or('"');
+        let Some(end) = rest[at + 1..].find(quote) else {
+            rest = &rest[at + 1..];
+            continue;
+        };
+        let inner = &rest[at + 1..at + 1 + end];
+        if inner.contains(' ')
+            && (inner.contains('/') || inner.contains('\\') || inner.contains('.'))
+        {
+            out.push(inner);
+        }
+        rest = &rest[at + 1..];
+    }
+    out
 }
 
 fn words(line: &str) -> impl Iterator<Item = &str> {
@@ -188,6 +217,10 @@ mod tests {
             ("cat: config.txt: No such file or directory", "config.txt"),
             ("open ./data: no such file or directory", "data"),
             ("cannot read [CWD]\\data\\items.dat.", "data/items.dat"),
+            (
+                "FileNotFoundError: [Errno 2] No such file or directory: 'my data/items.dat'",
+                "my data/items.dat",
+            ),
         ] {
             assert!(
                 named(error).contains(&path.to_string()),
@@ -209,6 +242,15 @@ mod tests {
         ] {
             assert_eq!(named(error), Vec::<String>::new(), "{error}");
         }
+    }
+
+    #[test]
+    fn an_argument_of_the_app_can_be_the_missing_file() {
+        let run = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        let error = "app.py: config.json: No such file or directory";
+        let python = run(&["python3", "-u", "app.py", "config.json"]);
+        let found = named_paths(error, &python);
+        assert!(found.contains("config.json") && !found.contains("app.py"));
     }
 
     #[test]

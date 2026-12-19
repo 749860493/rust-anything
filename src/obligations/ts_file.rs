@@ -727,13 +727,17 @@ impl Walk<'_> {
             _ => {}
         }
         let mut mode = Mode::Absent;
+        let mut spread = false;
         for (i, argument) in arguments.iter().enumerate() {
             match argument.as_expression() {
                 Some(Expression::Identifier(id)) => names.push(id.name.to_string()),
                 Some(_) => {}
-                None => mode = Mode::Computed,
+                None => {
+                    spread = true;
+                    mode = Mode::Computed;
+                }
             }
-            if i == 1 {
+            if i == 1 && !spread {
                 mode = match argument.as_expression() {
                     Some(Expression::StringLiteral(s)) => {
                         Mode::Written(s.value.display().to_string())

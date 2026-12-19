@@ -155,6 +155,7 @@ fn plain(lang: Lang, code: &str) -> Vec<u8> {
     let mut out: Vec<u8> = Vec::with_capacity(source.len());
     let mut quote = None;
     let mut space = false;
+    let mut newline = false;
     let mut comment = None;
     for (i, &c) in source.iter().enumerate() {
         let blank = kept.get(i) != Some(&c);
@@ -169,6 +170,7 @@ fn plain(lang: Lang, code: &str) -> Vec<u8> {
         }
         if c.is_ascii_whitespace() {
             space = true;
+            newline |= c == b'\n';
             continue;
         }
         if blank {
@@ -180,10 +182,13 @@ fn plain(lang: Lang, code: &str) -> Vec<u8> {
         } else {
             comment = None;
         }
-        if space && word(c) && out.last().is_some_and(|l| word(*l)) {
+        if newline && ends_a_statement(lang, &out, &source[i..]) {
+            out.push(b'\n');
+        } else if space && word(c) && out.last().is_some_and(|l| word(*l)) {
             out.push(b' ');
         }
         space = false;
+        newline = false;
         if matches!(c, b')' | b']' | b'}')
             && out.last() == Some(&b',')
             && !matches!(out.iter().rev().nth(1), None | Some(b',' | b'['))
@@ -198,6 +203,35 @@ fn plain(lang: Lang, code: &str) -> Vec<u8> {
         }
     }
     out
+}
+
+fn ends_a_statement(lang: Lang, before: &[u8], after: &[u8]) -> bool {
+    let Some(last) = before.last() else {
+        return false;
+    };
+    match lang {
+        Lang::Ts => {
+            let word = before
+                .rsplit(|b| !b.is_ascii_alphanumeric() && !matches!(b, b'_' | b'$'))
+                .next()
+                .unwrap_or_default();
+            after.starts_with(b"++")
+                || after.starts_with(b"--")
+                || [
+                    &b"return"[..],
+                    b"throw",
+                    b"break",
+                    b"continue",
+                    b"yield",
+                    b"async",
+                ]
+                .contains(&word)
+        }
+        Lang::Go | Lang::Kotlin | Lang::Swift | Lang::Ruby | Lang::Powershell => {
+            !b",;({[".contains(last) && !b";)}]".contains(&after[0])
+        }
+        _ => false,
+    }
 }
 
 fn same_quote(lang: Lang, c: u8) -> u8 {
@@ -234,6 +268,8 @@ mod tests {
             ts.replace("/a b/", "/ab/"),
             ts.replace("+ b", "- b"),
             ts.replace("'x y'", "`x y`"),
+            ts.replace("return g", "return\n    g"),
+            ts.replace("return g", "return /* a\n */ g"),
         ] {
             assert_ne!(read(ts), read(&changed), "{changed}");
         }
@@ -276,5 +312,15 @@ mod tests {
         assert_eq!(read(go), read(&go.replace("return x\n", "return x - 1\n")));
         assert_eq!(read(go), read(&go.replace("// one", "// 1")));
         assert_ne!(read(go), read(&go.replace("x + 1", "x + 2")));
+        let two = go.replace("return x + 1", "y := x\n\t-g(y)\n\treturn y");
+        assert_ne!(read(&two), read(&two.replace("x\n\t-g", "x - g")));
+    }
+
+    #[test]
+    fn a_line_break_before_an_increment_is_code() {
+        let ts = "export function f(a: number, b: number) {\n  a\n  ++b\n  return a + b\n}\n";
+        let moved = ts.replace("a\n  ++b", "a++\n  b");
+        let read = |text: &str| of(Lang::Ts, "a.ts", text, "f");
+        assert_ne!(read(ts), read(&moved));
     }
 }

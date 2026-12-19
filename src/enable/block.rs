@@ -8,6 +8,8 @@ pub(super) const NOTE: &str = "While this block is here, callers get the Rust po
 const ANY: &str = "rust-anything any string";
 const LISTED: &str = "rust_anything_listed_names";
 const SWITCHED: &str = "rust_anything_switched_names";
+const INDENT: char = '\u{1}';
+const DEDENT: char = '\u{2}';
 
 #[derive(Debug, PartialEq)]
 pub(super) enum State {
@@ -171,8 +173,21 @@ fn shapes(crate_name: &str, lang: Lang) -> Vec<Vec<Token>> {
 fn tokens(text: &str, lang: Lang) -> Vec<(Token, usize)> {
     let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
     let mut out = Vec::new();
+    let mut indents = vec![0];
+    let mut open = 0usize;
     for (line, content) in text.lines().enumerate() {
         let mut rest = content.trim_start();
+        if lang == Lang::Python && open == 0 && !rest.is_empty() && !rest.starts_with('#') {
+            let width = content.len() - rest.len();
+            while indents.last().is_some_and(|last| *last > width) {
+                indents.pop();
+                out.push((Token::Mark(DEDENT), line));
+            }
+            if indents.last().is_none_or(|last| *last < width) {
+                indents.push(width);
+                out.push((Token::Mark(INDENT), line));
+            }
+        }
         while let Some(c) = rest.chars().next() {
             let comment = match lang {
                 Lang::Python | Lang::Powershell => rest.strip_prefix('#'),
@@ -196,6 +211,11 @@ fn tokens(text: &str, lang: Lang) -> Vec<(Token, usize)> {
                 }
                 length
             } else {
+                match c {
+                    '(' | '[' | '{' => open += 1,
+                    ')' | ']' | '}' => open = open.saturating_sub(1),
+                    _ => {}
+                }
                 if !matches!(c, '(' | ')' | '{' | '}' | ',' | ';') {
                     out.push((Token::Mark(c), line));
                 }
@@ -310,6 +330,33 @@ fn quote_line(text: &str, line: usize) -> String {
     format!("line {} (`{short}{more}`)", line + 1)
 }
 
+pub(super) struct Assigned {
+    pub(super) to: String,
+    pub(super) export: String,
+    pub(super) at: String,
+}
+
+pub(super) fn assigned(text: &str, crate_name: &str) -> Vec<Assigned> {
+    let var = js_variable(crate_name);
+    tokens(text, Lang::Ts)
+        .windows(5)
+        .filter_map(|five| match five {
+            [
+                (Token::Word(to), line),
+                (Token::Mark('='), _),
+                (Token::Word(from), _),
+                (Token::Mark('.'), _),
+                (Token::Word(export), _),
+            ] if *from == var => Some(Assigned {
+                to: to.clone(),
+                export: export.clone(),
+                at: quote_line(text, *line),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
 pub(super) fn read(text: &str, crate_name: &str, lang: Lang) -> State {
     let comment = if matches!(lang, Lang::Python | Lang::Powershell) {
         "#"
@@ -328,9 +375,14 @@ pub(super) fn read(text: &str, crate_name: &str, lang: Lang) -> State {
     let starts = lines_with(&|line| line.contains(&start_tag));
     let ends = lines_with(&|line| line.trim_end().ends_with(&end_tag));
     let inside = |first: usize, last: usize| -> Vec<(Token, usize)> {
-        tokens(text, lang)
+        let body: Vec<&str> = text
+            .lines()
+            .take(last)
+            .skip(first.saturating_add(1))
+            .collect();
+        tokens(&body.join("\n"), lang)
             .into_iter()
-            .filter(|(_, line)| *line > first && *line < last)
+            .map(|(token, line)| (token, line + first + 1))
             .collect()
     };
     match (starts.as_slice(), ends.as_slice()) {
@@ -527,6 +579,7 @@ mod tests {
         for edited in [
             text.replace("            raise\n", "            return\n"),
             text.replace("    sys.path.insert(0, at)\n", ""),
+            text.replace("    globals().update", "globals().update"),
             text.replace("[\"a\"]", "[\"a\"] + EXTRA"),
             text.replace("del _rust_anything_text_rs\n", ""),
         ] {

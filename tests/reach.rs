@@ -317,6 +317,48 @@ fn source_texts_stay_out_of_a_unit_that_reaches_outside() {
 }
 
 #[test]
+fn a_condition_that_holds_a_secret_is_named_without_it() {
+    if !common::have("node") {
+        return;
+    }
+    let source = "export function check(given: string, n: number): number {\n  \
+        if (n === 81234 && given === 'hunter2!') return 0\n  \
+        const password = given.trim()\n  \
+        if (password === 'hunter2!') return 1\n  \
+        if (given === 'sk_not_a_real_key_0123456789') return 2\n  \
+        return given === 'plain word' ? 3 : 4\n}\n";
+    let u = unit("reach-secret", "check.ts", source);
+    let reach = record(&u.dir, 1).reach.unwrap();
+    let all = serde_json::to_string(&reach).unwrap();
+    assert!(!all.contains("sk_not_a_real"), "{all}");
+    for shown in reach.unreached.iter().chain(&reach.never_evaluated) {
+        if shown.condition.contains("password") {
+            assert_eq!(shown.condition, "password === '[hidden]'");
+        }
+    }
+}
+
+#[test]
+fn a_python_value_is_asked_for_its_truth_once() {
+    if !common::have("python3") {
+        return;
+    }
+    let source = "class Once:\n    def __init__(self):\n        self.asked = 0\n\n    \
+        def __bool__(self):\n        self.asked += 1\n        return self.asked == 1\n\n\n\
+        def look(n: int) -> str:\n    box = Once()\n    if box:\n        \
+        return \"first %d\" % (n % 3)\n    return \"second\"\n";
+    let u = unit("reach-truth", "look.py", source);
+    let reach = record(&u.dir, 20).reach.unwrap();
+    assert!(
+        reach
+            .unreached
+            .iter()
+            .any(|r| r.condition == "box" && r.never == "false"),
+        "{reach:?}"
+    );
+}
+
+#[test]
 fn source_texts_stay_out_of_lists_and_objects_too() {
     let ts = "import { rmSync } from 'node:fs'\n\
         export function clean(args: string[], to: { path: string }): string {\n  \
