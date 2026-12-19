@@ -1122,7 +1122,7 @@ fn tool_schemas() -> Value {
         },
         {
             "name": "bridge",
-            "description": "Scaffold a Rust crate with stubs to port in src/port.rs. Generates napi-rs or wasm-bindgen bindings for TS/JS (with UTF-16 helpers for string offsets), PyO3 for Python, the C ABI for C, cgo for Go, a magnus extension for Ruby, JNI for Java and Kotlin, and a JSON dispatcher with wrappers for PHP, C#, PowerShell, and Swift. Never overwrites an existing folder. `kept` lists the exports that stay in the original, each with its file, line and reason: tell the user which stayed and why. Read the repository's port rules (`rules`) before writing the port.",
+            "description": "Scaffold a Rust crate with stubs to port in src/port.rs. Generates napi-rs or wasm-bindgen bindings for TS/JS (with UTF-16 helpers for string offsets), PyO3 for Python, the C ABI for C, cgo for Go, a magnus extension for Ruby, JNI for Java and Kotlin, and a JSON dispatcher with wrappers for PHP, C#, PowerShell, and Swift. Never overwrites an existing folder. `kept` lists the exports that stay in the original, each with its file, line and reason, and `left_out` the other exports this crate does not have (constants, and names defined only under a condition; TS/JS and Python): tell the user which stayed and why. Read the repository's port rules (`rules`) before writing the port.",
             "inputSchema": { "type": "object", "properties": {
                 "root": { "type": "string", "description": "Repository root." },
                 "unit": { "type": "string", "description": "Unit id from analyze, or a source file inside a unit to bridge on its own." },

@@ -423,6 +423,12 @@ of your machine, and it falls back to the original when the module does not load
 unit's switch to `original` for the original's side, so an enabled unit is still measured
 against the original.
 
+In a CommonJS file the block rebinds the local function an export names (`function slug() {..}`
+with `module.exports = slug`). An export with no name of its own, such as
+`module.exports = function (..) {..}`, cannot be rebound: `enable` leaves it in the original and
+says why, and refuses when nothing is left to switch. Name the function first, or import the
+`shadow` module instead.
+
 Every switch is logged. `enable`, `disable`, `app wire`, `app lift` and `go` (when it switches a
 unit on) append a line to `rust/audit.jsonl`, and so does every `gate`, passed or failed: the time
 in UTC, the command, the unit and crate, the functions switched, gate's check and case counts, the
@@ -462,6 +468,20 @@ and keeps `owners.json` and `owners.lock`, so a build running at the time keeps 
   functions that take or return functions, generators and iterators, `instanceof` checks,
   generics (`--as-json T` bridges one the app only fills with data), and values whose types (followed through imports, re-exports and `extends`) hold
   functions. `--keep "name: reason"` keeps more, e.g. code that depends on `Intl` data.
+- No export of a TS/JS or Python original goes missing without a word. `bridge` compares what it
+  read with the export list of `obligations`: a function or class it cannot port
+  (`exports.cached = memo(fn)`, a CommonJS class, a re-export) stays in the original with the
+  reason, constants are named in one note (`left_out` in the MCP result), and a place it cannot
+  list (`exports[key] = ..`, `export * from` a package) is reported as unknown. `gate` adds a note,
+  not a failure, for an export the manifest does not mention, and `package` names what the
+  installed package will not have. For a folder unit, `gate` and `package` read only the files the
+  manifest names. For the other languages `bridge` says which exports its list leaves out.
+- CommonJS exports are read in these forms: `module.exports = name`, `= function (..) {..}`,
+  `= (..) => ..` and `= { a, b: c, d() {..} }`, `module.exports.name = ..`, `exports.name = ..`,
+  `exports["name"] = ..`, `exports = module.exports = ..`, and properties set on the function or
+  object that becomes `module.exports` (`which.sync = whichSync`). A module that is itself a function is
+  the export `default`, and the generated `index.cjs` is that function, with the other exports as
+  its properties. A CommonJS function that uses `this` stays in JS.
 - TS types map to Rust types, with type aliases resolved through imports and parameter types
   inferred from default values; structured values cross as a generated binary wire (JSON only
   as a fallback for shapes the wire does not model). A `Date` inside a wire value goes as its time
