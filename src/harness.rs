@@ -3209,7 +3209,7 @@ fn only_functions(
     let mut failed = 0;
     let mut chosen = Vec::new();
     let mut others: BTreeMap<String, usize> = BTreeMap::new();
-    for line in cases_text.lines().filter(|l| !l.trim().is_empty()) {
+    for (_, line) in crate::recording::case_lines(cases_text) {
         let case: Value = parse_deep(line)?;
         // Driver case numbers refer to the full replay, even for a filtered report.
         let mismatch = failures.take(&case)?;
@@ -3362,8 +3362,8 @@ fn counts_from_cases_text(
     outcome: &DiffOutcome,
 ) -> Result<BTreeMap<String, (usize, usize)>> {
     let mut totals: BTreeMap<String, usize> = BTreeMap::new();
-    for (i, line) in text.lines().enumerate().filter(|(_, l)| !l.is_empty()) {
-        let case: Value = parse_recorded(file, i + 1, line)?;
+    for (number, line) in crate::recording::case_lines(text) {
+        let case: Value = parse_recorded(file, number, line)?;
         if outcome.not_rerun > 0 && crate::recording::c_not_rerun(&case) {
             continue;
         }
@@ -3606,7 +3606,7 @@ pub(crate) fn diff_text_within(
     let file = crate_dir.join(CASES);
     let invalid = check_recorded_text(&file, text)?;
     let before = std::fs::read(&file).ok();
-    let outcome = run_diff_driver(opts, manifest, limit, Some(text))?;
+    let outcome = run_diff_driver(opts, manifest, limit, Some(crate::lang::without_bom(text)))?;
     if let Some(message) = invalid {
         bail!("{message}");
     }
@@ -3653,7 +3653,9 @@ pub(crate) fn with_recording_text(
 ) -> Result<(DiffOutcome, String)> {
     let file = crate_dir.join(CASES);
     let (before, invalid) = check_recorded(&file)?;
-    let outcome = run(before.as_deref())?;
+    // The BOM belongs to the file. Replay the JSONL payload while keeping
+    // the original snapshot for the change check and recording history.
+    let outcome = run(before.as_deref().map(crate::lang::without_bom))?;
     if let Some(message) = invalid {
         bail!("{message}");
     }
@@ -5595,7 +5597,7 @@ fn check_counts_against(
     text: &str,
 ) -> Result<()> {
     let file = crate_dir.join(CASES);
-    let lines = text.lines().filter(|l| !l.trim().is_empty()).count();
+    let lines = crate::recording::case_lines(text).count();
     anyhow::ensure!(
         outcome.total == lines
             && outcome.passed.checked_add(outcome.failed) == Some(lines)
@@ -5620,12 +5622,8 @@ fn check_counts_against(
     let mut failures = ReplayFailures::new(outcome, what)?;
     let mut skipped = 0;
     let mut reported = 0;
-    for (i, line) in text
-        .lines()
-        .enumerate()
-        .filter(|(_, l)| !l.trim().is_empty())
-    {
-        let case = parse_recorded(&file, i + 1, line)?;
+    for (number, line) in crate::recording::case_lines(text) {
+        let case = parse_recorded(&file, number, line)?;
         if outcome.not_rerun > 0
             && crate::recording::c_not_rerun(&case)
             && !failures
@@ -7783,7 +7781,7 @@ name = \"x\"
             ..Default::default()
         };
         assert!(super::check_counts(&dir, &out, "test").is_err());
-        std::fs::write(&path, format!("{one}\n{one}\n")).unwrap();
+        std::fs::write(&path, format!("\u{feff}\n{one}\n{one}\n")).unwrap();
         super::check_counts(&dir, &out, "test").unwrap();
         out.mismatches[0]["args"] = serde_json::json!(["private"]);
         let error = super::check_counts(&dir, &out, "test")
@@ -8149,6 +8147,21 @@ assert(enc(o).count === 1 && reads === 4, 'answers still read getters')
         assert!(serde_json::from_str::<Value>(&deep).is_err());
         assert!(parse_deep(&deep).is_ok());
         assert!(parse_deep("[1] x").is_err());
+    }
+
+    #[test]
+    fn a_recording_allows_just_one_bom_at_the_start_of_the_file() {
+        let file = Path::new(CASES);
+        let case = r#"{"fn":"f","args":[],"ok":1}"#;
+        let valid = format!("\u{feff}\r\n{case}");
+        assert_eq!(check_recorded_text(file, &valid).unwrap(), None);
+        for (text, line) in [
+            (format!("\u{feff}\u{feff}{case}"), 1),
+            (format!("{valid}\r\n\u{feff}{case}"), 3),
+        ] {
+            let error = check_recorded_text(file, &text).unwrap_err().to_string();
+            assert!(error.starts_with(&format!("{CASES}:{line}:")), "{error}");
+        }
     }
 
     #[test]
@@ -9776,14 +9789,12 @@ fn check_recorded(file: &Path) -> Result<(Option<String>, Option<String>)> {
 
 fn check_recorded_text(file: &Path, text: &str) -> Result<Option<String>> {
     let mut invalid = None;
-    for (i, line) in text.lines().enumerate() {
-        if !line.trim().is_empty() {
-            let case = parse_recorded(file, i + 1, line)?;
-            if invalid.is_none()
-                && let Some(problem) = crate::recording::outcome_problem(&case)
-            {
-                invalid = Some(format!("{}:{}: {problem}", file.display(), i + 1));
-            }
+    for (number, line) in crate::recording::case_lines(text) {
+        let case = parse_recorded(file, number, line)?;
+        if invalid.is_none()
+            && let Some(problem) = crate::recording::outcome_problem(&case)
+        {
+            invalid = Some(format!("{}:{number}: {problem}", file.display()));
         }
     }
     Ok(invalid)

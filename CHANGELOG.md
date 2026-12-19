@@ -102,7 +102,7 @@
 - The SMTP effects sink answers `552` to a message over 16 MiB instead of holding it whole.
 - `app serve`, `shadow` and the other HTTP servers check a request's length and framing before they answer `100 Continue`.
 - JSON and TOML files that start with a UTF-8 byte order mark are read: `Cargo.toml`, `pyproject.toml`, `rust-anything.json`, case files, saved results and the agent's MCP settings.
-- `cases --minimize` accepts a UTF-8 byte order mark in `cases.jsonl`. With `--write`, it preserves the mark and the original line endings of retained cases.
+- `cases --minimize`, `diff` and recording verification accept a UTF-8 byte order mark in `cases.jsonl`. `cases --minimize --write` preserves the mark and the original line endings of retained cases.
 - `cases --stats` excludes method calls skipped when the constructor threw. Methods that ran and threw still count.
 - More calls count as clock or random reads: `Calendar.getInstance()` in Java and Kotlin, `tempfile` names and `os.getrandom` in Python, and `rand`, `random`, `gettimeofday`, `clock_gettime` and `.shuffle()` in Swift.
 - The batch check stops with an error when `src/port.rs` cannot be read. It used to skip the check.
