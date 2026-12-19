@@ -50,6 +50,17 @@ for (const path of paths) {
   if (paths.length < 12)
     assert.equal(await (await get(new URL(alt).pathname)).text(), body, path);
 }
+for (const path of ["/", "/mcp", "/unpublished-404-probe", "/webmcp.js"]) {
+  const { headers } = await get(path);
+  assert.match(headers.get("strict-transport-security"), /^max-age=/, path);
+  assert.equal(headers.get("x-content-type-options"), "nosniff", path);
+  assert.equal(headers.get("x-frame-options"), "SAMEORIGIN", path);
+  assert.match(
+    headers.get("content-security-policy"),
+    /frame-ancestors 'self'/,
+    path,
+  );
+}
 const home = await get("/", "text/html,text/markdown;q=0.5");
 assert.match(await home.text(), /webmcp\.js/);
 assert.equal((await md("/unpublished-404-probe")).status, 404);

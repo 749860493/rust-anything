@@ -148,6 +148,21 @@ async function rpc(req, site, assets) {
   }
 }
 
+const security = {
+  "strict-transport-security": "max-age=31536000",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "SAMEORIGIN",
+  "content-security-policy":
+    "frame-ancestors 'self'; base-uri 'self'; object-src 'none'",
+  "referrer-policy": "strict-origin-when-cross-origin",
+};
+const secure = (res) => {
+  const out = new Response(res.body, res);
+  for (const [name, value] of Object.entries(security))
+    out.headers.set(name, value);
+  return out;
+};
+
 export function createAgent(site) {
   const { origin, paths, tools } = site;
   const links =
@@ -165,7 +180,7 @@ export function createAgent(site) {
   const alternates = new Map(
     Object.entries(paths).map(([path, alt]) => [alt, path]),
   );
-  return async function handle(req, env, next) {
+  async function handle(req, env, next) {
     const url = new URL(req.url),
       path = url.pathname;
     const assets = async (key) => {
@@ -280,7 +295,8 @@ export function createAgent(site) {
     res.headers.set("Cache-Control", "private, no-cache");
     res.headers.set("Content-Signal", site.signal);
     return head(res);
-  };
+  }
+  return async (req, env, next) => secure(await handle(req, env, next));
 }
 
 // Refresh public, fixed GitHub resources on demand. Keep dated evidence on upstream failure.
