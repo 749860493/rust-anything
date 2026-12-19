@@ -2777,16 +2777,6 @@ fn run_bench_js(
     } else {
         "bench"
     };
-    let modules_path = work.join(format!("{stem}-modules.json"));
-    std::fs::write(
-        &modules_path,
-        serde_json::to_string(&json!({
-            "functions": modules,
-            "classes": class_modules,
-            "asyncFunctions": async_functions,
-            "sweep": sweep,
-        }))?,
-    )?;
     let script = work.join(format!("{stem}.mjs"));
     let driver = if sweep.is_some() {
         concat!(
@@ -2797,11 +2787,28 @@ fn run_bench_js(
     } else {
         BENCH_JS
     };
-    std::fs::write(&script, format!("{CODEC_JS}\n{driver}"))?;
+    let input = include_str!("harness/bench_input.mjs");
+    std::fs::write(&script, format!("{CODEC_JS}\n{input}\n{driver}"))?;
     let out = work.join(format!("{stem}.json"));
     // A run that ends early must not leave the previous timings to be read as its own.
     clear_bench_timings(&out)?;
     let register = work.canonical()?.join("register.mjs");
+    let key = result_key();
+    let input = driver_input(
+        json!({
+            "result_key": key,
+            "config": {
+                "functions": modules,
+                "classes": class_modules,
+                "asyncFunctions": async_functions,
+                "sweep": sweep,
+            },
+            "native": native.map(utf8).transpose()?,
+            "out_path": utf8(&out)?,
+            "min_ms": opts.min_ms,
+        }),
+        &std::fs::read_to_string(&cases).with_context(|| format!("reading {}", cases.display()))?,
+    );
     let mut cmd = Command::new("node");
     crate::enable::original_only(&mut cmd, manifest);
     cmd.args(strip_types_args())
@@ -2810,23 +2817,42 @@ fn run_bench_js(
         .arg(format!("--import={}", file_url(&register)))
         .args(opts.node_args)
         .arg(&script)
-        .arg(&modules_path)
-        .arg(native.map_or_else(
-            || std::ffi::OsString::from("-"),
-            |n| n.as_os_str().to_owned(),
-        ))
-        .arg(&cases)
-        .arg(&out)
-        .arg(opts.min_ms.to_string())
         .env("RUST_ANYTHING_PATHS", alias_env(manifest))
         .env("RUST_ANYTHING_WORKSPACE", workspace_env(manifest))
         .env("RUST_ANYTHING_BENCH_COUNTS", if counts { "1" } else { "0" });
     if let Some(dir) = opts.resolve_from {
         cmd.env("RUST_ANYTHING_RESOLVE_FROM", dir);
     }
-    run(&mut cmd, "node")?;
-    std::fs::read_to_string(&out)
-        .with_context(|| format!("the bench driver wrote no timings to {}", out.display()))
+    run_bench_driver(&mut cmd, "node", input, &key, &out)
+}
+
+pub(crate) fn run_bench_driver(
+    cmd: &mut Command,
+    what: &'static str,
+    input: Vec<u8>,
+    key: &str,
+    out: &Path,
+) -> Result<String> {
+    let _scratch = scratch_cwd(cmd)?;
+    let output = crate::process::output_with_input(cmd, input, std::time::Duration::MAX)?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let lines: Vec<_> = stderr.lines().rev().take(25).collect();
+        bail!(
+            "{what} failed ({}):\n{}",
+            output.status,
+            lines.into_iter().rev().collect::<Vec<_>>().join("\n")
+        );
+    }
+    let text = std::fs::read_to_string(out)
+        .with_context(|| format!("the bench driver wrote no timings to {}", out.display()))?;
+    let report = sealed_report(&text, key).with_context(|| {
+        format!(
+            "the timings of {what} are not the ones its driver wrote, so nothing was timed. The \
+             port must not write in {WORK_DIR}"
+        )
+    })?;
+    Ok(report.to_string())
 }
 
 /// Removes the timings a previous run left at `out`, or stops the bench: `bench.mjs` writes its
@@ -6269,12 +6295,8 @@ for (const [index, c] of inputs.entries()) {
 "#;
 
 const BENCH_JS: &str = r#"
-import { readFileSync, writeFileSync } from 'node:fs'
-import { pathToFileURL } from 'node:url'
-
-const [modulesPath, nativePath, casesPath, outPath, minMs] = process.argv.slice(2)
-const { functions: modules, classes: classModules, asyncFunctions } = JSON.parse(readFileSync(modulesPath, 'utf8'))
-const baseline = nativePath === '-'
+const { functions: modules, classes: classModules, asyncFunctions } = config
+const baseline = nativePath === null
 const loaded = baseline ? {} : await import(pathToFileURL(nativePath).href)
 const native = { ...(loaded.default && typeof loaded.default === 'object' ? loaded.default : {}), ...loaded }
 const counting = process.env.RUST_ANYTHING_BENCH_COUNTS === '1'
@@ -6326,7 +6348,6 @@ const countCalls = async (fn, argsList, isAsync) => {
   for (const [kind, n] of Object.entries(counts)) perCall[kind] = n / argsList.length
   return perCall
 }
-const cases = readFileSync(casesPath, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l))
 const byFn = new Map()
 const scenarios = new Map()
 for (const c of cases.filter(c => c.class)) {
@@ -6347,7 +6368,7 @@ const time = (fn, argsList) => {
   pass()
   let passes = 0
   const start = performance.now()
-  do { pass(); passes++ } while (performance.now() - start < Number(minMs))
+  do { pass(); passes++ } while (performance.now() - start < minMs)
   return (performance.now() - start) * 1e6 / (passes * argsList.length)
 }
 const timeAsync = async (fn, argsList) => {
@@ -6359,7 +6380,7 @@ const timeAsync = async (fn, argsList) => {
   await pass()
   let passes = 0
   const start = performance.now()
-  do { await pass(); passes++ } while (performance.now() - start < Number(minMs))
+  do { await pass(); passes++ } while (performance.now() - start < minMs)
   return (performance.now() - start) * 1e6 / (passes * argsList.length)
 }
 const rows = []
@@ -6397,7 +6418,7 @@ for (const [name, list] of scenarios) {
     fn()
     let passes = 0
     const start = performance.now()
-    do { fn(); passes++ } while (performance.now() - start < Number(minMs))
+    do { fn(); passes++ } while (performance.now() - start < minMs)
     return (performance.now() - start) * 1e6 / (passes * list.length)
   }
   const originalNs = timeAll(play(original, list))
@@ -6408,7 +6429,7 @@ for (const [name, list] of scenarios) {
   const rustNs = timeAll(play(rust, list))
   rows.push({ fn: `class ${name}`, cases: list.length, original_ns: originalNs, rust_ns: rustNs, speedup: originalNs / rustNs })
 }
-writeFileSync(outPath, JSON.stringify(rows))
+writeTimings(rows)
 "#;
 
 const DIFF_JS: &str = r#"

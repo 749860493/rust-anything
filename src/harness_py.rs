@@ -174,21 +174,6 @@ fn pyo3_pin(
     Some(found.into_os_string())
 }
 
-fn run(cmd: &mut Command) -> Result<()> {
-    let _scratch = crate::harness::scratch_cwd(cmd)?;
-    let output = cmd.output().context("running python")?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let tail: Vec<&str> = stderr.lines().rev().take(25).collect();
-        bail!(
-            "python failed ({}):\n{}",
-            output.status,
-            tail.into_iter().rev().collect::<Vec<_>>().join("\n")
-        );
-    }
-    Ok(())
-}
-
 /// `driver.py`, written whole before it is put in place: another run starting Python on it at
 /// the same time never reads a cut script.
 fn driver(crate_dir: &Path) -> Result<PathBuf> {
@@ -463,24 +448,28 @@ pub fn bench(crate_dir: &Path, manifest: &Manifest, min_ms: u64) -> Result<Vec<B
             )
         }))
         .collect();
-    let modules_path = RunFile::new(crate_dir, "bench-modules", "json")?;
-    std::fs::write(&modules_path.0, serde_json::to_string(&modules)?)?;
     let out = RunFile(crate::harness::fresh_result(crate_dir, "bench")?);
+    let key = crate::harness::result_key();
+    let input = crate::harness::driver_input(
+        serde_json::json!({
+            "result_key": key,
+            "out_path": crate::harness::utf8(&out.0)?,
+            "package_dir": crate::harness::utf8(&dir)?,
+            "name": name,
+            "sources": modules,
+            "min_ms": min_ms,
+        }),
+        &std::fs::read_to_string(&cases).with_context(|| format!("reading {}", cases.display()))?,
+    );
     let mut cmd = Command::new(python()?);
     crate::enable::original_only(&mut cmd, manifest);
-    run(cmd
-        .arg(&driver)
+    cmd.arg(&driver)
         .arg("bench")
-        .arg(&cases)
-        .arg(&out.0)
-        .arg(dir)
-        .arg(name)
-        .arg(&modules_path.0)
-        .arg(min_ms.to_string())
         .env("PYTHONHASHSEED", "0")
         // Recording must not leave `__pycache__` folders in the source tree.
-        .env("PYTHONDONTWRITEBYTECODE", "1"))?;
-    Ok(serde_json::from_str(&std::fs::read_to_string(&out.0)?)?)
+        .env("PYTHONDONTWRITEBYTECODE", "1");
+    let rows = crate::harness::run_bench_driver(&mut cmd, "python", input, &key, &out.0)?;
+    Ok(serde_json::from_str(&rows)?)
 }
 
 /// record / diff / bench for Python. Cases and markers match the Node scripts.
@@ -1486,11 +1475,10 @@ def diff(recorded, out_path, package_dir, name, key_order, sources=(), error_tex
         stream.write(f"{seal}\n{report}")
 
 
-def bench(cases_path, out_path, package_dir, name, modules_path, min_ms):
+def bench(recorded, out_path, package_dir, name, sources, min_ms, result_key):
     new = native(package_dir, name)
-    sources = json.load(open(modules_path, encoding="utf-8"))
     groups = {}
-    for line in open(cases_path, encoding="utf-8"):
+    for line in recorded:
         if line.strip():
             c = json.loads(line)
             groups.setdefault(c.get("class") or c["fn"], []).append(c)
@@ -1533,7 +1521,10 @@ def bench(cases_path, out_path, package_dir, name, modules_path, min_ms):
         original_ns, rust_ns = timed(old), timed(new, binding_name)
         label = f"class {key}" if cases[0].get("class") else key
         rows.append({"fn": label, "cases": len(cases), "original_ns": original_ns, "rust_ns": rust_ns, "speedup": original_ns / rust_ns})
-    json.dump(rows, open(out_path, "w", encoding="utf-8"))
+    report = json.dumps(rows)
+    seal = hashlib.sha256((result_key + report + result_key).encode("utf-8")).hexdigest()
+    with open(out_path, "w", encoding="utf-8", newline="") as stream:
+        stream.write(f"{seal}\n{report}")
 
 
 if __name__ == "__main__":
@@ -1547,7 +1538,7 @@ if __name__ == "__main__":
     elif mode == "batch-errors":
         batch_errors()
     elif mode == "bench":
-        bench(rest[0], rest[1], rest[2], rest[3], rest[4], int(rest[5]))
+        bench(**read_input())
 "#;
 
 #[cfg(test)]
