@@ -519,6 +519,7 @@ fn diff_replays_python_keyword_arguments_by_their_binding_names() {
         "_native.abi3.so"
     };
     std::fs::write(package.join(native), "").unwrap();
+    rust_anything::built_from::record(&crate_dir).unwrap();
     std::fs::write(
         package.join("__init__.py"),
         "def scale(n, *, scale_by=2.0):\n    return n * scale_by\n\n\n\

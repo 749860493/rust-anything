@@ -207,15 +207,22 @@ impl RestorePoint {
         self.put_back()
     }
 
-    fn put_back(&mut self) -> Result<()> {
-        let snapshot = self.snapshot.take();
-        for (path, saved) in std::mem::take(&mut self.files) {
+    fn rewind(&self) -> Result<()> {
+        for (path, saved) in &self.files {
             match saved {
-                Some(bytes) => std::fs::write(&path, bytes),
-                None => optional(std::fs::remove_file(&path)).map(|_| ()),
+                Some(bytes) => std::fs::write(path, bytes),
+                None => optional(std::fs::remove_file(path)).map(|_| ()),
             }
             .with_context(|| format!("restoring {}", path.display()))?;
         }
+        Ok(())
+    }
+
+    fn put_back(&mut self) -> Result<()> {
+        let snapshot = self.snapshot.take();
+        let rewound = self.rewind();
+        self.files.clear();
+        rewound?;
         if let Some(crate_dir) = snapshot {
             retire_snapshot(&crate_dir)?;
         }
@@ -573,7 +580,7 @@ fn lines(text: &str) -> impl Iterator<Item = (&str, Value)> {
         .filter_map(|l| harness::parse_deep(l).ok().map(|v| (l, v)))
 }
 
-/// The options `record_with` and `diff_exact` take for a round of `count` cases per function.
+/// The options `record_with` and `diff_text` take for a round of `count` cases per function.
 fn drivers<'a>(
     crate_dir: &'a Path,
     count: usize,
@@ -601,8 +608,14 @@ fn drivers<'a>(
     )
 }
 
-/// Records `cases` with the original (into `cases.jsonl`, which the caller restores) and diffs
-/// them against the port. Returns what was recorded, and the diff.
+struct Round {
+    ran: String,
+    dropped: usize,
+    diff: harness::DiffOutcome,
+}
+
+/// Records `cases` with the original (into `cases.jsonl`, which `point` puts back before the port
+/// starts) and diffs them against the port. Returns what was recorded, and the diff.
 ///
 /// When not one of the inputs could be recorded (the original timed out on all of them, or the
 /// driver dropped them), the returned recording is empty and nothing is diffed: the caller says
@@ -613,28 +626,38 @@ fn record_and_diff(
     manifest: &Manifest,
     cases: &[Value],
     permissions: Option<&[Value]>,
-) -> Result<(String, harness::DiffOutcome)> {
-    let _leftovers = Leftovers::of(record_opts.crate_dir);
+    point: &RestorePoint,
+) -> Result<Round> {
+    let leftovers = Leftovers::of(record_opts.crate_dir);
     harness::record_with(record_opts, manifest, cases)?;
     let recording = record_opts.crate_dir.join(CASES);
     let ran = std::fs::read_to_string(&recording).unwrap_or_default();
+    let dropped = harness::last_dropped(record_opts.crate_dir);
     if lines(&ran).next().is_none() {
-        return Ok((ran, harness::DiffOutcome::default()));
+        return Ok(Round {
+            ran,
+            dropped,
+            diff: harness::DiffOutcome::default(),
+        });
     }
+    drop(leftovers);
+    point.rewind()?;
     // A port that loops on an input the recording never had must fail the check, not hang it.
     // `RUST_ANYTHING_COMMAND_TIMEOUT` replaces the default, as for every outside program.
-    let d = diff_recorded(diff_opts, cases.len(), permissions)?;
-    Ok((ran, d))
+    let diff = diff_recorded(diff_opts, manifest, &ran, cases.len(), permissions)?;
+    Ok(Round { ran, dropped, diff })
 }
 
-/// Diffs the `count` inputs `cases.jsonl` holds now against the port.
+/// Diffs the `count` inputs `recorded` holds against the port.
 fn diff_recorded(
     diff_opts: &DiffOptions,
+    manifest: &Manifest,
+    recorded: &str,
     count: usize,
     permissions: Option<&[Value]>,
 ) -> Result<harness::DiffOutcome> {
     let limit = crate::process::limit(harness::case_timeout() * 12);
-    let exact = harness::diff_exact_within(diff_opts, Some(limit)).with_context(|| {
+    let exact = harness::diff_text_within(diff_opts, manifest, recorded, Some(limit)).with_context(|| {
         format!(
             "running the port on {count} inputs not in the recording (a port that loops on one is \
              stopped after {}s)",
@@ -799,7 +822,7 @@ fn from_journal(
     let mut keep = String::new();
     if !cases.is_empty() {
         let point = RestorePoint::save(crate_dir)?;
-        let _leftovers = Leftovers::of(crate_dir);
+        let leftovers = Leftovers::of(crate_dir);
         harness::record_with(&record_opts, manifest, &cases)?;
         let first = std::fs::read_to_string(&recording).unwrap_or_default();
         harness::record_with(&record_opts, manifest, &cases)?;
@@ -811,7 +834,9 @@ fn from_journal(
             std::fs::write(&recording, &steady)?;
             crate::recording::stamp_recording(&recording, &cases, manifest.language)?;
             let steady = std::fs::read_to_string(&recording)?;
-            let d = diff_recorded(&diff_opts, recorded - changed, None)?;
+            drop(leftovers);
+            point.rewind()?;
+            let d = diff_recorded(&diff_opts, manifest, &steady, recorded - changed, None)?;
             outcome.cases = d.total;
             outcome.passed = d.passed;
             outcome.failed = d.failed;
@@ -952,13 +977,17 @@ pub fn fuzz(opts: &FuzzOptions) -> Result<FuzzOutcome> {
                     }
                     break;
                 }
-                let (ran, d) = record_and_diff(&record_opts, &diff_opts, &manifest, &fresh, None)?;
+                let Round {
+                    ran,
+                    dropped,
+                    diff: d,
+                } = record_and_diff(&record_opts, &diff_opts, &manifest, &fresh, None, &point)?;
                 if lines(&ran).next().is_none() {
                     // Nothing of this round could be recorded: keep what earlier rounds found, and
                     // let the check after the loop say so if no round compared anything.
                     unrecorded += fresh.len();
                 }
-                outcome.dropped += harness::last_dropped(&crate_dir);
+                outcome.dropped += dropped;
                 outcome.explored += lines(&ran)
                     .filter(|(_, c)| {
                         explored_ids.contains(&case_id_for_language(c, manifest.language))
@@ -1311,7 +1340,7 @@ fn conforms(v: &Value, shape: &Shape, types: &[LocalType], depth: usize) -> bool
 /// Whether every argument is a value of its parameter's declared type. A rest parameter and
 /// arguments beyond the declared ones are not judged; an optional parameter also takes `null`
 /// and `undefined`.
-fn call_conforms(args: &[Value], params: &[Param], types: &[LocalType]) -> bool {
+pub(crate) fn call_conforms(args: &[Value], params: &[Param], types: &[LocalType]) -> bool {
     args.iter().zip(params).all(|(a, p)| {
         p.rest
             || (p.optional && (a.is_null() || marker(a) == Some("undefined")))
@@ -1496,9 +1525,9 @@ fn perturbed_cases(
 /// Inputs the recording does not hold, run through the original and the port: fresh ones from a
 /// new seed (what `fuzz` generates) and recorded arguments with one change each (a character, two
 /// list items swapped, a sign, an element added or removed). A port that memorised or
-/// approximated the recorded cases passes `diff`; it cannot pass these.
+/// approximated the recorded cases passes `diff`, and is caught here on an input where it differs.
 ///
-/// `cases.jsonl` is put back as it was, and nothing is kept.
+/// `cases.jsonl` is put back as it was before the port runs, and nothing is kept.
 pub fn held_out(opts: &HeldOutOptions) -> Result<HeldOutOutcome> {
     held_out_reviewed(opts, &crate::recording::known_diffs(opts.crate_dir)?)
 }
@@ -1578,7 +1607,14 @@ pub(crate) fn held_out_reviewed(
         point.restore()?;
         return Ok(outcome);
     }
-    let (ran, d) = record_and_diff(&record_opts, &diff_opts, &manifest, &cases, Some(entries))?;
+    let Round { ran, diff: d, .. } = record_and_diff(
+        &record_opts,
+        &diff_opts,
+        &manifest,
+        &cases,
+        Some(entries),
+        &point,
+    )?;
     if lines(&ran).next().is_none() {
         return Err(nothing_recorded(&crate_dir, cases.len(), seed));
     }
@@ -1845,6 +1881,29 @@ mod tests {
         }
         assert_eq!(std::fs::read_to_string(&kept).unwrap(), "old");
         assert!(!fresh.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rewinding_puts_files_back_and_keeps_the_guard() {
+        let dir = std::env::temp_dir().join(format!("rust-anything-rewind-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let kept = dir.join(CASES);
+        let fresh = dir.join(WORK_DIR).join(harness::TIMED_OUT);
+        std::fs::write(&kept, "old").unwrap();
+        let point = RestorePoint::save(&dir).unwrap();
+        for _ in 0..2 {
+            std::fs::write(&kept, "answers").unwrap();
+            std::fs::write(&fresh, "answers").unwrap();
+            point.rewind().unwrap();
+            assert_eq!(std::fs::read_to_string(&kept).unwrap(), "old");
+            assert!(!fresh.exists());
+            assert!(restore_dir(&dir).exists());
+        }
+        std::fs::write(&kept, "edited by the port").unwrap();
+        point.restore().unwrap();
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "old");
+        assert!(!restore_dir(&dir).exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

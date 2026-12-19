@@ -15,7 +15,11 @@ fn cli_only(tool: &str, option: &str) -> bool {
     matches!(option, "json" | "json_events")
         // Comparing files from the terminal does not give the server a new file reader.
         || (tool == "bench" && option == "compare")
-        || (tool == "gate" && option == "junit_from")
+        || (tool == "gate"
+            && matches!(
+                option,
+                "junit_from" | "summary_file" | "base" | "accept_trust_changes"
+            ))
         || (tool == "analyze" && option == "out")
         || (tool == "map" && matches!(option, "write" | "check"))
         || (tool == "record" && option == "again")

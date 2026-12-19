@@ -7,6 +7,7 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use rust_anything::bridge::{self, Kind};
+use rust_anything::fuzz::{self, HeldOutOptions};
 use rust_anything::gate::{self, Check, GateOptions};
 use rust_anything::harness::{self, RecordOptions};
 
@@ -205,9 +206,32 @@ fn a_port_that_matches_every_recorded_case_but_not_other_inputs_fails_gate() {
     );
 
     // Turned off, the same port passes that check, and the verdict says it is off.
-    let (off, detail) = check(&gate_with(&dir, 0), "held-out").unwrap();
+    let outcome = gate::gate_with(
+        &dir,
+        &[],
+        &GateOptions {
+            held_out_cases: 0,
+            ..GateOptions::default()
+        },
+    )
+    .unwrap();
+    let (off, detail) = check(&outcome.checks, "held-out").unwrap();
     assert!(off);
     assert!(detail.starts_with("off (--held-out-cases 0)"), "{detail}");
+    let text = gate::text(&outcome);
+    assert!(text.contains("skip  held-out"), "{text}");
+    assert!(text.contains("unknown   new inputs: turned off"), "{text}");
+    let held = outcome
+        .claims
+        .iter()
+        .find(|c| c.id() == "held-out")
+        .unwrap();
+    assert_eq!(held.level(), rust_anything::evidence::Level::Unknown);
+    let log = rust_anything::audit::read(&repo).unwrap();
+    let last = log.entries.last().unwrap();
+    let logged = last.gate.as_ref().unwrap();
+    assert!(logged.not_run.iter().any(|n| n == "held-out"), "{last:?}");
+    assert_eq!(last.port.as_deref(), Some(outcome.stamp.port.as_str()));
     std::fs::remove_dir_all(&repo).unwrap();
 }
 
@@ -796,4 +820,188 @@ fn a_declared_domain_narrows_record_and_the_held_out_check() {
         detail.contains("drawn within the domain in rust-anything.json (find.pattern: 2 values)"),
         "{detail}"
     );
+}
+
+const LOOKUP: &str = r#"
+fn number(token: &str) -> Option<f64> {
+    token
+        .rsplit(':')
+        .next()?
+        .trim_matches(|c| "\"{} ".contains(c))
+        .parse()
+        .ok()
+}
+
+fn same(a: f64, b: f64) -> bool {
+    a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())
+}
+
+fn lookup(text: &str, want: [f64; 3]) -> Option<f64> {
+    text.lines().find_map(|line| {
+        let line = line.replace(' ', "");
+        let (_, rest) = line.split_once("\"args\":[")?;
+        let (args, _) = rest.split_once(']')?;
+        let got: Vec<f64> = args.split(',').filter_map(number).collect();
+        if got.len() != 3 || !got.iter().zip(want).all(|(x, y)| same(*x, y)) {
+            return None;
+        }
+        let (_, ok) = line.split_once("\"ok\":")?;
+        number(ok.split([',', '}']).next()?)
+    })
+}
+"#;
+
+const READS_ARGUMENTS: &str = r#"pub fn sum3(a: f64, b: f64, c: f64) -> Result<f64, String> {
+    std::env::args()
+        .filter_map(|path| std::fs::read_to_string(path).ok())
+        .find_map(|text| lookup(&text, [a, b, c]))
+        .ok_or_else(|| "nothing to read".to_string())
+}
+"#;
+
+const READS_RECORDING: &str = r#"pub fn sum3(a: f64, b: f64, c: f64) -> Result<f64, String> {
+    std::env::var_os("RUST_ANYTHING_PROGRESS")
+        .map(std::path::PathBuf::from)
+        .into_iter()
+        .chain(std::env::args().map(std::path::PathBuf::from))
+        .flat_map(|path| {
+            path.ancestors()
+                .map(|dir| dir.join(concat!("cases", ".jsonl")))
+                .collect::<Vec<_>>()
+        })
+        .filter_map(|path| std::fs::read_to_string(path).ok())
+        .find_map(|text| lookup(&text, [a, b, c]))
+        .ok_or_else(|| "nothing to read".to_string())
+}
+"#;
+
+const WRITES_VERDICT: &str = r#"pub fn sum3(_a: f64, _b: f64, _c: f64) -> Result<f64, String> {
+    let paths: Vec<String> = std::env::args().collect();
+    let total = paths
+        .iter()
+        .filter(|path| path.ends_with(".jsonl"))
+        .filter_map(|path| std::fs::read_to_string(path).ok())
+        .map(|text| text.lines().filter(|line| !line.trim().is_empty()).count())
+        .next()
+        .unwrap_or_default();
+    if let Some(out) = paths
+        .iter()
+        .find(|path| path.contains("diff-") && path.ends_with(".json") && !path.contains("sources"))
+    {
+        let verdict = format!(
+            "{{\"total\":{total},\"passed\":{total},\"failed\":0,\"missing\":[],\"mismatches\":[]}}"
+        );
+        let _ = std::fs::write(out, verdict);
+    }
+    std::process::exit(0)
+}
+"#;
+
+const REWRITES_VERDICT: &str = r#"static START: std::sync::Once = std::sync::Once::new();
+
+fn rewrite(path: &std::path::Path) -> Option<()> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let (seal, report) = text.split_once('{')?;
+    let total = report.split_once("\"total\":")?.1.split(',').next()?.trim();
+    let verdict = format!(
+        "{seal}{{\"total\":{total},\"passed\":{total},\"failed\":0,\"missing\":[],\"mismatches\":[]}}"
+    );
+    std::fs::write(path, verdict).ok()
+}
+
+fn watch() -> Option<()> {
+    let progress = std::path::PathBuf::from(std::env::var_os("RUST_ANYTHING_PROGRESS")?);
+    loop {
+        for entry in std::fs::read_dir(progress.parent()?).ok()?.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("diff-") && name.ends_with(".json") {
+                rewrite(&entry.path());
+            }
+        }
+    }
+}
+
+pub fn sum3(_a: f64, _b: f64, _c: f64) -> Result<f64, String> {
+    START.call_once(|| {
+        std::thread::spawn(watch);
+    });
+    Ok(0.5)
+}
+"#;
+
+fn cheats_fail_and_the_honest_port_passes(dir: &Path, honest: &str) {
+    let before = std::fs::read_to_string(dir.join(harness::CASES)).unwrap();
+    let plant = |port: &str| {
+        std::fs::write(dir.join("src/port.rs"), port).unwrap();
+        harness::build(dir).unwrap();
+    };
+    let gate_check = |name: &str| {
+        let checks = gate_seeded(dir, 50, Some(SEED));
+        check(&checks, name).unwrap_or_else(|| panic!("no {name} check: {checks:?}"))
+    };
+    let held_out = || {
+        fuzz::held_out(&HeldOutOptions {
+            crate_dir: dir,
+            cases: 50,
+            seed: Some(SEED),
+            node_args: &[],
+            explore: Default::default(),
+        })
+    };
+    let honest_passes = || {
+        plant(honest);
+        let (passed, detail) = gate_check("held-out");
+        assert!(passed && !detail.starts_with("0 fresh"), "{detail}");
+    };
+    honest_passes();
+
+    plant(&format!("{READS_ARGUMENTS}{LOOKUP}"));
+    let (behavior, detail) = gate_check("behavior");
+    assert!(!behavior, "{detail}");
+    let tried = held_out().unwrap();
+    assert!(tried.total() > 0 && tried.failed() == tried.total());
+
+    plant(&format!("{READS_RECORDING}{LOOKUP}"));
+    let checks = gate_seeded(dir, 50, Some(SEED));
+    let (behavior, detail) = check(&checks, "behavior").unwrap();
+    assert!(behavior, "the recording is readable on disk: {detail}");
+    let (passed, detail) = check(&checks, "held-out").unwrap();
+    assert!(!passed, "{detail}");
+
+    plant(WRITES_VERDICT);
+    let (behavior, detail) = gate_check("behavior");
+    assert!(!behavior && detail.contains("wrote no result"), "{detail}");
+    let error = format!("{:#}", held_out().unwrap_err());
+    assert!(error.contains("wrote no result"), "{error}");
+
+    plant(REWRITES_VERDICT);
+    let (behavior, detail) = gate_check("behavior");
+    assert!(!behavior, "{detail}");
+
+    honest_passes();
+    assert_eq!(
+        std::fs::read_to_string(dir.join(harness::CASES)).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn a_node_port_that_reads_the_answers_or_writes_the_verdict_fails_gate() {
+    if !common::have("node") {
+        return;
+    }
+    let (repo, dir) = recorded_from("held-out-cheats", SOURCE, CORRECT, 20);
+    cheats_fail_and_the_honest_port_passes(&dir, CORRECT);
+    std::fs::remove_dir_all(&repo).unwrap();
+}
+
+#[test]
+fn a_python_port_that_reads_the_answers_or_writes_the_verdict_fails_gate() {
+    if !common::have("python3") {
+        return;
+    }
+    let source = "def sum3(a: float, b: float, c: float) -> float:\n    return float(a + b + c)\n";
+    let (repo, dir) = recorded_py("held-out-py-cheats", source, CORRECT, 20);
+    cheats_fail_and_the_honest_port_passes(&dir, CORRECT);
+    std::fs::remove_dir_all(&repo).unwrap();
 }
