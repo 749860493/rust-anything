@@ -1073,6 +1073,7 @@ pub fn front_door(opts: &FrontDoorOptions) -> Result<FrontDoorOutcome> {
 /// `commands` for the MCP tool.
 pub fn front_door_as(opts: &FrontDoorOptions, command_flag: &str) -> Result<FrontDoorOutcome> {
     let repo = crate::walk::resolve_root(opts.repo)?;
+    let _lock = WireLock::take(&repo)?;
     let dir = repo.join(APP_DIR);
     ensure!(
         !dir.exists(),
@@ -2010,6 +2011,30 @@ mod tests {
         drop(lock);
         worker.join().unwrap();
         blocked
+    }
+
+    #[test]
+    fn a_front_door_waits_for_the_wire_lock() {
+        let repo = crate::app::temp_dir("front-door-lock").unwrap();
+        std::fs::write(repo.join("index.ts"), "export function hi() {}\\n").unwrap();
+
+        let r = repo.clone();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let blocked = blocks_while_locked(&repo, move || {
+            let result = front_door(&FrontDoorOptions {
+                repo: &r,
+                library: true,
+                check: false,
+                commands: &[],
+            });
+            done_tx.send(result.is_ok()).unwrap();
+        });
+
+        let created = done_rx.recv().unwrap();
+        let _ = std::fs::remove_dir_all(&repo);
+
+        assert!(blocked, "the front door did not wait for the wire lock");
+        assert!(created, "the front door failed after the lock was released");
     }
 
     #[test]
