@@ -359,6 +359,12 @@ export default function Home({ hero, install, locale = 'en' }: { hero: React.Rea
           <p className="ports-legend">
             <span className="slow-dot" aria-hidden /> {m.slowLegend}
           </p>
+          {locale === 'en' && (
+            <p className="ports-next">
+              Is Rust worth it for your project? <a href="/docs/concepts/worth-it">Measure it for free</a>, or see how{' '}
+              <a href="/pro#worth-it">Pro estimates the speedup and token cost</a>.
+            </p>
+          )}
 
           <details className="panel bench-panel">
             <summary className="titlebar">
