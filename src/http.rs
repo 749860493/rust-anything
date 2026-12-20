@@ -633,11 +633,26 @@ fn read_response(
     for line in lines {
         add_response_header(&mut headers, line);
     }
-    let chunked = headers
-        .get("transfer-encoding")
-        .is_some_and(|t| t.to_ascii_lowercase().contains("chunked"));
+    let bodyless = head_only || status == 204 || status == 304 || (100..200).contains(&status);
+    let transfer_codings = if bodyless {
+        Vec::new()
+    } else {
+        headers
+            .get("transfer-encoding")
+            .map(|value| transfer_codings(std::slice::from_ref(value)))
+            .transpose()?
+            .unwrap_or_default()
+    };
+    let chunked = transfer_codings.len() == 1
+        && transfer_codings
+            .first()
+            .is_some_and(|coding| coding == "chunked");
+    ensure!(
+        transfer_codings.is_empty() || chunked,
+        "unsupported HTTP response transfer coding"
+    );
     let mut trailers = BTreeMap::new();
-    let body = if head_only || status == 204 || status == 304 || (100..200).contains(&status) {
+    let body = if bodyless {
         Vec::new()
     } else if chunked {
         let (body, parsed_trailers) = read_chunked(stream, rest, deadline)?;
@@ -4388,6 +4403,26 @@ binary = true
         let (body, parsed_trailers) = read_chunked(&mut trailers, Vec::new(), None).unwrap();
         assert_eq!(body, b"a");
         assert_eq!(parsed_trailers["x-trailer"], "present");
+    }
+
+    #[test]
+    fn response_transfer_encoding_requires_the_supported_chunked_coding() {
+        for header in [
+            "Transfer-Encoding: notchunked",
+            "Transfer-Encoding: gzip",
+            "Transfer-Encoding: gzip, chunked",
+            "Transfer-Encoding: chunked, gzip",
+            "Transfer-Encoding: chunked;foo=bar",
+        ] {
+            let raw = format!("HTTP/1.1 200 OK\r\n{header}\r\n\r\n0\r\n\r\n");
+            assert!(
+                read_response(&mut raw.as_bytes(), false, None).is_err(),
+                "response should reject unsupported transfer encoding: {header}"
+            );
+        }
+
+        let valid = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n";
+        assert!(read_response(&mut &valid[..], false, None).is_ok());
     }
 
     #[test]
