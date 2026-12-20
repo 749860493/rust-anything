@@ -11,7 +11,7 @@
 <p align="center">
 <a href="https://crates.io/crates/rust-anything"><img src="https://img.shields.io/crates/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=crates.io" alt="Versione su crates.io"></a>
 <a href="https://www.npmjs.com/package/rust-anything"><img src="https://img.shields.io/npm/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=npm" alt="Versione su npm"></a>
-<a href="#attività-del-progetto"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="Stelle su GitHub"></a>
+<a href="https://github.com/erkamyaman/rust-anything/stargazers"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="Stelle su GitHub"></a>
 <a href="#licenza"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat&colorA=111111&colorB=b34a1a" alt="Licenza MIT"></a>
 </p>
 
@@ -363,12 +363,6 @@ Distribuito con licenza [MIT](../LICENSE-MIT). © [Erkam Yaman](https://github.c
 Salvo tua esplicita indicazione contraria, qualsiasi contributo che invii intenzionalmente per l'inclusione in rust-anything è concesso con licenza MIT, senza termini o condizioni aggiuntivi.
 
 ## Community
-
-### Attività del progetto
-
-![Stelle GitHub campionate e download giornalieri del pacchetto npm](assets/activity.svg)
-
-Ogni punto segna la data di ogni millesima stella GitHub ancora presente al momento del campionamento. Le etichette del grafico mostrano i valori più alti tracciati. Le barre contano i download giornalieri del pacchetto npm principale. Contano anche CI e installazioni ripetute. [Dati con date](assets/activity.csv) · [Aggiorna con Python e la GitHub CLI](../scripts/readme-activity.py) usando `python3 scripts/readme-activity.py --refresh`.
 
 ### Partecipa
 

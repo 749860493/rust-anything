@@ -11,7 +11,7 @@
 <p align="center">
 <a href="https://crates.io/crates/rust-anything"><img src="https://img.shields.io/crates/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=crates.io" alt="crates.io version"></a>
 <a href="https://www.npmjs.com/package/rust-anything"><img src="https://img.shields.io/npm/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=npm" alt="npm version"></a>
-<a href="#taslamanyň-işjeňligi"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="GitHub stars"></a>
+<a href="https://github.com/erkamyaman/rust-anything/stargazers"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="GitHub stars"></a>
 <a href="#ygtyýarnama"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat&colorA=111111&colorB=b34a1a" alt="MIT license"></a>
 </p>
 
@@ -360,12 +360,6 @@ Kod bazaňyzy Rust-a geçirýärsiňizmi? Rust-a geçiş boýunça maslahat hyzm
 Siz başgaça aç-açan aýtmasaňyz, rust-anything-e goşmak üçin bilkastlaýyn iberen islendik goşandyňyz hiç hili goşmaça şertsiz MIT boýunça ygtyýarlandyrylýar.
 
 ## Jemgyýet
-
-### Taslamanyň işjeňligi
-
-![Saýlanyp alnan GitHub ýyldyzlary we npm paketiniň gündelik ýüklenişleri](assets/activity.svg)
-
-Her nokat saýlanyp alnan pursadynda entek duran her müňünji GitHub ýyldyzynyň senesini belleýär. Grafigiň bellikleri çekilen iň ýokary bahalary görkezýär. Sütünler esasy npm paketiniň gündelik ýüklenişlerini sanaýar. CI we gaýtalanýan gurnamalar hem sanalýar. [Seneli maglumatlar](assets/activity.csv) · `python3 scripts/readme-activity.py --refresh` bilen [Python we GitHub CLI arkaly täzeläň](../scripts/readme-activity.py).
 
 ### Goşulyň
 

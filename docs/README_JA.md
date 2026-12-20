@@ -11,7 +11,7 @@
 <p align="center">
 <a href="https://crates.io/crates/rust-anything"><img src="https://img.shields.io/crates/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=crates.io" alt="crates.io のバージョン"></a>
 <a href="https://www.npmjs.com/package/rust-anything"><img src="https://img.shields.io/npm/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=npm" alt="npm のバージョン"></a>
-<a href="#プロジェクトの動き"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="GitHub のスター"></a>
+<a href="https://github.com/erkamyaman/rust-anything/stargazers"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="GitHub のスター"></a>
 <a href="#ライセンス"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat&colorA=111111&colorB=b34a1a" alt="MIT ライセンス"></a>
 </p>
 
@@ -363,12 +363,6 @@ rust-anything はあなたのマシン上で動きます。CLI、そのローカ
 明示的に別段の定めをしない限り、rust-anything に含める目的であなたが意図的に提出したコントリビューションは、追加の条件なしに MIT のもとでライセンスされます。
 
 ## コミュニティ
-
-### プロジェクトの動き
-
-![サンプリングした GitHub のスターと npm パッケージの日次ダウンロード数](assets/activity.svg)
-
-各点は、サンプリング時点で残っている GitHub のスターが 1,000 個増えるごとの日付を示します。グラフのラベルは描画した中で最も高い値を示します。棒はメインの npm パッケージの日次ダウンロード数です。CI や繰り返しのインストールも含まれます。[日付付きデータ](assets/activity.csv) · `python3 scripts/readme-activity.py --refresh` を使い、[Python と GitHub CLI で更新](../scripts/readme-activity.py)できます。
 
 ### 参加する
 

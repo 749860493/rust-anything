@@ -11,7 +11,7 @@
 <p align="center">
 <a href="https://crates.io/crates/rust-anything"><img src="https://img.shields.io/crates/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=crates.io" alt="crates.io version"></a>
 <a href="https://www.npmjs.com/package/rust-anything"><img src="https://img.shields.io/npm/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=npm" alt="npm version"></a>
-<a href="#активність-проєкту"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="GitHub stars"></a>
+<a href="https://github.com/erkamyaman/rust-anything/stargazers"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="GitHub stars"></a>
 <a href="#ліцензія"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat&colorA=111111&colorB=b34a1a" alt="MIT license"></a>
 </p>
 
@@ -360,12 +360,6 @@ rust-anything працює на вашій машині. CLI, його лока�
 Якщо ви явно не вкажете інше, будь-який внесок, який ви свідомо надсилаєте для включення в rust-anything, ліцензується за MIT без жодних додаткових умов.
 
 ## Спільнота
-
-### Активність проєкту
-
-![Вибіркові зірки GitHub і щоденні завантаження пакета npm](assets/activity.svg)
-
-Кожна точка позначає дату кожної тисячної зірки GitHub, яка ще була на місці на момент вибірки. Підписи на графіку показують найвищі нанесені значення. Стовпці рахують щоденні завантаження основного пакета npm. CI і повторні встановлення також враховуються. [Дані з датами](assets/activity.csv) · [Оновіть за допомогою Python і GitHub CLI](../scripts/readme-activity.py) командою `python3 scripts/readme-activity.py --refresh`.
 
 ### Долучайтеся
 

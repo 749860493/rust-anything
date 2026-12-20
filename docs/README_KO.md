@@ -11,7 +11,7 @@
 <p align="center">
 <a href="https://crates.io/crates/rust-anything"><img src="https://img.shields.io/crates/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=crates.io" alt="crates.io 버전"></a>
 <a href="https://www.npmjs.com/package/rust-anything"><img src="https://img.shields.io/npm/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=npm" alt="npm 버전"></a>
-<a href="#프로젝트-활동"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="GitHub 스타"></a>
+<a href="https://github.com/erkamyaman/rust-anything/stargazers"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="GitHub 스타"></a>
 <a href="#라이선스"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat&colorA=111111&colorB=b34a1a" alt="MIT 라이선스"></a>
 </p>
 
@@ -363,12 +363,6 @@ rust-anything은 여러분의 컴퓨터에서 실행됩니다. CLI, 로컬 MCP �
 따로 명시하지 않는 한, rust-anything에 포함되도록 여러분이 의도적으로 제출한 모든 기여는 추가 조건 없이 MIT 라이선스를 따릅니다.
 
 ## 커뮤니티
-
-### 프로젝트 활동
-
-![샘플링한 GitHub 스타와 npm 패키지의 일일 다운로드 수](assets/activity.svg)
-
-각 점은 샘플링 시점에 남아 있는 GitHub 스타가 1,000개 늘 때마다의 날짜를 표시합니다. 차트 라벨은 그려진 값 중 가장 높은 값을 보여 줍니다. 막대는 메인 npm 패키지의 일일 다운로드 수입니다. CI와 반복 설치도 포함됩니다. [날짜별 데이터](assets/activity.csv) · `python3 scripts/readme-activity.py --refresh`로 [Python과 GitHub CLI를 써서 새로 고침](../scripts/readme-activity.py).
 
 ### 참여하기
 

@@ -11,7 +11,7 @@
 <p align="center">
 <a href="https://crates.io/crates/rust-anything"><img src="https://img.shields.io/crates/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=crates.io" alt="crates.io version"></a>
 <a href="https://www.npmjs.com/package/rust-anything"><img src="https://img.shields.io/npm/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=npm" alt="npm version"></a>
-<a href="#loyiha-faolligi"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="GitHub stars"></a>
+<a href="https://github.com/erkamyaman/rust-anything/stargazers"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="GitHub stars"></a>
 <a href="#litsenziya"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat&colorA=111111&colorB=b34a1a" alt="MIT license"></a>
 </p>
 
@@ -360,12 +360,6 @@ Kod bazangizni Rust'ga ko'chiryapsizmi? Rust'ga migratsiya bo'yicha konsalting x
 Agar siz boshqacha aniq aytmasangiz, rust-anything'ga kiritish uchun ataylab yuborgan har qanday hissangiz hech qanday qo'shimcha shartlarsiz MIT ostida litsenziyalanadi.
 
 ## Hamjamiyat
-
-### Loyiha faolligi
-
-![Tanlab olingan GitHub yulduzlari va npm paketining kunlik yuklab olinishlari](assets/activity.svg)
-
-Har bir nuqta tanlab olingan paytda hali mavjud bo'lgan har minginchi GitHub yulduzining sanasini belgilaydi. Grafik yorliqlari chizilgan eng yuqori qiymatlarni ko'rsatadi. Ustunlar asosiy npm paketining kunlik yuklab olinishlarini sanaydi. CI va takroriy o'rnatishlar ham hisobga olinadi. [Sanali ma'lumotlar](assets/activity.csv) · `python3 scripts/readme-activity.py --refresh` bilan [Python va GitHub CLI yordamida yangilang](../scripts/readme-activity.py).
 
 ### Ishtirok eting
 

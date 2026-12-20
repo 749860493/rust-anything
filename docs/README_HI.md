@@ -11,7 +11,7 @@
 <p align="center">
 <a href="https://crates.io/crates/rust-anything"><img src="https://img.shields.io/crates/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=crates.io" alt="crates.io वर्ज़न"></a>
 <a href="https://www.npmjs.com/package/rust-anything"><img src="https://img.shields.io/npm/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=npm" alt="npm वर्ज़न"></a>
-<a href="#प्रोजेक्ट-गतिविधि"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="GitHub स्टार"></a>
+<a href="https://github.com/erkamyaman/rust-anything/stargazers"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="GitHub स्टार"></a>
 <a href="#लाइसेंस"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat&colorA=111111&colorB=b34a1a" alt="MIT लाइसेंस"></a>
 </p>
 
@@ -363,12 +363,6 @@ rust-anything आपकी मशीन पर चलता है। CLI, उ�
 जब तक आप स्पष्ट रूप से कुछ और न कहें, rust-anything में शामिल करने के लिए आपके द्वारा जानबूझकर भेजा गया हर योगदान बिना किसी अतिरिक्त शर्त के MIT के तहत लाइसेंस होता है।
 
 ## समुदाय
-
-### प्रोजेक्ट गतिविधि
-
-![सैंपल किए गए GitHub स्टार और npm पैकेज के रोज़ के डाउनलोड](assets/activity.svg)
-
-हर बिंदु हर हज़ारवें GitHub स्टार की तारीख़ दिखाता है जो सैंपल लेते समय मौजूद था। चार्ट के लेबल सबसे ऊँचे दिखाए गए मान बताते हैं। बार मुख्य npm पैकेज के रोज़ के डाउनलोड गिनते हैं। CI और दोबारा किए गए इंस्टॉल भी गिने जाते हैं। [तारीख़ वाला डेटा](assets/activity.csv) · [Python और GitHub CLI से रिफ़्रेश करें](../scripts/readme-activity.py), `python3 scripts/readme-activity.py --refresh` से।
 
 ### जुड़ें
 

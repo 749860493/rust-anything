@@ -11,7 +11,7 @@
 <p align="center">
 <a href="https://crates.io/crates/rust-anything"><img src="https://img.shields.io/crates/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=crates.io" alt="crates.io versiyası"></a>
 <a href="https://www.npmjs.com/package/rust-anything"><img src="https://img.shields.io/npm/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=npm" alt="npm versiyası"></a>
-<a href="#layihə-fəaliyyəti"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="GitHub ulduzları"></a>
+<a href="https://github.com/erkamyaman/rust-anything/stargazers"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="GitHub ulduzları"></a>
 <a href="#lisenziya"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat&colorA=111111&colorB=b34a1a" alt="MIT lisenziyası"></a>
 </p>
 
@@ -363,12 +363,6 @@ Kod bazanızı Rust-a köçürürsünüz? Rust miqrasiyaları üzrə məsləhət
 Açıq şəkildə başqa cür bildirməsəniz, rust-anything-ə daxil edilmək üçün qəsdən təqdim etdiyiniz hər töhfə heç bir əlavə şərt olmadan MIT lisenziyası ilə lisenziyalaşdırılır.
 
 ## İcma
-
-### Layihə fəaliyyəti
-
-![Seçmə GitHub ulduzları və gündəlik npm paket yükləmələri](assets/activity.svg)
-
-Hər nöqtə seçmə götürülərkən hələ də mövcud olan hər mininci GitHub ulduzunun tarixini işarələyir. Qrafik etiketləri ən yüksək göstərilən dəyərləri göstərir. Sütunlar əsas npm paketinin gündəlik yükləmələrini sayır. CI və təkrar quraşdırmalar da sayılır. [Tarixli məlumatlar](assets/activity.csv) · [Python və GitHub CLI ilə yeniləyin](../scripts/readme-activity.py): `python3 scripts/readme-activity.py --refresh`.
 
 ### Qoşulun
 

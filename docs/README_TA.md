@@ -11,7 +11,7 @@
 <p align="center">
 <a href="https://crates.io/crates/rust-anything"><img src="https://img.shields.io/crates/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=crates.io" alt="crates.io version"></a>
 <a href="https://www.npmjs.com/package/rust-anything"><img src="https://img.shields.io/npm/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=npm" alt="npm version"></a>
-<a href="#project-activity"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="GitHub stars"></a>
+<a href="https://github.com/erkamyaman/rust-anything/stargazers"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="GitHub stars"></a>
 <a href="#license"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat&colorA=111111&colorB=b34a1a" alt="MIT license"></a>
 </p>
 
@@ -363,12 +363,6 @@ rust-anything உங்க machine-ல தான் run ஆகும். CLI, �
 நீங்க வெளிப்படையா வேற மாதிரி சொல்லாத வரை, rust-anything-ல சேர்க்க நீங்க வேண்டுமென்றே submit பண்ற எந்த contribution-உம் MIT license-ல, எந்த extra terms இல்லாம இருக்கும்.
 
 ## Community
-
-### Project activity
-
-![Sample பண்ண GitHub stars மற்றும் daily npm package downloads](assets/activity.svg)
-
-ஒவ்வொரு புள்ளியும், sample பண்ணப்போ இன்னும் இருக்கற ஒவ்வொரு ஆயிரமாவது GitHub star-ஓட தேதியைக் குறிக்கும். Chart labels plot பண்ண அதிகபட்ச values-ஐக் காட்டும். Bars main npm package-ஓட daily downloads-ஐ எண்ணும். CI மற்றும் repeat installs-உம் கணக்குல வரும். [தேதியுடன் data](assets/activity.csv) · `python3 scripts/readme-activity.py --refresh` மூலமா [Python மற்றும் GitHub CLI வச்சு refresh பண்ணுங்க](../scripts/readme-activity.py).
 
 ### பங்கேற்க
 

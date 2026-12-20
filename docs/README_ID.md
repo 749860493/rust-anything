@@ -11,7 +11,7 @@
 <p align="center">
 <a href="https://crates.io/crates/rust-anything"><img src="https://img.shields.io/crates/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=crates.io" alt="Versi crates.io"></a>
 <a href="https://www.npmjs.com/package/rust-anything"><img src="https://img.shields.io/npm/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=npm" alt="Versi npm"></a>
-<a href="#aktivitas-proyek"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="Bintang GitHub"></a>
+<a href="https://github.com/erkamyaman/rust-anything/stargazers"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="Bintang GitHub"></a>
 <a href="#lisensi"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat&colorA=111111&colorB=b34a1a" alt="Lisensi MIT"></a>
 </p>
 
@@ -363,12 +363,6 @@ Dilisensikan di bawah [MIT](../LICENSE-MIT). © [Erkam Yaman](https://github.com
 Kecuali Anda menyatakan sebaliknya secara eksplisit, setiap kontribusi yang Anda kirimkan dengan sengaja untuk dimasukkan ke rust-anything dilisensikan di bawah MIT, tanpa syarat atau ketentuan tambahan.
 
 ## Komunitas
-
-### Aktivitas proyek
-
-![Sampel bintang GitHub dan unduhan harian paket npm](assets/activity.svg)
-
-Setiap titik menandai tanggal setiap bintang GitHub keseribu yang masih ada saat sampel diambil. Label grafik menunjukkan nilai tertinggi yang diplot. Batang menghitung unduhan harian paket npm utama. CI dan instalasi berulang juga ikut terhitung. [Data bertanggal](assets/activity.csv) · [Perbarui dengan Python dan GitHub CLI](../scripts/readme-activity.py) menggunakan `python3 scripts/readme-activity.py --refresh`.
 
 ### Ikut terlibat
 

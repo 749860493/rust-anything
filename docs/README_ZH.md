@@ -11,7 +11,7 @@
 <p align="center">
 <a href="https://crates.io/crates/rust-anything"><img src="https://img.shields.io/crates/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=crates.io" alt="crates.io version"></a>
 <a href="https://www.npmjs.com/package/rust-anything"><img src="https://img.shields.io/npm/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=npm" alt="npm version"></a>
-<a href="#项目动态"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="GitHub stars"></a>
+<a href="https://github.com/erkamyaman/rust-anything/stargazers"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="GitHub stars"></a>
 <a href="#许可证"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat&colorA=111111&colorB=b34a1a" alt="MIT license"></a>
 </p>
 
@@ -360,12 +360,6 @@ rust-anything 在你自己的机器上运行。CLI、它的本地 MCP 服务器�
 除非你另有明确声明，否则你主动提交并希望被纳入 rust-anything 的任何贡献，均按 MIT 授权，不附加任何额外条款或条件。
 
 ## 社区
-
-### 项目动态
-
-![抽样的 GitHub star 数和 npm 包每日下载量](assets/activity.svg)
-
-每个点标出抽样时仍然存在的每第一千个 GitHub star 的日期。图上的标签显示绘出的最高值。柱条统计主 npm 包的每日下载量。CI 和重复安装也会计入。[带日期的数据](assets/activity.csv) · 用 `python3 scripts/readme-activity.py --refresh` [通过 Python 和 GitHub CLI 刷新](../scripts/readme-activity.py)。
 
 ### 参与进来
 

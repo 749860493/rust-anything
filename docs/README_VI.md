@@ -11,7 +11,7 @@
 <p align="center">
 <a href="https://crates.io/crates/rust-anything"><img src="https://img.shields.io/crates/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=crates.io" alt="crates.io version"></a>
 <a href="https://www.npmjs.com/package/rust-anything"><img src="https://img.shields.io/npm/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=npm" alt="npm version"></a>
-<a href="#hoạt-động-của-dự-án"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="GitHub stars"></a>
+<a href="https://github.com/erkamyaman/rust-anything/stargazers"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="GitHub stars"></a>
 <a href="#giấy-phép"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat&colorA=111111&colorB=b34a1a" alt="MIT license"></a>
 </p>
 
@@ -360,12 +360,6 @@ Cấp phép theo [MIT](../LICENSE-MIT). © [Erkam Yaman](https://github.com/erka
 Trừ khi bạn nêu rõ khác đi, mọi đóng góp bạn chủ động gửi để đưa vào rust-anything đều được cấp phép theo MIT, không kèm điều khoản hay điều kiện bổ sung nào.
 
 ## Cộng đồng
-
-### Hoạt động của dự án
-
-![Số star GitHub được lấy mẫu và lượt tải package npm mỗi ngày](assets/activity.svg)
-
-Mỗi chấm đánh dấu ngày của mỗi star GitHub thứ một nghìn vẫn còn tại thời điểm lấy mẫu. Nhãn trên biểu đồ cho thấy các giá trị cao nhất được vẽ. Các cột đếm lượt tải mỗi ngày của package npm chính. CI và các lần cài lặp lại cũng được tính. [Dữ liệu theo ngày](assets/activity.csv) · [Làm mới bằng Python và GitHub CLI](../scripts/readme-activity.py) với `python3 scripts/readme-activity.py --refresh`.
 
 ### Tham gia
 

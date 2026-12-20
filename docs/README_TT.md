@@ -11,7 +11,7 @@
 <p align="center">
 <a href="https://crates.io/crates/rust-anything"><img src="https://img.shields.io/crates/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=crates.io" alt="crates.io version"></a>
 <a href="https://www.npmjs.com/package/rust-anything"><img src="https://img.shields.io/npm/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=npm" alt="npm version"></a>
-<a href="#проект-активлыгы"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="GitHub stars"></a>
+<a href="https://github.com/erkamyaman/rust-anything/stargazers"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="GitHub stars"></a>
 <a href="#лицензия"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat&colorA=111111&colorB=b34a1a" alt="MIT license"></a>
 </p>
 
@@ -360,12 +360,6 @@ rust-anything сезнең машинада эшли. CLI, аның җирле M
 Сез башкача ачык әйтмәсәгез, rust-anything'ка кертү өчен сез белә торып җибәргән һәр өлеш өстәмә шартларсыз MIT лицензиясе буенча бирелә.
 
 ## Җәмгыять
-
-### Проект активлыгы
-
-![Сайлап алынган GitHub йолдызлары һәм npm пакетының көндәлек йөкләүләре](assets/activity.svg)
-
-Һәр нокта сайлап алу вакытында әле булган һәр меңенче GitHub йолдызының датасын билгели. График язулары сызылган иң югары кыйммәтләрне күрсәтә. Баганалар төп npm пакетының көндәлек йөкләүләрен саный. CI һәм кабат урнаштырулар да санала. [Даталы мәгълүматлар](assets/activity.csv) · `python3 scripts/readme-activity.py --refresh` белән [Python һәм GitHub CLI ярдәмендә яңартыгыз](../scripts/readme-activity.py).
 
 ### Катнашыгыз
 
