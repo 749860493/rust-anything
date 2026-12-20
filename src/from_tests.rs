@@ -1134,6 +1134,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	rustAnythingCapUnicode "unicode"
 )
 
 var (
@@ -1225,7 +1226,7 @@ func rustAnythingCaptureCall(name string, ptrs ...any) {
 	defer func() { _ = recover() }()
 	args := make([]any, len(ptrs))
 	for i, p := range ptrs {
-		args[i] = rustAnythingCapEncode(reflect.ValueOf(p).Elem().Interface())
+		args[i] = rustAnythingCapEncodeWithNilMaps(reflect.ValueOf(p).Elem().Interface(), false)
 	}
 	text, err := json.Marshal(args)
 	if err != nil {
@@ -1608,6 +1609,17 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    #[test]
+    fn go_hook_imports_shared_helper_dependencies() {
+        let hook = go_hook("example", "[]");
+        assert!(
+            hook.contains("\n\trustAnythingCapUnicode \"unicode\"\n"),
+            "{hook}"
+        );
+        assert!(hook.contains("rustAnythingCapUnicode.IsLetter"), "{hook}");
+        assert!(!hook.contains("\n\t\"unicode\"\n"), "{hook}");
     }
 
     fn unit(name: &str, source: &str) -> (PathBuf, Manifest) {
