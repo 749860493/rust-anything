@@ -220,6 +220,7 @@ pub(crate) fn joined(params: &[Param], case: &Value, language: Lang) -> Option<V
     };
     if language != Lang::Python
         || args.len() > params.len()
+        || params[..args.len()].iter().any(|p| p.keyword_only)
         || params
             .iter()
             .any(|p| p.positional_only == Some(true) && kwargs.contains_key(&p.name))
@@ -388,6 +389,14 @@ mod tests {
         }
         let named = json!({ "args": ["x"], "kwargs": { "nope": 1 } });
         assert_eq!(joined(&params, &named, Lang::Python), None);
+        // `def f(a, *, b=1, c=2)`: Python refuses `f(0, 5, c=7)`, since `b` is keyword-only.
+        let keyword_only = [
+            param("a", false, false),
+            param("b", true, true),
+            param("c", true, true),
+        ];
+        let reaching = json!({ "args": [0, 5], "kwargs": { "c": 7 } });
+        assert_eq!(joined(&keyword_only, &reaching, Lang::Python), None);
         // `def f(a, /)`: Python refuses `f(a=7)`, so that is no base; `f(7)` is.
         let only = [Param {
             positional_only: Some(true),
