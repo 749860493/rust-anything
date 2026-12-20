@@ -619,7 +619,7 @@ impl Normalizers {
         pairs
     }
 
-    fn canonical(&self, text: &str) -> String {
+    pub(crate) fn canonical(&self, text: &str) -> String {
         if self.key_order {
             sort_json_text(text)
         } else {
@@ -960,9 +960,16 @@ fn run_in(
             let after = crate::dumped::hold(&work, dumped);
             let (mut text, dump) = sinks.take_parts(&work, repo);
             let dump = dump.unwrap_or_default();
-            dump_probes =
-                crate::dumped::probe(&work, repo, &sinks, &files, &before, &after, &dump)?;
             text.push_str("db\n");
+            dump_probes = crate::dumped::probe(
+                &work,
+                repo,
+                &sinks,
+                &files,
+                (&before, &after),
+                &dump,
+                |earlier| redact(format!("{text}{earlier}").into_bytes()),
+            )?;
             text.push_str(&dump);
             Some(redact(text.into_bytes()))
         }
@@ -3645,13 +3652,27 @@ fn record_locked(opts: &RecordOptions, repo: &Path) -> Result<RecordOutcome> {
                 .map(|field| format!("{name} ({field})")),
         );
         settled.push((name, case, rec));
-        probes.push((name.as_str(), one.dump_probes));
+        probes.push(one.dump_probes);
     }
-    let probes: Vec<_> = probes
+    let seen: Vec<_> = settled
         .iter()
-        .map(|(name, found)| (*name, found.as_slice()))
+        .zip(&probes)
+        .map(|((name, _, rec), probes)| {
+            let noise = rec
+                .noise
+                .iter()
+                .find(|(field, _)| field == crate::effects::EXT)
+                .map(|(_, kind)| *kind);
+            crate::dumped::Seen {
+                name: name.as_str(),
+                probes,
+                effects: rec.effects.as_deref().unwrap_or_default(),
+                unordered: noise == Some(NoiseKind::Order),
+                wild: matches!(noise, Some(NoiseKind::Values | NoiseKind::Lines)),
+            }
+        })
         .collect();
-    outcome.dumped = crate::dumped::judge(effects, &probes)?;
+    outcome.dumped = crate::dumped::judge(effects, &norm, &seen)?;
     ensure!(
         literal.is_empty(),
         "the original prints `[..]` or a `...` line itself in {}, and its two runs also differ there: the recording would read that text as a wildcard. Make the runs agree (`--normalize name=regex` for the part that changes) and record again",
@@ -5100,6 +5121,10 @@ fn check(
         );
     }
     let mut paired: BTreeSet<PathBuf> = BTreeSet::new();
+    let dump_recorded = spec
+        .texts
+        .get(crate::effects::EXT)
+        .is_some_and(|text| crate::effects::has_dump(text));
     if let Some(out_dir) = &spec.out_dir {
         let recorded = read_files(out_dir);
         let pairs = norm.pair_files(recorded.keys(), run.files.keys());
@@ -5114,7 +5139,7 @@ fn check(
                     Problem::new(field, "not written\n")
                         .at(crate::mismatch::At::new("not written")),
                 ),
-                Some(_) if norm.dumped(&path) => {}
+                Some(_) if dump_recorded && norm.dumped(&path) => {}
                 Some(actual) => {
                     let unordered = norm.unordered(&spec.name, &field);
                     let width = norm.float_file(&path);

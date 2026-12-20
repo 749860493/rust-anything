@@ -818,10 +818,11 @@ checks for each of these.
   an answer in recorded order is not the recorded one, the check fails and its first line says that
   the original changed, not the port; `rust-anything drift` shows the cases
   ([Keep up with the original](#keep-up-with-the-original)). An answer that also differs from one
-  run to the next is called unstable instead. A slow original gets 20 seconds for this. Past them
+  run to the next is called unstable instead. A slow original gets 20 seconds for
+  this, and more only to confirm an answer that was different. Past them
   the verdict reads `asked again 50 of 1144 recorded inputs`, and the rest is listed as not known.
-  When `behavior` fails, the recorded inputs are asked again too, so a changed original is named
-  there as well. Each TS/JS and Python class
+  When `behavior` fails, or known failures keep new inputs from being tried, the recorded inputs are
+  asked again too, so a changed original is named there as well. Each TS/JS and Python class
   is also explored again with argument values drawn from the seed, and its runs the recording does
   not hold go through both sides ([Every state of a class](#every-state-of-a-class)). Only arguments typed as
   strings, numbers, booleans and lists of those are changed; structured values, lists of them,

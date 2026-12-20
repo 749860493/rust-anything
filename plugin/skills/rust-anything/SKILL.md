@@ -361,8 +361,11 @@ whose original result is an int beyond `i64`, or whose int argument the port ref
 `OverflowError`, so `record`'s wide inputs and `gate`'s held-out draws do not keep failing on it.
 If `gate` says "the original changed since it was recorded", do not change the port to make it pass.
 Run `rust-anything drift <crate>`: it lists each input with its old and new answer and says which one
-the port gives. Show the user the list and ask whether the port should follow. If yes, `record`,
-`diff`, port the difference, `gate`. If not, the package, runtime or file that changed has to go back.
+the port gives. Show the user the list and ask whether the port should follow. If yes, record
+again with the same inputs (`record --again <crate>` repeats the saved flags and `--inputs` file; if
+`fuzz --keep` added cases, run `record` with those flags and a file that holds them too, or they are
+lost), `diff`, port the difference, `gate`. If not,
+the package, runtime or file that changed has to go back.
 `unstable` means the original varies by itself: record with `--pin-clock`, or find the cause.
 If `gate` says the recording is stale, the original's files changed: record again before porting further. After pulling upstream
 changes, run `rust-anything map` (the `map` tool): every port marked changed needs `record`, then

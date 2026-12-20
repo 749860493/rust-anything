@@ -3385,7 +3385,7 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
                 let wording = crate::mismatch::wording_cases(&d.groups);
                 if d.failed > 0 {
                     original =
-                        original_after_mismatch(crate_dir, &manifest, opts, node_args, &mut notes);
+                        ask_original_again(crate_dir, &manifest, opts, node_args, &mut notes);
                 }
                 let changed = original.as_ref().and_then(OriginalNow::changed_line);
                 checks.push(
@@ -3481,7 +3481,12 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
                     && d.missing.is_empty()
                     && d.batches.iter().all(crate::batch_check::BatchDiff::ok);
                 if clean && known.known_failing > 0 {
-                    checks.push(held_out_known_failures_check(&known, opts));
+                    emit(crate_dir, &checks, &mut sent);
+                    checks.push(timed(|| {
+                        original =
+                            ask_original_again(crate_dir, &manifest, opts, node_args, &mut notes);
+                        held_out_known_failures_check(crate_dir, &known, opts, original.as_ref())
+                    }));
                 } else if clean {
                     // The held-out check takes a while: show what is known first.
                     emit(crate_dir, &checks, &mut sent);
@@ -3551,7 +3556,7 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
     })
 }
 
-fn original_after_mismatch(
+fn ask_original_again(
     crate_dir: &Path,
     manifest: &Manifest,
     opts: &GateOptions,
@@ -3576,7 +3581,7 @@ fn original_after_mismatch(
     let why = match asked {
         Ok(asked) => match &asked.recheck {
             Some(recheck) => return Some(OriginalNow::of(recheck)),
-            None => "it was too slow (`rust-anything drift` has no time limit)".to_string(),
+            None => why_not_asked(&asked).to_string(),
         },
         Err(e) => last_lines(&format!("{e:#}"), 1),
     };
@@ -3585,6 +3590,14 @@ fn original_after_mismatch(
          known: {why}"
     ));
     None
+}
+
+fn why_not_asked(asked: &crate::fuzz::AskedAgain) -> &'static str {
+    if asked.asked.is_empty() {
+        "none of them is of a function this crate ports"
+    } else {
+        "it was too slow (`rust-anything drift` has no time limit)"
+    }
 }
 
 fn replay_claim(d: &harness::DiffOutcome) -> Claim {
@@ -3676,14 +3689,16 @@ fn gate_replay(opts: &DiffOptions) -> Result<GateReplay> {
 
 /// A known failing case prevents held-out inputs from running until the list is empty.
 fn held_out_known_failures_check(
+    crate_dir: &Path,
     known: &crate::known_failures::Progress,
     opts: &GateOptions,
+    original: Option<&OriginalNow>,
 ) -> Check {
     let listed = crate::report::count(known.known_failing, "listed case");
     let s = if known.known_failing == 1 { "s" } else { "" };
     let file = crate::known_failures::FILE;
     let reason = "known failures are listed";
-    let check = match opts.held_out_seed {
+    let mut check = match opts.held_out_seed {
         Some(seed) => Check::new(
             "held-out",
             false,
@@ -3704,12 +3719,39 @@ fn held_out_known_failures_check(
             ),
         ),
     };
-    check.with_claim(Claim::not_run(
-        "held-out",
-        Against::Original,
-        "new inputs",
-        reason,
-    ))
+    let mut varied = Vec::new();
+    if let Some(now) = original {
+        let asked = crate::fuzz::HeldOutOutcome {
+            recorded: now.recorded,
+            asked_again: now.asked,
+            changed: now.changed,
+            varies: now.unstable,
+            ..Default::default()
+        };
+        varied = crate::fuzz::original_problems(&asked);
+        if !varied.is_empty() {
+            let detail = format!("{}\n{}", crate::fuzz::problem_text(&varied), check.detail);
+            check = Check::new("held-out", false, detail)
+                .with_fix(Some(crate::fuzz::problem_fix(&asked, crate_dir)));
+        } else if let Some(line) = now.asked_line() {
+            check.detail = format!("{}; {line}", check.detail);
+        }
+    }
+    check
+        .with_claim(Claim::not_run(
+            "held-out",
+            Against::Original,
+            "new inputs",
+            reason,
+        ))
+        .with_claims(varied.into_iter().map(|p| {
+            Claim::not_run(
+                "held-out-not-compared",
+                Against::Original,
+                p.scope,
+                p.reason,
+            )
+        }))
 }
 
 /// Inputs the recording does not hold: fresh ones from a seed taken from the clock (not saved)
@@ -9991,20 +10033,23 @@ mod known_failures_tests {
             held_out_seed: Some(12345),
             ..GateOptions::default()
         };
-        let check = held_out_known_failures_check(&known, &opts);
+        let held_out = |known: &Progress, opts: &GateOptions, original: Option<&OriginalNow>| {
+            held_out_known_failures_check(Path::new("a-rs"), known, opts, original)
+        };
+        let check = held_out(&known, &opts, None);
         assert!(!check.passed, "{check:?}");
         assert_eq!(check.name, "held-out");
         assert!(check.detail.contains("--held-out-seed 12345"), "{check:?}");
         assert!(!check.detail.contains("skipped"), "{check:?}");
 
-        let no_seed = held_out_known_failures_check(&known, &GateOptions::default());
+        let no_seed = held_out(&known, &GateOptions::default(), None);
         assert!(no_seed.passed, "{no_seed:?}");
         assert!(no_seed.detail.contains("skipped"), "{no_seed:?}");
         let one = Progress {
             known_failing: 1,
             ..progress(1, vec![])
         };
-        let one = held_out_known_failures_check(&one, &GateOptions::default());
+        let one = held_out(&one, &GateOptions::default(), None);
         assert!(
             one.detail
                 .contains("1 listed case in known-failures.txt still fails,")
@@ -10020,6 +10065,43 @@ mod known_failures_tests {
                 "{detail:?}"
             );
         }
+
+        let now = |changed, unstable| OriginalNow {
+            recorded: 9,
+            asked: 9,
+            changed,
+            unstable,
+        };
+        let same = held_out(&known, &GateOptions::default(), Some(&now(0, 0)));
+        assert!(
+            same.passed
+                && same
+                    .detail
+                    .contains("recorded answer to all 9 recorded inputs"),
+            "{same:?}"
+        );
+        for (changed, unstable, said) in [
+            (1, 0, "the original changed since it was recorded"),
+            (0, 1, "the original is unstable"),
+        ] {
+            let moved = now(changed, unstable);
+            let check = held_out(&known, &GateOptions::default(), Some(&moved));
+            assert!(
+                !check.passed && check.detail.starts_with(said) && check.fix.is_some(),
+                "{check:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_recording_with_nothing_to_ask_is_not_called_slow() {
+        let asked = crate::fuzz::AskedAgain {
+            cases: 1,
+            asked: Vec::new(),
+            recheck: None,
+            port: None,
+        };
+        assert!(!why_not_asked(&asked).contains("slow"));
     }
 
     #[test]

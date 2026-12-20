@@ -4,6 +4,8 @@
 
 - `app record --http` and replay refuse a server response whose `Transfer-Encoding` is anything but `chunked`. Before this, a value that only contained the word, such as `notchunked`, was read as chunked (#2761).
 - **Python, may fail a port that passed:** `record` now tries three integers outside the signed 64-bit range for each `int` parameter, so a port that takes `i64` fails `diff` and `gate` after the next `record`. Use a wider type, or accept it for a function with one `int-beyond-i64` line in `known-diffs.jsonl`, which now also covers arguments the port refuses with an `OverflowError` (#2754).
+- `map` and `confidence`: a unit the app already holds (`app lift`) is listed while its gate fails, and its static gate is not counted as a match with the original. A looser `diff` no longer replaces the result of the default one.
+- `confidence` no longer offers a ready `record` command when `fuzz --keep` added cases that the command would drop, and no longer suggests `--pin-clock` for a Python original that makes its own `random.Random()`.
 - `gate --history` reports a `progress.jsonl` it cannot read as an error. It used to say there were no runs (#2720).
 - Go: structs and fixed-size arrays that hold `NaN`, infinities or `-0` cross the bridge. A struct with such a field and no map used to fail to encode (#2748).
 - TypeScript: a field that two parts of an intersection type both declare is one field, required when either part requires it (#2749).
