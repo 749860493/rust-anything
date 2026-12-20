@@ -8,7 +8,7 @@ description: Port a Python package or module to Rust through PyO3, with typed ex
 | | |
 | --- | --- |
 | Unit | a package or a module |
-| Bridge | PyO3 (abi3), direct conversion, typed exceptions |
+| Bridge | [PyO3](https://pyo3.rs/) (abi3), direct conversion, typed exceptions |
 | Recorded and replayed by | Python, importing the original |
 | Needs | Python 3.9+ |
 | Status | Verified on `colorsys.py` from CPython 3.13: 2,400/2,400, gate passes |
