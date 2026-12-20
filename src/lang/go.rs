@@ -123,10 +123,32 @@ const GOOS: &[&str] = &[
     "zos",
 ];
 
-/// GOARCH values a file name can name.
+/// Go's internal/syslist.KnownArch includes historical targets for file name matching.
 const GOARCH: &[&str] = &[
-    "386", "amd64", "arm", "arm64", "loong64", "mips", "mips64", "mips64le", "mipsle", "ppc64",
-    "ppc64le", "riscv64", "s390x", "wasm",
+    "386",
+    "amd64",
+    "amd64p32",
+    "arm",
+    "armbe",
+    "arm64",
+    "arm64be",
+    "loong64",
+    "mips",
+    "mipsle",
+    "mips64",
+    "mips64le",
+    "mips64p32",
+    "mips64p32le",
+    "ppc",
+    "ppc64",
+    "ppc64le",
+    "riscv",
+    "riscv64",
+    "s390",
+    "s390x",
+    "sparc",
+    "sparc64",
+    "wasm",
 ];
 
 /// Query the standard library's build context once. ToolTags includes the
@@ -410,7 +432,7 @@ fn legacy_build_holds(lines: &[&str], tag_on: fn(&str) -> bool) -> bool {
     })
 }
 
-/// Whether a file name's `_GOOS`, `_GOARCH` or `_GOOS_GOARCH` suffix names this host.
+/// Go checks recognized `_GOOS`, `_GOARCH` and `_GOOS_GOARCH` suffixes against the active build tags.
 fn file_suffix_holds(name: &str) -> bool {
     // The go tool cuts the name at its first dot, so `api_linux.pb.go` is built on Linux only.
     let stem = name.split('.').next().unwrap_or(name);
@@ -419,16 +441,13 @@ fn file_suffix_holds(name: &str) -> bool {
     if parts.len() >= 3 {
         let n = parts.len();
         if GOOS.contains(&parts[n - 2]) && GOARCH.contains(&parts[n - 1]) {
-            return target().matches_os(parts[n - 2]) && parts[n - 1] == target().arch;
+            return tag_on(parts[n - 2]) && tag_on(parts[n - 1]);
         }
     }
     if parts.len() >= 2 {
         let last = parts[parts.len() - 1];
-        if GOOS.contains(&last) {
-            return target().matches_os(last);
-        }
-        if GOARCH.contains(&last) {
-            return last == target().arch;
+        if GOOS.contains(&last) || GOARCH.contains(&last) {
+            return tag_on(last);
         }
     }
     true
@@ -5369,6 +5388,66 @@ require ()\n";
     }
 
     #[test]
+    fn file_suffixes_recognize_historical_go_architectures() {
+        let _target = target_scope_with(|| {
+            Some(BuildTarget {
+                os: "linux".into(),
+                arch: "amd64".into(),
+                ..BuildTarget::fallback()
+            })
+        });
+        for arch in [
+            "amd64p32",
+            "armbe",
+            "arm64be",
+            "mips64p32",
+            "mips64p32le",
+            "ppc",
+            "riscv",
+            "s390",
+            "sparc",
+            "sparc64",
+        ] {
+            assert!(!file_suffix_holds(&format!("api_{arch}.go")), "{arch}");
+            assert!(
+                !file_suffix_holds(&format!("api_linux_{arch}_test.go")),
+                "{arch}"
+            );
+        }
+        assert!(file_suffix_holds("sparc64.go"));
+        assert!(file_suffix_holds("api_custom.go"));
+    }
+
+    #[test]
+    fn file_suffixes_use_the_same_build_tags_as_go_build_lines() {
+        let _target = target_scope_with(|| {
+            Some(BuildTarget {
+                os: "linux".into(),
+                arch: "amd64".into(),
+                build_tags: HashSet::from(["windows".into()]),
+                ..BuildTarget::fallback()
+            })
+        });
+        assert!(file_suffix_holds("api_windows.go"));
+        assert!(!file_suffix_holds("api_windows_arm64.go"));
+        {
+            let _tags = workload_tags(&[
+                "go".into(),
+                "test".into(),
+                "-tags=arm64,darwin,sparc64".into(),
+            ]);
+            assert!(file_suffix_holds("api_sparc64.go"));
+            assert!(file_suffix_holds("api_arm64.go"));
+            assert!(file_suffix_holds("api_darwin_arm64_test.go"));
+            assert!(file_suffix_holds("api_linux_arm64.pb.go"));
+            assert!(!file_suffix_holds("api_windows_arm64.go"));
+            assert!(!file_suffix_holds("api_darwin_386.go"));
+        }
+        assert!(file_suffix_holds("api_windows.go"));
+        assert!(!file_suffix_holds("api_arm64.go"));
+    }
+
+    #[test]
     fn explicit_build_tags_are_scoped_to_the_workload() {
         let source = "//go:build rare_custom_mode && café\n\npackage demo";
         assert!(!host_applies("api.go", source));
@@ -5391,6 +5470,7 @@ require ()\n";
 
     #[test]
     fn build_constraints_follow_the_host() {
+        let _tags = workload_tags(&["go".into(), "test".into(), "-tags=".into()]);
         let base = "package demo\n";
         assert!(host_applies("a.go", base));
         // A file-name suffix the host does not match is out, and a plain word is not a suffix.
@@ -5456,6 +5536,7 @@ require ()\n";
 
     #[test]
     fn a_goos_suffix_before_a_second_extension_still_constrains_the_file() {
+        let _tags = workload_tags(&["go".into(), "test".into(), "-tags=".into()]);
         let base = "package demo\n";
         for os in ["windows", "linux", "darwin"] {
             assert_eq!(
