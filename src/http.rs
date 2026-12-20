@@ -560,9 +560,10 @@ fn read_chunked(
         let line_end = chunk_line_end(stream, &mut buf, deadline)?;
         let size_text = String::from_utf8_lossy(&buf[..line_end]).into_owned();
         let raw_size = match size_text.split_once(';') {
-            Some((digits, _)) => digits.trim_end_matches([' ', '\t']),
+            Some((digits, _)) => digits,
             None => size_text.as_str(),
-        };
+        }
+        .trim_end_matches([' ', '\t']);
         ensure!(
             !raw_size.is_empty() && raw_size.bytes().all(|b| b.is_ascii_hexdigit()),
             "bad chunk size `{size_text}`"
@@ -1938,6 +1939,7 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
     let mut headers = BTreeMap::new();
     let mut data: Vec<Vec<u8>> = Vec::new();
     let mut form_parts: Vec<FormPart> = Vec::new();
+    let mut json = false;
     let mut url: Option<String> = None;
     let mut i = 0;
     let repo_canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
@@ -1991,15 +1993,7 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
                     d.into_bytes()
                 };
                 data.push(bytes);
-                if !headers
-                    .keys()
-                    .any(|k| k.eq_ignore_ascii_case("content-type"))
-                {
-                    headers.insert("Content-Type".to_string(), "application/json".to_string());
-                }
-                if !headers.keys().any(|k| k.eq_ignore_ascii_case("accept")) {
-                    headers.insert("Accept".to_string(), "application/json".to_string());
-                }
+                json = true;
             }
             "-F" | "--form" => {
                 let spec = next()?;
@@ -2052,6 +2046,13 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
     }
     if !data.is_empty() && !form_parts.is_empty() {
         return None;
+    }
+    if json {
+        for name in ["Content-Type", "Accept"] {
+            if !headers.keys().any(|k| k.eq_ignore_ascii_case(name)) {
+                headers.insert(name.to_string(), "application/json".to_string());
+            }
+        }
     }
     let url = url?;
     let (scheme, rest) = url.split_once("://").unwrap_or(("http", &url));
@@ -5311,6 +5312,21 @@ binary = true
             req.headers.get("accept").map(String::as_str),
             Some("text/plain")
         );
+        let after = parse_curl(
+            "curl --json '{\"a\":1}' -H 'content-type: text/plain' http://127.0.0.1:8080/items",
+            here,
+            here,
+        )
+        .unwrap();
+        assert_eq!(
+            after.headers.get("content-type").map(String::as_str),
+            Some("text/plain")
+        );
+        assert_eq!(after.headers.get("Content-Type"), None);
+        assert_eq!(
+            after.headers.get("Accept").map(String::as_str),
+            Some("application/json")
+        );
         let default_req = parse_curl(
             "curl --json '{\"a\":1}' http://127.0.0.1:8080/items",
             here,
@@ -5332,7 +5348,7 @@ binary = true
         for bad in [
             b"+5\r\nhello\r\n0\r\n\r\n".as_slice(),
             b" 5\r\nhello\r\n0\r\n\r\n".as_slice(),
-            b"5 \r\nhello\r\n0\r\n\r\n".as_slice(),
+            b"0x5\r\nhello\r\n0\r\n\r\n".as_slice(),
         ] {
             let mut empty: &[u8] = &[];
             assert!(
@@ -5341,9 +5357,13 @@ binary = true
                 String::from_utf8_lossy(bad)
             );
         }
-        let mut empty: &[u8] = &[];
-        let (body, _) =
-            read_chunked(&mut empty, b"5 ;ext=1\r\nhello\r\n0\r\n\r\n".to_vec(), None).unwrap();
-        assert_eq!(body, b"hello");
+        for padded in [
+            b"5 ;ext=1\r\nhello\r\n0\r\n\r\n".as_slice(),
+            b"5  \r\nhello\r\n0 \r\n\r\n".as_slice(),
+        ] {
+            let mut empty: &[u8] = &[];
+            let (body, _) = read_chunked(&mut empty, padded.to_vec(), None).unwrap();
+            assert_eq!(body, b"hello");
+        }
     }
 }
