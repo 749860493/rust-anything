@@ -5179,7 +5179,9 @@ pub(crate) fn record_cases(
                 let i = i - skip;
                 let idx = start + i;
                 let lines = own.lines().filter(|l| !l.is_empty()).count();
-                let skipped = invalid.keys().filter(|k| **k < i).count();
+                // A driver that marks an input `too-large` ends right after, so the input it
+                // stopped on can be one it marked.
+                let skipped = invalid.keys().filter(|k| **k <= i).count();
                 let failure = stderr_tail();
                 if i == 0
                     && lines == 0
@@ -5198,7 +5200,9 @@ pub(crate) fn record_cases(
                     dropped.push(dropped_case(ENDED, &cases[idx]));
                     replay.extend(ran(i));
                 }
-                last_failure = Some((status.to_string(), failure));
+                if !invalid.contains_key(&i) {
+                    last_failure = Some((status.to_string(), failure));
+                }
                 start = idx + 1;
             }
             (Some(status), None) => {
