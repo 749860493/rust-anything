@@ -2500,7 +2500,17 @@ fn python_aliases(root: Node<'_>, source: &str) -> Vec<super::TypeAlias> {
             generic: false,
         })
         .collect();
-    for statement in named_children(root) {
+    // An alias inside a module-level block (`if TYPE_CHECKING:`, `try:`) names its type too; a
+    // name bound in two branches is left out with the other names bound more than once, below.
+    let mut statements = Vec::new();
+    syntax::walk(root, |node| {
+        if matches!(node.kind(), "type_alias_statement" | "expression_statement")
+            && at_module_level(node, root)
+        {
+            statements.push(node);
+        }
+    });
+    for statement in statements {
         if statement.kind() == "type_alias_statement" {
             let (Some(left), Some(right)) = (
                 statement.child_by_field_name("left"),
@@ -5697,6 +5707,39 @@ def local(x: Local) -> Local:
             "from typing import TypeAlias\nA: TypeAlias = list[int]\nif flag:\n    from x import *\ndef f(x: A) -> A: pass\n",
         );
         assert_eq!(star[0].params[0].ts_type, "A");
+    }
+
+    #[test]
+    fn aliases_inside_module_level_blocks_are_read() {
+        let src = r#"from typing import TypeAlias
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    Guarded: TypeAlias = list[int]
+    type Stated = list[int]
+try:
+    Tried: TypeAlias = list[int]
+except ImportError:
+    pass
+if flag:
+    Both: TypeAlias = list[int]
+else:
+    Both: TypeAlias = list[str]
+Shared = dict
+def f(a: Guarded, b: Stated, c: Tried, d: Both) -> Guarded: pass
+class C:
+    def m(self, a: Guarded) -> Guarded: pass
+def inner() -> None:
+    Shared: TypeAlias = list[int]
+def g(a: Shared) -> None: pass
+"#;
+        let (fns, classes) = exports("guarded.py", src);
+        let types: Vec<&str> = fns[0].params.iter().map(|p| p.ts_type.as_str()).collect();
+        assert_eq!(types, ["int[]", "int[]", "int[]", "Both"]);
+        assert_eq!(fns[0].returns, "int[]");
+        assert_eq!(classes[0].methods[0].params[0].ts_type, "int[]");
+        // An alias inside a function is not the module's, even when the module binds the name once.
+        let g = fns.iter().find(|f| f.name == "g").unwrap();
+        assert_eq!(g.params[0].ts_type, "Shared");
     }
 
     #[test]
