@@ -169,7 +169,7 @@ export const en = {
       },
       {
         title: 'Verify',
-        text: '`diff` replays every recorded case against the Rust and shows where they differ. `gate` adds new inputs and code checks. `enable` refuses a port that differs on a recorded case or failed its last gate on the answers, unless you force it.',
+        text: '`diff` replays every recorded case against the Rust and shows where they differ. `gate` adds code checks and, for supported ports, new inputs. `enable` refuses a port that differs on a recorded case or failed its last gate on the answers, unless you force it. Differences you accepted do not count, and `--only` or `--partial` can still switch on the functions that match.',
       },
       {
         title: 'Lift',

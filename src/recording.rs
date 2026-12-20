@@ -1251,6 +1251,20 @@ pub fn saved_invocation(crate_dir: &Path) -> Result<Invocation> {
     })
 }
 
+pub(crate) fn recorded_module(crate_dir: &Path) -> Option<std::path::PathBuf> {
+    let saved = saved_invocation(crate_dir).ok()?;
+    let mut args = saved.args.iter();
+    let joined = args.find_map(|arg| match arg.strip_prefix("--module")? {
+        "" => Some(None),
+        rest => rest.strip_prefix('=').map(Some),
+    })?;
+    let module = match joined {
+        Some(module) => module,
+        None => args.next()?,
+    };
+    Some(saved.cwd.join(module))
+}
+
 fn holds_supplied(crate_dir: &Path) -> bool {
     #[derive(serde::Deserialize)]
     struct Row {
@@ -1267,7 +1281,32 @@ fn holds_supplied(crate_dir: &Path) -> bool {
         })
 }
 
+fn holds_appended(crate_dir: &Path) -> bool {
+    let lines = |file: &str| std::fs::read_to_string(crate_dir.join(file)).unwrap_or_default();
+    serde_json::from_str::<Value>(&lines(RECORDED_FROM))
+        .ok()
+        .and_then(|saved| saved["cases"].as_u64())
+        .is_some_and(|n| lines(crate::harness::CASES).lines().count() as u64 > n)
+}
+
+pub(crate) fn record_again_advice(crate_dir: &Path, flag: Option<&str>) -> String {
+    match record_again(crate_dir, flag) {
+        Some(argv) => {
+            let command: Vec<String> = argv.iter().map(|a| crate::app::cli_arg(a)).collect();
+            format!("run {}", crate::app::code_span(&command.join(" ")))
+        }
+        None => format!(
+            "run `record{}` with every input a person or `fuzz` added (recording without them \
+             loses those cases)",
+            flag.map(|f| format!(" {f}")).unwrap_or_default()
+        ),
+    }
+}
+
 pub(crate) fn record_again(crate_dir: &Path, flag: Option<&str>) -> Option<Vec<String>> {
+    if holds_appended(crate_dir) {
+        return None;
+    }
     let dir = crate_dir.to_string_lossy().into_owned();
     let start = ["rust-anything".to_string(), "record".to_string()].into_iter();
     let Ok(saved) = saved_invocation(crate_dir) else {
@@ -4990,6 +5029,20 @@ mod verify_tests {
         assert_eq!(
             record_again(&dir, None).unwrap(),
             ["rust-anything", "record", "--again", &shown]
+        );
+        assert!(record_again_advice(&dir, None).starts_with("run `rust-anything record --again "));
+
+        let cases = dir.join(crate::harness::CASES);
+        let mut text = std::fs::read_to_string(&cases).unwrap();
+        text.push_str("{\"fn\":\"f\",\"args\":[9],\"ok\":9}\n");
+        std::fs::write(&cases, text).unwrap();
+        for flag in [None, Some("--messages")] {
+            assert_eq!(record_again(&dir, flag), None, "{flag:?}");
+        }
+        let said = record_again_advice(&dir, Some("--pin-clock"));
+        assert!(
+            said.starts_with("run `record --pin-clock` with every input"),
+            "{said}"
         );
     }
 

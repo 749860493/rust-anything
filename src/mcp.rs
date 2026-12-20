@@ -2542,6 +2542,7 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             )?)?
         }
         "drift" => {
+            let all = opt_bool(args, "all")?.unwrap_or(false);
             let resolve_from = opt_path("resolve_from")?;
             let mut outcome = crate::ask_again::drift(&crate::ask_again::Options {
                 crate_dir: &path("crate")?,
@@ -2549,7 +2550,7 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 node_args: &strings("node_args")?,
                 sandbox: opt_bool(args, "sandbox")?.unwrap_or(false),
             })?;
-            if !opt_bool(args, "all")?.unwrap_or(false) {
+            if !all {
                 outcome.cases.truncate(crate::ask_again::SHOWN);
             }
             serde_json::to_value(outcome)?
@@ -6060,6 +6061,7 @@ mod tests {
                 json!({ "crate": ".", "messages": "true", "test_command": ["nonexistent"] }),
             ),
             ("diff", json!({ "crate": ".", "ignore_key_order": "false" })),
+            ("drift", json!({ "crate": "nonexistent", "all": "true" })),
             ("package", json!({ "crate": ".", "dry_run": "true" })),
             ("enable", json!({ "crate": ".", "partial": "true" })),
             ("enable", json!({ "crate": ".", "force": 1 })),
