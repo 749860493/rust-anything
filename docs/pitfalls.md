@@ -126,6 +126,14 @@ also reads a singleton, a static field, the clock or the default locale keeps th
 which callers do inherit. A project class named `BigDecimal` is still a class. A seam also needs a
 name of its own in the package: `bridge` names exports by bare method name.
 
+**A Python alias under `if TYPE_CHECKING:` was not read.** `python_aliases` read the module's
+top-level statements, while its import and `TypeVar` readers took any module-level node, so
+`humanize`'s `NumberOrString`, declared in that block, left `ordinal`'s argument untyped: 79 of 140
+recorded calls passed `None`. Aliases are now read wherever a module-level statement can be
+(#2756). The rule that a name bound twice is no alias kept a function-local alias out on its own,
+so a mutant of the module-level check survived until a test bound the same name once at module
+level; when two rules hold one property, test the case only one of them covers.
+
 **A bridge found no functions in a module that exports a list.** `export { a, b as c }` was not
 read. `ts/exports.rs` reads export lists; check `bridge` on a unit written that way.
 
