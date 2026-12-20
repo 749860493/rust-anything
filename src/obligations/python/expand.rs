@@ -569,12 +569,10 @@ pub(super) fn expandvars_names(text: &str, windows: bool) -> Vec<String> {
             '%' if windows => {
                 let inner: String = rest.chars().take_while(|c| *c != '%').collect();
                 let closed = rest.chars().nth(inner.chars().count()) == Some('%');
-                if closed && !inner.is_empty() && identifier(&inner) == inner {
+                if closed {
                     step = 2 + inner.chars().count();
-                    Some(inner)
-                } else {
-                    None
                 }
+                (closed && identifier(&inner) == inner).then_some(inner)
             }
             _ => None,
         };
@@ -640,5 +638,7 @@ mod tests {
         );
         assert_eq!(expandvars_names("%USERPROFILE%\\x", true), ["USERPROFILE"]);
         assert_eq!(expandvars_names("%A%B%", true), ["A"]);
+        assert_eq!(expandvars_names("%A%%B%", true), ["A", "B"]);
+        assert_eq!(expandvars_names("%%A%B%", true), ["B"]);
     }
 }
