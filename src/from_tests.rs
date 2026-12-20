@@ -1324,6 +1324,8 @@ _FH = None
 _PID = None
 _SEEN_BYTES = 0
 _CAPPED = False
+_BUSY = threading.local()
+_realpath = os.path.realpath
 
 
 def _close():
@@ -1341,7 +1343,7 @@ def _close():
 atexit.register(_close)
 
 
-_SELF = {os.path.realpath(__file__)} | {os.path.realpath(p) for p in _WANT}
+_SELF = {_realpath(__file__)} | {_realpath(p) for p in _WANT}
 
 
 def _from():
@@ -1358,7 +1360,7 @@ def _from():
             if (
                 path.startswith("<")
                 or "site-packages" in path
-                or os.path.realpath(path) in _SELF
+                or _realpath(path) in _SELF
             ):
                 f = f.f_back
                 continue
@@ -1423,7 +1425,8 @@ def _wrap(name, orig):
     def wrapped(*args, **kwargs):
         # Deduplicated identical calls stay in memory; distinct calls write through the open handle
         # up to `_CAP` bytes, and the reservoir in `record` samples across the run (issue #1071).
-        if sig is not None and not _CAPPED:
+        if sig is not None and not _CAPPED and not getattr(_BUSY, "on", False):
+            _BUSY.on = True
             try:
                 bound = sig.bind(*args, **kwargs)
                 # The case calls the original again, which takes an enum member's value.
@@ -1435,6 +1438,8 @@ def _wrap(name, orig):
                 _record_line(name, key, case)
             except Exception:
                 pass
+            finally:
+                _BUSY.on = False
         return orig(*args, **kwargs)
 
     return wrapped
@@ -1465,7 +1470,7 @@ class _Finder(importlib.abc.MetaPathFinder):
         spec = importlib.machinery.PathFinder.find_spec(fullname, path)
         if spec is None or spec.origin is None or spec.loader is None:
             return None
-        names = _WANT.get(os.path.realpath(spec.origin))
+        names = _WANT.get(_realpath(spec.origin))
         if not names:
             return None
         spec.loader = _Loader(spec.loader, names)
@@ -1476,10 +1481,17 @@ if _OUT and _WANT:
     sys.meta_path.insert(0, _Finder())
     # The finder sees only imports from now on: a unit already loaded, by the hook's own imports
     # or before the hook ran, is wrapped where it is.
+    _loaded = []
     for _module in list(sys.modules.values()):
-        _origin = getattr(_module, "__file__", None)
-        if isinstance(_origin, str):
-            _wrap_module(_module, _WANT.get(os.path.realpath(_origin)) or ())
+        try:
+            _origin = object.__getattribute__(_module, "__dict__").get("__file__")
+            _names = _WANT.get(_realpath(_origin)) if isinstance(_origin, str) else None
+        except Exception:
+            continue
+        if _names:
+            _loaded.append((_module, _names))
+    for _module, _names in _loaded:
+        _wrap_module(_module, _names)
 "#;
 
 #[cfg(test)]
@@ -1620,6 +1632,46 @@ mod tests {
         );
         assert!(hook.contains("rustAnythingCapUnicode.IsLetter"), "{hook}");
         assert!(!hook.contains("\n\t\"unicode\"\n"), "{hook}");
+    }
+
+    #[test]
+    fn the_python_hook_records_a_module_it_uses_itself() {
+        let Some(python) = find_python() else {
+            return;
+        };
+        let dir = crate::app::temp_dir("from-tests-own-module").unwrap();
+        let hook = dir.join("hook.py");
+        std::fs::write(&hook, python_hook()).unwrap();
+        let capture = dir.join("capture.jsonl");
+        let script = "import importlib.util, json, os, sys, types\n\
+            class Lazy(types.ModuleType):\n\
+            \x20   def __getattr__(self, name):\n\
+            \x20       raise RuntimeError(name)\n\
+            sys.modules['lazy_unit'] = Lazy('lazy_unit')\n\
+            want = {os.path.realpath(os.path.__file__): ['realpath', 'relpath', 'basename']}\n\
+            os.environ['RUST_ANYTHING_CAPTURE_FUNCS'] = json.dumps(want)\n\
+            spec = importlib.util.spec_from_file_location('hook', sys.argv[1])\n\
+            m = importlib.util.module_from_spec(spec)\n\
+            spec.loader.exec_module(m)\n\
+            os.path.basename('marker/leaf')\n\
+            cases = [json.loads(l) for l in open(sys.argv[2], encoding='utf-8')]\n\
+            if not any(c['fn'] == 'basename' and c['args'] == ['marker/leaf'] for c in cases):\n\
+            \x20   raise SystemExit(repr(cases))\n";
+        let output = Command::new(python)
+            .arg("-c")
+            .arg(script)
+            .arg(&hook)
+            .arg(&capture)
+            .env("RUST_ANYTHING_CAPTURE", &capture)
+            .env_remove(MAX_BYTES_ENV)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     fn unit(name: &str, source: &str) -> (PathBuf, Manifest) {
