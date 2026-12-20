@@ -1311,6 +1311,7 @@ def record(inputs_path, out_path):
     cases = json.load(open(inputs_path, encoding="utf-8"))
     modules = {}
     progress = os.environ.get("RUST_ANYTHING_PROGRESS")
+    limit = int(os.environ.get("RUST_ANYTHING_CASE_MAX_BYTES") or 0)
     with open(out_path, "w", encoding="utf-8") as out:
         for index, c in enumerate(cases):
             if progress:
@@ -1336,7 +1337,13 @@ def record(inputs_path, out_path):
                 line.update(fx)
             if reach:
                 line["reach"] = reach()
-            out.write(json.dumps(line, ensure_ascii=False) + "\n")
+            text = json.dumps(line, ensure_ascii=False) + "\n"
+            # A line holds at least one byte per character, so a long one is not encoded again.
+            if limit and progress and (len(text) > limit or len(text.encode("utf-8", "surrogatepass")) > limit):
+                with open(progress, "a", encoding="utf-8") as p:
+                    p.write("%d too-large\n" % index)
+                continue
+            out.write(text)
             out.flush()
             if save_coverage:
                 save_coverage()

@@ -1847,7 +1847,7 @@ pub(crate) fn install_android_recording(
     let text = std::fs::read_to_string(written)?;
     let generated = cases.len();
     let (_, reached, invalid) = progress.map_or_else(
-        || (None, generated, std::collections::BTreeSet::new()),
+        || (None, generated, std::collections::BTreeMap::new()),
         |log| progress_counts(log, 0),
     );
     let mut count = 0;
@@ -4964,6 +4964,21 @@ pub(crate) fn case_timeout() -> std::time::Duration {
         .unwrap_or(std::time::Duration::from_secs(10))
 }
 
+/// Names the largest recorded line, in bytes, that a record driver writes for one input.
+pub const CASE_MAX_BYTES_ENV: &str = "RUST_ANYTHING_CASE_MAX_BYTES";
+/// A width or precision argument of `2147483647` makes a two-billion-character result, and a
+/// recording of it checks nothing a short one does not.
+const DEFAULT_CASE_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+/// `RUST_ANYTHING_CASE_MAX_BYTES`, 64 MiB by default.
+fn case_max_bytes() -> u64 {
+    std::env::var(CASE_MAX_BYTES_ENV)
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(DEFAULT_CASE_MAX_BYTES)
+}
+
 /// Runs a record driver over `cases` with a watchdog. The driver appends the index of each case
 /// it starts to `RUST_ANYTHING_PROGRESS` and flushes each recorded line. A case that runs past
 /// the time limit (an input that makes the original allocate or loop for ever) stops the driver;
@@ -5022,6 +5037,7 @@ pub(crate) fn record_cases(
         let _ = std::fs::remove_file(&part);
         let mut cmd = command(&inputs, &part)?;
         cmd.env("RUST_ANYTHING_PROGRESS", &progress);
+        cmd.env(CASE_MAX_BYTES_ENV, case_max_bytes().to_string());
         let scratch = scratch_cwd(&mut cmd)?;
         if let Some(read_only) = sandbox {
             cmd = crate::process::Sandbox {
@@ -5086,8 +5102,9 @@ pub(crate) fn record_cases(
         let complete = written.rfind('\n').map_or("", |end| &written[..=end]);
         let own = after_lines(complete, replayed_lines);
         recorded.push_str(own);
-        // A driver writes `N` as it starts input N, and `N invalid` when the arguments do not fit
-        // the parameter types the original declares: it cannot be called with them.
+        // A driver writes `N` as it starts input N, `N invalid` when the arguments do not fit
+        // the parameter types the original declares (it cannot be called with them), and
+        // `N too-large` when the line it would record is over `RUST_ANYTHING_CASE_MAX_BYTES`.
         let progress_text = std::fs::read_to_string(&progress).unwrap_or_default();
         if let Some(d) = &run_dir {
             let _ = std::fs::remove_dir_all(d);
@@ -5102,7 +5119,7 @@ pub(crate) fn record_cases(
             rest[..upto]
                 .iter()
                 .enumerate()
-                .filter(|(k, _)| !invalid.contains(k))
+                .filter(|(k, _)| !invalid.contains_key(k))
                 .map(|(_, c)| c.clone())
                 .collect::<Vec<_>>()
         };
@@ -5125,7 +5142,7 @@ pub(crate) fn record_cases(
                 let i = i - skip;
                 let idx = start + i;
                 let lines = own.lines().filter(|l| !l.is_empty()).count();
-                let skipped = invalid.iter().filter(|k| **k < i).count();
+                let skipped = invalid.keys().filter(|k| **k < i).count();
                 let failure = stderr_tail();
                 if i == 0
                     && lines == 0
@@ -5182,25 +5199,35 @@ fn after_lines(text: &str, n: usize) -> &str {
     rest
 }
 
-/// What a driver's progress file says: `(last_started, reached, invalid)`. A driver writes `N` as
-/// it starts input N, and `N invalid` when the arguments do not fit the parameter types the
-/// original declares. `skip` is how many inputs were recorded before this attempt, so the counts
-/// are of this attempt's inputs.
+/// What a driver's progress file says: `(last_started, reached, skipped)`. A driver writes `N` as
+/// it starts input N, `N invalid` when the arguments do not fit the parameter types the original
+/// declares, and `N too-large` when the line it would record is over the size limit; `skipped`
+/// maps each such input to why it has no line. `skip` is how many inputs were recorded before this
+/// attempt, so the counts are of this attempt's inputs.
 fn progress_counts(
     progress: &str,
     skip: usize,
-) -> (Option<usize>, usize, std::collections::BTreeSet<usize>) {
+) -> (
+    Option<usize>,
+    usize,
+    std::collections::BTreeMap<usize, &'static str>,
+) {
     let last_started = progress
         .lines()
         .filter_map(|l| l.split_whitespace().next()?.parse::<usize>().ok())
         .max();
     let reached = last_started.map_or(0, |i| i.saturating_add(1).saturating_sub(skip));
-    let invalid: std::collections::BTreeSet<usize> = progress
+    let invalid: std::collections::BTreeMap<usize, &'static str> = progress
         .lines()
         .filter_map(|l| {
             let mut words = l.split_whitespace();
             let index = words.next()?.parse::<usize>().ok()?;
-            (words.next() == Some("invalid") && index >= skip).then(|| index - skip)
+            let why = match words.next()? {
+                "invalid" => INAPPLICABLE,
+                "too-large" => TOO_LARGE,
+                _ => return None,
+            };
+            (index >= skip).then(|| (index - skip, why))
         })
         .collect();
     (last_started, reached, invalid)
@@ -5249,6 +5276,8 @@ const ENDED: &str =
 /// of its `int`, a non-finite float inside a slice): the original cannot be called with them, so
 /// no behavior is lost. Listed, but not a failure.
 pub(crate) const INAPPLICABLE: &str = "not recorded: the arguments do not fit the original's parameter types, so it cannot be called with them";
+/// A result whose recorded line is over the size limit (a width argument of `2147483647`).
+const TOO_LARGE: &str = "not recorded: its recorded line is over the size limit for one case (RUST_ANYTHING_CASE_MAX_BYTES, 64 MiB by default)";
 
 fn case_name(case: &Value) -> &str {
     case["fn"]
@@ -5288,7 +5317,7 @@ fn account_for(
     cases: &[Value],
     written: &str,
     reached: usize,
-    invalid: &std::collections::BTreeSet<usize>,
+    invalid: &std::collections::BTreeMap<usize, &'static str>,
     dropped: &mut Vec<DroppedCase>,
 ) {
     let reached = reached.min(cases.len());
@@ -5296,11 +5325,11 @@ fn account_for(
     for case in &cases[reached..] {
         dropped.push(dropped_case(NOT_RUN, case));
     }
-    for index in invalid.iter().filter(|i| **i < reached) {
-        dropped.push(dropped_case(INAPPLICABLE, &cases[*index]));
+    for (index, why) in invalid.range(..reached) {
+        dropped.push(dropped_case(why, &cases[*index]));
     }
-    let skipped = invalid.iter().filter(|i| **i < reached).count();
-    // A driver writes one line for each input it starts, except those it marked invalid.
+    let skipped = invalid.range(..reached).count();
+    // A driver writes one line for each input it starts, except those it marked as skipped.
     if lines.len() + skipped >= reached {
         return;
     }
@@ -5308,7 +5337,7 @@ fn account_for(
     let mut found = Vec::new();
     let mut at = 0;
     for (k, case) in cases[..reached].iter().enumerate() {
-        if invalid.contains(&k) {
+        if invalid.contains_key(&k) {
             continue;
         }
         let Some(line) = parsed.get(at) else {
@@ -5318,7 +5347,7 @@ fn account_for(
         let later = cases[k + 1..reached.min(k + 257)]
             .iter()
             .enumerate()
-            .any(|(n, c)| !invalid.contains(&(k + 1 + n)) && line_is(c, line));
+            .any(|(n, c)| !invalid.contains_key(&(k + 1 + n)) && line_is(c, line));
         if line_is(case, line) || (!later && case_name(case) == case_name(line)) {
             at += 1;
         } else {
@@ -7086,7 +7115,7 @@ mod tests {
         cases.push(case(6));
         let written = format!("{}{}", line(1), line(5));
         let mut dropped = Vec::new();
-        let invalid = std::collections::BTreeSet::from([2]);
+        let invalid = std::collections::BTreeMap::from([(2, super::INAPPLICABLE)]);
         super::account_for(&cases, &written, 5, &invalid, &mut dropped);
         let by_kind = |kind: &str| -> Vec<&super::DroppedCase> {
             dropped.iter().filter(|d| d.kind == kind).collect()
