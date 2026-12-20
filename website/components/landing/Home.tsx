@@ -288,6 +288,16 @@ export default function Home({ hero, install, locale = 'en' }: { hero: React.Rea
           <p className="vs-more">
             <a href={L('/verify')}>{m.vsLink}</a>
           </p>
+          {locale === 'en' && (
+            <p className="vs-more">
+              Coming from <a href="/docs/compare/pyo3">PyO3</a>, <a href="/docs/compare/napi-rs">napi-rs</a>,{' '}
+              <a href="/docs/compare/trycmd-snapbox">trycmd</a>, <a href="/docs/compare/hurl">Hurl</a> or{' '}
+              <a href="/docs/compare/goreplay">GoReplay</a>? See <a href="/docs/compare/overview">how they compare</a>, or
+              start a migration from <a href="/docs/migrate/python-to-rust">Python</a>,{' '}
+              <a href="/docs/migrate/typescript-to-rust">TypeScript</a> or <a href="/docs/migrate/go-to-rust">Go</a>,{' '}
+              <a href="/docs/migrate/incremental-rewrite">one piece at a time</a>.
+            </p>
+          )}
         </div>
       </section>
 
