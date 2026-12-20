@@ -340,6 +340,8 @@ same fix and found by review: a fix for one text field of a recorded line covers
 the line holds. The Python recorder repeated the stdout miss, and `record` dropped the call; it now
 keeps stdout with U+FFFD as the JS recorder does (#1906).
 
+**A Python call left out an argument before another one.** The generator gives an optional parameter `undefined` and the driver drops only trailing ones, so `pad("x", <undefined>, "a")` ran as `pad("x", None, "a")`: the original raised, the bindings refused `None` with PyO3's `TypeError: argument ...`, which `diff` accepts against any error, and 34 of 157 cases passed for every port while `pad("x", fill="a")` was never recorded. Generated Python calls name the arguments after a left-out parameter with a default (`harness::split_named`), as they name keyword-only ones, and `inputs::joined` reads every shape the split writes back into one list. A new way of writing a call goes through both, and a recording is read for the share of its cases that only test an error the bindings raise.
+
 **`diff` waited for ever on a port that looped.** `record` stopped a case past its time limit, but
 `diff` ran the port with none, so a port that looped inside a regex on one of 16,256 cases hung
 with nothing to say which. The Node driver now writes each case it starts to a progress file, and a
