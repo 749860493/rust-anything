@@ -438,6 +438,16 @@ marked block.
 failures, the likeliest place for a port to differ. The shadow runs Rust after an exception too,
 compares the error messages and re-raises the original's exception.
 
+**A slice of the driver left its imports behind.** The Python shadow and the `--from-tests` hook
+take `enc` from `DRIVER_PY` by text, starting below the driver's imports, and neither imported
+`dataclasses`, which `enc` calls for any object; with it imported, `instance_fields`, defined 500
+lines below the slice, was next. In the shadow every object result raised `NameError` and counted
+as a mismatch, even from a right port; the hook dropped every call with an object argument. Both
+slices now start at the driver's first line, `instance_fields` sits above `dec`, and
+`the_sliced_python_driver_defines_every_name_it_reads` runs each slice alone and follows the
+global names its functions load. Code taken from another file by text is checked for the names it
+reads, not only for the definitions it should contain.
+
 **A new message read as an older kind of failure.** The MCP server sorts failures by their words,
 and `diff`'s watchdog stop says "still running after", so it answered a retryable `timed_out` that
 named `RUST_ANYTHING_COMMAND_TIMEOUT`, while a retry loops on the same case and the limit is

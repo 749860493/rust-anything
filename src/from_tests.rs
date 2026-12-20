@@ -1277,16 +1277,13 @@ func rustAnythingCaptureCall(name string, ptrs ...any) {
 // HELPERS
 "#;
 
-fn python_hook() -> String {
+pub(crate) fn python_hook() -> String {
     let driver = crate::harness_py::DRIVER_PY;
-    // From the marker list `enc` reads to `dec`: the encoder and every name it uses.
+    // From the driver's first line to `dec`: the encoder, every name it uses and the modules it
+    // imports.
     let enc = driver
-        .find("MARKERS = frozenset(")
-        .and_then(|start| {
-            driver[start..]
-                .find("\ndef dec(")
-                .map(|end| &driver[start..start + end])
-        })
+        .find("\ndef dec(")
+        .map(|end| &driver[..end])
         .unwrap_or("def enc(v, stack=()):\n    return v\n");
     let tail = PY_HOOK_TAIL
         .replace("__MAX_SEEN__", &MAX_SEEN_PER_FN.to_string())
@@ -1306,8 +1303,6 @@ import math
 import os
 import sys
 import threading
-
-BIG = 2 ** 53
 "#;
 
 const PY_HOOK_TAIL: &str = r#"
@@ -1452,10 +1447,14 @@ class _Loader(importlib.abc.Loader):
 
     def exec_module(self, module):
         self.inner.exec_module(module)
-        for name in self.names:
-            orig = getattr(module, name, None)
-            if callable(orig):
-                setattr(module, name, _wrap(name, orig))
+        _wrap_module(module, self.names)
+
+
+def _wrap_module(module, names):
+    for name in names:
+        orig = getattr(module, name, None)
+        if callable(orig):
+            setattr(module, name, _wrap(name, orig))
 
 
 class _Finder(importlib.abc.MetaPathFinder):
@@ -1472,6 +1471,12 @@ class _Finder(importlib.abc.MetaPathFinder):
 
 if _OUT and _WANT:
     sys.meta_path.insert(0, _Finder())
+    # The finder sees only imports from now on: a unit already loaded, by the hook's own imports
+    # or before the hook ran, is wrapped where it is.
+    for _module in list(sys.modules.values()):
+        _origin = getattr(_module, "__file__", None)
+        if isinstance(_origin, str):
+            _wrap_module(_module, _WANT.get(os.path.realpath(_origin)) or ())
 "#;
 
 #[cfg(test)]
@@ -1479,6 +1484,90 @@ mod tests {
     use super::*;
 
     const LIB: &str = "export function add(a: number, b: number): number {\n  return a + b\n}\n";
+
+    #[test]
+    fn the_python_hook_captures_a_dataclass_argument() {
+        let Some(python) = find_python() else {
+            return;
+        };
+        let dir = crate::app::temp_dir("from-tests-dataclass").unwrap();
+        let hook = dir.join("hook.py");
+        std::fs::write(&hook, python_hook()).unwrap();
+        let capture = dir.join("capture.jsonl");
+        // `enc` reaches `dataclasses.is_dataclass` for an object; the call must not be dropped.
+        let script = "import dataclasses, importlib.util, json, sys\n\
+            spec = importlib.util.spec_from_file_location('hook', sys.argv[1])\n\
+            m = importlib.util.module_from_spec(spec)\n\
+            spec.loader.exec_module(m)\n\
+            @dataclasses.dataclass\n\
+            class Point:\n    x: int\n    y: int\n\
+            def norm(p):\n    return p.x + p.y\n\
+            m._wrap('norm', norm)(Point(1, 2))\n\
+            case = json.loads(open(sys.argv[2], encoding='utf-8').readline())\n\
+            if case['args'] != [{'$object': 'Point', 'attrs': {'x': 1, 'y': 2}}]:\n\
+            \x20   raise SystemExit(repr(case))\n";
+        let output = Command::new(python)
+            .arg("-c")
+            .arg(script)
+            .arg(&hook)
+            .arg(&capture)
+            .env("RUST_ANYTHING_CAPTURE", &capture)
+            .env_remove("RUST_ANYTHING_CAPTURE_FUNCS")
+            .env_remove(MAX_BYTES_ENV)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn the_python_hook_wraps_a_unit_loaded_before_it() {
+        let Some(python) = find_python() else {
+            return;
+        };
+        let dir = crate::app::temp_dir("from-tests-loaded").unwrap();
+        let hook = dir.join("hook.py");
+        std::fs::write(&hook, python_hook()).unwrap();
+        let unit = dir.join("early_unit.py");
+        std::fs::write(&unit, "def bump(x):\n    return x + 1\n").unwrap();
+        let unit = std::fs::canonicalize(&unit).unwrap();
+        let capture = dir.join("capture.jsonl");
+        // The unit is in `sys.modules` before the hook runs, as one its own imports load would be.
+        let script = "import importlib.util, json, sys\n\
+            sys.path.insert(0, sys.argv[3])\n\
+            import early_unit\n\
+            spec = importlib.util.spec_from_file_location('hook', sys.argv[1])\n\
+            m = importlib.util.module_from_spec(spec)\n\
+            spec.loader.exec_module(m)\n\
+            early_unit.bump(41)\n\
+            case = json.loads(open(sys.argv[2], encoding='utf-8').readline())\n\
+            if (case['fn'], case['args']) != ('bump', [41]):\n\
+            \x20   raise SystemExit(repr(case))\n";
+        let output = Command::new(python)
+            .arg("-c")
+            .arg(script)
+            .arg(&hook)
+            .arg(&capture)
+            .arg(&dir)
+            .env("RUST_ANYTHING_CAPTURE", &capture)
+            .env(
+                "RUST_ANYTHING_CAPTURE_FUNCS",
+                serde_json::json!({ unit.to_string_lossy(): ["bump"] }).to_string(),
+            )
+            .env_remove(MAX_BYTES_ENV)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 
     fn unit(name: &str, source: &str) -> (PathBuf, Manifest) {
         let root = std::env::temp_dir().join(format!(
