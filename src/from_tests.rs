@@ -1284,7 +1284,7 @@ pub(crate) fn python_hook() -> String {
     let enc = driver
         .find("\ndef dec(")
         .map(|end| &driver[..end])
-        .unwrap_or("def enc(v, stack=()):\n    return v\n");
+        .unwrap_or("def enc(v, stack=(), qualify=False, values=False):\n    return v\n");
     let tail = PY_HOOK_TAIL
         .replace("__MAX_SEEN__", &MAX_SEEN_PER_FN.to_string())
         .replace("__MAX_SEEN_BYTES__", &MAX_SEEN_BYTES.to_string())
@@ -1294,6 +1294,7 @@ pub(crate) fn python_hook() -> String {
 
 const PY_HOOK_HEAD: &str = r#"# rust-anything record --from-tests: wraps the unit's functions when their module loads.
 import atexit
+import enum
 import functools
 import importlib.abc
 import importlib.machinery
@@ -1424,10 +1425,11 @@ def _wrap(name, orig):
         if sig is not None and not _CAPPED:
             try:
                 bound = sig.bind(*args, **kwargs)
-                case = {"fn": name, "args": enc(list(bound.args))}
+                # The case calls the original again, which takes an enum member's value.
+                case = {"fn": name, "args": enc(list(bound.args), values=True)}
                 # Keyword-only arguments, and those named after a skipped default.
                 if bound.kwargs:
-                    case["kwargs"] = {k: enc(v) for k, v in bound.kwargs.items()}
+                    case["kwargs"] = {k: enc(v, values=True) for k, v in bound.kwargs.items()}
                 key = json.dumps(case, ensure_ascii=False, allow_nan=False)
                 _record_line(name, key, case)
             except Exception:
@@ -1558,6 +1560,45 @@ mod tests {
                 "RUST_ANYTHING_CAPTURE_FUNCS",
                 serde_json::json!({ unit.to_string_lossy(): ["bump"] }).to_string(),
             )
+            .env_remove(MAX_BYTES_ENV)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn the_python_hook_captures_an_enum_member_argument_as_its_value() {
+        let Some(python) = find_python() else {
+            return;
+        };
+        let dir = crate::app::temp_dir("from-tests-enum").unwrap();
+        let hook = dir.join("hook.py");
+        std::fs::write(&hook, python_hook()).unwrap();
+        let capture = dir.join("capture.jsonl");
+        // The original is called again with what the hook captured: it takes the member's value.
+        let script = "import enum, importlib.util, json, sys\n\
+            spec = importlib.util.spec_from_file_location('hook', sys.argv[1])\n\
+            m = importlib.util.module_from_spec(spec)\n\
+            spec.loader.exec_module(m)\n\
+            class Level(enum.IntEnum):\n    HIGH = 2\n\
+            class Color(str, enum.Enum):\n    RED = 'red'\n\
+            def pick(level, *, color):\n    return level\n\
+            m._wrap('pick', pick)(Level.HIGH, color=Color.RED)\n\
+            case = json.loads(open(sys.argv[2], encoding='utf-8').readline())\n\
+            if (case['args'], case['kwargs']) != ([2], {'color': 'red'}):\n\
+            \x20   raise SystemExit(repr(case))\n";
+        let output = Command::new(python)
+            .arg("-c")
+            .arg(script)
+            .arg(&hook)
+            .arg(&capture)
+            .env("RUST_ANYTHING_CAPTURE", &capture)
+            .env_remove("RUST_ANYTHING_CAPTURE_FUNCS")
             .env_remove(MAX_BYTES_ENV)
             .output()
             .unwrap();
