@@ -567,7 +567,11 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join(".nvmrc"), "\u{feff}v18.0.0\n").unwrap();
         std::fs::write(root.join(".tool-versions"), "\u{feff}nodejs 20.1.0\n").unwrap();
-        std::fs::write(root.join("mise.toml"), "\u{feff}[tools]\nnode = \"22.0.0\"\n").unwrap();
+        std::fs::write(
+            root.join("mise.toml"),
+            "\u{feff}[tools]\nnode = \"22.0.0\"\n",
+        )
+        .unwrap();
         let found: Vec<(String, String)> = wanted(&root)
             .into_iter()
             .map(|w| (w.source, w.range))

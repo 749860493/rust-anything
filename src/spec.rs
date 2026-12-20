@@ -299,7 +299,11 @@ fn case_hash(cases: &Path, name: &str) -> Result<String> {
     }
     let base = std::fs::read_to_string(cases.join(format!("{name}.toml")))
         .ok()
-        .and_then(|text| crate::lang::without_bom(&text).parse::<toml_edit::DocumentMut>().ok())
+        .and_then(|text| {
+            crate::lang::without_bom(&text)
+                .parse::<toml_edit::DocumentMut>()
+                .ok()
+        })
         .and_then(|doc| {
             doc.get("fs")
                 .and_then(|f| f.get("base"))
@@ -1542,7 +1546,11 @@ fn real() {
         let shared = cases.join("shared");
         std::fs::create_dir_all(&shared).unwrap();
         std::fs::write(shared.join("data.txt"), "one").unwrap();
-        std::fs::write(cases.join("hello.toml"), "\u{feff}[fs]\nbase = \"shared\"\n").unwrap();
+        std::fs::write(
+            cases.join("hello.toml"),
+            "\u{feff}[fs]\nbase = \"shared\"\n",
+        )
+        .unwrap();
         let first = case_hash(&cases, "hello").unwrap();
         std::fs::write(shared.join("data.txt"), "two").unwrap();
         let second = case_hash(&cases, "hello").unwrap();
