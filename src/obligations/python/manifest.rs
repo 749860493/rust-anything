@@ -350,10 +350,11 @@ impl Collect<'_> {
         let Some(source) = self.source(&manifest) else {
             return;
         };
-        let Ok(doc) = crate::lang::without_bom(&source).parse::<toml_edit::DocumentMut>() else {
+        let source = crate::lang::without_bom(&source);
+        let Ok(doc) = source.parse::<toml_edit::DocumentMut>() else {
             return;
         };
-        let at = |key: &str| format!("{manifest}:{}", key_line(&source, key));
+        let at = |key: &str| format!("{manifest}:{}", key_line(source, key));
         if let Some(files) = doc
             .get("tool")
             .and_then(|t| t.get("setuptools"))
