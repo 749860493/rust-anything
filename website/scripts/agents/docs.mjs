@@ -148,6 +148,17 @@ import App from './index.js'
 export default class extends App {
  async fetch(req){
    const path = new URL(req.url).pathname;
+   if (path === '/.well-known/acp.json' || path.startsWith('/acp/')) {
+     // Isolate cart state in the private service. Never forward cookies or user-supplied prices.
+     const headers = new Headers()
+     for (const key of ['API-Version','Authorization','Idempotency-Key','Content-Type','Origin','CF-Connecting-IP']) {
+       if (req.headers.has(key)) headers.set(key,req.headers.get(key))
+     }
+     headers.set('X-RA-Plans',JSON.stringify(publicPlans.pro))
+     const url = new URL(req.url)
+     url.search = ''
+     return this.env.COMMERCE.fetch(new Request(url, {method:req.method,headers,body:req.body,redirect:'manual'}))
+   }
    if (path === '/.well-known/ucp' || path === '/api/plans.json') {
      if (!['GET','HEAD'].includes(req.method)) return new Response(null,{status:405,headers:{Allow:'GET, HEAD'}});
      return json(path === '/.well-known/ucp' ? commerce.profile : publicPlans)
@@ -182,6 +193,7 @@ const config = JSON.parse(read("dist/ssr/wrangler.json"));
 config.main = "public-agent.js";
 config.services = [
   ...(config.services ?? []),
+  { binding: "COMMERCE", service: "rust-anything-commerce" },
   { binding: "AGENT", service: "rust-anything-agent" },
 ];
 config.observability = {
