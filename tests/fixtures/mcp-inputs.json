@@ -123,6 +123,12 @@
       "db_reset": {
         "type": "string"
       },
+      "dumped": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
       "effect_env": {
         "items": {
           "type": "string"
@@ -545,6 +551,32 @@
     "properties": {
       "crate": {
         "type": "string"
+      }
+    },
+    "required": [
+      "crate"
+    ],
+    "type": "object"
+  },
+  "drift": {
+    "properties": {
+      "all": {
+        "type": "boolean"
+      },
+      "crate": {
+        "type": "string"
+      },
+      "node_args": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "resolve_from": {
+        "type": "string"
+      },
+      "sandbox": {
+        "type": "boolean"
       }
     },
     "required": [

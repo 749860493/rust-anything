@@ -29,6 +29,10 @@ pub fn markdown(report: &Report, title: &str) -> String {
     out
 }
 
+const FIT_IS_A_JUDGEMENT: &str = "Fit is a judgement; no row here was tested. An input in a note shows one known difference, not every one.";
+
+const JS_HELPERS: &str = "`js::` is the crate's `src/js.rs`. `bridge` leaves it out when no function needs it for its arguments or result. To get it, create it empty and run `rust-anything refresh <crate>`.";
+
 fn table_cell(text: &str) -> String {
     text.replace("\r\n", " ")
         .replace(['\r', '\n'], " ")
@@ -87,6 +91,7 @@ fn whole_app(out: &mut String, w: &crate::whole_app::WholeApp) -> std::fmt::Resu
                 table_cell(d.note)
             )?;
         }
+        writeln!(out, "\n{FIT_IS_A_JUDGEMENT}")?;
     }
     writeln!(out, "\n### Pieces, in port order\n")?;
     for p in &w.pieces {
@@ -340,7 +345,7 @@ fn render(out: &mut String, r: &Report, title: &str) -> std::fmt::Result {
                 table_cell(d.note)
             )?;
         }
-        writeln!(out)?;
+        writeln!(out, "\n{FIT_IS_A_JUDGEMENT}\n")?;
     }
 
     let blocked: Vec<&UnitReport> = r
@@ -369,14 +374,19 @@ fn render(out: &mut String, r: &Report, title: &str) -> std::fmt::Result {
         return Ok(());
     }
     writeln!(out, "## Risk guide\n")?;
+    let mut names_js_helpers = false;
     for risk in seen {
+        let guidance = risk.guidance_for(r.language);
+        names_js_helpers |= guidance.contains("`js::");
         writeln!(
             out,
-            "- **{}** ({:?}): {}",
+            "- **{}** ({:?}): {guidance}",
             risk.title(),
             risk.severity(),
-            risk.guidance_for(r.language)
         )?;
+    }
+    if names_js_helpers {
+        writeln!(out, "\n{JS_HELPERS}")?;
     }
     Ok(())
 }

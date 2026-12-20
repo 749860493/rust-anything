@@ -1604,6 +1604,7 @@ mod tests {
             fallback: None,
             report: std::path::PathBuf::new(),
             groups: Vec::new(),
+            dumped: Vec::new(),
         };
         outcome.groups = replay_groups(&outcome.failures);
         assert_eq!(

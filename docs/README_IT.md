@@ -262,15 +262,17 @@ Esegui `rust-anything obligations . --check` per trovare le lacune e rivedere le
 | `rust-anything report <crate>` | `REPORT.md` e una scheda per una pull request |
 | `rust-anything contract` | Controlla in modo indipendente la [registrazione originale e il ponte compilato](how-it-works.md#check-one-boundary-in-two-jobs) |
 | `rust-anything app inspect` | Filtra le [tracce HTTP offline](whole-apps.md#inspect-a-capture-offline) per stato, metodo e latenza |
-| `rust-anything app shadow-replay` | [Riesegue in ordine le chiamate registrate alle dipendenze](shadow-replay.md) e individua la prima discrepanza. Solo build da sorgente. |
-| `rust-anything app client-check` | [Controlla il comportamento del client](shadow-replay.md#check-a-client-port) rispetto a sette piani di test offline. Solo build da sorgente. |
+| `rust-anything app shadow-replay` | [Riesegue in ordine le chiamate registrate alle dipendenze](shadow-replay.md) e individua la prima discrepanza. |
+| `rust-anything app client-check` | [Controlla il comportamento del client](shadow-replay.md#check-a-client-port) rispetto a sette piani di test offline. |
 | `rust-anything app shadow` | Confronta [ogni N-esima richiesta di lettura su una rotta](whole-apps.md#shadow-live-traffic) mentre l'originale risponde |
 | `rust-anything app capture` | Traccia un server locale e, se vuoi, salva casi HTTP per il replay |
 | `rust-anything app record` / `front-door` / `wire` / `replay` / `lift` / `drift` | Porta un'intera CLI o un intero server |
+| `rust-anything app handoff <repo> --build <binary>` | Verifica che l'originale e il port leggano i file l'uno dell'altro, prima di un rilascio e per un rollback (CLI) |
 | `rust-anything obligations <repo>` | Ciò che l'originale offre e, con `--check`, cosa blocca ancora `app lift` |
 | `rust-anything result <id>` | Legge parte di un risultato troppo grande per darlo intero (`--detail summary` o `auto` lo conserva), per JSON pointer, `--match` e pagine |
 | `rust-anything rules <repo> --add "<rule>"` | Comportamento che hai corretto, mantenuto da ogni port successivo |
 | `rust-anything map <repo>` | Ogni unità, il suo crate, i casi e l'ultimo diff |
+| `rust-anything drift <crate>` | Richiede all'originale ogni input registrato e mostra ogni risposta cambiata: vecchia, nuova e quale dà il port |
 | `rust-anything cases <crate>` | Per funzione: casi, quota che ha lanciato un errore, errori più frequenti; `--stats` aggiunge i tipi di valore per argomento e risultato; `--minimize` elenca i casi che non aggiungono nulla di nuovo |
 | `rust-anything log <repo>` | Ogni attivazione o disattivazione, ogni risultato di wire, lift e gate, da `rust/audit.jsonl` |
 | `rust-anything setup` / `doctor` / `mcp` | Installazione per gli agenti, controllo dei runtime, server MCP |

@@ -4,10 +4,10 @@ use std::io::Write as _;
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::bridge::Manifest;
-use crate::evidence::{Against, Claim, Level, Outcome, SCHEMA};
+use crate::evidence::{Against, Claim, Level, Next, Outcome, SCHEMA, SavedClaim};
 use crate::gate::GateOutcome;
 use crate::report::count;
 
@@ -15,7 +15,7 @@ const LIMITS: &str = "This is a test result, not a proof. Other inputs may diffe
 const NAMED: usize = 3;
 const COMPARISONS: [&str; 3] = ["behavior", "batch", "held-out"];
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Answer {
     Matches,
@@ -55,7 +55,18 @@ pub fn settle(crate_dir: &Path, outcome: &mut GateOutcome) {
     outcome.claims = claims
         .into_iter()
         .map(|c| {
-            if c.against() == Against::Original && c.level() != Level::Unknown {
+            if c.level() == Level::Unknown {
+                match step(
+                    c.id(),
+                    c.scope(),
+                    c.reason().unwrap_or_default(),
+                    crate_dir,
+                    manifest.as_ref(),
+                ) {
+                    Some(next) => c.next(next),
+                    None => c,
+                }
+            } else if c.against() == Against::Original {
                 c.rests_on(assumed.iter().cloned())
             } else {
                 c
@@ -65,6 +76,114 @@ pub fn settle(crate_dir: &Path, outcome: &mut GateOutcome) {
     outcome.claims_schema = SCHEMA;
     outcome.answer = answer(outcome);
     outcome.say = say(outcome);
+}
+
+const THEN_GATE: &str = "then run the gate again";
+
+pub(crate) fn step(
+    id: &str,
+    scope: &str,
+    reason: &str,
+    crate_dir: &Path,
+    manifest: Option<&Manifest>,
+) -> Option<Next> {
+    let dir = std::path::absolute(crate_dir).unwrap_or_else(|_| crate_dir.to_path_buf());
+    let run = |command: &str, why: &str| {
+        Next::run(
+            vec![
+                "rust-anything".into(),
+                command.into(),
+                dir.to_string_lossy().into_owned(),
+            ],
+            why,
+        )
+    };
+    let record = |flag: Option<&str>, why: &str| match crate::recording::record_again(&dir, flag) {
+        Some(argv) => Next::run(argv, format!("{why}, {THEN_GATE}")),
+        None => Next::person(format!(
+            "{why}: run `record` with the flags and inputs the recording was made with, \
+             {THEN_GATE}"
+        )),
+    };
+    Some(match id {
+        "behavior" if reason == "nothing recorded" => {
+            record(None, "record what the original answers")
+        }
+        "behavior" if reason.starts_with("lifted") => Next::person(
+            "replay the app's recorded cases with `app replay`: this gate never compares a lifted \
+             port",
+        ),
+        "behavior" | "batch" | "canary" if reason == "could not finish" => {
+            Next::person("the check's own text says what stopped it")
+        }
+        "behavior" => Next::person("settle what the failed checks name first"),
+        "behavior-not-compared" => Next::person(
+            "`diff` names the calls that were left out: decide whether the port may go without them",
+        ),
+        "canary" => {
+            Next::person("record an input whose answer is a plain string, number or boolean")
+        }
+        "held-out" if reason == "turned off" => run("gate", "run the gate with its new inputs on"),
+        "held-out" if reason.starts_with("not tried for") => Next::person(
+            "new inputs are not generated for this kind of port: add inputs of your own with \
+             `record --inputs FILE`",
+        ),
+        "held-out" if reason == "nothing new to try" => Next::person(
+            "every generated input is in the recording already: add inputs of your own with \
+             `record --inputs FILE`",
+        ),
+        "held-out" if reason == "could not finish" => {
+            Next::person("the check's own text says what stopped it")
+        }
+        "held-out" => Next::person("settle the recorded calls first, then run the gate again"),
+        "held-out-not-compared" if scope == "recorded answers" => {
+            record(None, "record what the original answers now")
+        }
+        "held-out-not-compared" if scope.contains("varies on") => {
+            if manifest.is_some_and(|m| crate::pin::would_settle(&dir, m)) {
+                record(
+                    Some("--pin-clock"),
+                    "the original reads the clock or random numbers: fix both while recording and \
+                     read them from the generated `pinned` helper in the port",
+                )
+            } else {
+                Next::person(
+                    "find what makes the original vary: pinning the clock does not reach what it \
+                     reads",
+                )
+            }
+        }
+        "held-out-not-compared" => Next::person(
+            "the original was too slow or ended on these inputs: decide whether callers can send \
+             them",
+        ),
+        "error-paths-missed" | "conditions-missed" => Next::person(
+            "add an input that gets there with `record --inputs FILE`, or decide that it is not \
+             worth a case",
+        ),
+        "error-paths-unread" | "unit-source-unread" | "conditions-unknown"
+        | "conditions-unread" => {
+            Next::person("read that part of the original: the tool could not settle it")
+        }
+        "side-effects" => Next::person("compare the effect by hand or with a test of your own"),
+        "functions-inside-results" => {
+            Next::person("decide whether callers call them, and test what they do yourself")
+        }
+        "budgets" | "budgets-untimed" => {
+            let timed =
+                crate::state::load::<serde_json::Value>(&dir, crate::gate_settings::LAST_BENCH)
+                    .is_some_and(|b| b["port"] == crate::state::port_version(&dir));
+            if timed {
+                Next::person("the last bench has no usable time for it: the check says why")
+            } else {
+                run("bench", "time both sides, then run the gate again")
+            }
+        }
+        _ if id == crate::anneal::NAME => {
+            Next::person("the check's own text says what Anneal needs")
+        }
+        _ => return None,
+    })
 }
 
 fn not_compared(outcome: &GateOutcome) -> &'static str {
@@ -155,14 +274,15 @@ fn answer(outcome: &GateOutcome) -> Answer {
 fn listed(outcome: &GateOutcome, difference: &str) -> Option<String> {
     let held = outcome.held_out.as_ref().map_or(0, |h| h.accepted);
     let known = outcome.progress.as_ref().map_or(0, |p| p.known_failing);
-    let found: Vec<String> = [
-        (outcome.accepted + held, difference),
-        (known, "known failure"),
-    ]
-    .into_iter()
-    .filter(|(n, _)| *n > 0)
-    .map(|(n, what)| count(n, what))
-    .collect();
+    named(outcome.accepted + held, known, difference)
+}
+
+fn named(accepted: usize, known: usize, difference: &str) -> Option<String> {
+    let found: Vec<String> = [(accepted, difference), (known, "known failure")]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, what)| count(n, what))
+        .collect();
     (!found.is_empty()).then(|| found.join(" and "))
 }
 
@@ -196,11 +316,13 @@ fn headline(outcome: &GateOutcome) -> String {
 }
 
 fn verdict(outcome: &GateOutcome) -> String {
+    if let Some(changed) = outcome.original.as_ref().and_then(|o| o.changed_line()) {
+        let mut said = changed;
+        said[..1].make_ascii_uppercase();
+        return format!("Not ready. {said}.");
+    }
     match outcome.answer {
-        Answer::Matches => listed(outcome, "accepted difference").map_or_else(
-            || "Matches the original on everything tried.".into(),
-            |except| format!("Matches the original, except {except}."),
-        ),
+        Answer::Matches => matches(listed(outcome, "accepted difference")),
         Answer::Differs => "Differs from the original.".into(),
         Answer::NotReady if replayed(outcome) => listed(outcome, "listed difference").map_or_else(
             || "Not ready. No difference was found, but a check failed.".into(),
@@ -211,6 +333,43 @@ fn verdict(outcome: &GateOutcome) -> String {
             "Not known. The port or its inputs changed while the checks ran.".into()
         }
         Answer::Unknown => "Not known. The comparison with the original did not run here.".into(),
+    }
+}
+
+fn matches(except: Option<String>) -> String {
+    except.map_or_else(
+        || "Matches the original on everything tried.".into(),
+        |except| format!("Matches the original, except {except}."),
+    )
+}
+
+pub(crate) fn saved_verdict(
+    answer: Answer,
+    accepted: usize,
+    known_failing: usize,
+    failed: &[String],
+) -> String {
+    let failed = if failed.is_empty() {
+        String::new()
+    } else {
+        format!(" Failed checks: {}.", failed.join(", "))
+    };
+    match answer {
+        Answer::Matches => format!(
+            "{} {LIMITS}",
+            matches(named(accepted, known_failing, "accepted difference"))
+        ),
+        Answer::Differs => format!("Differs from the original.{failed}"),
+        Answer::NotReady => format!("Not ready: a check failed.{failed}"),
+        Answer::Unknown => format!("Not known.{failed}"),
+    }
+}
+
+pub(crate) fn saved_phrase(claim: &SavedClaim) -> String {
+    match claim.id.as_str() {
+        "behavior" => format!("recorded calls, {}", claim.scope),
+        "held-out" => format!("new inputs, {}", claim.scope),
+        _ => claim.scope.clone(),
     }
 }
 
@@ -243,7 +402,7 @@ fn phrase(outcome: &GateOutcome, claim: &Claim) -> String {
     }
 }
 
-fn assumed(what: &str) -> String {
+pub(crate) fn assumed(what: &str) -> String {
     let what = what.replace(char::is_control, " ");
     let (key, value) = what.split_once(':').unwrap_or((&what, ""));
     let key = key.replace('-', " ");
@@ -346,6 +505,16 @@ pub fn text(outcome: &GateOutcome) -> String {
     for (label, text) in lines(outcome) {
         let _ = writeln!(out, "  {label:<9} {text}");
     }
+    let here = std::env::current_dir().unwrap_or_default();
+    let mut shown = Vec::new();
+    for claim in &outcome.claims {
+        if let Some(command) = claim.next_step().and_then(|n| n.command(&here))
+            && !shown.contains(&command)
+        {
+            let _ = writeln!(out, "  {:<9} {command} ({})", "next", claim.scope());
+            shown.push(command);
+        }
+    }
     if outcome.answer == Answer::Matches {
         let _ = writeln!(out, "{LIMITS}");
     }
@@ -381,7 +550,7 @@ pub fn markdown(crate_dir: &Path, outcome: &GateOutcome) -> String {
     out
 }
 
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     let mut out = String::new();
     for c in text.chars() {
         if "\\`*_[]<>|#&~!$".contains(c) {
@@ -510,6 +679,7 @@ mod tests {
              \x20 tested    200 recorded calls, 150 new inputs\n\
              \x20 unknown   bench budgets for 1 function: not timed\n\
              \x20 rests on  float tolerance 1e-9\n\
+             \x20 next      rust-anything bench no-such-crate (bench budgets for 1 function)\n\
              This is a test result, not a proof. Other inputs may differ.\n"
         );
         let json = serde_json::to_value(&outcome).unwrap();

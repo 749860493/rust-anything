@@ -196,6 +196,12 @@ pub struct EffectsConfig {
     pub db_reset: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub db_dump: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dumped: Vec<String>,
+    #[serde(skip)]
+    pub named_dumped: bool,
+    #[serde(skip)]
+    pub probe_dump: bool,
     /// Whether `--effects` named the kinds. `--effect-env` turns a sink on too, but that is inferred
     /// from a variable, not a request to replace the saved kinds.
     #[serde(skip)]
@@ -206,7 +212,7 @@ const ENV_KINDS: [&str; 4] = ["http-url", "smtp-host", "smtp-port", "smtp-url"];
 
 impl EffectsConfig {
     pub fn is_empty(&self) -> bool {
-        !self.http && !self.smtp && self.db_dump.is_none()
+        !self.http && !self.smtp && self.db_dump.is_none() && self.dumped.is_empty()
     }
 
     pub fn serial(&self) -> bool {
@@ -274,12 +280,26 @@ impl EffectsConfig {
         Ok((!config.is_empty() || config.db_reset.is_some()).then_some(config))
     }
 
+    pub fn with_dumped(given: Option<Self>, dumped: Option<&[String]>) -> Result<Option<Self>> {
+        let Some(dumped) = dumped else {
+            return Ok(given);
+        };
+        let mut config = given.unwrap_or_default();
+        config.dumped = crate::dumped::parse(dumped)?;
+        config.named_dumped = true;
+        Ok(Some(config))
+    }
+
     /// Merges field by field, as `http::merge_config` does for `--port` and `--arg`: a flag replaces
     /// only what it names, so re-recording with one effect flag keeps the others it saved before.
     pub fn merge(saved: Option<Self>, given: Option<Self>) -> Option<Self> {
         let (mut saved, given) = match (saved, given) {
             (Some(saved), Some(given)) => (saved, given),
-            (saved, given) => return saved.or(given),
+            (saved, given) => {
+                return saved
+                    .or(given)
+                    .filter(|c| !c.is_empty() || c.db_reset.is_some());
+            }
         };
         // `--effects` names the kinds, so it replaces them. `--effect-env` also turns a sink on, but
         // that is inferred: it must not switch the other sink off or change the saved mail mode.
@@ -308,6 +328,9 @@ impl EffectsConfig {
         if given.db_dump.is_some() {
             saved.db_dump = given.db_dump;
         }
+        if given.named_dumped {
+            saved.dumped = given.dumped;
+        }
         (!saved.is_empty() || saved.db_reset.is_some()).then_some(saved)
     }
 }
@@ -323,6 +346,7 @@ impl PartialEq for EffectsConfig {
             && self.http_responses == other.http_responses
             && self.db_reset == other.db_reset
             && self.db_dump == other.db_dump
+            && self.dumped == other.dumped
     }
 }
 
@@ -446,30 +470,41 @@ impl Sinks {
         Ok(())
     }
 
+    pub(crate) fn dump(&self, cwd: &Path, repo: &Path) -> Option<String> {
+        let cmd = self.config.db_dump.as_ref()?;
+        Some(match shell(cmd, cwd, repo, &self.env()) {
+            Ok(out) => {
+                let mut text = dump_text(&out.stdout);
+                if !out.status.success() {
+                    text.push_str(&format!("(db dump failed: {})\n", out.status));
+                }
+                text
+            }
+            Err(e) => format!("(db dump failed: {e:#})\n"),
+        })
+    }
+
     /// Collects the effects and runs `--db-dump` in `cwd`, the folder the case or server ran in.
     pub fn take(&self, cwd: &Path, repo: &Path) -> Vec<u8> {
+        let (mut text, dump) = self.take_parts(cwd, repo);
+        if let Some(dump) = dump {
+            text.push_str("db\n");
+            text.push_str(&dump);
+        }
+        text.into_bytes()
+    }
+
+    pub(crate) fn take_parts(&self, cwd: &Path, repo: &Path) -> (String, Option<String>) {
         let deadline = Instant::now() + SETTLE;
         while self.active.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
-        let mut text: String = self
+        let text: String = self
             .events
             .lock()
             .map(|mut e| e.drain(..).collect())
             .unwrap_or_default();
-        if let Some(cmd) = &self.config.db_dump {
-            text.push_str("db\n");
-            match shell(cmd, cwd, repo, &self.env()) {
-                Ok(out) => {
-                    text.push_str(&dump_text(&out.stdout));
-                    if !out.status.success() {
-                        text.push_str(&format!("(db dump failed: {})\n", out.status));
-                    }
-                }
-                Err(e) => text.push_str(&format!("(db dump failed: {e:#})\n")),
-            }
-        }
-        text.into_bytes()
+        (text, self.dump(cwd, repo))
     }
 }
 

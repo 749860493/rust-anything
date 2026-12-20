@@ -262,15 +262,17 @@ CLI же сервер үчүн `app record` чыныгы өз ара араке�
 | `rust-anything report <crate>` | `REPORT.md` жана pull request үчүн карта |
 | `rust-anything contract` | [Түп нуска жазууну жана курулган көпүрөнү](how-it-works.md#check-one-boundary-in-two-jobs) бири-биринен көз карандысыз текшерет |
 | `rust-anything app inspect` | [Офлайн HTTP издерин](whole-apps.md#inspect-a-capture-offline) абал, ыкма жана кечигүү боюнча чыпкалайт |
-| `rust-anything app shadow-replay` | [Жазылган көз карандылык чакырууларын ирети менен кайра ойнотуп](shadow-replay.md), биринчи дал келбестикти табат. Булак коддон курганда гана. |
-| `rust-anything app client-check` | [Кардар жүрүм-турумун](shadow-replay.md#check-a-client-port) жети офлайн тест планы менен текшерет. Булак коддон курганда гана. |
+| `rust-anything app shadow-replay` | [Жазылган көз карандылык чакырууларын ирети менен кайра ойнотуп](shadow-replay.md), биринчи дал келбестикти табат. |
+| `rust-anything app client-check` | [Кардар жүрүм-турумун](shadow-replay.md#check-a-client-port) жети офлайн тест планы менен текшерет. |
 | `rust-anything app shadow` | Түп нуска жооп берип жатканда [бир маршруттагы ар бир N-чи окуу сурамын](whole-apps.md#shadow-live-traffic) салыштырат |
 | `rust-anything app capture` | Бир жергиликтүү серверди көзөмөлдөп, кааласаңыз кайра ойнотуу үчүн HTTP учурларын сактайт |
 | `rust-anything app record` / `front-door` / `wire` / `replay` / `lift` / `drift` | Бүтүн CLI'ды же серверди порттойт |
+| `rust-anything app handoff <repo> --build <binary>` | Түпнуска менен порт бири-биринин файлдарын окуй аларын текшерет, ишке киргизүүдөн мурда жана артка кайтуу үчүн (CLI) |
 | `rust-anything obligations <repo>` | Түп нуска сунуштаган нерселер, `--check` менен `app lift` алдында дагы эмне тоскоол болуп турганы |
 | `rust-anything result <id>` | Толук берүүгө өтө чоң натыйжанын бир бөлүгүн окуйт (`--detail summary` же `auto` аны сактайт): JSON pointer, `--match` жана барактар менен |
 | `rust-anything rules <repo> --add "<rule>"` | Сиз оңдогон жүрүм-турум, кийинки ар бир порт сактайт |
 | `rust-anything map <repo>` | Ар бир бирдик, анын crate'и, учурлары жана акыркы diff |
+| `rust-anything drift <crate>` | Жазылган ар бир киргизүүнү түпнускадан кайра сурап, өзгөргөн ар бир жоопту көрсөтөт: эскиси, жаңысы жана порт кайсынысын берери |
 | `rust-anything cases <crate>` | Ар бир функция боюнча: учурлар, ката ыргыткандардын үлүшү, көп кездешкен каталар; `--stats` ар бир аргумент жана натыйжа боюнча маани түрлөрүн кошот; `--minimize` жаңы эч нерсе кошпогон учурларды тизмелейт |
 | `rust-anything log <repo>` | Ар бир күйгүзүү же өчүрүү, ар бир wire, lift жана gate натыйжасы, `rust/audit.jsonl` ичинен |
 | `rust-anything setup` / `doctor` / `mcp` | Агенттер үчүн орнотуу, иштетүү чөйрөлөрүн текшерүү, MCP сервери |

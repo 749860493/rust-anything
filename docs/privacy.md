@@ -26,7 +26,9 @@ inputs before you commit them, and use made-up values where real ones are not ne
 `report` writes `REPORT.md` and `report.json` to be shared. An accepted difference is listed there
 by function, hash and line in the crate's `known-diffs.jsonl`, and not by its input. The reason you
 wrote is shown as written. An example of a difference that is still open (`differences` in
-`report.json`) does show its input.
+`report.json`) does show its input. The "Data" section of the page says how many recorded cases
+the repository holds, how many came from a person, a test or traffic, and which kinds of likely
+personal data were found in them. It never says that there are none.
 
 To share a failing diff or replay without the data in it, use `diff --redact` or
 `app replay --redact` (`redact: true` over MCP): mismatches come out as shapes only. Where the

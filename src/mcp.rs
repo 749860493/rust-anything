@@ -473,6 +473,7 @@ fn verdict_failed(name: &str, value: &Value) -> Option<bool> {
         "app_replay" => value["failures"].as_array().is_some_and(|f| !f.is_empty()),
         "app_lift" => value["lifted"] == false,
         "app_drift" => value["drifted"] == true,
+        "drift" => value["drifted"] == true || value["unstable"].as_u64().is_some_and(|n| n > 0),
         "go" => matches!(
             value["stage"].as_str(),
             Some("mismatch" | "gate_failed" | "slower" | "thin" | "setup")
@@ -710,10 +711,32 @@ fn error(id: Value, code: i64, message: &str) -> Value {
 const OWNER_DECIDES: &str = "goes past a check, and only the user decides that";
 
 fn loosens(key: &str) -> bool {
-    key == "force" || key.starts_with("accept_")
+    key == "force" || key == "dumped" || key.starts_with("accept_")
+}
+
+fn changes_the_dump(args: &Value) -> Option<String> {
+    let given = args["db_dump"].as_str()?;
+    if args["dumped"].as_array().is_some_and(Vec::is_empty) {
+        return None;
+    }
+    let repo = crate::walk::resolve_root(Path::new(args["repo"].as_str()?)).ok()?;
+    let effects = app::Config::load(&repo).ok()??.effects?;
+    (!effects.dumped.is_empty() && effects.db_dump.as_deref() != Some(given))
+        .then(|| effects.dumped.join("`, `"))
 }
 
 fn refuse_loosening(tool: &str, args: &Value) -> Result<()> {
+    if tool == "app_record"
+        && let Some(files) = changes_the_dump(args)
+    {
+        anyhow::bail!(
+            "`db_dump` {OWNER_DECIDES} here: it is the only comparison of `{files}`, which this \
+             recording does not compare byte for byte (`dumped`). Ask the user first, and say what \
+             the new command leaves out. If they agree, `rust-anything app record` takes \
+             `--db-dump` in a terminal, or they can start this server as `rust-anything mcp \
+             --allow-loosening`"
+        );
+    }
     let asked: Vec<&str> = args
         .as_object()
         .into_iter()
@@ -722,6 +745,7 @@ fn refuse_loosening(tool: &str, args: &Value) -> Result<()> {
             loosens(key)
                 && !matches!(value, Value::Null | Value::Bool(false))
                 && value.as_u64() != Some(0)
+                && value.as_array().is_none_or(|items| !items.is_empty())
         })
         .map(|(key, _)| key.as_str())
         .collect();
@@ -734,9 +758,10 @@ fn refuse_loosening(tool: &str, args: &Value) -> Result<()> {
         .collect();
     anyhow::bail!(
         "`{}` {OWNER_DECIDES}. Ask the user first, and say what it covers. If they agree, \
-         `rust-anything {tool}` takes {} in a terminal, or they can start this server as \
+         `rust-anything {}` takes {} in a terminal, or they can start this server as \
          `rust-anything mcp --allow-loosening`",
         asked.join("`, `"),
+        tool.replacen("app_", "app ", 1),
         flags.join(", ")
     )
 }
@@ -1118,6 +1143,7 @@ const TOOL_META: &[ToolMeta] = &[
         "Check that diff and gate catch planted bugs",
         [false, false, true, true],
     ),
+    meta("drift", "Check unit drift", [false, false, true, true]),
     meta("map", "Map the port", [true, false, true, false]),
     meta(
         "coverage",
@@ -1405,7 +1431,7 @@ fn tool_schemas() -> Value {
         },
         {
             "name": "report",
-            "description": "Write `<crate>/report/REPORT.md` and `card.svg` for a pull request or README: the unit, recorded cases matched (diff), speedup call included (bench), fallback rate, on or off, and the machine with its core count. Accepted differences are named by hash and line in known-diffs.jsonl, not by input. Builds first; every number comes from this run.",
+            "description": "Write `<crate>/report/REPORT.md` and `card.svg` for a pull request or README: the unit, recorded cases matched (diff), speedup call included (bench), fallback rate, on or off, and the machine with its core count. Accepted differences are named by hash and line in known-diffs.jsonl, not by input. What was checked and what is not known come from the last `gate` of this version of the port; without one the page says so, and this tool does not run it. Builds first; every number comes from this run.",
             "inputSchema": { "type": "object", "properties": {
                 "crate": crate_dir,
                 "out": { "type": "string", "description": "Output folder; defaults to `<crate>/report`." },
@@ -1458,8 +1484,19 @@ fn tool_schemas() -> Value {
             }, "required": ["crate"] },
         },
         {
+            "name": "drift",
+            "description": "Whether the original still gives the recorded answers: asks it every recorded input of one unit again and lists each answer that is different now in `cases`, with the input, `was`, `now` and `port` (`old`, `new` or `neither`: which of the two the built port gives; `port_not_checked` says why when it was not asked). Finds what a file check cannot: a package update, another runtime version, a data file. `drifted` is true when an answer changed; `unstable` counts inputs the original answers differently from one run to the next, which is not a change. Writes no file of the recording, so one that is out of date stays so (`recording_problems`): `record` again to follow the original. No change found means no recorded answer changed, not that the original is the same. For a whole CLI or server use `app_drift`.",
+            "inputSchema": { "type": "object", "properties": {
+                "crate": crate_dir,
+                "resolve_from": { "type": "string", "description": "Resolve npm packages the original imports from this folder's node_modules." },
+                "sandbox": { "type": "boolean", "description": "Run the original as record's sandbox does: no network, its repository read-only and a CPU limit and, on Linux only, a memory limit." },
+                "all": { "type": "boolean", "description": "List every case, not only the first 20." },
+                "node_args": { "type": "array", "items": { "type": "string" }, "description": "Extra arguments for node, e.g. [\"--import=tsx\"]." },
+            }, "required": ["crate"] },
+        },
+        {
             "name": "map",
-            "description": "Port map of a repository: each unit of the original with the crate that ports it, its functions in Rust and kept in the original, its cases and last diff, the whole app's glue (Rust only, or still handing cases to the original), the units not ported yet in the order analyze suggests, every port whose original changed since it was recorded (`changed_upstream`: re-record it and diff), and each port's last switch from the audit log (`last_change`). Read-only; the CLI's `map --write` saves it as rust/PORT_MAP.md.",
+            "description": "Port map of a repository: each unit of the original with the crate that ports it, its functions in Rust and kept in the original, its cases and last diff, the whole app's glue (Rust only, or still handing cases to the original), the units not ported yet in the order analyze suggests, every port whose original changed since it was recorded (`changed_upstream`: re-record it and diff), and each port's last switch from the audit log (`last_change`). `logged_gate` is a gate result from the committed audit log that nobody checked on this machine: run `gate` before relying on it. Read-only; the CLI's `map --write` saves it as rust/PORT_MAP.md.",
             "inputSchema": { "type": "object", "properties": {
                 "repo": { "type": "string", "description": "Repository root, or a crate folder made by `bridge`." },
                 "crates": { "type": "array", "items": { "type": "string" }, "description": "Folders with crates kept outside the repository." }
@@ -1479,12 +1516,12 @@ fn tool_schemas() -> Value {
         },
         {
             "name": "confidence",
-            "description": "Summarize current evidence and limits for one bridge. A successful inspection never authorizes rollout.",
+            "description": "Summarize current evidence and limits for one bridge. `logged_gate` comes from the committed audit log and was not checked here. A successful inspection never authorizes rollout.",
             "inputSchema": { "type":"object", "properties":{"crate":crate_dir,"intervals":intervals}, "required":["crate"] }
         },
         {
             "name": "next",
-            "description": "Diagnose one next step without executing it. Honor review_required and inspect argv before use.",
+            "description": "Diagnose one next step without executing it. At a repository root it picks the most urgent unfinished port. `settles` says whether `argv` changes the answer; no `argv` means a person decides. Honor review_required and inspect argv before use.",
             "inputSchema": { "type":"object", "properties":{"crate":{"type":"string","description":"Repository root or generated bridge."},"intervals":intervals}, "required":["crate"] }
         },
         {
@@ -1568,7 +1605,8 @@ fn tool_schemas() -> Value {
                 "effect_env": { "type": "array", "items": { "type": "string" }, "description": "Point the app's own settings at a sink: VAR=http-url, VAR=smtp-host, VAR=smtp-port or VAR=smtp-url." },
                 "effect_response": { "type": "array", "items": { "type": "string" }, "description": "Canned responses for the HTTP effect sink: \"METHOD /path=STATUS [BODY|@FILE]\" (e.g. \"POST /v1/charges=201 @fixtures/charge.json\", \"POST /hooks/*=500\"). Matched in order with `*` wildcards, falling back to `200 {}`. Enables the outbound HTTP effect (`effects: [\"http\"]`, not server mode); saved for replay." },
                 "db_reset": { "type": "string", "description": "Shell command that resets the database before each case (each start for servers), run in the folder the case runs in; a script it names by a relative path with a script extension (.py, .sh, .js, .ts, .rb, .php, .pl, .ps1, .bat, .cmd, .sql and similar) is the repository's, while other relative paths, extensionless scripts included, are the case folder's. Cases then run one at a time." },
-                "db_dump": { "type": "string", "description": "Shell command that prints the database's state (e.g. `sqlite3 app.db .dump`), run after each case or request in the folder the case runs in, and recorded with the effects." },
+                "db_dump": { "type": "string", "description": "Shell command that prints the database's state (e.g. `sqlite3 app.db .dump`), run after each case or request in the folder the case runs in, and recorded with the effects. While `dumped` files are saved, only the user may change it." },
+                "dumped": { "type": "array", "items": { "type": "string" }, "description": "CLIs: SQLite files the cases write (`data/app.db`, relative to the folder the case runs in), compared by what `db_dump` prints instead of byte for byte, since another SQLite version writes another header for the same rows. Needs `db_dump`; refused when it does not show what the cases changed in the file. `dumped` in the result lists the files, and in `dump_unchanged` the cases whose write the dump did not show. Saved. Pass `[]` to compare the bytes again." },
                 "args": { "type": "array", "items": { "type": "string" }, "description": "Servers: arguments every start gets after its command, the original's and every build's ([\"db.json\"]). Non-empty implies http; saved. Pass `[]` to clear saved args." },
                 "fresh": { "type": "array", "items": { "type": "string" }, "description": "Repository files or folders the app reads or writes (a project tree, a database file), snapshotted and copied into a fresh working directory before every case (CLIs) or start (servers); a CLI's removed files are compared too. Saved. Pass `[]` to clear saved paths." },
                 "pace": { "type": "integer", "description": "Servers: milliseconds to wait after each response, for work the server does after answering (a file watcher). Implies http; saved and used by replay; 0 removes it." },
@@ -1662,7 +1700,7 @@ fn tool_schemas() -> Value {
         },
         {
             "name": "app_drift",
-            "description": "Check that the recording still describes the original and the port still matches: replays the original against rust/app-cases (cases it no longer matches changed upstream, listed in `changed`; cases whose recording was edited, skipped or removed are listed apart in `recording`), lists examples in its docs that no case records (`new`), and replays the build (`failing`, each with a verdict: \"original changed, port still old\" or \"port regression\"). Writes rust/app-cases/drift-report.md and leaves replay-report.md as it was. For CLIs and servers; for units, `map` lists every port whose original changed (`changed_upstream`).",
+            "description": "Check that the recording still describes the original and the port still matches: replays the original against rust/app-cases (cases it no longer matches changed upstream, listed in `changed`; cases whose recording was edited, skipped or removed are listed apart in `recording`), lists examples in its docs that no case records (`new`), and replays the build (`failing`, each with a verdict: \"original changed, port still old\" or \"port regression\"). Writes rust/app-cases/drift-report.md and leaves replay-report.md as it was. For CLIs and servers; for one unit, `drift` asks the original its recorded inputs again, and `map` lists every port whose source changed (`changed_upstream`).",
             "inputSchema": { "type": "object", "properties": {
                 "repo": { "type": "string", "description": "Repository root." },
                 "build": { "type": "string", "description": "Build to check; defaults to rust/app, built with cargo, when it exists." },
@@ -2503,6 +2541,19 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 },
             )?)?
         }
+        "drift" => {
+            let resolve_from = opt_path("resolve_from")?;
+            let mut outcome = crate::ask_again::drift(&crate::ask_again::Options {
+                crate_dir: &path("crate")?,
+                resolve_from: resolve_from.as_deref(),
+                node_args: &strings("node_args")?,
+                sandbox: opt_bool(args, "sandbox")?.unwrap_or(false),
+            })?;
+            if !opt_bool(args, "all")?.unwrap_or(false) {
+                outcome.cases.truncate(crate::ask_again::SHOWN);
+            }
+            serde_json::to_value(outcome)?
+        }
         "map" => {
             let crates: Vec<std::path::PathBuf> =
                 strings("crates")?.into_iter().map(Into::into).collect();
@@ -2728,6 +2779,10 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 &repo,
                 db_reset.as_deref(),
                 db_dump.as_deref(),
+            )?;
+            let effects = crate::effects::EffectsConfig::with_dumped(
+                effects,
+                opt_string_list(args, "dumped")?.as_deref(),
             )?;
             let server_args = opt_string_list(args, "args")?;
             let fresh = opt_string_list(args, "fresh")?;
@@ -3103,6 +3158,8 @@ mod tests {
             ("app_replay", json!({ "failures": [{ "case": "a" }] })),
             ("app_lift", json!({ "lifted": false })),
             ("app_drift", json!({ "drifted": true })),
+            ("drift", json!({ "drifted": true, "unstable": 0 })),
+            ("drift", json!({ "drifted": false, "unstable": 1 })),
             ("go", json!({ "stage": "gate_failed" })),
             ("go", json!({ "stage": "thin" })),
             ("go", json!({ "stage": "setup" })),
@@ -3116,6 +3173,7 @@ mod tests {
             ("fuzz", json!({ "failed": 0 })),
             ("selftest", json!({ "passed": true })),
             ("spec_check", json!({ "done": true })),
+            ("drift", json!({ "drifted": false, "unstable": 0 })),
             ("app_front_door", json!({ "replay": null })),
             ("app_wire", json!({ "replay": { "failures": [] } })),
             ("go", json!({ "stage": "on" })),
@@ -3952,6 +4010,7 @@ mod tests {
                 "bench",
                 "fuzz",
                 "shadow",
+                "drift",
                 "map",
                 "log",
                 "coverage",
@@ -4227,6 +4286,7 @@ mod tests {
             "shadow",
             "bench",
             "fuzz",
+            "drift",
             "profile",
             "worth_it",
             "app_record",
@@ -4896,8 +4956,10 @@ mod tests {
             ("gate", "accept_missing_baseline", json!("PRIVATE reason")),
             ("enable", "force", json!(true)),
             ("bridge", "force", json!(true)),
+            ("app_record", "dumped", json!(["data/app.db"])),
         ] {
-            let arguments = json!({ "crate": &dir, "root": &dir, "unit": "a", key: value });
+            let arguments =
+                json!({ "crate": &dir, "root": &dir, "repo": &dir, "unit": "a", key: value });
             let request = json!({
                 "jsonrpc": "2.0", "id": 1, "method": "tools/call",
                 "params": { "name": tool, "arguments": arguments },
@@ -4925,6 +4987,42 @@ mod tests {
             assert_ne!(
                 allowed["structuredContent"]["code"], "owner_decision_required",
                 "{tool} {key}: {allowed}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_dump_that_judges_a_dumped_file_is_the_users_to_change() {
+        let dir = scratch_repo("loosening-dump");
+        let cases = app::cases_dir(&dir);
+        std::fs::create_dir_all(&cases).unwrap();
+        let refused = |dump: &str, dumped: Value| {
+            let args = json!({ "repo": &dir, "db_dump": dump, "dumped": dumped });
+            tool_call("app_record", args)["structuredContent"]["code"] == "owner_decision_required"
+        };
+        for (saved, dump, given, expected) in [
+            (json!(["app.db"]), "echo ok", Value::Null, true),
+            (json!(["app.db"]), "echo ok", json!([]), false),
+            (
+                json!(["app.db"]),
+                "sqlite3 app.db .dump",
+                Value::Null,
+                false,
+            ),
+            (json!(["app.db"]), "sqlite3 app.db .dump", json!([]), false),
+            (json!([]), "echo ok", json!([]), false),
+            (json!([]), "echo ok", json!(["app.db"]), true),
+        ] {
+            let config = json!({
+                "schema": "rust-anything/app-cases@1", "name": "a", "run": [],
+                "effects": { "db_dump": "sqlite3 app.db .dump", "dumped": saved },
+            });
+            std::fs::write(cases.join(app::CONFIG_FILE), config.to_string()).unwrap();
+            assert_eq!(
+                refused(dump, given.clone()),
+                expected,
+                "{saved} {dump} {given}"
             );
         }
         let _ = std::fs::remove_dir_all(&dir);
@@ -4969,6 +5067,7 @@ mod tests {
         assert_eq!(
             named,
             [
+                "app_record.dumped",
                 "bridge.force",
                 "enable.force",
                 "gate.accept_dropped",
@@ -5908,6 +6007,21 @@ mod tests {
             prefix["structuredContent"]["code"], "invalid_arguments",
             "{prefix}"
         );
+    }
+
+    #[test]
+    fn every_command_next_says_settles_something_is_a_tool() {
+        let tools = tools();
+        let names: Vec<&str> = tools
+            .as_array()
+            .or_else(|| tools["tools"].as_array())
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        for command in ["record", "build", "diff", "gate", "bench", "mutate"] {
+            assert!(names.contains(&command), "{command}: {names:?}");
+        }
     }
 
     #[test]

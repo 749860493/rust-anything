@@ -262,15 +262,17 @@ rust-anything app inspect trace-01 --status 404
 | `rust-anything report <crate>` | `REPORT.md` и карточка для pull request |
 | `rust-anything contract` | Независимо проверяет [исходную запись и собранный мост](how-it-works.md#check-one-boundary-in-two-jobs) |
 | `rust-anything app inspect` | Фильтрует [офлайн-трассы HTTP](whole-apps.md#inspect-a-capture-offline) по статусу, методу и задержке |
-| `rust-anything app shadow-replay` | [Воспроизводит записанные вызовы зависимостей](shadow-replay.md) по порядку и находит первое расхождение. Только при сборке из исходников. |
-| `rust-anything app client-check` | [Проверяет поведение клиента](shadow-replay.md#check-a-client-port) по семи офлайн-планам тестирования. Только при сборке из исходников. |
+| `rust-anything app shadow-replay` | [Воспроизводит записанные вызовы зависимостей](shadow-replay.md) по порядку и находит первое расхождение. |
+| `rust-anything app client-check` | [Проверяет поведение клиента](shadow-replay.md#check-a-client-port) по семи офлайн-планам тестирования. |
 | `rust-anything app shadow` | Сравнивает [каждый N-й запрос на чтение по одному маршруту](whole-apps.md#shadow-live-traffic), пока отвечает оригинал |
 | `rust-anything app capture` | Трассирует один локальный сервер и при желании сохраняет HTTP-случаи для воспроизведения |
 | `rust-anything app record` / `front-door` / `wire` / `replay` / `lift` / `drift` | Портирует целый CLI или сервер |
+| `rust-anything app handoff <repo> --build <binary>` | Проверяет, что оригинал и порт читают файлы друг друга, перед выкладкой и для отката (CLI) |
 | `rust-anything obligations <repo>` | Что предлагает оригинал, а с `--check` что ещё блокирует `app lift` |
 | `rust-anything result <id>` | Читает часть результата, слишком большого, чтобы выдать его целиком (`--detail summary` или `auto` сохраняет его), по JSON pointer, `--match` и страницам |
 | `rust-anything rules <repo> --add "<rule>"` | Исправленное вами поведение, которое сохраняет каждый следующий порт |
 | `rust-anything map <repo>` | Каждый модуль, его крейт, случаи и последний diff |
+| `rust-anything drift <crate>` | Снова спрашивает у оригинала каждый записанный ввод и показывает каждый изменившийся ответ: старый, новый и какой из них даёт порт |
 | `rust-anything cases <crate>` | По каждой функции: случаи, доля с исключением, частые ошибки; `--stats` добавляет типы значений по аргументам и результатам; `--minimize` перечисляет случаи, которые не добавляют ничего нового |
 | `rust-anything log <repo>` | Каждое включение или выключение, каждый результат wire, lift и gate, из `rust/audit.jsonl` |
 | `rust-anything setup` / `doctor` / `mcp` | Установка для агентов, проверка сред выполнения, MCP-сервер |

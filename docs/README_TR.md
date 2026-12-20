@@ -262,15 +262,17 @@ Boşlukları bulmak ve önerilen muafiyetleri gözden geçirmek için `rust-anyt
 | `rust-anything report <crate>` | `REPORT.md` ve bir pull request için kart |
 | `rust-anything contract` | [Orijinal kaydı ve derlenmiş köprüyü](how-it-works.md#check-one-boundary-in-two-jobs) birbirinden bağımsız kontrol eder |
 | `rust-anything app inspect` | [Çevrimdışı HTTP izlerini](whole-apps.md#inspect-a-capture-offline) duruma, metoda ve gecikmeye göre filtreler |
-| `rust-anything app shadow-replay` | [Kaydedilmiş bağımlılık çağrılarını](shadow-replay.md) sırayla yeniden oynatır ve ilk uyuşmazlığı bulur. Kaynaktan derleme gerekir. |
-| `rust-anything app client-check` | [İstemci davranışını](shadow-replay.md#check-a-client-port) yedi çevrimdışı test planına karşı kontrol eder. Kaynaktan derleme gerekir. |
+| `rust-anything app shadow-replay` | [Kaydedilmiş bağımlılık çağrılarını](shadow-replay.md) sırayla yeniden oynatır ve ilk uyuşmazlığı bulur. |
+| `rust-anything app client-check` | [İstemci davranışını](shadow-replay.md#check-a-client-port) yedi çevrimdışı test planına karşı kontrol eder. |
 | `rust-anything app shadow` | Orijinal cevap verirken [bir route altındaki her N. okuma isteğini](whole-apps.md#shadow-live-traffic) karşılaştırır |
 | `rust-anything app capture` | Tek bir yerel sunucuyu izler ve isteğe bağlı olarak replay için HTTP vakalarını saklar |
 | `rust-anything app record` / `front-door` / `wire` / `replay` / `lift` / `drift` | Bütün bir CLI'ı ya da sunucuyu port eder |
+| `rust-anything app handoff <repo> --build <binary>` | Orijinal ile port'un birbirinin dosyalarını okuyabildiğini kontrol eder, yayına almadan önce ve geri dönüş için (CLI) |
 | `rust-anything obligations <repo>` | Orijinalin sundukları, `--check` ile de `app lift`'i hâlâ neyin engellediği |
 | `rust-anything result <id>` | Tamamı verilemeyecek kadar büyük bir sonucun bir kısmını okur (`--detail summary` ya da `auto` onu saklar): JSON pointer, `--match` ve sayfalarla |
 | `rust-anything rules <repo> --add "<rule>"` | Düzelttiğiniz davranış, sonraki her port'ta korunur |
 | `rust-anything map <repo>` | Her birim, crate'i, vakaları ve son diff'i |
+| `rust-anything drift <crate>` | Kaydedilen her girdiyi orijinale yeniden sorar ve değişen her cevabı gösterir: eskisi, yenisi ve port'un hangisini verdiği |
 | `rust-anything cases <crate>` | Fonksiyon başına: vakalar, hata fırlatanların oranı, en sık hatalar; `--stats` argüman ve sonuç başına değer türlerini ekler; `--minimize` yeni bir şey katmayan vakaları listeler |
 | `rust-anything log <repo>` | Her devreye alma ya da kapatma, her wire, lift ve gate sonucu, `rust/audit.jsonl` dosyasından |
 | `rust-anything setup` / `doctor` / `mcp` | Ajanlar için kurulum, çalışma ortamı kontrolü, MCP sunucusu |

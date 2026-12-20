@@ -88,6 +88,9 @@ container. While you work, and when a port you are making needs a fix in rust-an
 - **Where tests go:**
   - `tests/analyze.rs`: language detection, units, risks, dependencies, `--whole-app`, and the
     warnings for a folder whose source is missing or excluded by ignore rules.
+  - `tests/crate_table.rs`: what `analyze` says about crate fits and the `js::` helpers.
+  - `tests/ts_ignore.rs`: the port of npm `ignore` in `demo/fixtures`, and a case-sensitive version of
+    it that has to fail.
   - `tests/loop.rs`: bridge, record, diff and shadow per language, with stand-ins instead of builds.
   - `tests/native.rs`: bridges built for real, then loaded and replayed.
   - `tests/end_state.rs`: `bridge --end-state` kept in the manifest, and no end state without the
@@ -102,6 +105,8 @@ container. While you work, and when a port you are making needs a fix in rust-an
     servers.
   - `tests/app_fresh.rs`: `app record --fresh`, where each case starts from a snapshot of a project
     folder.
+  - `tests/app_dumped.rs`: `app record --dumped`, a SQLite file compared by its contents.
+  - `tests/app_handoff.rs`: `app handoff`, each version reading the files the other one wrote.
   - `tests/app_recording.rs`: what `app record` notices: a clock in whole seconds, state shared
     between cases, and files it could not open because `--fresh` was not given.
   - `tests/app_stale.rs`: re-recording replaces the case set; a hand-written case is kept and
@@ -218,8 +223,10 @@ container. While you work, and when a port you are making needs a fix in rust-an
   - `tests/equiv.rs`: a port compared with a reference port, and inputs that tell a surviving mutant apart.
   - `tests/bench_sealed.rs`: a port that writes its own bench timings is refused.
   - `tests/confidence.rs` checks saved evidence and next-step diagnosis.
+  - `tests/one_status.rs` checks that `map`, `next`, `confidence` and `report` agree on one port, and that a suggested command settles what it is suggested for.
   - `tests/canary.rs`: ports that read the recorded answers or write their own result, per language.
   - `tests/held_out.rs`: fresh gate inputs and ports that only match their recordings.
+  - `tests/ask_again.rs`: `drift`, and a `gate` whose original no longer gives the recorded answers.
   - `tests/known_failures.rs`: `known-failures.txt` in `diff` and `gate`, the ratchet when a listed
     case starts passing, and `gate`'s progress.
   - `tests/gate_junit.rs`: conversion of validated gate JSON reports into JUnit XML, including
@@ -283,6 +290,11 @@ one, append an entry under its language: `names` (exact package names) or `prefi
 a name, for Java and C#), `crates`, `fit` (`good`, `partial` or `none`) and a `note` when the fit
 needs explaining. The first matching entry wins, so put specific ones before broad prefixes. A
 library missing from the table is reported as `unknown`; never guess a crate.
+
+When the crate answers an input differently from the library, say so in the `note`, with an input
+you ran on both sides. `demo/fixtures/ts-ignore-rs` is an example of a port that handles such
+differences: its `inputs.jsonl` holds the inputs, and `tests/ts_ignore.rs` checks that a port
+without the fix fails.
 
 ## Add a language
 

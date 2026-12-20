@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::bridge::Manifest;
 use crate::evidence::{Against, Claim, Outcome};
+use crate::fuzz::OriginalNow;
 use crate::harness::{self, CASES, DiffOptions};
 use crate::walk::Canonical;
 
@@ -2396,6 +2397,9 @@ pub struct GateOutcome {
     pub gate_input_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub held_out: Option<HeldOutCounts>,
+    /// What the original answers now to the recorded inputs, when it was asked again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original: Option<OriginalNow>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replay_id: Option<String>,
     #[serde(flatten)]
@@ -3328,6 +3332,7 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
     checks.push(timed(|| coverage_check(crate_dir, &manifest)));
 
     let mut held_out = None;
+    let mut original = None;
     let mut replay_id = None;
     let mut reviewed = None;
     let mut accepted_known = None;
@@ -3378,10 +3383,19 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
                     },
                 ));
                 let wording = crate::mismatch::wording_cases(&d.groups);
+                if d.failed > 0 {
+                    original =
+                        original_after_mismatch(crate_dir, &manifest, opts, node_args, &mut notes);
+                }
+                let changed = original.as_ref().and_then(OriginalNow::changed_line);
                 checks.push(
                     Check::new("behavior", d.failed == 0, {
                         let detail = format!(
-                            "{}{}{}{}",
+                            "{}{}{}{}{}",
+                            changed
+                                .as_ref()
+                                .map(|line| format!("{line}\n"))
+                                .unwrap_or_default(),
                             behavior_detail(d.passed, d.total, d.accepted),
                             harness::compared_of_available(d.total, &d.left_out),
                             engine_limits_note(d.engine_limits),
@@ -3405,6 +3419,7 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
                             )
                         }
                     })
+                    .with_fix(changed.map(|_| crate::fuzz::changed_fix(crate_dir)))
                     .with_owner_options(
                         (d.failed > 0)
                             .then(|| {
@@ -3476,7 +3491,7 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
                             crate_dir,
                             &manifest,
                             opts,
-                            &mut held_out,
+                            (&mut held_out, &mut original),
                             node_args,
                             &mut used,
                             &entries,
@@ -3528,11 +3543,48 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
         progress,
         replay_id,
         held_out,
+        original,
         comparison: crate::recording::Loosening::read(crate_dir),
         notes,
         accepted,
         ..GateOutcome::default()
     })
+}
+
+fn original_after_mismatch(
+    crate_dir: &Path,
+    manifest: &Manifest,
+    opts: &GateOptions,
+    node_args: &[String],
+    notes: &mut Vec<String>,
+) -> Option<OriginalNow> {
+    if opts.held_out_cases == 0
+        || crate::fuzz::unsupported(manifest.language, manifest.kind).is_some()
+    {
+        return None;
+    }
+    let asked = crate::fuzz::ask_again(
+        &crate::fuzz::AskOptions {
+            crate_dir,
+            resolve_from: None,
+            node_args,
+            sandbox: false,
+            limit: Some(crate::fuzz::ASK_AGAIN_TIME),
+        },
+        false,
+    );
+    let why = match asked {
+        Ok(asked) => match &asked.recheck {
+            Some(recheck) => return Some(OriginalNow::of(recheck)),
+            None => "it was too slow (`rust-anything drift` has no time limit)".to_string(),
+        },
+        Err(e) => last_lines(&format!("{e:#}"), 1),
+    };
+    notes.push(format!(
+        "the original was not asked its recorded inputs again, so whether it changed is not \
+         known: {why}"
+    ));
+    None
 }
 
 fn replay_claim(d: &harness::DiffOutcome) -> Claim {
@@ -3670,7 +3722,7 @@ fn held_out_check(
     crate_dir: &Path,
     manifest: &Manifest,
     opts: &GateOptions,
-    counts: &mut Option<HeldOutCounts>,
+    (counts, now): (&mut Option<HeldOutCounts>, &mut Option<OriginalNow>),
     node_args: &[String],
     used_known: &mut Vec<serde_json::Value>,
     entries: &[serde_json::Value],
@@ -3710,6 +3762,7 @@ fn held_out_check(
             explore: crate::explore::Bounds::default(),
         },
         entries,
+        crate::fuzz::ASK_AGAIN_TIME,
     );
     let secs = started.elapsed().as_secs_f64();
     let outcome = match outcome {
@@ -3742,6 +3795,7 @@ fn held_out_check(
         asked_again: outcome.asked_again,
         changed: outcome.changed + outcome.varies,
     });
+    let asked = outcome.original_now();
     // Calls outside the signature (a non-array for an array parameter) are not held-out inputs:
     // say how many were left out, so the verdict does not read as covering them.
     let left_out = if outcome.ill_typed == 0 {
@@ -3774,6 +3828,23 @@ fn held_out_check(
     } else {
         left_out
     };
+    let left_out = match asked.asked_line() {
+        Some(line) => format!("{left_out}; {line}"),
+        None => left_out,
+    };
+    let not_asked = (asked.asked < asked.recorded).then(|| {
+        Claim::not_run(
+            "original-not-asked",
+            Against::Original,
+            "recorded answers the original was not asked again",
+            format!(
+                "asked again {} of {}, the original is slow",
+                asked.asked, asked.recorded
+            ),
+        )
+    });
+    let changed = asked.changed > 0;
+    *now = Some(asked);
     let no_answer = (outcome.unanswered > 0).then(|| {
         format!(
             "the original gave no answer to {} (too slow, or it ended)",
@@ -3852,7 +3923,8 @@ fn held_out_check(
                     p.reason.clone(),
                 )
             }))
-            .chain(no_answer);
+            .chain(no_answer)
+            .chain(not_asked);
         return Check::new(
             name,
             false,
@@ -3886,7 +3958,8 @@ fn held_out_check(
         };
         return Check::new(name, true, detail)
             .with_claim(claim)
-            .with_claims(no_answer);
+            .with_claims(no_answer)
+            .with_claims(not_asked);
     }
     let show = |m: &serde_json::Value| {
         let args = m["args"]
@@ -3941,7 +4014,13 @@ fn held_out_check(
     {
         detail.push_str(&format!("\nalso: {}", show(m)));
     }
-    if !original.is_empty() {
+    if changed {
+        detail = format!(
+            "{}\n{detail}\nThese inputs were compared with the original as it is now, so its change \
+             can be the cause here too",
+            crate::fuzz::problem_text(&original)
+        );
+    } else if !original.is_empty() {
         detail.push_str(&format!("\n{}", crate::fuzz::problem_text(&original)));
     }
     Check::new(name, false, detail)
@@ -3954,19 +4033,24 @@ fn held_out_check(
                 p.reason.clone(),
             )
         }))
-        .with_fix(Some(format!(
-            "make the port compute what the original computes: it matches the recorded cases and \
-             not these inputs, which are drawn again on every gate. Replay this draw with \
-             `rust-anything gate {dir} --held-out-seed {seed} --held-out-cases {cases}{node}`; \
-             `rust-anything fuzz {dir} --seed {seed} --cases {cases} --keep{node}` adds the fresh \
-             failures to the recording",
-            dir = crate::app::quoted_cli_path(crate_dir),
-            seed = outcome.seed,
-            node = node_args
-                .iter()
-                .map(|a| format!(" {}", crate::app::shell_quote(&format!("--node-arg={a}"))))
-                .collect::<String>(),
-        )))
+        .with_claims(not_asked)
+        .with_fix(Some(if changed {
+            crate::fuzz::changed_fix(crate_dir)
+        } else {
+            format!(
+                "make the port compute what the original computes: it matches the recorded cases \
+                 and not these inputs, which are drawn again on every gate. Replay this draw with \
+                 `rust-anything gate {dir} --held-out-seed {seed} --held-out-cases {cases}{node}`; \
+                 `rust-anything fuzz {dir} --seed {seed} --cases {cases} --keep{node}` adds the \
+                 fresh failures to the recording",
+                dir = crate::app::quoted_cli_path(crate_dir),
+                seed = outcome.seed,
+                node = node_args
+                    .iter()
+                    .map(|a| format!(" {}", crate::app::shell_quote(&format!("--node-arg={a}"))))
+                    .collect::<String>(),
+            )
+        }))
 }
 
 /// How many lines carry a `// recorded-literal:` and a `// INFALLIBLE:` comment in the crate, for

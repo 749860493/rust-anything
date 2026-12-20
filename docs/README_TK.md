@@ -262,15 +262,17 @@ Boşluklary tapmak we teklip edilen boşatmalary gözden geçirmek üçin `rust-
 | `rust-anything report <crate>` | `REPORT.md` we pull request üçin kart |
 | `rust-anything contract` | [Asyl ýazgyny we gurlan köprini](how-it-works.md#check-one-boundary-in-two-jobs) biri-birinden garaşsyz barlaýar |
 | `rust-anything app inspect` | [Oflaýn HTTP yzlaryny](whole-apps.md#inspect-a-capture-offline) status, usul we gijikme boýunça süzýär |
-| `rust-anything app shadow-replay` | [Ýazga alnan baglylyk çagyryşlaryny](shadow-replay.md) tertip boýunça gaýtadan işledýär we ilkinji gabat gelmezligi tapýar. Çeşmeden gurmak gerek. |
-| `rust-anything app client-check` | [Müşderi özüni alyp barşyny](shadow-replay.md#check-a-client-port) ýedi oflaýn synag meýilnamasyna garşy barlaýar. Çeşmeden gurmak gerek. |
+| `rust-anything app shadow-replay` | [Ýazga alnan baglylyk çagyryşlaryny](shadow-replay.md) tertip boýunça gaýtadan işledýär we ilkinji gabat gelmezligi tapýar. |
+| `rust-anything app client-check` | [Müşderi özüni alyp barşyny](shadow-replay.md#check-a-client-port) ýedi oflaýn synag meýilnamasyna garşy barlaýar. |
 | `rust-anything app shadow` | Asyl programma jogap berýärkä [bir route boýunça her N-nji okamak haýyşyny](whole-apps.md#shadow-live-traffic) deňeşdirýär |
 | `rust-anything app capture` | Bir ýerli serweri yzarlaýar we islege görä gaýtadan işletmek üçin HTTP ýagdaýlaryny saklaýar |
 | `rust-anything app record` / `front-door` / `wire` / `replay` / `lift` / `drift` | Tutuş CLI-ni ýa-da serweri portlaýar |
+| `rust-anything app handoff <repo> --build <binary>` | Asyl kodyň we portuň biri-biriniň faýllaryny okap bilýändigini barlaýar, işe girizmezden öň we yza gaýtmak üçin (CLI) |
 | `rust-anything obligations <repo>` | Asyl programmanyň hödürleýän zatlary, `--check` bilen bolsa `app lift` üçin entek nämäniň päsgel bolup durýandygy |
 | `rust-anything result <id>` | Doly bermek üçin örän uly netijäniň bir bölegini okaýar (`--detail summary` ýa-da `auto` ony saklaýar): JSON pointer, `--match` we sahypalar bilen |
 | `rust-anything rules <repo> --add "<rule>"` | Siziň düzeden özüni alyp barşyňyz, soňky her portda saklanýar |
 | `rust-anything map <repo>` | Her birlik, onuň crate-i, ýagdaýlary we soňky diff |
+| `rust-anything drift <crate>` | Ýazga alnan her girişi asyl koddan täzeden soraýar we üýtgän her jogaby görkezýär: könesi, täzesi we portuň haýsysyny berýändigi |
 | `rust-anything cases <crate>` | Her funksiýa boýunça: ýagdaýlar, ýalňyşlyk zyňanlaryň paýy, iň köp duşýan ýalňyşlyklar; `--stats` her argument we netije boýunça baha görnüşlerini goşýar; `--minimize` täze hiç zat goşmaýan ýagdaýlary sanaýar |
 | `rust-anything log <repo>` | Her işe goýbermek ýa-da öçürmek, her wire, lift we gate netijesi, `rust/audit.jsonl` içinden |
 | `rust-anything setup` / `doctor` / `mcp` | Agentler üçin gurnama, işleýiş gurşawlaryny barlamak, MCP serweri |

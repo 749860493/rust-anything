@@ -2,6 +2,53 @@
 
 ## Unreleased
 
+- New `rust-anything drift <crate>` (MCP tool `drift`) asks the original every recorded input
+  again and lists each answer that is different now: the input, the old answer, the new one, and
+  whether the built port gives the old one, the new one or neither. It finds what a file check
+  cannot see, such as a package update, another runtime version or a changed data file. It exits 1
+  when an answer changed or when the original is unstable (it answers differently from one run to
+  the next). It never changes the recording, so a recording that is out of date stays out of date.
+  On a recording made by an old rust-anything it says that a difference can come from the tool.
+  It asks only the recorded inputs. For a whole CLI or server, use `app drift`.
+- `gate` asks the original every recorded input again, not a sample of 50, for TypeScript,
+  JavaScript (napi) and Python (PyO3) ports. Before this, a package update that changed one
+  recorded answer passed `gate` on some runs and failed on others. **A port that passed can fail
+  for this, when its original no longer gives a recorded answer.** The first line then names the
+  original, not the port, also when `behavior` is the check that fails. A slow original gets 20
+  seconds; past them the verdict says `asked again 50 of 1144 recorded inputs` and lists the rest
+  as not known. `gate --json` has the counts in `original` (`recorded`, `asked`, `changed`,
+  `unstable`).
+- `map` in a fresh clone shows the newest gate line of `rust/audit.jsonl`: "passed on 2026-12-19 in
+  the log, not checked on this machine". It never counts as "Gate passed". In the JSON `last_gate`
+  stays absent and the line is in the new field `logged_gate`, which `confidence --json` has too.
+- `map --json` has `last_diff_status` and `last_gate_status` (`absent`, `stale`, `invalid`,
+  `current`), the words `confidence` uses.
+- `next` at a repository root names the most urgent unfinished port and its next step. `crate` in
+  the JSON says which port. With no unfinished port it still suggests `analyze`.
+- `next --json` has `settles`: true when the suggested command changes the answer. Two new codes:
+  `compare_messages` and `original_varies`.
+- Every unknown claim of `gate --json` can carry `next`: `argv` with the command that settles it,
+  or null when a person has to, and `why`. The text of `gate` prints the commands.
+- `REPORT.md` has "What was checked", "Not known" and "Data", and `report.json` has `checked` and
+  `data`. The claims come from the last gate, and only when it ran on this version of the port,
+  this build and this toolchain. Otherwise the page says the gate has not run for this version.
+- A saved diff or gate made with another build, toolchain or rust-anything no longer counts in
+  `map`: it reads "(not current)", as in `confidence`. A gate run with `--node-arg` reads so too.
+- When `report` refuses, it says that the page written earlier is out of date. The page stays as it
+  was.
+- `next` suggested `diff` for error messages that were not compared, a replay for an original that
+  varies, and `record --pin-clock` for a clock that pinning does not reach. It now suggests
+  `record --messages`, `record --pin-clock` only where that helps, and no command where a person
+  has to decide.
+- `next` suggested `contract --json` for a recording that cannot be trusted, which changes nothing
+  and has no MCP tool. It suggests `record` now, and no command when that would lose inputs.
+- Eight rows of the crate table say where the crate behaves differently from the library, with an input that shows it: npm `ignore`, `fast-glob` and `diff`, Python `toml` and `tomli`, Ruby `json`, and C `<stdio.h>`, `<iconv.h>` and `<zlib.h>`. The fit of each row is unchanged.
+- `analyze` says under each crate table that fit is a judgement and that no row was tested.
+- `analyze` says how to get the `js::` helpers it recommends when the crate has no `src/js.rs`: create the file empty and run `rust-anything refresh <crate>`.
+- New example port `demo/fixtures/ts-ignore-rs`: npm `ignore` on the `ignore` crate. CI runs its gate, and a test checks that a case-sensitive version fails.
+- `app record --dumped data/app.db` compares a SQLite file a CLI writes by what `--db-dump` prints, not by its bytes. Two SQLite versions write another header for the same rows, so a correct port with its own SQLite used to fail every case that writes. Recording refuses the setting without `--db-dump`, for a file that is not SQLite, and when the dump never shows what the cases changed (it prints a constant, lists the folder or only counts). It names the cases whose write the dump did not show. `app replay` says which files it did not compare byte for byte. `--no-dumped` clears it.
+- Over MCP, `dumped` is refused like `force` and `accept_*`: only the user can set it, or change `db_dump` while it is set. The refusal for the app tools now prints the command as `rust-anything app record`, not `rust-anything app_record`.
+- New command `app handoff`: the build reads the files the original wrote, and the original reads the files the build wrote (a rollback). It uses the recorded cases of a CLI, counts only pairs where the original's answer shows the write, names the writes nothing reads back, and exits 1 on a difference. It is a sample, not a proof. CLIs with their data in the case folder only.
 - The MCP server refuses a request line over 32 MiB with `-32600` instead of holding it whole, and refuses a `tools/call` with `-32000` while 32 calls are already running. Before this, a client could make the server buffer a line of any length and start one thread per call without limit. A line that is not UTF-8 is a parse error, not the end of the server.
 - The HTTP effect sink reads at most 256 KiB of request line and headers together, and the same for the trailers after a chunked body. A longer head is answered `431 Request Header Fields Too Large`, and a chunk size line or trailer section past the limit is answered `400`. Before this, a client could grow the sink's memory without bound through headers alone, while the body was already capped at 16 MiB. The number of chunks is not limited.
 - `diff`, `fuzz` and `gate` no longer tell a TypeScript/JavaScript or Python port where the recorded answers or the result file are, and refuse a result their own driver did not write. Before this, a port written to cheat could read the answers, or write its own passing result, and pass `gate` without computing anything. The other languages still hand the port's process a file with the answers, and `canary` catches a port that returns them.
@@ -9,7 +56,7 @@
 - `gate` has a new check, `canary`. After `behavior` passes, it replays up to 8 recorded calls per function (200 in total) with a changed expected answer. A port that matches a changed answer returns what the replay expects instead of computing it, and the gate fails. Before this, a port written to read the recorded answers could pass the whole gate without computing anything in Go, C, Java, Ruby, PHP, C#, Swift and PowerShell. Functions that return only lists, objects or errors are not covered, and a port that reads `cases.jsonl` in the crate folder is not stopped.
 - `record` also tries inputs around the constants of a TypeScript/JavaScript or Python original: each number and its neighbours, and texts and lists of those lengths. A port with `>` where the original has `>=` used to pass `gate` when no generated input landed on the threshold. An export whose declared arguments allow at most 200 combinations (or `--count`, if higher) is recorded whole. `--count 0` adds none of these inputs. An input made from a constant that the original cannot be recorded on is left out with a note. New recordings hold more cases; existing ones keep working.
 - `held-out` and `fuzz` try the same kind of inputs, and also the constants of `src/port.rs`. When a declared domain of up to 10,000 calls was run whole, the check says so: "tested: all 48 calls of the declared domain of pick". A domain of more than 200 calls is run whole only when the original is fast enough (an estimated 20 seconds for all such domains of a unit); otherwise the check says it was not all run.
-- `held-out` and `fuzz` ask the original each new input twice, in two processes. An input it answers differently is reported as the original's and is never counted against the port. `held-out` also asks up to 50 recorded inputs again, and fails when the recording holds an answer the original does not give. New inputs the original gives no answer to (too slow, or it ended) are counted and listed as not compared; before, the check left them out without saying so.
+- `held-out` and `fuzz` ask the original each new input twice, in two processes. An input it answers differently is reported as the original's and is never counted against the port. `held-out` also asks the recorded inputs again, and fails when the recording holds an answer the original does not give. New inputs the original gives no answer to (too slow, or it ended) are counted and listed as not compared; before, the check left them out without saying so.
 - `held-out` and `fuzz` make a failing TypeScript/JavaScript or Python input smaller, for at most 30 seconds. It is the smallest one the search found, not the smallest possible.
 - New `rust-anything equiv` compares `src/port.rs` with a reference port: another port file (`--reference FILE`) or the crate's `src` at a commit (`--base REF`). It replays the recorded inputs and new ones through both, in private copies, and shows the smallest differing input it found. It works for TypeScript/JavaScript napi and Python PyO3 ports, and is a test result against the reference only.
 - `mutate --hunt` looks for an input that tells each surviving change from the port, and prints the `fuzz --keep=all` command that records it with the original. The recording itself is not changed.

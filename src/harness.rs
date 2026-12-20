@@ -9761,6 +9761,20 @@ pub(crate) fn parse_recorded(file: &Path, number: usize, line: &str) -> Result<V
     parse_deep(line).map_err(|e| recorded_parse_error(file, number, line, &e))
 }
 
+pub(crate) fn readable_recording(crate_dir: &Path) -> Result<String> {
+    let (text, invalid) = check_recorded(&crate_dir.join(CASES))?;
+    if let Some(message) = invalid {
+        bail!("{message}");
+    }
+    text.filter(|t| !t.trim().is_empty()).with_context(|| {
+        format!(
+            "no recorded cases in {}: run `rust-anything record {}` first",
+            crate_dir.display(),
+            crate::app::cli_path(crate_dir)
+        )
+    })
+}
+
 /// Keep a malformed outcome separate until the driver is ready, so an unbuilt
 /// port still gets its actionable build diagnostic before anything else.
 fn check_recorded(file: &Path) -> Result<(Option<String>, Option<String>)> {

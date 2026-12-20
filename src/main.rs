@@ -58,7 +58,8 @@ enum Profile {
 
 #[derive(clap::Args)]
 struct EvidenceArgs {
-    /// Generated bridge directory. For `next` a repository root also works.
+    /// Generated bridge directory. For `next` a repository root also works: it names the most
+    /// urgent unfinished port.
     #[arg(default_value = ".", value_parser = absolute)]
     crate_dir: PathBuf,
     /// Inspect this numeric input domain. Zero-based argument position, repeatable.
@@ -713,7 +714,8 @@ enum Cmd {
         json: bool,
     },
     /// Write a unit's result for a pull request or README: REPORT.md and card.svg with the
-    /// recorded cases matched, the speedup from bench, the fallback rate and the machine.
+    /// recorded cases matched, the speedup from bench, the fallback rate and the machine, and from
+    /// the last `gate` of this version what was checked and what is not known. Does not run the gate.
     Report {
         /// Crate folder made by `bridge`.
         #[arg(default_value = ".", value_parser = absolute)]
@@ -898,7 +900,7 @@ enum Cmd {
         #[command(subcommand)]
         command: Box<AppCmd>,
     },
-    /// Serve every step as MCP tools over stdio.
+    /// Serve the porting steps as MCP tools over stdio.
     Mcp {
         /// Let the tools take `force` and the `accept_*` arguments, which go past a check. Without
         /// it they are refused and the agent is told to ask you.
@@ -925,9 +927,36 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Ask the original every recorded input again and show each answer that is different now: the
+    /// input, the old answer, the new one, and which of the two the built port gives. Exits 1 when
+    /// an answer changed or the original is unstable. It changes no file of the recording, so a
+    /// recording that is out of date stays out of date. For a unit; `app drift` checks the
+    /// recorded cases of a whole CLI or server.
+    Drift {
+        /// Crate folder made by `bridge`.
+        #[arg(default_value = ".", value_parser = absolute)]
+        crate_dir: PathBuf,
+        /// Resolve npm packages the original imports from this folder's `node_modules`.
+        #[arg(long)]
+        resolve_from: Option<PathBuf>,
+        /// Run the original as `record --sandbox` does: no network, its repository read-only and a
+        /// CPU limit and, on Linux only, a memory limit.
+        #[arg(long)]
+        sandbox: bool,
+        /// Print every case, not only the first 20 (`--json` always lists them all).
+        #[arg(long)]
+        all: bool,
+        /// Print the machine-readable report as JSON.
+        #[arg(long)]
+        json: bool,
+        /// Extra arguments for node, e.g. `--node-arg=--import=tsx`.
+        #[arg(long = "node-arg", allow_hyphen_values = true)]
+        node_args: Vec<String>,
+    },
     /// Map the port: every unit of the original, the crate that ports it, its cases and last
     /// diff and gate, its last switch from the audit log, the whole app's glue, and which recordings the
-    /// original changed past since they were made. Commit the map (`--write`) to see upstream changes in it.
+    /// original changed past since they were made. A gate known only from the audit log reads as not
+    /// checked on this machine. Commit the map (`--write`) to see upstream changes in it.
     Map {
         /// Repository root, or a crate folder made by `bridge`.
         #[arg(default_value = ".")]
@@ -1322,6 +1351,16 @@ enum AppCmd {
         /// with the effects.
         #[arg(long, value_name = "COMMAND")]
         db_dump: Option<String>,
+        /// CLIs: a SQLite file the cases write, compared by its contents (what `--db-dump` prints)
+        /// instead of its bytes, which differ between SQLite versions for the same rows. Needs
+        /// `--db-dump`, and is refused when that command does not show what the cases changed in
+        /// the file. The path is relative to the folder the case runs in. Repeatable; saved with
+        /// the cases.
+        #[arg(long, value_name = "PATH", conflicts_with = "no_dumped")]
+        dumped: Vec<String>,
+        /// Clear the saved `--dumped` files, so they are compared byte for byte again.
+        #[arg(long, conflicts_with = "dumped")]
+        no_dumped: bool,
         /// Run the original with no network, the repository read-only and a CPU limit and, on Linux only, a memory limit,
         /// as `record --sandbox` does. On macOS loopback stays open for `--http` and the effect
         /// sinks; on Linux (bubblewrap) they do not combine with it.
@@ -1545,10 +1584,31 @@ enum AppCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Check that the original and a build can read the files the other one wrote, for a rollout
+    /// one command at a time and for a rollback. Each recorded case that writes runs in both
+    /// programs, and the recorded cases whose answer shows the write read the files with the other
+    /// one. CLIs only, for data inside the folder the cases run in. Run it once without --build
+    /// (the original against itself), which must find nothing; exits 1 on any difference.
+    Handoff {
+        /// Repository root.
+        #[arg(default_value = ".")]
+        repo: PathBuf,
+        /// Command line of the build to check; the original when omitted.
+        #[arg(long)]
+        build: Option<String>,
+        /// Seconds before a run is killed (default: the one saved by `app record`, 30 seconds
+        /// unless it was changed).
+        #[arg(long)]
+        timeout: Option<u64>,
+        /// Print the machine-readable report as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Check that the recording still describes the original and the port still matches:
     /// replays the original against rust/app-cases (cases it no longer matches changed upstream),
     /// lists examples in its docs that no case records, and replays the build. Writes
-    /// rust/app-cases/drift-report.md; exits 1 on any change. For CI after a lift.
+    /// rust/app-cases/drift-report.md; exits 1 on any change. For CI after a lift. For a whole CLI
+    /// or server; `rust-anything drift <crate>` asks the original of one unit.
     Drift {
         /// Repository root.
         #[arg(default_value = ".")]
@@ -1603,6 +1663,9 @@ fn say_replay(replay: &app::ReplayOutcome) {
         say!("{selection} (--case).");
     }
     say!("{}", replay.fallback_summary());
+    if let Some(line) = rust_anything::dumped::replay_line(&replay.dumped) {
+        say!("{line}");
+    }
     say_groups(&replay.groups, replay.failures.len());
     for line in app::error_text_lines(replay) {
         say!("{line}");
@@ -3657,6 +3720,32 @@ fn run() -> Result<ExitCode> {
                 return Ok(ExitCode::FAILURE);
             }
         }
+        Cmd::Drift {
+            crate_dir,
+            resolve_from,
+            sandbox,
+            all,
+            json,
+            node_args,
+        } => {
+            let outcome = rust_anything::ask_again::drift(&rust_anything::ask_again::Options {
+                crate_dir: &crate_dir,
+                resolve_from: resolve_from.as_deref(),
+                node_args: &node_args,
+                sandbox,
+            })?;
+            if json {
+                say!("{}", serde_json::to_string_pretty(&outcome)?);
+            } else {
+                say_raw!(
+                    "{}",
+                    rust_anything::ask_again::text(&outcome, &crate_dir, all)
+                );
+            }
+            if !outcome.clean() {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
         Cmd::Map {
             repo,
             crates,
@@ -3976,6 +4065,8 @@ fn run_app(command: AppCmd) -> Result<ExitCode> {
             effect_response,
             db_reset,
             db_dump,
+            dumped,
+            no_dumped,
             sandbox,
             json,
             run,
@@ -3990,6 +4081,10 @@ fn run_app(command: AppCmd) -> Result<ExitCode> {
                 &repo,
                 db_reset.as_deref(),
                 db_dump.as_deref(),
+            )?;
+            let effects = rust_anything::effects::EffectsConfig::with_dumped(
+                effects,
+                (no_dumped || !dumped.is_empty()).then_some(&dumped),
             )?;
             let mut outcome = app::record(&app::RecordOptions {
                 repo: &repo,
@@ -4117,6 +4212,9 @@ fn run_app(command: AppCmd) -> Result<ExitCode> {
                     "Unstable (exit code or files differed between runs; check them): {}",
                     outcome.unstable.join(", ")
                 );
+            }
+            for line in outcome.dumped.iter().flat_map(|d| d.lines()) {
+                say!("{line}");
             }
             if !outcome.timed_out.is_empty() {
                 say!("Timed out, not recorded: {}", outcome.timed_out.join(", "));
@@ -4620,6 +4718,28 @@ fn run_app(command: AppCmd) -> Result<ExitCode> {
                 }
             }
             if !outcome.lifted {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+        AppCmd::Handoff {
+            repo,
+            build,
+            timeout,
+            json,
+        } => {
+            let outcome = app::handoff::handoff(&app::handoff::Options {
+                repo: &repo,
+                build: build.as_deref(),
+                timeout_secs: timeout,
+            })?;
+            if json {
+                say!("{}", serde_json::to_string_pretty(&outcome)?);
+            } else {
+                for line in outcome.lines() {
+                    say!("{line}");
+                }
+            }
+            if !outcome.passed() {
                 return Ok(ExitCode::FAILURE);
             }
         }

@@ -37,14 +37,26 @@ These switches change which code answers. They do not undo data.
 
 Files, database rows, caches and queued messages the port has already written stay as the port
 wrote them. After a switch back, the original reads them, and it may crash on them or read them
-wrong. Nothing in Rust Anything checks this. In `app replay` every CLI case starts from the same
+wrong. `app replay` does not check this: every CLI case starts from the same
 snapshot, so no case reads what another build wrote, and a server is replayed with one build from
 start to end. A port can pass every case and still write a file the original cannot read, most
 easily where a normalizer hides the difference: `--normalize timestamps` accepts a time written in
 another format.
 
-Before a command or route that writes goes live, try both directions by hand on a copy of the data.
-For a CLI that keeps its notes in `data/`:
+For a CLI recorded with `--fresh`, `app handoff` tries both directions with the recorded cases:
+
+```sh
+rust-anything app handoff . --build rust/app/target/release/app
+```
+
+It reports the build reading what the original wrote (your rollout) and the original reading what
+the build wrote (your rollback), and exits 1 on a difference. It is a sample: one write, then one
+read, with the values the recorded cases write
+([what it covers](whole-apps.md#check-that-both-versions-read-each-others-files)).
+
+For a server, for data it cannot reach, and for a longer history, try both directions by hand on a
+copy of the data before a command or route that writes goes live. For a CLI that keeps its notes in
+`data/`:
 
 ```sh
 mkdir handoff && cp -R data handoff/ && cd handoff
@@ -135,20 +147,20 @@ last rows are what Rust Anything does not stop.
 | The port differs on an input nobody recorded | `gate`'s `held-out` check, `fuzz --keep`, `record --from-tests`, real inputs with `record --inputs` |
 | The port has the wrong threshold (`>` for `>=`) | `record` and `gate`'s `held-out` check, which try the values around each constant of the source and the port (TypeScript/JavaScript and Python) |
 | The original reads the clock or random numbers | `held-out` and `fuzz` report inputs it answers differently on two runs; record with `--pin-clock` |
-| A recorded answer is not what the original gives | `held-out` asks up to 50 recorded inputs again on each run |
+| A recorded answer is not what the original gives | `held-out` asks every recorded input again on each run (50 of them when the original is too slow, and it says so) |
 | A faster version of a port that passed changes an answer | `equiv` compares it with the port you keep or with a commit; `gate` still compares it with the original |
-| An agent accepts its own differences | The MCP server refuses `force` and `accept_*`. Keep `--allow-loosening` off for agents that work without someone watching; when one reports `owner_decision_required`, read what the flag covers and run it yourself if you agree |
+| An agent accepts its own differences | The MCP server refuses `force`, `accept_*` and `dumped`. Keep `--allow-loosening` off for agents that work without someone watching; when one reports `owner_decision_required`, read what the flag covers and run it yourself if you agree |
 | A difference only production traffic shows | `shadow` with its journal and `fuzz --journal --keep`, `app shadow --keep`, and front door fallback journals read by `obligations fallbacks` |
 | A wrong error type, or an error path the port never reaches | `diff` compares the error class (`record --messages` adds the message); `gate`'s `error cases` and `panics` checks. An error path no recorded call reached is a warning with its file and line, and is named in the answer |
 | A forgotten side effect: a webhook, an email, a database row | `app record --effects` and `--db-dump`, compared by `app replay`. For a single unit, `gate` names the direct file, network and process calls of TypeScript, JavaScript and Python (`side effects`, a warning) and compares none of them |
 | The port answers from the recording instead of computing | `gate`'s `literals`, `runtime` and `spawns` checks, and for TypeScript/JavaScript napi and Python PyO3 ports `held-out`, whose answers stay in memory while the port runs. In every language `canary` replays changed answers, for functions that return plain text, a number or a boolean. A port in another language that opens `cases.jsonl` on disk gets only a `runtime` warning |
 | The checks were weakened: cases edited, tests deleted, differences accepted, failures listed | `gate`'s `recording`, `tests`, `tests baseline`, `known diffs`, `accepted diffs` and `known failures` checks; with no tests baseline (fresh clone or CI), every `known-failures.txt` entry is treated as new and needs explicit `--accept-known-failures <N>` acceptance; a case field nothing reads is refused, so a misspelled check is never skipped. In CI, `gate --base <ref>` compares with a commit, so deleted tests and a smaller recording fail there too |
 | A check itself stopped catching what it should | `selftest` plants wrong ports and expects each to be refused |
-| The original changed after it was recorded | `gate`'s `recording` check, `map --check`, and `app drift` for a whole app |
+| The original changed after it was recorded | Its source: `gate`'s `recording` check and `map --check`. Its answers, also after a package or runtime update: `drift` and `gate`'s `held-out` check, on the recorded inputs. `app drift` for a whole app |
 | A correction the user made is lost in the next unit | `rules`: every later prompt carries `rust/RULES.md` |
 | Something the original offers that no case exercises (an export, a flag, a route, an environment variable) | `gate`'s `coverage` check for exports; `obligations --check`, which `app lift` also runs |
 | The port is slower as its callers call it | `bench`, bridge included, and `gate`'s `budgets` check against the budgets in `gate-settings.json` |
 | A move that cannot be undone | `RUST_ANYTHING_UNIT_<NAME>=original`, `disable`, `log`: the code only, not the data |
-| After a rollback, the original cannot read what the port wrote | Not checked. Try both directions by hand before a command that writes goes live ([Data a rollback does not cover](#data-a-rollback-does-not-cover)) |
+| After a rollback, the original cannot read what the port wrote | `app handoff`, for a CLI and the values its recorded cases write. Otherwise not checked: try both directions by hand before a command that writes goes live ([Data a rollback does not cover](#data-a-rollback-does-not-cover)) |
 | A hand-written version of a routine the original took from its standard library (Ruby sees no extension in `..png`) | `gate`'s `stdlib copies` check names the copy and the inputs where it usually differs (a note, or a failure with `"block_stdlib_copies": true`); a case with that input, added with `--inputs`, proves it |
 | Load, concurrency, memory and failure behavior | Not compared. Load tests, fault injection and a failover rehearsal ([Behavior beyond output](porting-guide.md#behavior-beyond-output)) |
