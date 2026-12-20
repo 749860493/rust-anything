@@ -4402,14 +4402,14 @@ binary = true
             "Transfer-Encoding: chunked, gzip",
             "Transfer-Encoding: chunked;foo=bar",
         ] {
-            let raw = format!("HTTP/1.1 200 OK\\r\\n{header}\\r\\n\\r\\n0\\r\\n\\r\\n");
+            let raw = format!("HTTP/1.1 200 OK\r\n{header}\r\n\r\n0\r\n\r\n");
             assert!(
                 read_response(&mut raw.as_bytes(), false, None).is_err(),
                 "response should reject unsupported transfer encoding: {header}"
             );
         }
 
-        let valid = b"HTTP/1.1 200 OK\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n0\\r\\n\\r\\n";
+        let valid = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n";
         assert!(read_response(&mut &valid[..], false, None).is_ok());
     }
 
