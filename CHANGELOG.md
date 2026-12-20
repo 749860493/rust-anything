@@ -13,6 +13,7 @@
 - More files that start with a UTF-8 byte order mark are read: `mise.toml` (#2722), case TOML files in the approval hash (#2723), `pyproject.toml` entry points (#2724), the decisions file (#2725), a workspace `Cargo.toml` (#2726) and a saved front door (#2752).
 - Type names: PHP generics match in any letter case (#2744), a YARD `Hash{A => B}` next to another type is read whole (#2743), a port function with a non-ASCII name is found (#2735), and a number with two signs is not a number (#2738).
 - Swift: `clock_gettime_nsec_np` counts as a clock read (#2753).
+- Two `app front-door` runs at once no longer write the same folder: the second waits, then says it already exists (#2757).
 - New `rust-anything drift <crate>` (MCP tool `drift`) asks the original every recorded input
   again and lists each answer that is different now: the input, the old answer, the new one, and
   whether the built port gives the old one, the new one or neither. It finds what a file check
