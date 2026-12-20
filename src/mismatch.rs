@@ -814,7 +814,7 @@ pub fn attach_sources(mismatches: &mut [Value], crate_dir: &std::path::Path) {
     let mut sources: std::collections::HashMap<String, Option<Value>> = Default::default();
     let mut loose_sources: std::collections::HashMap<String, Option<Value>> = Default::default();
 
-    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+    for (_, line) in crate::recording::case_lines(&text) {
         let Ok(case) = crate::harness::parse_deep(line) else {
             continue;
         };
@@ -1924,6 +1924,7 @@ mod tests {
         std::fs::write(
             dir.join(crate::harness::CASES),
             concat!(
+                "\u{feff}",
                 r#"{"fn":"f","args":[1],"ok":1}"#,
                 "\n",
                 r#"{"fn":"f","args":[2],"kwargs":{"by":3},"ok":6,"from":{"source":"tests","line":9}}"#,

@@ -2000,6 +2000,16 @@ pub(crate) fn c_not_rerun(case: &Value) -> bool {
     })
 }
 
+/// Nonblank JSONL rows with one-based physical line numbers. Ignore only the
+/// file's leading BOM. Fingerprints and change checks use the original text.
+pub(crate) fn case_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    crate::lang::without_bom(text)
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| !line.trim().is_empty())
+        .map(|(i, line)| (i + 1, line))
+}
+
 /// Inspect every line, even those appended after record saved its fingerprint.
 /// Only valid results count towards per-export coverage. Limit the diagnostics,
 /// but keep reading the remaining cases for the counts and coverage.
@@ -2013,11 +2023,7 @@ fn inspect_cases(
     let per_export = per_export.then_some(manifest);
     let mut have_fn = std::collections::BTreeSet::new();
     let mut have_class = std::collections::BTreeSet::new();
-    for (i, line) in text
-        .lines()
-        .enumerate()
-        .filter(|(_, line)| !line.trim().is_empty())
-    {
+    for (number, line) in case_lines(text) {
         if crate::mcp::cancelled() {
             v.problems.push("recording inspection was cancelled".into());
             return;
@@ -2050,9 +2056,8 @@ fn inspect_cases(
         };
         if v.problems.len() < 3 {
             v.problems.push(format!(
-                "{} line {}: {problem}",
-                crate::harness::CASES,
-                i + 1
+                "{} line {number}: {problem}",
+                crate::harness::CASES
             ));
         }
     }
@@ -2506,10 +2511,9 @@ fn recorded_errors(crate_dir: &Path) -> usize {
         return 0;
     };
     crate::coverage::inspect_rows(&text, || {
-        text.lines()
+        case_lines(&text)
             .take_while(|_| !crate::mcp::cancelled())
-            .filter(|l| !l.trim().is_empty())
-            .filter_map(|l| crate::harness::parse_deep(l).ok())
+            .filter_map(|(_, line)| crate::harness::parse_deep(line).ok())
             .filter(|c| {
                 (c.get("error").is_some() && c["error_type"].as_str() != Some("trap"))
                     || c["results"]
@@ -3030,7 +3034,7 @@ fn verified_prior_lines(saved: &Value, prior: &str) -> Option<usize> {
 }
 
 fn valid_minimize_counts(prior: &str, after_n: usize, note: &Value) -> bool {
-    let before_n = prior.lines().filter(|line| !line.trim().is_empty()).count();
+    let before_n = case_lines(prior).count();
     let (Some(from), Some(dropped), Ok(before), Ok(after)) = (
         note.get("from").and_then(Value::as_u64),
         note.get("dropped").and_then(Value::as_u64),
@@ -5026,8 +5030,8 @@ mod verify_tests {
         let (dir, mut m) = recorded("loosening-messages");
         std::fs::write(
             dir.join(crate::harness::CASES),
-            "{\"fn\":\"f\",\"args\":[1],\"ok\":1}\n\
-             {\"fn\":\"f\",\"args\":[2],\"error\":\"bad\",\"error_type\":\"RangeError\"}\n\
+            "\u{feff}{\"fn\":\"f\",\"args\":[2],\"error\":\"bad\",\"error_type\":\"RangeError\"}\n\
+             {\"fn\":\"f\",\"args\":[1],\"ok\":1}\n\
              {\"class\":\"C\",\"ctor\":[],\"calls\":[],\"results\":[{\"ok\":true},{\"error\":\"x\"}]}\n",
         )
         .unwrap();
