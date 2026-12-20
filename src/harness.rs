@@ -782,20 +782,21 @@ pub(crate) fn generate_cases_salted(
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        let unsigned = if manifest.language == crate::lang::Lang::Swift {
-            swift_unsigned_traps(&f.params, &base)
-        } else {
-            Vec::new()
-        };
-        for args in trap_args(&f.params, &base, regex)
-            .into_iter()
-            .chain(unsigned)
-            .filter(|_| salt == 0)
-        {
-            let args = Value::Array(args);
-            if seen.insert(serde_json::to_string(&args).unwrap_or_default()) {
-                all.push(args);
-                traps += 1;
+        if salt == 0 {
+            let language_traps = match manifest.language {
+                crate::lang::Lang::Python => python_wide_int_traps(&f.params, &base),
+                crate::lang::Lang::Swift => swift_unsigned_traps(&f.params, &base),
+                _ => Vec::new(),
+            };
+            for args in trap_args(&f.params, &base, regex)
+                .into_iter()
+                .chain(language_traps)
+            {
+                let args = Value::Array(args);
+                if seen.insert(serde_json::to_string(&args).unwrap_or_default()) {
+                    all.push(args);
+                    traps += 1;
+                }
             }
         }
         if from_command.is_some() {
@@ -4148,6 +4149,30 @@ pub(crate) fn trap_values(t: &RType) -> Vec<Value> {
             .collect(),
         RType::Bool | RType::Unit => Vec::new(),
     }
+}
+
+/// Python integers outside the range of a port's `i64` binding, one parameter at a time.
+fn python_wide_int_traps(params: &[crate::ts::exports::Param], base: &[Value]) -> Vec<Vec<Value>> {
+    let mut out = Vec::new();
+    for (i, p) in params.iter().take(base.len()).enumerate() {
+        let ty = param_type(p);
+        let scalar = match &ty {
+            RType::Opt(inner) => inner.as_ref(),
+            ty => ty,
+        };
+        if *scalar == RType::Int {
+            for digits in [
+                "9223372036854775808",
+                "-9223372036854775809",
+                "18446744073709551616",
+            ] {
+                let mut args = base.to_vec();
+                args[i] = json!({ "$int": digits });
+                out.push(args);
+            }
+        }
+    }
+    out
 }
 
 /// Values above `i64::MAX` for each Swift `UInt` or `UInt64` parameter, one at a time, then in all

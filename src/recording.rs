@@ -2691,8 +2691,8 @@ fn trend(passed: Vec<usize>, total: usize) -> Trend {
     }
 }
 
-/// The one `when` an entry may name: every mismatch of `fn` whose original result holds a Python
-/// int outside the `i64` range (`{"$int": "..."}`), whatever the arguments were.
+/// The one `when` an entry may name: every mismatch of `fn` whose arguments or original result
+/// hold a Python int outside the `i64` range (`{"$int": "..."}`).
 pub const INT_BEYOND_I64: &str = "int-beyond-i64";
 
 /// The entries of `known-diffs.jsonl`: `{"fn", "args", "actual", "reason"}` per line, `actual`
@@ -2788,6 +2788,12 @@ fn holds_int_beyond_i64(v: &Value) -> bool {
                     && digits.parse::<i64>().is_err()
             })
         }
+        Value::Object(o) if o.len() == 1 && o.contains_key("$object") => {
+            // The wrapped dictionary's keys are literal, even if its only key is "$int".
+            o["$object"]
+                .as_object()
+                .is_some_and(|fields| fields.values().any(holds_int_beyond_i64))
+        }
         Value::Object(o) => o.values().any(holds_int_beyond_i64),
         Value::Array(a) => a.iter().any(holds_int_beyond_i64),
         _ => false,
@@ -2819,7 +2825,8 @@ fn explains(entry: &Value, mismatch: &Value) -> bool {
         return false;
     }
     if entry.get("when").is_some() {
-        return result_holds_int_beyond_i64(&mismatch["expected"]);
+        return holds_int_beyond_i64(&mismatch["args"])
+            || result_holds_int_beyond_i64(&mismatch["expected"]);
     }
     same_listed_value(&entry["args"], &mismatch["args"])
         && same_listed_value(&entry["actual"], &mismatch["actual"])
@@ -2828,9 +2835,9 @@ fn explains(entry: &Value, mismatch: &Value) -> bool {
 /// Counts the mismatches a known-diffs entry explains as passed (in `accepted`), and records the
 /// entries no mismatch matched (in `stale_known`). A mismatch is explained only when the port
 /// gives exactly the entry's `actual`: a different wrong result still fails. An entry with `when`
-/// explains every mismatch of its function, whatever the arguments, whose expected result (the
-/// `ok`/`error` part, not `args_after`, `kwargs_after`, `stdout` or `stdout_empty`) holds an int beyond `i64`; one whose expected result fits still fails. `accepted` counts
-/// cases, not entries: one entry explains every recorded copy of its case, and every entry that
+/// explains every mismatch of its function when the arguments or expected result hold an int
+/// beyond `i64`. The expected result is the `ok`/`error` part, excluding post-call effects.
+/// `accepted` counts cases, not entries: one entry explains every recorded copy, and every entry that
 /// matches a mismatch is in use.
 pub fn apply_known(mut outcome: DiffOutcome, entries: &[Value]) -> DiffOutcome {
     if entries.is_empty() {
@@ -3431,6 +3438,23 @@ mod tests {
         let other_fn = json!({"fn": "sub", "args": [], "expected": beyond("9223372036854775848"), "actual": 1});
         let out = apply_known(outcome(vec![other_fn]), std::slice::from_ref(&entry));
         assert_eq!((out.failed, out.accepted), (1, 0));
+    }
+
+    #[test]
+    fn an_int_beyond_i64_entry_explains_wide_inputs_but_not_literal_marker_keys() {
+        let entry = json!({"fn": "f", "when": "int-beyond-i64", "reason": "i64 is enough"});
+        let wide = json!({"$int": "9223372036854775808"});
+        let explains_args = |args| {
+            explains(
+                &entry,
+                &json!({"fn": "f", "args": args, "expected": {"ok": 1}}),
+            )
+        };
+        assert!(explains_args(json!([wide])));
+        assert!(explains_args(json!([{"offset": wide}])));
+        assert!(explains_args(json!([{"$object": {"$int": wide}}])));
+        assert!(!explains_args(json!([{"$object": wide}])));
+        assert!(!explains_args(json!([{"$int": "9223372036854775807"}])));
     }
 
     #[test]
