@@ -82,6 +82,8 @@ at or above the 1.30x target. That is a ceiling: a real port lands below it.
 
 [Pro](https://rustanything.ai/pro#worth-it) همین اندازه‌گیری را به بازهٔ واقع‌بینانهٔ افزایش سرعت، همراه با هزینهٔ توکنی و نرخ موفقیت هر طرح، بر پایهٔ پورت‌های ضبط‌شده تبدیل می‌کند. فقط ref‌ها، اعداد و نام بسته‌های عمومی ارسال می‌شوند؛ نام تابع‌ها و فایل‌ها روی رایانهٔ شما می‌ماند. [Rustify](https://github.com/erkamyaman/rustify) هر دو را از صفحهٔ Assess خود انجام می‌دهد.
 
+راهنماها (انگلیسی): [Python](https://rustanything.ai/docs/migrate/python-to-rust) · [TypeScript](https://rustanything.ai/docs/migrate/typescript-to-rust) · [Go](https://rustanything.ai/docs/migrate/go-to-rust) · [بازنویسی گام‌به‌گام](https://rustanything.ai/docs/migrate/incremental-rewrite) · [هزینه و افزایش سرعت](https://rustanything.ai/docs/migrate/cost-and-speedup) · [مقایسه با PyO3، napi-rs، Hurl و دیگران](https://rustanything.ai/docs/compare/overview)
+
 ## امتحان کنید
 
 ### آیا یک پورت می‌تواند با حفظ کردن پاسخ‌ها قبول شود؟

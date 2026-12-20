@@ -80,6 +80,8 @@ at or above the 1.30x target. That is a ceiling: a real port lands below it.
 
 [Pro](https://rustanything.ai/pro#worth-it) 會根據錄下的移植，把同一份量測轉成實際的加速範圍，以及每個計畫的 token 成本與通過率。只會送出 ref、數字和公開的套件名稱；函式和檔案名稱留在你的電腦上。[Rustify](https://github.com/erkamyaman/rustify) 在 Assess 頁面就能做這兩件事。
 
+指南（英文）：[Python](https://rustanything.ai/docs/migrate/python-to-rust) · [TypeScript](https://rustanything.ai/docs/migrate/typescript-to-rust) · [Go](https://rustanything.ai/docs/migrate/go-to-rust) · [逐步重寫](https://rustanything.ai/docs/migrate/incremental-rewrite) · [成本與加速](https://rustanything.ai/docs/migrate/cost-and-speedup) · [與 PyO3、napi-rs、Hurl 等工具比較](https://rustanything.ai/docs/compare/overview)
+
 ## 試試看
 
 ### 移植版能靠背答案矇混過關嗎？

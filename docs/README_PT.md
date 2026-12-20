@@ -80,6 +80,8 @@ Quando nem migrar todo o código próprio do projeto conseguiria atingir o alvo,
 
 O [Pro](https://rustanything.ai/pro#worth-it) transforma a mesma medição num intervalo realista de aceleração e no custo em tokens e na taxa de aprovação de cada plano, a partir de ports gravados. Só são enviados refs, números e nomes de pacotes públicos; os nomes de funções e ficheiros ficam no seu computador. O [Rustify](https://github.com/erkamyaman/rustify) faz as duas coisas na sua página Assess.
 
+Guias (em inglês): [Python](https://rustanything.ai/docs/migrate/python-to-rust) · [TypeScript](https://rustanything.ai/docs/migrate/typescript-to-rust) · [Go](https://rustanything.ai/docs/migrate/go-to-rust) · [Reescrever passo a passo](https://rustanything.ai/docs/migrate/incremental-rewrite) · [Custo e aceleração](https://rustanything.ai/docs/migrate/cost-and-speedup) · [Comparação com PyO3, napi-rs, Hurl e outros](https://rustanything.ai/docs/compare/overview)
+
 ## Experimente
 
 ### Um port consegue passar decorando as respostas?

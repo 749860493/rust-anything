@@ -82,6 +82,8 @@ at or above the 1.30x target. That is a ceiling: a real port lands below it.
 
 [Pro](https://rustanything.ai/pro#worth-it) ئوخشاش ئۆلچەشنى خاتىرىلەنگەن كۆچۈرمىلەرگە ئاساسەن رېئال تېزلىنىش دائىرىسىگە، ھەر بىر پىلاننىڭ token چىقىمى ۋە ئۆتۈش نىسبىتىگە ئايلاندۇرىدۇ. پەقەت ref لار، سانلار ۋە ئاممىۋى بوغچا ناملىرىلا ئەۋەتىلىدۇ؛ فۇنكسىيە ۋە ھۆججەت ناملىرى كومپيۇتېرىڭىزدا قالىدۇ. [Rustify](https://github.com/erkamyaman/rustify) ئىككىسىنى Assess بېتىدىن قىلىدۇ.
 
+قوللانمىلار (ئىنگلىزچە): [Python](https://rustanything.ai/docs/migrate/python-to-rust) · [TypeScript](https://rustanything.ai/docs/migrate/typescript-to-rust) · [Go](https://rustanything.ai/docs/migrate/go-to-rust) · [قەدەممۇقەدەم قايتا يېزىش](https://rustanything.ai/docs/migrate/incremental-rewrite) · [خىراجەت ۋە تېزلىنىش](https://rustanything.ai/docs/migrate/cost-and-speedup) · [PyO3، napi-rs، Hurl ۋە باشقىلار بىلەن سېلىشتۇرۇش](https://rustanything.ai/docs/compare/overview)
+
 ## سىناپ بېقىڭ
 
 ### كۆچۈرمە جاۋابلارنى يادلىۋېلىش ئارقىلىق ئۆتۈپ كېتەلەمدۇ؟

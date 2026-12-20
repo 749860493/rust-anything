@@ -80,6 +80,8 @@ Kapag kahit ang pag-port ng lahat ng sariling code ng proyekto ay hindi aabot sa
 
 Ginagawa ng [Pro](https://rustanything.ai/pro#worth-it) ang parehong sukat na isang makatotohanang saklaw ng pagbilis, kasama ang token cost at pass rate ng bawat plano, mula sa mga na-record na port. Mga ref, numero at pangalan ng public package lang ang ipinapadala; nananatili sa computer mo ang mga pangalan ng function at file. Ginagawa ng [Rustify](https://github.com/erkamyaman/rustify) ang dalawa mula sa Assess page nito.
 
+Mga gabay (Ingles): [Python](https://rustanything.ai/docs/migrate/python-to-rust) · [TypeScript](https://rustanything.ai/docs/migrate/typescript-to-rust) · [Go](https://rustanything.ai/docs/migrate/go-to-rust) · [Muling pagsulat nang paunti-unti](https://rustanything.ai/docs/migrate/incremental-rewrite) · [Gastos at bilis](https://rustanything.ai/docs/migrate/cost-and-speedup) · [Kumpara sa PyO3, napi-rs, Hurl at iba pa](https://rustanything.ai/docs/compare/overview)
+
 ## Subukan
 
 ### Makakalusot ba ang isang port kung kinabisado lang nito ang mga sagot?

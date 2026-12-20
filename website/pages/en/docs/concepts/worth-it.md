@@ -87,3 +87,5 @@ The free answer tells you when to stop. [Rust Anything Pro](/pro#worth-it) tells
 Pro only receives refs (u1, d1...), sizes, shares and public package names. Function and file names stay on your machine, and the `worth-it` skill shows you the exact request before it is sent. When a language has fewer than five recorded ports, Pro answers "not enough evidence" rather than guess.
 
 In [Rustify](/docs/guides/rustify#assess-a-project), the **Assess** page runs the same measurement and scores it with your Pro key.
+
+Planning a port? See [Rust migration cost and speedup](/docs/migrate/cost-and-speedup).

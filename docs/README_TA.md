@@ -80,6 +80,8 @@ Project-ஓட சொந்த code முழுசையும் port பண�
 
 [Pro](https://rustanything.ai/pro#worth-it) அதே measurement-ஐ, record ஆன ports-ஐ வச்சு, ஒரு realistic speedup range-ஆவும் ஒவ்வொரு plan-ஓட token cost மற்றும் pass rate-ஆவும் மாத்தும். Refs, numbers, public package names மட்டும் தான் அனுப்பப்படும்; function மற்றும் file names உங்க computer-லயே இருக்கும். [Rustify](https://github.com/erkamyaman/rustify) ரெண்டையும் அதோட Assess page-ல செய்யும்.
 
+வழிகாட்டிகள் (ஆங்கிலம்): [Python](https://rustanything.ai/docs/migrate/python-to-rust) · [TypeScript](https://rustanything.ai/docs/migrate/typescript-to-rust) · [Go](https://rustanything.ai/docs/migrate/go-to-rust) · [படிப்படியாக மீண்டும் எழுதுதல்](https://rustanything.ai/docs/migrate/incremental-rewrite) · [செலவும் வேகமும்](https://rustanything.ai/docs/migrate/cost-and-speedup) · [PyO3, napi-rs, Hurl போன்றவற்றுடன் ஒப்பீடு](https://rustanything.ai/docs/compare/overview)
+
 ## முயற்சி பண்ணிப் பாருங்க
 
 ### Answers-ஐ மனப்பாடம் பண்ணி ஒரு port தப்பிக்க முடியுமா?

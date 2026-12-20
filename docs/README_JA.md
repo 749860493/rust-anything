@@ -80,6 +80,8 @@ at or above the 1.30x target. That is a ceiling: a real port lands below it.
 
 [Pro](https://rustanything.ai/pro#worth-it) は同じ計測を、記録済みの移植をもとに、現実的な高速化の幅と、各プランのトークンコストおよび合格率に変えます。送信されるのは参照、数値、公開パッケージ名だけで、関数名やファイル名はあなたのコンピューターから出ません。[Rustify](https://github.com/erkamyaman/rustify) は Assess ページで両方を行います。
 
+ガイド（英語）：[Python](https://rustanything.ai/docs/migrate/python-to-rust) · [TypeScript](https://rustanything.ai/docs/migrate/typescript-to-rust) · [Go](https://rustanything.ai/docs/migrate/go-to-rust) · [段階的な書き換え](https://rustanything.ai/docs/migrate/incremental-rewrite) · [コストと高速化](https://rustanything.ai/docs/migrate/cost-and-speedup) · [PyO3、napi-rs、Hurl などとの比較](https://rustanything.ai/docs/compare/overview)
+
 ## 試してみる
 
 ### 答えを丸暗記した移植はすり抜けられるか？

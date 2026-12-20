@@ -80,6 +80,8 @@ Khi ngay cả việc port toàn bộ code của chính dự án cũng không đ�
 
 [Pro](https://rustanything.ai/pro#worth-it) biến cùng phép đo đó thành một khoảng tăng tốc thực tế, cùng chi phí token và tỷ lệ đạt của từng kế hoạch, dựa trên các bản port đã ghi lại. Chỉ ref, con số và tên package công khai được gửi đi; tên hàm và tên file vẫn ở trên máy của bạn. [Rustify](https://github.com/erkamyaman/rustify) làm được cả hai từ trang Assess.
 
+Hướng dẫn (tiếng Anh): [Python](https://rustanything.ai/docs/migrate/python-to-rust) · [TypeScript](https://rustanything.ai/docs/migrate/typescript-to-rust) · [Go](https://rustanything.ai/docs/migrate/go-to-rust) · [Viết lại từng bước](https://rustanything.ai/docs/migrate/incremental-rewrite) · [Chi phí và mức tăng tốc](https://rustanything.ai/docs/migrate/cost-and-speedup) · [So với PyO3, napi-rs, Hurl và công cụ khác](https://rustanything.ai/docs/compare/overview)
+
 ## Dùng thử
 
 ### Một bản port có thể qua mặt bằng cách học thuộc đáp án không?

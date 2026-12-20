@@ -80,6 +80,8 @@ Projenin kendi kodunun tamamını port etmek bile hedefe ulaşamıyorsa, bunun y
 
 [Pro](https://rustanything.ai/pro#worth-it) aynı ölçümü, kaydedilmiş port'lardan yola çıkarak gerçekçi bir hızlanma aralığına ve her planın token maliyetine ve geçme oranına dönüştürür. Yalnızca ref'ler, sayılar ve herkese açık paket adları gönderilir; fonksiyon ve dosya adları bilgisayarınızda kalır. [Rustify](https://github.com/erkamyaman/rustify) ikisini de Assess sayfasından yapar.
 
+Rehberler (İngilizce): [Python](https://rustanything.ai/docs/migrate/python-to-rust) · [TypeScript](https://rustanything.ai/docs/migrate/typescript-to-rust) · [Go](https://rustanything.ai/docs/migrate/go-to-rust) · [Adım adım yeniden yazma](https://rustanything.ai/docs/migrate/incremental-rewrite) · [Maliyet ve hızlanma](https://rustanything.ai/docs/migrate/cost-and-speedup) · [PyO3, napi-rs, Hurl ve diğerleriyle karşılaştırma](https://rustanything.ai/docs/compare/overview)
+
 ## Deneyin
 
 ### Bir port cevapları ezberleyerek paçayı kurtarabilir mi?

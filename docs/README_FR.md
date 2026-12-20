@@ -80,6 +80,8 @@ Quand même le portage de tout le code propre au projet ne pourrait pas atteindr
 
 [Pro](https://rustanything.ai/pro#worth-it) transforme la même mesure en une fourchette d'accélération réaliste, avec le coût en tokens et le taux de réussite de chaque plan, à partir de portages enregistrés. Seuls des références, des nombres et des noms de paquets publics sont envoyés ; les noms de fonctions et de fichiers restent sur votre ordinateur. [Rustify](https://github.com/erkamyaman/rustify) fait les deux depuis sa page Assess.
 
+Guides (en anglais): [Python](https://rustanything.ai/docs/migrate/python-to-rust) · [TypeScript](https://rustanything.ai/docs/migrate/typescript-to-rust) · [Go](https://rustanything.ai/docs/migrate/go-to-rust) · [Réécrire étape par étape](https://rustanything.ai/docs/migrate/incremental-rewrite) · [Coût et accélération](https://rustanything.ai/docs/migrate/cost-and-speedup) · [Comparaison avec PyO3, napi-rs, Hurl et d’autres](https://rustanything.ai/docs/compare/overview)
+
 ## Essayer
 
 ### Un portage peut-il s'en tirer en mémorisant les réponses ?

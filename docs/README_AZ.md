@@ -80,6 +80,8 @@ Layihənin bütün öz kodunu portlamaq belə hədəfə çata bilməzsə, cavab 
 
 [Pro](https://rustanything.ai/pro#worth-it) eyni ölçməni real sürətlənmə aralığına, hər planın token xərcinə və keçmə nisbətinə çevirir, qeydə alınmış portlar əsasında. Yalnız ref-lər, rəqəmlər və açıq paket adları göndərilir; funksiya və fayl adları kompüterinizdə qalır. [Rustify](https://github.com/erkamyaman/rustify) hər ikisini Assess səhifəsindən edir.
 
+Bələdçilər (ingiliscə): [Python](https://rustanything.ai/docs/migrate/python-to-rust) · [TypeScript](https://rustanything.ai/docs/migrate/typescript-to-rust) · [Go](https://rustanything.ai/docs/migrate/go-to-rust) · [Addım-addım yenidən yazma](https://rustanything.ai/docs/migrate/incremental-rewrite) · [Xərc və sürətlənmə](https://rustanything.ai/docs/migrate/cost-and-speedup) · [PyO3, napi-rs, Hurl və başqaları ilə müqayisə](https://rustanything.ai/docs/compare/overview)
+
 ## Sınayın
 
 ### Port cavabları əzbərləməklə keçə bilərmi?

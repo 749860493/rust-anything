@@ -80,6 +80,8 @@ Loyihaning o'z kodini to'liq portlash ham maqsadga yeta olmasa, u buning o'rniga
 
 [Pro](https://rustanything.ai/pro#worth-it) xuddi shu o'lchovni yozib olingan portlar asosida real tezlanish oralig'iga, har bir rejaning token narxiga va o'tish ulushiga aylantiradi. Faqat ref'lar, raqamlar va ochiq paket nomlari yuboriladi; funksiya va fayl nomlari kompyuteringizda qoladi. [Rustify](https://github.com/erkamyaman/rustify) ikkalasini ham Assess sahifasidan bajaradi.
 
+Qo‘llanmalar (inglizcha): [Python](https://rustanything.ai/docs/migrate/python-to-rust) · [TypeScript](https://rustanything.ai/docs/migrate/typescript-to-rust) · [Go](https://rustanything.ai/docs/migrate/go-to-rust) · [Bosqichma-bosqich qayta yozish](https://rustanything.ai/docs/migrate/incremental-rewrite) · [Xarajat va tezlashuv](https://rustanything.ai/docs/migrate/cost-and-speedup) · [PyO3, napi-rs, Hurl va boshqalar bilan taqqoslash](https://rustanything.ai/docs/compare/overview)
+
 ## Sinab ko'ring
 
 ### Port javoblarni yodlab olib o'tib keta oladimi?

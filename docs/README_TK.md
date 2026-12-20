@@ -80,6 +80,8 @@ Taslamanyň öz kodunyň hemmesini portlamak hem maksada ýetip bilmese, ol munu
 
 [Pro](https://rustanything.ai/pro#worth-it) şol bir ölçegi ýazga alnan portlaryň esasynda hakyky tizlenme aralygyna, her meýilnamanyň token bahasyna we geçiş derejesine öwürýär. Diňe ref-ler, sanlar we köpçülige açyk paket atlary iberilýär; funksiýa we faýl atlary kompýuteriňizde galýar. [Rustify](https://github.com/erkamyaman/rustify) ikisini hem Assess sahypasyndan edýär.
 
+Gollanmalar (iňlisçe): [Python](https://rustanything.ai/docs/migrate/python-to-rust) · [TypeScript](https://rustanything.ai/docs/migrate/typescript-to-rust) · [Go](https://rustanything.ai/docs/migrate/go-to-rust) · [Ädimme-ädim täzeden ýazmak](https://rustanything.ai/docs/migrate/incremental-rewrite) · [Çykdajy we tizleniş](https://rustanything.ai/docs/migrate/cost-and-speedup) · [PyO3, napi-rs, Hurl we beýlekiler bilen deňeşdirme](https://rustanything.ai/docs/compare/overview)
+
 ## Synap görüň
 
 ### Port jogaplary ýatdan bilip geçip bilermi?

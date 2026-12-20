@@ -80,6 +80,8 @@ at or above the 1.30x target. That is a ceiling: a real port lands below it.
 
 [Pro](https://rustanything.ai/pro#worth-it)는 같은 측정을 기록된 포트를 바탕으로 현실적인 속도 향상 범위와 각 계획의 토큰 비용 및 통과율로 바꿔 줍니다. 전송되는 것은 참조, 숫자, 공개 패키지 이름뿐이며, 함수 이름과 파일 이름은 여러분의 컴퓨터에 남습니다. [Rustify](https://github.com/erkamyaman/rustify)는 Assess 페이지에서 둘 다 해 줍니다.
 
+가이드(영어): [Python](https://rustanything.ai/docs/migrate/python-to-rust) · [TypeScript](https://rustanything.ai/docs/migrate/typescript-to-rust) · [Go](https://rustanything.ai/docs/migrate/go-to-rust) · [단계별 재작성](https://rustanything.ai/docs/migrate/incremental-rewrite) · [비용과 속도 향상](https://rustanything.ai/docs/migrate/cost-and-speedup) · [PyO3, napi-rs, Hurl 등과 비교](https://rustanything.ai/docs/compare/overview)
+
 ## 직접 해 보기
 
 ### 포트가 답을 외워서 통과할 수 있을까?

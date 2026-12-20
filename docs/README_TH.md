@@ -80,6 +80,8 @@ at or above the 1.30x target. That is a ceiling: a real port lands below it.
 
 [Pro](https://rustanything.ai/pro#worth-it) เปลี่ยนการวัดเดียวกันนี้ให้เป็นช่วงความเร็วที่เพิ่มขึ้นแบบสมจริง พร้อมค่า token และอัตราผ่านของแต่ละแผน จากพอร์ตที่บันทึกไว้ ข้อมูลที่ส่งออกไปมีเพียง ref ตัวเลข และชื่อแพ็กเกจสาธารณะ ส่วนชื่อฟังก์ชันและชื่อไฟล์อยู่บนคอมพิวเตอร์ของคุณ [Rustify](https://github.com/erkamyaman/rustify) ทำได้ทั้งสองอย่างจากหน้า Assess
 
+คู่มือ (ภาษาอังกฤษ): [Python](https://rustanything.ai/docs/migrate/python-to-rust) · [TypeScript](https://rustanything.ai/docs/migrate/typescript-to-rust) · [Go](https://rustanything.ai/docs/migrate/go-to-rust) · [เขียนใหม่ทีละขั้น](https://rustanything.ai/docs/migrate/incremental-rewrite) · [ค่าใช้จ่ายและความเร็วที่ได้](https://rustanything.ai/docs/migrate/cost-and-speedup) · [เทียบกับ PyO3, napi-rs, Hurl และอื่น ๆ](https://rustanything.ai/docs/compare/overview)
+
 ## ลองใช้งาน
 
 ### พอร์ตจะรอดได้ไหมถ้าจำคำตอบไว้?

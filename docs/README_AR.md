@@ -82,6 +82,8 @@ at or above the 1.30x target. That is a ceiling: a real port lands below it.
 
 يحوّل [Pro](https://rustanything.ai/pro#worth-it) القياس نفسه إلى نطاق واقعي للتسريع، مع تكلفة كل خطة بالتوكنات ونسبة نجاحها، استنادًا إلى عمليات نقل مسجّلة. لا يُرسل إلا المراجع والأرقام وأسماء الحزم العامة؛ أما أسماء الدوال والملفات فتبقى على حاسوبك. ويقوم [Rustify](https://github.com/erkamyaman/rustify) بالأمرين من صفحة Assess فيه.
 
+أدلة بالإنجليزية: [Python](https://rustanything.ai/docs/migrate/python-to-rust) · [TypeScript](https://rustanything.ai/docs/migrate/typescript-to-rust) · [Go](https://rustanything.ai/docs/migrate/go-to-rust) · [إعادة الكتابة خطوة بخطوة](https://rustanything.ai/docs/migrate/incremental-rewrite) · [التكلفة والتسريع](https://rustanything.ai/docs/migrate/cost-and-speedup) · [مقارنة مع PyO3 وnapi-rs وHurl وغيرها](https://rustanything.ai/docs/compare/overview)
+
 ## جربه
 
 ### هل يمكن لعملية نقل أن تنجح بحفظ الإجابات عن ظهر قلب؟

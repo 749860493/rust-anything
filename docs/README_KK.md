@@ -80,6 +80,8 @@ at or above the 1.30x target. That is a ceiling: a real port lands below it.
 
 [Pro](https://rustanything.ai/pro#worth-it) дәл сол өлшемді жазылған порттар негізінде шынайы жылдамдау ауқымына, әр жоспардың token құны мен өту үлесіне айналдырады. Тек сілтемелер, сандар және жалпыға қолжетімді пакет атаулары жіберіледі; функция мен файл атаулары компьютеріңізде қалады. [Rustify](https://github.com/erkamyaman/rustify) екеуін де өзінің Assess бетінде жасайды.
 
+Нұсқаулықтар (ағылшынша): [Python](https://rustanything.ai/docs/migrate/python-to-rust) · [TypeScript](https://rustanything.ai/docs/migrate/typescript-to-rust) · [Go](https://rustanything.ai/docs/migrate/go-to-rust) · [Қадамдап қайта жазу](https://rustanything.ai/docs/migrate/incremental-rewrite) · [Құны мен жылдамдауы](https://rustanything.ai/docs/migrate/cost-and-speedup) · [PyO3, napi-rs, Hurl және басқалармен салыстыру](https://rustanything.ai/docs/compare/overview)
+
 ## Байқап көріңіз
 
 ### Порт жауаптарды жаттап алып өтіп кете ала ма?

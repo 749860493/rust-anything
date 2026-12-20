@@ -80,6 +80,8 @@ Jika bahkan mem-port seluruh kode milik proyek itu sendiri tidak bisa mencapai t
 
 [Pro](https://rustanything.ai/pro#worth-it) mengubah pengukuran yang sama menjadi rentang percepatan yang realistis, beserta biaya token dan tingkat kelulusan setiap rencana, berdasarkan port yang direkam. Hanya ref, angka, dan nama paket publik yang dikirim; nama fungsi dan file tetap di komputer Anda. [Rustify](https://github.com/erkamyaman/rustify) melakukan keduanya dari halaman Assess-nya.
 
+Panduan (bahasa Inggris): [Python](https://rustanything.ai/docs/migrate/python-to-rust) · [TypeScript](https://rustanything.ai/docs/migrate/typescript-to-rust) · [Go](https://rustanything.ai/docs/migrate/go-to-rust) · [Menulis ulang selangkah demi selangkah](https://rustanything.ai/docs/migrate/incremental-rewrite) · [Biaya dan percepatan](https://rustanything.ai/docs/migrate/cost-and-speedup) · [Dibandingkan dengan PyO3, napi-rs, Hurl, dan lainnya](https://rustanything.ai/docs/compare/overview)
+
 ## Coba
 
 ### Bisakah sebuah port lolos dengan menghafal jawabannya?

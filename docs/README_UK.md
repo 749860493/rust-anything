@@ -80,6 +80,8 @@ at or above the 1.30x target. That is a ceiling: a real port lands below it.
 
 [Pro](https://rustanything.ai/pro#worth-it) перетворює те саме вимірювання на реалістичний діапазон прискорення, а також вартість у токенах і частку успішних спроб для кожного плану, на основі записаних портів. Надсилаються лише ref-и, числа й публічні назви пакетів; назви функцій і файлів залишаються на вашому комп'ютері. [Rustify](https://github.com/erkamyaman/rustify) робить і те, і інше на сторінці Assess.
 
+Посібники (англійською): [Python](https://rustanything.ai/docs/migrate/python-to-rust) · [TypeScript](https://rustanything.ai/docs/migrate/typescript-to-rust) · [Go](https://rustanything.ai/docs/migrate/go-to-rust) · [Переписування крок за кроком](https://rustanything.ai/docs/migrate/incremental-rewrite) · [Вартість і прискорення](https://rustanything.ai/docs/migrate/cost-and-speedup) · [Порівняння з PyO3, napi-rs, Hurl та іншими](https://rustanything.ai/docs/compare/overview)
+
 ## Спробуйте
 
 ### Чи може порт пройти, просто запам'ятавши відповіді?

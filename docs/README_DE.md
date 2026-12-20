@@ -80,6 +80,8 @@ Wenn selbst die Portierung des gesamten eigenen Codes des Projekts das Ziel nich
 
 [Pro](https://rustanything.ai/pro#worth-it) macht aus derselben Messung einen realistischen Bereich für den Geschwindigkeitsgewinn sowie die Token-Kosten und die Erfolgsquote jedes Plans, auf Basis aufgezeichneter Portierungen. Gesendet werden nur Referenzen, Zahlen und öffentliche Paketnamen; Funktions- und Dateinamen bleiben auf deinem Computer. [Rustify](https://github.com/erkamyaman/rustify) erledigt beides auf seiner Assess-Seite.
 
+Anleitungen (Englisch): [Python](https://rustanything.ai/docs/migrate/python-to-rust) · [TypeScript](https://rustanything.ai/docs/migrate/typescript-to-rust) · [Go](https://rustanything.ai/docs/migrate/go-to-rust) · [Schritt für Schritt umschreiben](https://rustanything.ai/docs/migrate/incremental-rewrite) · [Kosten und Beschleunigung](https://rustanything.ai/docs/migrate/cost-and-speedup) · [Vergleich mit PyO3, napi-rs, Hurl und anderen](https://rustanything.ai/docs/compare/overview)
+
 ## Ausprobieren
 
 ### Kommt eine Portierung damit durch, die Antworten auswendig zu lernen?

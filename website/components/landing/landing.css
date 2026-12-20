@@ -2104,6 +2104,17 @@
   overflow-wrap: anywhere;
 }
 .replay-proof a,
+.ports-next {
+  margin-top: 22px;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1.6;
+}
+.ports-next a {
+  color: var(--fg);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 .verify .section-desc a,
 .verify-why a {
   color: var(--fg);

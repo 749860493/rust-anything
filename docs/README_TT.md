@@ -80,6 +80,8 @@ at or above the 1.30x target. That is a ceiling: a real port lands below it.
 
 [Pro](https://rustanything.ai/pro#worth-it) шул ук үлчәүне язылган портлар нигезендә чынбарлыкка якын тизләнү диапазонына, һәр планның token бәясенә һәм үтү өлешенә әйләндерә. Ref'лар, саннар һәм ачык пакет исемнәре генә җибәрелә; функция һәм файл исемнәре компьютерыгызда кала. [Rustify](https://github.com/erkamyaman/rustify) икесен дә Assess битеннән эшли.
 
+Кулланмалар (инглизчә): [Python](https://rustanything.ai/docs/migrate/python-to-rust) · [TypeScript](https://rustanything.ai/docs/migrate/typescript-to-rust) · [Go](https://rustanything.ai/docs/migrate/go-to-rust) · [Адымлап яңадан язу](https://rustanything.ai/docs/migrate/incremental-rewrite) · [Бәясе һәм тизләнеше](https://rustanything.ai/docs/migrate/cost-and-speedup) · [PyO3, napi-rs, Hurl һәм башкалар белән чагыштыру](https://rustanything.ai/docs/compare/overview)
+
 ## Сынап карагыз
 
 ### Порт җавапларны ятлап кына үтә аламы?

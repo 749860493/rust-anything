@@ -80,6 +80,8 @@ at or above the 1.30x target. That is a ceiling: a real port lands below it.
 
 [Pro](https://rustanything.ai/pro#worth-it) इसी माप को रिकॉर्ड किए गए पोर्ट के आधार पर स्पीडअप की यथार्थवादी रेंज और हर योजना की token लागत व पास दर में बदलता है। सिर्फ़ ref, संख्याएँ और सार्वजनिक पैकेज नाम भेजे जाते हैं; फ़ंक्शन और फ़ाइलों के नाम आपके कंप्यूटर पर ही रहते हैं। [Rustify](https://github.com/erkamyaman/rustify) अपने Assess पेज से दोनों काम करता है।
 
+गाइड (अंग्रेज़ी में): [Python](https://rustanything.ai/docs/migrate/python-to-rust) · [TypeScript](https://rustanything.ai/docs/migrate/typescript-to-rust) · [Go](https://rustanything.ai/docs/migrate/go-to-rust) · [चरण दर चरण फिर से लिखना](https://rustanything.ai/docs/migrate/incremental-rewrite) · [लागत और गति](https://rustanything.ai/docs/migrate/cost-and-speedup) · [PyO3, napi-rs, Hurl और अन्य से तुलना](https://rustanything.ai/docs/compare/overview)
+
 ## आज़माएँ
 
 ### क्या कोई पोर्ट जवाब रटकर पास हो सकता है?

@@ -80,6 +80,8 @@ When even porting all of the project's own code could not reach the target, it s
 
 [Pro](https://rustanything.ai/pro#worth-it) turns the same measurement into a realistic speedup range and the token cost and pass rate of each plan, from recorded ports. Only refs, numbers and public package names are sent; function and file names stay on your computer. [Rustify](https://github.com/erkamyaman/rustify) does both from its Assess page.
 
+Guides: [Python](https://rustanything.ai/docs/migrate/python-to-rust) · [TypeScript](https://rustanything.ai/docs/migrate/typescript-to-rust) · [Go](https://rustanything.ai/docs/migrate/go-to-rust) · [Rewrite step by step](https://rustanything.ai/docs/migrate/incremental-rewrite) · [Cost and speedup](https://rustanything.ai/docs/migrate/cost-and-speedup) · [Compared with PyO3, napi-rs, Hurl and others](https://rustanything.ai/docs/compare/overview)
+
 ## Try it
 
 ### Can a port get away with memorizing the answers?

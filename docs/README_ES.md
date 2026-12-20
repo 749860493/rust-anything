@@ -80,6 +80,8 @@ Cuando ni siquiera portar todo el código propio del proyecto podría alcanzar e
 
 [Pro](https://rustanything.ai/pro#worth-it) convierte esa misma medición en un rango realista de aceleración, junto con el coste en tokens y la tasa de éxito de cada plan, a partir de ports grabados. Solo se envían referencias, números y nombres de paquetes públicos; los nombres de funciones y archivos se quedan en tu ordenador. [Rustify](https://github.com/erkamyaman/rustify) hace ambas cosas desde su página Assess.
 
+Guías (en inglés): [Python](https://rustanything.ai/docs/migrate/python-to-rust) · [TypeScript](https://rustanything.ai/docs/migrate/typescript-to-rust) · [Go](https://rustanything.ai/docs/migrate/go-to-rust) · [Reescritura paso a paso](https://rustanything.ai/docs/migrate/incremental-rewrite) · [Coste y aceleración](https://rustanything.ai/docs/migrate/cost-and-speedup) · [Comparación con PyO3, napi-rs, Hurl y otros](https://rustanything.ai/docs/compare/overview)
+
 ## Pruébalo
 
 ### ¿Puede un port salirse con la suya memorizando las respuestas?
