@@ -197,8 +197,24 @@ impl WireLock {
             .write(true)
             .open(&path)
             .with_context(|| format!("opening {}", path.display()))?;
-        file.lock()
-            .with_context(|| format!("locking {}", path.display()))?;
+        loop {
+            if crate::mcp::cancelled() {
+                bail!("the wait for the wire lock was stopped: the call was cancelled");
+            }
+            match file.try_lock() {
+                Ok(()) => {
+                    if crate::mcp::cancelled() {
+                        let _ = file.unlock();
+                        bail!("the wait for the wire lock was stopped: the call was cancelled");
+                    }
+                    break;
+                }
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
+            }
+        }
         Ok(Self(file))
     }
 }
@@ -2052,6 +2068,37 @@ mod tests {
         });
         std::fs::remove_dir_all(&repo).unwrap();
         assert!(blocked, "the lift did not wait");
+    }
+
+    #[test]
+    fn a_cancelled_call_stops_waiting_for_the_wire_lock() {
+        let repo = crate::app::temp_dir("wire-lock-cancel").unwrap();
+        let first = WireLock::take(&repo).unwrap();
+        let waiter = {
+            let repo = repo.clone();
+            std::thread::spawn(move || {
+                let call = crate::mcp::as_call();
+                let cancel = call.canceller();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    cancel();
+                });
+                let taken = WireLock::take(&repo).map(|_| ());
+                drop(call);
+                taken
+            })
+        };
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done_tx.send(waiter.join().unwrap()).unwrap());
+        let taken = done_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the cancelled call still waits for the wire lock");
+        assert!(
+            taken.unwrap_err().to_string().contains("cancelled"),
+            "a cancelled call does not go on with the wire lock"
+        );
+        drop(first);
+        std::fs::remove_dir_all(&repo).unwrap();
     }
 
     #[test]
