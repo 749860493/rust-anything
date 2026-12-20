@@ -634,11 +634,14 @@ fn read_response(
             .transpose()?
             .unwrap_or_default()
     };
+    let chunked = transfer_codings.len() == 1
+        && transfer_codings
+            .first()
+            .is_some_and(|coding| coding == "chunked");
     ensure!(
-        transfer_codings.is_empty() || transfer_codings == ["chunked"],
+        transfer_codings.is_empty() || chunked,
         "unsupported HTTP response transfer coding"
     );
-    let chunked = transfer_codings == ["chunked"];
     let mut trailers = BTreeMap::new();
     let body = if bodyless {
         Vec::new()
