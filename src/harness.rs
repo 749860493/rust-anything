@@ -5983,8 +5983,11 @@ pub(crate) fn split_named(
     split(params, case, named_from);
 }
 
+/// The Python driver reads only a one-key `{"$undefined": ...}` object as a left-out argument.
 fn omitted(value: &Value) -> bool {
-    value.get("$undefined").is_some()
+    value
+        .as_object()
+        .is_some_and(|o| o.len() == 1 && o.contains_key("$undefined"))
 }
 
 /// The first positional parameter with a default that `args` leaves out while a later positional
@@ -8671,6 +8674,15 @@ assert(enc(o).count === 1 && reads === 4, 'answers still read getters')
         assert_eq!(
             case,
             serde_json::json!({"args": ["x"], "kwargs": {"depth": 3}})
+        );
+        // An object that only holds an `$undefined` key among others is a value the driver passes.
+        let marked = serde_json::json!({"$undefined": true, "payload": 1});
+        let mut case = serde_json::json!({"args": ["x", marked.clone(), 80, 3]});
+        super::split_named(crate::lang::Lang::Python, &params, &mut case);
+        assert_eq!(
+            case["args"],
+            serde_json::json!(["x", marked, 80, 3]),
+            "{case}"
         );
         // Only arguments left out at the end: nothing to name, the driver drops them.
         let params = &params[..4];
