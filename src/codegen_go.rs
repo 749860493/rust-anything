@@ -296,13 +296,46 @@ func rustAnythingToErr(msg string) error {
 
 /// JSON helpers shared by the wrapper and the driver.
 pub(crate) const HELPERS_GO: &str = r#"
-// Defined floats share the built-in float kind. Look through named slices
-// and string-keyed maps too, without changing []byte's base64 encoding.
+// Defined floats share the built-in float kind. Look through named slices, arrays,
+// string-keyed maps and structs too, without changing []byte's base64 encoding.
 func rustAnythingFloatType(t reflect.Type) bool {
-	for t.Kind() == reflect.Slice || (t.Kind() == reflect.Map && t.Key().Kind() == reflect.String) {
-		t = t.Elem()
+	seen := map[reflect.Type]bool{}
+	var contains func(reflect.Type) bool
+	contains = func(t reflect.Type) bool {
+		if seen[t] {
+			return false
+		}
+		seen[t] = true
+		switch t.Kind() {
+		case reflect.Float32, reflect.Float64:
+			return true
+		case reflect.Slice, reflect.Array:
+			return contains(t.Elem())
+		case reflect.Map:
+			return t.Key().Kind() == reflect.String && contains(t.Elem())
+		case reflect.Struct:
+			for i := 0; i < t.NumField(); i++ {
+				field := t.Field(i)
+				if field.IsExported() && field.Tag.Get("json") != "-" && contains(field.Type) {
+					return true
+				}
+			}
+		}
+		return false
 	}
-	return t.Kind() == reflect.Float32 || t.Kind() == reflect.Float64
+	return contains(t)
+}
+
+func rustAnythingTrimJSON(raw json.RawMessage) json.RawMessage {
+	for len(raw) > 0 {
+		switch raw[0] {
+		case ' ', '\t', '\r', '\n':
+			raw = raw[1:]
+		default:
+			return raw
+		}
+	}
+	return raw
 }
 
 // Report whether a value can contain a string-keyed map. Go structs that cross this bridge have
@@ -372,14 +405,15 @@ func rustAnythingJSONEmpty(v reflect.Value) bool {
 // rustAnythingDecode decodes JSON into target; floats may be {"$num": "NaN" | "Infinity" | ...}.
 func rustAnythingDecode(raw json.RawMessage, target any) error {
 	rv := reflect.ValueOf(target).Elem()
-	if len(raw) > 0 && rustAnythingFloatType(rv.Type()) {
+	trimmed := rustAnythingTrimJSON(raw)
+	if len(trimmed) > 0 && rustAnythingFloatType(rv.Type()) {
 		switch rv.Kind() {
 		case reflect.Float32, reflect.Float64:
-			if raw[0] != '{' {
+			if trimmed[0] != '{' {
 				break
 			}
 			var marker map[string]string
-			if err := json.Unmarshal(raw, &marker); err != nil {
+			if err := json.Unmarshal(trimmed, &marker); err != nil {
 				return err
 			}
 			switch marker["$num"] {
@@ -396,11 +430,11 @@ func rustAnythingDecode(raw json.RawMessage, target any) error {
 			}
 			return nil
 		case reflect.Slice:
-			if raw[0] != '[' {
+			if trimmed[0] != '[' {
 				break
 			}
 			var items []json.RawMessage
-			if err := json.Unmarshal(raw, &items); err != nil {
+			if err := json.Unmarshal(trimmed, &items); err != nil {
 				return err
 			}
 			out := reflect.MakeSlice(rv.Type(), len(items), len(items))
@@ -412,11 +446,11 @@ func rustAnythingDecode(raw json.RawMessage, target any) error {
 			rv.Set(out)
 			return nil
 		case reflect.Map:
-			if raw[0] != '{' {
+			if trimmed[0] != '{' {
 				break
 			}
 			var items map[string]json.RawMessage
-			if err := json.Unmarshal(raw, &items); err != nil {
+			if err := json.Unmarshal(trimmed, &items); err != nil {
 				return err
 			}
 			out := reflect.MakeMapWithSize(rv.Type(), len(items))
@@ -429,6 +463,49 @@ func rustAnythingDecode(raw json.RawMessage, target any) error {
 			}
 			rv.Set(out)
 			return nil
+		case reflect.Struct:
+			if trimmed[0] != '{' {
+				break
+			}
+			var items map[string]json.RawMessage
+			if err := json.Unmarshal(trimmed, &items); err != nil {
+				return err
+			}
+			t := rv.Type()
+			claimed := make(map[string]bool, len(items))
+			for i := 0; i < t.NumField(); i++ {
+				field := t.Field(i)
+				if !field.IsExported() || field.Tag.Get("json") == "-" {
+					continue
+				}
+				name, _ := rustAnythingJSONField(field)
+				if item, ok := items[name]; ok {
+					claimed[name] = true
+					if err := rustAnythingDecode(item, rv.Field(i).Addr().Interface()); err != nil {
+						return err
+					}
+				}
+			}
+			for i := 0; i < t.NumField(); i++ {
+				field := t.Field(i)
+				if !field.IsExported() || field.Tag.Get("json") == "-" {
+					continue
+				}
+				name, _ := rustAnythingJSONField(field)
+				if claimed[name] {
+					continue
+				}
+				for k, item := range items {
+					if !claimed[k] && strings.EqualFold(k, name) {
+						claimed[k] = true
+						if err := rustAnythingDecode(item, rv.Field(i).Addr().Interface()); err != nil {
+							return err
+						}
+						break
+					}
+				}
+			}
+			return nil
 		}
 	}
 	// A fixed-size array: encoding/json pads a short list with zero values and drops the items of
@@ -436,10 +513,10 @@ func rustAnythingDecode(raw json.RawMessage, target any) error {
 	// Only a list of exactly its length decodes, item by item for the markers above.
 	if rv.Kind() == reflect.Array {
 		var items []json.RawMessage
-		if len(raw) == 0 || raw[0] != '[' {
+		if len(trimmed) == 0 || trimmed[0] != '[' {
 			return errors.New("a fixed-size array needs a list")
 		}
-		if err := json.Unmarshal(raw, &items); err != nil {
+		if err := json.Unmarshal(trimmed, &items); err != nil {
 			return err
 		}
 		if len(items) != rv.Len() {
@@ -3461,6 +3538,98 @@ func FOo(r Row) Row { return r }
         assert!(
             rs.contains("static S_F_OO_OUT"),
             "wire schemas collide after uppercasing:\n{rs}"
+        );
+    }
+
+    #[test]
+    fn struct_float_markers_and_whitespace_round_trip() {
+        let dir = crate::app::temp_dir("go-struct-float-markers").unwrap();
+        std::fs::write(dir.join("go.mod"), "module example.com/check\n\ngo 1.22\n").unwrap();
+        let main_go = format!(
+            r#"package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"reflect"
+	"strings"
+)
+
+{HELPERS_GO}
+
+type Pair struct {{
+	A float64
+	B string `json:"b"`
+	R []byte `json:"r"`
+}}
+
+type Holder struct {{
+	Coords [2]float64
+	Pairs  []Pair
+}}
+
+func main() {{
+	in := Pair{{A: math.NaN(), B: "x", R: []byte{{1, 2}}}}
+	encoded, err := json.Marshal(rustAnythingEncode(in))
+	if err != nil {{
+		fmt.Fprintf(os.Stderr, "encode NaN struct: %v\n", err)
+		os.Exit(1)
+	}}
+	if string(encoded) != `{{"A":{{"$num":"NaN"}},"b":"x","r":"AQI="}}` {{
+		fmt.Fprintf(os.Stderr, "bad NaN struct JSON: %s\n", encoded)
+		os.Exit(1)
+	}}
+
+	neg := Pair{{A: math.Copysign(0, -1), B: "y"}}
+	encoded, err = json.Marshal(rustAnythingEncode(neg))
+	if err != nil || !strings.Contains(string(encoded), `"-0"`) {{
+		fmt.Fprintf(os.Stderr, "lost -0 in struct: %s (err=%v)\n", encoded, err)
+		os.Exit(1)
+	}}
+
+	var out Pair
+	if err := rustAnythingDecode(json.RawMessage(`  {{"a":{{"$num":"Infinity"}},"b":"ok","r":"AQI="}}`), &out); err != nil {{
+		fmt.Fprintf(os.Stderr, "decode struct: %v\n", err)
+		os.Exit(1)
+	}}
+	if !math.IsInf(out.A, 1) || out.B != "ok" || string(out.R) != "\x01\x02" {{
+		fmt.Fprintf(os.Stderr, "wrong decoded struct: %+v\n", out)
+		os.Exit(1)
+	}}
+
+	var f float64
+	if err := rustAnythingDecode(json.RawMessage(`  {{"$num":"NaN"}}`), &f); err != nil || !math.IsNaN(f) {{
+		fmt.Fprintf(os.Stderr, "decode spaced NaN: %v %v\n", f, err)
+		os.Exit(1)
+	}}
+
+	var h Holder
+	if err := rustAnythingDecode(json.RawMessage(`{{"Coords":[{{"$num":"-0"}},{{"$num":"-Infinity"}}],"Pairs":[{{"A":{{"$num":"NaN"}},"b":"z"}}]}}`), &h); err != nil {{
+		fmt.Fprintf(os.Stderr, "decode holder: %v\n", err)
+		os.Exit(1)
+	}}
+	if h.Coords[0] != 0 || !math.Signbit(h.Coords[0]) || !math.IsInf(h.Coords[1], -1) || len(h.Pairs) != 1 || !math.IsNaN(h.Pairs[0].A) || h.Pairs[0].B != "z" {{
+		fmt.Fprintf(os.Stderr, "wrong decoded holder: %+v\n", h)
+		os.Exit(1)
+	}}
+}}
+"#
+        );
+        std::fs::write(dir.join("main.go"), main_go).unwrap();
+        let output = std::process::Command::new("go")
+            .current_dir(&dir)
+            .args(["run", "."])
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            output.status.success(),
+            "stdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
         );
     }
 }
