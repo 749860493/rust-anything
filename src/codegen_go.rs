@@ -3935,6 +3935,13 @@ func FOo(r Row) Row { return r }
 
     #[test]
     fn struct_float_markers_and_whitespace_round_trip() {
+        if !std::process::Command::new("go")
+            .arg("version")
+            .output()
+            .is_ok_and(|output| output.status.success())
+        {
+            return;
+        }
         let dir = crate::app::temp_dir("go-struct-float-markers").unwrap();
         std::fs::write(dir.join("go.mod"), "module example.com/check\n\ngo 1.22\n").unwrap();
         let main_go = format!(
@@ -3948,6 +3955,7 @@ import (
 	"os"
 	"reflect"
 	"strings"
+	rustAnythingUnicode "unicode"
 )
 
 {HELPERS_GO}
