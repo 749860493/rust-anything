@@ -384,3 +384,19 @@ fn generated_go_java_python_templates_include_safety_guards() {
         "Java JNI codegen must check for pending exceptions before further JNI calls"
     );
 }
+
+#[test]
+fn rust_literal_accepts_uppercase_exponent_floats() {
+    assert_eq!(
+        rust_anything::codegen_py::rust_literal("1E-5").as_deref(),
+        Some("1E-5_f64")
+    );
+    assert_eq!(
+        rust_anything::codegen_py::rust_literal("1E5").as_deref(),
+        Some("1E5_f64")
+    );
+    assert_eq!(
+        rust_anything::codegen_py::rust_literal("-2.5E+3").as_deref(),
+        Some("-2.5E+3")
+    );
+}
