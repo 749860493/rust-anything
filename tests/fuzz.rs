@@ -836,6 +836,11 @@ fn pinned_clock_and_random_numbers_are_recorded_and_matched_by_a_python_port() {
     );
     let helper = rust_anything::pin::set(&dir, true).unwrap();
     assert_eq!(helper, Some(dir.join(rust_anything::pin::HELPER)));
+    std::fs::write(
+        dir.join(rust_anything::recording::KNOWN_DIFFS),
+        "{\"fn\":\"roll\",\"when\":\"int-beyond-i64\",\"reason\":\"i64 is enough for a range\"}\n",
+    )
+    .unwrap();
     let first = record(&dir, 20);
     assert_eq!(first.pinned, Some(rust_anything::pin::Pin::default()));
     let cases = std::fs::read_to_string(dir.join(harness::CASES)).unwrap();
