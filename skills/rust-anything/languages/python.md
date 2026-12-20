@@ -29,9 +29,10 @@ a string. Only a plain parameter name as an operand or call argument counts: `(x
   `crate::pynum::Num` (`true_div`, `modulo`, `max`, `min`), not `f64` or `serde_json::Value`.
   When the user decides `i64` is enough for the real inputs, one line in `known-diffs.jsonl` says
   so for the whole function: `{"fn": "add", "when": "int-beyond-i64", "reason": "..."}`, with no
-  `args` or `actual`. It explains mismatches of that function when an argument or the original
-  result holds an int outside `i64` (a `{"$int": "..."}` that does not fit). `record` adds these
-  argument values for typed `int` parameters so a port that rejects them reports the difference.
+  `args` or `actual`. It explains mismatches of that function when the original result holds an
+  int outside `i64` (a `{"$int": "..."}` that does not fit), or when an argument does and the port
+  refuses it with an `OverflowError`. `record` adds these argument values for typed `int`
+  parameters, so a port that takes `i64` reports the difference until this line accepts it.
 - **Strings**: `len`, indexes and slices count code points: use `chars()`, never byte offsets.
 - **Collections**: `dict` keeps insertion order (`indexmap` where order reaches output). Tuples,
   sets, bytes and dicts with non-string keys cross as `$tuple`, `$set`, `$bytes` and `$dict`

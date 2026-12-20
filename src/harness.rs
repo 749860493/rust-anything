@@ -784,7 +784,7 @@ pub(crate) fn generate_cases_salted(
             .unwrap_or_default();
         if salt == 0 {
             let language_traps = match manifest.language {
-                crate::lang::Lang::Python => python_wide_int_traps(&f.params, &base),
+                crate::lang::Lang::Python => python_wide_int_traps(&f.params, &all),
                 crate::lang::Lang::Swift => swift_unsigned_traps(&f.params, &base),
                 _ => Vec::new(),
             };
@@ -4152,9 +4152,19 @@ pub(crate) fn trap_values(t: &RType) -> Vec<Value> {
 }
 
 /// Python integers outside the range of a port's `i64` binding, one parameter at a time.
-fn python_wide_int_traps(params: &[crate::ts::exports::Param], base: &[Value]) -> Vec<Vec<Value>> {
+/// The other arguments are those of the first drawn case that passes the parameter, since the
+/// first case leaves out a parameter with a default.
+fn python_wide_int_traps(params: &[crate::ts::exports::Param], drawn: &[Value]) -> Vec<Vec<Value>> {
     let mut out = Vec::new();
-    for (i, p) in params.iter().take(base.len()).enumerate() {
+    let params = params.iter().filter(|p| !p.ts_type.starts_with("len:"));
+    for (i, p) in params.enumerate().filter(|(_, p)| !p.rest) {
+        let Some(base) = drawn
+            .iter()
+            .filter_map(Value::as_array)
+            .find(|args| args.len() > i)
+        else {
+            continue;
+        };
         let ty = param_type(p);
         let scalar = match &ty {
             RType::Opt(inner) => inner.as_ref(),
@@ -4166,7 +4176,7 @@ fn python_wide_int_traps(params: &[crate::ts::exports::Param], base: &[Value]) -
                 "-9223372036854775809",
                 "18446744073709551616",
             ] {
-                let mut args = base.to_vec();
+                let mut args = base.clone();
                 args[i] = json!({ "$int": digits });
                 out.push(args);
             }
@@ -6932,6 +6942,29 @@ mod tests {
             super::swift_unsigned_traps(&signed, &[serde_json::json!(1), serde_json::json!(2)])
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn python_int_parameters_get_wide_values_in_their_own_slot() {
+        let param = |name: &str, ts_type: &str, rest: bool| crate::ts::exports::Param {
+            name: name.into(),
+            ts_type: ts_type.into(),
+            rest,
+            ..Default::default()
+        };
+        let params = vec![
+            param("items", "len:data", false),
+            param("text", "string", false),
+            param("n", "int", false),
+            param("more", "int", true),
+        ];
+        let drawn = [serde_json::json!(["a"]), serde_json::json!(["b", 7])];
+        let traps = super::python_wide_int_traps(&params, &drawn);
+        assert_eq!(traps.len(), 3, "{traps:?}");
+        for trap in &traps {
+            assert_eq!(trap[0], serde_json::json!("b"), "{traps:?}");
+            assert!(trap[1].get("$int").is_some(), "{traps:?}");
+        }
     }
 
     #[test]

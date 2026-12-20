@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Python, may fail a port that passed:** `record` now tries three integers outside the signed 64-bit range for each `int` parameter, so a port that takes `i64` fails `diff` and `gate` after the next `record`. Use a wider type, or accept it for a function with one `int-beyond-i64` line in `known-diffs.jsonl`, which now also covers arguments the port refuses with an `OverflowError` (#2754).
+- `gate --history` reports a `progress.jsonl` it cannot read as an error. It used to say there were no runs (#2720).
+- Go: structs and fixed-size arrays that hold `NaN`, infinities or `-0` cross the bridge. A struct with such a field and no map used to fail to encode (#2748).
+- TypeScript: a field that two parts of an intersection type both declare is one field, required when either part requires it (#2749).
+- C#: the bridge reads `PackageReference` items as MSBuild does, with single quotes, `>` inside a value and the word `Condition` in other attributes (#2747).
+- Python: a default such as `1E-5` becomes a Rust literal (#2739), and a closed `%...%` pair is read once when looking for environment variables (#2742).
+- `curl` examples: a header given with `--json` replaces the default whatever its letter case and its place on the line (#2736). A chunk size with a sign or a leading space is refused (#2737).
+- `analyze` finds entry points in UTF-16 sources (#2719), `explore` reads a class file that is not valid UTF-8 (#2746), and Swift regex literals count as regex use wherever they sit (#2745).
+- More files that start with a UTF-8 byte order mark are read: `mise.toml` (#2722), case TOML files in the approval hash (#2723), `pyproject.toml` entry points (#2724), the decisions file (#2725), a workspace `Cargo.toml` (#2726) and a saved front door (#2752).
+- Type names: PHP generics match in any letter case (#2744), a YARD `Hash{A => B}` next to another type is read whole (#2743), a port function with a non-ASCII name is found (#2735), and a number with two signs is not a number (#2738).
+- Swift: `clock_gettime_nsec_np` counts as a clock read (#2753).
 - New `rust-anything drift <crate>` (MCP tool `drift`) asks the original every recorded input
   again and lists each answer that is different now: the input, the old answer, the new one, and
   whether the built port gives the old one, the new one or neither. It finds what a file check

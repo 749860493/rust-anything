@@ -2691,8 +2691,9 @@ fn trend(passed: Vec<usize>, total: usize) -> Trend {
     }
 }
 
-/// The one `when` an entry may name: every mismatch of `fn` whose arguments or original result
-/// hold a Python int outside the `i64` range (`{"$int": "..."}`).
+/// The one `when` an entry may name: every mismatch of `fn` whose original result holds a Python
+/// int outside the `i64` range (`{"$int": "..."}`), and every one whose arguments hold such an int
+/// that the port refused with an `OverflowError`.
 pub const INT_BEYOND_I64: &str = "int-beyond-i64";
 
 /// The entries of `known-diffs.jsonl`: `{"fn", "args", "actual", "reason"}` per line, `actual`
@@ -2796,7 +2797,19 @@ fn holds_int_beyond_i64(v: &Value) -> bool {
         }
         Value::Object(o) => o.values().any(holds_int_beyond_i64),
         Value::Array(a) => a.iter().any(holds_int_beyond_i64),
+        Value::Number(n) => n.as_u64().is_some_and(|n| n > i64::MAX as u64),
         _ => false,
+    }
+}
+
+/// Whether the port's binding turned the call away because an int did not fit: PyO3 raises
+/// `OverflowError` before the port runs. A port that ran and gave a wrong answer is not excused.
+fn refused_wide_int(actual: &Value) -> bool {
+    match actual {
+        Value::Array(calls) => calls.iter().any(refused_wide_int),
+        _ => actual["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("OverflowError")),
     }
 }
 
@@ -2825,8 +2838,8 @@ fn explains(entry: &Value, mismatch: &Value) -> bool {
         return false;
     }
     if entry.get("when").is_some() {
-        return holds_int_beyond_i64(&mismatch["args"])
-            || result_holds_int_beyond_i64(&mismatch["expected"]);
+        return result_holds_int_beyond_i64(&mismatch["expected"])
+            || (holds_int_beyond_i64(&mismatch["args"]) && refused_wide_int(&mismatch["actual"]));
     }
     same_listed_value(&entry["args"], &mismatch["args"])
         && same_listed_value(&entry["actual"], &mismatch["actual"])
@@ -2835,8 +2848,8 @@ fn explains(entry: &Value, mismatch: &Value) -> bool {
 /// Counts the mismatches a known-diffs entry explains as passed (in `accepted`), and records the
 /// entries no mismatch matched (in `stale_known`). A mismatch is explained only when the port
 /// gives exactly the entry's `actual`: a different wrong result still fails. An entry with `when`
-/// explains every mismatch of its function when the arguments or expected result hold an int
-/// beyond `i64`. The expected result is the `ok`/`error` part, excluding post-call effects.
+/// explains every mismatch of its function when the expected result holds an int beyond `i64`, or
+/// when the arguments do and the port refused them with an `OverflowError`. The expected result is the `ok`/`error` part, excluding post-call effects.
 /// `accepted` counts cases, not entries: one entry explains every recorded copy, and every entry that
 /// matches a mismatch is in use.
 pub fn apply_known(mut outcome: DiffOutcome, entries: &[Value]) -> DiffOutcome {
@@ -3444,12 +3457,18 @@ mod tests {
     fn an_int_beyond_i64_entry_explains_wide_inputs_but_not_literal_marker_keys() {
         let entry = json!({"fn": "f", "when": "int-beyond-i64", "reason": "i64 is enough"});
         let wide = json!({"$int": "9223372036854775808"});
+        let refused = json!({"error": "OverflowError: Python int too large to convert to C long"});
         let explains_args = |args| {
             explains(
                 &entry,
-                &json!({"fn": "f", "args": args, "expected": {"ok": 1}}),
+                &json!({"fn": "f", "args": args, "expected": {"ok": 1}, "actual": refused}),
             )
         };
+        assert!(explains_args(json!([9_223_372_036_854_775_808_u64])));
+        assert!(!explains(
+            &entry,
+            &json!({"fn": "f", "args": [wide], "expected": {"ok": 1}, "actual": {"ok": 2}}),
+        ));
         assert!(explains_args(json!([wide])));
         assert!(explains_args(json!([{"offset": wide}])));
         assert!(explains_args(json!([{"$object": {"$int": wide}}])));
