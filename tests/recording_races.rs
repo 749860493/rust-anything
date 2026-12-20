@@ -244,6 +244,60 @@ fn a_case_over_the_size_limit_is_dropped_by_name_and_never_written() {
 }
 
 #[test]
+fn a_case_over_the_size_limit_leaves_no_state_behind() {
+    if !common::have("python3") {
+        return;
+    }
+    // A class attribute is module state that `bridge` does not see.
+    let (root, crate_dir) = bridged(
+        "too-large-state",
+        "class _Box:\n    n = 0\n\n\ndef pad(width: int) -> str:\n    _Box.n += 1\n    return \"1\" * width\n\n\ndef count() -> int:\n    return _Box.n\n",
+    );
+    let write = |name: &str, lines: &str| {
+        let path = root.join(name);
+        std::fs::write(&path, lines).unwrap();
+        path
+    };
+    let mixed = write(
+        "mixed.jsonl",
+        "{\"fn\": \"pad\", \"args\": [3]}\n{\"fn\": \"pad\", \"args\": [100000]}\n{\"fn\": \"count\", \"args\": []}\n",
+    );
+    let only_large = write(
+        "only-large.jsonl",
+        "{\"fn\": \"pad\", \"args\": [100000]}\n",
+    );
+    let record = |inputs: &Path, allowed: &str| {
+        Command::new(CLI)
+            .arg("record")
+            .arg(&crate_dir)
+            .args(["--count", "0", "--allow-dropped", allowed, "--inputs"])
+            .arg(inputs)
+            .env(harness::CASE_MAX_BYTES_ENV, "4096")
+            .output()
+            .unwrap()
+    };
+    let kept = record(&mixed, "1");
+    let cases = std::fs::read_to_string(crate_dir.join(harness::CASES)).unwrap_or_default();
+    let alone = record(&only_large, "0");
+    std::fs::remove_dir_all(&root).unwrap();
+    assert!(kept.status.success(), "{kept:?}");
+    let count = cases
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+        .find(|c| c["fn"] == "count")
+        .unwrap();
+    assert_eq!(
+        count["ok"], 1,
+        "count runs after the recorded pad(3) only, as diff runs it: {cases}"
+    );
+    let said = String::from_utf8_lossy(&alone.stderr);
+    assert!(
+        said.contains("pad (input ") && said.contains(harness::CASE_MAX_BYTES_ENV),
+        "a run whose every input is too large lists them: {said}"
+    );
+}
+
+#[test]
 fn record_refuses_an_original_that_is_not_there() {
     if !common::have("python3") {
         return;

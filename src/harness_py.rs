@@ -1342,7 +1342,11 @@ def record(inputs_path, out_path):
             if limit and progress and (len(text) > limit or len(text.encode("utf-8", "surrogatepass")) > limit):
                 with open(progress, "a", encoding="utf-8") as p:
                     p.write("%d too-large\n" % index)
-                continue
+                if save_coverage:
+                    save_coverage()
+                # The call ran, and what it changed in the module stays. End here: `record` starts
+                # a new driver that runs again only the inputs it recorded, as after a timeout.
+                os._exit(1)
             out.write(text)
             out.flush()
             if save_coverage:

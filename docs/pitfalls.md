@@ -336,7 +336,9 @@ from the generator, and `humanize`'s `intcomma` built a result of two billion ch
 wrote it into `cases.jsonl` and said nothing, and with `RUST_ANYTHING_CASE_TIMEOUT=300` the 671
 inputs gave a 12.9 GB recording. The Python driver now leaves out
 a line over `RUST_ANYTHING_CASE_MAX_BYTES` and marks it `N too-large` in the progress file, and
-`record` lists it as dropped (#2751). A limit a driver reads from the environment is tested with the
+`record` lists it as dropped (#2751). The first version went on in the same process, so what the
+left-out call changed in the module was seen by the inputs after it, and not by `diff`; the driver
+now ends there, as after a timeout. A limit a driver reads from the environment is tested with the
 variable unset as well: the test that set it passed with `record` not passing it on.
 
 **`diff` waited for ever on a port that looped.** `record` stopped a case past its time limit, but
