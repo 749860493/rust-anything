@@ -35,10 +35,11 @@ This writes a Rust program that forwards every command or route to the original.
 
 ```sh
 rust-anything app wire . textkit --command upper
-rust-anything app replay .
+# write the glue in rust/app/src/units/textkit.rs, then:
+rust-anything app wire . textkit
 ```
 
-Replay should still pass at 100%, and the fallback rate should go down. Those two numbers tell you where the project stands.
+The second `wire` builds the Rust entry point and replays every case through it. A plain `app replay .` would test the original again. Replay should still pass at 100%, and the fallback rate should go down. Those two numbers tell you where the project stands.
 
 | Replay | Fallback | Meaning |
 | --- | --- | --- |

@@ -2103,7 +2103,6 @@
   margin-top: 8px;
   overflow-wrap: anywhere;
 }
-.replay-proof a,
 .ports-next {
   margin-top: 22px;
   color: var(--muted);
@@ -2115,6 +2114,7 @@
   text-decoration: underline;
   text-underline-offset: 3px;
 }
+.replay-proof a,
 .verify .section-desc a,
 .verify-why a {
   color: var(--fg);
