@@ -4101,7 +4101,7 @@ binary = true
         std::fs::create_dir_all(&repo).unwrap();
         std::fs::write(
             repo.join("README.md"),
-            "```sh\ncurl -X POST http://localhost:8080/users \\\n  -H 'Content-Type: application/json' \\\n  -d '{\"name\":\"ada\"}'\n```\n",
+            "```sh\ncurl -X POST http://localhost:8080/users \\n  -H 'Content-Type: application/json' \\n  -d '{\"name\":\"ada\"}'\n```\n",
         )
         .unwrap();
         let reqs = app::scan_examples(&repo, |line, doc_dir| parse_curl(line, &repo, doc_dir));
@@ -4398,16 +4398,16 @@ binary = true
             "Transfer-Encoding: gzip, chunked",
             "Transfer-Encoding: chunked, gzip",
             "Transfer-Encoding: chunked;foo=bar",
-            "Transfer-Encoding: chunked\\r\\nTransfer-Encoding: chunked",
+            "Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked",
         ] {
-            let raw = format!("HTTP/1.1 200 OK\\r\\n{header}\\r\\n\\r\\n0\\r\\n\\r\\n");
+            let raw = format!("HTTP/1.1 200 OK\r\n{header}\r\n\r\n0\r\n\r\n");
             assert!(
                 read_response(&mut raw.as_bytes(), false, None).is_err(),
                 "response should reject unsupported transfer encoding: {header}"
             );
         }
 
-        let valid = b"HTTP/1.1 200 OK\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n0\\r\\n\\r\\n";
+        let valid = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n";
         assert!(read_response(&mut &valid[..], false, None).is_ok());
     }
 
