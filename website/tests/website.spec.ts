@@ -604,3 +604,16 @@ test('Rustify previews and docs code follow the selected theme', async ({ page }
   await page.goto('/docs/concepts/worth-it')
   await expect(page.locator('.void-md div[class*="language-"]').first()).toHaveCSS('background-color', 'rgb(255, 255, 255)')
 })
+
+test('without JavaScript the preview works and the copy action stays disabled', async ({ browser, baseURL }) => {
+  const page = await browser.newPage({ javaScriptEnabled: false, baseURL })
+  try {
+    await page.goto('/docs/concepts/worth-it')
+    const panel = page.locator('[data-agent-prompt]')
+    await expect(panel.getByRole('button')).toBeDisabled()
+    await panel.locator('summary').click()
+    await expect(panel.locator('p')).toBeVisible()
+  } finally {
+    await page.close()
+  }
+})
