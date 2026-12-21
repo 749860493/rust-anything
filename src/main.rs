@@ -1809,7 +1809,7 @@ fn recorded_summary(
 const STACK_SIZE: usize = 8 << 20;
 
 fn record_again(command: Cmd) -> Result<(Cmd, Vec<String>)> {
-    let raw: Vec<String> = std::env::args().skip(1).collect();
+    let raw = command_line();
     let Cmd::Record {
         again: true,
         crate_dir,
@@ -1899,7 +1899,7 @@ fn shell_line(args: &[String]) -> String {
 /// Under `--json`, or on a subcommand that always prints JSON (`result`), a failure is JSON on
 /// stdout too, so a tool reading the output never has to parse a sentence from stderr.
 fn wants_json() -> bool {
-    let mut args = std::env::args().skip(1).take_while(|a| a != "--");
+    let mut args = command_line().into_iter().take_while(|a| a != "--");
     let first = args.next();
     first.as_deref() == Some("result")
         || matches!(first.as_deref(), Some("--json" | "--json-events"))
@@ -1949,8 +1949,26 @@ fn version_json() -> String {
     .to_string()
 }
 
+/// The arguments after the program name. A byte that is not UTF-8 (legal in a Linux path) is
+/// replaced, where `std::env::args` would panic before clap sees the line: clap reads the
+/// arguments itself, as `OsString`s.
+fn command_line() -> Vec<String> {
+    std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// Whether every argument is UTF-8 text, so that `command_line` gave it back unchanged. The
+/// program's own path is not an argument, as in `command_line`.
+fn command_line_is_text() -> bool {
+    std::env::args_os()
+        .skip(1)
+        .all(|arg| arg.to_str().is_some())
+}
+
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args = command_line();
     if args.len() == 2
         && args
             .iter()
@@ -2295,7 +2313,21 @@ fn run() -> Result<ExitCode> {
                     return Err(settings.put_back_after(error));
                 }
             };
-            if let Err(e) = std::env::current_dir()
+            // A path that is not UTF-8 (`--inputs`, a `PathBuf`) would be saved with U+FFFD in
+            // place of its bytes, and `--again` would read another file: save nothing instead.
+            if !command_line_is_text() {
+                // An earlier recording's flags may still be there (`--module` keeps the
+                // fingerprint, and with it the file, from being written again).
+                let forgot = rust_anything::recording::forget_invocation(&crate_dir);
+                eprintln!(
+                    "warning: an argument is not UTF-8 text, so the flags of this recording are not \
+                     saved and `record --again` will not find them{}",
+                    forgot
+                        .err()
+                        .map(|e| format!(" (and the earlier flags could not be removed: {e:#})"))
+                        .unwrap_or_default()
+                );
+            } else if let Err(e) = std::env::current_dir()
                 .map_err(anyhow::Error::from)
                 .and_then(|cwd| {
                     rust_anything::recording::save_invocation(&crate_dir, &invocation, &cwd)
