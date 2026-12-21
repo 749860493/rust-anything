@@ -711,6 +711,9 @@
       "accept_smaller_recording": {
         "type": "boolean"
       },
+      "build": {
+        "type": "string"
+      },
       "crate": {
         "type": "string"
       },

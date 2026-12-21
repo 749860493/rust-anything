@@ -1562,7 +1562,7 @@ fn tool_schemas() -> Value {
         },
         {
             "name": "gate",
-            "description": "Definition of done: fmt, clippy -D warnings, cargo test, unsafe with SAFETY comments only (with Anneal installed and anneal/request.json in the crate, an `anneal` line says what it proved: a warning unless gate-settings.json sets \"anneal\": \"require\"), no unimplemented functions, build, API present, recorded behavior matches, up to 8 recorded calls per function replayed with a changed answer are each reported as different (`canary`: a port that matches one returns what the replay expects instead of computing it; skipped when no function returns plain text, a number or a boolean), held-out inputs (fresh ones from a new seed, ones around the constants in the source and the port, recorded ones with one change, and each TS/JS or Python class explored again with values drawn from the seed) match the original (TypeScript/JavaScript napi and Python PyO3 ports; other languages skip the check with a note, and `held_out_cases: 0` turns it off), no recorded values hard-coded in the port, the port neither runs the original, starts any other program nor reads the recording, no tests or assertions removed since the last passing gate, and a recording that is the one `record` wrote (fingerprint present, original unchanged, no case edited, removed, dropped or missing for an export). `comparison` and `notes` say what the verdict leaned on (float tolerance, key order, known differences, known failures, accept_* flags, escape-hatch comments). Warnings that do not fail the gate name what no comparison covers: `error cases` an error path no recorded call reached, `side effects` a direct call that changes a file, uses the network or starts a program (TypeScript, JavaScript and Python, direct calls only). A recorded result that is itself a function fails `function results`. `progress` counts passing, known-failing (listed in known-failures.txt) and failing cases; a listed case that no longer fails fails the gate with the line to delete. A failed gate sets isError and `verdict: \"fail\"`. `say` is the answer in words, to pass on to the user as it is; `claims` holds its parts, each with an `outcome` and an evidence `level` (`tested` is the most a replay gives, `unknown` means it did not run).",
+            "description": "Definition of done: fmt, clippy -D warnings, cargo test, unsafe with SAFETY comments only (with Anneal installed and anneal/request.json in the crate, an `anneal` line says what it proved: a warning unless gate-settings.json sets \"anneal\": \"require\"), no unimplemented functions, build, API present, recorded behavior matches, up to 8 recorded calls per function replayed with a changed answer are each reported as different (`canary`: a port that matches one returns what the replay expects instead of computing it; skipped when no function returns plain text, a number or a boolean), held-out inputs (fresh ones from a new seed, ones around the constants in the source and the port, recorded ones with one change, and each TS/JS or Python class explored again with values drawn from the seed) match the original (TypeScript/JavaScript napi and Python PyO3 ports; other languages skip the check with a note, and `held_out_cases: 0` turns it off), no recorded values hard-coded in the port, the port neither runs the original, starts any other program nor reads the recording, no tests or assertions removed since the last passing gate, and a recording that is the one `record` wrote (fingerprint present, original unchanged, no case edited, removed, dropped or missing for an export). `comparison` and `notes` say what the verdict leaned on (float tolerance, key order, known differences, known failures, accept_* flags, escape-hatch comments). Warnings that do not fail the gate name what no comparison covers: `error cases` an error path no recorded call reached, `side effects` a direct call that changes a file, uses the network or starts a program (TypeScript, JavaScript and Python, direct calls only). A recorded result that is itself a function fails `function results`. `progress` counts passing, known-failing (listed in known-failures.txt) and failing cases; a listed case that no longer fails fails the gate with the line to delete. A failed gate sets isError and `verdict: \"fail\"`. `say` is the answer in words, to pass on to the user as it is; `claims` holds its parts, each with an `outcome` and an evidence `level` (`tested` is the most a replay gives, `unknown` means it did not run). On a port translated by hand (no rust-anything.json; `crate` is `rust/` or the repository above it, with recorded cases in rust/app-cases) it runs fmt, clippy, cargo test, unsafe, stubs and tests, `app replay` of every recorded case against the port's build (`build`), and `obligations --check` when the repository keeps obligations under rust/.",
             "inputSchema": { "type": "object", "properties": {
                 "crate": crate_dir,
                 "node_args": { "type": "array", "items": { "type": "string" }, "description": "Extra arguments for node, e.g. [\"--import=tsx\"]." },
@@ -1573,6 +1573,7 @@ fn tool_schemas() -> Value {
                 "held_out_seed": { "type": "integer", "minimum": 0, "description": "Draw the held-out inputs from this seed to replay a failing run (the failure prints it); the clock otherwise, on every run." },
                 "accept_known_failures": { "type": "integer", "minimum": 0, "description": "Number of entries added to known-failures.txt since the last passing gate. Without it, those fail the gate: a case that starts failing is a regression." },
                 "accept_missing_baseline": { "type": "string", "description": "The tests baseline (.rust-anything/tests.json) is gone although the last gate here passed, for this reason, which goes into the verdict and the audit log." },
+                "build": { "type": "string", "description": "A port translated by hand (no rust-anything.json, recorded cases in rust/app-cases): the command line that runs its build, replayed against the cases as `app replay --build` does. Defaults to the build of the last full `app replay --build` that passed." },
                 "history": { "type": "boolean", "description": "Return the passing, known-failing and failing counts of the last gate runs (.rust-anything/progress.jsonl) instead of running the gate." },
             }, "required": ["crate"] },
         },
@@ -2764,6 +2765,7 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 held_out_seed: opt_u64(args, "held_out_seed")?,
                 accept_known_failures: opt_usize(args, "accept_known_failures")?,
                 accept_missing_baseline: opt_string(args, "accept_missing_baseline")?,
+                build: opt_string(args, "build")?,
                 trust: Default::default(),
             },
         )?)?,
@@ -2850,11 +2852,13 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 port: opt_u16(args, "port")?,
                 case: case.as_deref(),
             };
-            serde_json::to_value(if redact {
+            let outcome = if redact {
                 app::replay_redacted(&opts)?
             } else {
                 app::replay(&opts)?
-            })?
+            };
+            app::save_passing_build(&opts, &outcome);
+            serde_json::to_value(outcome)?
         }
         "app_front_door" => {
             let repo = path("repo")?;

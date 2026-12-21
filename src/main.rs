@@ -781,10 +781,11 @@ enum Cmd {
             "crate_dir", "json", "json_events", "history", "held_out_cases", "held_out_seed",
             "node_args", "accept_known_diffs", "accept_smaller_recording", "accept_dropped",
             "accept_known_failures", "accept_missing_baseline", "summary_file",
-            "base", "accept_trust_changes"
+            "base", "accept_trust_changes", "build"
         ])]
         junit_from: Option<PathBuf>,
-        /// Crate folder made by `bridge`.
+        /// Crate folder made by `bridge`. For a port translated by hand and checked with `app
+        /// replay`: its `rust/` folder, or the repository above it.
         #[arg(default_value = ".", value_parser = absolute)]
         crate_dir: PathBuf,
         /// Print the machine-readable report as JSON.
@@ -837,6 +838,11 @@ enum Cmd {
         #[arg(long, value_name = "SHA256", requires = "base",
               value_parser = rust_anything::guard::parse_digest)]
         accept_trust_changes: Vec<String>,
+        /// A port translated by hand (no rust-anything.json, recorded cases in rust/app-cases):
+        /// the command line that runs its build, replayed against the cases as `app replay
+        /// --build` does. Defaults to the build of the last full `app replay --build` that passed.
+        #[arg(long, value_name = "COMMAND", conflicts_with = "history")]
+        build: Option<String>,
         /// Print the passing, known-failing and failing counts of the last gate runs
         /// (.rust-anything/progress.jsonl) instead of running the gate.
         #[arg(long, conflicts_with = "json_events")]
@@ -3649,6 +3655,7 @@ fn run() -> Result<ExitCode> {
             summary_file,
             base,
             accept_trust_changes,
+            build,
             history,
         } => {
             if let Some(path) = junit_from {
@@ -3682,6 +3689,7 @@ fn run() -> Result<ExitCode> {
                     held_out_seed,
                     accept_known_failures,
                     accept_missing_baseline,
+                    build,
                     trust: rust_anything::guard::Trust {
                         base,
                         accepted: accept_trust_changes,
@@ -3701,7 +3709,7 @@ fn run() -> Result<ExitCode> {
                 say!("{}", serde_json::to_string_pretty(&outcome)?);
             } else {
                 say_raw!("{}", gate::text(&outcome));
-                if !outcome.passed {
+                if !outcome.passed && outcome.app_port.is_none() {
                     say!(
                         "Inspect saved evidence with rust-anything next {}",
                         app::cli_path(&crate_dir)
@@ -4347,10 +4355,17 @@ fn run_app(command: AppCmd) -> Result<ExitCode> {
             } else {
                 app::replay(&opts)?
             };
+            let saved = app::save_passing_build(&opts, &outcome);
             if json {
                 say!("{}", serde_json::to_string_pretty(&outcome)?);
             } else {
                 say_replay(&outcome);
+                if let Some(saved) = saved {
+                    say!(
+                        "Saved this build for `rust-anything gate` without --build: {}",
+                        saved.display()
+                    );
+                }
             }
             if !outcome.failures.is_empty() {
                 return Ok(ExitCode::FAILURE);

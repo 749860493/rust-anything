@@ -4793,6 +4793,69 @@ fn locate_in_text(
     }
 }
 
+/// Where the crate of a port translated by hand keeps the build of its last full `app replay
+/// --build` that passed, for `gate` to replay when it is given no `--build`. Under the crate's
+/// `.rust-anything/`, as `gate` keeps its last result: the command may name a local path.
+pub const PASSING_BUILD: &str = ".rust-anything/app-replay-build.json";
+
+/// A full `app replay --build` that passed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PassingBuild {
+    /// The command line as `--build` gave it.
+    pub build: String,
+    pub passed: usize,
+    pub total: usize,
+    pub at: String,
+}
+
+/// The crate at `rust/` of a port translated by hand and checked against the app's recorded
+/// cases: `rust/Cargo.toml` next to `rust/app-cases`, with no `rust-anything.json` from `bridge`
+/// in it and no front door at `rust/app`.
+pub fn port_crate(repo: &Path) -> Option<PathBuf> {
+    let repo = std::path::absolute(repo).ok()?;
+    let krate = repo.join("rust");
+    let cases = cases_dir(&repo);
+    (cases == krate.join("app-cases")
+        && cases.is_dir()
+        && krate.join("Cargo.toml").is_file()
+        && krate
+            .join(crate::bridge::MANIFEST)
+            .symlink_metadata()
+            .is_err()
+        && repo
+            .join(crate::front_door::APP_DIR)
+            .join(crate::front_door::STATE_FILE)
+            .symlink_metadata()
+            .is_err())
+    .then_some(krate)
+}
+
+/// Saves the build of a full replay that passed every case, when the repository is a port
+/// translated by hand ([`port_crate`]). Where it was saved.
+pub fn save_passing_build(opts: &ReplayOptions, outcome: &ReplayOutcome) -> Option<PathBuf> {
+    let build = opts.build?;
+    if opts.case.is_some()
+        || outcome.selection.is_some()
+        || !outcome.failures.is_empty()
+        || outcome.total == 0
+    {
+        return None;
+    }
+    let krate = port_crate(opts.repo)?;
+    let saved = PassingBuild {
+        build: build.to_string(),
+        passed: outcome.passed,
+        total: outcome.total,
+        at: crate::state::now(),
+    };
+    crate::state::save_result(&krate, PASSING_BUILD, &saved).then(|| krate.join(PASSING_BUILD))
+}
+
+/// The build [`save_passing_build`] saved for the crate `crate_dir`.
+pub fn passing_build(crate_dir: &Path) -> Option<PassingBuild> {
+    crate::state::load(crate_dir, PASSING_BUILD)
+}
+
 pub struct ReplayOptions<'a> {
     pub repo: &'a Path,
     /// Command line of the build to test; the original's command when `None`.

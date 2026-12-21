@@ -107,6 +107,8 @@ container. While you work, and when a port you are making needs a fix in rust-an
     folder.
   - `tests/app_dumped.rs`: `app record --dumped`, a SQLite file compared by its contents.
   - `tests/app_handoff.rs`: `app handoff`, each version reading the files the other one wrote.
+  - `tests/app_gate.rs`: `gate` on a port translated by hand: the Rust checks, `app replay` of the
+    recorded cases against `--build` or the saved build, and `obligations --check`.
   - `tests/app_recording.rs`: what `app record` notices: a clock in whole seconds, state shared
     between cases, and files it could not open because `--fresh` was not given.
   - `tests/app_stale.rs`: re-recording replaces the case set; a hand-written case is kept and
