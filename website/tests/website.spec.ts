@@ -575,6 +575,7 @@ test('a page-specific prompt can be previewed and copied at mobile width', async
   for (const [route, part] of [['concepts/worth-it', 'rust-anything worth-it'], ['guides/rustify', 'Rustify on Mac'], ['migrate/cli-parity', 'exit status']]) {
     await page.goto('/docs/' + route)
     const panel = page.locator('[data-agent-prompt]')
+    await expect(panel.locator('summary img')).toHaveAttribute('src', '/logo-mark-96.webp')
     await panel.locator('summary').click()
     const body = await panel.locator('p').innerText()
     expect(body).toContain(part)
@@ -611,6 +612,7 @@ test('without JavaScript the preview works and the copy action stays disabled', 
     await page.goto('/docs/concepts/worth-it')
     const panel = page.locator('[data-agent-prompt]')
     await expect(panel.getByRole('button')).toBeDisabled()
+    await expect(panel.locator('summary img')).toHaveAttribute('src', '/logo-mark-96.webp')
     await panel.locator('summary').click()
     await expect(panel.locator('p')).toBeVisible()
   } finally {
