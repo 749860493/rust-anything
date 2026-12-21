@@ -3402,6 +3402,123 @@ fn constructor_stdout_requires_review_and_retains_the_constructor_location() {
     assert_eq!(runtime_plan(&report, "src/quiet.ts").action, Action::Record);
 }
 
+const TOP_LEVEL_RETURN: &str = "const path = require(\"path\");\nif (process.argv[2] === \"x\") {\n  process.exitCode = 1;\n  return;\n}\nconsole.log(path.sep);\n";
+
+fn parse_errors_of(tag: &str, package: &str, file: &str, source: &str) -> usize {
+    let root = std::env::temp_dir().join(format!(
+        "rust-anything-top-return-{tag}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("package.json"), package).unwrap();
+    std::fs::write(root.join(file), source).unwrap();
+    let report = analyze(&root);
+    std::fs::remove_dir_all(&root).unwrap();
+    report.unwrap().summary.parse_errors
+}
+
+#[test]
+fn top_level_return_in_commonjs_is_not_a_parse_error() {
+    let package = r#"{"name":"c","bin":"cli.js"}"#;
+    assert_eq!(
+        parse_errors_of("js", package, "cli.js", TOP_LEVEL_RETURN),
+        0
+    );
+    let package = r#"{"name":"c","type":"module","bin":"cli.cjs"}"#;
+    assert_eq!(
+        parse_errors_of("cjs", package, "cli.cjs", TOP_LEVEL_RETURN),
+        0
+    );
+}
+
+#[test]
+fn top_level_return_in_esm_is_still_a_parse_error() {
+    let package = r#"{"name":"c","type":"module","bin":"cli.js"}"#;
+    assert_eq!(
+        parse_errors_of("esm", package, "cli.js", TOP_LEVEL_RETURN),
+        1
+    );
+    let package = r#"{"name":"c","bin":"cli.mjs"}"#;
+    assert_eq!(
+        parse_errors_of("mjs", package, "cli.mjs", TOP_LEVEL_RETURN),
+        1
+    );
+    let package = r#"{"name":"c","bin":"cli.js"}"#;
+    let source = format!("import path from \"path\";\n{TOP_LEVEL_RETURN}");
+    assert_eq!(parse_errors_of("import", package, "cli.js", &source), 1);
+}
+
+/// `src/cli.js` with a top-level `return`, analysed on its own, under a `package.json` one folder up.
+fn parse_errors_below(tag: &str, package: &[u8]) -> usize {
+    let outer = std::env::temp_dir().join(format!(
+        "rust-anything-top-return-above-{tag}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&outer);
+    let src = outer.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(outer.join("package.json"), package).unwrap();
+    std::fs::write(src.join("cli.js"), TOP_LEVEL_RETURN).unwrap();
+    let report = analyze(&src);
+    std::fs::remove_dir_all(&outer).unwrap();
+    report.unwrap().summary.parse_errors
+}
+
+#[test]
+fn a_package_json_above_the_analysed_folder_decides_the_module_type() {
+    // Node reads the nearest package.json, also when it sits above the folder analysed.
+    assert_eq!(parse_errors_below("module", br#"{"type":"module"}"#), 1);
+    assert_eq!(parse_errors_below("commonjs", br#"{"type":"commonjs"}"#), 0);
+    // One that cannot be read or does not parse says nothing about the type: the strict parse
+    // stands.
+    assert_eq!(parse_errors_below("badjson", br#"{"type":"module",}"#), 1);
+    assert_eq!(parse_errors_below("latin1", b"{\"name\":\"caf\xe9\"}"), 1);
+}
+
+#[test]
+fn the_package_json_above_node_modules_does_not_decide_the_module_type() {
+    let outer = std::env::temp_dir().join(format!(
+        "rust-anything-top-return-node-modules-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&outer);
+    let src = outer.join("node_modules/pkg/src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(outer.join("package.json"), r#"{"type":"module"}"#).unwrap();
+    std::fs::write(src.join("cli.js"), TOP_LEVEL_RETURN).unwrap();
+    let report = analyze(&src);
+    std::fs::remove_dir_all(&outer).unwrap();
+    assert_eq!(report.unwrap().summary.parse_errors, 0);
+}
+
+#[test]
+fn a_relative_root_still_finds_the_package_json_above_it() {
+    // `analyze src` run from `<outer>/nested`: the nearest package.json is `<outer>/package.json`.
+    let outer = std::env::temp_dir().join(format!(
+        "rust-anything-top-return-relative-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&outer);
+    let nested = outer.join("nested");
+    std::fs::create_dir_all(nested.join("src")).unwrap();
+    std::fs::write(outer.join("package.json"), r#"{"type":"module"}"#).unwrap();
+    std::fs::write(nested.join("src/cli.js"), TOP_LEVEL_RETURN).unwrap();
+    let out = common::cli()
+        .args(["analyze", "--json", "src"])
+        .current_dir(&nested)
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&outer).unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["summary"]["parse_errors"], 1);
+}
+
 fn unit_with<'r>(report: &'r Report, file: &str) -> &'r UnitReport {
     report
         .units
