@@ -170,7 +170,7 @@ test('seller signup requires a positive acknowledgement and preserves failed sub
     await expect(email).toHaveValue('test@example.org')
   }
   await submit.click()
-  await expect(page.getByRole('status')).toContainText('seller waitlist')
+  await expect(page.locator('#sell').getByRole('status')).toContainText('seller waitlist')
   expect(requests).toBe(3)
 })
 

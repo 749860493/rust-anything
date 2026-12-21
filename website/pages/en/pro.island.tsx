@@ -1,3 +1,4 @@
+import SpeedBudget from '../../components/pro/SpeedBudget' with { island: 'load' }
 import { securityChecks } from '../../lib/proSecurity'
 import { proSkills } from '../../lib/proSkills'
 import Navbar from '../../components/site/Navbar' with { island: 'load' }
@@ -30,11 +31,12 @@ export default function Pro() {
             Catch behavior changes in a Rust rewrite
           </h1>
           <p className="mt-3 mb-6 max-w-3xl text-base leading-relaxed text-muted sm:mb-8 sm:text-lg">
-            Know the <a href="#worth-it" className={link}>likely speedup and token cost</a> before you start. Then work with{' '}
+            <a href="#speed-budget" className={link}>Check your speed target for free</a>. Pro adds cost estimates,{' '}
             <a href="#skills" className={link}>{proSkills.length} migration skills</a> and{' '}
             <a href="#security" className={link}>{securityChecks.length} local security checks</a>.
           </p>
           <Pricing />
+          <SpeedBudget />
           <section id="worth-it" aria-labelledby="worth-it-title" className="mt-12 grid items-start gap-7 border-t border-line pt-10 lg:grid-cols-[1fr_1.15fr] lg:gap-14">
             <div>
               <h2 id="worth-it-title" className="max-w-md font-display text-3xl leading-tight font-semibold tracking-tight text-balance sm:text-4xl">

@@ -127,10 +127,10 @@ export const en = {
   },
   hero: {
     announce: 'Find missing test cases and print a migration report',
-    title1: 'Rewrite your app in Rust.',
-    title2: 'Check it against the original.',
+    title1: 'Port one function to Rust.',
+    title2: 'See what changed.',
     sub: 'Record real inputs and outputs, replay them against your Rust port and inspect every difference. Run the free CLI locally, with or without an agent.',
-    cta: 'Read the quick start',
+    cta: 'Start with the free CLI',
     source: 'Source on GitHub',
     discord: 'Join Discord',
     sourceLanguage: 'Source language',

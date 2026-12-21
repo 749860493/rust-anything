@@ -371,8 +371,8 @@ export default function Home({ hero, install, locale = 'en' }: { hero: React.Rea
           </p>
           {locale === 'en' && (
             <p className="ports-next">
-              Is Rust worth it for your project? <a href="/docs/concepts/worth-it">Measure it for free</a>, or see how{' '}
-              <a href="/pro#worth-it">Pro estimates the speedup and token cost</a>.
+              Could one function double your app’s speed? <a href="/pro#speed-budget">Check your target for free</a> or{' '}
+              <a href="/docs/concepts/worth-it">profile your project locally</a>.
             </p>
           )}
 
