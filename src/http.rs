@@ -26,6 +26,8 @@ use crate::app::{
 pub const HTTP_DIR: &str = "http";
 const READY: Duration = Duration::from_secs(60);
 const MAX_RESPONSE_HEADER_SIZE: usize = 1 << 20;
+/// The most a request body may hold: the 16 MiB `app capture` already allows a whole message.
+const MAX_REQUEST_BODY: usize = 16 * 1024 * 1024;
 const SKIP_HEADERS: [&str; 12] = [
     "date",
     "host",
@@ -529,8 +531,17 @@ fn chunk_line_end(
 ) -> Result<usize> {
     loop {
         if let Some(end) = find(buf, b"\r\n") {
+            ensure!(
+                end <= MAX_RESPONSE_HEADER_SIZE,
+                "a chunk line is larger than {MAX_RESPONSE_HEADER_SIZE} bytes"
+            );
             return Ok(end);
         }
+        // No line end yet, so the whole buffer is one unfinished line.
+        ensure!(
+            buf.len() <= MAX_RESPONSE_HEADER_SIZE,
+            "a chunk line is larger than {MAX_RESPONSE_HEADER_SIZE} bytes"
+        );
         let need = buf.len() + 1;
         fill(stream, buf, need, deadline)?;
     }
@@ -551,8 +562,19 @@ fn add_response_header(headers: &mut BTreeMap<String, String>, line: &str) {
 
 fn read_chunked(
     stream: &mut impl TimedRead,
+    buf: Vec<u8>,
+    deadline: Option<Instant>,
+) -> Result<(Vec<u8>, BTreeMap<String, String>)> {
+    read_chunked_within(stream, buf, deadline, usize::MAX)
+}
+
+/// [`read_chunked`] that refuses a body of more than `max_body` bytes before reading the chunk
+/// that would go past it.
+fn read_chunked_within(
+    stream: &mut impl TimedRead,
     mut buf: Vec<u8>,
     deadline: Option<Instant>,
+    max_body: usize,
 ) -> Result<(Vec<u8>, BTreeMap<String, String>)> {
     let mut body = Vec::new();
     let mut trailers = BTreeMap::new();
@@ -572,17 +594,27 @@ fn read_chunked(
             .with_context(|| format!("bad chunk size `{size_text}`"))?;
         buf.drain(..line_end + 2);
         if size == 0 {
+            let mut trailer_bytes = 0usize;
             loop {
                 let line_end = chunk_line_end(stream, &mut buf, deadline)?;
                 if line_end == 0 {
                     return Ok((body, trailers));
                 }
+                trailer_bytes += line_end + 2;
+                ensure!(
+                    trailer_bytes <= MAX_RESPONSE_HEADER_SIZE,
+                    "the trailers are larger than {MAX_RESPONSE_HEADER_SIZE} bytes"
+                );
                 let line = String::from_utf8_lossy(&buf[..line_end]);
                 add_response_header(&mut trailers, &line);
                 buf.drain(..line_end + 2);
             }
         }
         let end = size.checked_add(2).context("chunk size is too large")?;
+        ensure!(
+            body.len().checked_add(size).is_some_and(|n| n <= max_body),
+            "the body is larger than {max_body} bytes"
+        );
         fill(stream, &mut buf, end, deadline)?;
         ensure!(&buf[size..end] == b"\r\n", "bad chunk terminator");
         body.extend_from_slice(&buf[..size]);
@@ -1153,6 +1185,11 @@ pub(crate) fn read_request<S: TimedRead + Write>(stream: &mut S) -> Result<Incom
         }
     }
 
+    // Refuse an oversized body before inviting the client to send it.
+    ensure!(
+        content_length.is_none_or(|length| length <= MAX_REQUEST_BODY),
+        "the request body is larger than {MAX_REQUEST_BODY} bytes"
+    );
     // HTTP/1.0 has no interim responses: a server ignores the expectation (RFC 9110, 10.1.1), or
     // the client takes the 100 as the whole response.
     if version != "HTTP/1.0"
@@ -1164,7 +1201,7 @@ pub(crate) fn read_request<S: TimedRead + Write>(stream: &mut S) -> Result<Incom
     }
 
     let body = if !transfer_codings.is_empty() {
-        let (body, _) = read_chunked(stream, rest, None)?;
+        let (body, _) = read_chunked_within(stream, rest, None, MAX_REQUEST_BODY)?;
         Some(body)
     } else if let Some(length) = content_length {
         let mut rest = rest;
@@ -4438,6 +4475,63 @@ binary = true
         assert!(response("Content-Length: 3\r\nContent-Length: 4").is_err());
         let matching = response("Content-Length: 3\r\nContent-Length: 03").unwrap();
         assert_eq!(matching.body, b"abc");
+    }
+
+    #[test]
+    fn a_request_body_over_the_limit_is_refused_before_it_is_read() {
+        // A declared length past the limit is refused without reading any of the body.
+        let raw = format!(
+            "POST /x HTTP/1.1\r\nContent-Length: {}\r\n\r\nabc",
+            MAX_REQUEST_BODY + 1
+        );
+        let error = read_request(&mut client(raw.as_bytes())).err().unwrap();
+        assert!(error.to_string().contains("larger than"), "{error}");
+        // A chunk that would take the body past the limit is refused the same way.
+        let raw = format!(
+            "POST /x HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\nabc",
+            MAX_REQUEST_BODY + 1
+        );
+        let error = read_request(&mut client(raw.as_bytes())).err().unwrap();
+        assert!(error.to_string().contains("larger than"), "{error}");
+        // Chunks that add up to more than the limit, none of them over it alone.
+        let half = MAX_REQUEST_BODY / 2 + 1;
+        let mut raw = b"POST /x HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+        for _ in 0..2 {
+            raw.extend_from_slice(format!("{half:x}\r\n").as_bytes());
+            raw.extend(std::iter::repeat_n(b'a', half));
+            raw.extend_from_slice(b"\r\n");
+        }
+        raw.extend_from_slice(b"0\r\n\r\n");
+        let error = read_request(&mut client(&raw)).err().unwrap();
+        assert!(error.to_string().contains("larger than"), "{error}");
+        // A body at the limit is still read.
+        let mut raw =
+            format!("POST /x HTTP/1.1\r\nContent-Length: {MAX_REQUEST_BODY}\r\n\r\n").into_bytes();
+        raw.extend(std::iter::repeat_n(b'a', MAX_REQUEST_BODY));
+        let req = read_request(&mut client(&raw)).unwrap().req;
+        assert_eq!(req.body.map(|b| b.len()), Some(MAX_REQUEST_BODY));
+        // An oversized body is refused before the client is told to go ahead and send it.
+        let raw = format!(
+            "POST /x HTTP/1.1\r\nExpect: 100-continue\r\nContent-Length: {}\r\n\r\n",
+            MAX_REQUEST_BODY + 1
+        );
+        let mut c = client(raw.as_bytes());
+        assert!(read_request(&mut c).is_err());
+        assert!(c.heard.is_empty(), "{:?}", c.heard);
+        // A chunk-size line or a trailer section that never ends is bounded too.
+        let mut raw = b"POST /x HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n1;".to_vec();
+        raw.extend(std::iter::repeat_n(b'a', MAX_RESPONSE_HEADER_SIZE + 1));
+        let error = read_request(&mut client(&raw)).err().unwrap();
+        assert!(error.to_string().contains("chunk line"), "{error}");
+        let mut raw = b"POST /x HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n".to_vec();
+        for _ in 0..=MAX_RESPONSE_HEADER_SIZE / 1000 {
+            raw.extend_from_slice(b"X: ");
+            raw.extend(std::iter::repeat_n(b'a', 1000));
+            raw.extend_from_slice(b"\r\n");
+        }
+        raw.extend_from_slice(b"\r\n");
+        let error = read_request(&mut client(&raw)).err().unwrap();
+        assert!(error.to_string().contains("trailers"), "{error}");
     }
 
     #[test]
