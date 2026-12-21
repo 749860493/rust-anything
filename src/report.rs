@@ -710,7 +710,8 @@ mod tests {
             "{plan}"
         );
         assert!(
-            plan.lines().any(|l| l.starts_with("| 1 | `` a`b.ts `` | ready |")),
+            plan.lines()
+                .any(|l| l.starts_with("| 1 | `` a`b.ts `` | ready |")),
             "{plan}"
         );
         assert!(!plan.contains("`a`b.ts`"), "{plan}");

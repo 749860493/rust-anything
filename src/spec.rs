@@ -1580,6 +1580,9 @@ fn real() {
             again.unchanged.iter().any(|n| n == "hello"),
             "the loaded approval's hash must still match, not be approved again: {again:?}"
         );
-        assert!(!again.approved.iter().any(|s| s.name == "hello"), "{again:?}");
+        assert!(
+            !again.approved.iter().any(|s| s.name == "hello"),
+            "{again:?}"
+        );
     }
 }

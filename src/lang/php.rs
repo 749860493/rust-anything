@@ -2947,7 +2947,10 @@ $dyn = preg_match(pattern: "/$re/", subject: $s);
         let mut found = None;
         syntax::walk(tree.root_node(), |n| {
             if n.kind() == "include_expression" {
-                found = named_children(n).into_iter().next().and_then(|arg| include_target(arg, src));
+                found = named_children(n)
+                    .into_iter()
+                    .next()
+                    .and_then(|arg| include_target(arg, src));
             }
         });
         assert_eq!(found.as_deref(), Some("./\"weird\".php"));

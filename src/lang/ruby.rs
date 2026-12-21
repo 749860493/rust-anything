@@ -2426,7 +2426,11 @@ end
     fn discover_strips_only_one_gemspec_suffix() {
         let root = crate::app::temp_dir("ruby-double-gemspec").unwrap();
         std::fs::write(root.join("Gemfile"), "gem \"rack\"\n").unwrap();
-        std::fs::write(root.join("foo.gemspec.gemspec"), "Gem::Specification.new {}\n").unwrap();
+        std::fs::write(
+            root.join("foo.gemspec.gemspec"),
+            "Gem::Specification.new {}\n",
+        )
+        .unwrap();
         let ws = discover(&root).unwrap();
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(ws.packages.len(), 1);

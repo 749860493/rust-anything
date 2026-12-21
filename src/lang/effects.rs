@@ -3401,12 +3401,14 @@ mod tests {
             ),
             None
         );
-        assert!(reason(
-            Lang::Python,
-            &[],
-            "def f():\n    return f\"{{{os.environ['HOME']}}}\""
-        )
-        .is_some());
+        assert!(
+            reason(
+                Lang::Python,
+                &[],
+                "def f():\n    return f\"{{{os.environ['HOME']}}}\""
+            )
+            .is_some()
+        );
     }
 
     #[test]
