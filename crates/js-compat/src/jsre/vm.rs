@@ -624,12 +624,18 @@ fn next_start(
     let start = match &prog.first {
         None => from,
         Some(first) if sticky => {
-            return input
-                .get(from)
-                .is_some_and(|&c| first.contains(c))
-                .then_some(from);
+            return (input.get(from).is_some_and(|&c| first.contains(c))
+                && may_start(prog, input, from))
+            .then_some(from);
         }
-        Some(first) => from + first.find_in(input.get(from..)?)?,
+        Some(first) => {
+            let mut at = from + first.find_in(input.get(from..)?)?;
+            while !may_start(prog, input, at) {
+                at += 1;
+                at += first.find_in(input.get(at..)?)?;
+            }
+            at
+        }
     };
     if !sticky
         && let Some(needle) = &prog.needle
@@ -638,6 +644,14 @@ fn next_start(
         *seen = Some(needle.find(input, start)?);
     }
     Some(start)
+}
+
+/// The checks of [`Program::pairs`] and [`Program::word_start`] at a
+/// position whose unit can start a match.
+#[inline(always)]
+fn may_start(prog: &Program, input: &[u16], at: usize) -> bool {
+    prog.pairs.as_ref().is_none_or(|p| p.allows(input, at))
+        && !(prog.word_start && word_at(input, at.checked_sub(1)))
 }
 
 /// The code point at `pos` and its length in units, reading forward.

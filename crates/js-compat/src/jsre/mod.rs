@@ -1459,6 +1459,38 @@ mod tests {
     }
 
     #[test]
+    fn a_match_starts_only_where_its_first_two_units_and_a_leading_boundary_allow() {
+        let words = r"\b(?:check(?:ing)?|contact|reload|your (?:changes|work)|a|in)\b";
+        let mut r = re(words, "i");
+        assert_eq!(span(&mut r, "xa a"), Some((3, 4)));
+        assert_eq!(span(&mut r, "something IN"), Some((10, 12)));
+        assert_eq!(span(&mut r, "loaded your WORK."), Some((7, 16)));
+        assert_eq!(span(&mut r, "rechecking checking"), Some((11, 19)));
+        assert_eq!(span(&mut r, "a"), Some((0, 1)));
+        assert_eq!(span(&mut re(r"ab|c", ""), "zzc"), Some((2, 3)));
+        assert_eq!(span(&mut re(r"\b(?:-x|ab)", ""), "a-x"), Some((1, 3)));
+        assert_eq!(span(&mut re(r"\Bab", ""), "cab"), Some((1, 3)));
+        assert_eq!(span(&mut re(r"\b(?:ab|cd)\b", "i"), "xab AB"), Some((4, 6)));
+        assert_eq!(span(&mut re("请重试|接続", ""), "x请重试"), Some((1, 4)));
+        assert_eq!(span(&mut re("请重试|接続", ""), "\u{8bf7}\u{8bf7}"), None);
+        assert_eq!(span(&mut re(r"a\d+|bc", ""), "xa a5"), Some((3, 5)));
+        assert_eq!(span(&mut re(r"a\d+|bc", ""), "xa"), None);
+        assert_eq!(span(&mut re(r"x*yz", ""), "yz"), Some((0, 2)));
+        assert_eq!(span(&mut re(r"x{2,}y", ""), "xy xxy"), Some((3, 6)));
+        assert_eq!(span(&mut re(r"x?yz", ""), "xyyz"), Some((2, 4)));
+        let stars = r"(?<![\w-])(?:stars?|magic)(?![\w-])";
+        assert_eq!(span(&mut re(stars, "gi"), "a-star a STAR b"), Some((9, 13)));
+        let mut r = re(r"\b(?:ab|cd)", "y");
+        r.last_index = 2;
+        assert_eq!(r.exec(&u("x cd")).map(|m| m.index), Some(2));
+        r.last_index = 1;
+        assert!(r.exec(&u("xcd")).is_none());
+        let mut r = re(r"ab|cd", "y");
+        r.last_index = 1;
+        assert!(r.exec(&u("xcx")).is_none());
+    }
+
+    #[test]
     fn the_required_literal_comes_only_from_what_every_match_reads() {
         assert_eq!(span(&mut re(r"a(?:bc)?d", ""), "xad"), Some((1, 3)));
         assert_eq!(span(&mut re(r"(?:ab|cd)e", ""), "cde"), Some((0, 3)));
