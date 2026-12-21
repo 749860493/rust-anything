@@ -1915,11 +1915,10 @@
   font-size: 14px;
   color: var(--muted);
 }
-.agent-label svg {
-  flex: none;
-  color: var(--rust);
-}
 .agent-head button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   flex: none;
   padding: 4px 10px;
   border: 1px solid var(--line);

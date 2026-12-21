@@ -534,7 +534,10 @@ test('each Security example offers a readable and copyable prompt for the select
     expect(text).toContain('security_list')
     expect(text).toContain('security_get')
     expect(text).toContain(JSON.stringify({ name: id, manifest: true }))
-    await example.getByRole('button', { name: 'Copy prompt' }).click()
+    const copy = example.getByRole('button', { name: 'Copy prompt' })
+    await expect(copy.locator('svg rect')).toBeVisible()
+    await copy.click()
+    await expect(example.getByRole('button', { name: 'Copied' }).locator('svg path')).toBeVisible()
     await expect(page.locator('body')).toHaveAttribute('data-copied', text)
   }
 })
@@ -620,5 +623,22 @@ test('without JavaScript the preview works and the copy action stays disabled', 
     await expect(panel.locator('p')).toBeVisible()
   } finally {
     await page.close()
+  }
+})
+
+test('mobile prompt actions show the agent and confirm copying', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await page.setViewportSize({ width: 320, height: 780 })
+  for (const route of ['/', '/pro/setup']) {
+    await page.goto(route)
+    const buttons = route === '/' ? page.locator('.agent-head button') : page.getByRole('button', { name: /^Copy .*prompt$/ })
+    await expect(buttons).toHaveCount(route === '/' ? 1 : 3)
+    for (const button of (await buttons.all()).reverse()) {
+      await expect(button.locator('svg[aria-hidden="true"] rect')).toBeVisible()
+      await button.click()
+      await expect(page.getByRole('button', { name: 'Copied', exact: true }).locator('svg path').first()).toBeVisible()
+      await expect(button.locator('svg rect')).toHaveCount(0)
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320)
   }
 })
