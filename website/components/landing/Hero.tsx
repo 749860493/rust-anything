@@ -107,7 +107,7 @@ export default function Hero({ t, locale = 'en' }: { t: Messages['hero']; locale
     <section className="hero" aria-labelledby="hero-title">
       <div className="wrap hero-grid">
         <div className="hero-copy">
-          <a className="announce" href="/pro">
+          <a className="announce" href={locale === 'en' ? '/pro#sample-answer' : '/pro'}>
             <span className="announce-tag">Pro</span>
             <span className="announce-text">{t.announce}</span>
             <span className="announce-go" aria-hidden="true">

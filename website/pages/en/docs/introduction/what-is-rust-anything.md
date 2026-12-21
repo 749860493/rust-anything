@@ -11,6 +11,8 @@ It works on CLIs, HTTP servers and libraries. Your coding agent (Claude Code, Co
 
 In testing terms this is differential testing against a golden master: the legacy program's recorded behavior is the expected output, and a behavior-preserving rewrite is one that matches it.
 
+[Try a failing checkout example](/docs/introduction/quick-start#reproduce-the-checkout-example) or inspect the [open-source replay script](https://github.com/erkamyaman/rust-anything/blob/main/scripts/replay-proof.py) for an HTTP service.
+
 ## Desktop app
 
 [![Rustify for Apple Silicon](/brand/rustify-mac.svg){width=197 height=28}](/docs/guides/rustify)

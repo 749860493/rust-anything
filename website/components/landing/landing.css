@@ -921,6 +921,26 @@
   gap: 12px;
   margin-top: 32px;
 }
+.home .btn.pro-plans {
+  border-color: #e0763f;
+  color: #ffa674;
+}
+.home .btn.pro-plans:hover {
+  background: #e0763f20;
+}
+.home .cta-docs {
+  flex-basis: 100%;
+  color: #ccc;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  padding: 10px 0;
+}
+@media (max-width: 540px) {
+  .cta-actions .btn {
+    justify-content: center;
+    width: min(100%, 19rem);
+  }
+}
 .home .btn-light {
   background: #e0763f;
   color: #160a04;

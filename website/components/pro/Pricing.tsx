@@ -41,7 +41,7 @@ function Benefits({ items }: { items: string[] }) {
 
 export default function Pricing() {
   return (
-    <section aria-labelledby="pricing-title" className="group">
+    <section id="pricing" aria-labelledby="pricing-title" className="group scroll-mt-24">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 id="pricing-title" className="font-display text-xl font-semibold tracking-tight sm:text-2xl">

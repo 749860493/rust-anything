@@ -528,7 +528,10 @@ export default function Home({ hero, install, locale = 'en' }: { hero: React.Rea
             <a className="btn btn-light" href={L('/docs/introduction/quick-start')}>
               {messages(locale).hero.cta}
             </a>
-            <a className="btn btn-ghost" href={L('/docs/introduction/what-is-rust-anything')}>
+            <a className="btn btn-ghost pro-plans" href="/pro#pricing">
+              {locale === 'en' ? 'Compare Pro plans' : 'Pro'}
+            </a>
+            <a className="cta-docs" href={L('/docs/introduction/what-is-rust-anything')}>
               {m.ctaDocs}
             </a>
           </div>

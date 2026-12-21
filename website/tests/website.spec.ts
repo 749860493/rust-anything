@@ -65,7 +65,7 @@ for (const width of [320, 390, 768, 1024, 1360]) {
     await page.goto('/pro')
     const pricing = page.getByRole('region', { name: 'Rust Anything Pro pricing' })
     const intro = page.getByRole('heading', { level: 1 })
-    await expect(intro).toHaveText('Catch behavior changes in a Rust rewrite')
+    await expect(intro).toHaveText('Which function is worth porting to Rust?')
     await expect(intro).toBeInViewport()
     expect(await intro.evaluate(el => el.getBoundingClientRect().bottom <=
       document.getElementById('pricing-title')!.getBoundingClientRect().top)).toBe(true)
@@ -538,3 +538,33 @@ test('each Security example offers a readable and copyable prompt for the select
     await expect(page.locator('body')).toHaveAttribute('data-copied', text)
   }
 })
+
+test('desktop navigation stays on a single centered row', async ({ page }) => {
+  for (const [width, path] of [[1024, '/'], [1280, '/pro'], [1440, '/docs/guides/rustify']] as const) {
+    await page.setViewportSize({ width, height: 900 })
+    await page.goto(path)
+    await page.evaluate(() => document.fonts.ready)
+    const nav = page.locator('header nav:visible').first()
+    const links = nav.locator('a')
+    await expect(links).toHaveText(['Docs', 'Languages', 'Real-world ports', 'Rustify', 'Pro'])
+    const centers = await links.evaluateAll(nodes => nodes.map(node => {
+      const rect = node.getBoundingClientRect()
+      return rect.top + rect.height / 2
+    }))
+    expect(Math.max(...centers) - Math.min(...centers)).toBeLessThan(1)
+    expect(await nav.locator('a[aria-current="page"]').count()).toBe(path === '/' ? 0 : 1)
+  }
+})
+
+for (const width of [320, 1440]) {
+  test(`home offers the Pro example and pricing separately from the free CLI at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 840 })
+    await page.goto('/')
+    await expect(page.locator('.announce')).toHaveAttribute('href', '/pro#sample-answer')
+    const actions = page.locator('.cta-actions')
+    await expect(actions.getByText('Start with the free CLI')).toHaveAttribute('href', '/docs/introduction/quick-start')
+    expect(await actions.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+    await actions.getByText('Compare Pro plans').click()
+    await expect(page.locator('#pricing')).toBeInViewport()
+  })
+}
