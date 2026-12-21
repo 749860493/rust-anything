@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Python: a number compared with a character's code point (`ord(c) < 32`, or `ucs < 32` after `ucs = ord(c)`) gives `record`, `held-out` and `fuzz` the characters around it instead of texts of that length. Before this, wcwidth's `wcwidth` recorded no case returning `-1` (a control character), so no port was compared there (#2768).
 - Python: `bridge` and `analyze` follow a call into another module of the project (`from ._constants import resolve_terminal`, `from . import _constants`, `from pkg._constants import ...`): a function that reaches the environment or other state that way stays in Python and names the chain (#2772).
 - `analyze --sarif` exports sampled risks as repository-relative SARIF 2.1.0 migration advisories for code scanning, without source snippets or recorded values (#2783).
 - `obligations --evidence` links an error path whose message is a template literal to a failing case whose message starts with its first fixed part, ends with its last and holds the others in order. It used to leave every such path uncovered with "the message is a template literal: bind a case". A template with no fixed text of three characters at either end, or one that another error path of the registry could have written, still stays uncovered (#2803).
