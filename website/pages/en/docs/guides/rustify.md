@@ -5,13 +5,13 @@ description: "Port a function, CLI or HTTP server to Rust and replay recorded ca
 
 # Rustify
 
-[![Rustify for Apple Silicon](/brand/rustify-mac.svg){width=197 height=28}](https://github.com/erkamyaman/rustify/releases/tag/v0.3.0)
+[![Rustify for Apple Silicon](/brand/rustify-mac.svg){width=197 height=28}](https://github.com/erkamyaman/rustify/releases/tag/v0.4.0)
 
 Rustify brings Rust Anything to the Mac desktop. Choose a Git project and a command. You can prepare a task for review or let your coding tool write Rust in a copy of the project.
 
 ## Whole app migration
 
-[Rustify 0.3.0](https://github.com/erkamyaman/rustify/releases/tag/v0.3.0) includes whole CLI and HTTP server migration alongside Function mode.
+[Rustify 0.4.0](https://github.com/erkamyaman/rustify/releases/tag/v0.4.0) includes whole CLI and HTTP server migration alongside Function mode.
 
 ![Rustify showing 11 matching CLI cases and remaining coverage gaps](/brand/rustify-cli-light.png){width=1180 height=806}
 
@@ -85,9 +85,9 @@ Rustify is available for **macOS on Apple Silicon**. Windows and Linux versions 
 
 ## Install on Mac
 
-[Download Rustify 0.3.0 for Apple Silicon](https://github.com/erkamyaman/rustify/releases/download/v0.3.0/Rustify-0.3.0-macOS-arm64.zip). Compare the zip with [SHA256SUMS](https://github.com/erkamyaman/rustify/releases/download/v0.3.0/SHA256SUMS), unzip it and move Rustify.app into Applications. This build is ad hoc signed and has no Apple notarization. If macOS blocks it, build from the repository with Cargo.
+[Download Rustify 0.4.0 for Apple Silicon](https://github.com/erkamyaman/rustify/releases/download/v0.4.0/Rustify-0.4.0-macOS-arm64.zip). Compare the zip with [SHA256SUMS](https://github.com/erkamyaman/rustify/releases/download/v0.4.0/SHA256SUMS), unzip it and move Rustify.app into Applications. Before opening the app, verify its Developer ID signature and notarization with `spctl --assess --type execute -vv /Applications/Rustify.app`. Expect `accepted` and `source=Notarized Developer ID`.
 
-The app includes Rust Anything 6.2.0 with the `worth-it` command. Install Git, Rust with Cargo, Clippy and rustfmt, and the runtime for your project. Start with Python 3 for the example below.
+The app includes Rust Anything 6.3.0 with the `worth-it` command. Install Git, Rust with Cargo, Clippy and rustfmt, and the runtime for your project. Start with Python 3 for the example below.
 
 ## Try a function
 
@@ -131,9 +131,9 @@ The replay exits with status `0` and reports `3/3 cases match`. To see a failure
 
 Select DeepSeek to prepare a task for manual sharing. No DeepSeek request is made. Use Task only for Gemini or Antigravity. Read the task and remove any private material before sharing it.
 
-The latest [source build](https://github.com/erkamyaman/rustify) adds **Settings → Display → Appearance**. Choose System, Light or Dark. These screenshots show that build. The 0.3.0 download predates this option.
+Choose **Settings → Display → Appearance** to follow the system theme or select Light or Dark. Rustify saves the choice on this Mac.
 
-Open **Settings** to choose Mona Sans, System sans or IBM Plex Mono and a base size of 14, 16, 18 or 20 px. Changes apply immediately. Rustify saves the font and size in `rustify/display.json` under your user configuration directory. Commands and logs keep their fixed-width font and scale with your chosen size. **Reset font** restores Mona Sans at 16 px.
+Open **Settings → Display** to choose Mona Sans, System sans or IBM Plex Mono and a base size of 14, 16, 18, 20 or 24 px. Changes apply immediately. Rustify saves the font and size in `rustify/display.json` under your user configuration directory. Commands and logs keep their fixed-width font and scale with your chosen size. **Reset font** restores Mona Sans at 16 px.
 
 You can also show or hide the workflow stages and live log for this session. The tool list checks for files on PATH. It does not verify sign-in or run commands.
 
