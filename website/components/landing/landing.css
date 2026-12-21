@@ -2242,3 +2242,23 @@
     margin: 0.65rem 0 0.35rem;
   }
 }
+
+[data-theme='light'] .home .cta {
+  background-color: var(--card);
+  background-image: radial-gradient(var(--line) 1px, transparent 1px);
+  color: var(--fg);
+}
+[data-theme='light'] .home .cta :is(.soft, .btn.pro-plans) {
+  color: var(--rust);
+  border-color: var(--rust);
+}
+[data-theme='light'] .home .cta :is(p, .cta-docs) {
+  color: var(--muted);
+}
+[data-theme='light'] .home .btn-light {
+  color: white;
+  background: var(--rust);
+}
+[data-theme='light'] .home .btn-light:hover {
+  background: #903b14;
+}

@@ -568,3 +568,39 @@ for (const width of [320, 1440]) {
     await expect(page.locator('#pricing')).toBeInViewport()
   })
 }
+
+test('a page-specific prompt can be previewed and copied at mobile width', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await page.setViewportSize({ width: 320, height: 740 })
+  for (const [route, part] of [['concepts/worth-it', 'rust-anything worth-it'], ['guides/rustify', 'Rustify on Mac'], ['migrate/cli-parity', 'exit status']]) {
+    await page.goto('/docs/' + route)
+    const panel = page.locator('[data-agent-prompt]')
+    await panel.locator('summary').click()
+    const body = await panel.locator('p').innerText()
+    expect(body).toContain(part)
+    expect(body).toContain('https://rustanything.ai/docs/' + route)
+    await panel.getByRole('button', { name: 'Copy agent prompt' }).click()
+    await expect(panel.getByRole('button')).toHaveText('Copied')
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(body)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320)
+  }
+})
+
+test('clipboard failure reveals the prompt for manual copying', async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, 'clipboard', { value: undefined }))
+  await page.goto('/docs/concepts/worth-it')
+  await page.getByRole('button', { name: 'Copy agent prompt' }).click()
+  await expect(page.locator('[data-agent-prompt] p')).toBeVisible()
+})
+
+test('Rustify previews and docs code follow the selected theme', async ({ page }) => {
+  await page.addInitScript(() => { if (!localStorage.getItem('theme')) localStorage.setItem('theme', 'dark') })
+  await page.goto('/docs/guides/rustify')
+  const preview = page.locator('img[src*="rustify-assess-light"]')
+  await expect(preview).toHaveCSS('content', /rustify-assess-dark/)
+  await page.getByRole('button', { name: /^Theme: Dark/ }).click()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+  await expect(preview).toHaveCSS('content', 'normal')
+  await page.goto('/docs/concepts/worth-it')
+  await expect(page.locator('.void-md div[class*="language-"]').first()).toHaveCSS('background-color', 'rgb(255, 255, 255)')
+})

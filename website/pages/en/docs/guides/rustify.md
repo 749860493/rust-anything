@@ -13,9 +13,9 @@ Rustify brings Rust Anything to the Mac desktop. Choose a Git project and a comm
 
 [Rustify 0.3.0](https://github.com/erkamyaman/rustify/releases/tag/v0.3.0) includes whole CLI and HTTP server migration alongside Function mode.
 
-![Rustify migrating a Python CLI and matching 12 recorded cases](/brand/rustify-cli.gif){width=1120 height=844}
+![Rustify showing 11 matching CLI cases and remaining coverage gaps](/brand/rustify-cli-light.png){width=1180 height=806}
 
-The demo uses a deterministic local adapter. Playback timing is edited.
+The screenshot uses sample data. [Watch a separate 12-case CLI replay](/brand/rustify-cli.gif) with a deterministic local adapter and edited playback timing.
 
 1. Choose **Whole CLI app** or **HTTP server** and a trusted Git project. Rustify clones the latest commit. Make sure the command works in a fresh clone without an install step.
 2. Enter the entry point, such as `python3 main.py` or `python3 server.py`. The HTTP server must listen on the port specified by the `PORT` environment variable.
@@ -51,9 +51,9 @@ Use disposable data. Clones are not security sandboxes. The original command run
 
 ## Assess a project
 
-![Rustify measuring a Python project, scoring it with Pro, then assessing it as a whole CLI app](/brand/rustify-assess.gif){width=900 height=946}
+![Rustify showing a Pro assessment for a sample Python project](/brand/rustify-assess-light.png){width=1180 height=1240}
 
-The frames are rendered from Rustify's own views with sample data.
+[Watch the assessment walkthrough](/brand/rustify-assess.gif) with sample data.
 
 1. Open **Assess** (⌘5) and choose a trusted project folder.
 2. Enter the command that runs a realistic workload, such as `python3 bench.py`, and a target speedup, such as 1.3.
@@ -130,6 +130,8 @@ The replay exits with status `0` and reports `3/3 cases match`. To see a failure
 ## Choose a handoff
 
 Select DeepSeek to prepare a task for manual sharing. No DeepSeek request is made. Use Task only for Gemini or Antigravity. Read the task and remove any private material before sharing it.
+
+The latest [source build](https://github.com/erkamyaman/rustify) adds **Settings → Display → Appearance**. Choose System, Light or Dark. These screenshots show that build. The 0.3.0 download predates this option.
 
 Open **Settings** to choose Mona Sans, System sans or IBM Plex Mono and a base size of 14, 16, 18 or 20 px. Changes apply immediately. Rustify saves the font and size in `rustify/display.json` under your user configuration directory. Commands and logs keep their fixed-width font and scale with your chosen size. **Reset font** restores Mona Sans at 16 px.
 

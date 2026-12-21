@@ -185,7 +185,7 @@ export default function Navbar({
           <RustifyLink current={path === '/docs/guides/rustify'} />
           <a
             href="/pro"
-            className="ms-1 inline-flex h-8 items-center rounded-md bg-brand-soft px-3 text-sm font-semibold text-rust hover:underline"
+            className="ms-1 inline-flex h-8 items-center rounded-md border border-rust/35 bg-rust/10 hover:bg-rust/15 px-3 text-sm font-semibold text-[#94370d] dark:text-rust hover:underline"
             aria-current={path === '/pro' ? 'page' : undefined}
           >
             Pro
@@ -193,7 +193,7 @@ export default function Navbar({
         </nav>
         <a
           href="/pro"
-          className="me-1 inline-flex h-8 items-center rounded-md bg-brand-soft px-2 text-sm font-semibold text-rust lg:hidden"
+          className="me-1 inline-flex h-8 items-center rounded-md border border-rust/35 bg-rust/10 hover:bg-rust/15 px-2 text-sm font-semibold text-[#94370d] dark:text-rust lg:hidden"
           aria-current={currentPath.endsWith('/pro') ? 'page' : undefined}
         >
           Pro

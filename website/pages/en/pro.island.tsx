@@ -78,14 +78,14 @@ export default function Pro() {
             </div>
             <figure>
               <img
-                src="/brand/rustify-assess.gif"
-                width={900}
-                height={946}
+                src="/brand/rustify-assess-light.png"
+                width={1180}
+                height={1240}
                 loading="lazy"
-                alt="Rustify measuring a Python project, scoring it with Pro, then assessing it as a whole CLI app"
+                alt="Rustify showing a Pro assessment for a sample Python project"
                 className="w-full rounded-lg border border-line"
               />
-              <figcaption className="mt-2 text-sm text-muted">Rustify's Assess page, rendered with sample data.</figcaption>
+              <figcaption className="mt-2 text-sm text-muted">Rustify’s Assess page with sample data. <a className={link} href="/brand/rustify-assess.gif">Watch the walkthrough</a></figcaption>
             </figure>
             <SampleVerdict />
           </section>
