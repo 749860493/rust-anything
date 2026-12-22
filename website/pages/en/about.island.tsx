@@ -25,7 +25,7 @@ export default function About() {
           />
           <h1>About the author</h1>
           <p>
-            I'm Erkam Yaman (kæm), an OSS maintainer based in Istanbul. I founded Rust Anything (17k+ ⭐) and I'm building{' '}
+            I'm Erkam Yaman (kæm), an OSS maintainer based in Istanbul. I founded Rust Anything (18k ⭐) and I'm building{' '}
             <a href="https://github.com/erkamyaman/rustify">Rustify</a>, its desktop app.
           </p>
           <h2>Why I built Rust Anything</h2>
