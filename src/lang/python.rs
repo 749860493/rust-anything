@@ -499,7 +499,8 @@ fn normalized_name(name: &str) -> String {
 
 // ---- scanning --------------------------------------------------------------------------------
 
-/// The names `from module import *` binds that `scan` reads the environment or the machine by.
+/// The names `from module import *` binds that `scan` reads the environment or the machine by, and
+/// those that mark a signature as an overload.
 const READ_BY_NAME: &[(&str, &str)] = &[
     ("os", "environ"),
     ("os", "getpid"),
@@ -559,6 +560,9 @@ const READ_BY_NAME: &[(&str, &str)] = &[
     ("sys", "argv"),
     ("sys", "orig_argv"),
     ("sys", "executable"),
+    ("typing", "overload"),
+    ("typing_extensions", "overload"),
+    ("typing_extensions", "deprecated"),
 ];
 
 /// Attributes that read the running process however they are used, not only when called: the
@@ -4711,6 +4715,7 @@ fn overload_stubs(root: Node, source: &str) -> HashSet<usize> {
                         .into_iter()
                         .find(|c| c.kind() != "comment")
                 })
+                .map(unwrap_parens)
                 .map(|d| match d.child_by_field_name("function") {
                     Some(callee) => (dotted_reference(callee, source), true),
                     None => (dotted_reference(d, source), false),
@@ -4758,9 +4763,16 @@ fn overload_stubs(root: Node, source: &str) -> HashSet<usize> {
                 }
             }
         }
-        let rebinds = match definition.child_by_field_name("name") {
-            Some(name) => roots.contains(text(name, source)),
-            None => roots.iter().any(|name| text(*item, source).contains(name)),
+        let rebinds = match (
+            definition.child_by_field_name("name"),
+            definition.child_by_field_name("body"),
+        ) {
+            // A definition binds its own name, and what a `:=` in a default or decorator names.
+            (Some(name), Some(body)) => {
+                roots.contains(text(name, source))
+                    || source[item.start_byte()..body.start_byte()].contains(":=")
+            }
+            _ => roots.iter().any(|name| text(*item, source).contains(name)),
         };
         if rebinds {
             bindings = None;
@@ -5928,6 +5940,30 @@ mod tests {
         let count = |source: &str| names(source).iter().filter(|(n, _)| n == "f").count();
         assert_eq!(count(&beside("register")), 2);
         assert_eq!(count(&beside("deprecated(\"use str\")")), 1);
+        assert_eq!(count(&beside("(deprecated(\"use str\"))")), 1);
+        // An import or a `:=` in a default binds the name again, wherever it stands in the statement.
+        let between = |statement: &str| {
+            format!(
+                "from typing import overload as mark\n@mark\ndef g(x: int) -> int: ...\n\
+                 def g(x):\n    return x\n{statement}\n@mark\ndef f(x: int) -> int: ...\n\
+                 def f(x):\n    return x\n"
+            )
+        };
+        assert_eq!(count(&between("kept = []")), 1);
+        for statement in [
+            "from abc import abstractmethod as mark",
+            "from abc import ABC, abstractmethod as mark",
+            "import atexit, abc as mark",
+            "def helper(x=(mark := print)):\n    return x",
+        ] {
+            assert_eq!(count(&between(statement)), 2, "{statement}");
+        }
+        for module in ["typing", "typing_extensions"] {
+            assert_eq!(
+                count(&stubs(&format!("from {module} import *"), "overload")),
+                1
+            );
+        }
     }
 
     #[test]
