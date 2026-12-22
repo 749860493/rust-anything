@@ -677,32 +677,55 @@ fn typedef_before(at: Node, name: &str, source: &str) -> bool {
     let root = std::iter::successors(Some(at), |n| n.parent())
         .last()
         .unwrap_or(at);
-    let mut found = false;
-    syntax::walk(root, |node| {
-        if found || node.kind() != "type_definition" || node.end_byte() > at.start_byte() {
-            return;
-        }
-        let mut outer = std::iter::successors(node.parent(), |n| n.parent());
-        if outer.any(|n| n.kind() == "function_definition") {
-            return;
-        }
-        let mut cursor = node.walk();
-        found = node
-            .children_by_field_name("declarator", &mut cursor)
-            .any(|decl| {
-                // `typedef int (*Callback)(int);` wraps the name.
-                std::iter::successors(Some(decl), |n| {
-                    n.child_by_field_name("declarator").or_else(|| {
-                        named_children(*n)
-                            .into_iter()
-                            .rfind(|c| c.kind() != "comment")
-                    })
-                })
-                .find(|n| n.kind() == "type_identifier")
-                .is_some_and(|n| text(n, source) == name)
-            });
-    });
-    found
+    declares_type(root, at.start_byte(), name, source)
+}
+
+/// Whether a `typedef` in `scope`, or in a block of it that is not `#if 0`, declares `name` before
+/// `end`.
+fn declares_type(scope: Node, end: usize, name: &str, source: &str) -> bool {
+    let alternative = scope.child_by_field_name("alternative");
+    let condition = scope
+        .child_by_field_name("condition")
+        .map(|c| text(c, source).trim());
+    named_children(scope)
+        .into_iter()
+        .take_while(|n| n.start_byte() < end)
+        .filter(|n| {
+            // `#if 0` leaves only its `#else`, and `#if 1` leaves it out.
+            let other = alternative.is_some_and(|alt| alt.id() == n.id());
+            condition != Some(if other { "1" } else { "0" })
+        })
+        .any(|n| match n.kind() {
+            "type_definition" if n.end_byte() <= end => {
+                let mut cursor = n.walk();
+                n.children_by_field_name("declarator", &mut cursor)
+                    .any(|decl| declared_type(decl, source) == Some(name))
+            }
+            "preproc_if"
+            | "preproc_ifdef"
+            | "preproc_else"
+            | "preproc_elif"
+            | "preproc_elifdef"
+            | "linkage_specification"
+            | "declaration_list" => declares_type(n, end, name, source),
+            _ => false,
+        })
+}
+
+/// The name a `typedef` declarator gives: the `Callback` of `typedef int (*Callback)(int);`.
+fn declared_type<'s>(decl: Node, source: &'s str) -> Option<&'s str> {
+    std::iter::successors(Some(decl), |n| {
+        n.child_by_field_name("declarator").or_else(|| {
+            named_children(*n).into_iter().rfind(|c| {
+                !matches!(
+                    c.kind(),
+                    "comment" | "attribute_declaration" | "attribute_specifier"
+                )
+            })
+        })
+    })
+    .find(|n| n.kind() == "type_identifier")
+    .map(|n| text(n, source))
 }
 
 /// The fields of a struct definition as written, when each is a plain named field (no
@@ -2320,6 +2343,21 @@ mod tests {
         TYPEDEFS.with(|t| t.borrow_mut().remove("T"));
         assert_eq!(typed[0].params.len(), 1);
         assert!(typed[0].blocker.is_none() && crosses_abi(&typed[0]));
+        // A `typedef` that is not compiled leaves the parameter an undeclared `int`.
+        for (before, old) in [
+            ("#if 0\ntypedef float a;\n#endif\n", true),
+            ("#if 1\nint x;\n#else\ntypedef float a;\n#endif\n", true),
+            ("#if 0\nint x;\n#else\ntypedef float a;\n#endif\n", false),
+            ("#if 1\ntypedef float a;\n#endif\n", false),
+            (
+                "#ifndef A_H\n#define A_H\ntypedef float a;\n#endif\n",
+                false,
+            ),
+        ] {
+            let found = exports("off.c", &format!("{before}int f(a) {{ return a; }}\n"));
+            let blocked = found[0].blocker.as_deref() == Some(OLD_STYLE);
+            assert_eq!(blocked, old, "{before}");
+        }
         assert!(found[2].blocker.is_none() && found[3].blocker.is_none());
         assert!(!crosses_abi(&found[0]) && crosses_abi(&found[3]));
     }
@@ -2597,9 +2635,11 @@ mod tests {
              typedef int Word;\n\
              int (typed(int (Word))) { return 0; }\n\
              typedef int (*Callback)(int);\n\
-             int nested(int (Callback)) { return 0; }\n",
+             int nested(int (Callback)) { return 0; }\n\
+             typedef int (*Marked [[deprecated]])(int);\n\
+             int marked(int (Marked)) { return 0; }\n",
         );
-        assert_eq!(found.len(), 9);
+        assert_eq!(found.len(), 10);
         for f in &found {
             assert_eq!(
                 f.blocker.as_deref(),
