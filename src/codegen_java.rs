@@ -1809,7 +1809,7 @@ fn java_string(env: &mut jni::JNIEnv, text: &str) -> jni::sys::jstring {
         let _ = writeln!(
             out,
             "\n/// `{proto}`: typed, no JSON.\n// SAFETY: the JNI symbol of `rustanything.{class}.n_{js}`; nothing else defines it.\n\
-             #[unsafe(no_mangle)]\npub extern \"system\" fn Java_rustanything_{mclass}_n_1{mjs}<'local>({params}){ret_ty} {{\n\
+             #[cfg(feature = \"bridge-exports\")]\n#[unsafe(no_mangle)]\npub extern \"system\" fn Java_rustanything_{mclass}_n_1{mjs}<'local>({params}){ret_ty} {{\n\
              {prelude}    match {run_call} {{\n        Ok(out) => {ok},\n        Err(message) => {{\n            \
              report(&mut env, &slot, &message);\n            {default}\n        }}\n    }}\n}}",
             proto = e.prototype.as_deref().unwrap_or(&e.name),
@@ -2603,7 +2603,7 @@ fn java_wire_fns<'m>(
         };
         let rust = format!(
             "\n{statics}\n/// `{proto}`: binary wire.\n// SAFETY: the JNI symbol of `rustanything.{class}.w_{js}`; nothing else defines it.\n\
-             #[unsafe(no_mangle)]\npub extern \"system\" fn Java_rustanything_{mclass}_w_1{mjs}<'local>(mut env: jni::JNIEnv<'local>, \
+             #[cfg(feature = \"bridge-exports\")]\n#[unsafe(no_mangle)]\npub extern \"system\" fn Java_rustanything_{mclass}_w_1{mjs}<'local>(mut env: jni::JNIEnv<'local>, \
              _class: jni::objects::JClass<'local>, args: jni::objects::JByteArray<'local>, slot: jni::objects::JObjectArray<'local>) -> jni::sys::jbyteArray {{\n    \
              let Ok(input) = env.convert_byte_array(&args) else {{\n        return std::ptr::null_mut();\n    }};\n    \
              let result = run(|| {{\n        let r = &mut wire::Reader::new(&input);\n{reads}        let w = &mut wire::Writer::default();\n{write}        \

@@ -1250,6 +1250,7 @@ unsafe fn give(bytes: Vec<u8>, out: *mut u8, out_cap: usize, out_len: *mut usize
 ///
 /// `held` is what that call wrote, taken once; `out` has room for the bytes.
 // SAFETY: exported unmangled under a name only rust-anything defines.
+#[cfg(feature = "bridge-exports")]
 #[unsafe(no_mangle)]
 // SAFETY: callers uphold the contract under `# Safety`.
 pub unsafe extern "C" fn rust_anything_take(held: *mut std::ffi::c_void, out: *mut u8) {
@@ -1309,7 +1310,7 @@ pub unsafe extern "C" fn rust_anything_take(held: *mut std::ffi::c_void, out: *m
         let _ = writeln!(
             out,
             "\n/// `{proto}`: a typed call.\n///\n/// # Safety\n///\n/// Called by the generated Go wrapper with valid pointers.\n\
-             // SAFETY: exported unmangled under a name only rust-anything defines.\n#[unsafe(no_mangle)]\n\
+             // SAFETY: exported unmangled under a name only rust-anything defines.\n#[cfg(feature = \"bridge-exports\")]\n#[unsafe(no_mangle)]\n\
              // SAFETY: callers uphold the contract under `# Safety`.\n\
              pub unsafe extern \"C\" fn rust_anything_t_{name}({params}) -> i32 {{\n{convert}    \
              match {run_call} {{\n        Ok(value) => {ok}\n        \
@@ -1730,7 +1731,7 @@ fn wire_rs_fn(
     };
     Some(format!(
         "\n{statics}\n/// `{proto}`: binary wire.\n///\n/// # Safety\n///\n/// Called by the generated Go wrapper with valid pointers.\n\
-         // SAFETY: exported unmangled under a name only rust-anything defines.\n#[unsafe(no_mangle)]\n\
+         // SAFETY: exported unmangled under a name only rust-anything defines.\n#[cfg(feature = \"bridge-exports\")]\n#[unsafe(no_mangle)]\n\
          // SAFETY: callers uphold the contract under `# Safety`.\n\
          pub unsafe extern \"C\" fn rust_anything_w_{name}(in_ptr: *const u8, in_len: usize, out: *mut u8, out_cap: usize, out_len: *mut usize, held: *mut *mut std::ffi::c_void, err: *mut *mut c_char) -> i32 {{\n    \
          let input: &[u8] = if in_len == 0 {{\n        &[]\n    }} else {{\n        \
@@ -3229,6 +3230,19 @@ func Json(raw uint64) uint64 { return raw }"#,
         assert!(typed.contains("port::typed(ra_arg0, ra_arg1)"));
         let wire = wire_rs(&manifest, &api);
         assert!(wire.contains("port::wire(ra_arg0, ra_arg1)"));
+        for generated in [&typed, &wire] {
+            for (line, previous) in generated
+                .lines()
+                .zip(std::iter::once("").chain(generated.lines()))
+            {
+                if line == "#[unsafe(no_mangle)]" {
+                    assert_eq!(
+                        previous, "#[cfg(feature = \"bridge-exports\")]",
+                        "{generated}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
