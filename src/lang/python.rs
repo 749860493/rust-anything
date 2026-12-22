@@ -563,7 +563,6 @@ const READ_BY_NAME: &[(&str, &str)] = &[
     ("typing", "overload"),
     ("typing_extensions", "overload"),
     ("typing_extensions", "deprecated"),
-    ("warnings", "deprecated"),
 ];
 
 /// Attributes that read the running process however they are used, not only when called: the
@@ -6046,7 +6045,7 @@ mod tests {
         }
         // A wildcard import binds `overload` after an earlier function has read the bindings.
         let late = "from abc import abstractmethod as overload\n@overload\ndef g(x: int) -> int: ...\n\
-                    from typing import *\nfrom warnings import *\n\
+                    from typing import *\nfrom typing_extensions import *\n\
                     @overload\n@deprecated(\"use str\")\ndef f(x: int) -> int: ...\n\
                     def f(x):\n    return x\n";
         assert_eq!(count(late), 1);
