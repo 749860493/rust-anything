@@ -1615,7 +1615,8 @@ const VARIADIC: &str = "is variadic";
 const OLD_STYLE: &str = "has an old-style (K&R) parameter list, where C passes `char` and `short` as `int` and `float` as `double`";
 
 /// Whether `param` is the `a` of `int f(a) { return a; }`, an `int` without a declaration. The
-/// grammar reads it as an unnamed parameter of type `a`, but the body uses it as a value.
+/// grammar reads it as an unnamed parameter of type `a`, but the body uses it as a value. When `a`
+/// is a typedef, it is the type, and the value is a local of the same name.
 fn undeclared(param: Node, function: Node, source: &str) -> bool {
     let parts = named_children(param);
     let ([only], Some(body)) = (parts.as_slice(), function.child_by_field_name("body")) else {
@@ -1626,7 +1627,7 @@ fn undeclared(param: Node, function: Node, source: &str) -> bool {
         used |=
             n.kind() == "identifier" && text(n, source) == text(*only, source) && !sized_type(n);
     });
-    only.kind() == "type_identifier" && used
+    only.kind() == "type_identifier" && used && !typedef_before(param, text(*only, source), source)
 }
 
 /// Whether `n` is the `T` of `sizeof(T)` or `sizeof(T[2])`, which the grammar reads as a value even
@@ -2287,7 +2288,8 @@ mod tests {
              int sized(T) { return sizeof(T) + sizeof(T[2]); }\n\
              int both(a) { return sizeof(a) + a; }\n\
              int bound(a) { return sizeof(int[a]); }\n\
-             int plain(a) { return sizeof a; }\n",
+             int plain(a) { return sizeof a; }\n\
+             int shadowed(T) { int T = 1; return T; }\n",
         );
         let kept: Vec<(&str, bool)> = found
             .iter()
@@ -2305,9 +2307,19 @@ mod tests {
                 ("sized", false),
                 ("both", true),
                 ("bound", true),
-                ("plain", true)
+                ("plain", true),
+                ("shadowed", false)
             ]
         );
+        // With the project's typedefs read, `shadowed` takes its one `int` across.
+        TYPEDEFS.with(|t| t.borrow_mut().insert("T".into(), "int".into()));
+        let typed = exports(
+            "t.c",
+            "typedef int T;\nint shadowed(T) { int T = 1; return T; }\n",
+        );
+        TYPEDEFS.with(|t| t.borrow_mut().remove("T"));
+        assert_eq!(typed[0].params.len(), 1);
+        assert!(typed[0].blocker.is_none() && crosses_abi(&typed[0]));
         assert!(found[2].blocker.is_none() && found[3].blocker.is_none());
         assert!(!crosses_abi(&found[0]) && crosses_abi(&found[3]));
     }
