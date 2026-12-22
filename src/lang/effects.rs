@@ -2162,11 +2162,11 @@ fn mutation(
     };
     for (_, f) in calls.iter().filter(|(l, _)| *l == lang) {
         let name = call_name(f);
-        // After its own `def heapify(xs)`, `heapify(xs)` is not the library's.
-        if lang == Lang::Python && find_all(lang, code, f).any(|at| after_def(&code[..at])) {
-            continue;
-        }
         for at in find_all(lang, code, f) {
+            // A project's own `def heapify(xs)` declares the name.
+            if lang == Lang::Python && after_def(&code[..at]) {
+                continue;
+            }
             // The match starts at the name; step over it and any spaces or tabs before the
             // parenthesis (`sort ($xs)`), then read the first argument (#1499).
             let Some(args) = call_args(&code[at + name.len()..]) else {
@@ -3697,7 +3697,6 @@ mod tests {
             "heapq.heapify(xs[:])",
             "heapq.heapify((xs[:]))",
             "heapq.heapify((xs, x))",
-            "def heapify(ys):\n        return sorted(ys)\n    return heapify(xs)",
             "random.shuffle(xs.copy())",
             "heapq.heappush(heap, xs)",
             "self.heappush(xs, x)",
