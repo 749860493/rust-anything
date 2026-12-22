@@ -950,8 +950,8 @@ fn shared_state(lang: Lang) -> &'static [&'static str] {
 }
 
 /// The text of the PHP heredoc (`<<<SQL`, `<<<"SQL"`) or nowdoc (`<<<'SQL'`) that opens at `at`:
-/// from the line after the opening label to the closing label, which may be indented and must not
-/// be the start of a longer name.
+/// from the line after the opening label to the end of the closing label, which may be indented and
+/// must not be the start of a longer name or sit inside an interpolation (`{$a["..."]}`).
 fn php_heredoc(lang: Lang, code: &str, at: usize) -> Option<(usize, usize)> {
     if lang != Lang::Php || !code.as_bytes()[at..].starts_with(b"<<<") {
         return None;
@@ -971,16 +971,29 @@ fn php_heredoc(lang: Lang, code: &str, at: usize) -> Option<(usize, usize)> {
     {
         return None;
     }
+    let b = code.as_bytes();
+    let nowdoc = opening.contains('\'');
     let mut line_start = from;
+    let mut at = from;
     for line in code[from..].split_inclusive('\n') {
         let closing = line.trim_start_matches([' ', '\t']);
-        if closing
-            .strip_prefix(label)
-            .is_some_and(|rest| !rest.starts_with(name))
+        // `at` is past the start of a line that an interpolation runs into.
+        if at <= line_start
+            && closing
+                .strip_prefix(label)
+                .is_some_and(|rest| !rest.starts_with(name))
         {
-            return Some((from, line_start + line.len() - closing.len()));
+            let label_start = line_start + line.len() - closing.len();
+            return Some((from, label_start + label.len()));
         }
         line_start += line.len();
+        while !nowdoc && at < line_start {
+            at = match interpolation_end(lang, b'"', b, at, at) {
+                Some(end) => end,
+                None if b[at] == b'\\' && at + 1 < line_start => at + 2,
+                None => at + 1,
+            };
+        }
     }
     None
 }
@@ -1382,9 +1395,9 @@ fn interpolation_end(lang: Lang, quote: u8, b: &[u8], open: usize, at: usize) ->
         }
         match b[k] {
             q @ (b'"' | b'\'') if q != quote || depth > 0 => {
-                // A string inside the interpolation: skip it whole.
+                // A string inside the interpolation: skip it whole. PHP's may span lines.
                 k += 1;
-                while k < b.len() && b[k] != q && b[k] != b'\n' {
+                while k < b.len() && b[k] != q && (b[k] != b'\n' || lang == Lang::Php) {
                     if b[k] == b'\\' {
                         k += 1;
                     }
@@ -6827,6 +6840,10 @@ function f(): string {
             "function f($a) {\n  return <<<Ş😀\n  global scope\n  Ş😀;\n}",
             "function f($a) {\n  return <<<\u{a0}SQL\n  global scope\n  \u{a0}SQL;\n}",
             "function f($a) {\n  return <<<SQL\u{a0}\n  global scope\n  SQL\u{a0};\n}",
+            // A label in a string inside an interpolation does not close the text.
+            "function f($a) {\n  return <<<SQL\n{$a[\"\nSQL\n\"]}\nglobal scope\nSQL;\n}",
+            // The label is not code either.
+            "function f($a) {\n  return <<<global\n  text\n  global . $a;\n}",
         ] {
             assert_eq!(reason(Lang::Php, &["a"], code), None, "{code}");
             assert!(!observed(Lang::Php, &[], code).prints, "{code}");
