@@ -3,7 +3,7 @@
 //! fmt, clippy (warnings are errors), cargo tests, no unexplained `unsafe`, every function
 //! ported, the built module exposes the original API, and the recorded behavior replays cleanly.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -353,6 +353,71 @@ pub(crate) fn with_local_imports(
     seen.into_iter().collect()
 }
 
+/// A Go adapter can be kept under `testdata/` while importing the package it exercises from the
+/// module above it. Go discovery deliberately omits `testdata`, so begin with the manifest's unit
+/// files, then use the module's discovered package graph to add every non-test source file in each
+/// same-module package they import, directly or transitively. Standard-library and external
+/// module imports are not part of the source a port replaces.
+fn with_local_go_imports(manifest: &Manifest, files: Vec<PathBuf>) -> Vec<PathBuf> {
+    let Ok((module_root, _, module_path)) = crate::harness_go::module_of(manifest) else {
+        return files;
+    };
+    let Ok(workspace) = crate::lang::go::discover(&module_root) else {
+        return files;
+    };
+    let index: HashMap<&str, usize> = workspace
+        .files
+        .iter()
+        .enumerate()
+        .map(|(i, file)| (file.path.as_str(), i))
+        .collect();
+    let mut seen = BTreeSet::new();
+    let mut todo = Vec::new();
+    for file in files {
+        if file
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().ends_with("_test.go"))
+        {
+            continue;
+        }
+        let file = file.canonical().unwrap_or(file);
+        if seen.insert(file.clone()) {
+            todo.push(file);
+        }
+    }
+    while let Some(file) = todo.pop() {
+        let Ok(bytes) = std::fs::read(&file) else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        for import in crate::lang::go::scan(&text).imports {
+            let crate::lang::Resolution::File(found) =
+                crate::lang::go::resolve(&import.specifier, &index, &workspace)
+            else {
+                continue;
+            };
+            let package = workspace.files[found].package;
+            if workspace
+                .packages
+                .get(package)
+                .is_none_or(|p| p.name != module_path || !p.dir.is_empty())
+            {
+                continue;
+            }
+            for source in workspace.files.iter().filter(|source| {
+                source.package == package && source.kind == crate::ts::discover::FileKind::Source
+            }) {
+                let source = module_root.join(&source.path);
+                let source = source.canonical().unwrap_or(source);
+                if seen.insert(source.clone()) {
+                    todo.push(source);
+                }
+            }
+        }
+    }
+    seen.into_iter().collect()
+}
+
 /// The file `record`'s resolve hook loads for `spec`, imported from a file in `dir` (`resolve` in
 /// `harness::RESOLVE_JS`): tsconfig `paths` first, for every specifier, then the repository's
 /// workspace packages by name, then, for a relative or absolute specifier, the file it names (as
@@ -456,7 +521,8 @@ pub(crate) fn workspace_targets(packages: &[(String, PathBuf)], spec: &str) -> V
     Vec::new()
 }
 
-/// The original's files a port stands for: the unit, plus what it imports (TS) or calls (C).
+/// The original's files a port stands for: the unit, plus what it imports (TS and Go) or calls
+/// (C).
 fn source_files(manifest: &Manifest) -> Vec<PathBuf> {
     let mut files = files_under(
         &manifest.root.join(&manifest.unit),
@@ -468,6 +534,9 @@ fn source_files(manifest: &Manifest) -> Vec<PathBuf> {
             &crate::harness::unit_aliases(manifest),
             files,
         );
+    }
+    if manifest.language == crate::lang::Lang::Go {
+        files = with_local_go_imports(manifest, files);
     }
     if manifest.language == crate::lang::Lang::C {
         let ported: Vec<&str> = manifest.exports.iter().map(|f| f.name.as_str()).collect();
@@ -566,6 +635,7 @@ fn size_sources(crate_dir: &Path, manifest: &Manifest) -> (Vec<PathBuf>, &'stati
     }
     let how = match manifest.language {
         crate::lang::Lang::Ts => "(the unit and what it imports; `record` saved no V8 coverage)",
+        crate::lang::Lang::Go => "(the unit and same-module packages it imports)",
         crate::lang::Lang::C => "(the unit and the implementations it calls)",
         _ => "(the unit)",
     };
@@ -590,13 +660,15 @@ fn size_check(crate_dir: &Path, manifest: &Manifest, notes: &mut Vec<String>) ->
     }
     let mut files = port_files(crate_dir);
     let own = files.len();
-    let (mut counted, mut left_out) = (Vec::new(), Vec::new());
+    let (mut counted, mut gated, mut excepted) = (Vec::new(), Vec::new(), Vec::new());
     for dep in path_deps(crate_dir).0 {
-        if dep.gated.is_some() {
-            left_out.push(format!("`{}`", dep.name));
-        } else {
-            counted.push(format!("`{}`", dep.name));
-            files.extend(dep_files(&dep, crate_dir));
+        match dep.size_exemption {
+            Some(SizeExemption::Gated(_)) => gated.push(format!("`{}`", dep.name)),
+            Some(SizeExemption::Decision(_)) => excepted.push(format!("`{}`", dep.name)),
+            None => {
+                counted.push(format!("`{}`", dep.name));
+                files.extend(dep_files(&dep, crate_dir));
+            }
         }
     }
     let mut seen = HashSet::new();
@@ -632,21 +704,36 @@ fn size_check(crate_dir: &Path, manifest: &Manifest, notes: &mut Vec<String>) ->
     } else {
         String::new()
     };
-    let gated = if left_out.is_empty() {
+    let left_out = [
+        (!gated.is_empty()).then(|| {
+            format!(
+                "gated rust-anything {} {}",
+                if gated.len() == 1 { "crate" } else { "crates" },
+                gated.join(", ")
+            )
+        }),
+        (!excepted.is_empty()).then(|| {
+            format!(
+                "rust-anything {} {} with an accepted size decision",
+                if excepted.len() == 1 {
+                    "crate"
+                } else {
+                    "crates"
+                },
+                excepted.join(", ")
+            )
+        }),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    let left_out = if left_out.is_empty() {
         String::new()
     } else {
-        format!(
-            "; gated rust-anything {} {} not counted",
-            if left_out.len() == 1 {
-                "crate"
-            } else {
-                "crates"
-            },
-            left_out.join(", ")
-        )
+        format!("; {} not counted", left_out.join(" and "))
     };
     let head = format!(
-        "{} of Rust in {}{in_deps} for {} of {} in {} {how} ({growth:.1}x){gated}",
+        "{} of Rust in {}{in_deps} for {} of {} in {} {how} ({growth:.1}x){left_out}",
         crate::report::count(rust, "line"),
         crate::report::count(files.len(), "file"),
         crate::report::count(source, "line"),
@@ -4938,9 +5025,14 @@ struct PathDep {
     /// The path dependency that names it; `None` when the port does.
     via: Option<String>,
     root: PathBuf,
-    /// When it is a rust-anything crate whose own gate passed on the code it has now: what that
-    /// gate said. Such a crate is read like the rest but not counted by `size`.
-    gated: Option<String>,
+    /// Why this rust-anything crate's lines belong to its own size judgment rather than its
+    /// consumer's: a current passing gate, or a reviewed size decision for its own unit.
+    size_exemption: Option<SizeExemption>,
+}
+
+enum SizeExemption {
+    Gated(String),
+    Decision(String),
 }
 
 impl PathDep {
@@ -5295,6 +5387,21 @@ fn gated_crate(dir: &Path) -> Option<String> {
     ))
 }
 
+/// A reviewed size decision belongs to the crate and unit it names. Counting that crate again in
+/// a consumer would make the consumer fail for code whose larger size was already accepted.
+fn accepted_size_decision(dir: &Path) -> Option<String> {
+    let manifest = Manifest::load(dir).ok()?;
+    let decision =
+        crate::obligations::standing::size_allowance(&manifest.root, &manifest.unit).ok()??;
+    if !size_check(dir, &manifest, &mut Vec::new()).is_some_and(|c| c.passed) {
+        return None;
+    }
+    Some(format!(
+        "{} accepts its own size up to {}x: {}",
+        decision.adr, decision.max, decision.reason
+    ))
+}
+
 /// The port's path dependencies and theirs, each once, nearest first; and whether there were
 /// more than `MAX_PATH_DEPS`.
 fn path_deps(crate_dir: &Path) -> (Vec<PathDep>, bool) {
@@ -5315,7 +5422,9 @@ fn path_deps(crate_dir: &Path) -> (Vec<PathDep>, bool) {
             }
             queue.push_back((root.clone(), Some(name.clone())));
             out.push(PathDep {
-                gated: gated_crate(&root),
+                size_exemption: gated_crate(&root)
+                    .map(SizeExemption::Gated)
+                    .or_else(|| accepted_size_decision(&root).map(SizeExemption::Decision)),
                 name,
                 spelled,
                 via: via.clone(),
@@ -5635,10 +5744,15 @@ fn runtime_check_with(crate_dir: &Path, manifest: &Manifest, recorded: Option<&R
                 format!(" ({})", shown.join(", "))
             }
         );
-        notes.push(match &dep.gated {
-            Some(gate) => format!(
+        notes.push(match &dep.size_exemption {
+            Some(SizeExemption::Gated(gate)) => format!(
                 "path dependency {} is a gated rust-anything crate ({gate}): read like the port, \
                  {listed}, and left out of `size`",
+                dep.label()
+            ),
+            Some(SizeExemption::Decision(decision)) => format!(
+                "path dependency {} is a rust-anything crate with an accepted size decision \
+                 ({decision}): read like the port, {listed}, and left out of `size`",
                 dep.label()
             ),
             None => format!(
@@ -7991,6 +8105,150 @@ mod tests {
     }
 
     #[test]
+    fn go_size_follows_the_adapter_to_same_module_packages_outside_its_root() {
+        let repo = crate::app::temp_dir("gate-size-go-adapter").unwrap();
+        let adapter = repo.join("testdata/orderref");
+        let order = repo.join("order");
+        let tables = repo.join("internal/tables");
+        let krate = repo.join("rust/order-rs");
+        for dir in [&adapter, &order, &tables, &krate.join("src")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(
+            repo.join("go.mod"),
+            "module example.com/project\n\ngo 1.22\n",
+        )
+        .unwrap();
+        std::fs::write(
+            adapter.join("adapter.go"),
+            "package orderref\nimport \"example.com/project/order\"\nfunc Ref() int { return order.Value() }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            adapter.join("adapter_test.go"),
+            "package orderref\nfunc TestAdapterOnly() int { return 99 }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            order.join("order.go"),
+            "package order\nimport \"example.com/project/internal/tables\"\nfunc Value() int { return tables.Value }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            order.join("extra.go"),
+            "package order\nfunc Extra() int { return 2 }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            order.join("order_test.go"),
+            "package order\nfunc TestOnly() int { return 99 }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            tables.join("tables.go"),
+            "package tables\nconst Value = 1\n",
+        )
+        .unwrap();
+        std::fs::write(krate.join("src/port.rs"), "pub fn value() -> i32 { 1 }\n").unwrap();
+        let manifest: crate::bridge::Manifest = serde_json::from_value(serde_json::json!({
+            "schema": crate::bridge::SCHEMA,
+            "root": repo.join("testdata"),
+            "unit": "orderref",
+            "language": "go",
+            "crate_name": "order-rs",
+            "kind": "ffi",
+            "exports": [],
+        }))
+        .unwrap();
+
+        let sources = super::source_files(&manifest);
+        let real_repo = repo.canonicalize().unwrap_or_else(|_| repo.clone());
+        let relative: Vec<String> = sources
+            .iter()
+            .map(|file| {
+                file.strip_prefix(&real_repo)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+        let check = super::size_check(&krate, &manifest, &mut Vec::new()).unwrap();
+        std::fs::remove_dir_all(repo).unwrap();
+
+        assert_eq!(
+            relative,
+            [
+                "internal/tables/tables.go",
+                "order/extra.go",
+                "order/order.go",
+                "testdata/orderref/adapter.go",
+            ]
+        );
+        assert!(
+            check.detail.contains(
+                "for 10 lines of Go in 4 files (the unit and same-module packages it imports)"
+            ),
+            "{check:?}"
+        );
+        assert!(!check.detail.contains("order_test.go"), "{check:?}");
+    }
+
+    #[test]
+    fn go_size_excludes_nested_module_imports() {
+        let repo = crate::app::temp_dir("gate-size-go-nested-mod").unwrap();
+        let adapter = repo.join("testdata/adapter");
+        let nested = repo.join("nested");
+        let krate = repo.join("rust/adapter-rs");
+        for dir in [&adapter, &nested, &krate.join("src")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(repo.join("go.mod"), "module example.com/app\n\ngo 1.22\n").unwrap();
+        std::fs::write(
+            nested.join("go.mod"),
+            "module example.com/app/nested\n\ngo 1.22\n",
+        )
+        .unwrap();
+        std::fs::write(
+            nested.join("nested.go"),
+            "package nested\n\nfunc Helper() int { return 1 }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            adapter.join("adapter.go"),
+            "package adapter\n\nimport \"example.com/app/nested\"\n\nfunc Run() int { return nested.Helper() }\n",
+        )
+        .unwrap();
+        let manifest: crate::bridge::Manifest = serde_json::from_value(serde_json::json!({
+            "schema": crate::bridge::SCHEMA,
+            "root": repo.join("testdata"),
+            "unit": "adapter",
+            "language": "go",
+            "crate_name": "adapter-rs",
+            "kind": "ffi",
+            "exports": [],
+        }))
+        .unwrap();
+
+        let files = crate::gate::with_local_go_imports(
+            &manifest,
+            vec![adapter.join("adapter.go")],
+        );
+        let real_repo = repo.canonicalize().unwrap_or_else(|_| repo.clone());
+        let relative: Vec<String> = files
+            .iter()
+            .map(|p| {
+                p.strip_prefix(&real_repo)
+                    .unwrap_or(p)
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+        std::fs::remove_dir_all(repo).unwrap();
+
+        assert_eq!(relative, ["testdata/adapter/adapter.go"]);
+    }
+
+    #[test]
     fn a_failed_fmt_check_on_a_lifted_crate_has_its_fix_line() {
         // `lifted_checks` returns before `run`'s own fix loop, and the fmt detail no longer says
         // "run `cargo fmt`": the fix line is the only advice, so this path needs it too.
@@ -8126,6 +8384,53 @@ mod tests {
                 "`size` passed at 12.0x on ADR-001 of rust/DECISIONS.md, which allows up to 15x: \
                  re-implements html.parser and the bs4 tree builder"
             ]
+        );
+    }
+
+    #[test]
+    fn a_size_decision_is_resolved_from_the_manifest_root_not_the_crate_folder() {
+        let repo = crate::app::temp_dir("gate-size-root-resolution").unwrap();
+        let root = repo.join("source-subtree");
+        let krate = repo.join("generated/demo-rs");
+        std::fs::create_dir_all(root.join("pkg")).unwrap();
+        std::fs::create_dir_all(root.join("rust")).unwrap();
+        std::fs::create_dir_all(krate.join("src")).unwrap();
+        let python: String = (0..10).map(|i| format!("x{i} = {i}\n")).collect();
+        let rust: String = (0..120)
+            .map(|i| format!("pub fn f{i}() -> i32 {{ {i} }}\n"))
+            .collect();
+        std::fs::write(root.join("pkg/scrape.py"), python).unwrap();
+        std::fs::write(krate.join("src/port.rs"), rust).unwrap();
+        std::fs::write(
+            root.join("rust/DECISIONS.md"),
+            "# Decisions\n\n## ADR-007: Allow `pkg/scrape.py`\n\nStatus: accepted\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("rust/obligations-decisions.toml"),
+            "[[size]]\nadr = \"ADR-007\"\ndate = \"2026-12-22\"\nreason = \"the source subtree owns this decision\"\nunit = \"pkg/scrape.py\"\nmax = 15\n",
+        )
+        .unwrap();
+        let manifest = serde_json::from_value(serde_json::json!({
+            "schema": crate::bridge::SCHEMA,
+            "root": root,
+            "unit": "pkg/scrape.py",
+            "language": "python",
+            "crate_name": "demo",
+            "kind": "pyo3",
+            "exports": [],
+        }))
+        .unwrap();
+
+        let check = super::size_check(&krate, &manifest, &mut Vec::new()).unwrap();
+        std::fs::remove_dir_all(repo).unwrap();
+
+        assert!(check.passed, "{check:?}");
+        assert!(
+            check
+                .detail
+                .contains("allowed up to 15x by ADR-007: the source subtree owns this decision"),
+            "{check:?}"
         );
     }
 
@@ -9757,6 +10062,75 @@ mod guard_tests {
             "{changed:?}"
         );
         std::fs::remove_dir_all(repo).unwrap();
+    }
+
+    #[test]
+    fn a_path_dependency_with_an_accepted_size_decision_does_not_inflate_its_consumer() {
+        let (repo, krate, lib, m) = bridge_over_library("guard-dep-size-decision");
+        let body: String = (0..400)
+            .map(|i| format!("pub fn f{i}() -> i32 {{\n    {i}\n}}\n"))
+            .collect();
+        std::fs::write(lib.join("src/lib.rs"), body).unwrap();
+        let core_src: String = (0..150)
+            .map(|i| format!("export const core{i} = {i}\n"))
+            .collect();
+        std::fs::write(repo.join("core.ts"), core_src).unwrap();
+        let own = serde_json::json!({
+            "schema": crate::bridge::SCHEMA,
+            "root": repo,
+            "unit": "core.ts",
+            "crate_name": "core-lib",
+            "kind": "napi",
+            "exports": [],
+        });
+        std::fs::write(
+            lib.join(crate::bridge::MANIFEST),
+            serde_json::to_string(&own).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            repo.join("rust/DECISIONS.md"),
+            "# Decisions\n\n## ADR-042: Allow `core.ts` its required implementation\n\nStatus: accepted\n",
+        )
+        .unwrap();
+        std::fs::write(
+            repo.join("rust/obligations-decisions.toml"),
+            "[[size]]\nadr = \"ADR-042\"\ndate = \"2026-12-22\"\nreason = \"the shared parser is reviewed as its own port\"\nunit = \"core.ts\"\nmax = 8\n",
+        )
+        .unwrap();
+
+        let size = size_check(&krate, &m, &mut Vec::new()).unwrap();
+        let runtime = runtime_check(&krate, &m);
+
+        assert!(size.passed, "{size:?}");
+        assert!(
+            size.detail.contains(
+                "rust-anything crate `core-lib` with an accepted size decision not counted"
+            ),
+            "{size:?}"
+        );
+        assert!(
+            runtime.detail.contains(
+                "path dependency `core-lib` (../core/lib) is a rust-anything crate with an \
+                 accepted size decision (ADR-042 accepts its own size up to 8x: the shared parser \
+                 is reviewed as its own port)"
+            ),
+            "{runtime:?}"
+        );
+
+        std::fs::write(
+            repo.join("rust/obligations-decisions.toml"),
+            "[[size]]\nadr = \"ADR-042\"\ndate = \"2026-12-22\"\nreason = \"not a valid allowance\"\nunit = \"core.ts\"\nmax = 2\n",
+        )
+        .unwrap();
+        let invalid = size_check(&krate, &m, &mut Vec::new()).unwrap();
+        std::fs::remove_dir_all(repo).unwrap();
+        assert!(
+            !invalid.passed
+                && invalid.detail.contains("1200 lines in local dependencies")
+                && !invalid.detail.contains("not counted"),
+            "{invalid:?}"
+        );
     }
 
     #[test]

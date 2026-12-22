@@ -909,12 +909,17 @@ and leaves static findings on the full library open.
 
 `gate`'s `size` check fails a port longer than 3x the original's lines plus 50: past that, a port
 usually re-implements what a crate provides. Its line says what it counted on each side: the lines
-and files of Rust (the port's `src/` without the bindings, and its path dependencies but gated
-rust-anything crates, named), and the lines and files of the original. For a TS/JS unit those are
-the files the recorded cases ran, which `record` takes from V8 coverage and saves as `ran` in
-`recorded-from.json`; for a recording without them, and for the other languages, they are the unit
-and what the import walk finds it imports. Some originals lean on a library no crate
-reproduces: a Python unit that calls `BeautifulSoup(html, "html.parser")` has to rebuild
+and files of Rust (the port's `src/` without the bindings, plus its path dependencies except gated
+rust-anything crates, which are named), and the lines and files of the original. A path dependency with a
+valid `[[size]]` decision for its own unit is also left out: its reviewed size budget belongs to
+that crate rather than every crate that consumes it. It is still read by the `runtime`, `literals`
+and `spawns` checks. For a TS/JS unit the original files are the files the recorded cases ran,
+which `record` takes from V8 coverage and saves as `ran` in `recorded-from.json`; for a recording
+without them, they are the unit and its local imports. A Go unit includes every non-test source
+file in same-module packages imported directly or transitively. This lets a small adapter under
+`testdata/` measure the package it drives, even when that package is above the manifest's `root`;
+standard-library and external-module imports are not counted. Some originals lean on a library no
+crate reproduces: a Python unit that calls `BeautifulSoup(html, "html.parser")` has to rebuild
 `html.parser` and bs4's tree builder to give the same tree on malformed HTML, and TASK.md allows
 no new dependency. For such a unit a person can allow more, with a reason a reviewer reads. Write
 an ADR in `rust/DECISIONS.md` that names the unit between backticks, then an entry that cites it
@@ -929,12 +934,22 @@ unit = "src/scrape.py"   # as the crate's rust-anything.json names it
 max = 6                  # times the original's lines, plus 50; more than 3
 ```
 
+The five fields are required: `adr` is the `ADR-NNN` heading in `DECISIONS.md`; `date` is its
+decision date (`YYYY-MM-DD`); `reason` is one printable line; `unit` exactly matches the `unit` in
+the crate's `rust-anything.json`; and `max` is a number greater than 3. `gate` resolves the
+manifest's `root` first and reads `<root>/rust/obligations-decisions.toml` and
+`<root>/rust/DECISIONS.md`. It does not use the crate folder or ascend to a surrounding Git
+repository when `root` names a source subtree, so keep the decision files under that configured
+root.
+
 `gate` then passes `size` up to `max`, and says so: the detail ends with
 `allowed up to 6x by ADR-004: <reason>`, and a `note:` line above the checks names the ADR and
 the reason. A port over `max` times the original's lines plus 50 still fails. The file is read strictly, as for `obligations waive`: an ADR that is
 missing or does not name the unit, a `max` of 3 or less, or an unknown key makes `size` fail, with
-the fault, for a port over 3x. The last entry for a unit counts. No command writes it and the porting
-agent must not: the skill and TASK.md leave it to the user.
+the fault, for a port over 3x. The last entry for a unit counts. There is deliberately no
+`obligations size` writer: unlike `waive` and `attest`, raising a size budget is not an action the
+porting workflow may take. A person writes the ADR and table after reviewing the reported files;
+the porting agent must not write it.
 
 ## Does the checking work?
 
@@ -1252,4 +1267,3 @@ For a whole CLI or server, `app drift` replays the original and the build agains
 cases and lists documented examples no case records; see
 [Keep up with the original](whole-apps.md#keep-up-with-the-original) for it and a GitHub Actions
 workflow that runs it.
-
