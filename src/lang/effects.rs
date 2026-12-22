@@ -1208,7 +1208,7 @@ fn blank_ruby(code: &str) -> Option<String> {
         ) {
             for byte in &mut out[n.byte_range()] {
                 match *byte {
-                    b'\n' => {}
+                    b'\n' | b'\r' => {}
                     0x80.. => *byte = b'?',
                     _ => *byte = b' ',
                 }
@@ -6695,6 +6695,7 @@ function f(): string {
             assert!(!observed(Lang::Ruby, &["a"], code).prints, "{code}");
             assert_eq!(blank(Lang::Ruby, code).len(), code.len(), "{code}");
         }
+        assert_eq!(blank(Lang::Ruby, "x = \"a\r\nb\""), "x = \" \r\n \"");
         // Code in an interpolation runs, in every literal that has one.
         for code in [
             "def self.f(a)\n  /#{@x}/.match?(a)\nend",
