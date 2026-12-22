@@ -1393,6 +1393,13 @@ fn interpolation_end(lang: Lang, quote: u8, b: &[u8], open: usize, at: usize) ->
                 .unwrap_or(b.len() - k);
             continue;
         }
+        if lang == Lang::Php && b[k] == b'#' && b.get(k + 1) != Some(&b'[') {
+            k += b[k..]
+                .iter()
+                .position(|&c| c == b'\n')
+                .unwrap_or(b.len() - k);
+            continue;
+        }
         match b[k] {
             q @ (b'"' | b'\'') if q != quote || depth > 0 => {
                 // A string inside the interpolation: skip it whole. PHP's may span lines.
@@ -6851,6 +6858,9 @@ function f(): string {
         }
         // Code in an interpolation runs.
         let code = "function f($a) {\n  return <<<SQL\n  it's {$GLOBALS['a']} here\n  SQL;\n}";
+        assert!(reason(Lang::Php, &["a"], code).is_some());
+        // A quote in a comment there opens no string.
+        let code = "function f($a) {\n  return <<<SQL\n{$a[ # \"\ngetenv('HOME')]}\nSQL;\n}";
         assert!(reason(Lang::Php, &["a"], code).is_some());
         // Nothing in the text opens a comment or a string that would hide the code after it.
         for text in ["Accept: */*", "/* open", "a \"quote", "{ $a", "SQL_MODE"] {
