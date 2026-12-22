@@ -31,10 +31,11 @@ export function softwareOffers() {
   return [
     {
       '@type': 'Product', '@id': url + '#plan-pro', name: pro.name, url,
+      image: 'https://rustanything.ai/og/index.png', brand: { '@type': 'Brand', name: 'Rust Anything' },
       description: 'Optional subscription for migration skills and local security checks. ' + pro.terms,
       offers: (['monthly', 'yearly'] as const).map((period) => ({
         '@type': 'Offer', name: pro.name + ' ' + period, price: pro[period].price, priceCurrency: currency,
-        url: pro[period].checkout,
+        url: pro[period].checkout, availability: 'https://schema.org/InStock',
         priceSpecification: { '@type': 'UnitPriceSpecification', price: pro[period].price,
           priceCurrency: currency, billingDuration: period === 'monthly' ? 'P1M' : 'P1Y' },
       })),
