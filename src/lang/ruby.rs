@@ -526,8 +526,22 @@ fn is_bundler_gems_rb(path: &Path, text: &str) -> bool {
         trimmed == "gemspec"
             || ["source", "gemspec", "git_source"].iter().any(|name| {
                 trimmed.strip_prefix(name).is_some_and(|rest| {
+                    let after = rest.trim_start();
                     (rest.starts_with('(') || rest.starts_with(char::is_whitespace))
-                        && !rest.trim_start().starts_with('=')
+                        && !after.starts_with('=')
+                        && !after.starts_with("||=")
+                        && !after.starts_with("&&=")
+                        && !after.starts_with("+=")
+                        && !after.starts_with("-=")
+                        && !after.starts_with("*=")
+                        && !after.starts_with("/=")
+                        && !after.starts_with("%=")
+                        && !after.starts_with("^=")
+                        && !after.starts_with("&=")
+                        && !after.starts_with("|=")
+                        && !after.starts_with("<<=")
+                        && !after.starts_with(">>=")
+                        && !after.starts_with("**=")
                 })
             })
     })
@@ -2442,14 +2456,18 @@ end
     fn discover_recognizes_utf8_bom_gems_rb_manifest() {
         let root = crate::app::temp_dir("ruby-bom-gems-rb").unwrap();
         std::fs::create_dir_all(root.join("svc")).unwrap();
+        std::fs::create_dir_all(root.join("lib")).unwrap();
         std::fs::write(
             root.join("svc/gems.rb"),
-            "\u{feff}source \"https://rubygems.org\"\ngemspec\n",
+            "\u{feff}source \"https://rubygems.org\"\n",
         )
         .unwrap();
+        std::fs::write(root.join("lib/gems.rb"), "\u{feff}source ||= :local\n").unwrap();
         let ws = discover(&root).unwrap();
         let _ = std::fs::remove_dir_all(&root);
         assert!(ws.packages.iter().any(|p| p.dir == "svc"));
+        assert!(!ws.packages.iter().any(|p| p.dir == "lib"));
         assert!(!ws.files.iter().any(|f| f.path == "svc/gems.rb"));
+        assert!(ws.files.iter().any(|f| f.path == "lib/gems.rb"));
     }
 }
