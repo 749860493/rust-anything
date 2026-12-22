@@ -516,6 +516,7 @@ fn is_bundler_gems_rb(path: &Path, text: &str) -> bool {
     if path.with_file_name("gems.locked").is_file() {
         return true;
     }
+    let text = super::without_bom(text);
     let (deps, dev) = gem_names(text);
     if !deps.is_empty() || !dev.is_empty() {
         return true;
@@ -2435,5 +2436,20 @@ end
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(ws.packages.len(), 1);
         assert_eq!(ws.packages[0].name, "foo.gemspec");
+    }
+
+    #[test]
+    fn discover_recognizes_utf8_bom_gems_rb_manifest() {
+        let root = crate::app::temp_dir("ruby-bom-gems-rb").unwrap();
+        std::fs::create_dir_all(root.join("svc")).unwrap();
+        std::fs::write(
+            root.join("svc/gems.rb"),
+            "\u{feff}source \"https://rubygems.org\"\ngemspec\n",
+        )
+        .unwrap();
+        let ws = discover(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(ws.packages.iter().any(|p| p.dir == "svc"));
+        assert!(!ws.files.iter().any(|f| f.path == "svc/gems.rb"));
     }
 }
