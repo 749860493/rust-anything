@@ -929,6 +929,10 @@ unit = "src/scrape.py"   # as the crate's rust-anything.json names it
 max = 6                  # times the original's lines, plus 50; more than 3
 ```
 
+Both files are read under the folder that `root` in the crate's `rust-anything.json` names. That is
+usually the repository, but a crate whose original is an adapter in its own `testdata/` has
+`testdata` as its root, so its entry and its ADR go in `testdata/rust/`.
+
 `gate` then passes `size` up to `max`, and says so: the detail ends with
 `allowed up to 6x by ADR-004: <reason>`, and a `note:` line above the checks names the ADR and
 the reason. A port over `max` times the original's lines plus 50 still fails. The file is read strictly, as for `obligations waive`: an ADR that is
