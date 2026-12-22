@@ -6825,6 +6825,8 @@ function f(): string {
             "function f($a) {\n  return <<<'SQL'\nglobal {$a->getenv()} {$GLOBALS['a']}\nSQL;\n}",
             "function f($a) {\r\n  return <<<SQL\r\n  global scope\r\n  SQL;\r\n}",
             "function f($a) {\n  return <<<Ş😀\n  global scope\n  Ş😀;\n}",
+            "function f($a) {\n  return <<<\u{a0}SQL\n  global scope\n  \u{a0}SQL;\n}",
+            "function f($a) {\n  return <<<SQL\u{a0}\n  global scope\n  SQL\u{a0};\n}",
         ] {
             assert_eq!(reason(Lang::Php, &["a"], code), None, "{code}");
             assert!(!observed(Lang::Php, &[], code).prints, "{code}");
