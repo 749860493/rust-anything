@@ -1580,6 +1580,13 @@ fn find_all_in_prefix<'a>(
                     return false;
                 }
             }
+            // `f(global : 1)` names an argument, and only looks like the keyword `global`.
+            if lang == Lang::Php && needle.ends_with(' ') {
+                let after = hay[i + search.len()..].trim_start();
+                if after.starts_with(':') && !after.starts_with("::") {
+                    return false;
+                }
+            }
             let before = hay[..i].chars().next_back();
             let first = needle.chars().next().unwrap_or(' ');
             // `pprint(` is not `print(`, `x.print(` is not a global print, and neither are
@@ -5554,6 +5561,7 @@ function f(): string {
             "function f($a) { fwrite(stdout, $a); return 1; }",
             "function f($a) { return MyTime($a) . GetEnvName($a); }",
             "function f($a) { return $a->Time() . Clock::Time(); }",
+            "function f($a) { return identity(GLOBAL : $a) . identity(global : $a); }",
         ] {
             assert_eq!(reason(Lang::Php, &["a"], code), None, "{code}");
         }
