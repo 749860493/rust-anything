@@ -3094,7 +3094,7 @@ pub fn exports_in(
                 .flatten()
         })
         .collect();
-    let overloads = overload_stubs(root, source, &primary_bindings(&aliases));
+    let overloads = overload_stubs(root, source);
     for item in named_children(root) {
         let (decorators, definition) = unwrap_decorated(item, source);
         match definition.kind() {
@@ -4689,32 +4689,98 @@ fn unwrap_decorated<'t>(node: Node<'t>, source: &str) -> (Vec<String>, Node<'t>)
     )
 }
 
+/// A decorator's dotted name, if it has one, and whether it is called (`@deprecated("...")`).
+type Decorator = (Option<String>, bool);
+
 /// The `@overload` signatures of functions the module implements further down. They only tell a
 /// type checker what the implementation accepts; the implementation is the one that runs.
-fn overload_stubs(root: Node, source: &str, aliases: &HashMap<String, String>) -> HashSet<usize> {
+fn overload_stubs(root: Node, source: &str) -> HashSet<usize> {
+    if !source.contains("overload") {
+        return HashSet::new();
+    }
+    // Each top-level function, with the names of its decorators and whether each is called.
+    let items: Vec<(Node, Node, Vec<Decorator>)> = named_children(root)
+        .into_iter()
+        .map(|item| {
+            let (_, definition) = unwrap_decorated(item, source);
+            let decorators = named_children(item)
+                .into_iter()
+                .filter(|n| n.kind() == "decorator")
+                .filter_map(|n| {
+                    named_children(n)
+                        .into_iter()
+                        .find(|c| c.kind() != "comment")
+                })
+                .map(|d| match d.child_by_field_name("function") {
+                    Some(callee) => (dotted_reference(callee, source), true),
+                    None => (dotted_reference(d, source), false),
+                })
+                .collect();
+            (item, definition, decorators)
+        })
+        .collect();
+    let roots: BTreeSet<&str> = items
+        .iter()
+        .flat_map(|(_, _, decorators)| decorators)
+        .filter_map(|(name, _)| name.as_deref()?.split('.').next())
+        .collect();
+    // What the decorators' names mean where they are written: a later import can bind them again.
+    let mut bindings = None;
+    let mut signatures = HashSet::new();
+    let mut overloaded = HashSet::new();
+    for (item, definition, decorators) in &items {
+        if definition.kind() == "function_definition" && !decorators.is_empty() {
+            let known = bindings.get_or_insert_with(|| {
+                let before = &source[..item.start_byte()];
+                parse(before)
+                    .map(|tree| module_bindings(tree.root_node(), before))
+                    .unwrap_or_default()
+            });
+            let is = |name: &Option<String>, paths: &[&str]| {
+                name.as_ref().is_some_and(|name| {
+                    let found = resolved_names(name, known);
+                    !found.is_empty() && found.iter().all(|n| paths.contains(&n.as_str()))
+                })
+            };
+            let (overloads, others): (Vec<_>, Vec<_>) =
+                decorators.iter().partition(|(name, called)| {
+                    !called && is(name, &["typing.overload", "typing_extensions.overload"])
+                });
+            if !overloads.is_empty() {
+                overloaded.insert(definition.id());
+                // Any other decorator may keep the function it is given, and call it later.
+                let deprecated = ["warnings.deprecated", "typing_extensions.deprecated"];
+                if others
+                    .iter()
+                    .all(|(name, called)| *called && is(name, &deprecated))
+                {
+                    signatures.insert(definition.id());
+                }
+            }
+        }
+        let rebinds = match definition.child_by_field_name("name") {
+            Some(name) => roots.contains(text(name, source)),
+            None => roots.iter().any(|name| text(*item, source).contains(name)),
+        };
+        if rebinds {
+            bindings = None;
+        }
+    }
     let mut implemented = HashSet::new();
-    let mut stubs = HashSet::new();
-    for item in named_children(root).into_iter().rev() {
-        let (decorators, definition) = unwrap_decorated(item, source);
+    for (_, definition, _) in items.iter().rev() {
         if definition.kind() != "function_definition" {
             continue;
         }
         let Some(name) = definition.child_by_field_name("name") else {
             continue;
         };
-        let overload = |d: &String| {
-            matches!(
-                resolve_alias(d, aliases).as_str(),
-                "typing.overload" | "typing_extensions.overload"
-            )
-        };
-        if !decorators.iter().any(overload) {
+        if !overloaded.contains(&definition.id()) {
             implemented.insert(text(name, source));
-        } else if implemented.contains(text(name, source)) {
-            stubs.insert(definition.id());
+        } else if !implemented.contains(text(name, source)) {
+            signatures.remove(&definition.id());
         }
     }
-    stubs
+    signatures
 }
 
 /// Unannotated parameters the body uses as numbers (`r - g`, `x * 0.5`, `max(r, g)`, `x < 1`)
@@ -5841,6 +5907,27 @@ mod tests {
         let alone = "from typing import overload\n@overload\ndef f(x: int) -> int: ...\n";
         assert_eq!(names(alone).len(), 1);
         assert_eq!(names("def f(): return 1\ndef f(): return 2\n").len(), 2);
+        // A decorator means what its name was bound to where it is written.
+        let rebound = |first: &str, second: &str| {
+            format!(
+                "from {first} as mark\n@mark\ndef f(x: int) -> int: ...\nfrom {second} as mark\n\
+                 def f(x):\n    return x\n"
+            )
+        };
+        let (overload, abstract_method) = ("typing import overload", "abc import abstractmethod");
+        assert_eq!(names(&rebound(abstract_method, overload)).len(), 2);
+        assert_eq!(names(&rebound(overload, abstract_method)).len(), 1);
+        // Another decorator may register the function; `deprecated` only warns.
+        let beside = |decorator: &str| {
+            format!(
+                "from typing import overload\nfrom warnings import deprecated\nkept = []\n\
+                 def register(f):\n    kept.append(f)\n    return f\n\
+                 @overload\n@{decorator}\ndef f(x: int) -> int: ...\ndef f(x):\n    return x\n"
+            )
+        };
+        let count = |source: &str| names(source).iter().filter(|(n, _)| n == "f").count();
+        assert_eq!(count(&beside("register")), 2);
+        assert_eq!(count(&beside("deprecated(\"use str\")")), 1);
     }
 
     #[test]
