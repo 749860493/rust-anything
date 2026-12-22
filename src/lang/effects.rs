@@ -1699,8 +1699,11 @@ fn php_print_word(before: &str, rest: &str) -> bool {
         return false;
     }
     let head = before.trim_end().trim_end_matches('&').trim_end();
-    let keyword = &head[head.trim_end_matches(is_ident).len()..];
+    let owner = head.trim_end_matches(is_ident);
+    let keyword = &head[owner.len()..];
+    // `C::FUNCTION & print($x)` reads a constant with that name, it declares nothing.
     head.len() == before.len()
+        || owner.trim_end().ends_with("::")
         || !["function", "const"]
             .iter()
             .any(|k| keyword.eq_ignore_ascii_case(k))
@@ -1719,6 +1722,10 @@ const RUBY_BARE_CALLS: &[&str] = &["rand"];
 fn after_member_operator(lang: Lang, before: &str) -> bool {
     let before = before.trim_end();
     if lang == Lang::Python && before.ends_with('.') && !before.ends_with("...") {
+        return true;
+    }
+    // PHP writes its arrow functions with `=>`, so there `->` is always a member.
+    if lang == Lang::Php && before.ends_with("->") {
         return true;
     }
     if let Some(head) = before.strip_suffix("->") {
@@ -3854,9 +3861,6 @@ mod tests {
         }
     }
 
-    /// A Swift command line tool writes through FileHandle, which the recording does not
-    /// capture: such a function prints, so a port that writes nothing must not pass on its
-    /// return value alone.
     #[test]
     fn php_echo_and_print_need_no_space_after_them() {
         // `echo` and `print` are language constructs: no space or parenthesis has to follow.
@@ -3872,6 +3876,7 @@ mod tests {
             "function f($a) { print($a); }",
             "function f($a) { print\"$a\"; }",
             "function f($a) { $a and print$a; }",
+            "function f($a) { return C::FUNCTION & print($a); }",
         ] {
             assert!(observed(Lang::Php, &[], code).prints, "{code}");
             assert!(reason(Lang::Php, &[], code).is_some(), "{code}");
@@ -3880,6 +3885,7 @@ mod tests {
             "function f($a) { return $echo . $a; }",
             "function f($a) { return echoes($a) . print_text($a); }",
             "function f($a) { return $a->print($a) . $a->echo; }",
+            "function f($a) { return $a ->print($a) . $a ?->echo($a); }",
             "function f($a) { return Doc::print($a) . Doc::echo($a); }",
             "function f($a) { return render($a, print: true); }",
             "function f($a) { return 'echo ' . \"print $a\"; }",
@@ -3894,6 +3900,9 @@ mod tests {
         }
     }
 
+    /// A Swift command line tool writes through FileHandle, which the recording does not
+    /// capture: such a function prints, so a port that writes nothing must not pass on its
+    /// return value alone.
     #[test]
     fn swift_file_handle_writes_are_prints() {
         assert!(
