@@ -940,7 +940,19 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
 fn shared_state(lang: Lang) -> &'static [&'static str] {
     match lang {
         Lang::Python => &["global "],
-        Lang::Php => &["global ", "static $", "$GLOBALS"],
+        // The other superglobals hold the request being served, which no recorded case has:
+        // `$_ENV` and `$_SERVER` are reads of the environment.
+        Lang::Php => &[
+            "global ",
+            "static $",
+            "$GLOBALS",
+            "$_GET",
+            "$_POST",
+            "$_COOKIE",
+            "$_FILES",
+            "$_REQUEST",
+            "$_SESSION",
+        ],
         // A Ruby global (`$counter`) is module state, like the module's instance variable:
         // the wrapper replaces the original file, so the port owns a second copy.
         Lang::Ruby => &["@", "$"],
@@ -1368,6 +1380,13 @@ const NOW_WITHOUT_ARGUMENTS: &[&str] = &[
 
 /// Members whose name is exactly this much: a longer identifier names another property.
 const WHOLE_MEMBERS: &[&str] = &[
+    // `$_GET` is not `$_GETTERS`.
+    "$_GET",
+    "$_POST",
+    "$_COOKIE",
+    "$_FILES",
+    "$_REQUEST",
+    "$_SESSION",
     "os.Args",
     // `sys.argv` is not `sys.argv_bytes` and `sys.executable` is not `sys.executable_path`.
     "sys.argv",
@@ -7634,6 +7653,30 @@ end
             reason_with_imports(Lang::Python, &[], "def env2(): return E.get(\"HOME\")", ""),
             None
         );
+    }
+
+    #[test]
+    fn php_request_superglobals_are_state_outside_the_arguments() {
+        for name in ["GET", "POST", "COOKIE", "FILES", "REQUEST", "SESSION"] {
+            for code in [
+                format!("function f($a) {{ return $_{name}[$a] ?? null; }}"),
+                format!("function f($a) {{ return \"{{$_{name}['x']}}$a\"; }}"),
+                format!("function f($a) {{ return count($_{name}); }}"),
+            ] {
+                let why = reason(Lang::Php, &["a"], &code);
+                assert!(
+                    why.as_deref().is_some_and(|w| w.contains("state outside")),
+                    "{code}: {why:?}"
+                );
+            }
+            for code in [
+                format!("function f($a) {{ $_{name}S = $a; return $_{name}S; }}"),
+                format!("function f($a) {{ return '$_{name}' . $a; }}"),
+                format!("function f($a) {{ return $a; /* $_{name} */ }}"),
+            ] {
+                assert_eq!(reason(Lang::Php, &["a"], &code), None, "{code}");
+            }
+        }
     }
 
     #[test]
