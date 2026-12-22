@@ -1191,7 +1191,11 @@ fn blank_ruby(code: &str) -> Option<String> {
         return None;
     }
     let mut out = code.as_bytes().to_vec();
+    let mut globals = std::collections::HashSet::new();
     super::syntax::walk(tree.root_node(), |n| {
+        if n.kind() == "global_variable" {
+            globals.extend(n.byte_range());
+        }
         // Code in an interpolation is a sibling of these, so it stays visible.
         if matches!(
             n.kind(),
@@ -1211,6 +1215,12 @@ fn blank_ruby(code: &str) -> Option<String> {
             }
         }
     });
+    // Only a global variable's `$` is shared state: not the one of `:$name` or `%q$text$`.
+    for (at, byte) in out.iter_mut().enumerate() {
+        if *byte == b'$' && !globals.contains(&at) {
+            *byte = b' ';
+        }
+    }
     Some(String::from_utf8_lossy(&out).into_owned())
 }
 
@@ -6678,6 +6688,8 @@ function f(): string {
             "def self.f(a)\n  <<~SQL + a\n    it's puts @x, ENV['HOME'] and $y\n  SQL\nend",
             "def self.f(a)\n  <<-'SQL' + a\n    puts #{@x}\n    SQL\nend",
             "def self.f(a)\n  a == ?@ ? 1 : 2\nend",
+            "def self.f(a)\n  %q$hello$ + a\nend",
+            "def self.f(a)\n  a == :$counter\nend",
         ] {
             assert_eq!(reason(Lang::Ruby, &["a"], code), None, "{code}");
             assert!(!observed(Lang::Ruby, &["a"], code).prints, "{code}");
@@ -6697,6 +6709,8 @@ function f(): string {
             "def self.f(a)\n  a.delete(%q(')) + @x\nend",
             "def self.f(a)\n  a.gsub(/ # /, '') + @x\nend",
             "def self.f(a)\n  a.count(?\") + @x\nend",
+            "def self.f(a)\n  a + $counter\nend",
+            "def self.f(a)\n  a + $$\nend",
         ] {
             assert!(reason(Lang::Ruby, &["a"], code).is_some(), "{code}");
         }
