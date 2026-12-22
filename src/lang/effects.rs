@@ -949,6 +949,38 @@ fn shared_state(lang: Lang) -> &'static [&'static str] {
     }
 }
 
+/// The text of the PHP heredoc (`<<<SQL`, `<<<"SQL"`) or nowdoc (`<<<'SQL'`) that opens at `at`:
+/// from the line after the opening label to the closing label, which may be indented and must not
+/// be the start of a longer name.
+fn php_heredoc(lang: Lang, code: &str, at: usize) -> Option<(usize, usize)> {
+    if lang != Lang::Php || !code.as_bytes()[at..].starts_with(b"<<<") {
+        return None;
+    }
+    let (opening, _) = code[at + 3..].split_once('\n')?;
+    let from = at + 3 + opening.len() + 1;
+    let label = opening.trim();
+    let label = ['"', '\'']
+        .iter()
+        .find_map(|&q| label.strip_prefix(q)?.strip_suffix(q))
+        .unwrap_or(label);
+    let name = |c: char| is_ident(c) && c != '$';
+    if label.is_empty() || !label.chars().all(name) || label.starts_with(|c: char| c.is_numeric()) {
+        return None;
+    }
+    let mut line_start = from;
+    for line in code[from..].split_inclusive('\n') {
+        let closing = line.trim_start_matches([' ', '\t']);
+        if closing
+            .strip_prefix(label)
+            .is_some_and(|rest| !rest.starts_with(name))
+        {
+            return Some((from, line_start + line.len() - closing.len()));
+        }
+        line_start += line.len();
+    }
+    None
+}
+
 /// How many `#` open the Swift raw string at the start of `rest` (`#"..."#`), or 0 when none does.
 fn swift_raw_hashes(lang: Lang, rest: &[u8]) -> usize {
     if lang != Lang::Swift {
@@ -1052,6 +1084,22 @@ pub fn blank(lang: Lang, code: &str) -> String {
                 .map_or(b.len(), |p| i + p);
             blank_range(&mut out, i, end);
             i = end;
+        } else if let Some((from, to)) = php_heredoc(lang, code, i) {
+            // As in a double-quoted string, `{$x->f()}` runs in a heredoc; a nowdoc is all text.
+            let nowdoc = b[..from].trim_ascii_end().ends_with(b"'");
+            let mut j = from;
+            let mut text = from;
+            while !nowdoc && j < to {
+                if let Some(end) = interpolation_end(lang, b'"', b, i, j) {
+                    blank_range(&mut out, text, j);
+                    j = end.min(to);
+                    text = j;
+                } else {
+                    j += if b[j] == b'\\' { 2 } else { 1 };
+                }
+            }
+            blank_range(&mut out, text, to);
+            i = to;
         } else if lang == Lang::Powershell && c == b'`' {
             // A backtick escapes the next character, including a line break.
             i = (i + 2).min(b.len());
@@ -6762,6 +6810,35 @@ function f(): string {
             ),
             None
         );
+    }
+
+    #[test]
+    fn php_heredoc_text_is_not_code() {
+        // The words of the text are not effects, whatever the label is quoted with.
+        for code in [
+            "function f($a) {\n  return <<<SQL\n  global scope, getenv() and echo $a\n  SQL;\n}",
+            "function f($a) {\n  return <<<\"SQL\"\n  static $a \\{$a} SQLITE\n  SQL . $a;\n}",
+            "function f($a) {\n  return <<<'SQL'\nglobal {$a->getenv()} {$GLOBALS['a']}\nSQL;\n}",
+            "function f($a) {\r\n  return <<<SQL\r\n  global scope\r\n  SQL;\r\n}",
+        ] {
+            assert_eq!(reason(Lang::Php, &["a"], code), None, "{code}");
+            assert!(!observed(Lang::Php, &[], code).prints, "{code}");
+            assert_eq!(blank(Lang::Php, code).len(), code.len(), "{code}");
+        }
+        // Code in an interpolation runs.
+        let code = "function f($a) {\n  return <<<SQL\n  it's {$GLOBALS['a']} here\n  SQL;\n}";
+        assert!(reason(Lang::Php, &["a"], code).is_some());
+        // Nothing in the text opens a comment or a string that would hide the code after it.
+        for text in ["Accept: */*", "/* open", "a \"quote", "{ $a", "SQL_MODE"] {
+            for label in ["SQL", "'SQL'"] {
+                let code =
+                    format!("function f($a) {{\n  $t = <<<{label}\n  {text}\n  SQL; echo $t;\n}}");
+                assert!(observed(Lang::Php, &[], &code).prints, "{code}");
+            }
+        }
+        // A shift is not a heredoc.
+        let code = "function f($a) { $b = $a << 2; echo $b; }";
+        assert!(observed(Lang::Php, &[], code).prints);
     }
 
     #[test]
