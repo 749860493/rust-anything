@@ -963,8 +963,12 @@ fn php_heredoc(lang: Lang, code: &str, at: usize) -> Option<(usize, usize)> {
         .iter()
         .find_map(|&q| label.strip_prefix(q)?.strip_suffix(q))
         .unwrap_or(label);
-    let name = |c: char| is_ident(c) && c != '$';
-    if label.is_empty() || !label.chars().all(name) || label.starts_with(|c: char| c.is_numeric()) {
+    // PHP takes any byte from 0x80 up as part of a name.
+    let name = |c: char| c.is_ascii_alphanumeric() || c == '_' || !c.is_ascii();
+    if label.is_empty()
+        || !label.chars().all(name)
+        || label.starts_with(|c: char| c.is_ascii_digit())
+    {
         return None;
     }
     let mut line_start = from;
@@ -6820,6 +6824,7 @@ function f(): string {
             "function f($a) {\n  return <<<\"SQL\"\n  static $a \\{$a} SQLITE\n  SQL . $a;\n}",
             "function f($a) {\n  return <<<'SQL'\nglobal {$a->getenv()} {$GLOBALS['a']}\nSQL;\n}",
             "function f($a) {\r\n  return <<<SQL\r\n  global scope\r\n  SQL;\r\n}",
+            "function f($a) {\n  return <<<Ş😀\n  global scope\n  Ş😀;\n}",
         ] {
             assert_eq!(reason(Lang::Php, &["a"], code), None, "{code}");
             assert!(!observed(Lang::Php, &[], code).prints, "{code}");
