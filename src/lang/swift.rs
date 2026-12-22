@@ -148,7 +148,27 @@ fn package_name(call: &str) -> Option<String> {
         .filter(|s| !s.trim().is_empty())
         .or_else(|| {
             let url = quoted("url")?;
-            let last = url.trim_end_matches('/').rsplit(['/', ':']).next()?;
+            let location = url.trim_end_matches('/');
+            let drive = cfg!(windows)
+                && matches!(location.as_bytes(), [b'A'..=b'Z' | b'a'..=b'z', b':', ..]);
+            let last = if let Some((_, last)) = location.rsplit_once('/') {
+                last
+            } else if drive || url.contains("://") {
+                location
+            } else {
+                let host = location
+                    .split_once('@')
+                    .filter(|(user, _)| !user.contains(':'))
+                    .map_or(location, |(_, host)| host);
+                let path = if let Some(bracketed) = host.strip_prefix('[') {
+                    bracketed
+                        .split_once(']')
+                        .and_then(|(_, tail)| tail.strip_prefix(':'))
+                } else {
+                    host.split_once(':').map(|(_, path)| path)
+                };
+                path.unwrap_or(location)
+            };
             Some(last.strip_suffix(".git").unwrap_or(last).to_string())
         })
         .or_else(|| {
@@ -2247,8 +2267,13 @@ let package = Package(
     dependencies: [
         .package(url: "git@internal.corp:swift-utils.git", from: "1.0.0"),
         .package(name: "   ", url: "https://github.com/apple/swift-log.git", from: "1.5.0"),
+        .package(url: "https://example.com/org/team:tools.git", from: "1.0.0"),
+        .package(url: "https://example.com/org/tools.git", from: "1.0.0"),
     ]
 )"#;
-        assert_eq!(package_dependencies(manifest), ["swift-utils", "swift-log"]);
+        assert_eq!(
+            package_dependencies(manifest),
+            ["swift-utils", "swift-log", "team:tools", "tools"]
+        );
     }
 }
