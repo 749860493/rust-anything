@@ -210,6 +210,12 @@ fn prints(lang: Lang) -> &'static [&'static str] {
             "vprintf(",
             "var_dump(",
             "print_r(",
+            "var_export(",
+            "readfile(",
+            "fpassthru(",
+            "passthru(",
+            "debug_print_backtrace(",
+            "phpinfo(",
             "error_log(",
         ],
         Lang::Csharp => &[
@@ -2238,9 +2244,9 @@ fn stdout_printers(lang: Lang) -> &'static [&'static str] {
         // `Console.SetOut` redirects `Console.Out` and `Console.Write*`, while a stream from
         // `Console.OpenStandardOutput` writes directly to the original stdout handle.
         Lang::Csharp => &["Console.Write", "Console.Out."],
-        // `error_log` goes to the log. `print_r($x, true)` returns its text and prints nothing,
-        // which only makes the function "print" for a port that need not. `fwrite(STDOUT, ...)`
-        // writes to the stream, which `ob_start` does not see: see `php_stream_write`.
+        // `error_log` goes to the log. `print_r($x, true)` returns its text and prints nothing:
+        // see `returns_text`. `fwrite(STDOUT, ...)` writes to the stream, which `ob_start` does
+        // not see: see `php_stream_write`.
         Lang::Php => &[
             "echo ",
             "print ",
@@ -2249,6 +2255,12 @@ fn stdout_printers(lang: Lang) -> &'static [&'static str] {
             "vprintf(",
             "var_dump(",
             "print_r(",
+            "var_export(",
+            "readfile(",
+            "fpassthru(",
+            "passthru(",
+            "debug_print_backtrace(",
+            "phpinfo(",
         ],
         _ => &[],
     }
@@ -2359,10 +2371,12 @@ fn observed_in(
         })
         .map(|p| (*p).to_string())
         .collect();
-    let prints = stdout_printers(lang)
-        .iter()
-        .any(|p| find_all(lang, &code, p).any(|at| !writes_elsewhere(lang, call_text(&code, at))))
-        || jvm_print_references(lang, &code).any(|p| p == "System.out");
+    let prints = stdout_printers(lang).iter().any(|p| {
+        find_all(lang, &code, p).any(|at| {
+            let call = call_text(&code, at);
+            !writes_elsewhere(lang, call) && !returns_text(lang, call)
+        })
+    }) || jvm_print_references(lang, &code).any(|p| p == "System.out");
     Observed { mutates, prints }
 }
 
@@ -2371,6 +2385,42 @@ fn writes_elsewhere(lang: Lang, call: &str) -> bool {
     lang == Lang::Python
         && call.strip_prefix("print").and_then(call_args).is_some()
         && call.contains("file=")
+}
+
+/// A PHP `print_r($x, true)` or `var_export($x, true)` returns its text and prints nothing.
+fn returns_text(lang: Lang, call: &str) -> bool {
+    lang == Lang::Php
+        && ["print_r", "var_export"].iter().any(|name| {
+            call.strip_prefix(name)
+                .and_then(call_args)
+                .and_then(|args| args.strip_suffix(')'))
+                .is_some_and(php_returns_text)
+        })
+}
+
+/// Whether the second argument of `print_r` or `var_export`, in place or as `return:`, is the
+/// literal `true`. Any other expression may be false at run time, so the call still prints.
+fn php_returns_text(args: &str) -> bool {
+    let mut depth = 0usize;
+    let mut starts = vec![0];
+    for (i, c) in args.char_indices() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => starts.push(i + 1),
+            _ => {}
+        }
+    }
+    let Some(&second) = starts.get(1) else {
+        return false;
+    };
+    let end = starts.get(2).map_or(args.len(), |next| next - 1);
+    let value = args[second..end].trim();
+    let value = value
+        .strip_prefix("return")
+        .and_then(|v| v.trim_start().strip_prefix(':'))
+        .map_or(value, str::trim_start);
+    value.eq_ignore_ascii_case("true")
 }
 
 /// Why an export with these parameters and this body cannot be checked by its return value:
@@ -3021,7 +3071,8 @@ fn unobserved_print(lang: Lang, hay: &str, observed: bool) -> Option<&'static st
         .iter()
         .copied()
         .find(|p| {
-            let mut calls = find_all(lang, hay, p);
+            let mut calls =
+                find_all(lang, hay, p).filter(|&at| !returns_text(lang, call_text(hay, at)));
             if observed && stdout_printers(lang).contains(p) {
                 calls.any(|at| writes_elsewhere(lang, call_text(hay, at)))
             } else {
@@ -6812,6 +6863,37 @@ end
             "{:?}",
             facts.risks
         );
+    }
+
+    #[test]
+    fn php_dumps_print_unless_they_return_their_text() {
+        for code in [
+            "function f($a) { var_export($a); return 2; }",
+            "function f($a) { var_export([$a, true]); return 2; }",
+            "function f($a) { var_export($a, false); return 2; }",
+            "function f($a, $r) { return print_r($a, $r); }",
+            "function f($a) { print_r($a, !true); return 2; }",
+            "function f($a) { $s = print_r($a, true); print_r($s); return 2; }",
+            "function f($a) { return readfile($a); }",
+            "function f($a) { return fpassthru($a); }",
+            "function f($a) { passthru($a); return 2; }",
+            "function f($a) { debug_print_backtrace(); return 2; }",
+            "function f($a) { phpinfo(); return 2; }",
+        ] {
+            assert!(observed(Lang::Php, &[], code).prints, "{code}");
+            assert!(reason(Lang::Php, &[], code).is_some(), "{code}");
+        }
+        // With `true` as the second argument the text is returned, not printed.
+        for code in [
+            "function f($a) { return print_r($a, true); }",
+            "function f($a) { return var_export([$a, 1], TRUE); }",
+            "function f($a) { return var_export($a, return: true); }",
+            "function f($a) { return print_r (\n    $a,\n    true,\n  ); }",
+        ] {
+            assert!(!observed(Lang::Php, &[], code).prints, "{code}");
+            assert!(reason(Lang::Php, &[], code).is_none(), "{code}");
+            assert!(function_reason(Lang::Php, &[], code).is_none(), "{code}");
+        }
     }
 
     #[test]
