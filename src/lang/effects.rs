@@ -958,7 +958,7 @@ fn php_heredoc(lang: Lang, code: &str, at: usize) -> Option<(usize, usize)> {
     }
     let (opening, _) = code[at + 3..].split_once('\n')?;
     let from = at + 3 + opening.len() + 1;
-    let label = opening.trim();
+    let label = opening.trim_matches([' ', '\t', '\r']);
     let label = ['"', '\'']
         .iter()
         .find_map(|&q| label.strip_prefix(q)?.strip_suffix(q))
