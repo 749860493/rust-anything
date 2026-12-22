@@ -145,9 +145,10 @@ fn package_name(call: &str) -> Option<String> {
         None
     };
     quoted("name")
+        .filter(|s| !s.trim().is_empty())
         .or_else(|| {
             let url = quoted("url")?;
-            let last = url.trim_end_matches('/').rsplit('/').next()?;
+            let last = url.trim_end_matches('/').rsplit(['/', ':']).next()?;
             Some(last.strip_suffix(".git").unwrap_or(last).to_string())
         })
         .or_else(|| {
@@ -2238,5 +2239,16 @@ let package = Package(
             package_dependencies(manifest),
             ["ActualName", "UrlNamed", "BoundaryNamed"]
         );
+    }
+
+    #[test]
+    fn package_dependencies_handle_scp_ssh_urls_and_blank_name_fallback() {
+        let manifest = r#"let package = Package(
+    dependencies: [
+        .package(url: "git@internal.corp:swift-utils.git", from: "1.0.0"),
+        .package(name: "   ", url: "https://github.com/apple/swift-log.git", from: "1.5.0"),
+    ]
+)"#;
+        assert_eq!(package_dependencies(manifest), ["swift-utils", "swift-log"]);
     }
 }
