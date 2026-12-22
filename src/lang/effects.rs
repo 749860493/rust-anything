@@ -2162,11 +2162,11 @@ fn mutation(
     };
     for (_, f) in calls.iter().filter(|(l, _)| *l == lang) {
         let name = call_name(f);
+        // After its own `def heapify(xs)`, `heapify(xs)` is not the library's.
+        if lang == Lang::Python && find_all(lang, code, f).any(|at| after_def(&code[..at])) {
+            continue;
+        }
         for at in find_all(lang, code, f) {
-            // A project's own `def heapify(xs)` declares the name.
-            if lang == Lang::Python && after_def(&code[..at]) {
-                continue;
-            }
             // The match starts at the name; step over it and any spaces or tabs before the
             // parenthesis (`sort ($xs)`), then read the first argument (#1499).
             let Some(args) = call_args(&code[at + name.len()..]) else {
@@ -2181,12 +2181,24 @@ fn mutation(
                 };
                 name
             } else {
-                let arg = args.trim_start().trim_start_matches('&');
+                let mut arg = args.trim_start().trim_start_matches('&');
+                // `heapify((xs))` still passes the list itself.
+                let mut groups = 0;
+                while let Some(inner) = arg.strip_prefix('(').filter(|_| lang == Lang::Python) {
+                    groups += 1;
+                    arg = inner.trim_start();
+                }
                 let name = &arg[..arg.len() - arg.trim_start_matches(is_ident).len()];
                 // A Python slice is a copy and a call returns something else: only the
                 // parameter itself changes (`heapify(xs)`, not `heapify(xs[:])`).
-                if lang == Lang::Python && !arg[name.len()..].trim_start().starts_with([',', ')']) {
-                    continue;
+                if lang == Lang::Python {
+                    let mut tail = arg[name.len()..].trim_start();
+                    for _ in 0..groups {
+                        tail = tail.strip_prefix(')').unwrap_or("").trim_start();
+                    }
+                    if !tail.starts_with([',', ')']) {
+                        continue;
+                    }
                 }
                 name
             };
@@ -3660,6 +3672,8 @@ mod tests {
             "return heapq.heapreplace(xs, x)",
             "heapq.heapify(xs)",
             "heapq.heapify( xs )",
+            "heapq.heapify((xs))",
+            "heapq.heappush(( (xs) ), x)",
             "bisect.insort(xs, x)",
             "bisect.insort_left(xs, x)",
             "bisect.insort_right(\n        xs, x)",
@@ -3681,6 +3695,9 @@ mod tests {
             "return heapq.nsmallest(2, xs)",
             "return heapq.merge(xs, x)",
             "heapq.heapify(xs[:])",
+            "heapq.heapify((xs[:]))",
+            "heapq.heapify((xs, x))",
+            "def heapify(ys):\n        return sorted(ys)\n    return heapify(xs)",
             "random.shuffle(xs.copy())",
             "heapq.heappush(heap, xs)",
             "self.heappush(xs, x)",
