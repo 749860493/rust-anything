@@ -563,6 +563,7 @@ const READ_BY_NAME: &[(&str, &str)] = &[
     ("typing", "overload"),
     ("typing_extensions", "overload"),
     ("typing_extensions", "deprecated"),
+    ("warnings", "deprecated"),
 ];
 
 /// Attributes that read the running process however they are used, not only when called: the
@@ -4798,7 +4799,12 @@ fn overload_stubs(root: Node, source: &str) -> HashSet<usize> {
                 roots.contains(text(name, source))
                     || source[item.start_byte()..body.start_byte()].contains(":=")
             }
-            _ => roots.iter().any(|name| text(*item, source).contains(name)),
+            // `from typing import *` binds names it does not write.
+            _ => {
+                let statement = text(*item, source);
+                (statement.contains("import") && statement.contains('*'))
+                    || roots.iter().any(|name| statement.contains(name))
+            }
         };
         if rebinds {
             bindings = None;
@@ -6038,6 +6044,12 @@ mod tests {
         ] {
             assert_eq!(count(&between(statement)), 2, "{statement}");
         }
+        // A wildcard import binds `overload` after an earlier function has read the bindings.
+        let late = "from abc import abstractmethod as overload\n@overload\ndef g(x: int) -> int: ...\n\
+                    from typing import *\nfrom warnings import *\n\
+                    @overload\n@deprecated(\"use str\")\ndef f(x: int) -> int: ...\n\
+                    def f(x):\n    return x\n";
+        assert_eq!(count(late), 1);
         for module in ["typing", "typing_extensions"] {
             assert_eq!(
                 count(&stubs(&format!("from {module} import *"), "overload")),
