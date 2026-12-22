@@ -1885,6 +1885,9 @@ fn collect_function_definitions<'t>(
 const CONDITIONAL: &str =
     "defined inside an `#if`/`#ifdef` block: it may not be compiled into the recorded library";
 
+const NOT_ASCII: &str =
+    "its name is not ASCII, and a Rust shared library cannot export such a symbol";
+
 /// The return type of the function `function` declares inside `declarator`, whose wrappers say
 /// what it returns, and why a pointer to a function or an array cannot cross.
 fn returned(declarator: Node, function: Node, base: &str) -> (String, Option<String>) {
@@ -1934,6 +1937,9 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
             continue;
         }
         let (ret, mut blocker) = returned(declarator, function, &base);
+        if !name.is_ascii() {
+            blocker = Some(NOT_ASCII.to_string());
+        }
         let mut declared_params = Vec::new();
         if let Some(list) = function.child_by_field_name("parameters") {
             for (i, p) in named_children(list).into_iter().enumerate() {
@@ -2303,6 +2309,17 @@ mod tests {
         // `uintptr_t` is a pointer-sized unsigned integer.
         assert_eq!(scalar("uintptr_t").map(|t| t.1), Some("usize"));
         assert_eq!(scalar("uintptr_t").map(|t| t.0), Some("int"));
+    }
+
+    #[test]
+    fn a_function_whose_name_is_not_ascii_stays_in_c() {
+        let all = exports(
+            "m.c",
+            "int \u{e9}(int x) { return x; }\nint plain(int \u{f1}) { return \u{f1}; }\n",
+        );
+        assert_eq!(all[0].blocker.as_deref(), Some(NOT_ASCII));
+        assert_eq!(all[1].name, "plain");
+        assert_eq!(all[1].blocker, None);
     }
 
     #[test]
