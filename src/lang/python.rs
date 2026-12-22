@@ -4834,6 +4834,58 @@ fn yields_in_own_scope(body: Node) -> bool {
     false
 }
 
+/// The names a function's annotations give to a collection an operator changes in place. A
+/// `Sequence` or `Iterable` maps to the same type here but may be a tuple, which `+=` replaces.
+fn names_a_mutable_collection(name: &str, function: Node, source: &str) -> bool {
+    let Some(parameters) = function.child_by_field_name("parameters") else {
+        return false;
+    };
+    named_children(parameters).into_iter().any(|p| {
+        let named = p
+            .child_by_field_name("name")
+            .or_else(|| named_children(p).into_iter().next())
+            .is_some_and(|n| text(n, source) == name);
+        named
+            && p.child_by_field_name("type").is_some_and(|hint| {
+                text(hint, source)
+                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .find(|word| {
+                        !matches!(
+                            *word,
+                            "" | "typing" | "t" | "collections" | "abc" | "Optional" | "None"
+                        )
+                    })
+                    .is_some_and(|word| {
+                        matches!(
+                            word,
+                            "list"
+                                | "List"
+                                | "MutableSequence"
+                                | "dict"
+                                | "Dict"
+                                | "set"
+                                | "Set"
+                                | "MutableSet"
+                        )
+                    })
+            })
+    })
+}
+
+/// Whether an assignment target gives `name` a new value: `xs`, or `xs` in `xs, ys` and
+/// `[xs, *ys]`. `xs[0]` and `xs.y` change the object and keep the name.
+fn target_binds(target: Node, name: &str, source: &str) -> bool {
+    let mut pending = vec![target];
+    while let Some(node) = pending.pop() {
+        match node.kind() {
+            "identifier" if text(node, source) == name => return true,
+            "subscript" | "attribute" => {}
+            _ => pending.extend(named_children(node)),
+        }
+    }
+    false
+}
+
 /// Whether `body` changes the parameter in place with an operator: `xs += [1]` extends the
 /// caller's list and `seen |= other` updates its set or dict, where `n += 1` on a number only
 /// rebinds the name. A parameter the body assigns is left out: the name may hold a copy by then
@@ -4873,7 +4925,13 @@ fn changed_by_operator(param: &Param, body: Node, source: &str) -> bool {
                     .child_by_field_name("operator")
                     .is_some_and(|op| operators.contains(&text(op, source)));
             }
-            "assignment" | "for_statement" => assigned |= is_param("left"),
+            "assignment" | "for_statement" => {
+                assigned |= node
+                    .child_by_field_name("left")
+                    .is_some_and(|target| target_binds(target, &param.name, source));
+            }
+            // `with ... as xs` and `except ... as xs`.
+            "as_pattern_target" => assigned |= target_binds(node, &param.name, source),
             "named_expression" => assigned |= is_param("name"),
             _ => {}
         }
@@ -4979,7 +5037,10 @@ fn function(
             crate::ts::exports::observed_effects(super::Lang::Python, &params, text(node, source));
         if let Some(body) = body {
             for p in &params {
-                if !mutates.contains(&p.name) && changed_by_operator(p, body, source) {
+                if !mutates.contains(&p.name)
+                    && names_a_mutable_collection(&p.name, node, source)
+                    && changed_by_operator(p, body, source)
+                {
                     mutates.push(p.name.clone());
                 }
             }
@@ -11040,6 +11101,9 @@ def nested_shadow() -> str:
             ("xs: dict[str, int]", "xs |= {'a': 1}"),
             ("xs: set[int]", "xs -= {1}"),
             ("xs: list[int], n: int", "n += 1\n    xs += [n]"),
+            ("xs: typing.Optional[typing.List[int]] = None", "xs += [1]"),
+            ("xs: 'list[int]'", "xs += [1]"),
+            ("xs: list[int]", "ys = xs[0]\n    xs += [ys]"),
         ] {
             assert_eq!(mutates(signature, body), ["xs"], "{signature}: {body}");
         }
@@ -11051,6 +11115,20 @@ def nested_shadow() -> str:
             ("xs", "xs += 1"),
             ("xs: list[int]", "xs = list(xs)\n    xs += [1]"),
             ("xs: list[int]", "ys = [0]\n    ys += xs"),
+            // A tuple is a `Sequence` too, and `+=` gives the name a new one.
+            ("xs: Sequence[int]", "xs += (1,)"),
+            ("xs: Iterable[int]", "xs += (1,)"),
+            (
+                "xs: list[int], ys: int",
+                "xs, ys = list(xs), 1\n    xs += [1]",
+            ),
+            ("xs: list[int]", "[xs, *ys] = [[1], 2]\n    xs += [1]"),
+            (
+                "xs: list[int]",
+                "for i, xs in [(1, [2])]:\n        xs += [1]",
+            ),
+            ("xs: list[int]", "with g() as xs:\n        xs += [1]"),
+            ("xs: list[int]", "if (xs := [2]):\n        xs += [1]"),
             ("xs: list[int]", "def g(xs):\n        xs += [1]"),
         ] {
             assert!(mutates(signature, body).is_empty(), "{signature}: {body}");
