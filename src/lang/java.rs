@@ -88,10 +88,9 @@ fn parse_pom(text: &str) -> (Option<String>, Vec<String>, Vec<String>) {
             if name == "dependency" && is_project_dep(&stack) {
                 if !group.is_empty() && !artifact.is_empty() {
                     let dep = format!("{group}:{artifact}");
-                    if scope == "test" {
-                        dev.push(dep);
-                    } else {
-                        deps.push(dep);
+                    let target = if scope == "test" { &mut dev } else { &mut deps };
+                    if !target.contains(&dep) {
+                        target.push(dep);
                     }
                 }
                 group.clear();
@@ -183,10 +182,13 @@ pub(crate) fn dependencies(text: &str) -> (Vec<String>, Vec<String>) {
             };
             format!("{g}:{a}")
         };
-        if kind.starts_with("test") || kind.starts_with("androidTest") {
-            dev.push(name);
+        let target = if kind.starts_with("test") || kind.starts_with("androidTest") {
+            &mut dev
         } else {
-            deps.push(name);
+            &mut deps
+        };
+        if !target.contains(&name) {
+            target.push(name);
         }
     }
     (deps, dev)
@@ -3402,5 +3404,28 @@ class Reader { static String home() { return getenv("HOME"); } }"#;
             resolve("a.b.*", &index, &ws, &dirs),
             crate::lang::Resolution::File(0)
         ));
+    }
+
+    #[test]
+    fn single_pom_and_gradle_manifests_deduplicate_repeated_deps() {
+        let pom = "<project><artifactId>demo</artifactId><dependencies>\
+            <dependency><groupId>com.google.guava</groupId><artifactId>guava</artifactId></dependency>\
+            <dependency><groupId>com.google.guava</groupId><artifactId>guava</artifactId><classifier>sources</classifier></dependency>\
+            <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><scope>test</scope></dependency>\
+            <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><scope>test</scope></dependency>\
+            </dependencies></project>";
+        let (_, pom_deps, pom_dev) = parse_pom(pom);
+        assert_eq!(pom_deps, vec!["com.google.guava:guava"]);
+        assert_eq!(pom_dev, vec!["org.junit.jupiter:junit-jupiter"]);
+
+        let gradle = "dependencies {\n\
+            compileOnly 'org.slf4j:slf4j-api:2.0.12'\n\
+            runtimeOnly 'org.slf4j:slf4j-api:2.0.12'\n\
+            testCompileOnly 'org.junit.jupiter:junit-jupiter:5.10.2'\n\
+            testRuntimeOnly 'org.junit.jupiter:junit-jupiter:5.10.2'\n\
+        }\n";
+        let (gradle_deps, gradle_dev) = dependencies(gradle);
+        assert_eq!(gradle_deps, vec!["org.slf4j:slf4j-api"]);
+        assert_eq!(gradle_dev, vec!["org.junit.jupiter:junit-jupiter"]);
     }
 }
