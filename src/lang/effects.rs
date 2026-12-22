@@ -2425,7 +2425,12 @@ fn php_returns_text(args: &str) -> bool {
             Some(value.trim_start())
         })
         .or_else(|| written.get(1).copied())
-        .is_some_and(|value| value.eq_ignore_ascii_case("true"))
+        .is_some_and(|mut value| {
+            while let Some(inner) = value.strip_prefix('(').and_then(|v| v.strip_suffix(')')) {
+                value = inner.trim();
+            }
+            value.eq_ignore_ascii_case("true")
+        })
 }
 
 /// Why an export with these parameters and this body cannot be checked by its return value:
@@ -6893,6 +6898,7 @@ end
         for code in [
             "function f($a) { return print_r($a, true); }",
             "function f($a) { return var_export([$a, 1], TRUE); }",
+            "function f($a) { return var_export($a, ((true))); }",
             "function f($a) { return var_export($a, return: true); }",
             "function f($a) { return var_export(return: true, value: $a); }",
             "function f($a) { return print_r (\n    $a,\n    true,\n  ); }",
