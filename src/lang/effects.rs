@@ -2391,36 +2391,41 @@ fn writes_elsewhere(lang: Lang, call: &str) -> bool {
 fn returns_text(lang: Lang, call: &str) -> bool {
     lang == Lang::Php
         && ["print_r", "var_export"].iter().any(|name| {
-            call.strip_prefix(name)
-                .and_then(call_args)
+            call.get(..name.len())
+                .filter(|called| called.eq_ignore_ascii_case(name))
+                .and_then(|_| call_args(&call[name.len()..]))
                 .and_then(|args| args.strip_suffix(')'))
                 .is_some_and(php_returns_text)
         })
 }
 
-/// Whether the second argument of `print_r` or `var_export`, in place or as `return:`, is the
-/// literal `true`. Any other expression may be false at run time, so the call still prints.
+/// Whether the second argument of `print_r` or `var_export`, or the one named `return:` wherever
+/// it is written, is the literal `true`. Any other expression may be false at run time, so the
+/// call still prints.
 fn php_returns_text(args: &str) -> bool {
     let mut depth = 0usize;
-    let mut starts = vec![0];
+    let mut start = 0;
+    let mut written = Vec::new();
     for (i, c) in args.char_indices() {
         match c {
             '(' | '[' | '{' => depth += 1,
             ')' | ']' | '}' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => starts.push(i + 1),
+            ',' if depth == 0 => {
+                written.push(args[start..i].trim());
+                start = i + 1;
+            }
             _ => {}
         }
     }
-    let Some(&second) = starts.get(1) else {
-        return false;
-    };
-    let end = starts.get(2).map_or(args.len(), |next| next - 1);
-    let value = args[second..end].trim();
-    let value = value
-        .strip_prefix("return")
-        .and_then(|v| v.trim_start().strip_prefix(':'))
-        .map_or(value, str::trim_start);
-    value.eq_ignore_ascii_case("true")
+    written.push(args[start..].trim());
+    written
+        .iter()
+        .find_map(|arg| {
+            let value = arg.strip_prefix("return")?.trim_start().strip_prefix(':')?;
+            Some(value.trim_start())
+        })
+        .or_else(|| written.get(1).copied())
+        .is_some_and(|value| value.eq_ignore_ascii_case("true"))
 }
 
 /// Why an export with these parameters and this body cannot be checked by its return value:
@@ -6871,6 +6876,7 @@ end
             "function f($a) { var_export($a); return 2; }",
             "function f($a) { var_export([$a, true]); return 2; }",
             "function f($a) { var_export($a, false); return 2; }",
+            "function f($a) { var_export(return: false, value: $a); return 2; }",
             "function f($a, $r) { return print_r($a, $r); }",
             "function f($a) { print_r($a, !true); return 2; }",
             "function f($a) { $s = print_r($a, true); print_r($s); return 2; }",
@@ -6888,6 +6894,7 @@ end
             "function f($a) { return print_r($a, true); }",
             "function f($a) { return var_export([$a, 1], TRUE); }",
             "function f($a) { return var_export($a, return: true); }",
+            "function f($a) { return var_export(return: true, value: $a); }",
             "function f($a) { return print_r (\n    $a,\n    true,\n  ); }",
         ] {
             assert!(!observed(Lang::Php, &[], code).prints, "{code}");
