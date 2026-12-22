@@ -1686,19 +1686,24 @@ fn after_def(before: &str) -> bool {
 const PHP_PRINT_WORDS: &[&str] = &["echo", "print"];
 
 /// Whether the PHP word between `before` and `rest` prints, rather than being part of a longer
-/// name (`echoes`), a named argument (`f(print: true)`), or the name of a method or constant
+/// name (`echoes`, the namespaced `echo\strlen`), a named argument (`f(print: true)`), or the name of a method or constant
 /// (`function print($x)`, `const PRINT = 1`).
 fn php_print_word(before: &str, rest: &str) -> bool {
-    if rest.starts_with(|c| is_ident(c) && c != '$') || rest.trim_start().starts_with([':', '=']) {
+    let namespaced = rest
+        .strip_prefix('\\')
+        .is_some_and(|r| r.starts_with(|c| is_ident(c) && c != '$'));
+    if namespaced
+        || rest.starts_with(|c| is_ident(c) && c != '$')
+        || rest.trim_start().starts_with([':', '='])
+    {
         return false;
     }
     let head = before.trim_end().trim_end_matches('&').trim_end();
-    !["function", "const"].iter().any(|keyword| {
-        head.len() < before.len()
-            && head
-                .strip_suffix(keyword)
-                .is_some_and(|h| !h.ends_with(is_ident))
-    })
+    let keyword = &head[head.trim_end_matches(is_ident).len()..];
+    head.len() == before.len()
+        || !["function", "const"]
+            .iter()
+            .any(|k| keyword.eq_ignore_ascii_case(k))
 }
 
 /// Ruby calls that are often written without parentheses (`rand 1..6`, `rand < 0.5`), so the
@@ -3863,7 +3868,7 @@ mod tests {
             "function f($a) { echo'x'; }",
             "function f($a) { echo$a; }",
             "function f($a) { echo\n    $a; }",
-            "function f($a) { echo\\strlen($a); }",
+            "function f($a) { echo \\strlen($a); }",
             "function f($a) { print($a); }",
             "function f($a) { print\"$a\"; }",
             "function f($a) { $a and print$a; }",
@@ -3880,6 +3885,8 @@ mod tests {
             "function f($a) { return 'echo ' . \"print $a\"; }",
             "public static function print($a) { return $a; }",
             "public static function &echo($a) { return $a; }",
+            "public static FUNCTION echo($a) { return $a; }",
+            "function f($a) { return echo\\strlen($a); }",
             "function f($a) { return new class { const PRINT = 1; const echo = 2; }; }",
         ] {
             assert!(!observed(Lang::Php, &[], code).prints, "{code}");
