@@ -1692,8 +1692,10 @@ fn php_print_word(before: &str, rest: &str) -> bool {
     let namespaced = rest
         .strip_prefix('\\')
         .is_some_and(|r| r.starts_with(|c| is_ident(c) && c != '$'));
+    // PHP takes any character past ASCII as part of a name, and `\echo` is a constant.
     if namespaced
-        || rest.starts_with(|c| is_ident(c) && c != '$')
+        || before.ends_with(|c: char| c == '\\' || !c.is_ascii())
+        || rest.starts_with(|c: char| (is_ident(c) && c != '$') || !c.is_ascii())
         || rest.trim_start().starts_with([':', '='])
     {
         return false;
@@ -1701,9 +1703,12 @@ fn php_print_word(before: &str, rest: &str) -> bool {
     let head = before.trim_end().trim_end_matches('&').trim_end();
     let owner = head.trim_end_matches(is_ident);
     let keyword = &head[owner.len()..];
-    // `C::FUNCTION & print($x)` reads a constant with that name, it declares nothing.
+    // `C::FUNCTION & print($x)` reads a constant with that name, it declares nothing. So does
+    // `\FUNCTION & print($x)`, and `$a->function & print($x)` reads a property.
     head.len() == before.len()
-        || owner.trim_end().ends_with("::")
+        || ["::", "->", "\\"]
+            .iter()
+            .any(|m| owner.trim_end().ends_with(m))
         || !["function", "const"]
             .iter()
             .any(|k| keyword.eq_ignore_ascii_case(k))
@@ -3877,6 +3882,9 @@ mod tests {
             "function f($a) { print\"$a\"; }",
             "function f($a) { $a and print$a; }",
             "function f($a) { return C::FUNCTION & print($a); }",
+            "function f($a) { return \\FUNCTION & print($a); }",
+            "function f($a) { return $a->function & print($a); }",
+            "function f($a) { return $a?->const & print($a); }",
         ] {
             assert!(observed(Lang::Php, &[], code).prints, "{code}");
             assert!(reason(Lang::Php, &[], code).is_some(), "{code}");
@@ -3893,6 +3901,8 @@ mod tests {
             "public static function &echo($a) { return $a; }",
             "public static FUNCTION echo($a) { return $a; }",
             "function f($a) { return echo\\strlen($a); }",
+            "function f($a) { return \\echo + N\\print + $a; }",
+            "function f($a) { return echo\u{301}($a) . $\u{301}echo; }",
             "function f($a) { return new class { const PRINT = 1; const echo = 2; }; }",
         ] {
             assert!(!observed(Lang::Php, &[], code).prints, "{code}");
