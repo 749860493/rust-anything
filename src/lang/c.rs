@@ -465,7 +465,8 @@ fn declared(node: Node, base: &str, source: &str) -> (String, Option<String>) {
 }
 
 /// Whether an abstract function declarator is `(n)`: one bare name. `int (n)` declares an `n`, and
-/// the grammar cannot tell it from a function that takes an `n`.
+/// the grammar cannot tell it from a function that takes an `n`. It is one when `n` is a typedef
+/// of this file or of the project.
 fn names_one_word(decl: Node, source: &str) -> bool {
     let params: Vec<Node> = decl
         .child_by_field_name("parameters")
@@ -481,9 +482,16 @@ fn names_one_word(decl: Node, source: &str) -> bool {
     // `(__attribute__((unused)) n)` and `(n [[maybe_unused]])` still name one word.
     parts.retain(|p| {
         !matches!(p.kind(), "attribute_specifier" | "attribute_declaration")
-            || !keeps_type(text(*p, source))
+            || !keeps_type(&syntax::text_without_comments(*p, source))
     });
-    parts.len() == 1 && parts[0].kind() == "type_identifier"
+    let [word] = parts.as_slice() else {
+        return false;
+    };
+    let name = text(*word, source);
+    word.kind() == "type_identifier"
+        && !TYPEDEFS.with(|t| t.borrow().contains_key(name))
+        && !STRUCTS.with(|s| s.borrow().contains_key(name))
+        && !typedef_before(decl, name, source)
 }
 
 /// Whether no attribute in `__attribute__((unused))` or `[[gnu::unused]]` can change the type it
@@ -662,6 +670,39 @@ fn collect_typedefs_in(root: Node, source: &str, out: &mut HashMap<String, Strin
             }
         }
     });
+}
+
+/// Whether a file-scope `typedef` written before `at` declares `name`.
+fn typedef_before(at: Node, name: &str, source: &str) -> bool {
+    let root = std::iter::successors(Some(at), |n| n.parent())
+        .last()
+        .unwrap_or(at);
+    let mut found = false;
+    syntax::walk(root, |node| {
+        if found || node.kind() != "type_definition" || node.end_byte() > at.start_byte() {
+            return;
+        }
+        let mut outer = std::iter::successors(node.parent(), |n| n.parent());
+        if outer.any(|n| n.kind() == "function_definition") {
+            return;
+        }
+        let mut cursor = node.walk();
+        found = node
+            .children_by_field_name("declarator", &mut cursor)
+            .any(|decl| {
+                // `typedef int (*Callback)(int);` wraps the name.
+                std::iter::successors(Some(decl), |n| {
+                    n.child_by_field_name("declarator").or_else(|| {
+                        named_children(*n)
+                            .into_iter()
+                            .rfind(|c| c.kind() != "comment")
+                    })
+                })
+                .find(|n| n.kind() == "type_identifier")
+                .is_some_and(|n| text(n, source) == name)
+            });
+    });
+    found
 }
 
 /// The fields of a struct definition as written, when each is a plain named field (no
@@ -2518,9 +2559,10 @@ mod tests {
              int short_form(int (__attribute((unused)) n)) { return 0; }\n\
              int two(int (__attribute__(( unused, __deprecated__ )) n)) { return 0; }\n\
              int c23(int (n [[maybe_unused]])) { return 0; }\n\
-             int scoped(int (n [[gnu::unused]])) { return 0; }\n",
+             int scoped(int (n [[gnu::unused]])) { return 0; }\n\
+             int noted(int (__attribute__((unused /* not read */)) n)) { return 0; }\n",
         );
-        assert_eq!(found.len(), 5);
+        assert_eq!(found.len(), 6);
         for f in &found {
             assert_eq!(f.blocker, None, "{}", f.name);
             assert_eq!(
@@ -2539,9 +2581,13 @@ mod tests {
              int two(int (int a, int b)) { return 0; }\n\
              int wide(int (__attribute__((vector_size(16))) n)) { return 0; }\n\
              int mixed(int (__attribute__((unused, vector_size(16))) n)) { return 0; }\n\
-             int (accept(int (void))) { return 0; }\n",
+             int (accept(int (void))) { return 0; }\n\
+             typedef int Word;\n\
+             int (typed(int (Word))) { return 0; }\n\
+             typedef int (*Callback)(int);\n\
+             int nested(int (Callback)) { return 0; }\n",
         );
-        assert_eq!(found.len(), 7);
+        assert_eq!(found.len(), 9);
         for f in &found {
             assert_eq!(
                 f.blocker.as_deref(),
@@ -2550,6 +2596,14 @@ mod tests {
                 f.name
             );
         }
+        // A typedef that comes later, or inside a function, does not name the type here.
+        let found = exports(
+            "late.c",
+            "int first(int (Word)) { typedef int Local; return 0; }\n\
+             typedef int Word;\n\
+             int second(int (Local)) { return 0; }\n",
+        );
+        assert!(found.iter().all(|f| f.blocker.is_none()));
         assert!(defines_main("int (main)(void) { return 0; }\n"));
         let found = exports(
             "a.c",
