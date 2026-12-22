@@ -2120,6 +2120,24 @@ fn mutation(
         (Lang::Kotlin, "Arrays.parallelSetAll("),
         (Lang::Kotlin, "Arrays.parallelPrefix("),
         (Lang::Kotlin, "Collections.rotate("),
+        (Lang::Python, "heapq.heappush("),
+        (Lang::Python, "heapq.heappop("),
+        (Lang::Python, "heapq.heappushpop("),
+        (Lang::Python, "heapq.heapreplace("),
+        (Lang::Python, "heapq.heapify("),
+        (Lang::Python, "bisect.insort("),
+        (Lang::Python, "bisect.insort_left("),
+        (Lang::Python, "bisect.insort_right("),
+        (Lang::Python, "random.shuffle("),
+        // `from heapq import heappush`, as these are often imported.
+        (Lang::Python, "heappush("),
+        (Lang::Python, "heappop("),
+        (Lang::Python, "heappushpop("),
+        (Lang::Python, "heapreplace("),
+        (Lang::Python, "heapify("),
+        (Lang::Python, "insort("),
+        (Lang::Python, "insort_left("),
+        (Lang::Python, "insort_right("),
         (Lang::Php, "array_push("),
         (Lang::Php, "array_pop("),
         (Lang::Php, "array_shift("),
@@ -2160,7 +2178,13 @@ fn mutation(
                 name
             } else {
                 let arg = args.trim_start().trim_start_matches('&');
-                &arg[..arg.len() - arg.trim_start_matches(is_ident).len()]
+                let name = &arg[..arg.len() - arg.trim_start_matches(is_ident).len()];
+                // A Python slice is a copy and a call returns something else: only the
+                // parameter itself changes (`heapify(xs)`, not `heapify(xs[:])`).
+                if lang == Lang::Python && !arg[name.len()..].trim_start().starts_with([',', ')']) {
+                    continue;
+                }
+                name
             };
             if let Some(p) = params.iter().find(|p| {
                 !p.is_empty()
@@ -3621,6 +3645,50 @@ mod tests {
         assert!(
             function_reason(Lang::Ts, &[], "function f() { return process.env.HOME }").is_some()
         );
+    }
+
+    #[test]
+    fn python_library_calls_that_change_a_list_are_seen() {
+        for call in [
+            "heapq.heappush(xs, x)",
+            "return heapq.heappop(xs)",
+            "return heapq.heappushpop(xs, x)",
+            "return heapq.heapreplace(xs, x)",
+            "heapq.heapify(xs)",
+            "heapq.heapify( xs )",
+            "bisect.insort(xs, x)",
+            "bisect.insort_left(xs, x)",
+            "bisect.insort_right(\n        xs, x)",
+            "random.shuffle(xs)",
+            "heappush(xs, x)",
+            "insort(xs, x, key=len)",
+        ] {
+            let code = format!("def f(xs, x):\n    {call}");
+            assert_eq!(
+                observed(Lang::Python, &["xs", "x"], &code).mutates,
+                ["xs"],
+                "{code}"
+            );
+        }
+        for call in [
+            "return bisect.bisect_left(xs, x)",
+            "return heapq.nsmallest(2, xs)",
+            "return heapq.merge(xs, x)",
+            "heapq.heapify(xs[:])",
+            "random.shuffle(xs.copy())",
+            "heapq.heappush(heap, xs)",
+            "self.heappush(xs, x)",
+            "my_heappush(xs, x)",
+            "'heapq.heapify(xs)'",
+        ] {
+            let code = format!("def f(xs, x):\n    {call}");
+            assert!(
+                observed(Lang::Python, &["xs", "x"], &code)
+                    .mutates
+                    .is_empty(),
+                "{code}"
+            );
+        }
     }
 
     #[test]
