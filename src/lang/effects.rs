@@ -1566,8 +1566,9 @@ fn find_all_in_prefix<'a>(
     let powershell_variable = lang == Lang::Powershell && whole && needle.starts_with('$');
     let powershell_cmdlet =
         lang == Lang::Powershell && ends_ident && !needle.starts_with('$') && needle.contains('-');
-    occurrences(lang, hay, search)
-        .take_while(move |&i| i + search.len() <= prefix_len)
+    Some(&hay[..prefix_len])
+        .into_iter()
+        .flat_map(move |prefix| occurrences(lang, prefix, search))
         .filter(move |&i| {
             if lang == Lang::Java && needle == "GregorianCalendar()" {
                 let prefix = hay[..i].strip_suffix("java.util.").unwrap_or(&hay[..i]);
