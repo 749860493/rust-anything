@@ -2163,6 +2163,10 @@ fn mutation(
     for (_, f) in calls.iter().filter(|(l, _)| *l == lang) {
         let name = call_name(f);
         for at in find_all(lang, code, f) {
+            // A project's own `def heapify(xs)` declares the name.
+            if lang == Lang::Python && after_def(&code[..at]) {
+                continue;
+            }
             // The match starts at the name; step over it and any spaces or tabs before the
             // parenthesis (`sort ($xs)`), then read the first argument (#1499).
             let Some(args) = call_args(&code[at + name.len()..]) else {
@@ -3670,6 +3674,8 @@ mod tests {
                 "{code}"
             );
         }
+        let own = "def heapify(xs):\n    return sorted(xs)";
+        assert!(observed(Lang::Python, &["xs"], own).mutates.is_empty());
         for call in [
             "return bisect.bisect_left(xs, x)",
             "return heapq.nsmallest(2, xs)",
