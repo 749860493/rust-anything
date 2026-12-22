@@ -8229,10 +8229,7 @@ mod tests {
         }))
         .unwrap();
 
-        let files = crate::gate::with_local_go_imports(
-            &manifest,
-            vec![adapter.join("adapter.go")],
-        );
+        let files = crate::gate::with_local_go_imports(&manifest, vec![adapter.join("adapter.go")]);
         let real_repo = repo.canonicalize().unwrap_or_else(|_| repo.clone());
         let relative: Vec<String> = files
             .iter()
