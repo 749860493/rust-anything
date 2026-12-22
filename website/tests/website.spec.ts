@@ -626,6 +626,21 @@ test('without JavaScript the preview works and the copy action stays disabled', 
   }
 })
 
+test('a copy button waits for the script that handles its click', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await page.route(/\.js(\?|$)/, async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 1000))
+    await route.continue()
+  })
+  for (const route of ['/', '/pro/setup']) {
+    await page.goto(route, { waitUntil: 'commit' })
+    const button = route === '/' ? page.locator('.agent-head button') : page.getByRole('button', { name: /^Copy .*prompt$/ }).last()
+    await expect(button).toBeDisabled()
+    await button.click()
+    await expect(page.getByRole('button', { name: 'Copied', exact: true })).toBeVisible()
+  }
+})
+
 test('mobile prompt actions show the agent and confirm copying', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])
   await page.setViewportSize({ width: 320, height: 780 })
