@@ -491,7 +491,7 @@ fn names_one_word(decl: Node, source: &str) -> bool {
     word.kind() == "type_identifier"
         && !TYPEDEFS.with(|t| t.borrow().contains_key(name))
         && !STRUCTS.with(|s| s.borrow().contains_key(name))
-        && !typedef_before(decl, name, source)
+        && !typedef_before(decl, name, source, false)
 }
 
 /// Whether no attribute in `__attribute__((unused))` or `[[gnu::unused]]` can change the type it
@@ -672,17 +672,23 @@ fn collect_typedefs_in(root: Node, source: &str, out: &mut HashMap<String, Strin
     });
 }
 
-/// Whether a file-scope `typedef` written before `at` declares `name`.
-fn typedef_before(at: Node, name: &str, source: &str) -> bool {
+/// Whether a file-scope `typedef` written before `at` declares `name`. With `certain`, one that
+/// depends on a condition nobody evaluated does not count, unless `at` depends on it too.
+fn typedef_before(at: Node, name: &str, source: &str, certain: bool) -> bool {
     let root = std::iter::successors(Some(at), |n| n.parent())
         .last()
         .unwrap_or(at);
-    declares_type(root, at.start_byte(), name, source)
+    declares_type(root, at.start_byte(), name, source, certain)
 }
 
 /// Whether a `typedef` in `scope`, or in a block of it that is not `#if 0`, declares `name` before
 /// `end`.
-fn declares_type(scope: Node, end: usize, name: &str, source: &str) -> bool {
+fn declares_type(scope: Node, end: usize, name: &str, source: &str, certain: bool) -> bool {
+    let holds_end = |n: Node| n.start_byte() < end && end < n.end_byte();
+    let conditional = matches!(
+        scope.kind(),
+        "preproc_if" | "preproc_ifdef" | "preproc_elif" | "preproc_elifdef"
+    );
     let alternative = scope.child_by_field_name("alternative");
     let condition = scope.child_by_field_name("condition").map(|c| {
         text(c, source).trim_matches(|c: char| c.is_whitespace() || matches!(c, '(' | ')'))
@@ -693,7 +699,13 @@ fn declares_type(scope: Node, end: usize, name: &str, source: &str) -> bool {
         .filter(|n| {
             // `#if 0` leaves only its `#else`, and `#if 1` leaves it out.
             let other = alternative.is_some_and(|alt| alt.id() == n.id());
-            condition != Some(if other { "1" } else { "0" })
+            match condition {
+                Some("0") => other,
+                Some("1") => !other,
+                _ if !certain || !conditional => true,
+                _ if other => holds_end(*n),
+                _ => holds_end(scope) && !alternative.is_some_and(holds_end),
+            }
         })
         .any(|n| match n.kind() {
             "type_definition" if n.end_byte() <= end => {
@@ -707,7 +719,7 @@ fn declares_type(scope: Node, end: usize, name: &str, source: &str) -> bool {
             | "preproc_elif"
             | "preproc_elifdef"
             | "linkage_specification"
-            | "declaration_list" => declares_type(n, end, name, source),
+            | "declaration_list" => declares_type(n, end, name, source, certain),
             _ => false,
         })
 }
@@ -1650,7 +1662,9 @@ fn undeclared(param: Node, function: Node, source: &str) -> bool {
         used |=
             n.kind() == "identifier" && text(n, source) == text(*only, source) && !sized_type(n);
     });
-    only.kind() == "type_identifier" && used && !typedef_before(param, text(*only, source), source)
+    only.kind() == "type_identifier"
+        && used
+        && !typedef_before(param, text(*only, source), source, true)
 }
 
 /// Whether `n` is the `T` of `sizeof(T)` or `sizeof(T[2])`, which the grammar reads as a value even
@@ -2347,16 +2361,23 @@ mod tests {
         for (before, old) in [
             ("#if 0\ntypedef float a;\n#endif\n", true),
             ("#if (0)\ntypedef float a;\n#endif\n", true),
-            ("#if (A) || (0)\ntypedef float a;\n#endif\n", false),
+            ("#if (A) || (0)\ntypedef float a;\n#endif\n", true),
+            ("#if (/* off */ 0)\ntypedef float a;\n#endif\n", true),
             ("#if 1\nint x;\n#else\ntypedef float a;\n#endif\n", true),
             ("#if 0\nint x;\n#else\ntypedef float a;\n#endif\n", false),
             ("#if 1\ntypedef float a;\n#endif\n", false),
-            (
-                "#ifndef A_H\n#define A_H\ntypedef float a;\n#endif\n",
-                false,
-            ),
+            ("#ifndef A_H\n#define A_H\ntypedef float a;\n#endif\n", true),
+            // The function is under the same condition, or in the other branch of it.
+            ("#ifdef A\ntypedef float a;\n", false),
+            ("#ifdef A\ntypedef float a;\n#else\n", true),
+            ("#ifdef A\nint x;\n#else\ntypedef float a;\n", false),
         ] {
-            let found = exports("off.c", &format!("{before}int f(a) {{ return a; }}\n"));
+            let open = before.matches("#if").count() - before.matches("#endif").count();
+            let close = "#endif\n".repeat(open);
+            let found = exports(
+                "off.c",
+                &format!("{before}int f(a) {{ return a; }}\n{close}"),
+            );
             let blocked = found[0].blocker.as_deref() == Some(OLD_STYLE);
             assert_eq!(blocked, old, "{before}");
         }
