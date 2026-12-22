@@ -2318,19 +2318,25 @@ fn with_template_deps(cargo: &str, template: &str) -> Result<String> {
             .and_then(toml_edit::Item::as_array)
             .cloned();
         let features = doc["features"].or_insert(toml_edit::table());
+        let mut added = std::collections::HashSet::new();
         for (name, item) in want {
             if features.get(name).is_none() {
                 features[name] = item.clone();
+                added.insert(name);
             }
         }
         // A generated feature that defaults on is a compatibility contract, not merely a table
         // entry. Older bridges can already have defaults (notably `global-allocator`), so merge
-        // the template's defaults instead of leaving the newly gated exports disabled on refresh.
+        // newly introduced template features without overriding an explicit opt-out.
         if let Some(wanted) = wanted_default {
             let enabled = features["default"]
                 .as_array_mut()
                 .context("Cargo.toml [features].default is not a list")?;
-            for feature in wanted.iter().filter_map(toml_edit::Value::as_str) {
+            for feature in wanted
+                .iter()
+                .filter_map(toml_edit::Value::as_str)
+                .filter(|feature| added.contains(feature))
+            {
                 if !enabled.iter().any(|item| item.as_str() == Some(feature)) {
                     enabled.push(feature);
                 }
@@ -4368,6 +4374,12 @@ mod tests {
         .unwrap();
         let older = "[package]\nname = \"f-rs\"\n\n[features]\ndefault = [\"global-allocator\"]\nglobal-allocator = []\n\n[dependencies]\n";
         let template = crate::codegen_ffi::cargo_toml(&manifest);
+        let older_doc = older.parse::<toml_edit::DocumentMut>().unwrap();
+        assert!(
+            older_doc["features"]
+                .get(crate::codegen_ffi::BRIDGE_EXPORTS)
+                .is_none()
+        );
         let out = with_template_deps(older, &template).unwrap();
         let doc = out.parse::<toml_edit::DocumentMut>().unwrap();
         let defaults: Vec<_> = doc["features"]["default"]
@@ -4380,6 +4392,26 @@ mod tests {
             defaults,
             ["global-allocator", crate::codegen_ffi::BRIDGE_EXPORTS]
         );
+        assert_eq!(with_template_deps(&out, &template).unwrap(), out);
+    }
+
+    #[test]
+    fn refresh_preserves_an_explicit_default_feature_opt_out() {
+        let manifest: Manifest = serde_json::from_str(
+            r#"{"schema":"rust-anything/bridge@1","root":".","unit":"f.go","language":"go","kind":"ffi","crate_name":"f-rs","exports":[]}"#,
+        )
+        .unwrap();
+        let opted_out = "[package]\nname = \"f-rs\"\n\n[features]\ndefault = [\"global-allocator\"]\nglobal-allocator = []\nbridge-exports = []\n\n[dependencies]\n";
+        let template = crate::codegen_ffi::cargo_toml(&manifest);
+        let out = with_template_deps(opted_out, &template).unwrap();
+        let doc = out.parse::<toml_edit::DocumentMut>().unwrap();
+        let defaults: Vec<_> = doc["features"]["default"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(toml_edit::Value::as_str)
+            .collect();
+        assert_eq!(defaults, ["global-allocator"]);
         assert_eq!(with_template_deps(&out, &template).unwrap(), out);
     }
 

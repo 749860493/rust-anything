@@ -1183,7 +1183,7 @@ pub fn typed_rs(m: &Manifest, api: &crate::codegen::PortApi) -> String {
     let mut out = String::from(
         r#"
 /// The port's result, or its error message; a panic becomes an error.
-#[allow(dead_code)]
+#[cfg_attr(not(feature = "bridge-exports"), allow(dead_code))]
 fn run<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|panic| {
         let text = panic
@@ -1200,7 +1200,7 @@ fn run<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
 /// # Safety
 ///
 /// `ptr` points at `len` readable bytes, or `len` is 0.
-#[allow(dead_code)]
+#[cfg_attr(not(feature = "bridge-exports"), allow(dead_code))]
 // SAFETY: unsafe to call; callers uphold the contract above.
 unsafe fn go_str(ptr: *const u8, len: usize) -> String {
     if len == 0 {
@@ -1215,7 +1215,7 @@ unsafe fn go_str(ptr: *const u8, len: usize) -> String {
 /// # Safety
 ///
 /// `err` is a valid pointer to write to.
-#[allow(dead_code)]
+#[cfg_attr(not(feature = "bridge-exports"), allow(dead_code))]
 // SAFETY: unsafe to call; callers uphold the contract above.
 unsafe fn fail(err: *mut *mut c_char, message: String) -> i32 {
     let message = CString::new(message.replace('\0', " ")).unwrap_or_default();
@@ -1229,7 +1229,7 @@ unsafe fn fail(err: *mut *mut c_char, message: String) -> i32 {
 /// # Safety
 ///
 /// `out` has `out_cap` writable bytes; `out_len` and `held` are valid to write.
-#[allow(dead_code)]
+#[cfg_attr(not(feature = "bridge-exports"), allow(dead_code))]
 // SAFETY: unsafe to call; callers uphold the contract above.
 unsafe fn give(bytes: Vec<u8>, out: *mut u8, out_cap: usize, out_len: *mut usize, held: *mut *mut std::ffi::c_void) -> i32 {
     // SAFETY: valid pointers (see above).
@@ -1250,6 +1250,7 @@ unsafe fn give(bytes: Vec<u8>, out: *mut u8, out_cap: usize, out_len: *mut usize
 ///
 /// `held` is what that call wrote, taken once; `out` has room for the bytes.
 // SAFETY: exported unmangled under a name only rust-anything defines.
+#[cfg_attr(not(feature = "bridge-exports"), allow(dead_code))]
 #[cfg(feature = "bridge-exports")]
 #[unsafe(no_mangle)]
 // SAFETY: callers uphold the contract under `# Safety`.
@@ -1310,7 +1311,7 @@ pub unsafe extern "C" fn rust_anything_take(held: *mut std::ffi::c_void, out: *m
         let _ = writeln!(
             out,
             "\n/// `{proto}`: a typed call.\n///\n/// # Safety\n///\n/// Called by the generated Go wrapper with valid pointers.\n\
-             // SAFETY: exported unmangled under a name only rust-anything defines.\n#[cfg(feature = \"bridge-exports\")]\n#[unsafe(no_mangle)]\n\
+             // SAFETY: exported unmangled under a name only rust-anything defines.\n#[cfg_attr(not(feature = \"bridge-exports\"), allow(dead_code))]\n#[cfg(feature = \"bridge-exports\")]\n#[unsafe(no_mangle)]\n\
              // SAFETY: callers uphold the contract under `# Safety`.\n\
              pub unsafe extern \"C\" fn rust_anything_t_{name}({params}) -> i32 {{\n{convert}    \
              match {run_call} {{\n        Ok(value) => {ok}\n        \
@@ -1729,9 +1730,13 @@ fn wire_rs_fn(
             format!("        let out = &{call};\n        {w}\n")
         }
     };
+    let statics = statics.replace(
+        "static ",
+        "#[cfg_attr(not(feature = \"bridge-exports\"), allow(dead_code))]\nstatic ",
+    );
     Some(format!(
         "\n{statics}\n/// `{proto}`: binary wire.\n///\n/// # Safety\n///\n/// Called by the generated Go wrapper with valid pointers.\n\
-         // SAFETY: exported unmangled under a name only rust-anything defines.\n#[cfg(feature = \"bridge-exports\")]\n#[unsafe(no_mangle)]\n\
+         // SAFETY: exported unmangled under a name only rust-anything defines.\n#[cfg_attr(not(feature = \"bridge-exports\"), allow(dead_code))]\n#[cfg(feature = \"bridge-exports\")]\n#[unsafe(no_mangle)]\n\
          // SAFETY: callers uphold the contract under `# Safety`.\n\
          pub unsafe extern \"C\" fn rust_anything_w_{name}(in_ptr: *const u8, in_len: usize, out: *mut u8, out_cap: usize, out_len: *mut usize, held: *mut *mut std::ffi::c_void, err: *mut *mut c_char) -> i32 {{\n    \
          let input: &[u8] = if in_len == 0 {{\n        &[]\n    }} else {{\n        \
@@ -3231,17 +3236,20 @@ func Json(raw uint64) uint64 { return raw }"#,
         let wire = wire_rs(&manifest, &api);
         assert!(wire.contains("port::wire(ra_arg0, ra_arg1)"));
         for generated in [&typed, &wire] {
+            let mut saw_no_mangle = false;
             for (line, previous) in generated
                 .lines()
                 .zip(std::iter::once("").chain(generated.lines()))
             {
                 if line == "#[unsafe(no_mangle)]" {
+                    saw_no_mangle = true;
                     assert_eq!(
                         previous, "#[cfg(feature = \"bridge-exports\")]",
                         "{generated}"
                     );
                 }
             }
+            assert!(saw_no_mangle, "{generated}");
         }
     }
 
