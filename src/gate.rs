@@ -3588,6 +3588,38 @@ fn app_loosening_note(config: &crate::app::Config) -> Option<String> {
     if !config.stderr.is_exact() {
         parts.push("standard error of a failed run by presence only".into());
     }
+    if !config.error_bodies.is_exact() {
+        parts.push("the body of an error response by presence only".into());
+    }
+    let dumped: &[String] = config.effects.as_ref().map_or(&[], |e| e.dumped.as_slice());
+    if !config.float_files.is_empty() {
+        let keys = config
+            .float_files
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        let overlap: Vec<&str> = config
+            .float_files
+            .keys()
+            .map(String::as_str)
+            .filter(|key| dumped.iter().any(|d| d == key))
+            .collect();
+        if overlap.is_empty() {
+            parts.push(format!("floats compared by value in {keys}"));
+        } else {
+            parts.push(format!(
+                "floats compared by value in {keys}, except {} when a case records a database dump",
+                overlap.join(", ")
+            ));
+        }
+    }
+    if !dumped.is_empty() {
+        parts.push(format!(
+            "files compared by content, not bytes when a case records a database dump (otherwise as ordinary files): {}",
+            dumped.join(", ")
+        ));
+    }
     (!parts.is_empty()).then(|| format!("app replay compares with {}", parts.join("; ")))
 }
 
@@ -8337,6 +8369,32 @@ mod tests {
 #[cfg(test)]
 mod guard_tests {
     use super::*;
+
+    #[test]
+    fn the_app_replay_note_names_error_bodies_float_files_and_dumped_files() {
+        let mut c = crate::app::Config::new("note");
+        c.error_bodies = crate::app::ErrorText::StatusOnly;
+        c.float_files.insert("out.bin".into(), "f64le".into());
+        c.effects = Some(crate::effects::EffectsConfig {
+            dumped: vec!["data/app.db".into()],
+            ..Default::default()
+        });
+        let note = app_loosening_note(&c).unwrap_or_default();
+        assert_eq!(
+            note,
+            "app replay compares with the body of an error response by presence only; floats \
+             compared by value in out.bin; files compared by content, not bytes when a case \
+             records a database dump (otherwise as ordinary files): data/app.db"
+        );
+        c.float_files.insert("data/app.db".into(), "f64le".into());
+        let note = app_loosening_note(&c).unwrap_or_default();
+        assert!(
+            note.contains(
+                "floats compared by value in data/app.db, out.bin, except data/app.db when a case records a database dump"
+            ),
+            "{note}"
+        );
+    }
 
     /// A crate folder with an original `lib.ts` that spells out nothing, and a recording that
     /// holds the given result values.
