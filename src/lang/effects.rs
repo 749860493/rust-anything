@@ -208,6 +208,9 @@ fn prints(lang: Lang) -> &'static [&'static str] {
             "print(",
             "printf(",
             "vprintf(",
+            // `?>` leaves PHP: the text after it is output. `<?=` is an `echo`.
+            "?>",
+            "<?=",
             "var_dump(",
             "print_r(",
             "error_log(",
@@ -984,6 +987,21 @@ fn block_comment_end(nests: bool, b: &[u8], from: usize) -> Option<usize> {
     Some(k)
 }
 
+/// Where the line comment that opens at `from` ends: at the line break, or in PHP at a `?>`
+/// before it.
+fn line_comment_end(lang: Lang, b: &[u8], from: usize) -> usize {
+    let line = b[from..].split(|&x| x == b'\n').next().unwrap_or_default();
+    let tag = (lang == Lang::Php)
+        .then(|| find_ignoring_case(line, "?>"))
+        .flatten();
+    from + tag.unwrap_or(line.len())
+}
+
+fn find_ignoring_case(hay: &[u8], needle: &str) -> Option<usize> {
+    hay.windows(needle.len())
+        .position(|w| w.eq_ignore_ascii_case(needle.as_bytes()))
+}
+
 /// `code` with comments and the insides of string literals blanked, so a docstring that says
 /// `print(x)` is not a print. Offsets and line breaks stay.
 pub fn blank(lang: Lang, code: &str) -> String {
@@ -1007,11 +1025,24 @@ pub fn blank(lang: Lang, code: &str) -> String {
     while i < b.len() {
         let c = b[i];
         let rest = &b[i..];
-        if slash && rest.starts_with(b"//") {
-            let end = rest
+        if lang == Lang::Php && rest.starts_with(b"?>") {
+            // Everything up to the next `<?php` or `<?=` is output, not code. PHP drops one line
+            // break right after `?>`; when nothing else is left, the tag prints nothing either.
+            let html = i + 2;
+            let end = ["<?php", "<?="]
                 .iter()
-                .position(|&x| x == b'\n')
-                .map_or(b.len(), |p| i + p);
+                .filter_map(|tag| find_ignoring_case(&b[html..], tag))
+                .min()
+                .map_or(b.len(), |p| html + p);
+            let text = &b[html..end];
+            let text = text
+                .strip_prefix(b"\r\n")
+                .or_else(|| text.strip_prefix(b"\n"))
+                .unwrap_or(text);
+            blank_range(&mut out, if text.is_empty() { i } else { html }, end);
+            i = end;
+        } else if slash && rest.starts_with(b"//") {
+            let end = line_comment_end(lang, b, i);
             blank_range(&mut out, i, end);
             i = end;
         } else if slash && rest.starts_with(b"/*") {
@@ -1046,10 +1077,7 @@ pub fn blank(lang: Lang, code: &str) -> String {
             blank_range(&mut out, i, end);
             i = end;
         } else if hash && c == b'#' && !(lang == Lang::Php && rest.starts_with(b"#[")) {
-            let end = rest
-                .iter()
-                .position(|&x| x == b'\n')
-                .map_or(b.len(), |p| i + p);
+            let end = line_comment_end(lang, b, i);
             blank_range(&mut out, i, end);
             i = end;
         } else if lang == Lang::Powershell && c == b'`' {
@@ -2247,6 +2275,8 @@ fn stdout_printers(lang: Lang) -> &'static [&'static str] {
             "print(",
             "printf(",
             "vprintf(",
+            "?>",
+            "<?=",
             "var_dump(",
             "print_r(",
         ],
@@ -3875,6 +3905,37 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn php_text_outside_the_tags_is_output() {
+        // The text outside `<?php ... ?>` is output, and so is the value of `<?= ... ?>`.
+        for code in [
+            "function f($a) { ?><b>it's</b><?php return 2; }",
+            "function f($a) { ?><?= $a ?><?php }",
+            "function f($a) { ?> <?php }",
+            "function f($a) { ?>\n\n<?php }",
+            "function f($a) { // now HTML ?><b><?php }",
+            "function f($a) { # now HTML ?><b><?PHP }",
+            "function f($a) { ?>/*<?php echo $a; }",
+        ] {
+            assert!(observed(Lang::Php, &[], code).prints, "{code}");
+            assert!(reason(Lang::Php, &[], code).is_some(), "{code}");
+        }
+        for code in [
+            "function f($a) { ?><?php return 2; }",
+            "function f($a) { ?>\n<?php return 2; }",
+            "function f($a) { ?>\r\n<?php return 2; }",
+            "function f($a) { return '?>' . \"<?=\"; /* ?>x<?php */ }",
+            "function f(?A $a) { return $a?->b > 1 ? $a : null; }",
+        ] {
+            assert!(!observed(Lang::Php, &[], code).prints, "{code}");
+            assert!(reason(Lang::Php, &[], code).is_none(), "{code}");
+        }
+        // HTML is not code: its words are not calls or state.
+        let html = "function f($a) { ?><p>global getenv() warming</p><?php }";
+        let effects = function_reason(Lang::Php, &["a"], html);
+        assert_eq!(effects, None);
     }
 
     #[test]
