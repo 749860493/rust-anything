@@ -4834,6 +4834,54 @@ fn yields_in_own_scope(body: Node) -> bool {
     false
 }
 
+/// Whether `body` changes the parameter in place with an operator: `xs += [1]` extends the
+/// caller's list and `seen |= other` updates its set or dict, where `n += 1` on a number only
+/// rebinds the name. A parameter the body assigns is left out: the name may hold a copy by then
+/// (`xs = list(xs)`).
+fn changed_by_operator(param: &Param, body: Node, source: &str) -> bool {
+    let ty = param
+        .ts_type
+        .strip_suffix(" | undefined")
+        .unwrap_or(&param.ts_type);
+    let operators: &[&str] = if ty.ends_with("[]") && !ty.contains(" | ") {
+        &["+=", "*="]
+    } else if ty == "dict" || (ty.starts_with("Record<") && !ty.contains(" | ")) {
+        &["|="]
+    } else if ty == "set" {
+        &["|=", "&=", "-=", "^="]
+    } else {
+        return false;
+    };
+    let mut changed = false;
+    let mut assigned = false;
+    let mut pending = vec![body];
+    while let Some(node) = pending.pop() {
+        // A nested function or class has names of its own.
+        if matches!(
+            node.kind(),
+            "function_definition" | "class_definition" | "lambda"
+        ) {
+            continue;
+        }
+        let is_param = |field: &str| {
+            node.child_by_field_name(field)
+                .is_some_and(|n| n.kind() == "identifier" && text(n, source) == param.name)
+        };
+        match node.kind() {
+            "augmented_assignment" if is_param("left") => {
+                changed |= node
+                    .child_by_field_name("operator")
+                    .is_some_and(|op| operators.contains(&text(op, source)));
+            }
+            "assignment" | "for_statement" => assigned |= is_param("left"),
+            "named_expression" => assigned |= is_param("name"),
+            _ => {}
+        }
+        pending.extend(syntax::named_children(node));
+    }
+    changed && !assigned
+}
+
 fn function(
     path: &str,
     node: Node,
@@ -4927,7 +4975,16 @@ fn function(
     let (mutates, prints) = if method {
         (Vec::new(), false)
     } else {
-        crate::ts::exports::observed_effects(super::Lang::Python, &params, text(node, source))
+        let (mut mutates, prints) =
+            crate::ts::exports::observed_effects(super::Lang::Python, &params, text(node, source));
+        if let Some(body) = body {
+            for p in &params {
+                if !mutates.contains(&p.name) && changed_by_operator(p, body, source) {
+                    mutates.push(p.name.clone());
+                }
+            }
+        }
+        (mutates, prints)
     };
     Some(ExportedFn {
         mutates,
@@ -10966,5 +11023,37 @@ def nested_shadow() -> str:
             "Record<string, '(' | ')'>"
         );
         assert_eq!(to_ts_type("\"int\" | \"str\""), "int | string");
+    }
+
+    #[test]
+    fn an_operator_that_changes_a_collection_parameter_is_seen() {
+        let mutates = |signature: &str, body: &str| {
+            let source = format!("def f({signature}):\n    {body}\n");
+            let (functions, _) = exports("f.py", &source);
+            assert_eq!(functions.len(), 1, "{source}");
+            functions[0].mutates.clone()
+        };
+        for (signature, body) in [
+            ("xs: list[int]", "xs += [1]"),
+            ("xs: list", "xs *= 2"),
+            ("xs: list[int] | None", "if xs:\n        xs += [1]"),
+            ("xs: dict[str, int]", "xs |= {'a': 1}"),
+            ("xs: set[int]", "xs -= {1}"),
+            ("xs: list[int], n: int", "n += 1\n    xs += [n]"),
+        ] {
+            assert_eq!(mutates(signature, body), ["xs"], "{signature}: {body}");
+        }
+        for (signature, body) in [
+            ("xs: int", "xs += 1"),
+            ("xs: str", "xs += 'a'"),
+            ("xs: tuple[int, ...]", "xs += (1,)"),
+            ("xs: frozenset[int]", "xs |= {1}"),
+            ("xs", "xs += 1"),
+            ("xs: list[int]", "xs = list(xs)\n    xs += [1]"),
+            ("xs: list[int]", "ys = [0]\n    ys += xs"),
+            ("xs: list[int]", "def g(xs):\n        xs += [1]"),
+        ] {
+            assert!(mutates(signature, body).is_empty(), "{signature}: {body}");
+        }
     }
 }
