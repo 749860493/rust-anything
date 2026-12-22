@@ -684,9 +684,9 @@ fn typedef_before(at: Node, name: &str, source: &str) -> bool {
 /// `end`.
 fn declares_type(scope: Node, end: usize, name: &str, source: &str) -> bool {
     let alternative = scope.child_by_field_name("alternative");
-    let condition = scope
-        .child_by_field_name("condition")
-        .map(|c| text(c, source).trim());
+    let condition = scope.child_by_field_name("condition").map(|c| {
+        text(c, source).trim_matches(|c: char| c.is_whitespace() || matches!(c, '(' | ')'))
+    });
     named_children(scope)
         .into_iter()
         .take_while(|n| n.start_byte() < end)
@@ -2346,6 +2346,8 @@ mod tests {
         // A `typedef` that is not compiled leaves the parameter an undeclared `int`.
         for (before, old) in [
             ("#if 0\ntypedef float a;\n#endif\n", true),
+            ("#if (0)\ntypedef float a;\n#endif\n", true),
+            ("#if (A) || (0)\ntypedef float a;\n#endif\n", false),
             ("#if 1\nint x;\n#else\ntypedef float a;\n#endif\n", true),
             ("#if 0\nint x;\n#else\ntypedef float a;\n#endif\n", false),
             ("#if 1\ntypedef float a;\n#endif\n", false),
