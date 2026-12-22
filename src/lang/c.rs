@@ -1529,11 +1529,43 @@ fn allocates(body: Node, source: &str) -> bool {
 }
 
 const VARIADIC: &str = "is variadic";
+const OLD_STYLE: &str = "has an old-style (K&R) parameter list, where C passes `char` and `short` as `int` and `float` as `double`";
+
+/// Whether `param` is the `a` of `int f(a) { return a; }`, an `int` without a declaration. The
+/// grammar reads it as an unnamed parameter of type `a`, but the body uses it as a value.
+fn undeclared(param: Node, function: Node, source: &str) -> bool {
+    let parts = named_children(param);
+    let ([only], Some(body)) = (parts.as_slice(), function.child_by_field_name("body")) else {
+        return false;
+    };
+    let mut used = false;
+    syntax::walk(body, |n| {
+        used |=
+            n.kind() == "identifier" && text(n, source) == text(*only, source) && !sized_type(n);
+    });
+    only.kind() == "type_identifier" && used
+}
+
+/// Whether `n` is the `T` of `sizeof(T)` or `sizeof(T[2])`, which the grammar reads as a value even
+/// when `T` is a type. The `a` of `sizeof a` and `sizeof(int[a])` can only be a value.
+fn sized_type(mut n: Node) -> bool {
+    let mut parenthesized = false;
+    while let Some(parent) = n.parent() {
+        match parent.kind() {
+            "sizeof_expression" => return parenthesized,
+            "parenthesized_expression" => parenthesized = true,
+            "subscript_expression" if parent.child_by_field_name("argument") == Some(n) => {}
+            _ => return false,
+        }
+        n = parent;
+    }
+    false
+}
 
 /// Whether an export's signature can cross the C ABI bridge. A parameter or return it cannot
 /// carry is typed `unknown` by [`exports`]; what the body does (`getenv`, `rand`) is not looked at.
 pub fn crosses_abi(f: &ExportedFn) -> bool {
-    f.blocker.as_deref() != Some(VARIADIC)
+    !matches!(f.blocker.as_deref(), Some(VARIADIC | OLD_STYLE))
         && f.returns != "unknown"
         && f.params.iter().all(|p| p.ts_type != "unknown")
 }
@@ -1805,6 +1837,11 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
             for (i, p) in named_children(list).into_iter().enumerate() {
                 if p.kind() == "variadic_parameter" {
                     blocker = Some(VARIADIC.to_string());
+                    continue;
+                }
+                // `int f(a, b) int a; char b; { ... }`: the list has names only.
+                if p.kind() == "identifier" || undeclared(p, node, source) {
+                    blocker = Some(OLD_STYLE.to_string());
                     continue;
                 }
                 if p.kind() != "parameter_declaration" {
@@ -2091,6 +2128,46 @@ pub fn defines_main(source: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_old_style_parameter_list_stays_in_c() {
+        // Its parameters were dropped, so the port took none and C callers passed them to nobody.
+        let found = exports(
+            "k.c",
+            "int one(a) int a; { return a; }\n\
+             double two(x, c) float x; char c; { return x + c; }\n\
+             int none() { return 1; }\n\
+             int now(int a) { return a; }\n\
+             int bare(a) { return a; }\n\
+             int unnamed(size_t) { return 0; }\n\
+             typedef int T;\n\
+             int sized(T) { return sizeof(T) + sizeof(T[2]); }\n\
+             int both(a) { return sizeof(a) + a; }\n\
+             int bound(a) { return sizeof(int[a]); }\n\
+             int plain(a) { return sizeof a; }\n",
+        );
+        let kept: Vec<(&str, bool)> = found
+            .iter()
+            .map(|f| (f.name.as_str(), f.blocker.as_deref() == Some(OLD_STYLE)))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                ("one", true),
+                ("two", true),
+                ("none", false),
+                ("now", false),
+                ("bare", true),
+                ("unnamed", false),
+                ("sized", false),
+                ("both", true),
+                ("bound", true),
+                ("plain", true)
+            ]
+        );
+        assert!(found[2].blocker.is_none() && found[3].blocker.is_none());
+        assert!(!crosses_abi(&found[0]) && crosses_abi(&found[3]));
+    }
 
     #[test]
     fn scalar_aliases_and_adjusted_char_arrays() {
