@@ -50,9 +50,9 @@ fn is_alias(range: &str) -> bool {
     lower.strip_prefix("lts/").is_some_and(|name| {
         name == "*"
             || (!name.is_empty()
-                && name.bytes().all(|byte| {
-                    byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
-                })
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
                 && name.bytes().any(|byte| byte.is_ascii_alphabetic()))
     }) || matches!(
         lower.as_str(),
@@ -284,10 +284,8 @@ mod tests {
         }
         assert!(!is_alias("lts/* || 22.1.0"));
 
-        let root = std::env::temp_dir().join(format!(
-            "ra-node-malformed-lts-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("ra-node-malformed-lts-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join(".nvmrc"), "ltsgarbage\n").unwrap();
