@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 6.4.0 (2026-12-23)
+
 - **Security:** a repository you did not write could make rust-anything delete or change folders outside the project, crash it, or put code into the files it generates. Update before you run it on someone else's repository. Reported by Aarish Bhesania (@bhesaniaaarish), except where noted.
   - A package or library name in `Cargo.toml` such as `../../x` no longer reaches the cleanup of the shared build cache, which deleted the folder it pointed at (GHSA-4wch-mx4q-fj3p).
   - The `--fresh` test that `app lift` writes refuses an `fs.base` or `fs.remove` outside the cases folder. Before, `fs.remove = ["/some/folder"]` deleted that folder when the test ran. The test is replaced the next time `app record` refreshes it (GHSA-vhwf-4ccf-r9cc).
