@@ -240,7 +240,7 @@ export default function Home({ hero, install, locale = 'en' }: { hero: React.Rea
               </div>
               <div className="how-aside how-swap">
                 {m.steps.map((s, i) => (
-                  <aside key={i} className={`ra-sv-${i}`}>
+                  <aside aria-label={s.title} key={i} className={`ra-sv-${i}`}>
                     <h3>{s.title}</h3>
                     <p>
                       <Rich text={s.text} />
