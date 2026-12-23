@@ -1084,6 +1084,11 @@ fn php_opening_tag(rest: &[u8]) -> bool {
 /// `code` with comments and the insides of string literals blanked, so a docstring that says
 /// `print(x)` is not a print. Offsets and line breaks stay.
 pub fn blank(lang: Lang, code: &str) -> String {
+    if lang == Lang::Ruby
+        && let Some(blanked) = blank_ruby(code)
+    {
+        return blanked;
+    }
     let b = code.as_bytes();
     let hash = matches!(
         lang,
@@ -1296,6 +1301,49 @@ pub fn blank(lang: Lang, code: &str) -> String {
         }
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// [`blank`] for Ruby code that parses. Ruby has too many literals to find by their quotes: the
+/// text of a regexp (`/@/`), a percent literal (`%w[puts @x]`), a heredoc or a `?"` character is
+/// not code either, and a quote in one does not open a string. `None` when the code does not
+/// parse, for the scan by quotes to read.
+fn blank_ruby(code: &str) -> Option<String> {
+    let tree = super::syntax::parse(&tree_sitter_ruby::LANGUAGE.into(), code)?;
+    if tree.root_node().has_error() {
+        return None;
+    }
+    let mut out = code.as_bytes().to_vec();
+    let mut globals = std::collections::HashSet::new();
+    super::syntax::walk(tree.root_node(), |n| {
+        if n.kind() == "global_variable" {
+            globals.extend(n.byte_range());
+        }
+        // Code in an interpolation is a sibling of these, so it stays visible.
+        if matches!(
+            n.kind(),
+            "comment"
+                | "string_content"
+                | "heredoc_content"
+                | "escape_sequence"
+                | "character"
+                | "uninterpreted"
+        ) {
+            for byte in &mut out[n.byte_range()] {
+                match *byte {
+                    b'\n' | b'\r' => {}
+                    0x80.. => *byte = b'?',
+                    _ => *byte = b' ',
+                }
+            }
+        }
+    });
+    // Only a global variable's `$` is shared state: not the one of `:$name` or `%q$text$`.
+    for (at, byte) in out.iter_mut().enumerate() {
+        if *byte == b'$' && !globals.contains(&at) {
+            *byte = b' ';
+        }
+    }
+    Some(String::from_utf8_lossy(&out).into_owned())
 }
 
 /// Whether a `/` after `before` (already blanked) starts a JS regular expression literal rather
@@ -7069,6 +7117,46 @@ function f(): string {
                 facts.risks
             );
             assert_eq!(reason(Lang::Csharp, &[], code), None, "{code}");
+        }
+    }
+
+    #[test]
+    fn ruby_literal_text_is_not_code() {
+        for code in [
+            "def self.f(a)\n  a.split(/@/).last\nend",
+            "def self.f(a)\n  a =~ %r{puts @x} ? 1 : 2\nend",
+            "def self.f(a)\n  %w[puts @x ENV[HOME]].include?(a)\nend",
+            "def self.f(a)\n  %i[@x @@y].include?(a)\nend",
+            "def self.f(a)\n  %q(puts @x) + %Q{print @y} + %(warn $z)\nend",
+            "def self.f(a)\n  <<~SQL + a\n    it's puts @x, ENV['HOME'] and $y\n  SQL\nend",
+            "def self.f(a)\n  <<-'SQL' + a\n    puts #{@x}\n    SQL\nend",
+            "def self.f(a)\n  a == ?@ ? 1 : 2\nend",
+            "def self.f(a)\n  %q$hello$ + a\nend",
+            "def self.f(a)\n  a == :$counter\nend",
+        ] {
+            assert_eq!(reason(Lang::Ruby, &["a"], code), None, "{code}");
+            assert!(!observed(Lang::Ruby, &["a"], code).prints, "{code}");
+            assert_eq!(blank(Lang::Ruby, code).len(), code.len(), "{code}");
+        }
+        assert_eq!(blank(Lang::Ruby, "x = \"a\r\nb\""), "x = \" \r\n \"");
+        // Code in an interpolation runs, in every literal that has one.
+        for code in [
+            "def self.f(a)\n  /#{@x}/.match?(a)\nend",
+            "def self.f(a)\n  %W[a #{@x}].include?(a)\nend",
+            "def self.f(a)\n  <<~SQL + a\n    #{@x}\n  SQL\nend",
+        ] {
+            assert!(reason(Lang::Ruby, &["a"], code).is_some(), "{code}");
+        }
+        // A quote or a `#` in one of them does not hide the code after it.
+        for code in [
+            "def self.f(a)\n  a.gsub(/\"/, '') + @x\nend",
+            "def self.f(a)\n  a.delete(%q(')) + @x\nend",
+            "def self.f(a)\n  a.gsub(/ # /, '') + @x\nend",
+            "def self.f(a)\n  a.count(?\") + @x\nend",
+            "def self.f(a)\n  a + $counter\nend",
+            "def self.f(a)\n  a + $$\nend",
+        ] {
+            assert!(reason(Lang::Ruby, &["a"], code).is_some(), "{code}");
         }
     }
 
