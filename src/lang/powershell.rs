@@ -251,10 +251,18 @@ pub(super) fn filter_manifest(root: &Path, path: &str, functions: &mut Vec<Expor
     };
     if let Some(modules) = manifest_values(&source, "RootModule")
         && !modules.iter().any(|m| {
-            file.file_name().is_some_and(|f| {
-                f.to_string_lossy()
-                    .eq_ignore_ascii_case(m.trim_start_matches("./").trim_start_matches(".\\"))
-            })
+            let mut trimmed = m.trim();
+            while let Some(rest) = trimmed
+                .strip_prefix("./")
+                .or_else(|| trimmed.strip_prefix(".\\"))
+            {
+                trimmed = rest;
+            }
+            file.file_name()
+                .is_some_and(|f| f.to_string_lossy().eq_ignore_ascii_case(trimmed))
+                || file
+                    .file_stem()
+                    .is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case(trimmed))
         })
     {
         return;
@@ -2178,5 +2186,32 @@ A "quote" and # inside.
                 .iter()
                 .any(|d| d.eq_ignore_ascii_case("PSReadLine"))
         );
+    }
+
+    #[test]
+    fn filter_manifest_matches_root_module_without_psm1_extension() {
+        let root = crate::app::temp_dir("ps-root-module-stem").unwrap();
+        let module_src = "function Get-Public { 1 }\nfunction Get-Private { 2 }\n";
+        std::fs::write(root.join("MyTools.psm1"), module_src).unwrap();
+        std::fs::write(
+            root.join("MyTools.psd1"),
+            "@{\n    ModuleVersion = '1.0.0'\n    RootModule = './MyTools'\n    FunctionsToExport = @('Get-Public')\n}\n",
+        )
+        .unwrap();
+
+        let mut fns = exports("MyTools.psm1", module_src);
+        filter_manifest(&root, "MyTools.psm1", &mut fns);
+        let names: Vec<&str> = fns.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, vec!["Get-Public"]);
+
+        std::fs::write(
+            root.join("MyTools.psd1"),
+            "@{\n    ModuleVersion = '1.0.0'\n    RootModule = 'OtherModule'\n    FunctionsToExport = @('Get-Public')\n}\n",
+        )
+        .unwrap();
+        let mut other_fns = exports("MyTools.psm1", module_src);
+        filter_manifest(&root, "MyTools.psm1", &mut other_fns);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(other_fns.len(), 2);
     }
 }
