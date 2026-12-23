@@ -32,6 +32,7 @@ export const docsNav: NavGroup[] = [
     key: 'migrate',
     title: 'Migrate to Rust',
     items: [
+      { title: 'Rewrite in Rust', path: '/docs/migrate/rewrite-in-rust' },
       { title: 'From Python', path: '/docs/migrate/python-to-rust' },
       { title: 'From TypeScript', path: '/docs/migrate/typescript-to-rust' },
       { title: 'From Go', path: '/docs/migrate/go-to-rust' },
@@ -127,6 +128,7 @@ export const docsNav: NavGroup[] = [
     title: 'Real-world ports',
     items: [
       { title: 'Overview', path: '/docs/real-world/overview' },
+      { title: 'Prettier', path: '/docs/real-world/prettier' },
       { title: 'json-server', path: '/docs/real-world/json-server' },
       { title: 'Fuse.js', path: '/docs/real-world/fuse-js' },
       { title: 'vercel/ms', path: '/docs/real-world/vercel-ms' },
