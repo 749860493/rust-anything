@@ -5,11 +5,11 @@ description: Check a Rust rewrite of a Postgres app against a Neon branch that r
 
 # Use a Neon branch as the test database
 
+<p class="sponsored-by">Sponsored by <a href="https://neon.com" rel="sponsored"><img class="on-light" src="/brands/neon.svg" width="84" height="24" alt="Neon"><img class="on-dark" src="/brands/neon-dark.svg" width="84" height="24" alt="Neon"></a></p>
+
 **Record the old server on a Neon branch, reset the branch before every run, and compare the rows each request leaves behind.** A rewrite can return the right JSON and still write the wrong row. Comparing the database catches that.
 
 A Neon branch is a copy of a Postgres database that you can reset to its parent with one command. The connection string stays the same after a reset, so nothing in your app changes.
-
-*Neon sponsors Rust Anything and paid for this guide. The checks work with any Postgres: see [Without Neon](#without-neon).*
 
 ## What you need
 
