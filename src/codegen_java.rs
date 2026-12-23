@@ -1409,7 +1409,7 @@ pub fn shadows(m: &Manifest, api: &crate::codegen::PortApi) -> Vec<(String, Stri
                 code
             };
             let method = format!(
-                "    @SuppressWarnings(\"unchecked\")\n    public static {ret} {name}({params}){throws} {{\n        if (MODE.equals(\"new\")) {{\n{new_mode}        }}\n{copies}{expect}\n        if (!MODE.equals(\"old\")) {{\n            Object {actual};\n            try {{\n                java.util.Map<String, Object> {fx} = rustanything.{native}.effects(\"{fname}\"{port_call_args});\n                java.util.List<Object> {after} = (java.util.List<Object>) {fx}.get(\"after\");\n{write_back}                {actual} = {fx}.get(\"error\") != null ? rustanything.RustAnythingError.from(String.valueOf({fx}.get(\"error\"))) : {ret_value};\n            }} catch (RuntimeException {err}) {{\n                {actual} = {err};\n            }}\n            Object {want} = {orig_err} != null ? {orig_err} : {expected};\n            if ({orig_err} != null || {actual} instanceof Throwable) {{\n                compare(\"{name}\", {want}, {actual});\n            }} else {{\n                compare(\"{name}\", java.util.Arrays.<Object>asList({want_list}), java.util.Arrays.<Object>asList({got_list}));\n            }}\n        }}\n        if ({orig_err} != null) {{\n            {rethrow}\n        }}\n        {give}\n    }}\n",
+                "    @SuppressWarnings(\"unchecked\")\n    public static {ret} {name}({params}){throws} {{\n        if (MODE.equals(\"new\")) {{\n{new_mode}        }}\n{copies}{expect}\n        if (!MODE.equals(\"old\")) {{\n            Object {actual};\n            try {{\n                java.util.Map<String, Object> {fx} = rustanything.{native}.effects(\"{fname}\"{port_call_args});\n                java.util.List<Object> {after} = (java.util.List<Object>) {fx}.get(\"after\");\n{write_back}                {actual} = {fx}.get(\"error\") != null ? rustanything.RustAnythingError.from(String.valueOf({fx}.get(\"error\"))) : {ret_value};\n            }} catch (Throwable {err}) {{\n                {actual} = {err};\n            }}\n            Object {want} = {orig_err} != null ? {orig_err} : {expected};\n            if ({orig_err} != null || {actual} instanceof Throwable) {{\n                compare(\"{name}\", {want}, {actual});\n            }} else {{\n                compare(\"{name}\", java.util.Arrays.<Object>asList({want_list}), java.util.Arrays.<Object>asList({got_list}));\n            }}\n        }}\n        if ({orig_err} != null) {{\n            {rethrow}\n        }}\n        {give}\n    }}\n",
                 ret = ret,
                 name = name,
                 params = params.join(", "),
@@ -1455,7 +1455,7 @@ pub fn shadows(m: &Manifest, api: &crate::codegen::PortApi) -> Vec<(String, Stri
         let want = fresh_java_local("raWant", &mut used);
         let method = if ret == "void" {
             format!(
-                "    @SuppressWarnings(\"unchecked\")\n    public static void {name}({params}){throws} {{\n        if (MODE.equals(\"new\")) {{\n            {port};\n            return;\n        }}\n        {orig_type} {orig_err} = null;\n        try {{\n            {simple}.{name}({call_args});\n        }} catch ({orig_catch} {err}) {{\n            {orig_err} = {err};\n        }}\n        if (!MODE.equals(\"old\")) {{\n            Object {actual} = null;\n            try {{\n                {port};\n            }} catch (RuntimeException {err}) {{\n                {actual} = {err};\n            }}\n            compare(\"{name}\", {orig_err}, {actual});\n        }}\n        if ({orig_err} != null) {{\n            {rethrow}\n        }}\n    }}\n",
+                "    @SuppressWarnings(\"unchecked\")\n    public static void {name}({params}){throws} {{\n        if (MODE.equals(\"new\")) {{\n            {port};\n            return;\n        }}\n        {orig_type} {orig_err} = null;\n        try {{\n            {simple}.{name}({call_args});\n        }} catch ({orig_catch} {err}) {{\n            {orig_err} = {err};\n        }}\n        if (!MODE.equals(\"old\")) {{\n            Object {actual} = null;\n            try {{\n                {port};\n            }} catch (Throwable {err}) {{\n                {actual} = {err};\n            }}\n            compare(\"{name}\", {orig_err}, {actual});\n        }}\n        if ({orig_err} != null) {{\n            {rethrow}\n        }}\n    }}\n",
                 name = name,
                 params = params.join(", "),
                 port = port,
@@ -1471,7 +1471,7 @@ pub fn shadows(m: &Manifest, api: &crate::codegen::PortApi) -> Vec<(String, Stri
             )
         } else {
             format!(
-                "    @SuppressWarnings(\"unchecked\")\n    public static {ret} {name}({params}){throws} {{\n        if (MODE.equals(\"new\")) {{\n            return ({b}) {port};\n        }}\n        {ret} {expected} = {default_val};\n        {orig_type} {orig_err} = null;\n        try {{\n            {expected} = {simple}.{name}({call_args});\n        }} catch ({orig_catch} {err}) {{\n            {orig_err} = {err};\n        }}\n        if (!MODE.equals(\"old\")) {{\n            Object {actual};\n            try {{\n                {actual} = {port};\n            }} catch (RuntimeException {err}) {{\n                {actual} = {err};\n            }}\n            Object {want} = {orig_err} != null ? {orig_err} : {expected};\n            compare(\"{name}\", {want}, {actual});\n        }}\n        if ({orig_err} != null) {{\n            {rethrow}\n        }}\n        return {expected};\n    }}\n",
+                "    @SuppressWarnings(\"unchecked\")\n    public static {ret} {name}({params}){throws} {{\n        if (MODE.equals(\"new\")) {{\n            return ({b}) {port};\n        }}\n        {ret} {expected} = {default_val};\n        {orig_type} {orig_err} = null;\n        try {{\n            {expected} = {simple}.{name}({call_args});\n        }} catch ({orig_catch} {err}) {{\n            {orig_err} = {err};\n        }}\n        if (!MODE.equals(\"old\")) {{\n            Object {actual};\n            try {{\n                {actual} = {port};\n            }} catch (Throwable {err}) {{\n                {actual} = {err};\n            }}\n            Object {want} = {orig_err} != null ? {orig_err} : {expected};\n            compare(\"{name}\", {want}, {actual});\n        }}\n        if ({orig_err} != null) {{\n            {rethrow}\n        }}\n        return {expected};\n    }}\n",
                 ret = ret,
                 name = name,
                 params = params.join(", "),
@@ -3340,6 +3340,12 @@ public class Parser {
         // still invoke and compare the Rust port, and rethrow the original exception.
         assert_eq!(
             shadow.matches("RuntimeException raOrigErr = null;").count(),
+            3,
+            "{shadow}"
+        );
+        // A port can raise a checked exception or an error: compare those too.
+        assert_eq!(
+            shadow.matches("catch (Throwable raErr)").count(),
             3,
             "{shadow}"
         );
