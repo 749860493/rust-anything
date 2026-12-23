@@ -8535,15 +8535,15 @@ mod tests {
             "exports": [],
         }))
         .unwrap();
+        (dir, manifest)
+    }
+
+    fn allow_size(dir: &Path, max: &str) {
         std::fs::write(
             dir.join("rust/DECISIONS.md"),
             "# Decisions\n\n## ADR-001: Allow `src/scrape.py` a larger port\nStatus: accepted\n",
         )
         .unwrap();
-        (dir, manifest)
-    }
-
-    fn allow_size(dir: &Path, max: &str) {
         std::fs::write(
             dir.join("rust/obligations-decisions.toml"),
             format!(
@@ -8559,7 +8559,14 @@ mod tests {
         let (dir, manifest) = oversized_python_port("gate-size-allowed");
         let mut notes = Vec::new();
         let before = super::size_check(&dir, &manifest, &mut notes).unwrap();
-        allow_size(&dir, "15");
+        let allowed = crate::obligations::standing::size(
+            &dir,
+            "src/scrape.py",
+            15.0,
+            "re-implements html.parser and the bs4 tree builder",
+        )
+        .unwrap();
+        assert_eq!(allowed.adr, "ADR-001");
         let after = super::size_check(&dir, &manifest, &mut notes).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(!before.passed, "{before:?}");

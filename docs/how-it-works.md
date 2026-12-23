@@ -897,7 +897,7 @@ error is compared as its `Type: message` text.
 | Past `enable`'s checks | `enable --force` | Printed and written to `rust/audit.jsonl` with each check it skipped |
 | Few recorded cases | `go --min-cases N` (default 20 cases where the original did not throw) | A thin recording proves little |
 | No held-out inputs | `gate --held-out-cases 0` | A port that matches only the recorded cases passes |
-| A larger port | a `[[size]]` decision in `rust/obligations-decisions.toml` with its ADR | A port that re-implements what a crate provides, or handles cases one by one, passes `size` |
+| A larger port | `obligations size` writes a `[[size]]` decision and its ADR | A port that re-implements what a crate provides, or handles cases one by one, passes `size` |
 
 ### A larger port by decision
 
@@ -924,9 +924,17 @@ file in same-module packages imported directly or transitively. This lets a smal
 standard-library and external-module imports are not counted. Some originals lean on a library no
 crate reproduces: a Python unit that calls `BeautifulSoup(html, "html.parser")` has to rebuild
 `html.parser` and bs4's tree builder to give the same tree on malformed HTML, and TASK.md allows
-no new dependency. For such a unit a person can allow more, with a reason a reviewer reads. Write
-an ADR in `rust/DECISIONS.md` that names the unit between backticks, then an entry that cites it
-in `rust/obligations-decisions.toml`:
+no new dependency. For such a unit a person can allow more, with a reason a reviewer reads:
+
+```sh
+rust-anything obligations size src/scrape.py --max 6 \
+  --reason "re-implements html.parser and the bs4 tree builder, which no crate reproduces" \
+  --repo .
+```
+
+From anywhere, `--crate-dir rust/scrape-rs` can replace the unit and `--repo`; the crate's
+`rust-anything.json` supplies both. The command writes an ADR in `rust/DECISIONS.md` that names the
+unit between backticks, then an entry that cites it in `rust/obligations-decisions.toml`:
 
 ```toml
 [[size]]
@@ -950,10 +958,9 @@ root. A crate whose original is an adapter in its own
 `allowed up to 6x by ADR-004: <reason>`, and a `note:` line above the checks names the ADR and
 the reason. A port over `max` times the original's lines plus 50 still fails. The file is read strictly, as for `obligations waive`: an ADR that is
 missing or does not name the unit, a `max` of 3 or less, or an unknown key makes `size` fail, with
-the fault, for a port over 3x. The last entry for a unit counts. There is deliberately no
-`obligations size` writer: unlike `waive` and `attest`, raising a size budget is not an action the
-porting workflow may take. A person writes the ADR and table after reviewing the reported files;
-the porting agent must not write it.
+the fault, for a port over 3x. The last entry for a unit counts. The decision still belongs to the
+user: the skill and TASK.md tell a porting agent to ask, never to run the command or write the entry
+on its own. One decision covers one crate: a second crate that names the same unit is counted.
 
 ## Does the checking work?
 
