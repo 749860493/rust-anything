@@ -1053,8 +1053,8 @@ fn known_project_type_names() -> std::collections::HashSet<String> {
 
 fn unambiguous_aliases(
     aliases: Vec<super::TypeAlias>,
-    declared: &std::collections::HashSet<String>,
-    project_type_names: &std::collections::HashSet<String>,
+    declared: impl Fn(&str) -> bool,
+    is_project_type: impl Fn(&str) -> bool,
 ) -> Vec<super::TypeAlias> {
     let mut counts = std::collections::HashMap::new();
     for alias in &aliases {
@@ -1063,8 +1063,8 @@ fn unambiguous_aliases(
     aliases
         .into_iter()
         .filter(|alias| {
-            !declared.contains(&alias.name)
-                && first_name_in_type(&alias.target, project_type_names).is_none()
+            !declared(&alias.name)
+                && first_name_in_type(&alias.target, &is_project_type).is_none()
                 && counts[&alias.name] == 1
         })
         .collect()
@@ -1985,10 +1985,7 @@ fn simple_name_in_type<'a>(
 /// names a project-declared type. Alias targets are bound in the project's C# namespace context;
 /// conservatively leaving any such target on the old path avoids mapping a project type as a
 /// framework type with the same short name.
-fn first_name_in_type<'a>(
-    t: &str,
-    names: &'a std::collections::HashSet<String>,
-) -> Option<&'a str> {
+fn first_name_in_type(t: &str, is_named: impl Fn(&str) -> bool) -> Option<&str> {
     let mut chars = t.char_indices().peekable();
     while let Some((start, ch)) = chars.next() {
         if !(ch.is_alphabetic() || ch == '_') {
@@ -2002,8 +1999,8 @@ fn first_name_in_type<'a>(
             chars.next();
             end = at + next.len_utf8();
         }
-        if let Some(name) = names.get(&t[start..end]) {
-            return Some(name);
+        if is_named(&t[start..end]) {
+            return Some(&t[start..end]);
         }
     }
     None
@@ -2276,7 +2273,11 @@ fn exports_in(
         .map(|alias| alias.name.clone())
         .collect();
     project_alias_collisions.extend(unit_alias_collisions.iter().cloned());
-    let aliases = unambiguous_aliases(candidates, &declared, &project_type_names);
+    let aliases = unambiguous_aliases(
+        candidates,
+        |name| declared.contains(name),
+        |name| project_type_names.contains(name),
+    );
     let mut out = Vec::new();
     collect(
         root,
