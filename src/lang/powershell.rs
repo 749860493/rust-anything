@@ -1067,29 +1067,35 @@ fn wildcard(pattern: &str, name: &str) -> bool {
     let mut re = String::with_capacity(lower_pattern.len() + 2);
     re.push('^');
     let mut i = 0;
+    let mut has_close_bracket = true;
     while i < chars.len() {
         match chars[i] {
             '*' => re.push_str(".*"),
             '?' => re.push('.'),
             '[' => {
-                if let Some(rel_end) = chars[i + 1..].iter().position(|&c| c == ']')
-                    && rel_end > 0
+                if has_close_bracket
+                    && let Some(rel_end) = chars[i + 1..].iter().position(|&c| c == ']')
                 {
-                    let end = i + 1 + rel_end;
-                    re.push('[');
-                    for (offset, &ch) in chars[i + 1..end].iter().enumerate() {
-                        match ch {
-                            '\\' | '[' => {
-                                re.push('\\');
-                                re.push(ch);
+                    if rel_end > 0 {
+                        let end = i + 1 + rel_end;
+                        re.push('[');
+                        for (offset, &ch) in chars[i + 1..end].iter().enumerate() {
+                            match ch {
+                                '\\' | '[' => {
+                                    re.push('\\');
+                                    re.push(ch);
+                                }
+                                '^' if offset == 0 => re.push_str(r"\^"),
+                                _ => re.push(ch),
                             }
-                            '^' if offset == 0 => re.push_str(r"\^"),
-                            _ => re.push(ch),
                         }
+                        re.push(']');
+                        i = end;
+                    } else {
+                        re.push_str(r"\[");
                     }
-                    re.push(']');
-                    i = end;
                 } else {
+                    has_close_bracket = false;
                     re.push_str(r"\[");
                 }
             }
