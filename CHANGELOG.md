@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- C#: `analyze`, `bridge` and the other commands that read a project's exports no longer copy the list of all its type names for every file, so their time no longer grows with files times types on large projects. The output is unchanged.
+
 ## 6.4.0 (2026-12-23)
 
 - **Security:** a repository you did not write could make rust-anything delete or change folders outside the project, crash it, or put code into the files it generates. Update before you run it on someone else's repository. Reported by Aarish Bhesania (@bhesaniaaarish), except where noted.
