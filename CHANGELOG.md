@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Java: a shadow class of a method that throws a checked exception compiles. It declares the method's `throws` clause, and shadow mode compares an exception or error the port raises instead of passing it to the caller; Kotlin shadow classes, which come from the same generator, do too. `diff` leaves shadow classes out of what it compiles.
+
 ## 6.4.0 (2026-12-23)
 
 - **Security:** a repository you did not write could make rust-anything delete or change folders outside the project, crash it, or put code into the files it generates. Update before you run it on someone else's repository. Reported by Aarish Bhesania (@bhesaniaaarish), except where noted.
