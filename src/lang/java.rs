@@ -1128,12 +1128,12 @@ fn private_types(method: Node, source: &str, package: Option<&str>) -> Vec<Strin
     };
     let mut found = Vec::new();
     syntax::walk(root, |node| {
-        if !declares_type(node)
-            || !named_children(node).iter().any(|c| {
-                c.kind() == "modifiers"
-                    && text(*c, source).split_whitespace().any(|w| w == "private")
-            })
-        {
+        // By token, not by text: a comment may touch the keyword.
+        let private = named_children(node).into_iter().any(|c| {
+            let mut cursor = c.walk();
+            c.kind() == "modifiers" && c.children(&mut cursor).any(|t| t.kind() == "private")
+        });
+        if !declares_type(node) || !private {
             return;
         }
         let mut path = String::new();
@@ -3506,7 +3506,7 @@ class Reader { static String home() { return getenv("HOME"); } }"#;
         let found = exports(
             "acme/P.java",
             "package acme;\nimport java.io.IOException;\npublic class P {\n\
-             \x20   private static class Hidden extends RuntimeException {}\n\
+             \x20   private/* kept out */ static class Hidden extends RuntimeException {}\n\
              \x20   public static int f() throws IOException, P.Hidden { return 0; }\n}\n",
         );
         // Only the private one is left out: callers must still be able to catch the rest.
