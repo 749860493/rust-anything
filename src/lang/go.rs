@@ -1122,11 +1122,7 @@ fn collect_structs(out: &mut Structs, root: Node, source: &str, map_key_types: &
                             )
                         });
                     }
-                    match nested_go_to_ts_with_map_keys(
-                        &field_type,
-                        &HashMap::new(),
-                        &scoped_map_key_types,
-                    ) {
+                    match nested_go_to_ts_with_map_keys(&field_type, out, &scoped_map_key_types) {
                         Ok(t) => {
                             let key = json_name.clone().filter(|j| !j.is_empty()).unwrap_or(field);
                             if keys.iter().any(|seen| seen == &key) {
@@ -1586,11 +1582,17 @@ pub(crate) fn package_exports<'a>(
             .codecs
             .extend(custom_codecs(tree.root_node(), source, &context.aliases));
     }
-    for (_, source, _, tree, key) in &trees {
-        let context = packages.get_mut(key).expect("package collected above");
-        let codecs = codec_types(&context.codecs, &context.aliases);
-        let keys = defined_string_keys_from(&context.defined, &context.aliases, &codecs);
-        collect_structs(&mut context.structs, tree.root_node(), source, &keys);
+    loop {
+        let before: usize = packages.values().map(|c| c.structs.len()).sum();
+        for (_, source, _, tree, key) in &trees {
+            let context = packages.get_mut(key).expect("package collected above");
+            let codecs = codec_types(&context.codecs, &context.aliases);
+            let keys = defined_string_keys_from(&context.defined, &context.aliases, &codecs);
+            collect_structs(&mut context.structs, tree.root_node(), source, &keys);
+        }
+        if packages.values().map(|c| c.structs.len()).sum::<usize>() == before {
+            break;
+        }
     }
     for context in packages.values_mut() {
         let codecs = codec_types(&context.codecs, &context.aliases);
@@ -5558,6 +5560,26 @@ func Slice(v []*Inner) []*Inner { return v }
             fns[4].prototype.as_deref(),
             Some("func Move(p Point) Point")
         );
+    }
+
+    #[test]
+    fn a_struct_field_of_another_struct_of_plain_fields_crosses() {
+        for source in [
+            "package x\ntype Inner struct { N int }\ntype Box struct { Inner Inner }\nfunc Echo(b Box) Box { return b }",
+            "package x\ntype Box struct { Inner Inner }\ntype Inner struct { N int }\nfunc Echo(b Box) Box { return b }",
+        ] {
+            let f = &exports("x.go", source)[0];
+            assert_eq!(f.blocker, None, "{source}: {f:?}");
+            assert_eq!(f.params[0].ts_type, "{ Inner: { N: int } }", "{source}");
+            assert_eq!(f.returns, "{ Inner: { N: int } }", "{source}");
+        }
+        let cross = exports_with_sources(
+            "box.go",
+            "package x\ntype Box struct { Inner Inner }\nfunc Echo(b Box) Box { return b }",
+            &["package x\ntype Inner struct { N int }"],
+        );
+        assert_eq!(cross[0].blocker, None, "{cross:?}");
+        assert_eq!(cross[0].params[0].ts_type, "{ Inner: { N: int } }");
     }
 
     #[test]
