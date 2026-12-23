@@ -1063,12 +1063,7 @@ fn thrown_types(method: Node, source: &str, scopes: &[FieldScope]) -> Vec<String
         // A comment is a child of the clause too, and names nothing.
         .filter(|parts| !parts.is_empty())
         .collect();
-    // A class outside this file cannot name a private type, so record no clause at all: the
-    // generated classes are then what they were without one.
-    if !types.is_empty() && names_private_type(method, source, &types) {
-        return Vec::new();
-    }
-    types
+    let resolved: Vec<String> = types
         .into_iter()
         .map(|parts| {
             let name = parts.join(".");
@@ -1081,30 +1076,49 @@ fn thrown_types(method: Node, source: &str, scopes: &[FieldScope]) -> Vec<String
                 None => name,
             }
         })
-        .collect()
+        .collect();
+    // A class outside this file cannot name a private type, so record no clause at all: the
+    // generated classes are then what they were without one.
+    if !resolved.is_empty() && names_private_type(method, source, &resolved) {
+        return Vec::new();
+    }
+    resolved
 }
 
-/// Whether any part of the names in `types` is a private type declared in this file.
-fn names_private_type(method: Node, source: &str, types: &[Vec<&str>]) -> bool {
+/// Whether one of the `types`, or a type it is nested in, is declared private in this file.
+fn names_private_type(method: Node, source: &str, types: &[String]) -> bool {
     let mut root = method;
     while let Some(parent) = root.parent() {
         root = parent;
     }
-    let mut found = false;
-    syntax::walk(root, |node| {
-        found |= matches!(
+    let types: Vec<String> = types.iter().map(|t| format!(".{t}.")).collect();
+    let declares_type = |node: Node| {
+        matches!(
             node.kind(),
             "class_declaration"
                 | "record_declaration"
                 | "interface_declaration"
                 | "enum_declaration"
-        ) && node
-            .child_by_field_name("name")
-            .is_some_and(|n| types.iter().any(|t| t.contains(&text(n, source))))
-            && named_children(node).iter().any(|c| {
+        )
+    };
+    let mut found = false;
+    syntax::walk(root, |node| {
+        if !declares_type(node)
+            || !named_children(node).iter().any(|c| {
                 c.kind() == "modifiers"
                     && text(*c, source).split_whitespace().any(|w| w == "private")
-            });
+            })
+        {
+            return;
+        }
+        // Its path from the top-level type: an unrelated type of the same name has another.
+        let mut path = String::from(".");
+        for n in std::iter::successors(Some(node), |n| n.parent()).filter(|n| declares_type(*n)) {
+            if let Some(name) = n.child_by_field_name("name") {
+                path.insert_str(0, &format!(".{}", text(name, source)));
+            }
+        }
+        found |= types.iter().any(|t| t.contains(&path));
     });
     found
 }
@@ -3465,6 +3479,25 @@ class Reader { static String home() { return getenv("HOME"); } }"#;
              \x20   public static int f() throws IOException, P.Hidden { return 0; }\n}\n",
         );
         assert!(found[0].throws.is_empty() && found[0].throws_imports.is_empty());
+        // Named from inside, or a type nested in a private one, is just as out of reach.
+        let found = exports(
+            "acme/P.java",
+            "package acme;\npublic class P {\n\
+             \x20   private static class Hidden extends RuntimeException {\n\
+             \x20       public static class In extends RuntimeException {}\n    }\n\
+             \x20   public static int f() throws Hidden { return 0; }\n\
+             \x20   public static int g() throws P.Hidden.In { return 0; }\n}\n",
+        );
+        assert!(found[0].throws.is_empty() && found[1].throws.is_empty());
+        // A private type elsewhere in the file that only shares the simple name is not it.
+        let found = exports(
+            "acme/P.java",
+            "package acme;\nimport acme.err.Bad;\npublic class P {\n\
+             \x20   static class Other { private static class Bad extends RuntimeException {} }\n\
+             \x20   public static int f() throws Bad { return 0; }\n}\n",
+        );
+        assert_eq!(found[0].throws, ["Bad"]);
+        assert_eq!(found[0].throws_imports, ["acme.err.Bad"]);
     }
 
     #[test]
