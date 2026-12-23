@@ -1249,9 +1249,9 @@ unsafe fn give(bytes: Vec<u8>, out: *mut u8, out_cap: usize, out_len: *mut usize
 /// # Safety
 ///
 /// `held` is what that call wrote, taken once; `out` has room for the bytes.
-// SAFETY: exported unmangled under a name only rust-anything defines.
 #[cfg_attr(not(feature = "bridge-exports"), allow(dead_code))]
 #[cfg(feature = "bridge-exports")]
+// SAFETY: exported unmangled under a name only rust-anything defines.
 #[unsafe(no_mangle)]
 // SAFETY: callers uphold the contract under `# Safety`.
 pub unsafe extern "C" fn rust_anything_take(held: *mut std::ffi::c_void, out: *mut u8) {
@@ -1311,7 +1311,7 @@ pub unsafe extern "C" fn rust_anything_take(held: *mut std::ffi::c_void, out: *m
         let _ = writeln!(
             out,
             "\n/// `{proto}`: a typed call.\n///\n/// # Safety\n///\n/// Called by the generated Go wrapper with valid pointers.\n\
-             // SAFETY: exported unmangled under a name only rust-anything defines.\n#[cfg_attr(not(feature = \"bridge-exports\"), allow(dead_code))]\n#[cfg(feature = \"bridge-exports\")]\n#[unsafe(no_mangle)]\n\
+             #[cfg_attr(not(feature = \"bridge-exports\"), allow(dead_code))]\n#[cfg(feature = \"bridge-exports\")]\n// SAFETY: exported unmangled under a name only rust-anything defines.\n#[unsafe(no_mangle)]\n\
              // SAFETY: callers uphold the contract under `# Safety`.\n\
              pub unsafe extern \"C\" fn rust_anything_t_{name}({params}) -> i32 {{\n{convert}    \
              match {run_call} {{\n        Ok(value) => {ok}\n        \
@@ -1706,7 +1706,7 @@ fn wire_rs_fn(
         .enumerate()
         .map(|(index, (_, ty))| (format!("ra_arg{index}"), ty.clone()))
         .collect();
-    let reads = crate::wire::rust_read_args(
+    let reads = crate::wire::rust_read_args_with_static_attributes(
         params,
         &bindings,
         &prefix,
@@ -1736,14 +1736,23 @@ fn wire_rs_fn(
             format!("        let out = &{call};\n        {w}\n")
         }
     };
+    // A wrapper with no parameters decodes nothing: no reader. Building the input slice from
+    // the ABI's pointer and length relies on the caller's pointer contract; it does not validate it.
+    let no_params = params.is_empty();
+    let input_name = if no_params { "_input" } else { "input" };
+    let reader = if no_params {
+        String::new()
+    } else {
+        "        let r = &mut wire::Reader::new(input);\n".to_string()
+    };
     Some(format!(
         "\n{statics}\n/// `{proto}`: binary wire.\n///\n/// # Safety\n///\n/// Called by the generated Go wrapper with valid pointers.\n\
-         // SAFETY: exported unmangled under a name only rust-anything defines.\n#[cfg_attr(not(feature = \"bridge-exports\"), allow(dead_code))]\n#[cfg(feature = \"bridge-exports\")]\n#[unsafe(no_mangle)]\n\
+         #[cfg_attr(not(feature = \"bridge-exports\"), allow(dead_code))]\n#[cfg(feature = \"bridge-exports\")]\n// SAFETY: exported unmangled under a name only rust-anything defines.\n#[unsafe(no_mangle)]\n\
          // SAFETY: callers uphold the contract under `# Safety`.\n\
          pub unsafe extern \"C\" fn rust_anything_w_{name}(in_ptr: *const u8, in_len: usize, out: *mut u8, out_cap: usize, out_len: *mut usize, held: *mut *mut std::ffi::c_void, err: *mut *mut c_char) -> i32 {{\n    \
-         let input: &[u8] = if in_len == 0 {{\n        &[]\n    }} else {{\n        \
+         let {input_name}: &[u8] = if in_len == 0 {{\n        &[]\n    }} else {{\n        \
          // SAFETY: Go passes its buffer and length.\n        unsafe {{ std::slice::from_raw_parts(in_ptr, in_len) }}\n    }};\n    \
-         let result = run(|| {{\n        let r = &mut wire::Reader::new(input);\n{reads}        let w = &mut wire::Writer::default();\n{write}        \
+         let result = run(|| {{\n{reader}{reads}        let w = &mut wire::Writer::default();\n{write}        \
          Ok(std::mem::take(&mut w.0))\n    }});\n    \
          match result {{\n        \
          // SAFETY: Go passes a buffer of `out_cap` bytes and valid `out_len` and `held`.\n        Ok(bytes) => unsafe {{ give(bytes, out, out_cap, out_len, held) }},\n        \
@@ -1781,7 +1790,7 @@ pub fn driver(m: &Manifest, import_path: &str) -> String {
     );
     for f in &m.exports {
         let (results, fallible) = results(f);
-        let _ = writeln!(diff_types, "\tcase {:?}:", f.name);
+        let _ = writeln!(diff_types, "\tcase {}:", crate::codegen::quoted(&f.name));
         if results.len() == 1 {
             let ty = qualify(&results[0]);
             let _ = writeln!(
@@ -1817,7 +1826,7 @@ pub fn driver(m: &Manifest, import_path: &str) -> String {
                 "\t\tif value, ok := values[\"args_after\"]; ok {{\n\t\t\tdeclared := []reflect.Type{{{types}}}\n\t\t\tif rustAnythingTypesHaveStringMap(declared...) {{ values[\"args_after\"] = rustAnythingNormalizeMapNullList(value, declared...) }}\n\t\t}}"
             );
         }
-        let _ = writeln!(cases, "\tcase \"{}\":", f.name);
+        let _ = writeln!(cases, "\tcase {}:", crate::codegen::quoted(&f.name));
         let mut args = Vec::new();
         for (i, p) in f.params.iter().enumerate() {
             let t = qualify(p.native_type.as_deref().unwrap_or("any"));
@@ -1827,7 +1836,7 @@ pub fn driver(m: &Manifest, import_path: &str) -> String {
             );
             args.push(format!("a{i}"));
         }
-        let _ = writeln!(prepares, "\tcase \"{}\":", f.name);
+        let _ = writeln!(prepares, "\tcase {}:", crate::codegen::quoted(&f.name));
         for (i, p) in f.params.iter().enumerate() {
             let t = qualify(p.native_type.as_deref().unwrap_or("any"));
             let _ = writeln!(
@@ -3243,7 +3252,7 @@ func Json(raw uint64) uint64 { return raw }"#,
             let function = generated
                 .find(&declaration)
                 .unwrap_or_else(|| panic!("missing {name}: {generated}"));
-            let attributes = "#[cfg(feature = \"bridge-exports\")]\n#[unsafe(no_mangle)]\n";
+            let attributes = "#[cfg(feature = \"bridge-exports\")]\n// SAFETY: exported unmangled under a name only rust-anything defines.\n#[unsafe(no_mangle)]\n";
             let attribute = generated[..function]
                 .rfind(attributes)
                 .unwrap_or_else(|| panic!("missing export attributes on {name}: {generated}"));
@@ -3265,10 +3274,7 @@ func Json(raw uint64) uint64 { return raw }"#,
             {
                 if line == "#[unsafe(no_mangle)]" {
                     saw_no_mangle = true;
-                    assert_eq!(
-                        previous, "#[cfg(feature = \"bridge-exports\")]",
-                        "{generated}"
-                    );
+                    assert!(previous.contains("SAFETY:"), "{generated}");
                 }
             }
             assert!(saw_no_mangle, "{generated}");

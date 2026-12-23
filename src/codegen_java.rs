@@ -759,14 +759,14 @@ pub fn wrappers(m: &Manifest, api: &crate::codegen::PortApi) -> Vec<(String, Str
             }
         } else if ret == "void" {
             format!(
-                "rustanything.{native}.invoke(\"{}\", void.class{args});",
-                f.name
+                "rustanything.{native}.invoke({}, void.class{args});",
+                crate::codegen::quoted(&f.name)
             )
         } else {
             format!(
-                "return ({}) rustanything.{native}.invoke(\"{}\", new rustanything.RustAnythingJson.TypeRef<{}>() {{}}.type(){args});",
+                "return ({}) rustanything.{native}.invoke({}, new rustanything.RustAnythingJson.TypeRef<{}>() {{}}.type(){args});",
                 boxed(ret),
-                f.name,
+                crate::codegen::quoted(&f.name),
                 boxed(ret)
             )
         };
@@ -1808,8 +1808,8 @@ fn java_string(env: &mut jni::JNIEnv, text: &str) -> jni::sys::jstring {
         };
         let _ = writeln!(
             out,
-            "\n/// `{proto}`: typed, no JSON.\n// SAFETY: the JNI symbol of `rustanything.{class}.n_{js}`; nothing else defines it.\n\
-             #[cfg(feature = \"bridge-exports\")]\n#[unsafe(no_mangle)]\npub extern \"system\" fn Java_rustanything_{mclass}_n_1{mjs}<'local>({params}){ret_ty} {{\n\
+            "\n/// `{proto}`: typed, no JSON.\n#[cfg(feature = \"bridge-exports\")]\n\
+             // SAFETY: the JNI symbol of `rustanything.{class}.n_{js}`; nothing else defines it.\n#[unsafe(no_mangle)]\npub extern \"system\" fn Java_rustanything_{mclass}_n_1{mjs}<'local>({params}){ret_ty} {{\n\
              {prelude}    match {run_call} {{\n        Ok(out) => {ok},\n        Err(message) => {{\n            \
              report(&mut env, &slot, &message);\n            {default}\n        }}\n    }}\n}}",
             proto = e.prototype.as_deref().unwrap_or(&e.name),
@@ -2576,9 +2576,14 @@ fn java_wire_fns<'m>(
             .zip(&f.params)
             .map(|((name, _), (_, ty))| (name.clone(), ty.clone()))
             .collect();
-        let Some(reads) =
-            crate::wire::rust_read_args(&params, &port_params, &prefix, "", &mut statics)
-        else {
+        let static_attributes = "#[cfg(feature = \"bridge-exports\")]\n";
+        let Some(reads) = crate::wire::rust_read_args_with_static_attributes(
+            &params,
+            &port_params,
+            &prefix,
+            static_attributes,
+            &mut statics,
+        ) else {
             continue;
         };
         let args: Vec<&str> = params.iter().map(|(n, _)| n.as_str()).collect();
@@ -2595,7 +2600,7 @@ fn java_wire_fns<'m>(
                 if w.contains(&schema) {
                     let _ = writeln!(
                         statics,
-                        "static {schema}: wire::Schema = {};",
+                        "{static_attributes}static {schema}: wire::Schema = {};",
                         crate::wire::schema_expr(t)
                     );
                 }
@@ -2603,8 +2608,8 @@ fn java_wire_fns<'m>(
             }
         };
         let rust = format!(
-            "\n{statics}\n/// `{proto}`: binary wire.\n// SAFETY: the JNI symbol of `rustanything.{class}.w_{js}`; nothing else defines it.\n\
-             #[cfg(feature = \"bridge-exports\")]\n#[unsafe(no_mangle)]\npub extern \"system\" fn Java_rustanything_{mclass}_w_1{mjs}<'local>(mut env: jni::JNIEnv<'local>, \
+            "\n{statics}\n/// `{proto}`: binary wire.\n#[cfg(feature = \"bridge-exports\")]\n\
+             // SAFETY: the JNI symbol of `rustanything.{class}.w_{js}`; nothing else defines it.\n#[unsafe(no_mangle)]\npub extern \"system\" fn Java_rustanything_{mclass}_w_1{mjs}<'local>(mut env: jni::JNIEnv<'local>, \
              _class: jni::objects::JClass<'local>, args: jni::objects::JByteArray<'local>, slot: jni::objects::JObjectArray<'local>) -> jni::sys::jbyteArray {{\n    \
              let Ok(input) = env.convert_byte_array(&args) else {{\n        return std::ptr::null_mut();\n    }};\n    \
              let result = run(|| {{\n        let r = &mut wire::Reader::new(&input);\n{reads}        let w = &mut wire::Writer::default();\n{write}        \
@@ -2720,6 +2725,7 @@ import java.util.Optional;
 public class Wildcards {
     public static int count(List<? extends CharSequence> xs) { return xs.size(); }
     public static int sumMap(Map<String, ? extends Integer> m) { return m.size(); }
+    public static Map<String, Integer> echoMap(Map<String, Integer> m) { return m; }
     public static int optLen(Optional<? extends CharSequence> s) { return s.map(CharSequence::length).orElse(0); }
 }
 "#;
@@ -2756,6 +2762,15 @@ public class Wildcards {
             native.contains("public static int call_optLen(Optional<? extends CharSequence> arg0)"),
             "{native}"
         );
+
+        let rust = wire_rs(&manifest, &api);
+        let gated_schema = "#[cfg(feature = \"bridge-exports\")]\nstatic S_";
+        assert!(rust.matches(gated_schema).count() >= 2, "{rust}");
+        for (line, previous) in rust.lines().zip(std::iter::once("").chain(rust.lines())) {
+            if line.starts_with("static S_") {
+                assert_eq!(previous, "#[cfg(feature = \"bridge-exports\")]", "{rust}");
+            }
+        }
     }
 
     #[test]
