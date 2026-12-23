@@ -38,6 +38,13 @@ fn run(cmd: &mut Command, what: &str) -> Result<()> {
     Ok(())
 }
 
+/// A class `shadow` wrote. The name is checked too: a replacement class (`<Class>.java`) repeats
+/// the original's generic types, comments included, so its text alone proves nothing.
+fn is_shadow(path: &Path) -> bool {
+    path.to_string_lossy().ends_with("Shadow.java")
+        && std::fs::read_to_string(path).is_ok_and(|s| s.contains(crate::codegen_java::SHADOW_MARK))
+}
+
 fn java_files(dir: &Path) -> Vec<PathBuf> {
     crate::walk::builder(dir)
         .require_git(false)
@@ -73,10 +80,7 @@ fn compile(crate_dir: &Path, m: &Manifest, rust: bool) -> Result<PathBuf> {
                 .into_iter()
                 .filter(|p| !p.ends_with("rustanything/RustAnythingJson.java"))
                 // `shadow` writes its classes here too; they need the original sources.
-                .filter(|p| {
-                    !std::fs::read_to_string(p)
-                        .is_ok_and(|s| s.contains(crate::codegen_java::SHADOW_MARK))
-                }),
+                .filter(|p| !is_shadow(p)),
         );
     } else {
         // The whole source tree: the unit's classes may use others from the same module.
@@ -297,6 +301,22 @@ pub fn bench(crate_dir: &Path, m: &Manifest, min_ms: u64) -> Result<Vec<BenchRow
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_shadow_file_with_the_mark_is_a_shadow_class() {
+        let dir = std::env::temp_dir().join(format!("ra-is-shadow-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (file, text, shadow) in [
+            ("ApiShadow.java", crate::codegen_java::SHADOW_MARK, true),
+            ("Api.java", crate::codegen_java::SHADOW_MARK, false),
+            ("DropShadow.java", "final class DropShadow {}", false),
+        ] {
+            let path = dir.join(file);
+            std::fs::write(&path, text).unwrap();
+            assert_eq!(is_shadow(&path), shadow, "{file}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn the_javac_argfile_quotes_and_escapes_each_path() {
