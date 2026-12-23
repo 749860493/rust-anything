@@ -50,7 +50,9 @@ fn is_alias(range: &str) -> bool {
     lower.strip_prefix("lts/").is_some_and(|name| {
         name == "*"
             || (!name.is_empty()
-                && name.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+                && name.bytes().all(|byte| {
+                    byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
+                })
                 && name.bytes().any(|byte| byte.is_ascii_alphabetic()))
     }) || matches!(
         lower.as_str(),
@@ -270,7 +272,8 @@ mod tests {
                 ("`.tool-versions`".into(), "20.1.0".into()),
             ]
         );
-    }    
+    }
+
     #[test]
     fn malformed_lts_aliases_are_reported_instead_of_skipped() {
         for alias in ["ltsgarbage", "lts-invalid", "lts/", "lts/-"] {
@@ -287,7 +290,7 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join(".nvmrc"), "ltsgarbage\\n").unwrap();
+        std::fs::write(root.join(".nvmrc"), "ltsgarbage\n").unwrap();
 
         let wanted = wanted(&root);
         let warnings = mismatches(&root, "v22.1.0");
@@ -295,7 +298,9 @@ mod tests {
 
         assert_eq!(wanted.len(), 1, "{wanted:?}");
         assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert!(warnings[0].contains("which this check cannot read"), "{warnings:?}");
+        assert!(
+            warnings[0].contains("which this check cannot read"),
+            "{warnings:?}"
+        );
     }
-
 }
