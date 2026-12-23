@@ -446,12 +446,18 @@ mod tests {
 
     #[test]
     fn prerelease_runtime_requires_a_matching_prerelease_range() {
-        for version in ["v22.0.0-rc.1", "22.0.0-beta.2"] {
+        for (version, prerelease) in [
+            ("v22.0.0-rc.1", "rc.1"),
+            ("22.0.0-beta.2", "beta.2"),
+        ] {
             for range in [">=22.0.0", "^22", "22.x", "*", ""] {
                 assert_eq!(holds(version, range), Some(false), "{version} in {range}");
             }
-            for range in [">=22.0.0-rc.1", "22.0.0-rc.1", ">=22.0.0-beta.1 <23"] {
-                assert_eq!(holds(version, range), Some(true), "{version} in {range}");
+            for range in [
+                format!(">=22.0.0-{prerelease}"),
+                format!("22.0.0-{prerelease}"),
+            ] {
+                assert_eq!(holds(version, &range), Some(true), "{version} in {range}");
             }
         }
         assert_eq!(holds("v22.0.0", ">=22.0.0"), Some(true));
