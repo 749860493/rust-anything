@@ -251,7 +251,7 @@ pub(super) fn filter_manifest(root: &Path, path: &str, functions: &mut Vec<Expor
     };
     if let Some(modules) = manifest_values(&source, "RootModule")
         && !modules.iter().any(|m| {
-            let mut trimmed = m.trim();
+            let mut trimmed = m.as_str();
             while let Some(rest) = trimmed
                 .strip_prefix("./")
                 .or_else(|| trimmed.strip_prefix(".\\"))
