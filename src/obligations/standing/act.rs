@@ -336,8 +336,7 @@ pub fn size(repo: &Path, unit: &str, max: f64, reason: &str) -> Result<SizeAllow
     if let Some(fault) = decisions::reason_fault(reason) {
         bail!("{fault}");
     }
-    let unit = unit.trim();
-    if unit.is_empty() {
+    if unit.trim().is_empty() {
         bail!("nothing to allow: name the unit as its rust-anything.json does");
     }
     if unit.contains('\n')
@@ -352,6 +351,21 @@ pub fn size(repo: &Path, unit: &str, max: f64, reason: &str) -> Result<SizeAllow
     }
 
     let root = crate::walk::resolve_root(repo)?;
+    let units = super::super::evidence::sources::unit_names(&root);
+    if !units.is_empty() && !units.contains(unit) {
+        let valid = units
+            .iter()
+            .map(|name| format!("`{name}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        bail!("unknown unit `{unit}`; valid unit names are: {valid}");
+    }
+    // When no lock exists yet, refuse a malformed decisions file without creating the lock or
+    // its parent folder. Read it again under the lock: that read is authoritative if another
+    // command already had (or creates) the lock and changes the file while this command waits.
+    if !root.join(LOCK_FILE).is_file() {
+        decisions::read(&root)?;
+    }
     let _turn = lock(&root)?;
     // Refuse an invalid file before adding a decision to it. Unlike `waive` and `attest`, a size
     // decision does not need to list the repository's obligations.
@@ -621,6 +635,25 @@ pub(super) fn write(root: &Path, rel: &str, text: &str, names: TempNames) -> Res
 mod tests {
     use super::*;
 
+    fn bridge_manifest(root: &Path, unit: &str) {
+        let crate_dir = root.join("rust/unit-rs");
+        fs::create_dir_all(&crate_dir).unwrap();
+        let manifest = serde_json::json!({
+            "schema": crate::bridge::SCHEMA,
+            "root": "../..",
+            "unit": unit,
+            "language": "python",
+            "kind": "pyo3",
+            "crate_name": "unit_rs",
+            "exports": []
+        });
+        fs::write(
+            crate_dir.join(crate::bridge::MANIFEST),
+            serde_json::to_string_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+    }
+
     #[test]
     fn a_star_matches_any_run_of_characters_and_nothing_else_does() {
         assert!(glob("export:*", "export:a.ts#f"));
@@ -789,6 +822,59 @@ mod tests {
             doc.get("schema").and_then(|s| s.as_str()),
             Some("rust-anything/decisions@1")
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn size_preserves_the_manifest_unit_key_exactly() {
+        let root = scratch("size-whitespace");
+        let unit = " src/unit.py ";
+        bridge_manifest(&root, unit);
+
+        let allowed = size(&root, unit, 4.0, "the parser needs more code").unwrap();
+
+        assert_eq!(allowed.unit, unit);
+        let decisions = decisions::read(&root).unwrap();
+        assert_eq!(
+            decisions.size(unit).map(|entry| entry.unit.as_str()),
+            Some(unit)
+        );
+        assert!(decisions.size(unit.trim()).is_none());
+        let journal = fs::read_to_string(root.join(adr::ADR_FILE)).unwrap();
+        assert!(journal.contains("` src/unit.py `"), "{journal}");
+        let toml = fs::read_to_string(root.join(DECISIONS_FILE)).unwrap();
+        assert!(toml.contains("unit = \" src/unit.py \""), "{toml}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn size_rejects_an_unknown_manifest_unit_before_locking() {
+        let root = scratch("size-unknown");
+        bridge_manifest(&root, "src/unit.py");
+
+        let err = size(&root, "src/other.py", 4.0, "the parser needs more code")
+            .expect_err("the unit is not in a repository crate manifest");
+        let message = format!("{err:#}");
+
+        assert!(message.contains("unknown unit `src/other.py`"), "{message}");
+        assert!(message.contains("`src/unit.py`"), "{message}");
+        assert!(!root.join(LOCK_FILE).exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn malformed_decisions_do_not_create_lock_artifacts() {
+        let root = scratch("size-malformed-decisions");
+        let decisions_file = root.join(DECISIONS_FILE);
+        fs::create_dir_all(decisions_file.parent().unwrap()).unwrap();
+        fs::write(&decisions_file, "[[size]\n").unwrap();
+
+        let err = size(&root, "src/unit.py", 4.0, "the parser needs more code")
+            .expect_err("the malformed decisions file is refused");
+
+        assert!(format!("{err:#}").contains("invalid rust/obligations-decisions.toml"));
+        assert!(!root.join(LOCK_FILE).exists());
+        assert!(!root.join("rust/.rust-anything").exists());
         let _ = fs::remove_dir_all(&root);
     }
 }
