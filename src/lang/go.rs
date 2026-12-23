@@ -464,7 +464,7 @@ pub fn host_applies(name: &str, source: &str) -> bool {
     file_applies(name, source) == Some(true)
 }
 
-fn file_applies(name: &str, source: &str) -> Option<bool> {
+pub(crate) fn file_applies(name: &str, source: &str) -> Option<bool> {
     if name.starts_with(['_', '.']) || !file_suffix_holds(name) {
         return Some(false);
     }
