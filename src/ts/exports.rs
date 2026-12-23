@@ -77,6 +77,12 @@ pub struct ExportedFn {
     pub prototype: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub whole_module: bool,
+    /// Java: the exception types of the `throws` clause, as written (a nested type qualified).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub throws: Vec<String>,
+    /// Java: the source file's imports that `throws` may need.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub throws_imports: Vec<String>,
 }
 
 /// An exported class: its constructor and public instance methods, or why it must stay in TS.

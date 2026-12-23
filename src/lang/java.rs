@@ -1048,6 +1048,103 @@ fn declared_type(node: Node, source: &str, fallback: &str) -> String {
     ty
 }
 
+/// The types of a method's `throws` clause. A type nested in an enclosing one is qualified,
+/// for the generated classes that stand outside it.
+fn thrown_types(method: Node, source: &str, scopes: &[FieldScope]) -> Vec<String> {
+    let types: Vec<Vec<&str>> = named_children(method)
+        .into_iter()
+        .filter(|n| n.kind() == "throws")
+        .flat_map(named_children)
+        .map(|ty| {
+            let mut parts = Vec::new();
+            type_name_parts(ty, source, &mut parts);
+            parts
+        })
+        // A comment is a child of the clause too, and names nothing.
+        .filter(|parts| !parts.is_empty())
+        .collect();
+    // A class outside this file cannot name a private type, so record no clause at all: the
+    // generated classes are then what they were without one.
+    if !types.is_empty() && names_private_type(method, source, &types) {
+        return Vec::new();
+    }
+    types
+        .into_iter()
+        .map(|parts| {
+            let name = parts.join(".");
+            match scopes
+                .iter()
+                .rev()
+                .find(|s| s.nested_types.contains(parts[0]))
+            {
+                Some(scope) => format!("{}.{name}", scope.owner),
+                None => name,
+            }
+        })
+        .collect()
+}
+
+/// Whether any part of the names in `types` is a private type declared in this file.
+fn names_private_type(method: Node, source: &str, types: &[Vec<&str>]) -> bool {
+    let mut root = method;
+    while let Some(parent) = root.parent() {
+        root = parent;
+    }
+    let mut found = false;
+    syntax::walk(root, |node| {
+        found |= matches!(
+            node.kind(),
+            "class_declaration"
+                | "record_declaration"
+                | "interface_declaration"
+                | "enum_declaration"
+        ) && node
+            .child_by_field_name("name")
+            .is_some_and(|n| types.iter().any(|t| t.contains(&text(n, source))))
+            && named_children(node).iter().any(|c| {
+                c.kind() == "modifiers"
+                    && text(*c, source).split_whitespace().any(|w| w == "private")
+            });
+    });
+    found
+}
+
+/// The identifiers of a type's name, without the annotations and comments between them.
+fn type_name_parts<'a>(node: Node, source: &'a str, out: &mut Vec<&'a str>) {
+    match node.kind() {
+        "type_identifier" => out.push(text(node, source)),
+        "annotation" | "marker_annotation" => {}
+        _ => {
+            for child in named_children(node) {
+                type_name_parts(child, source, out);
+            }
+        }
+    }
+}
+
+/// The file's type imports that the names in `throws` resolve through: the single-type imports
+/// of those names, and every on-demand one, which Java itself would search.
+fn thrown_imports(method: Node, source: &str, throws: &[String]) -> Vec<String> {
+    if throws.is_empty() {
+        return Vec::new();
+    }
+    let mut root = method;
+    while let Some(parent) = root.parent() {
+        root = parent;
+    }
+    named_children(root)
+        .into_iter()
+        .filter(|n| n.kind() == "import_declaration")
+        .map(|n| import_spec(n, source))
+        .filter(|path| {
+            path.ends_with(".*")
+                || throws
+                    .iter()
+                    .any(|t| path.rsplit('.').next() == t.split('.').next())
+        })
+        .collect()
+}
+
 /// `public static` methods of the file's public types: top-level classes, records, interfaces
 /// and enums, plus the public types nested in them. `prototype` holds the declaring type's
 /// fully qualified name and the signature: `com.x.Strings.slugify(String text)`.
@@ -1390,7 +1487,11 @@ fn visit_type(
         });
         let (mutates, prints) =
             crate::ts::exports::observed_effects(super::Lang::Java, &params, &observed);
+        let throws = thrown_types(method, source, scopes);
+        let throws_imports = thrown_imports(method, source, &throws);
         out.push(ExportedFn {
+            throws,
+            throws_imports,
             mutates,
             prints,
             name,
@@ -3333,6 +3434,37 @@ class Reader { static String home() { return getenv("HOME"); } }"#;
         let mut facts = FileFacts::default();
         crate::lang::effects::scan_risks(crate::lang::Lang::Java, source, &mut facts);
         assert_eq!(facts.risks.get(&Risk::SharedState), Some(&vec![7]));
+    }
+
+    #[test]
+    fn a_throws_clause_is_recorded_with_the_imports_it_needs() {
+        let src = "package acme;\nimport java.io.*;\nimport java.text.ParseException;\nimport java.util.List;\n\
+                   public class Conf {\n    public static class Bad extends Exception {}\n\
+                   \x20   public static int parse(String s) throws Bad, /* why */ ParseException, java.sql.@Nn SQLException { return 0; }\n\
+                   \x20   public static int plain(String s) { return 0; }\n}\n";
+        let found = exports("acme/Conf.java", src);
+        assert_eq!(
+            found[0].throws,
+            ["acme.Conf.Bad", "ParseException", "java.sql.SQLException"]
+        );
+        assert_eq!(
+            found[0].throws_imports,
+            ["java.io.*", "java.text.ParseException"]
+        );
+        assert!(found[1].throws.is_empty() && found[1].throws_imports.is_empty());
+        let found = exports(
+            "acme/S.java",
+            "package acme;\nimport static acme.Errs.Deep;\n\
+             public class S { public static int f() throws Deep { return 0; } }\n",
+        );
+        assert_eq!(found[0].throws_imports, ["acme.Errs.Deep"]);
+        let found = exports(
+            "acme/P.java",
+            "package acme;\nimport java.io.IOException;\npublic class P {\n\
+             \x20   private static class Hidden extends RuntimeException {}\n\
+             \x20   public static int f() throws IOException, P.Hidden { return 0; }\n}\n",
+        );
+        assert!(found[0].throws.is_empty() && found[0].throws_imports.is_empty());
     }
 
     #[test]

@@ -2907,6 +2907,12 @@ fn validate_names(m: &Manifest) -> Result<()> {
         for p in &f.params {
             name("parameter", &p.name)?;
         }
+        for t in &f.throws {
+            name("exception", t)?;
+        }
+        for i in &f.throws_imports {
+            name("import", i.strip_suffix(".*").unwrap_or(i))?;
+        }
     }
     for b in &m.batches {
         name("batch function", &b.function)?;
