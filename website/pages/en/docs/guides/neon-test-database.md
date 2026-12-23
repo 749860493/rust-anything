@@ -99,14 +99,6 @@ The recording saves the reset command, so name the branch with a variable when y
 - Each run of these four requests took about 8 seconds on a free Neon project. The reset happens once per run, not once per request.
 - An id or a time that changes on every run is ignored where two runs of the original differ. [`--normalize`](/docs/whole-apps/record-replay) covers the rest.
 
-## Without Neon
-
-Only the reset command is about Neon. For a local Postgres, recreate the tables instead:
-
-```sh
---db-reset 'psql "$DATABASE_URL" -q -c "DROP TABLE IF EXISTS notes" -f schema.sql'
-```
-
 ## Questions
 
 ### Does this test my production database?
