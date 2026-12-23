@@ -287,7 +287,9 @@ they also compare what it did besides returning:
   `printf`, `putc`, `p`, `pp` and `$stdout` in Ruby (the `STDOUT` constant is not swapped, so a
   function that writes there stays in the original), `fmt.Print*` in Go (`os.Stdout` is swapped for
   a pipe), `System.out` in Java and Kotlin and `println` and `print` in Kotlin, `echo`, `print`,
-  `printf`, `vprintf`, `var_dump` and `print_r` in PHP and `Console.Write*` and `Console.Out` in C#.
+  `printf`, `vprintf`, `var_dump`, `print_r`, `var_export`, `readfile`, `fpassthru`, `passthru`,
+  `phpinfo` and `debug_print_backtrace` in PHP (not `print_r` or `var_export` with `true`, which
+  return their text) and `Console.Write*` and `Console.Out` in C#.
   PHP and C# kept this as `output` before and still do.
   In PHP the text after `?>` and the value of `<?=` are output too.
   Standard error and `print(..., file=f)` are not captured, so a function that writes there stays
