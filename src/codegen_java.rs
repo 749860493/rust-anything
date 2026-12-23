@@ -1223,6 +1223,15 @@ public final class RustAnythingDriver {
 }
 "#;
 
+/// ` throws A, B` as the original declares it, so callers that catch those still compile.
+fn throws_clause(f: &crate::ts::exports::ExportedFn) -> String {
+    if f.throws.is_empty() {
+        String::new()
+    } else {
+        format!(" throws {}", f.throws.join(", "))
+    }
+}
+
 /// Shadow classes, `<Class>Shadow` beside each original class: the same static methods,
 /// running the original and the Rust port, returning the original's result and counting
 /// mismatches. `-Drust-anything.mode=old` runs the original only, `new` the port only.
@@ -1265,6 +1274,28 @@ pub fn shadows(m: &Manifest, api: &crate::codegen::PortApi) -> Vec<(String, Stri
                 "new rustanything.RustAnythingJson.TypeRef<{}>() {{}}.type()",
                 boxed(ret)
             )
+        };
+        // A method with a `throws` clause also catches checked exceptions from the original,
+        // and throws each one back as the type the clause declares.
+        let throws = throws_clause(f);
+        let (orig_type, orig_catch) = if f.throws.is_empty() {
+            ("RuntimeException", "RuntimeException")
+        } else {
+            ("Throwable", "Exception")
+        };
+        let rethrow = |err: &str| {
+            if f.throws.is_empty() {
+                return format!("throw {err};");
+            }
+            let mut code = String::new();
+            for t in &f.throws {
+                let _ = write!(
+                    code,
+                    "if ({err} instanceof {t}) {{\n                throw ({t}) {err};\n            }}\n            "
+                );
+            }
+            let _ = write!(code, "throw (RuntimeException) {err};");
+            code
         };
         let mut used: BTreeSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
         if let Some(effects) = api
@@ -1343,14 +1374,14 @@ pub fn shadows(m: &Manifest, api: &crate::codegen::PortApi) -> Vec<(String, Stri
             let (expect, give) = if ret == "void" {
                 (
                     format!(
-                        "        Object {expected} = null;\n        RuntimeException {orig_err} = null;\n        try {{\n            {simple}.{name}({call_args});\n        }} catch (RuntimeException {err}) {{\n            {orig_err} = {err};\n        }}\n"
+                        "        Object {expected} = null;\n        {orig_type} {orig_err} = null;\n        try {{\n            {simple}.{name}({call_args});\n        }} catch ({orig_catch} {err}) {{\n            {orig_err} = {err};\n        }}\n"
                     ),
                     "return;".to_string(),
                 )
             } else {
                 (
                     format!(
-                        "        {ret} {expected} = {};\n        RuntimeException {orig_err} = null;\n        try {{\n            {expected} = {simple}.{name}({call_args});\n        }} catch (RuntimeException {err}) {{\n            {orig_err} = {err};\n        }}\n",
+                        "        {ret} {expected} = {};\n        {orig_type} {orig_err} = null;\n        try {{\n            {expected} = {simple}.{name}({call_args});\n        }} catch ({orig_catch} {err}) {{\n            {orig_err} = {err};\n        }}\n",
                         default_java_value(ret)
                     ),
                     format!("return {expected};"),
@@ -1378,7 +1409,7 @@ pub fn shadows(m: &Manifest, api: &crate::codegen::PortApi) -> Vec<(String, Stri
                 code
             };
             let method = format!(
-                "    @SuppressWarnings(\"unchecked\")\n    public static {ret} {name}({params}) {{\n        if (MODE.equals(\"new\")) {{\n{new_mode}        }}\n{copies}{expect}\n        if (!MODE.equals(\"old\")) {{\n            Object {actual};\n            try {{\n                java.util.Map<String, Object> {fx} = rustanything.{native}.effects(\"{fname}\"{port_call_args});\n                java.util.List<Object> {after} = (java.util.List<Object>) {fx}.get(\"after\");\n{write_back}                {actual} = {fx}.get(\"error\") != null ? rustanything.RustAnythingError.from(String.valueOf({fx}.get(\"error\"))) : {ret_value};\n            }} catch (RuntimeException {err}) {{\n                {actual} = {err};\n            }}\n            Object {want} = {orig_err} != null ? {orig_err} : {expected};\n            if ({orig_err} != null || {actual} instanceof Throwable) {{\n                compare(\"{name}\", {want}, {actual});\n            }} else {{\n                compare(\"{name}\", java.util.Arrays.<Object>asList({want_list}), java.util.Arrays.<Object>asList({got_list}));\n            }}\n        }}\n        if ({orig_err} != null) {{\n            throw {orig_err};\n        }}\n        {give}\n    }}\n",
+                "    @SuppressWarnings(\"unchecked\")\n    public static {ret} {name}({params}){throws} {{\n        if (MODE.equals(\"new\")) {{\n{new_mode}        }}\n{copies}{expect}\n        if (!MODE.equals(\"old\")) {{\n            Object {actual};\n            try {{\n                java.util.Map<String, Object> {fx} = rustanything.{native}.effects(\"{fname}\"{port_call_args});\n                java.util.List<Object> {after} = (java.util.List<Object>) {fx}.get(\"after\");\n{write_back}                {actual} = {fx}.get(\"error\") != null ? rustanything.RustAnythingError.from(String.valueOf({fx}.get(\"error\"))) : {ret_value};\n            }} catch (RuntimeException {err}) {{\n                {actual} = {err};\n            }}\n            Object {want} = {orig_err} != null ? {orig_err} : {expected};\n            if ({orig_err} != null || {actual} instanceof Throwable) {{\n                compare(\"{name}\", {want}, {actual});\n            }} else {{\n                compare(\"{name}\", java.util.Arrays.<Object>asList({want_list}), java.util.Arrays.<Object>asList({got_list}));\n            }}\n        }}\n        if ({orig_err} != null) {{\n            {rethrow}\n        }}\n        {give}\n    }}\n",
                 ret = ret,
                 name = name,
                 params = params.join(", "),
@@ -1396,6 +1427,8 @@ pub fn shadows(m: &Manifest, api: &crate::codegen::PortApi) -> Vec<(String, Stri
                 err = err,
                 want = want,
                 orig_err = orig_err,
+                throws = throws,
+                rethrow = rethrow(&orig_err),
                 expected = expected,
                 want_list = want_list.join(", "),
                 got_list = got_list.join(", "),
@@ -1422,19 +1455,23 @@ pub fn shadows(m: &Manifest, api: &crate::codegen::PortApi) -> Vec<(String, Stri
         let want = fresh_java_local("raWant", &mut used);
         let method = if ret == "void" {
             format!(
-                "    @SuppressWarnings(\"unchecked\")\n    public static void {name}({params}) {{\n        if (MODE.equals(\"new\")) {{\n            {port};\n            return;\n        }}\n        RuntimeException {orig_err} = null;\n        try {{\n            {simple}.{name}({call_args});\n        }} catch (RuntimeException {err}) {{\n            {orig_err} = {err};\n        }}\n        if (!MODE.equals(\"old\")) {{\n            Object {actual} = null;\n            try {{\n                {port};\n            }} catch (RuntimeException {err}) {{\n                {actual} = {err};\n            }}\n            compare(\"{name}\", {orig_err}, {actual});\n        }}\n        if ({orig_err} != null) {{\n            throw {orig_err};\n        }}\n    }}\n",
+                "    @SuppressWarnings(\"unchecked\")\n    public static void {name}({params}){throws} {{\n        if (MODE.equals(\"new\")) {{\n            {port};\n            return;\n        }}\n        {orig_type} {orig_err} = null;\n        try {{\n            {simple}.{name}({call_args});\n        }} catch ({orig_catch} {err}) {{\n            {orig_err} = {err};\n        }}\n        if (!MODE.equals(\"old\")) {{\n            Object {actual} = null;\n            try {{\n                {port};\n            }} catch (RuntimeException {err}) {{\n                {actual} = {err};\n            }}\n            compare(\"{name}\", {orig_err}, {actual});\n        }}\n        if ({orig_err} != null) {{\n            {rethrow}\n        }}\n    }}\n",
                 name = name,
                 params = params.join(", "),
                 port = port,
                 simple = simple,
                 call_args = call_args,
                 orig_err = orig_err,
+                orig_type = orig_type,
+                orig_catch = orig_catch,
+                throws = throws,
+                rethrow = rethrow(&orig_err),
                 err = err,
                 actual = actual,
             )
         } else {
             format!(
-                "    @SuppressWarnings(\"unchecked\")\n    public static {ret} {name}({params}) {{\n        if (MODE.equals(\"new\")) {{\n            return ({b}) {port};\n        }}\n        {ret} {expected} = {default_val};\n        RuntimeException {orig_err} = null;\n        try {{\n            {expected} = {simple}.{name}({call_args});\n        }} catch (RuntimeException {err}) {{\n            {orig_err} = {err};\n        }}\n        if (!MODE.equals(\"old\")) {{\n            Object {actual};\n            try {{\n                {actual} = {port};\n            }} catch (RuntimeException {err}) {{\n                {actual} = {err};\n            }}\n            Object {want} = {orig_err} != null ? {orig_err} : {expected};\n            compare(\"{name}\", {want}, {actual});\n        }}\n        if ({orig_err} != null) {{\n            throw {orig_err};\n        }}\n        return {expected};\n    }}\n",
+                "    @SuppressWarnings(\"unchecked\")\n    public static {ret} {name}({params}){throws} {{\n        if (MODE.equals(\"new\")) {{\n            return ({b}) {port};\n        }}\n        {ret} {expected} = {default_val};\n        {orig_type} {orig_err} = null;\n        try {{\n            {expected} = {simple}.{name}({call_args});\n        }} catch ({orig_catch} {err}) {{\n            {orig_err} = {err};\n        }}\n        if (!MODE.equals(\"old\")) {{\n            Object {actual};\n            try {{\n                {actual} = {port};\n            }} catch (RuntimeException {err}) {{\n                {actual} = {err};\n            }}\n            Object {want} = {orig_err} != null ? {orig_err} : {expected};\n            compare(\"{name}\", {want}, {actual});\n        }}\n        if ({orig_err} != null) {{\n            {rethrow}\n        }}\n        return {expected};\n    }}\n",
                 ret = ret,
                 name = name,
                 params = params.join(", "),
@@ -1444,6 +1481,10 @@ pub fn shadows(m: &Manifest, api: &crate::codegen::PortApi) -> Vec<(String, Stri
                 simple = simple,
                 call_args = call_args,
                 orig_err = orig_err,
+                orig_type = orig_type,
+                orig_catch = orig_catch,
+                throws = throws,
+                rethrow = rethrow(&orig_err),
                 err = err,
                 actual = actual,
                 expected = expected,
@@ -1476,6 +1517,19 @@ pub fn shadows(m: &Manifest, api: &crate::codegen::PortApi) -> Vec<(String, Stri
             }
             out.push_str("import java.util.concurrent.atomic.AtomicLong;\n");
             out.push_str(&imports.replace("\n\n", "\n"));
+            // Only this class's own: another file's import of the same simple name would clash.
+            let thrown: BTreeSet<&String> = m
+                .exports
+                .iter()
+                .filter(|f| receiver(f).0 == class)
+                .flat_map(|f| &f.throws_imports)
+                .collect();
+            for path in thrown {
+                let line = format!("import {path};\n");
+                if !out.contains(&line) {
+                    out.push_str(&line);
+                }
+            }
             let _ = write!(
                 out,
                 "\n/** Runs `{simple}` and its Rust port side by side. Generated by rust-anything: call it in place of `{simple}`. */\n\
@@ -3183,6 +3237,63 @@ public class Ping {
         assert!(rs.contains("match run(|| Ok(port::pure_pong()))"), "{rs}");
         assert!(rs.contains("match run(|| port::echo(arg0))"), "{rs}");
         assert!(rs.contains(".unwrap_or((\"\", message))"), "{rs}");
+    }
+
+    #[test]
+    fn shadows_keep_the_throws_clause_with_their_own_imports() {
+        let exports = |file: &str, class: &str, package: &str| {
+            let src = format!(
+                "package acme;\nimport {package}.ParseException;\npublic class {class} {{\n\
+                 \x20   public static int parse{class}(String s) throws ParseException {{ return 0; }}\n}}\n"
+            );
+            crate::lang::java::exports(file, &src)
+        };
+        let mut both = exports("acme/A.java", "A", "java.text");
+        both.extend(exports("acme/B.java", "B", "acme.err"));
+        let manifest = Manifest {
+            schema: String::new(),
+            root: std::path::PathBuf::new(),
+            root_written: None,
+            unit: "acme/".into(),
+            language: crate::lang::Lang::Java,
+            kind: crate::bridge::Kind::Ffi,
+            crate_name: "acme-rs".into(),
+            exports: both,
+            classes: vec![],
+            js_only: vec![],
+            batches: vec![],
+            allocator: Default::default(),
+            float_tolerance: None,
+            ignore_key_order: false,
+            messages: false,
+            no_messages: false,
+            end_state: None,
+            domain: Default::default(),
+        };
+        let mut api = crate::codegen::parse_port(
+            "pub fn parse_a(s: String) -> Result<i64, String> { Ok(0) }\n\
+             pub fn parse_b(s: String) -> Result<i64, String> { Ok(0) }\n",
+        );
+        crate::bridge::match_export_names(&manifest, &mut api);
+        let classes = shadows(&manifest, &api);
+        assert_eq!(classes.len(), 2);
+        for ((_, class), (own, other)) in classes
+            .iter()
+            .zip([("java.text", "acme.err"), ("acme.err", "java.text")])
+        {
+            for expected in [
+                &format!("import {own}.ParseException;"),
+                "(String s) throws ParseException {",
+                "catch (Exception raErr)",
+                "if (raOrigErr instanceof ParseException) {",
+            ] {
+                assert!(class.contains(expected), "{expected}: {class}");
+            }
+            assert!(!class.contains(&format!("import {other}.")), "{class}");
+        }
+        for (_, class) in wrappers(&manifest, &api) {
+            assert!(!class.contains("throws"), "{class}");
+        }
     }
 
     #[test]
