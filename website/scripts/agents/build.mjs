@@ -46,6 +46,30 @@ export function build({
   const card = origin + "/.well-known/mcp/server-card.json";
   const guide = origin + "/llms.txt";
   const endpoint = origin + "/mcp";
+  const publicGet = (operationId, summary, type, errors = {}) => ({
+    operationId,
+    summary,
+    responses: { ...errors, '200': { description: summary, content: { [type]: { schema: { type: type === 'text/markdown' ? 'string' : 'object' } } } } },
+  });
+  put('/openapi.json', {
+    openapi: '3.1.0',
+    info: { title: name + ' public discovery and search', version: serverInfo.version, description },
+    servers: [{ url: origin }],
+    paths: {
+      '/.well-known/mcp/server-card.json': {
+        get: publicGet('getPublicToolCard', 'Read the public MCP tool names, schemas and endpoint', 'application/json'),
+      },
+      '/.well-known/agent-card.json': {
+        get: publicGet('getAgentCard', 'Read supported A2A skills and interfaces', 'application/json'),
+      },
+      '/.well-known/search': {
+        get: {
+          ...publicGet('searchPublicPages', 'Search public content and return Markdown links', 'text/markdown', { '400': { description: 'Missing, blank or oversized query' } }),
+          parameters: [{ name: 'q', in: 'query', required: true, schema: { type: 'string', minLength: 1, maxLength: 160 } }],
+        },
+      },
+    },
+  });
   const agentCard = origin + "/.well-known/agent-card.json";
   const skill = "read-" + name;
   const url = "/.well-known/agent-skills/" + skill + "/SKILL.md";
@@ -110,6 +134,7 @@ export function build({
           ],
           "service-doc": [{ href: guide, type: "text/plain" }],
         },
+        { anchor: origin + '/.well-known/search', 'service-desc': [{ href: origin + '/openapi.json', type: 'application/vnd.oai.openapi+json' }] },
         ...(a2a
           ? [
               {
