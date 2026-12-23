@@ -2424,7 +2424,6 @@ fn mutation(
         (Lang::Csharp, "Array.Sort("),
         (Lang::Csharp, "Array.Reverse("),
         (Lang::Csharp, "Array.Fill("),
-        (Lang::Csharp, "Array.Copy("),
     ];
     // Go exports already have a syntax tree and the package's declarations.
     // A second match here by name would undo their shadow and alias checks.
@@ -2490,7 +2489,29 @@ fn mutation(
             }
         }
     }
-    None
+    copy_destination(lang, params, code)
+}
+
+/// The array parameter a library copy writes to. The copy reads its first argument and changes
+/// the destination: the third one, or the second in the short `Array.Copy(from, to, length)`.
+fn copy_destination(lang: Lang, params: &[&str], code: &str) -> Option<String> {
+    let copies: &[&str] = match lang {
+        Lang::Csharp => &["Array.Copy(", "Array.ConstrainedCopy(", "Buffer.BlockCopy("],
+        Lang::Java | Lang::Kotlin => &["System.arraycopy("],
+        _ => return None,
+    };
+    copies.iter().find_map(|f| {
+        let name = call_name(f);
+        find_all(lang, code, f).find_map(|at| {
+            let args = call_args(&call_text(code, at)[name.len()..])?.strip_suffix(')')?;
+            let args = top_level_args(args);
+            let to = args.get(if args.len() == 3 { 1 } else { 2 })?;
+            let to = format!("{})", to.trim_end_matches('!'));
+            let to = jvm_mutation_target(lang, &to)?;
+            let p = params.iter().find(|p| **p == to)?;
+            Some(format!("mutates its argument `{p}` in place ({name})"))
+        })
+    })
 }
 
 /// Whether `record` keeps what a call of a top-level function did besides returning (the
@@ -2707,10 +2728,8 @@ fn returns_text(lang: Lang, call: &str) -> bool {
         })
 }
 
-/// Whether the second argument of `print_r` or `var_export`, or the one named `return:` wherever
-/// it is written, is the literal `true`. Any other expression may be false at run time, so the
-/// call still prints.
-fn php_returns_text(args: &str) -> bool {
+/// The arguments of a call, split at the commas outside brackets.
+fn top_level_args(args: &str) -> Vec<&str> {
     let mut depth = 0usize;
     let mut start = 0;
     let mut written = Vec::new();
@@ -2726,6 +2745,14 @@ fn php_returns_text(args: &str) -> bool {
         }
     }
     written.push(args[start..].trim());
+    written
+}
+
+/// Whether the second argument of `print_r` or `var_export`, or the one named `return:` wherever
+/// it is written, is the literal `true`. Any other expression may be false at run time, so the
+/// call still prints.
+fn php_returns_text(args: &str) -> bool {
+    let written = top_level_args(args);
     written
         .iter()
         .find_map(|arg| {
@@ -4138,6 +4165,43 @@ mod tests {
                 "{code}: {why:?}"
             );
         }
+    }
+
+    #[test]
+    fn an_array_copy_changes_its_destination_only() {
+        let changed = |lang, code: &str| observed(lang, &["from", "to"], code).mutates;
+        for (lang, call) in [
+            (Lang::Csharp, "Array.Copy(from, to, from.Length);"),
+            (Lang::Csharp, "System.Array.Copy(from, 0, to, 1, 2);"),
+            (Lang::Csharp, "Array.Copy(from, F(1, 2), to!, 0, 2);"),
+            (Lang::Csharp, "Array.ConstrainedCopy(from, 0, to, 0, 2);"),
+            (Lang::Csharp, "Buffer.BlockCopy(from, 0, to, 0, 8);"),
+            (Lang::Java, "System.arraycopy(from, 0, to, 0, n);"),
+            (
+                Lang::Java,
+                "java.lang.System.arraycopy(from, 0, (to), 0, n);",
+            ),
+            (
+                Lang::Java,
+                "System.arraycopy(from, at(1, 2), (int[]) to, 0, n);",
+            ),
+            (Lang::Kotlin, "System.arraycopy(from, 0, to!!, 0, n)"),
+        ] {
+            assert_eq!(changed(lang, call), ["to"], "{lang:?} {call}");
+        }
+        for (lang, call) in [
+            (Lang::Csharp, "Array.Copy(from, copy, from.Length);"),
+            (Lang::Csharp, "Array.Copy(from, 0, copy, 0, to.Length);"),
+            (Lang::Csharp, "Mine.Array.Copy(from, to, 2);"),
+            (Lang::Java, "System.arraycopy(from, 0, to.clone(), 0, n);"),
+            (Lang::Java, "com.acme.System.arraycopy(from, 0, to, 0, n);"),
+            (Lang::Kotlin, "System.arraycopy(from, 0, copy, 0, to.size)"),
+        ] {
+            assert!(changed(lang, call).is_empty(), "{lang:?} {call}");
+        }
+        // Moving elements within one array changes it.
+        let shift = "System.arraycopy(to, 0, to, 1, to.length - 1);";
+        assert_eq!(changed(Lang::Java, shift), ["to"]);
     }
 
     #[test]

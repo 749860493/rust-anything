@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- C#, Java and Kotlin: the array a library copy writes to is the one marked as changed. `Array.Copy(src, dst, n)` marked `src`, so the generated port took the source by `&mut` and not the destination; `System.arraycopy`, `Array.ConstrainedCopy` and `Buffer.BlockCopy` marked nothing.
+
 ## 6.4.0 (2026-12-23)
 
 - **Security:** a repository you did not write could make rust-anything delete or change folders outside the project, crash it, or put code into the files it generates. Update before you run it on someone else's repository. Reported by Aarish Bhesania (@bhesaniaaarish), except where noted.
