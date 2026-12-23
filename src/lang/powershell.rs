@@ -1062,11 +1062,43 @@ fn function_list_details(arguments: &str) -> (Vec<String>, bool) {
 }
 
 fn wildcard(pattern: &str, name: &str) -> bool {
-    let pattern = regex::escape(&pattern.to_ascii_lowercase())
-        .replace(r"\*", ".*")
-        .replace(r"\?", ".");
-    regex::Regex::new(&format!("^{pattern}$"))
-        .is_ok_and(|re| re.is_match(&name.to_ascii_lowercase()))
+    let lower_pattern = pattern.to_lowercase();
+    let chars: Vec<char> = lower_pattern.chars().collect();
+    let mut re = String::with_capacity(lower_pattern.len() + 2);
+    re.push('^');
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '*' => re.push_str(".*"),
+            '?' => re.push('.'),
+            '[' => {
+                if let Some(rel_end) = chars[i + 1..].iter().position(|&c| c == ']')
+                    && rel_end > 0
+                {
+                    let end = i + 1 + rel_end;
+                    re.push('[');
+                    for (offset, &ch) in chars[i + 1..end].iter().enumerate() {
+                        match ch {
+                            '\\' | '[' => {
+                                re.push('\\');
+                                re.push(ch);
+                            }
+                            '^' if offset == 0 => re.push_str(r"\^"),
+                            _ => re.push(ch),
+                        }
+                    }
+                    re.push(']');
+                    i = end;
+                } else {
+                    re.push_str(r"\[");
+                }
+            }
+            ch => re.push_str(&regex::escape(&ch.to_string())),
+        }
+        i += 1;
+    }
+    re.push('$');
+    regex::Regex::new(&re).is_ok_and(|re| re.is_match(&name.to_lowercase()))
 }
 
 /// What keeps a parameter of type `t` in PowerShell, if anything.
@@ -2191,27 +2223,27 @@ A "quote" and # inside.
     #[test]
     fn filter_manifest_matches_root_module_without_psm1_extension() {
         let root = crate::app::temp_dir("ps-root-module-stem").unwrap();
-        let module_src = "function Get-Public { 1 }\nfunction Get-Private { 2 }\n";
+        let module_src = "function Get-Alpha { 1 }\nfunction Get-Beta { 2 }\nfunction Get-Gamma { 3 }\nfunction Get-Éclair { 4 }\n";
         std::fs::write(root.join("MyTools.psm1"), module_src).unwrap();
         std::fs::write(
             root.join("MyTools.psd1"),
-            "@{\n    ModuleVersion = '1.0.0'\n    RootModule = './MyTools'\n    FunctionsToExport = @('Get-Public')\n}\n",
+            "@{\n    ModuleVersion = '1.0.0'\n    RootModule = './MyTools'\n    FunctionsToExport = @('Get-[AB]*', 'Get-éclair')\n}\n",
         )
         .unwrap();
 
         let mut fns = exports("MyTools.psm1", module_src);
         filter_manifest(&root, "MyTools.psm1", &mut fns);
         let names: Vec<&str> = fns.iter().map(|f| f.name.as_str()).collect();
-        assert_eq!(names, vec!["Get-Public"]);
+        assert_eq!(names, vec!["Get-Alpha", "Get-Beta", "Get-Éclair"]);
 
         std::fs::write(
             root.join("MyTools.psd1"),
-            "@{\n    ModuleVersion = '1.0.0'\n    RootModule = 'OtherModule'\n    FunctionsToExport = @('Get-Public')\n}\n",
+            "@{\n    ModuleVersion = '1.0.0'\n    RootModule = 'OtherModule'\n    FunctionsToExport = @('Get-Alpha')\n}\n",
         )
         .unwrap();
         let mut other_fns = exports("MyTools.psm1", module_src);
         filter_manifest(&root, "MyTools.psm1", &mut other_fns);
         let _ = std::fs::remove_dir_all(&root);
-        assert_eq!(other_fns.len(), 2);
+        assert_eq!(other_fns.len(), 4);
     }
 }
