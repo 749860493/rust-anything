@@ -1045,10 +1045,10 @@ fn declared_type_names(root: Node<'_>, source: &str) -> std::collections::HashSe
     names
 }
 
-fn known_project_type_names() -> std::collections::HashSet<String> {
-    let mut names = PROJECT_TYPE_NAMES.with(|declared| declared.borrow().clone());
-    SHAPES.with(|shapes| names.extend(shapes.borrow().keys().cloned()));
-    names
+/// Looks in the sets [`use_shapes`] filled, without copying them: this runs for every file.
+fn is_known_project_type(name: &str) -> bool {
+    PROJECT_TYPE_NAMES.with_borrow(|names| names.contains(name))
+        || SHAPES.with_borrow(|shapes| shapes.contains_key(name))
 }
 
 fn unambiguous_aliases(
@@ -2261,23 +2261,21 @@ fn exports_in(
     source: &str,
     unit_alias_collisions: &std::collections::HashSet<String>,
 ) -> Vec<ExportedFn> {
-    let mut project_type_names = declared_type_names(root, source);
-    project_type_names.extend(known_project_type_names());
-    let mut declared = project_type_names.clone();
-    declared.extend(namespace_scoped_alias_names(root, source));
-    declared.extend(unit_alias_collisions.iter().cloned());
+    let file_types = declared_type_names(root, source);
+    let scoped = namespace_scoped_alias_names(root, source);
+    let is_project_type = |name: &str| file_types.contains(name) || is_known_project_type(name);
+    let declared = |name: &str| {
+        is_project_type(name) || scoped.contains(name) || unit_alias_collisions.contains(name)
+    };
     let candidates = compilation_unit_aliases(root, source);
-    let mut project_alias_collisions: std::collections::HashSet<String> = candidates
-        .iter()
-        .filter(|alias| declared.contains(&alias.name))
-        .map(|alias| alias.name.clone())
-        .collect();
-    project_alias_collisions.extend(unit_alias_collisions.iter().cloned());
-    let aliases = unambiguous_aliases(
-        candidates,
-        |name| declared.contains(name),
-        |name| project_type_names.contains(name),
+    let mut project_alias_collisions = unit_alias_collisions.clone();
+    project_alias_collisions.extend(
+        candidates
+            .iter()
+            .filter(|alias| declared(&alias.name))
+            .map(|alias| alias.name.clone()),
     );
+    let aliases = unambiguous_aliases(candidates, declared, is_project_type);
     let mut out = Vec::new();
     collect(
         root,
