@@ -2703,6 +2703,22 @@ mod tests {
     }
 
     #[test]
+    fn an_alias_target_naming_a_type_from_another_file_keeps_the_old_refusal() {
+        let src = "using Rows = System.Collections.Generic.List<Point>;\n\
+                   public static class Api { public static Rows Echo(Rows rows) => rows; }";
+        PROJECT_TYPE_NAMES.with(|names| names.borrow_mut().insert("Point".into()));
+        let f = &exports("Api.cs", src)[0];
+        assert_eq!(f.params[0].ts_type, "unknown");
+        assert_eq!(f.blocker.as_deref(), Some("uses the type `Rows`"));
+        PROJECT_TYPE_NAMES.with(|names| names.borrow_mut().clear());
+
+        SHAPES.with(|shapes| shapes.borrow_mut().insert("Point".into(), None));
+        let f = &exports("Api.cs", src)[0];
+        assert_eq!(f.blocker.as_deref(), Some("uses the type `Rows`"));
+        SHAPES.with(|shapes| shapes.borrow_mut().clear());
+    }
+
+    #[test]
     fn every_project_type_kind_hides_compilation_unit_aliases() {
         let root = crate::app::temp_dir("csharp-project-type-names").unwrap();
         std::fs::write(
