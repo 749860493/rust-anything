@@ -2788,7 +2788,7 @@ fn refresh_crate(crate_dir: &Path) -> Result<Refreshed> {
             .context("reading src/port.rs")?;
         let mut api = codegen::parse_port(&port);
         match_export_names(&manifest, &mut api);
-        let mut files = ffi_bindings(&manifest, &api)?;
+        let files = ffi_bindings(&manifest, &api)?;
         let cargo =
             std::fs::read_to_string(crate_dir.join("Cargo.toml")).context("reading Cargo.toml")?;
         let template = if manifest.language == crate::lang::Lang::Ruby {
@@ -2797,7 +2797,9 @@ fn refresh_crate(crate_dir: &Path) -> Result<Refreshed> {
             crate::codegen_ffi::cargo_toml(&manifest)
         };
         let cargo = with_template_deps(&cargo, &template)?;
-        files.push(("Cargo.toml".into(), with_rayon(&manifest, cargo)?));
+        // Publish the feature contract before sources that rely on it. An interrupted refresh of
+        // an older crate must not leave newly gated exports behind an older manifest.
+        let files = ffi_refresh_files_manifest_first(files, with_rayon(&manifest, cargo)?);
         write_files(crate_dir, &files)?;
         format_rust(crate_dir);
         format_wrapper(crate_dir);
@@ -4018,6 +4020,14 @@ fn ffi_bindings(m: &Manifest, api: &codegen::PortApi) -> Result<Vec<(String, Str
     Ok(files)
 }
 
+fn ffi_refresh_files_manifest_first(
+    mut bindings: Vec<(String, String)>,
+    cargo: String,
+) -> Vec<(String, String)> {
+    bindings.insert(0, ("Cargo.toml".into(), cargo));
+    bindings
+}
+
 fn bridge_ffi(
     manifest: &Manifest,
     on_disk: &Manifest,
@@ -4516,6 +4526,19 @@ mod tests {
             "{out}"
         );
         assert_eq!(with_template_deps(&out, &template).unwrap(), out);
+    }
+
+    #[test]
+    fn ffi_refresh_writes_the_manifest_before_gated_sources() {
+        let files = ffi_refresh_files_manifest_first(
+            vec![
+                ("src/lib.rs".into(), "gated source".into()),
+                ("ps/unit.ps1".into(), "wrapper".into()),
+            ],
+            "[features]\nbridge-exports = []\n".into(),
+        );
+        assert_eq!(files[0].0, "Cargo.toml");
+        assert_eq!(files[1].0, "src/lib.rs");
     }
 
     #[test]

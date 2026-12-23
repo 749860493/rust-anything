@@ -3268,13 +3268,27 @@ func Json(raw uint64) uint64 { return raw }"#,
         // Separately reject any generated unmangled export that lacks the feature gate.
         for generated in [&typed, &wire] {
             let mut saw_no_mangle = false;
+            let mut current_item_has_gate = false;
             for (line, previous) in generated
                 .lines()
                 .zip(std::iter::once("").chain(generated.lines()))
             {
+                if line == "#[cfg(feature = \"bridge-exports\")]" {
+                    current_item_has_gate = true;
+                }
                 if line == "#[unsafe(no_mangle)]" {
                     saw_no_mangle = true;
                     assert!(previous.contains("SAFETY:"), "{generated}");
+                    assert!(
+                        current_item_has_gate,
+                        "unmangled export lacks bridge-exports gate: {generated}"
+                    );
+                }
+                if line.starts_with("fn ")
+                    || line.starts_with("pub fn ")
+                    || line.starts_with("pub unsafe extern ")
+                {
+                    current_item_has_gate = false;
                 }
             }
             assert!(saw_no_mangle, "{generated}");
