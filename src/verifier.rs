@@ -292,9 +292,9 @@ mod tests {
     fn producer_identity_names_the_release_and_executable_digest() {
         let identity = producer_identity().unwrap();
         assert_eq!(identity["version"], env!("CARGO_PKG_VERSION"));
-        let digest = identity["sha256"].as_str().unwrap();
-        assert_eq!(digest.len(), 64);
-        assert!(digest.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        let executable = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+        let expected = hex(&Sha256::digest(executable));
+        assert_eq!(identity["sha256"], expected);
     }
 
     #[test]

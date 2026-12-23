@@ -860,8 +860,6 @@ fn runtime_note(saved: &Value, now: Option<&Value>, crate_dir: &Path) -> Option<
 /// covers the embedded record drivers, so this catches a changed driver even when a development
 /// build kept the same package version. Recordings from before this identity was saved say so too.
 fn producer_note(saved: &Value, now: Option<&Value>, crate_dir: &Path) -> Option<String> {
-    let now = now?;
-    let (now_version, now_digest) = (now["version"].as_str()?, now["sha256"].as_str()?);
     let identity = saved.get("producer").and_then(|was| {
         let version = was.get("version")?.as_str()?;
         let digest = was.get("sha256")?.as_str()?;
@@ -875,6 +873,8 @@ fn producer_note(saved: &Value, now: Option<&Value>, crate_dir: &Path) -> Option
             crate::app::cli_path(crate_dir)
         ));
     };
+    let now = now?;
+    let (now_version, now_digest) = (now["version"].as_str()?, now["sha256"].as_str()?);
     if (was_version, was_digest) == (now_version, now_digest) {
         return None;
     }
@@ -1151,7 +1151,26 @@ pub fn save_fingerprint(crate_dir: &Path, m: &Manifest, coverage: Option<&Value>
     let Some(snapshot) = snapshot(m) else {
         return Ok(());
     };
-    save_recorded_from(crate_dir, m, &snapshot, coverage, json!({}))
+    let producer = saved_producer_for_cases(crate_dir);
+    save_recorded_from_with_producer(crate_dir, m, &snapshot, coverage, json!({}), producer)
+}
+
+/// A fingerprint refresh did not run a recording driver, so it may only carry forward producer
+/// evidence from a receipt that names these exact cases.
+fn saved_producer_for_cases(crate_dir: &Path) -> Option<Value> {
+    let saved: Value =
+        serde_json::from_str(&std::fs::read_to_string(crate_dir.join(RECORDED_FROM)).ok()?).ok()?;
+    let text = std::fs::read_to_string(crate_dir.join(crate::harness::CASES)).ok()?;
+    let n = text.lines().count();
+    if saved.get("cases")?.as_u64()? != n as u64
+        || saved.get("cases_hash")?.as_str()? != cases_hash(&text, n)
+    {
+        return None;
+    }
+    let producer = saved.get("producer")?;
+    producer.get("version")?.as_str()?;
+    producer.get("sha256")?.as_str()?;
+    Some(producer.clone())
 }
 
 /// Writes `recorded-from.json` in one step: the `snapshot` of the unit (taken before the
@@ -1166,6 +1185,24 @@ pub(crate) fn save_recorded_from(
     coverage: Option<&Value>,
     counts: Value,
 ) -> Result<()> {
+    save_recorded_from_with_producer(
+        crate_dir,
+        m,
+        snapshot,
+        coverage,
+        counts,
+        crate::verifier::producer_identity(),
+    )
+}
+
+fn save_recorded_from_with_producer(
+    crate_dir: &Path,
+    m: &Manifest,
+    snapshot: &Snapshot,
+    coverage: Option<&Value>,
+    counts: Value,
+    producer: Option<Value>,
+) -> Result<()> {
     let path = crate_dir.join(RECORDED_FROM);
     let mut saved = json!({
         "unit": m.unit,
@@ -1177,7 +1214,7 @@ pub(crate) fn save_recorded_from(
     // Producer identity is evidence about the checker, next to the runtime identity in real
     // recordings. The executable digest covers every embedded/generated driver without writing a
     // machine-specific executable path into the committed file.
-    if let Some(producer) = crate::verifier::producer_identity() {
+    if let Some(producer) = producer {
         saved["producer"] = producer;
     }
     // What the comparison allowed when the recording was made: a later change to either setting
@@ -4288,13 +4325,46 @@ mod verify_tests {
 
     #[test]
     fn a_recording_names_the_release_and_driver_producer() {
-        let (dir, _) = recorded("producer-saved");
+        let (dir, m) = recorded("producer-saved");
+        let fingerprint = snapshot(&m).unwrap();
+        save_recorded_from(&dir, &m, &fingerprint, None, json!({})).unwrap();
         let saved = saved(&dir);
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(saved["producer"]["version"], env!("CARGO_PKG_VERSION"));
         let digest = saved["producer"]["sha256"].as_str().unwrap();
         assert_eq!(digest.len(), 64, "{saved}");
         assert!(digest.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn fingerprinting_existing_cases_does_not_claim_to_have_recorded_them() {
+        let (dir, _) = recorded("producer-not-claimed");
+        let saved = saved(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(saved.get("producer").is_none(), "{saved}");
+    }
+
+    #[test]
+    fn fingerprinting_preserves_only_the_producer_of_the_same_cases() {
+        let (dir, m) = recorded("producer-preserved");
+        let path = dir.join(RECORDED_FROM);
+        let producer = json!({ "version": "6.2.0", "sha256": "aa" });
+        let mut receipt = saved(&dir);
+        receipt["producer"] = producer.clone();
+        std::fs::write(&path, receipt.to_string()).unwrap();
+
+        save_fingerprint(&dir, &m, None).unwrap();
+        assert_eq!(saved(&dir)["producer"], producer);
+
+        std::fs::write(
+            dir.join(crate::harness::CASES),
+            "{\"fn\":\"f\",\"args\":[4],\"ok\":4}\n",
+        )
+        .unwrap();
+        save_fingerprint(&dir, &m, None).unwrap();
+        let changed = saved(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(changed.get("producer").is_none(), "{changed}");
     }
 
     #[test]
@@ -4339,7 +4409,9 @@ mod verify_tests {
         );
         let malformed = json!({ "producer": { "version": "6.3.0" } });
         assert!(producer_note(&malformed, Some(&now), dir).is_some());
-        assert_eq!(producer_note(&json!({}), None, dir), None);
+        assert!(producer_note(&malformed, None, dir).is_some());
+        assert!(producer_note(&json!({}), None, dir).is_some());
+        assert_eq!(producer_note(&json!({ "producer": now }), None, dir), None);
     }
 
     #[test]
