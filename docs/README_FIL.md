@@ -13,6 +13,7 @@
 <a href="https://www.npmjs.com/package/rust-anything"><img src="https://img.shields.io/npm/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=npm" alt="Bersyon sa npm"></a>
 <a href="https://github.com/erkamyaman/rust-anything/stargazers"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="Mga GitHub star"></a>
 <a href="#lisensya"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat&colorA=111111&colorB=b34a1a" alt="Lisensyang MIT"></a>
+<a href="../src"><img src="https://img.shields.io/badge/100%25-Rust-b34a1a?style=flat&colorA=111111&colorB=b34a1a" alt="100% Rust"></a>
 </p>
 
 Nire-record ng Rust Anything ang ginagawa ng isang programa, nire-replay ang parehong mga input laban sa Rust, at ipinapakita kung saan nagkakaiba ang dalawa. Patakbuhin ito nang lokal, may coding agent man o wala. Walang account o telemetry.

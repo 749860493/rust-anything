@@ -13,6 +13,7 @@
 <a href="https://www.npmjs.com/package/rust-anything"><img src="https://img.shields.io/npm/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=npm" alt="npm वर्ज़न"></a>
 <a href="https://github.com/erkamyaman/rust-anything/stargazers"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="GitHub स्टार"></a>
 <a href="#लाइसेंस"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat&colorA=111111&colorB=b34a1a" alt="MIT लाइसेंस"></a>
+<a href="../src"><img src="https://img.shields.io/badge/100%25-Rust-b34a1a?style=flat&colorA=111111&colorB=b34a1a" alt="100% Rust"></a>
 </p>
 
 Rust Anything रिकॉर्ड करता है कि कोई प्रोग्राम क्या करता है, वही इनपुट Rust पर फिर से चलाता है और दिखाता है कि दोनों कहाँ अलग हैं। इसे लोकल चलाएँ, कोडिंग एजेंट के साथ या उसके बिना। न कोई अकाउंट, न टेलीमेट्री।
