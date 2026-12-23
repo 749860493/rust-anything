@@ -66,6 +66,7 @@ Install Rust Anything (npm i -g rust-anything, or cargo install rust-anything) a
 - [Port a whole app](https://rustanything.ai/docs/whole-apps/overview)
 - [Porting guide](https://rustanything.ai/docs/guides/porting)
 - [Rollout](https://rustanything.ai/docs/guides/rollout)
+- [Use a Neon branch as the test database](https://rustanything.ai/docs/guides/neon-test-database): reset a Postgres branch before every run and compare the rows each request writes
 
 ## Moving code to Rust
 

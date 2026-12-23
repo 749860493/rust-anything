@@ -22,7 +22,10 @@ test('HydraLabs links to pricing in both sponsor placements', async ({ page }) =
     await expect(link).toHaveAttribute('rel', 'sponsored')
   }
   await expect(card).toContainText('Company sponsor')
-  for (const [width, columns] of [[390, 1], [640, 2], [1080, 4]]) {
+  const neon = page.locator('.sponsor-tier').filter({ has: page.getByAltText('Neon', { exact: true }) })
+  await expect(neon).toHaveAttribute('href', 'https://neon.com')
+  await expect(neon).toHaveAttribute('rel', 'sponsored')
+  for (const [width, columns] of [[390, 1], [640, 2], [1080, 5]]) {
     await page.setViewportSize({ width, height: 800 })
     await card.scrollIntoViewIfNeeded()
     const grid = page.locator('.sponsor-tiers')

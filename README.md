@@ -325,6 +325,15 @@ Moving a codebase to Rust? I offer consulting for Rust migrations: [hello@rustan
 </p>
 
 <p align="center">
+  <a href="https://neon.com" rel="sponsored">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/sponsors/neon-dark.svg">
+      <img src="docs/assets/sponsors/neon-light.svg" width="800" alt="Sponsored by Neon">
+    </picture>
+  </a>
+</p>
+
+<p align="center">
   <a href="https://contextmode.ai">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/assets/sponsors/partner-dark.svg">
