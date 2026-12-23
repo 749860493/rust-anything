@@ -109,10 +109,12 @@ pub fn parse_version(text: &str) -> Option<[u64; 3]> {
 
 /// Whether a Node `version` is in an npm range; `None` when either cannot be read.
 pub fn satisfies(version: &str, spec: &str) -> Option<bool> {
-    let version = parse_version(version)?;
+    let parsed = parse_version(version)?;
+    let prerelease = runtime_prerelease(version);
     let mut any = false;
     for alternative in spec.split("||") {
-        any |= alternative_holds(version, alternative)?;
+        let holds = alternative_holds(parsed, alternative)?;
+        any |= holds && prerelease.is_none_or(|_| alternative_mentions_prerelease(alternative, parsed));
     }
     Some(any)
 }
@@ -120,15 +122,16 @@ pub fn satisfies(version: &str, spec: &str) -> Option<bool> {
 /// `satisfies` for `tool_versions`: one version that matches is enough, whatever the others are,
 /// and `system` is the Node already on `PATH`.
 pub(crate) fn satisfies_tool_versions(version: &str, spec: &str) -> Option<bool> {
-    let version = parse_version(version)?;
+    let parsed = parse_version(version)?;
+    let prerelease = runtime_prerelease(version);
     let mut all_readable = true;
     for alternative in spec.split(" || ") {
         if alternative == "system" {
             return Some(true);
         }
-        match alternative_holds(version, alternative) {
-            Some(true) => return Some(true),
-            Some(false) => {}
+        match alternative_holds(parsed, alternative) {
+            Some(true) if prerelease.is_none_or(|_| alternative_mentions_prerelease(alternative, parsed)) => return Some(true),
+            Some(true) | Some(false) => {}
             None => all_readable = false,
         }
     }
@@ -159,6 +162,28 @@ fn alternative_holds(v: [u64; 3], text: &str) -> Option<bool> {
         holds &= comparator_holds(v, word)?;
     }
     Some(holds)
+}
+
+fn runtime_prerelease(version: &str) -> Option<&str> {
+    let version = version.strip_prefix(['v', 'V']).unwrap_or(version.trim());
+    let core = version.split('+').next()?;
+    core.split_once('-').map(|(_, prerelease)| prerelease)
+}
+
+fn alternative_mentions_prerelease(text: &str, version: [u64; 3]) -> bool {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let candidates: Vec<&str> = if let [low, "-", high] = words.as_slice() {
+        vec![low, high]
+    } else {
+        words
+    };
+    candidates.into_iter().any(|token| {
+        let split = token
+            .find(|c: char| !matches!(c, '<' | '>' | '=' | '^' | '~'))
+            .unwrap_or(token.len());
+        let rest = &token[split..];
+        has_prerelease(rest) && partial(rest).is_some_and(|parts| parts.len() == 3 && pad(&parts) == version)
+    })
 }
 
 fn has_prerelease(text: &str) -> bool {
@@ -417,6 +442,22 @@ mod tests {
 
     fn holds(version: &str, range: &str) -> Option<bool> {
         satisfies(version, range)
+    }
+
+    #[test]
+    fn prerelease_runtime_requires_a_matching_prerelease_range() {
+        for version in ["v22.0.0-rc.1", "22.0.0-beta.2"] {
+            for range in [">=22.0.0", "^22", "22.x", "*", ""] {
+                assert_eq!(holds(version, range), Some(false), "{version} in {range}");
+            }
+            for range in [">=22.0.0-rc.1", "22.0.0-rc.1", ">=22.0.0-beta.1 <23"] {
+                assert_eq!(holds(version, range), Some(true), "{version} in {range}");
+            }
+        }
+        assert_eq!(holds("v22.0.0", ">=22.0.0"), Some(true));
+        assert_eq!(holds("v22.0.0", ">=22.0.0-rc.1"), Some(true));
+        assert_eq!(satisfies_tool_versions("v22.0.0-rc.1", "22 || system"), Some(true));
+        assert_eq!(satisfies_tool_versions("v22.0.0-rc.1", "22 || 20"), Some(false));
     }
 
     #[test]
