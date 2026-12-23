@@ -4917,6 +4917,121 @@ fn yields_in_own_scope(body: Node) -> bool {
     false
 }
 
+/// The operators that change the parameter `name` of `function` in place, from the type its
+/// annotation names: a list, dict or set, with or without `None`. A `Sequence` or `Iterable` may
+/// be a tuple, which `+=` replaces, and another union may hold one, so those have none.
+fn in_place_operators(name: &str, function: Node, source: &str) -> &'static [&'static str] {
+    let hint = function
+        .child_by_field_name("parameters")
+        .into_iter()
+        .flat_map(named_children)
+        .find(|p| {
+            p.child_by_field_name("name")
+                .or_else(|| named_children(*p).into_iter().next())
+                .is_some_and(|n| text(n, source) == name)
+        })
+        .and_then(|p| p.child_by_field_name("type"));
+    let Some(hint) = hint else {
+        return &[];
+    };
+    let mut hint = text(hint, source).trim().trim_matches(['"', '\'']);
+    loop {
+        let mut members = Vec::new();
+        let (mut depth, mut start) = (0usize, 0);
+        for (i, c) in hint.char_indices() {
+            match c {
+                '[' | '(' => depth += 1,
+                ']' | ')' => depth = depth.saturating_sub(1),
+                '|' if depth == 0 => {
+                    members.push(hint[start..i].trim());
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        members.push(hint[start..].trim());
+        members.retain(|m| *m != "None");
+        let [only] = members[..] else {
+            return &[];
+        };
+        let (outer, inner) = only.split_once('[').unwrap_or((only, ""));
+        let (module, outer) = outer.trim().rsplit_once('.').unwrap_or(("", outer.trim()));
+        return match outer {
+            "Optional" => {
+                hint = inner.strip_suffix(']').unwrap_or(inner);
+                continue;
+            }
+            "list" | "List" | "MutableSequence" => &["+=", "*="],
+            "dict" | "Dict" => &["|="],
+            // `collections.abc.Set` is the read-only one; `typing.Set` is `set`.
+            "Set" if module.ends_with("abc") => &[],
+            "set" | "Set" | "MutableSet" => &["|=", "&=", "-=", "^="],
+            _ => &[],
+        };
+    }
+}
+
+/// Whether an assignment target gives `name` a new value: `xs`, or `xs` in `xs, ys` and
+/// `[xs, *ys]`. `xs[0]` and `xs.y` change the object and keep the name.
+fn target_binds(target: Node, name: &str, source: &str) -> bool {
+    let mut pending = vec![target];
+    while let Some(node) = pending.pop() {
+        match node.kind() {
+            "identifier" if text(node, source) == name => return true,
+            "subscript" | "attribute" => {}
+            _ => pending.extend(named_children(node)),
+        }
+    }
+    false
+}
+
+/// Whether `body` changes the parameter in place with an operator: `xs += [1]` extends the
+/// caller's list and `seen |= other` updates its set or dict, where `n += 1` on a number only
+/// rebinds the name. A parameter the body assigns is left out: the name may hold a copy by then
+/// (`xs = list(xs)`).
+fn changed_by_operator(name: &str, function: Node, body: Node, source: &str) -> bool {
+    let operators = in_place_operators(name, function, source);
+    if operators.is_empty() {
+        return false;
+    }
+    let mut changed = false;
+    let mut assigned = false;
+    let mut pending = vec![body];
+    while let Some(node) = pending.pop() {
+        // A nested function or class has names of its own.
+        if matches!(
+            node.kind(),
+            "function_definition" | "class_definition" | "lambda"
+        ) {
+            continue;
+        }
+        let is_param = |field: &str| {
+            node.child_by_field_name(field)
+                .is_some_and(|n| n.kind() == "identifier" && text(n, source) == name)
+        };
+        match node.kind() {
+            "augmented_assignment" if is_param("left") => {
+                changed |= node
+                    .child_by_field_name("operator")
+                    .is_some_and(|op| operators.contains(&text(op, source)));
+            }
+            "assignment" | "for_statement" => {
+                assigned |= node
+                    .child_by_field_name("left")
+                    .is_some_and(|target| target_binds(target, name, source));
+            }
+            // `with ... as xs` and `except ... as xs`.
+            "as_pattern_target" => assigned |= target_binds(node, name, source),
+            // A `case` name is a capture, or a value that is not worth telling from one.
+            "case_pattern" => assigned |= target_binds(node, name, source),
+            "named_expression" => assigned |= is_param("name"),
+            _ => {}
+        }
+        pending.extend(syntax::named_children(node));
+    }
+    changed && !assigned
+}
+
 fn function(
     path: &str,
     node: Node,
@@ -5010,7 +5125,16 @@ fn function(
     let (mutates, prints) = if method {
         (Vec::new(), false)
     } else {
-        crate::ts::exports::observed_effects(super::Lang::Python, &params, text(node, source))
+        let (mut mutates, prints) =
+            crate::ts::exports::observed_effects(super::Lang::Python, &params, text(node, source));
+        if let Some(body) = body {
+            for p in &params {
+                if !mutates.contains(&p.name) && changed_by_operator(&p.name, node, body, source) {
+                    mutates.push(p.name.clone());
+                }
+            }
+        }
+        (mutates, prints)
     };
     Some(ExportedFn {
         mutates,
@@ -11100,5 +11224,65 @@ def nested_shadow() -> str:
             "Record<string, '(' | ')'>"
         );
         assert_eq!(to_ts_type("\"int\" | \"str\""), "int | string");
+    }
+
+    #[test]
+    fn an_operator_that_changes_a_collection_parameter_is_seen() {
+        let mutates = |signature: &str, body: &str| {
+            let source = format!("def f({signature}):\n    {body}\n");
+            let (functions, _) = exports("f.py", &source);
+            assert_eq!(functions.len(), 1, "{source}");
+            functions[0].mutates.clone()
+        };
+        for (signature, body) in [
+            ("xs: list[int]", "xs += [1]"),
+            ("xs: list", "xs *= 2"),
+            ("xs: list[int] | None", "if xs:\n        xs += [1]"),
+            ("xs: dict[str, int]", "xs |= {'a': 1}"),
+            ("xs: set[int]", "xs -= {1}"),
+            ("xs: list[int], n: int", "n += 1\n    xs += [n]"),
+            ("xs: typing.Optional[typing.List[int]] = None", "xs += [1]"),
+            ("xs: 'list[int]'", "xs += [1]"),
+            ("xs: None | list[int]", "xs += [1]"),
+            ("xs: list[int | str]", "xs += [1]"),
+            ("xs: dict[str, int | None]", "xs |= {'a': None}"),
+            ("xs: typing.Set[int]", "xs |= {1}"),
+            ("xs: list[int]", "ys = xs[0]\n    xs += [ys]"),
+        ] {
+            assert_eq!(mutates(signature, body), ["xs"], "{signature}: {body}");
+        }
+        for (signature, body) in [
+            ("xs: int", "xs += 1"),
+            ("xs: str", "xs += 'a'"),
+            ("xs: tuple[int, ...]", "xs += (1,)"),
+            ("xs: frozenset[int]", "xs |= {1}"),
+            ("xs", "xs += 1"),
+            ("xs: list[int]", "xs = list(xs)\n    xs += [1]"),
+            ("xs: list[int]", "ys = [0]\n    ys += xs"),
+            // A tuple is a `Sequence` too, and `+=` gives the name a new one.
+            ("xs: Sequence[int]", "xs += (1,)"),
+            ("xs: Iterable[int]", "xs += (1,)"),
+            ("xs: list[int] | tuple[int, ...]", "xs += (1,)"),
+            ("xs: collections.abc.Set[int]", "xs |= {1}"),
+            ("xs: list[int]", "xs, = (list(xs),)\n    xs += [1]"),
+            (
+                "xs: list[int]",
+                "match [2]:\n        case xs:\n            xs += [1]",
+            ),
+            (
+                "xs: list[int], ys: int",
+                "xs, ys = list(xs), 1\n    xs += [1]",
+            ),
+            ("xs: list[int]", "[xs, *ys] = [[1], 2]\n    xs += [1]"),
+            (
+                "xs: list[int]",
+                "for i, xs in [(1, [2])]:\n        xs += [1]",
+            ),
+            ("xs: list[int]", "with g() as xs:\n        xs += [1]"),
+            ("xs: list[int]", "if (xs := [2]):\n        xs += [1]"),
+            ("xs: list[int]", "def g(xs):\n        xs += [1]"),
+        ] {
+            assert!(mutates(signature, body).is_empty(), "{signature}: {body}");
+        }
     }
 }
