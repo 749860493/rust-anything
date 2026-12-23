@@ -1048,9 +1048,16 @@ fn declared_type(node: Node, source: &str, fallback: &str) -> String {
     ty
 }
 
-/// The types of a method's `throws` clause. A type nested in an enclosing one is qualified,
-/// for the generated classes that stand outside it.
-fn thrown_types(method: Node, source: &str, scopes: &[FieldScope]) -> Vec<String> {
+/// The types of a method's `throws` clause, for the generated classes that stand outside the
+/// source file: a type nested in an enclosing one is qualified, and an imported one is written
+/// in full. An import of it there could clash with the class's own names, and an `import static`
+/// of an inherited type has no plain `import` form.
+fn thrown_types(
+    method: Node,
+    source: &str,
+    imports: &[(String, bool)],
+    scopes: &[FieldScope],
+) -> Vec<String> {
     let types: Vec<Vec<&str>> = named_children(method)
         .into_iter()
         .filter(|n| n.kind() == "throws")
@@ -1073,7 +1080,18 @@ fn thrown_types(method: Node, source: &str, scopes: &[FieldScope]) -> Vec<String
                 .find(|s| s.nested_types.contains(parts[0]))
             {
                 Some(scope) => format!("{}.{name}", scope.owner),
-                None => name,
+                None => match imports
+                    .iter()
+                    .filter(|(path, _)| path.rsplit('.').next() == Some(parts[0]))
+                    // A static import of the name may be of a method: the plain one is the type.
+                    .min_by_key(|(_, is_static)| *is_static)
+                {
+                    Some((path, _)) => std::iter::once(path.as_str())
+                        .chain(parts[1..].iter().copied())
+                        .collect::<Vec<_>>()
+                        .join("."),
+                    None => name,
+                },
             }
         })
         .collect();
@@ -1136,8 +1154,7 @@ fn type_name_parts<'a>(node: Node, source: &'a str, out: &mut Vec<&'a str>) {
     }
 }
 
-/// The file's type imports that the names in `throws` resolve through: the single-type imports
-/// of those names, and every on-demand one, which Java itself would search.
+/// The file's on-demand imports, which a name in `throws` that is not written in full may need.
 fn thrown_imports(method: Node, source: &str, throws: &[String]) -> Vec<String> {
     if throws.is_empty() {
         return Vec::new();
@@ -1150,12 +1167,7 @@ fn thrown_imports(method: Node, source: &str, throws: &[String]) -> Vec<String> 
         .into_iter()
         .filter(|n| n.kind() == "import_declaration")
         .map(|n| import_spec(n, source))
-        .filter(|path| {
-            path.ends_with(".*")
-                || throws
-                    .iter()
-                    .any(|t| path.rsplit('.').next() == t.split('.').next())
-        })
+        .filter(|path| path.ends_with(".*"))
         .collect()
 }
 
@@ -1501,7 +1513,7 @@ fn visit_type(
         });
         let (mutates, prints) =
             crate::ts::exports::observed_effects(super::Lang::Java, &params, &observed);
-        let throws = thrown_types(method, source, scopes);
+        let throws = thrown_types(method, source, file.imports, scopes);
         let throws_imports = thrown_imports(method, source, &throws);
         out.push(ExportedFn {
             throws,
@@ -3459,19 +3471,29 @@ class Reader { static String home() { return getenv("HOME"); } }"#;
         let found = exports("acme/Conf.java", src);
         assert_eq!(
             found[0].throws,
-            ["acme.Conf.Bad", "ParseException", "java.sql.SQLException"]
+            [
+                "acme.Conf.Bad",
+                "java.text.ParseException",
+                "java.sql.SQLException"
+            ]
         );
-        assert_eq!(
-            found[0].throws_imports,
-            ["java.io.*", "java.text.ParseException"]
-        );
+        assert_eq!(found[0].throws_imports, ["java.io.*"]);
         assert!(found[1].throws.is_empty() && found[1].throws_imports.is_empty());
         let found = exports(
             "acme/S.java",
-            "package acme;\nimport static acme.Errs.Deep;\n\
-             public class S { public static int f() throws Deep { return 0; } }\n",
+            "package acme;\nimport static acme.Errs.Deep;\nimport acme.more.AtomicLong;\n\
+             import acme.more.Outer;\n\
+             public class S { public static int f() throws Deep, AtomicLong, Outer.In { return 0; } }\n",
         );
-        assert_eq!(found[0].throws_imports, ["acme.Errs.Deep"]);
+        assert_eq!(
+            found[0].throws,
+            [
+                "acme.Errs.Deep",
+                "acme.more.AtomicLong",
+                "acme.more.Outer.In"
+            ]
+        );
+        assert!(found[0].throws_imports.is_empty());
         let found = exports(
             "acme/P.java",
             "package acme;\nimport java.io.IOException;\npublic class P {\n\
@@ -3496,8 +3518,7 @@ class Reader { static String home() { return getenv("HOME"); } }"#;
              \x20   static class Other { private static class Bad extends RuntimeException {} }\n\
              \x20   public static int f() throws Bad { return 0; }\n}\n",
         );
-        assert_eq!(found[0].throws, ["Bad"]);
-        assert_eq!(found[0].throws_imports, ["acme.err.Bad"]);
+        assert_eq!(found[0].throws, ["acme.err.Bad"]);
     }
 
     #[test]

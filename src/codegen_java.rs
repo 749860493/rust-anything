@@ -3241,7 +3241,7 @@ public class Ping {
     }
 
     #[test]
-    fn shadows_keep_the_throws_clause_with_their_own_imports() {
+    fn shadows_keep_the_throws_clause_and_write_imported_types_in_full() {
         let exports = |file: &str, class: &str, package: &str| {
             let src = format!(
                 "package acme;\nimport {package}.ParseException;\npublic class {class} {{\n\
@@ -3283,15 +3283,15 @@ public class Ping {
             .zip([("java.text", "acme.err"), ("acme.err", "java.text")])
         {
             for expected in [
-                &format!("import {own}.ParseException;"),
-                "(String s) throws ParseException {",
+                &format!("(String s) throws {own}.ParseException {{"),
                 "catch (Exception raErr)",
                 "raRethrow(raOrigErr);",
                 "private static <E extends java.lang.Throwable> void raRethrow(java.lang.Throwable e) throws E {",
             ] {
                 assert!(class.contains(expected), "{expected}: {class}");
             }
-            assert!(!class.contains(&format!("import {other}.")), "{class}");
+            assert!(!class.contains(".ParseException;"), "{class}");
+            assert!(!class.contains(&format!("{other}.")), "{class}");
         }
         for (_, class) in wrappers(&manifest, &api) {
             assert!(!class.contains("throws"), "{class}");
