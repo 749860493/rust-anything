@@ -325,6 +325,15 @@ rust-anything은 여러분의 컴퓨터에서 실행됩니다. CLI, 로컬 MCP �
 </p>
 
 <p align="center">
+  <a href="https://neon.com" rel="sponsored">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/neon-dark.svg">
+      <img src="assets/sponsors/neon-light.svg" width="800" alt="기업 후원자: Neon">
+    </picture>
+  </a>
+</p>
+
+<p align="center">
   <a href="https://contextmode.ai">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/partner-dark.svg">

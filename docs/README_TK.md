@@ -322,6 +322,15 @@ Kod bazaňyzy Rust-a geçirýärsiňizmi? Rust-a geçiş boýunça maslahat hyzm
 </p>
 
 <p align="center">
+  <a href="https://neon.com" rel="sponsored">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/neon-dark.svg">
+      <img src="assets/sponsors/neon-light.svg" width="800" alt="Kompaniýa hemaýatkäri: Neon">
+    </picture>
+  </a>
+</p>
+
+<p align="center">
   <a href="https://contextmode.ai">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/partner-dark.svg">

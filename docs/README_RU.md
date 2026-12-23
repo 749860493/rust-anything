@@ -325,6 +325,15 @@ rust-anything работает на вашей машине. CLI, его лок�
 </p>
 
 <p align="center">
+  <a href="https://neon.com" rel="sponsored">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/neon-dark.svg">
+      <img src="assets/sponsors/neon-light.svg" width="800" alt="Спонсор-компания: Neon">
+    </picture>
+  </a>
+</p>
+
+<p align="center">
   <a href="https://contextmode.ai">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/partner-dark.svg">
