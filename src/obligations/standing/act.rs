@@ -1,5 +1,6 @@
-//! The two acts of a person: waiving obligations (`waive`) and attesting families (`attest`).
-//! Each writes the decision to `rust/DECISIONS.md` first, then the entry of
+//! The acts of a person: waiving obligations (`waive`), attesting families (`attest`) and
+//! allowing a larger port (`size`). Each writes the decision to `rust/DECISIONS.md` first, then
+//! the entry of
 //! `rust/obligations-decisions.toml` that cites it: an entry without an ADR would be refused on
 //! reading. A refusal writes nothing; what is written is written under the repository's file
 //! guard, one command at a time (`rust/.rust-anything/obligations.lock`).
@@ -77,6 +78,14 @@ pub struct Waived {
 pub struct Attested {
     pub adr: String,
     pub families: Vec<Family>,
+}
+
+/// What a `size` decision wrote.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SizeAllowed {
+    pub adr: String,
+    pub unit: String,
+    pub max: f64,
 }
 
 /// Waives obligations. An argument equal to an id the repository knows (an obligation, a wildcard
@@ -316,6 +325,69 @@ pub fn attest(repo: &Path, families: &[Family], reason: &str) -> Result<Attested
     Ok(Attested {
         adr: id,
         families: snapshots.iter().map(|s| s.family).collect(),
+    })
+}
+
+/// Allows the Rust port of `unit` to take up to `max` times the original's lines, plus the fixed
+/// allowance used by `gate`. The unit is named exactly as the crate's `rust-anything.json` names
+/// it. A bad unit, reason or maximum is refused before the repository lock or either file is
+/// written.
+pub fn size(repo: &Path, unit: &str, max: f64, reason: &str) -> Result<SizeAllowed> {
+    if let Some(fault) = decisions::reason_fault(reason) {
+        bail!("{fault}");
+    }
+    let unit = unit.trim();
+    if unit.is_empty() {
+        bail!("nothing to allow: name the unit as its rust-anything.json does");
+    }
+    if unit.contains('\n')
+        || unit.contains('\r')
+        || unit.chars().any(|c| c.is_control() && c != '\t')
+    {
+        bail!("the unit must be printable text on one line");
+    }
+    let cap = crate::gate::MAX_GROWTH;
+    if !max.is_finite() || max <= cap {
+        bail!("the maximum must be a number greater than {cap}");
+    }
+
+    let root = crate::walk::resolve_root(repo)?;
+    let _turn = lock(&root)?;
+    // Refuse an invalid file before adding a decision to it. Unlike `waive` and `attest`, a size
+    // decision does not need to list the repository's obligations.
+    decisions::read(&root)?;
+
+    let existing = adr::read(&root)?;
+    let id = adr::next_id(existing.as_deref());
+    let date = adr::today();
+    let record = adr::Record {
+        title: &format!("Allow `{unit}` a larger port"),
+        context: &format!(
+            "the Rust port of `{unit}` needs more than {cap} times the original's lines, plus the fixed allowance"
+        ),
+        decision: &format!(
+            "allow up to {max} times the original's lines, because {}",
+            reason.trim()
+        ),
+        consequences: "`gate` accepts the unit's `size` check only while the port stays within this limit; a larger port still fails",
+    };
+    let section = adr::with_section(existing.as_deref(), &id, &date, &record);
+    adr::verify(existing.as_deref(), &section, &id, &[unit])?;
+
+    let mut doc = open_doc(&root)?;
+    let mut table = Table::new();
+    table["adr"] = value(id.as_str());
+    table["date"] = value(date.as_str());
+    table["reason"] = value(reason.trim());
+    table["unit"] = value(unit);
+    table["max"] = value(max);
+    push(&mut doc, "size", table);
+
+    commit(&root, &id, &section, &doc)?;
+    Ok(SizeAllowed {
+        adr: id,
+        unit: unit.to_string(),
+        max,
     })
 }
 
