@@ -953,6 +953,55 @@ fn shared_state(lang: Lang) -> &'static [&'static str] {
     }
 }
 
+/// The text of the PHP heredoc (`<<<SQL`, `<<<"SQL"`) or nowdoc (`<<<'SQL'`) that opens at `at`:
+/// from the line after the opening label to the end of the closing label, which may be indented and
+/// must not be the start of a longer name or sit inside an interpolation (`{$a["..."]}`).
+fn php_heredoc(lang: Lang, code: &str, at: usize) -> Option<(usize, usize)> {
+    if lang != Lang::Php || !code.as_bytes()[at..].starts_with(b"<<<") {
+        return None;
+    }
+    let (opening, _) = code[at + 3..].split_once('\n')?;
+    let from = at + 3 + opening.len() + 1;
+    let label = opening.trim_matches([' ', '\t', '\r']);
+    let label = ['"', '\'']
+        .iter()
+        .find_map(|&q| label.strip_prefix(q)?.strip_suffix(q))
+        .unwrap_or(label);
+    // PHP takes any byte from 0x80 up as part of a name.
+    let name = |c: char| c.is_ascii_alphanumeric() || c == '_' || !c.is_ascii();
+    if label.is_empty()
+        || !label.chars().all(name)
+        || label.starts_with(|c: char| c.is_ascii_digit())
+    {
+        return None;
+    }
+    let b = code.as_bytes();
+    let nowdoc = opening.contains('\'');
+    let mut line_start = from;
+    let mut at = from;
+    for line in code[from..].split_inclusive('\n') {
+        let closing = line.trim_start_matches([' ', '\t']);
+        // `at` is past the start of a line that an interpolation runs into.
+        if at <= line_start
+            && closing
+                .strip_prefix(label)
+                .is_some_and(|rest| !rest.starts_with(name))
+        {
+            let label_start = line_start + line.len() - closing.len();
+            return Some((from, label_start + label.len()));
+        }
+        line_start += line.len();
+        while !nowdoc && at < line_start {
+            at = match interpolation_end(lang, b'"', b, at, at) {
+                Some(end) => end,
+                None if b[at] == b'\\' && at + 1 < line_start => at + 2,
+                None => at + 1,
+            };
+        }
+    }
+    None
+}
+
 /// How many `#` open the Swift raw string at the start of `rest` (`#"..."#`), or 0 when none does.
 fn swift_raw_hashes(lang: Lang, rest: &[u8]) -> usize {
     if lang != Lang::Swift {
@@ -1056,6 +1105,22 @@ pub fn blank(lang: Lang, code: &str) -> String {
                 .map_or(b.len(), |p| i + p);
             blank_range(&mut out, i, end);
             i = end;
+        } else if let Some((from, to)) = php_heredoc(lang, code, i) {
+            // As in a double-quoted string, `{$x->f()}` runs in a heredoc; a nowdoc is all text.
+            let nowdoc = b[..from].trim_ascii_end().ends_with(b"'");
+            let mut j = from;
+            let mut text = from;
+            while !nowdoc && j < to {
+                if let Some(end) = interpolation_end(lang, b'"', b, i, j) {
+                    blank_range(&mut out, text, j);
+                    j = end.min(to);
+                    text = j;
+                } else {
+                    j += if b[j] == b'\\' { 2 } else { 1 };
+                }
+            }
+            blank_range(&mut out, text, to);
+            i = to;
         } else if lang == Lang::Powershell && c == b'`' {
             // A backtick escapes the next character, including a line break.
             i = (i + 2).min(b.len());
@@ -1332,11 +1397,18 @@ fn interpolation_end(lang: Lang, quote: u8, b: &[u8], open: usize, at: usize) ->
                 .unwrap_or(b.len() - k);
             continue;
         }
+        if lang == Lang::Php && b[k] == b'#' && b.get(k + 1) != Some(&b'[') {
+            k += b[k..]
+                .iter()
+                .position(|&c| c == b'\n')
+                .unwrap_or(b.len() - k);
+            continue;
+        }
         match b[k] {
             q @ (b'"' | b'\'') if q != quote || depth > 0 => {
-                // A string inside the interpolation: skip it whole.
+                // A string inside the interpolation: skip it whole. PHP's may span lines.
                 k += 1;
-                while k < b.len() && b[k] != q && b[k] != b'\n' {
+                while k < b.len() && b[k] != q && (b[k] != b'\n' || lang == Lang::Php) {
                     if b[k] == b'\\' {
                         k += 1;
                     }
@@ -6981,6 +7053,45 @@ function f(): string {
             ),
             None
         );
+    }
+
+    #[test]
+    fn php_heredoc_text_is_not_code() {
+        // The words of the text are not effects, whatever the label is quoted with.
+        for code in [
+            "function f($a) {\n  return <<<SQL\n  global scope, getenv() and echo $a\n  SQL;\n}",
+            "function f($a) {\n  return <<<\"SQL\"\n  static $a \\{$a} SQLITE\n  SQL . $a;\n}",
+            "function f($a) {\n  return <<<'SQL'\nglobal {$a->getenv()} {$GLOBALS['a']}\nSQL;\n}",
+            "function f($a) {\r\n  return <<<SQL\r\n  global scope\r\n  SQL;\r\n}",
+            "function f($a) {\n  return <<<Ş😀\n  global scope\n  Ş😀;\n}",
+            "function f($a) {\n  return <<<\u{a0}SQL\n  global scope\n  \u{a0}SQL;\n}",
+            "function f($a) {\n  return <<<SQL\u{a0}\n  global scope\n  SQL\u{a0};\n}",
+            // A label in a string inside an interpolation does not close the text.
+            "function f($a) {\n  return <<<SQL\n{$a[\"\nSQL\n\"]}\nglobal scope\nSQL;\n}",
+            // The label is not code either.
+            "function f($a) {\n  return <<<global\n  text\n  global . $a;\n}",
+        ] {
+            assert_eq!(reason(Lang::Php, &["a"], code), None, "{code}");
+            assert!(!observed(Lang::Php, &[], code).prints, "{code}");
+            assert_eq!(blank(Lang::Php, code).len(), code.len(), "{code}");
+        }
+        // Code in an interpolation runs.
+        let code = "function f($a) {\n  return <<<SQL\n  it's {$GLOBALS['a']} here\n  SQL;\n}";
+        assert!(reason(Lang::Php, &["a"], code).is_some());
+        // A quote in a comment there opens no string.
+        let code = "function f($a) {\n  return <<<SQL\n{$a[ # \"\ngetenv('HOME')]}\nSQL;\n}";
+        assert!(reason(Lang::Php, &["a"], code).is_some());
+        // Nothing in the text opens a comment or a string that would hide the code after it.
+        for text in ["Accept: */*", "/* open", "a \"quote", "{ $a", "SQL_MODE"] {
+            for label in ["SQL", "'SQL'"] {
+                let code =
+                    format!("function f($a) {{\n  $t = <<<{label}\n  {text}\n  SQL; echo $t;\n}}");
+                assert!(observed(Lang::Php, &[], &code).prints, "{code}");
+            }
+        }
+        // A shift is not a heredoc.
+        let code = "function f($a) { $b = $a << 2; echo $b; }";
+        assert!(observed(Lang::Php, &[], code).prints);
     }
 
     #[test]
