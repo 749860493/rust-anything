@@ -1278,8 +1278,8 @@ pub fn shadows(m: &Manifest, api: &crate::codegen::PortApi) -> Vec<(String, Stri
                 boxed(ret)
             )
         };
-        // A method with a `throws` clause also catches checked exceptions from the original,
-        // and throws each one back as the type the clause declares.
+        // A method with a `throws` clause also catches checked exceptions from the original, and
+        // throws the same object back, even one the clause does not cover (a sneaky throw).
         let throws = throws_clause(f);
         let (orig_type, orig_catch) = if f.throws.is_empty() {
             ("RuntimeException", "RuntimeException")
@@ -1288,17 +1288,10 @@ pub fn shadows(m: &Manifest, api: &crate::codegen::PortApi) -> Vec<(String, Stri
         };
         let rethrow = |err: &str| {
             if f.throws.is_empty() {
-                return format!("throw {err};");
+                format!("throw {err};")
+            } else {
+                format!("raRethrow({err});")
             }
-            let mut code = String::new();
-            for t in &f.throws {
-                let _ = write!(
-                    code,
-                    "if ({err} instanceof {t}) {{\n                throw ({t}) {err};\n            }}\n            "
-                );
-            }
-            let _ = write!(code, "throw (RuntimeException) {err};");
-            code
         };
         let mut used: BTreeSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
         if let Some(effects) = api
@@ -1533,6 +1526,11 @@ pub fn shadows(m: &Manifest, api: &crate::codegen::PortApi) -> Vec<(String, Stri
                     out.push_str(&line);
                 }
             }
+            let rethrow_helper = if methods.iter().any(|m| m.contains("raRethrow(")) {
+                "    @SuppressWarnings(\"unchecked\")\n    private static <E extends java.lang.Throwable> void raRethrow(java.lang.Throwable e) throws E {\n        throw (E) e;\n    }\n\n"
+            } else {
+                ""
+            };
             let _ = write!(
                 out,
                 "\n/** Runs `{simple}` {SHADOW_MARK}: call it in place of `{simple}`. */\n\
@@ -1544,7 +1542,7 @@ pub fn shadows(m: &Manifest, api: &crate::codegen::PortApi) -> Vec<(String, Stri
                  \x20           differ = !(expected instanceof Throwable && actual instanceof Throwable\n\
                  \x20               && expected.getClass().getName().equals(actual.getClass().getName()){same_message});\n        }} else {{\n\
                  \x20           differ = !rustanything.RustAnythingJson.write(expected).equals(rustanything.RustAnythingJson.write(actual));\n\
-                 \x20       }}\n        if (differ) {{\n            if (MISMATCHES.incrementAndGet() <= 10) {{\n                System.err.println(\"[rust-anything] mismatch in \" + name + \": expected \" + expected + \", got \" + actual);\n            }}\n        }}\n    }}\n\n{}}}\n",
+                 \x20       }}\n        if (differ) {{\n            if (MISMATCHES.incrementAndGet() <= 10) {{\n                System.err.println(\"[rust-anything] mismatch in \" + name + \": expected \" + expected + \", got \" + actual);\n            }}\n        }}\n    }}\n\n{rethrow_helper}{}}}\n",
                 methods.join("\n"),
             );
             (path, out)
@@ -3288,7 +3286,8 @@ public class Ping {
                 &format!("import {own}.ParseException;"),
                 "(String s) throws ParseException {",
                 "catch (Exception raErr)",
-                "if (raOrigErr instanceof ParseException) {",
+                "raRethrow(raOrigErr);",
+                "private static <E extends java.lang.Throwable> void raRethrow(java.lang.Throwable e) throws E {",
             ] {
                 assert!(class.contains(expected), "{expected}: {class}");
             }
