@@ -755,6 +755,11 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "SecureRandom",
             ".shuffle",
             ".sample",
+            // `Tempfile.new`, `.open` and `.create` make a file under a fresh random name, so
+            // one recorded case is one name, as with PHP's `tempnam` and C's `mkstemp`.
+            "Tempfile.new",
+            "Tempfile.open",
+            "Tempfile.create",
         ],
         Lang::Php => &[
             "time(",
@@ -1508,7 +1513,16 @@ fn call_args(rest: &str) -> Option<&str> {
 /// before the upper bound (`0..Random.nextInt(6)`).
 fn ends_with_member_dot(lang: Lang, before: &str) -> bool {
     // PHP's `.` is string concatenation (`'job: '.tempnam(...)`), not member access.
-    lang != Lang::Php && before.ends_with('.') && !(lang == Lang::Kotlin && before.ends_with(".."))
+    if lang == Lang::Php {
+        return false;
+    }
+    // Ruby allows whitespace after the `.` of a method call (`job. Tempfile.new`).
+    let before = if lang == Lang::Ruby {
+        before.trim_end()
+    } else {
+        before
+    };
+    before.ends_with('.') && !(matches!(lang, Lang::Kotlin | Lang::Ruby) && before.ends_with(".."))
 }
 
 /// Positions of `needle` in `hay` that do not continue a longer name before them, nor, for a
@@ -5580,6 +5594,47 @@ function f(): string {
             reason(Lang::Php, &[], invoked).is_some(),
             "immediately invoked callable"
         );
+    }
+
+    #[test]
+    fn ruby_tempfile_makes_a_new_name_on_every_call() {
+        // `Tempfile.new`, `.open` and `.create` pick a fresh random path (and make the file), so
+        // one recorded case is one name, as with PHP's `tempnam` and Go's `os.CreateTemp`.
+        for call in [
+            "Tempfile.new('job')",
+            "Tempfile.new(['job', '.txt'])",
+            "Tempfile.open('job')",
+            "Tempfile.create('job')",
+            "::Tempfile.new('job')",
+        ] {
+            let code = format!("require 'tempfile'\ndef f\n  {call}\nend\n");
+            let why = reason(Lang::Ruby, &[], &code);
+            assert!(
+                why.as_deref()
+                    .is_some_and(|why| why.contains("clock or randomness")),
+                "{call}: {why:?}"
+            );
+        }
+        let code = "require 'tempfile'\ndef f\n  Tempfile.new('job')\nend\n";
+        let facts = crate::lang::scan(Lang::Ruby, "x.rb", code);
+        assert!(
+            facts
+                .risks
+                .contains_key(&crate::risks::Risk::ClockAndRandom),
+            "{:?}",
+            facts.risks
+        );
+        // A longer name and a method are other classes or functions.
+        for call in [
+            "MyTempfile.new('job')",
+            "job.Tempfile.new('job')",
+            "job. Tempfile.new('job')",
+            "TempfileFactory.new('job')",
+            "Tempfile.name",
+        ] {
+            let code = format!("require 'tempfile'\ndef f\n  {call}\nend\n");
+            assert_eq!(reason(Lang::Ruby, &[], &code), None, "{call}");
+        }
     }
 
     /// The supplementary group ids are the process's identity as much as its uid and gid: Go's
