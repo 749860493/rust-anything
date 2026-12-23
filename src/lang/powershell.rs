@@ -1078,16 +1078,18 @@ fn wildcard(pattern: &str, name: &str) -> bool {
                 {
                     if rel_end > 0 {
                         let end = i + 1 + rel_end;
+                        let class = &chars[i + 1..end];
                         re.push('[');
-                        for (offset, &ch) in chars[i + 1..end].iter().enumerate() {
-                            match ch {
-                                '\\' | '[' => {
-                                    re.push('\\');
-                                    re.push(ch);
-                                }
-                                '^' if offset == 0 => re.push_str(r"\^"),
-                                _ => re.push(ch),
+                        for (offset, &ch) in class.iter().enumerate() {
+                            if matches!(ch, '\\' | '[' | '&' | '~')
+                                || (ch == '^' && offset == 0)
+                                || (ch == '-'
+                                    && (class.get(offset + 1) == Some(&'-')
+                                        || (offset > 0 && class[offset - 1] == '-')))
+                            {
+                                re.push('\\');
                             }
+                            re.push(ch);
                         }
                         re.push(']');
                         i = end;
@@ -2251,5 +2253,11 @@ A "quote" and # inside.
         filter_manifest(&root, "MyTools.psm1", &mut other_fns);
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(other_fns.len(), 4);
+        assert!(wildcard("Get-[a&&b]", "Get-a") && wildcard("Get-[a&&b]", "Get-b"));
+        assert!(
+            wildcard("Get-[a~~b]", "Get-a")
+                && wildcard("Get-[a--b]", "Get-b")
+                && wildcard("Get-[a-c]", "Get-b")
+        );
     }
 }
