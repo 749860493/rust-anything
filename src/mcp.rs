@@ -2885,7 +2885,7 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             })?)?
         }
         "obligations" => {
-            let repo = path("repo")?;
+            let repo = crate::rules::repo_of(&path("repo")?);
             let lang = lang_arg(args)?;
             let with_evidence = opt_bool(args, "evidence")?.unwrap_or(false);
             let detail = detail_arg(args)?;
@@ -2908,7 +2908,7 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             delivery::deliver(name, complete, detail, &delivery::Budget::from_env())
         }
         "obligations_check" => {
-            let repo = path("repo")?;
+            let repo = crate::rules::repo_of(&path("repo")?);
             let detail = detail_arg(args)?;
             let complete = check_standing(&repo, &crate::app::cli_path(&repo))?;
             delivery::deliver(name, complete, detail, &delivery::Budget::from_env())
@@ -2943,7 +2943,7 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             delivery::select(&select, &delivery::Budget::from_env())?
         }
         "obligations_fallbacks" => {
-            let repo = path("repo")?;
+            let repo = crate::rules::repo_of(&path("repo")?);
             // `strings` refuses anything that is not an array of strings: an element that is not
             // a file name does not vanish in silence.
             let journals: Vec<PathBuf> = strings("journals")?

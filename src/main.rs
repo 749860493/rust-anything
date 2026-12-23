@@ -3866,6 +3866,7 @@ fn run() -> Result<ExitCode> {
                 reason,
                 repo,
             } => {
+                let repo = rust_anything::rules::repo_of(&repo);
                 let done = rust_anything::obligations::standing::waive(&repo, &items, &reason)?;
                 say!(
                     "Waived {} under {}, written in {} and {}:",
@@ -3883,6 +3884,7 @@ fn run() -> Result<ExitCode> {
                 reason,
                 repo,
             } => {
+                let repo = rust_anything::rules::repo_of(&repo);
                 let done = rust_anything::obligations::standing::attest(&repo, &families, &reason)?;
                 let names: Vec<&str> = done.families.iter().map(|f| f.label()).collect();
                 say!(
@@ -3900,6 +3902,7 @@ fn run() -> Result<ExitCode> {
                 inputs,
                 json,
             } => {
+                let repo = rust_anything::rules::repo_of(&repo);
                 let report = rust_anything::obligations::standing::run_fallbacks(
                     &rust_anything::obligations::standing::FallbacksOptions {
                         repo: &repo,
@@ -3930,6 +3933,7 @@ fn run() -> Result<ExitCode> {
             exclude,
             ..
         } => {
+            let repo = rust_anything::rules::repo_of(&repo);
             if !(package.is_empty() && include.is_empty() && exclude.is_empty()) {
                 let root = rust_anything::walk::resolve_root(&repo)?;
                 let declared = rust_anything::obligations::source::read(&root)?;
@@ -4010,6 +4014,7 @@ fn run() -> Result<ExitCode> {
             include,
             exclude,
         } => {
+            let repo = rust_anything::rules::repo_of(&repo);
             let deliver = |value: serde_json::Value| {
                 rust_anything::delivery::deliver(
                     "obligations",
