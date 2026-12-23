@@ -46,28 +46,117 @@ export function build({
   const card = origin + "/.well-known/mcp/server-card.json";
   const guide = origin + "/llms.txt";
   const endpoint = origin + "/mcp";
-  const publicGet = (operationId, summary, type, errors = {}) => ({
+  const model = (id) => ({ $ref: '#/components/schemas/' + id });
+  const jsonContent = (id) => ({ 'application/json': { schema: model(id) } });
+  const publicGet = (operationId, summary, content) => ({
     operationId,
     summary,
-    responses: { ...errors, '200': { description: summary, content: { [type]: { schema: { type: type === 'text/markdown' ? 'string' : 'object' } } } } },
+    responses: {
+      200: { description: summary, content },
+      429: {
+        description: 'Request limit reached. Wait before retrying.',
+        headers: {
+          'Retry-After': { description: 'Delay in seconds', schema: { type: 'integer' } },
+        },
+        content: { 'text/plain': { schema: model('RateLimit') } },
+      },
+    },
   });
+  const search = publicGet('searchPublicPages', 'Search public content and return Markdown links', {
+    'text/markdown': { schema: { type: 'string' } },
+  });
+  search.parameters = [
+    {
+      name: 'q',
+      in: 'query',
+      required: true,
+      description: 'Words to find in public pages',
+      schema: { type: 'string', minLength: 1, maxLength: 160 },
+    },
+  ];
+  search.responses[400] = {
+    description: 'Missing, blank or oversized query',
+    content: jsonContent('QueryError'),
+  };
   put('/openapi.json', {
     openapi: '3.1.0',
-    info: { title: name + ' public discovery and search', version: serverInfo.version, description },
+    info: {
+      title: name + ' public discovery and search',
+      version: serverInfo.version,
+      description,
+    },
     servers: [{ url: origin }],
-    paths: {
-      '/.well-known/mcp/server-card.json': {
-        get: publicGet('getPublicToolCard', 'Read the public MCP tool names, schemas and endpoint', 'application/json'),
-      },
-      '/.well-known/agent-card.json': {
-        get: publicGet('getAgentCard', 'Read supported A2A skills and interfaces', 'application/json'),
-      },
-      '/.well-known/search': {
-        get: {
-          ...publicGet('searchPublicPages', 'Search public content and return Markdown links', 'text/markdown', { '400': { description: 'Missing, blank or oversized query' } }),
-          parameters: [{ name: 'q', in: 'query', required: true, schema: { type: 'string', minLength: 1, maxLength: 160 } }],
+    security: [],
+    components: {
+      schemas: {
+        RateLimit: { type: 'string', description: 'Plain text rate limit notice from the edge.' },
+        QueryError: {
+          type: 'object',
+          description: 'Reason the search query was rejected.',
+          required: ['error'],
+          properties: { error: { type: 'string' } },
+        },
+        ToolCard: {
+          type: 'object',
+          description: 'Public tools available without authentication over MCP.',
+          required: ['protocolVersion', 'tools', 'transport'],
+          properties: {
+            protocolVersion: { type: 'string' },
+            auth: {
+              type: 'object',
+              description: 'Authentication requirements for the public tool server.',
+              properties: { type: { type: 'string' }, description: { type: 'string' } },
+            },
+            transport: {
+              type: 'object',
+              properties: { type: { type: 'string' }, endpoint: { type: 'string', format: 'uri' } },
+            },
+            tools: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: { name: { type: 'string' }, inputSchema: { type: 'object' } },
+              },
+            },
+          },
+        },
+        AgentCard: {
+          type: 'object',
+          description: 'A2A agent identity, skills and supported interfaces.',
+          required: ['name', 'skills', 'supportedInterfaces'],
+          properties: {
+            name: { type: 'string' },
+            skills: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: { id: { type: 'string' }, name: { type: 'string' } },
+              },
+            },
+            supportedInterfaces: {
+              type: 'array',
+              items: { type: 'object', properties: { url: { type: 'string', format: 'uri' } } },
+            },
+          },
         },
       },
+    },
+    paths: {
+      '/.well-known/mcp/server-card.json': {
+        get: publicGet(
+          'getPublicToolCard',
+          'Read the public MCP tool names, schemas and endpoint',
+          jsonContent('ToolCard'),
+        ),
+      },
+      '/.well-known/agent-card.json': {
+        get: publicGet(
+          'getAgentCard',
+          'Read supported A2A skills and interfaces',
+          jsonContent('AgentCard'),
+        ),
+      },
+      '/.well-known/search': { get: search },
     },
   });
   const agentCard = origin + "/.well-known/agent-card.json";
@@ -119,6 +208,7 @@ export function build({
     serverInfo,
     description,
     documentationUrl: guide,
+    auth: { type: "none", description: "Public read-only tools. No bearer token required." },
     transport: { type: "streamable-http", endpoint },
     capabilities: { tools: { listChanged: false } },
     tools,
