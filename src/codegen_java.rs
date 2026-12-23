@@ -2576,7 +2576,8 @@ fn java_wire_fns<'m>(
             .zip(&f.params)
             .map(|((name, _), (_, ty))| (name.clone(), ty.clone()))
             .collect();
-        let Some(reads) = crate::wire::rust_read_args(&params, &port_params, &prefix, &mut statics)
+        let Some(reads) =
+            crate::wire::rust_read_args(&params, &port_params, &prefix, "", &mut statics)
         else {
             continue;
         };

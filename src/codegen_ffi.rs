@@ -265,14 +265,14 @@ pub unsafe extern "C" fn rust_anything_free(ptr: *mut c_char) {
 pub mod port;
 
 /// Argument `i`, decoded from JSON into the port's parameter type.
-#[cfg_attr(not(feature = "bridge-exports"), allow(dead_code))]
+#[allow(dead_code)]
 fn arg<T: serde::de::DeserializeOwned>(args: &[Value], i: usize) -> Result<T, String> {{
     serde_json::from_value(args.get(i).cloned().unwrap_or(Value::Null))
         .map_err(|e| format!("argument {{i}}: {{e}}"))
 }}
 
 /// A float argument: JSON has no NaN or infinities, so they arrive as `{{"$num": "NaN"}}`.
-#[cfg_attr(not(feature = "bridge-exports"), allow(dead_code))]
+#[allow(dead_code)]
 fn num(args: &[Value], i: usize) -> Result<f64, String> {{
     match args.get(i) {{
         Some(Value::Object(o)) => match o.get("$num").and_then(Value::as_str) {{
@@ -286,7 +286,7 @@ fn num(args: &[Value], i: usize) -> Result<f64, String> {{
     }}
 }}
 
-#[cfg_attr(not(feature = "bridge-exports"), allow(dead_code))]
+#[allow(dead_code)]
 fn num_vec(args: &[Value], i: usize) -> Result<Vec<f64>, String> {{
     match args.get(i) {{
         Some(Value::Array(items)) => (0..items.len()).map(|j| num(items, j)).collect(),
@@ -294,7 +294,7 @@ fn num_vec(args: &[Value], i: usize) -> Result<Vec<f64>, String> {{
     }}
 }}
 
-#[cfg_attr(not(feature = "bridge-exports"), allow(dead_code))]
+#[allow(dead_code)]
 fn opt_num_vec(args: &[Value], i: usize) -> Result<Option<Vec<f64>>, String> {{
     match args.get(i) {{
         None | Some(Value::Null) => Ok(None),
@@ -302,7 +302,7 @@ fn opt_num_vec(args: &[Value], i: usize) -> Result<Option<Vec<f64>>, String> {{
     }}
 }}
 
-#[cfg_attr(not(feature = "bridge-exports"), allow(dead_code))]
+#[allow(dead_code)]
 fn opt_num(args: &[Value], i: usize) -> Result<Option<f64>, String> {{
     match args.get(i) {{
         None | Some(Value::Null) => Ok(None),
@@ -310,7 +310,7 @@ fn opt_num(args: &[Value], i: usize) -> Result<Option<f64>, String> {{
     }}
 }}
 
-#[cfg_attr(not(feature = "bridge-exports"), allow(dead_code))]
+#[allow(dead_code)]
 fn out_num(x: f64) -> Value {{
     if x.is_nan() {{
         json!({{"$num": "NaN"}})
@@ -476,7 +476,7 @@ mod tests {
         );
         assert!(
             lib.contains(
-                "pub mod port;\n\n/// Argument `i`, decoded from JSON into the port's parameter type.\n#[cfg_attr(not(feature = \"bridge-exports\"), allow(dead_code))]"
+                "pub mod port;\n\n/// Argument `i`, decoded from JSON into the port's parameter type.\n#[allow(dead_code)]"
             ),
             "{lib}"
         );

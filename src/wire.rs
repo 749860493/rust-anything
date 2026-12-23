@@ -1182,6 +1182,7 @@ pub fn rust_read_args(
     params: &[(String, Ty)],
     port_params: &[(String, String)],
     schema_prefix: &str,
+    static_attributes: &str,
     statics: &mut String,
 ) -> Option<String> {
     let mut out = String::new();
@@ -1191,7 +1192,7 @@ pub fn rust_read_args(
         if read.contains(&schema) {
             let _ = writeln!(
                 statics,
-                "static {schema}: wire::Schema = {};",
+                "{static_attributes}static {schema}: wire::Schema = {};",
                 schema_expr(ty)
             );
         }

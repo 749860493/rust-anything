@@ -2320,6 +2320,9 @@ fn with_template_deps(cargo: &str, template: &str) -> Result<String> {
         let features = doc["features"].or_insert(toml_edit::table());
         let mut added = std::collections::HashSet::new();
         for (name, item) in want {
+            if name == "default" {
+                continue;
+            }
             if features.get(name).is_none() {
                 features[name] = item.clone();
                 added.insert(name);
@@ -2329,16 +2332,22 @@ fn with_template_deps(cargo: &str, template: &str) -> Result<String> {
         // entry. Older bridges can already have defaults (notably `global-allocator`), so merge
         // newly introduced template features without overriding an explicit opt-out.
         if let Some(wanted) = wanted_default {
-            let enabled = features["default"]
-                .as_array_mut()
-                .context("Cargo.toml [features].default is not a list")?;
-            for feature in wanted
+            let newly_enabled: Vec<_> = wanted
                 .iter()
                 .filter_map(toml_edit::Value::as_str)
                 .filter(|feature| added.contains(feature))
-            {
-                if !enabled.iter().any(|item| item.as_str() == Some(feature)) {
-                    enabled.push(feature);
+                .collect();
+            if features.get("default").is_none() && !newly_enabled.is_empty() {
+                features["default"] = toml_edit::value(toml_edit::Array::new());
+            }
+            if !newly_enabled.is_empty() {
+                let enabled = features["default"]
+                    .as_array_mut()
+                    .context("Cargo.toml [features].default is not a list")?;
+                for feature in newly_enabled {
+                    if !enabled.iter().any(|item| item.as_str() == Some(feature)) {
+                        enabled.push(feature);
+                    }
                 }
             }
         }
@@ -4412,6 +4421,27 @@ mod tests {
             .filter_map(toml_edit::Value::as_str)
             .collect();
         assert_eq!(defaults, ["global-allocator"]);
+        assert_eq!(with_template_deps(&out, &template).unwrap(), out);
+    }
+
+    #[test]
+    fn refresh_preserves_a_missing_default_when_bridge_exports_already_exists() {
+        let manifest: Manifest = serde_json::from_str(
+            r#"{"schema":"rust-anything/bridge@1","root":".","unit":"f.go","language":"go","kind":"ffi","crate_name":"f-rs","exports":[]}"#,
+        )
+        .unwrap();
+        let opted_out =
+            "[package]\nname = \"f-rs\"\n\n[features]\nbridge-exports = []\n\n[dependencies]\n";
+        let template = crate::codegen_ffi::cargo_toml(&manifest);
+        let out = with_template_deps(opted_out, &template).unwrap();
+        let doc = out.parse::<toml_edit::DocumentMut>().unwrap();
+        assert!(doc["features"].get("default").is_none(), "{out}");
+        assert!(
+            doc["features"]
+                .get(crate::codegen_ffi::BRIDGE_EXPORTS)
+                .is_some(),
+            "{out}"
+        );
         assert_eq!(with_template_deps(&out, &template).unwrap(), out);
     }
 
