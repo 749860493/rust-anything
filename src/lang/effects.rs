@@ -2165,14 +2165,14 @@ impl JdkHelpers {
     }
 }
 
-/// Grouping, Java array casts and Kotlin non-null assertions retain the
-/// caller's object. A clone, an index or another expression need not.
+/// Grouping, Java and C# array casts and Kotlin and C# non-null assertions retain
+/// the caller's object. A clone, an index or another expression need not.
 fn jvm_mutation_target(lang: Lang, args: &str) -> Option<&str> {
     let mut arg = args.trim_start();
     let mut depth = 0;
     while let Some(tail) = arg.strip_prefix('(') {
         arg = tail.trim_start();
-        if lang == Lang::Java
+        if matches!(lang, Lang::Java | Lang::Csharp)
             && !arg.starts_with('(')
             && let Some((ty, value)) = arg.split_once(')')
             && ty.trim_end().ends_with(']')
@@ -2190,8 +2190,9 @@ fn jvm_mutation_target(lang: Lang, args: &str) -> Option<&str> {
     let name = &arg[..arg.len() - tail.len()];
     loop {
         tail = tail.trim_start();
-        if lang == Lang::Kotlin
-            && let Some(rest) = tail.strip_prefix("!!")
+        let not_null = if lang == Lang::Csharp { "!" } else { "!!" };
+        if lang != Lang::Java
+            && let Some(rest) = tail.strip_prefix(not_null)
         {
             tail = rest;
         } else if depth > 0 {
@@ -2504,9 +2505,14 @@ fn copy_destination(lang: Lang, params: &[&str], code: &str) -> Option<String> {
         let name = call_name(f);
         find_all(lang, code, f).find_map(|at| {
             let args = call_args(&call_text(code, at)[name.len()..])?.strip_suffix(')')?;
-            let args = top_level_args(args);
-            let to = args.get(if args.len() == 3 { 1 } else { 2 })?;
-            let to = format!("{})", to.trim_end_matches('!'));
+            let args = top_level_args(lang, args);
+            // C# may name it: `destinationArray: to`, or `dst: to` for `Buffer.BlockCopy`.
+            let named = args.iter().find_map(|arg| {
+                let (label, value) = arg.split_once(':')?;
+                matches!(label.trim_end(), "destinationArray" | "dst").then_some(value)
+            });
+            let at = if args.len() == 3 { 1 } else { 2 };
+            let to = format!("{})", named.or_else(|| args.get(at).copied())?);
             let to = jvm_mutation_target(lang, &to)?;
             let p = params.iter().find(|p| **p == to)?;
             Some(format!("mutates its argument `{p}` in place ({name})"))
@@ -2728,13 +2734,50 @@ fn returns_text(lang: Lang, call: &str) -> bool {
         })
 }
 
-/// The arguments of a call, split at the commas outside brackets.
-fn top_level_args(args: &str) -> Vec<&str> {
+/// The end of the type argument list (`<int, int>`) that opens at `args[at]`, or `at` when the
+/// `<` compares or shifts. A list follows a name or a dot with no space, holds only type names,
+/// and has the call, or for Java's `Util.<A, B>of()` the method name, after it.
+fn type_args_end(args: &str, at: usize) -> usize {
+    let explicit = args[..at].ends_with('.');
+    if !explicit && !args[..at].ends_with(is_ident) || args[at..].starts_with("<<") {
+        return at;
+    }
+    let mut depth = 0usize;
+    for (i, c) in args[at..].char_indices() {
+        match c {
+            '<' => depth += 1,
+            '>' => {
+                depth -= 1;
+                if depth == 0 {
+                    let end = at + i + 1;
+                    let after = args[end..].trim_start();
+                    let list = after.starts_with(['(', '[', '{', '.'])
+                        || explicit && after.starts_with(is_ident);
+                    return if list { end } else { at };
+                }
+            }
+            ',' | '.' | '?' | '[' | ']' => {}
+            c if is_ident(c) || c.is_whitespace() => {}
+            _ => break,
+        }
+    }
+    at
+}
+
+/// The arguments of a call, split at the commas outside brackets and, in the languages whose
+/// calls take them, outside type arguments.
+fn top_level_args(lang: Lang, args: &str) -> Vec<&str> {
+    let generic = matches!(lang, Lang::Csharp | Lang::Java | Lang::Kotlin);
+    let mut type_args = 0;
     let mut depth = 0usize;
     let mut start = 0;
     let mut written = Vec::new();
     for (i, c) in args.char_indices() {
+        if i < type_args {
+            continue;
+        }
         match c {
+            '<' if generic => type_args = type_args_end(args, i),
             '(' | '[' | '{' => depth += 1,
             ')' | ']' | '}' => depth = depth.saturating_sub(1),
             ',' if depth == 0 => {
@@ -2752,7 +2795,7 @@ fn top_level_args(args: &str) -> Vec<&str> {
 /// it is written, is the literal `true`. Any other expression may be false at run time, so the
 /// call still prints.
 fn php_returns_text(args: &str) -> bool {
-    let written = top_level_args(args);
+    let written = top_level_args(Lang::Php, args);
     written
         .iter()
         .find_map(|arg| {
@@ -4186,6 +4229,37 @@ mod tests {
                 "System.arraycopy(from, at(1, 2), (int[]) to, 0, n);",
             ),
             (Lang::Kotlin, "System.arraycopy(from, 0, to!!, 0, n)"),
+            // The comma of a type argument list does not end an argument; one after a
+            // comparison or a shift does.
+            (Lang::Csharp, "Array.Copy(from, At<int, int>(), to, 0, 2);"),
+            (
+                Lang::Csharp,
+                "Array.Copy(from, to, new Map<int, Map<A, B>>().N);",
+            ),
+            (Lang::Csharp, "Array.Copy(from, i<j?0:1, to, k>(2)?0:1, 2);"),
+            (Lang::Csharp, "Array.Copy(from, i<<2, to, j>>(1), 2);"),
+            (
+                Lang::Java,
+                "System.arraycopy(from, At.<A, B>of(1), to, 0, n);",
+            ),
+            (
+                Lang::Kotlin,
+                "System.arraycopy(from, at<Int, Int>(), to, 0, n)",
+            ),
+            (Lang::Csharp, "Array.Copy(from, 0, (int[]) to, 0, 2);"),
+            (Lang::Csharp, "Array.Copy(from, 0, (to!), 0, 2);"),
+            (
+                Lang::Csharp,
+                "Array.Copy(from, 0, destinationArray: to, destinationIndex: 1, length: 2);",
+            ),
+            (
+                Lang::Csharp,
+                "Array.Copy(length: 2, destinationArray: to, sourceArray: from);",
+            ),
+            (
+                Lang::Csharp,
+                "Buffer.BlockCopy(from, 0, dst: to, dstOffset: 0, count: 8);",
+            ),
         ] {
             assert_eq!(changed(lang, call), ["to"], "{lang:?} {call}");
         }
@@ -4193,6 +4267,14 @@ mod tests {
             (Lang::Csharp, "Array.Copy(from, copy, from.Length);"),
             (Lang::Csharp, "Array.Copy(from, 0, copy, 0, to.Length);"),
             (Lang::Csharp, "Mine.Array.Copy(from, to, 2);"),
+            (
+                Lang::Csharp,
+                "Array.Copy(from, 0, destinationArray: copy, destinationIndex: to.Length, length: 1);",
+            ),
+            (
+                Lang::Csharp,
+                "Array.Copy(from, 0, (int[]) to.Clone(), 0, 2);",
+            ),
             (Lang::Java, "System.arraycopy(from, 0, to.clone(), 0, n);"),
             (Lang::Java, "com.acme.System.arraycopy(from, 0, to, 0, n);"),
             (Lang::Kotlin, "System.arraycopy(from, 0, copy, 0, to.size)"),
@@ -4202,6 +4284,8 @@ mod tests {
         // Moving elements within one array changes it.
         let shift = "System.arraycopy(to, 0, to, 1, to.length - 1);";
         assert_eq!(changed(Lang::Java, shift), ["to"]);
+        // In PHP `<` and `>` only compare.
+        assert_eq!(top_level_args(Lang::Php, "A<B, true, C>(1)").len(), 3);
     }
 
     #[test]
