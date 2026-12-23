@@ -1055,7 +1055,7 @@ fn declared_type(node: Node, source: &str, fallback: &str) -> String {
 fn thrown_types(
     method: Node,
     source: &str,
-    imports: &[(String, bool)],
+    file: JavaFile<'_>,
     scopes: &[FieldScope],
 ) -> Vec<String> {
     let types: Vec<Vec<&str>> = named_children(method)
@@ -1070,7 +1070,7 @@ fn thrown_types(
         // A comment is a child of the clause too, and names nothing.
         .filter(|parts| !parts.is_empty())
         .collect();
-    let resolved: Vec<String> = types
+    let mut resolved: Vec<String> = types
         .into_iter()
         .map(|parts| {
             let name = parts.join(".");
@@ -1080,7 +1080,8 @@ fn thrown_types(
                 .find(|s| s.nested_types.contains(parts[0]))
             {
                 Some(scope) => format!("{}.{name}", scope.owner),
-                None => match imports
+                None => match file
+                    .imports
                     .iter()
                     .filter(|(path, _)| path.rsplit('.').next() == Some(parts[0]))
                     // A static import of the name may be of a method: the plain one is the type.
@@ -1095,21 +1096,27 @@ fn thrown_types(
             }
         })
         .collect();
-    // A class outside this file cannot name a private type, so record no clause at all: the
-    // generated classes are then what they were without one.
-    if !resolved.is_empty() && names_private_type(method, source, &resolved) {
-        return Vec::new();
+    // A class outside this file cannot name a private type, so leave that one out.
+    if !resolved.is_empty() {
+        let private = private_types(method, source, file.package);
+        resolved.retain(|t| {
+            // As written, or under this file's package: `P.Hidden` is `acme.P.Hidden`.
+            let local = file.package.map(|package| format!("{package}.{t}."));
+            let t = format!("{t}.");
+            !private.iter().any(|p| {
+                t.starts_with(p) || local.as_ref().is_some_and(|local| local.starts_with(p))
+            })
+        });
     }
     resolved
 }
 
-/// Whether one of the `types`, or a type it is nested in, is declared private in this file.
-fn names_private_type(method: Node, source: &str, types: &[String]) -> bool {
+/// The full names of the types this file declares private, each with a trailing dot.
+fn private_types(method: Node, source: &str, package: Option<&str>) -> Vec<String> {
     let mut root = method;
     while let Some(parent) = root.parent() {
         root = parent;
     }
-    let types: Vec<String> = types.iter().map(|t| format!(".{t}.")).collect();
     let declares_type = |node: Node| {
         matches!(
             node.kind(),
@@ -1119,7 +1126,7 @@ fn names_private_type(method: Node, source: &str, types: &[String]) -> bool {
                 | "enum_declaration"
         )
     };
-    let mut found = false;
+    let mut found = Vec::new();
     syntax::walk(root, |node| {
         if !declares_type(node)
             || !named_children(node).iter().any(|c| {
@@ -1129,14 +1136,16 @@ fn names_private_type(method: Node, source: &str, types: &[String]) -> bool {
         {
             return;
         }
-        // Its path from the top-level type: an unrelated type of the same name has another.
-        let mut path = String::from(".");
+        let mut path = String::new();
         for n in std::iter::successors(Some(node), |n| n.parent()).filter(|n| declares_type(*n)) {
             if let Some(name) = n.child_by_field_name("name") {
-                path.insert_str(0, &format!(".{}", text(name, source)));
+                path.insert_str(0, &format!("{}.", text(name, source)));
             }
         }
-        found |= types.iter().any(|t| t.contains(&path));
+        if let Some(package) = package {
+            path.insert_str(0, &format!("{package}."));
+        }
+        found.push(path);
     });
     found
 }
@@ -1513,7 +1522,7 @@ fn visit_type(
         });
         let (mutates, prints) =
             crate::ts::exports::observed_effects(super::Lang::Java, &params, &observed);
-        let throws = thrown_types(method, source, file.imports, scopes);
+        let throws = thrown_types(method, source, file, scopes);
         let throws_imports = thrown_imports(method, source, &throws);
         out.push(ExportedFn {
             throws,
@@ -3500,7 +3509,8 @@ class Reader { static String home() { return getenv("HOME"); } }"#;
              \x20   private static class Hidden extends RuntimeException {}\n\
              \x20   public static int f() throws IOException, P.Hidden { return 0; }\n}\n",
         );
-        assert!(found[0].throws.is_empty() && found[0].throws_imports.is_empty());
+        // Only the private one is left out: callers must still be able to catch the rest.
+        assert_eq!(found[0].throws, ["java.io.IOException"]);
         // Named from inside, or a type nested in a private one, is just as out of reach.
         let found = exports(
             "acme/P.java",
@@ -3519,6 +3529,14 @@ class Reader { static String home() { return getenv("HOME"); } }"#;
              \x20   public static int f() throws Bad { return 0; }\n}\n",
         );
         assert_eq!(found[0].throws, ["acme.err.Bad"]);
+        // Nor is one whose path only ends the same way.
+        let found = exports(
+            "acme/P.java",
+            "package acme;\npublic class P {\n\
+             \x20   private static class Bad extends RuntimeException {}\n\
+             \x20   public static int f() throws other.P.Bad, acme.P.Bad { return 0; }\n}\n",
+        );
+        assert_eq!(found[0].throws, ["other.P.Bad"]);
     }
 
     #[test]
