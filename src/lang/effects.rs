@@ -2509,7 +2509,11 @@ fn copy_destination(lang: Lang, params: &[&str], code: &str) -> Option<String> {
             // C# may name it: `destinationArray: to`, or `dst: to` for `Buffer.BlockCopy`.
             let named = args.iter().find_map(|arg| {
                 let (label, value) = arg.split_once(':')?;
-                matches!(label.trim_end(), "destinationArray" | "dst").then_some(value)
+                matches!(
+                    label.trim().trim_start_matches('@'),
+                    "destinationArray" | "dst"
+                )
+                .then_some(value)
             });
             let at = if args.len() == 3 { 1 } else { 2 };
             let to = format!("{})", named.or_else(|| args.get(at).copied())?);
@@ -2735,30 +2739,50 @@ fn returns_text(lang: Lang, call: &str) -> bool {
 }
 
 /// The end of the type argument list (`<int, int>`) that opens at `args[at]`, or `at` when the
-/// `<` compares or shifts. A list follows a name or a dot with no space, holds only type names,
-/// and has the call, or for Java's `Util.<A, B>of()` the method name, after it.
-fn type_args_end(args: &str, at: usize) -> usize {
-    let explicit = args[..at].ends_with('.');
-    if !explicit && !args[..at].ends_with(is_ident) || args[at..].starts_with("<<") {
+/// `<` compares or shifts. A list holds only type names, in brackets that pair up, and has the
+/// call, or for Java's `Util.<A, B>of()` the method name, after it. C# and Kotlin read
+/// `a < b, c > (d)` as such a call too; Java does so only after `new`.
+fn type_args_end(lang: Lang, args: &str, at: usize) -> usize {
+    let before = args[..at].trim_end();
+    let explicit = before.ends_with('.');
+    let name = before.trim_end_matches(|c| is_ident(c) || c == '.');
+    let named =
+        before.ends_with(is_ident) && (lang != Lang::Java || name.trim_end().ends_with("new"));
+    if !explicit && !named {
         return at;
     }
-    let mut depth = 0usize;
+    let mut open: Vec<(char, usize)> = Vec::new();
     for (i, c) in args[at..].char_indices() {
+        let i = at + i;
         match c {
-            '<' => depth += 1,
-            '>' => {
-                depth -= 1;
-                if depth == 0 {
-                    let end = at + i + 1;
-                    let after = args[end..].trim_start();
+            '<' | '[' => open.push((c, i)),
+            // A tuple type. After a name it is a call.
+            '(' if args[..i].trim_end().ends_with(['<', ',', '(']) => open.push((c, i)),
+            '>' | ']' | ')' => {
+                let pair = match open.pop() {
+                    Some(('<', _)) => c == '>',
+                    Some(('[', _)) => c == ']',
+                    // `(b)` alone is a value.
+                    Some((_, from)) => c == ')' && args[from..i].contains(','),
+                    None => false,
+                };
+                if !pair {
+                    return at;
+                }
+                if open.is_empty() {
+                    let after = args[i + 1..].trim_start();
                     let list = after.starts_with(['(', '[', '{', '.'])
                         || explicit && after.starts_with(is_ident);
-                    return if list { end } else { at };
+                    return if list { i + 1 } else { at };
                 }
             }
-            ',' | '.' | '?' | '[' | ']' => {}
-            c if is_ident(c) || c.is_whitespace() => {}
-            _ => break,
+            ',' | '.' | '?' => {}
+            c if c.is_whitespace() => {}
+            // An array type has no index, and a number is not a type.
+            c if is_ident(c)
+                && !matches!(open.last(), Some(('[', _)))
+                && (!c.is_ascii_digit() || args[..i].ends_with(is_ident)) => {}
+            _ => return at,
         }
     }
     at
@@ -2777,7 +2801,7 @@ fn top_level_args(lang: Lang, args: &str) -> Vec<&str> {
             continue;
         }
         match c {
-            '<' if generic => type_args = type_args_end(args, i),
+            '<' if generic => type_args = type_args_end(lang, args, i),
             '(' | '[' | '{' => depth += 1,
             ')' | ']' | '}' => depth = depth.saturating_sub(1),
             ',' if depth == 0 => {
@@ -4238,6 +4262,23 @@ mod tests {
             ),
             (Lang::Csharp, "Array.Copy(from, i<j?0:1, to, k>(2)?0:1, 2);"),
             (Lang::Csharp, "Array.Copy(from, i<<2, to, j>>(1), 2);"),
+            (Lang::Csharp, "Array.Copy(from, at[a<b], to, at[c>(d)], 1);"),
+            (Lang::Csharp, "Array.Copy(from, a<(b), to, c>(d), 2);"),
+            (Lang::Csharp, "Array.Copy(from, a<b[0], to, c>(d), 2);"),
+            (Lang::Csharp, "Array.Copy(from, a<1, to, c>(d), 2);"),
+            (Lang::Java, "System.arraycopy(from, a < b, to, c > (d), n);"),
+            (
+                Lang::Csharp,
+                "Array.Copy(from, to, At<int[], (int, (A, B))>(1));",
+            ),
+            (
+                Lang::Csharp,
+                "Array.Copy(from, At <int, int> (1), to, 0, 2);",
+            ),
+            (
+                Lang::Java,
+                "System.arraycopy(from, new Pair<A, B[]>(1).n, to, 0, n);",
+            ),
             (
                 Lang::Java,
                 "System.arraycopy(from, At.<A, B>of(1), to, 0, n);",
@@ -4255,6 +4296,10 @@ mod tests {
             (
                 Lang::Csharp,
                 "Array.Copy(length: 2, destinationArray: to, sourceArray: from);",
+            ),
+            (
+                Lang::Csharp,
+                "Array.Copy(from, 0, @destinationArray: to, destinationIndex: 1, length: 2);",
             ),
             (
                 Lang::Csharp,
