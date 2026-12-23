@@ -2261,21 +2261,26 @@ fn exports_in(
     source: &str,
     unit_alias_collisions: &std::collections::HashSet<String>,
 ) -> Vec<ExportedFn> {
-    let file_types = declared_type_names(root, source);
-    let scoped = namespace_scoped_alias_names(root, source);
-    let is_project_type = |name: &str| file_types.contains(name) || is_known_project_type(name);
-    let declared = |name: &str| {
-        is_project_type(name) || scoped.contains(name) || unit_alias_collisions.contains(name)
-    };
     let candidates = compilation_unit_aliases(root, source);
     let mut project_alias_collisions = unit_alias_collisions.clone();
-    project_alias_collisions.extend(
+    // Only an alias can collide with a name, so a file without one needs neither tree walk.
+    let aliases = if candidates.is_empty() {
         candidates
-            .iter()
-            .filter(|alias| declared(&alias.name))
-            .map(|alias| alias.name.clone()),
-    );
-    let aliases = unambiguous_aliases(candidates, declared, is_project_type);
+    } else {
+        let file_types = declared_type_names(root, source);
+        let scoped = namespace_scoped_alias_names(root, source);
+        let is_project_type = |name: &str| file_types.contains(name) || is_known_project_type(name);
+        let declared = |name: &str| {
+            is_project_type(name) || scoped.contains(name) || unit_alias_collisions.contains(name)
+        };
+        project_alias_collisions.extend(
+            candidates
+                .iter()
+                .filter(|alias| declared(&alias.name))
+                .map(|alias| alias.name.clone()),
+        );
+        unambiguous_aliases(candidates, declared, is_project_type)
+    };
     let mut out = Vec::new();
     collect(
         root,
