@@ -82,15 +82,21 @@ The branch is reset, the Rust server gets the same requests, and both the answer
 
 ## In CI
 
-Set `NEON_API_KEY` and `NEON_PROJECT_ID` as secrets, so the `neon` command does not ask you to sign in. Give each job its own branch, because two jobs that reset the same branch break each other:
+Save `NEON_API_KEY` and `NEON_PROJECT_ID` as secrets, so the `neon` command does not ask you to sign in. Give each job its own branch, because two jobs that reset the same branch break each other. In GitHub Actions, the run ID alone is shared by every job and every rerun, so add the attempt, the job and its place in the matrix:
 
-```sh
-export TEST_BRANCH="ci-$GITHUB_RUN_ID"
-neon branches create --name "$TEST_BRANCH" --expires-at "$(date -u -d '+1 hour' +%Y-%m-%dT%H:%M:%SZ)"
-export DATABASE_URL="$(neon connection-string "$TEST_BRANCH")"
+```yaml
+- name: Check the rewrite on a Neon branch
+  env:
+    NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+    NEON_PROJECT_ID: ${{ secrets.NEON_PROJECT_ID }}
+    TEST_BRANCH: ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
+  run: |
+    neon branches create --name "$TEST_BRANCH" --expires-at "$(date -u -d '+1 hour' +%Y-%m-%dT%H:%M:%SZ)" > /dev/null
+    export DATABASE_URL="$(neon connection-string "$TEST_BRANCH")"
+    rust-anything app replay . --build ./target/release/server
 ```
 
-The recording saves the reset command, so name the branch with a variable when you record: `neon branches reset "$TEST_BRANCH" --parent`. The branch deletes itself when it expires.
+`> /dev/null` keeps the new branch's password out of the job log. The recording saves the reset command, so name the branch with a variable when you record: `neon branches reset "$TEST_BRANCH" --parent`. The branch deletes itself when it expires.
 
 ## Good to know
 
