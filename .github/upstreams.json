@@ -6,7 +6,7 @@
   },
   {
     "repo": "morluto/rea",
-    "commit": "8484551fbb1d00cafe77460425f727d003ccb4d3",
+    "commit": "56cf98c81370bc535fc9e2fe7d311f35b54743cf",
     "ported": "bounded answers and `result`, source maps in `profile`, file digests and the recording runtime (`docs/research/rea-comparison.md`)"
   }
 ]

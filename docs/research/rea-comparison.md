@@ -40,6 +40,23 @@ were refactors or tests. We found no new recording or profiling rule in those en
   was already present here. A new test in `src/delivery.rs` verifies that saving the same
   result again repairs a corrupt file even when its length stayed the same.
 
+## Retained results, 2026-12-23
+
+For [#2839](https://github.com/erkamyaman/rust-anything/issues/2839) we screened the changes
+from `8484551f` through `56cf98c8`. Most were website, CI and docs work, or changes to REA's
+own TypeScript tools: the source cache, CLI argument parser, user settings and compact MCP
+schemas. None of those have a counterpart here.
+
+- [REA's bounded failure summaries](https://github.com/morluto/rea/commit/8cd231a37b851dca9f6f8f26c88f40eacfea67be)
+  keep complete Unicode characters when cutting a message to a byte budget. rust-anything's
+  bounded process output cut the tail at a raw byte offset, so a two-byte character that
+  fitted could start as a replacement character. `process::Retention::Tail` now starts at the
+  next character boundary. Test: `a_bounded_tail_keeps_complete_unicode_characters` in
+  `src/process.rs`.
+- REA's repeated CLI option check, lone-surrogate config rejection and default-preserving
+  schema compaction were not adopted: clap rejects an invalid enum value on any occurrence,
+  serde_json refuses lone surrogates, and rust-anything's MCP schemas have no `$ref` defaults.
+
 ## The two projects
 
 | | rust-anything | REA |
