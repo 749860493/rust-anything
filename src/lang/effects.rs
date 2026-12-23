@@ -203,9 +203,8 @@ fn prints(lang: Lang) -> &'static [&'static str] {
             "$stdout", "$stderr", "STDOUT", "STDERR", "warn ", "warn(", "pp ", "pp(",
         ],
         Lang::Php => &[
-            "echo ",
-            "print ",
-            "print(",
+            "echo",
+            "print",
             "printf(",
             "vprintf(",
             "var_dump(",
@@ -1647,6 +1646,9 @@ fn find_all_in_prefix<'a>(
                 || (before == Some(':') && !hay[..i].ends_with("::") && !rest.starts_with('('))
                 || matches!(before, Some('@' | '$'))
                 || after_def(&hay[..i]));
+            let php_name = lang == Lang::Php
+                && PHP_PRINT_WORDS.contains(&needle)
+                && !php_print_word(&hay[..i], rest);
             // Recording swaps Ruby's $stdout for a capture stream. Only writes
             // to that stream are observed. Rebinding or returning it still reads state.
             let captured_write = lang == Lang::Ruby
@@ -1669,6 +1671,7 @@ fn find_all_in_prefix<'a>(
                 });
             ((!continues || needle.starts_with('$'))
                 && !captured_write
+                && !php_name
                 && call_ok
                 && !php_callable
                 && !longer
@@ -1691,6 +1694,40 @@ fn after_def(before: &str) -> bool {
         })
 }
 
+/// PHP's `echo` and `print` are language constructs, not functions: `echo($x)`, `echo"x"`,
+/// `echo$x` and an `echo` whose value is on the next line all print. The needle is the bare word
+/// and `find_all` checks that it is the construct.
+const PHP_PRINT_WORDS: &[&str] = &["echo", "print"];
+
+/// Whether the PHP word between `before` and `rest` prints, rather than being part of a longer
+/// name (`echoes`, the namespaced `echo\strlen`), a named argument (`f(print: true)`), or the name of a method or constant
+/// (`function print($x)`, `const PRINT = 1`).
+fn php_print_word(before: &str, rest: &str) -> bool {
+    let namespaced = rest
+        .strip_prefix('\\')
+        .is_some_and(|r| r.starts_with(|c| is_ident(c) && c != '$'));
+    // PHP takes any character past ASCII as part of a name, and `\echo` is a constant.
+    if namespaced
+        || before.ends_with(|c: char| c == '\\' || !c.is_ascii())
+        || rest.starts_with(|c: char| (is_ident(c) && c != '$') || !c.is_ascii())
+        || rest.trim_start().starts_with([':', '='])
+    {
+        return false;
+    }
+    let head = before.trim_end().trim_end_matches('&').trim_end();
+    let owner = head.trim_end_matches(is_ident);
+    let keyword = &head[owner.len()..];
+    // `C::FUNCTION & print($x)` reads a constant with that name, it declares nothing. So does
+    // `\FUNCTION & print($x)`, and `$a->function & print($x)` reads a property.
+    head.len() == before.len()
+        || ["::", "->", "\\"]
+            .iter()
+            .any(|m| owner.trim_end().ends_with(m))
+        || !["function", "const"]
+            .iter()
+            .any(|k| keyword.eq_ignore_ascii_case(k))
+}
+
 /// Ruby calls that are often written without parentheses (`rand 1..6`, `rand < 0.5`), so the
 /// needle is the bare name and `find_all` checks that the name ends there.
 const RUBY_BARE_CALLS: &[&str] = &["rand"];
@@ -1704,6 +1741,10 @@ const RUBY_BARE_CALLS: &[&str] = &["rand"];
 fn after_member_operator(lang: Lang, before: &str) -> bool {
     let before = before.trim_end();
     if lang == Lang::Python && before.ends_with('.') && !before.ends_with("...") {
+        return true;
+    }
+    // PHP writes its arrow functions with `=>`, so there `->` is always a member.
+    if lang == Lang::Php && before.ends_with("->") {
         return true;
     }
     if let Some(head) = before.strip_suffix("->") {
@@ -2256,9 +2297,8 @@ fn stdout_printers(lang: Lang) -> &'static [&'static str] {
         // which only makes the function "print" for a port that need not. `fwrite(STDOUT, ...)`
         // writes to the stream, which `ob_start` does not see: see `php_stream_write`.
         Lang::Php => &[
-            "echo ",
-            "print ",
-            "print(",
+            "echo",
+            "print",
             "printf(",
             "vprintf(",
             "var_dump(",
@@ -3837,6 +3877,50 @@ mod tests {
         ];
         for (lang, param, code) in cases {
             assert_eq!(reason(*lang, &[param], code), None, "{lang:?} {code}");
+        }
+    }
+
+    #[test]
+    fn php_echo_and_print_need_no_space_after_them() {
+        // `echo` and `print` are language constructs: no space or parenthesis has to follow.
+        for code in [
+            "function f($a) { echo $a; }",
+            "function f($a) { echo($a); }",
+            "function f($a) { echo ($a); }",
+            "function f($a) { echo\"$a\"; }",
+            "function f($a) { echo'x'; }",
+            "function f($a) { echo$a; }",
+            "function f($a) { echo\n    $a; }",
+            "function f($a) { echo \\strlen($a); }",
+            "function f($a) { print($a); }",
+            "function f($a) { print\"$a\"; }",
+            "function f($a) { $a and print$a; }",
+            "function f($a) { return C::FUNCTION & print($a); }",
+            "function f($a) { return \\FUNCTION & print($a); }",
+            "function f($a) { return $a->function & print($a); }",
+            "function f($a) { return $a?->const & print($a); }",
+        ] {
+            assert!(observed(Lang::Php, &[], code).prints, "{code}");
+            assert!(reason(Lang::Php, &[], code).is_some(), "{code}");
+        }
+        for code in [
+            "function f($a) { return $echo . $a; }",
+            "function f($a) { return echoes($a) . print_text($a); }",
+            "function f($a) { return $a->print($a) . $a->echo; }",
+            "function f($a) { return $a ->print($a) . $a ?->echo($a); }",
+            "function f($a) { return Doc::print($a) . Doc::echo($a); }",
+            "function f($a) { return render($a, print: true); }",
+            "function f($a) { return 'echo ' . \"print $a\"; }",
+            "public static function print($a) { return $a; }",
+            "public static function &echo($a) { return $a; }",
+            "public static FUNCTION echo($a) { return $a; }",
+            "function f($a) { return echo\\strlen($a); }",
+            "function f($a) { return \\echo + N\\print + $a; }",
+            "function f($a) { return echo\u{301}($a) . $\u{301}echo; }",
+            "function f($a) { return new class { const PRINT = 1; const echo = 2; }; }",
+        ] {
+            assert!(!observed(Lang::Php, &[], code).prints, "{code}");
+            assert!(reason(Lang::Php, &[], code).is_none(), "{code}");
         }
     }
 
