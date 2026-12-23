@@ -1533,6 +1533,25 @@ fn find_all<'a>(lang: Lang, hay: &'a str, needle: &'a str) -> impl Iterator<Item
     find_all_in_prefix(lang, hay, needle, hay.len(), true)
 }
 
+/// Where `search` occurs in `hay`. PHP keywords, functions and classes are the same name in any
+/// case (`ECHO`, `Time()`, `new datetime()`), so there the case is ignored; PHP variables
+/// (`$_ENV`) keep theirs.
+fn occurrences<'a>(lang: Lang, hay: &'a str, search: &'a str) -> impl Iterator<Item = usize> + 'a {
+    let fold = lang == Lang::Php && !search.starts_with('$');
+    let exact = (!fold).then(|| hay.match_indices(search).map(|(i, _)| i));
+    let folded = fold.then(|| {
+        hay.char_indices().map(|(i, _)| i).filter(move |&i| {
+            hay.as_bytes()
+                .get(i..i + search.len())
+                .is_some_and(|name| name.eq_ignore_ascii_case(search.as_bytes()))
+        })
+    });
+    exact
+        .into_iter()
+        .flatten()
+        .chain(folded.into_iter().flatten())
+}
+
 /// Match names in the prefix, allowing their arguments to continue beyond it.
 fn find_all_in_prefix<'a>(
     lang: Lang,
@@ -1560,9 +1579,10 @@ fn find_all_in_prefix<'a>(
     let powershell_variable = lang == Lang::Powershell && whole && needle.starts_with('$');
     let powershell_cmdlet =
         lang == Lang::Powershell && ends_ident && !needle.starts_with('$') && needle.contains('-');
-    hay[..prefix_len]
-        .match_indices(search)
-        .filter_map(move |(i, _)| {
+    Some(&hay[..prefix_len])
+        .into_iter()
+        .flat_map(move |prefix| occurrences(lang, prefix, search))
+        .filter(move |&i| {
             if lang == Lang::Java && needle == "GregorianCalendar()" {
                 let prefix = hay[..i].strip_suffix("java.util.").unwrap_or(&hay[..i]);
                 if !prefix
@@ -1570,7 +1590,14 @@ fn find_all_in_prefix<'a>(
                     .strip_suffix("new")
                     .is_some_and(|s| !s.ends_with(is_ident))
                 {
-                    return None;
+                    return false;
+                }
+            }
+            // `f(global : 1)` names an argument, and only looks like the keyword `global`.
+            if lang == Lang::Php && needle.ends_with(' ') {
+                let after = hay[i + search.len()..].trim_start();
+                if after.starts_with(':') && !after.starts_with("::") {
+                    return false;
                 }
             }
             let before = hay[..i].chars().next_back();
@@ -1669,7 +1696,7 @@ fn find_all_in_prefix<'a>(
                                 })
                         })
                 });
-            ((!continues || needle.starts_with('$'))
+            (!continues || needle.starts_with('$'))
                 && !captured_write
                 && !php_name
                 && call_ok
@@ -1677,8 +1704,7 @@ fn find_all_in_prefix<'a>(
                 && !longer
                 && !fixed
                 && !not_call
-                && !is_inside_braced_var)
-                .then_some(i)
+                && !is_inside_braced_var
         })
 }
 
@@ -3103,7 +3129,7 @@ fn php_stream_write(lang: Lang, hay: &str) -> Option<&'static str> {
     ["fwrite", "fputs", "fprintf"].into_iter().find(|name| {
         find_all(lang, hay, &format!("{name}(")).any(|at| {
             let args = call_text(hay, at)
-                .strip_prefix(name)
+                .get(name.len()..)
                 .and_then(call_args)
                 .unwrap_or("")
                 .trim_start();
@@ -5583,6 +5609,60 @@ function f(): string {
             checked += 1;
         }
         assert!(checked > 0, "no `process.` needle left to check");
+    }
+
+    #[test]
+    fn php_names_are_the_same_in_any_case() {
+        for code in [
+            "function f($a) { ECHO $a; }",
+            "function f($a) { Print($a); }",
+            "function f($a) { PrintF('%s', $a); }",
+            "function f($a) { \\VAR_DUMP($a); }",
+        ] {
+            assert!(observed(Lang::Php, &[], code).prints, "{code}");
+        }
+        for (params, code, why) in [
+            (
+                vec!["a"],
+                "function f($a) { FWrite(STDOUT, $a); }",
+                "prints",
+            ),
+            (
+                vec!["a"],
+                "function f($a) { return GetEnv($a); }",
+                "environment",
+            ),
+            (
+                vec!["a"],
+                "function f($a) { GLOBAL $n; return $n; }",
+                "state outside",
+            ),
+            (
+                vec!["a"],
+                "function f($a) { Static $n = 0; return ++$n; }",
+                "state outside",
+            ),
+            (vec![], "function f() { return Time(); }", "clock"),
+            (vec![], "function f() { return MT_RAND(1, 6); }", "clock"),
+            (vec![], "function f() { return new datetime(); }", "clock"),
+        ] {
+            let found = reason(Lang::Php, &params, code);
+            assert!(
+                found.as_deref().is_some_and(|r| r.contains(why)),
+                "{code}: {found:?}"
+            );
+        }
+        // Variables and constants keep their case, and a longer or a member name is another one.
+        for code in [
+            "function f($a) { $_env = $a; return $_env; }",
+            "function f($a) { $globals = $a; return $globals; }",
+            "function f($a) { fwrite(stdout, $a); return 1; }",
+            "function f($a) { return MyTime($a) . GetEnvName($a); }",
+            "function f($a) { return $a->Time() . Clock::Time(); }",
+            "function f($a) { return identity(GLOBAL : $a) . identity(global : $a); }",
+        ] {
+            assert_eq!(reason(Lang::Php, &["a"], code), None, "{code}");
+        }
     }
 
     #[test]
