@@ -878,6 +878,9 @@ fn producer_note(saved: &Value, now: Option<&Value>, crate_dir: &Path) -> Option
     if (was_version, was_digest) == (now_version, now_digest) {
         return None;
     }
+    if was_version == now_version && saved["producer"]["target"] != now["target"] {
+        return None;
+    }
     let changed = if was_version == now_version {
         format!("another build of rust-anything {was_version}")
     } else {

@@ -665,8 +665,8 @@ fn structs(root: Node, source: &str) -> Structs {
     let codecs = custom_codecs(root, source, &aliases);
     let codec_types = codec_types(&codecs, &aliases);
     let map_key_types = defined_string_keys_from(&defined, &aliases, &codec_types);
-    collect_structs(&mut out, root, source, &map_key_types);
     insert_codec_errors(&mut out, &mut defined, codec_types);
+    collect_structs(&mut out, root, source, &map_key_types);
     resolve_defined(&mut out, &defined, &aliases);
     out
 }
@@ -1065,6 +1065,9 @@ fn collect_structs(out: &mut Structs, root: Node, source: &str, map_key_types: &
                 continue;
             }
             let type_name = text(name, source).to_string();
+            if matches!(out.get(&type_name), Some(Err(_))) {
+                continue;
+            }
             let mut scoped_map_key_types = map_key_types.clone();
             if let Some(parameters) = spec.child_by_field_name("type_parameters") {
                 for declaration in named_children(parameters)
@@ -1582,6 +1585,10 @@ pub(crate) fn package_exports<'a>(
             .codecs
             .extend(custom_codecs(tree.root_node(), source, &context.aliases));
     }
+    for context in packages.values_mut() {
+        let codecs = codec_types(&context.codecs, &context.aliases);
+        insert_codec_errors(&mut context.structs, &mut context.defined, codecs);
+    }
     loop {
         let before: usize = packages.values().map(|c| c.structs.len()).sum();
         for (_, source, _, tree, key) in &trees {
@@ -1595,8 +1602,6 @@ pub(crate) fn package_exports<'a>(
         }
     }
     for context in packages.values_mut() {
-        let codecs = codec_types(&context.codecs, &context.aliases);
-        insert_codec_errors(&mut context.structs, &mut context.defined, codecs);
         context.wire = resolve_defined(&mut context.structs, &context.defined, &context.aliases);
     }
     trees
@@ -3911,6 +3916,14 @@ require "test.invalid/\u0061" v1.0.0"#;
             }
         }
         assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn a_struct_field_with_a_custom_codec_blocks_the_struct_that_holds_it() {
+        let source = "package demo\ntype Inner struct { N int }\nfunc (i Inner) MarshalJSON() ([]byte, error) { return nil, nil }\ntype Box struct { Inner Inner }\nfunc Echo(b Box) Box { return b }";
+        let out = exports("x.go", source);
+        let echo = out.iter().find(|e| e.name == "Echo").unwrap();
+        assert!(echo.blocker.is_some(), "{echo:?}");
     }
 
     #[test]

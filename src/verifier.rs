@@ -130,7 +130,11 @@ fn program() -> Option<String> {
 pub(crate) fn producer_identity() -> Option<serde_json::Value> {
     let program = program()?;
     let (version, sha256) = program.split_once(' ')?;
-    Some(serde_json::json!({ "version": version, "sha256": sha256 }))
+    Some(serde_json::json!({
+        "version": version,
+        "sha256": sha256,
+        "target": format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS),
+    }))
 }
 
 fn variables(vars: impl Iterator<Item = (OsString, OsString)>) -> BTreeMap<String, OsString> {

@@ -1773,6 +1773,18 @@ fn find_all_in_prefix<'a>(
                     return false;
                 }
             }
+            if lang == Lang::Php
+                && call_open
+                && needle.starts_with(|c: char| c.is_ascii_lowercase())
+            {
+                let head = hay[..i]
+                    .trim_end_matches(|c: char| is_ident(c) || c == '\\')
+                    .trim_end();
+                let word = &head[head.trim_end_matches(is_ident).len()..];
+                if word.eq_ignore_ascii_case("new") {
+                    return false;
+                }
+            }
             // `f(global : 1)` names an argument, and only looks like the keyword `global`.
             if lang == Lang::Php && needle.ends_with(' ') {
                 let after = hay[i + search.len()..].trim_start();
@@ -6021,10 +6033,19 @@ function f(): string {
             "function f($a) { fwrite(stdout, $a); return 1; }",
             "function f($a) { return MyTime($a) . GetEnvName($a); }",
             "function f($a) { return $a->Time() . Clock::Time(); }",
+            "function f($a) { return new Sort($a); }",
             "function f($a) { return identity(GLOBAL : $a) . identity(global : $a); }",
         ] {
             assert_eq!(reason(Lang::Php, &["a"], code), None, "{code}");
         }
+        assert_eq!(
+            reason(
+                Lang::Php,
+                &[],
+                "function f() { return new \\Acme\\Time(1); }"
+            ),
+            None
+        );
     }
 
     #[test]

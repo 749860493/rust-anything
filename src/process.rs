@@ -74,7 +74,7 @@ pub fn output(cmd: &mut Command, default: Duration) -> Result<Output> {
 }
 
 pub(crate) fn whole_output(cmd: &mut Command, default: Duration, most: usize) -> Result<Output> {
-    let out = capture_within(cmd, None, default, most + 1, Retention::Tail(KEEP))?;
+    let out = capture_within(cmd, None, default, most + 4, Retention::Tail(KEEP))?;
     anyhow::ensure!(
         out.stdout.len() <= most,
         "it printed more than {} MiB, so part of it would not be compared",
@@ -521,7 +521,8 @@ impl Retention {
                 let mut start = bytes.len() - cap;
                 // Keep whole characters: a cut between them leaves a replacement character
                 // where a character that fits would have read.
-                while start < bytes.len() && bytes[start] & 0xC0 == 0x80 {
+                let limit = bytes.len().min(start + 3);
+                while start < limit && bytes[start] & 0xC0 == 0x80 {
                     start += 1;
                 }
                 bytes.drain(..start);
@@ -1410,6 +1411,12 @@ mod tests {
         let input = "éxé".as_bytes().to_vec();
         let tail = Drain::start(Some(std::io::Cursor::new(input)), 4).finish();
         assert_eq!(String::from_utf8(tail).unwrap(), "xé");
+    }
+
+    #[test]
+    fn a_bounded_tail_drops_at_most_three_more_bytes() {
+        let tail = Drain::start(Some(std::io::Cursor::new(vec![0x80; 20])), 10).finish();
+        assert_eq!(tail.len(), 7);
     }
 
     #[test]

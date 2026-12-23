@@ -582,8 +582,7 @@ pub(crate) fn workspace_targets(packages: &[(String, PathBuf)], spec: &str) -> V
     Vec::new()
 }
 
-/// The original's files a port stands for: the unit, plus what it imports (TS and Go) or calls
-/// (C).
+/// The original's files a port stands for: the unit, plus what it imports (TS) or calls (C).
 fn source_files(manifest: &Manifest) -> Vec<PathBuf> {
     let mut files = files_under(
         &manifest.root.join(&manifest.unit),
@@ -595,9 +594,6 @@ fn source_files(manifest: &Manifest) -> Vec<PathBuf> {
             &crate::harness::unit_aliases(manifest),
             files,
         );
-    }
-    if manifest.language == crate::lang::Lang::Go {
-        files = with_local_go_imports(manifest, files);
     }
     if manifest.language == crate::lang::Lang::C {
         let ported: Vec<&str> = manifest.exports.iter().map(|f| f.name.as_str()).collect();
@@ -700,7 +696,11 @@ fn size_sources(crate_dir: &Path, manifest: &Manifest) -> (Vec<PathBuf>, &'stati
         crate::lang::Lang::C => "(the unit and the implementations it calls)",
         _ => "(the unit)",
     };
-    (source_files(manifest), how)
+    let mut files = source_files(manifest);
+    if manifest.language == crate::lang::Lang::Go {
+        files = with_local_go_imports(manifest, files);
+    }
+    (files, how)
 }
 
 /// Lines of Rust in the port and its path dependencies (but gated rust-anything crates) against
@@ -741,10 +741,10 @@ fn size_check_with_decisions(
     let own = files.len();
     let (mut counted, mut gated, mut excepted) = (Vec::new(), Vec::new(), Vec::new());
     let deps = path_deps_with_decisions(crate_dir, decisions, in_progress).0;
-    let excepted_roots: Vec<PathBuf> = deps
+    let excepted_files: HashSet<PathBuf> = deps
         .iter()
         .filter(|dep| matches!(dep.size_exemption, Some(SizeExemption::Decision(_))))
-        .map(|dep| dep.root.clone())
+        .flat_map(|dep| dep_files(dep, crate_dir))
         .collect();
     for dep in deps {
         match dep.size_exemption {
@@ -755,7 +755,7 @@ fn size_check_with_decisions(
                 files.extend(
                     dep_files(&dep, crate_dir)
                         .into_iter()
-                        .filter(|file| !excepted_roots.iter().any(|root| file.starts_with(root))),
+                        .filter(|file| !excepted_files.contains(file)),
                 );
             }
         }
@@ -5562,6 +5562,11 @@ fn path_deps_with_decisions(
 ) -> (Vec<PathDep>, bool) {
     let real = |p: &Path| p.canonical().unwrap_or_else(|_| lexical(p));
     let mut seen = BTreeSet::from([real(crate_dir)]);
+    let unit_of = |dir: &Path| {
+        let manifest = Manifest::load(dir).ok()?;
+        Some((real(&manifest.root), manifest.unit))
+    };
+    let mut decided: HashSet<(PathBuf, String)> = unit_of(crate_dir).into_iter().collect();
     let mut out: Vec<PathDep> = Vec::new();
     let mut queue = std::collections::VecDeque::from([(crate_dir.to_path_buf(), None)]);
     let mut over = false;
@@ -5579,6 +5584,7 @@ fn path_deps_with_decisions(
             out.push(PathDep {
                 size_exemption: gated_crate(&root).map(SizeExemption::Gated).or_else(|| {
                     accepted_size_decision(&root, decisions, in_progress)
+                        .filter(|_| unit_of(&root).is_some_and(|unit| decided.insert(unit)))
                         .map(SizeExemption::Decision)
                 }),
                 name,
@@ -8356,7 +8362,7 @@ mod tests {
         }))
         .unwrap();
 
-        let sources = super::source_files(&manifest);
+        let sources = super::size_sources(&krate, &manifest).0;
         let real_repo = repo.canonicalize().unwrap_or_else(|_| repo.clone());
         let relative: Vec<String> = sources
             .iter()
@@ -10378,6 +10384,84 @@ mod guard_tests {
                 ),
             "{glue:?}"
         );
+    }
+
+    fn accepted_dependency(repo: &Path, dir: &Path, name: &str) {
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            format!("[package]\nname = \"{name}\"\n"),
+        )
+        .unwrap();
+        let body: String = (0..400)
+            .map(|i| format!("pub fn f{i}() -> i32 {{\n    {i}\n}}\n"))
+            .collect();
+        std::fs::write(dir.join("src/lib.rs"), body).unwrap();
+        let core_src: String = (0..150)
+            .map(|i| format!("export const core{i} = {i}\n"))
+            .collect();
+        std::fs::write(repo.join("core.ts"), core_src).unwrap();
+        let own = serde_json::json!({
+            "schema": crate::bridge::SCHEMA,
+            "root": repo,
+            "unit": "core.ts",
+            "crate_name": name,
+            "kind": "napi",
+            "exports": [],
+        });
+        std::fs::write(
+            dir.join(crate::bridge::MANIFEST),
+            serde_json::to_string(&own).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            repo.join("rust/DECISIONS.md"),
+            "# Decisions\n\n## ADR-042: Allow `core.ts` its required implementation\n\nStatus: accepted\n",
+        )
+        .unwrap();
+        std::fs::write(
+            repo.join("rust/obligations-decisions.toml"),
+            "[[size]]\nadr = \"ADR-042\"\ndate = \"2026-12-22\"\nreason = \"reviewed as its own port\"\nunit = \"core.ts\"\nmax = 8\n",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn one_size_decision_covers_one_crate_only() {
+        let (repo, krate, lib, m) = bridge_over_library("guard-dep-size-decision-twice");
+        accepted_dependency(&repo, &lib, "core-lib");
+        let one = size_check(&krate, &m, &mut Vec::new()).unwrap();
+        accepted_dependency(&repo, &repo.join("rust/core/twin"), "twin");
+        std::fs::write(
+            krate.join("Cargo.toml"),
+            "[package]\nname = \"unit-rs\"\n[dependencies]\ncore-lib = { path = \"../core/lib\" }\ntwin = { path = \"../core/twin\" }\n",
+        )
+        .unwrap();
+        let two = size_check(&krate, &m, &mut Vec::new()).unwrap();
+        std::fs::remove_dir_all(repo).unwrap();
+        assert!(one.passed, "{one:?}");
+        assert!(!two.passed, "{two:?}");
+    }
+
+    #[test]
+    fn a_crate_inside_the_examples_of_an_accepted_one_is_still_counted() {
+        let (repo, krate, lib, m) = bridge_over_library("guard-dep-size-decision-examples");
+        accepted_dependency(&repo, &lib, "core-lib");
+        let big = lib.join("examples/big");
+        std::fs::create_dir_all(big.join("src")).unwrap();
+        std::fs::write(big.join("Cargo.toml"), "[package]\nname = \"big\"\n").unwrap();
+        let body: String = (0..400)
+            .map(|i| format!("pub fn g{i}() -> i32 {{\n    {i}\n}}\n"))
+            .collect();
+        std::fs::write(big.join("src/lib.rs"), body).unwrap();
+        std::fs::write(
+            krate.join("Cargo.toml"),
+            "[package]\nname = \"unit-rs\"\n[dependencies]\ncore-lib = { path = \"../core/lib\" }\nbig = { path = \"../core/lib/examples/big\" }\n",
+        )
+        .unwrap();
+        let check = size_check(&krate, &m, &mut Vec::new()).unwrap();
+        std::fs::remove_dir_all(repo).unwrap();
+        assert!(!check.passed, "{check:?}");
     }
 
     #[test]
