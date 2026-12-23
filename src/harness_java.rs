@@ -71,7 +71,12 @@ fn compile(crate_dir: &Path, m: &Manifest, rust: bool) -> Result<PathBuf> {
         sources.extend(
             java_files(&crate_dir.join("java"))
                 .into_iter()
-                .filter(|p| !p.ends_with("rustanything/RustAnythingJson.java")),
+                .filter(|p| !p.ends_with("rustanything/RustAnythingJson.java"))
+                // `shadow` writes its classes here too; they need the original sources.
+                .filter(|p| {
+                    !std::fs::read_to_string(p)
+                        .is_ok_and(|s| s.contains(crate::codegen_java::SHADOW_MARK))
+                }),
         );
     } else {
         // The whole source tree: the unit's classes may use others from the same module.
