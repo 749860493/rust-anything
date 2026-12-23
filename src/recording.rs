@@ -993,7 +993,7 @@ fn describe_zone(zone: &Value) -> String {
         Some(Value::String(s)) => match s.strip_prefix("sha256:") {
             Some(digest) => format!(
                 "the zone in {LOCALTIME}, a copied zone file (sha256 {}...)",
-                &digest[..digest.len().min(12)]
+                digest.chars().take(12).collect::<String>()
             ),
             None => format!("`{s}` ({LOCALTIME})"),
         },
@@ -3280,6 +3280,16 @@ pub(crate) fn rehash_cases(crate_dir: &Path, prior: &str, mut note: Value) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_zone_digest_is_cut_on_a_character_boundary() {
+        let zone = serde_json::json!({ "localtime": "sha256:aaaaaaaaaaa\u{e9}" });
+        let out = std::panic::catch_unwind(|| describe_zone(&zone));
+        assert!(
+            out.is_ok(),
+            "describe_zone panicked on a 2-byte character at byte 12"
+        );
+    }
 
     #[test]
     fn every_field_a_recorder_writes_is_known_and_a_misspelled_one_is_named() {

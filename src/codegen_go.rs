@@ -1782,7 +1782,7 @@ pub fn driver(m: &Manifest, import_path: &str) -> String {
     );
     for f in &m.exports {
         let (results, fallible) = results(f);
-        let _ = writeln!(diff_types, "\tcase {:?}:", f.name);
+        let _ = writeln!(diff_types, "\tcase {}:", crate::codegen::quoted(&f.name));
         if results.len() == 1 {
             let ty = qualify(&results[0]);
             let _ = writeln!(
@@ -1818,7 +1818,7 @@ pub fn driver(m: &Manifest, import_path: &str) -> String {
                 "\t\tif value, ok := values[\"args_after\"]; ok {{\n\t\t\tdeclared := []reflect.Type{{{types}}}\n\t\t\tif rustAnythingTypesHaveStringMap(declared...) {{ values[\"args_after\"] = rustAnythingNormalizeMapNullList(value, declared...) }}\n\t\t}}"
             );
         }
-        let _ = writeln!(cases, "\tcase \"{}\":", f.name);
+        let _ = writeln!(cases, "\tcase {}:", crate::codegen::quoted(&f.name));
         let mut args = Vec::new();
         for (i, p) in f.params.iter().enumerate() {
             let t = qualify(p.native_type.as_deref().unwrap_or("any"));
@@ -1828,7 +1828,7 @@ pub fn driver(m: &Manifest, import_path: &str) -> String {
             );
             args.push(format!("a{i}"));
         }
-        let _ = writeln!(prepares, "\tcase \"{}\":", f.name);
+        let _ = writeln!(prepares, "\tcase {}:", crate::codegen::quoted(&f.name));
         for (i, p) in f.params.iter().enumerate() {
             let t = qualify(p.native_type.as_deref().unwrap_or("any"));
             let _ = writeln!(

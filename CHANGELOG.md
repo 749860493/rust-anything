@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Security:** a repository you did not write could make rust-anything delete or change folders outside the project, crash it, or put code into the files it generates. Update before you run it on someone else's repository. Reported by Aarish Bhesania (@bhesaniaaarish), except where noted.
+  - A package or library name in `Cargo.toml` such as `../../x` no longer reaches the cleanup of the shared build cache, which deleted the folder it pointed at (GHSA-4wch-mx4q-fj3p).
+  - The `--fresh` test that `app lift` writes refuses an `fs.base` or `fs.remove` outside the cases folder. Before, `fs.remove = ["/some/folder"]` deleted that folder when the test ran. The test is replaced the next time `app record` refreshes it (GHSA-vhwf-4ccf-r9cc).
+  - An export name that is not a JavaScript identifier keeps the function in JS instead of being written into the generated Rust and `index.cjs` (GHSA-9vcm-3hq7-v9j5).
+  - `rust-anything.json` is refused when a function, class or parameter name holds a quote, a space, a bracket or another character that no supported language allows there, or when a source path holds a line break, `*/` or `"""`. The generated `Cargo.toml` quotes the source path (GHSA-mfg9-cpc3-25mh).
+  - The MCP server refuses `allow_large_tolerance` like `force` and `accept_*`, unless you started it with `--allow-loosening` (GHSA-2q89-f3xh-xgr8).
+  - A recorded line nested deeper than 2,048 levels is an error in every command instead of a crash, and a damaged time zone record no longer stops `diff` (GHSA-73fj-w8g5-677c).
+  - `app lift` refuses a `rust/lift-commit.json` that names folders it did not make. Such a file could make it copy over or delete any folder. Found while fixing the reports above.
 - `doctor`, `bench` and `analyze` now read the Node version a project asks for with the same code. `doctor` and `bench` no longer panic on a range with a component too large to increment (`<=18446744073709551615`), and no longer say that Node 22.23.1 matches the release candidate `22.23.1-rc.1`. `doctor` also reads `.tool-versions`. `analyze` reads a hyphen range separated by tabs, and the `[tools.node]` and `node = [{ version = "18" }]` forms of `mise.toml` (#2904, #2905, #2906, #2907).
 - `gate`'s `size` check follows a Go adapter's same-module imports, including packages outside a `testdata` manifest root, instead of measuring only the adapter. A path dependency with its own accepted `[[size]]` decision is no longer charged again to the consuming port. The size-decision fields and their resolution from `rust-anything.json`'s `root` are documented (#2861).
 - Go: structs may use exported, codec-free defined string types as map keys, with the same transport and limits as `map[string]` fields.

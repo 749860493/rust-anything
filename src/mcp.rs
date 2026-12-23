@@ -369,7 +369,7 @@ fn spawn_call(
     let cancelled = Arc::new(Cancel::default());
     lock(&running).insert(key.clone(), cancelled.clone());
     let flag = cancelled.clone();
-    let worker = std::thread::spawn(move || {
+    let call = move || {
         CURRENT.with(|c| *c.borrow_mut() = Some(flag.clone()));
         let token = progress_token(&request);
         let name = request["params"]["name"]
@@ -406,7 +406,11 @@ fn spawn_call(
         if let Some(response) = response {
             let _ = tx.send(response);
         }
-    });
+    };
+    let worker = std::thread::Builder::new()
+        .stack_size(CALL_STACK)
+        .spawn(call)
+        .expect("starting a tool call");
     (cancelled, worker)
 }
 
@@ -708,10 +712,14 @@ fn error(id: Value, code: i64, message: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
 }
 
+const CALL_STACK: usize = 8 << 20;
 const OWNER_DECIDES: &str = "goes past a check, and only the user decides that";
 
 fn loosens(key: &str) -> bool {
-    key == "force" || key == "dumped" || key.starts_with("accept_")
+    key == "force"
+        || key == "dumped"
+        || key == "allow_large_tolerance"
+        || key.starts_with("accept_")
 }
 
 fn changes_the_dump(args: &Value) -> Option<String> {
@@ -3020,6 +3028,20 @@ fn call(name: &str, args: &Value) -> Result<Value> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_large_tolerance_is_refused_like_accept_known_diffs() {
+        let accept = refuse_loosening("gate", &json!({ "crate": "x", "accept_known_diffs": 1 }));
+        assert!(accept.is_err(), "baseline: accept_known_diffs is refused");
+        let tolerance = refuse_loosening(
+            "record",
+            &json!({ "crate": "x", "float_tolerance": 0.9, "allow_large_tolerance": true }),
+        );
+        assert!(
+            tolerance.is_err(),
+            "allow_large_tolerance passed the owner-decision guard"
+        );
+    }
+
     // A change here needs a review of skill examples even if the CLI flags did not change.
     fn input_contract(list: &Value) -> std::collections::BTreeMap<String, Value> {
         let mut rows = std::collections::BTreeMap::new();
@@ -5085,14 +5107,17 @@ mod tests {
         assert_eq!(
             named,
             [
+                "app_record.allow_large_tolerance",
                 "app_record.dumped",
                 "bridge.force",
+                "diff.allow_large_tolerance",
                 "enable.force",
                 "gate.accept_dropped",
                 "gate.accept_known_diffs",
                 "gate.accept_known_failures",
                 "gate.accept_missing_baseline",
                 "gate.accept_smaller_recording",
+                "record.allow_large_tolerance",
             ]
         );
     }
