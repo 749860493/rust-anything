@@ -130,7 +130,7 @@ A `serde_json::Value` holds what JSON cannot as one-key markers, the ones record
 `{"$tuple": [1, 2]}` is the tuple `(1, 2)`, `{"$set": [...]}` a set, `{"$bytes": [...]}` bytes. A date
 or time crosses as its `isoformat()` text: `{"$datetime": "2026-01-01T00:00:00"}`, `{"$date": ...}`,
 `{"$time": ...}`. A `timedelta` is `{"$timedelta": [days, seconds, microseconds]}` and a `range`
-`{"$range": ["start", "stop", "step"]}`.
+`{"$range": ["start", "stop", "step"]}`. Another spelling, such as `{"$time": "11:25"}`, stays a dict.
 
 A dict that reads like a marker, such as the MongoDB update `{"$set": {"name": "x"}}`, crosses under
 `$object` both ways: the port gets and returns `{"$object": {"$set": {"name": "x"}}}`, and Python

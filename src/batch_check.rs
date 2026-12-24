@@ -11,9 +11,10 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 use anyhow::{Context, Result, bail};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -376,23 +377,61 @@ fn python_output_marker(fields: &serde_json::Map<String, Value>) -> bool {
 }
 
 /// Whether `dec()` reads this marker as a date, time, duration or range, which the live binding
-/// passes on as the same marker.
+/// passes on as the same marker. Only the text the recorder writes counts.
 fn python_clock_or_range(fields: &serde_json::Map<String, Value>) -> bool {
-    let day = |text: &str| {
-        text.len() >= 10
-            && text.bytes().take(10).enumerate().all(|(i, b)| match i {
-                4 | 7 => b == b'-',
-                _ => b.is_ascii_digit(),
-            })
+    static TIME: LazyLock<Regex> = LazyLock::new(|| {
+        let hour = "(?:[01][0-9]|2[0-3])";
+        let offset = r"(?::(?:0[1-9]|[1-5][0-9])(?:\.[0-9]{6})?|:00\.[0-9]{6})?";
+        Regex::new(&format!(
+            r"^{hour}(?::[0-5][0-9]){{2}}(?:\.[0-9]{{6}})?(?:[+-]{hour}:[0-5][0-9]{offset})?$"
+        ))
+        .unwrap()
+    });
+    static WHOLE: LazyLock<Regex> = LazyLock::new(|| Regex::new("^(?:0|-?[1-9][0-9]*)$").unwrap());
+    // `isoformat()` leaves out zero microseconds and has no `-00:00`.
+    let time =
+        |text: &str| TIME.is_match(text) && !text.contains(".000000") && !text.ends_with("-00:00");
+    let date = |text: &str| {
+        let number = |part: &str| {
+            let digits = part.bytes().all(|b| b.is_ascii_digit());
+            digits.then(|| part.parse::<u32>().ok()).flatten()
+        };
+        let parts: Vec<_> = text.split('-').map(number).collect();
+        let [Some(year), Some(month), Some(day)] = parts[..] else {
+            return false;
+        };
+        let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+        let last = match month {
+            2 => 28 + u32::from(leap),
+            4 | 6 | 9 | 11 => 30,
+            1..=12 => 31,
+            _ => 0,
+        };
+        text == format!("{year:04}-{month:02}-{day:02}")
+            && (1..=9999).contains(&year)
+            && (1..=last).contains(&day)
     };
     let Some((key, inner)) = fields.iter().next().filter(|_| fields.len() == 1) else {
         return false;
     };
     match (key.as_str(), inner) {
-        ("$date", Value::String(text)) => text.len() == 10 && day(text),
-        ("$datetime", Value::String(text)) => day(text),
-        ("$time", Value::String(text)) => text.contains(':'),
-        ("$timedelta" | "$range", Value::Array(parts)) => parts.len() == 3,
+        ("$date", Value::String(text)) => date(text),
+        ("$time", Value::String(text)) => time(text),
+        ("$datetime", Value::String(text)) => text
+            .split_once('T')
+            .is_some_and(|(day, clock)| date(day) && time(clock)),
+        ("$timedelta", Value::Array(parts)) if parts.len() == 3 => {
+            let parts: Vec<_> = parts.iter().filter_map(Value::as_i64).collect();
+            matches!(
+                parts[..],
+                [-999_999_999..=999_999_999, 0..=86_399, 0..=999_999]
+            )
+        }
+        ("$range", Value::Array(parts)) if parts.len() == 3 => {
+            let parts: Vec<_> = parts.iter().filter_map(Value::as_str).collect();
+            matches!(parts[..], [_, _, step] if step != "0")
+                && parts.iter().all(|part| WHOLE.is_match(part))
+        }
         _ => false,
     }
 }
@@ -5142,6 +5181,8 @@ fn main() {{\n\
             json!({"$date":"2026-01-01"}),
             json!({"$time":"11:25:00"}),
             json!({"$timedelta":[-1,2,3]}),
+            json!({"$datetime":"2024-02-29T23:59:59.000001-05:30"}),
+            json!({"$range":["-10","18446744073709551616","-1"]}),
             json!({"$range":["0","3","1"]}),
         ] {
             // The value, then a dict that reads like it.
@@ -5150,10 +5191,28 @@ fn main() {{\n\
                 rust_expr_with(&args, "Value", Escapes::PythonDirect, &mut false).unwrap();
             assert_eq!(key, format!("J:{args}"));
         }
-        // What does not read as a date is a dict in the live call.
-        let other = json!({"$date":"2024-02-29T12:00:00.000Z"});
-        let (_, key) = rust_expr_with(&other, "Value", Escapes::PythonDirect, &mut false).unwrap();
-        assert_eq!(key, format!("J:{}", json!({"$object": other})));
+        // What the recorder would write differently is a dict in the live call.
+        for other in [
+            json!({"$date":"2024-02-29T12:00:00.000Z"}),
+            json!({"$date":"2026-02-29"}),
+            json!({"$date":"2026-é1-01"}),
+            json!({"$datetime":"2026-01-01"}),
+            json!({"$datetime":"2026-01-01T00:00:00.000000"}),
+            json!({"$time":"11:25"}),
+            json!({"$time":"11:25:00-00:00"}),
+            json!({"$time":"11:25:00+01:00:00"}),
+            json!({"$timedelta":[0,86400,0]}),
+            json!({"$timedelta":["1",2,3]}),
+            json!({"$timedelta":[1,2,3,"4"]}),
+            json!({"$range":"123"}),
+            json!({"$range":[0,3,1]}),
+            json!({"$range":["0","3","0"]}),
+            json!({"$range":["00","3","1"]}),
+        ] {
+            let (_, key) =
+                rust_expr_with(&other, "Value", Escapes::PythonDirect, &mut false).unwrap();
+            assert_eq!(key, format!("J:{}", json!({"$object": other})));
+        }
     }
 
     #[test]

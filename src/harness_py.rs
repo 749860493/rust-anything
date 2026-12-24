@@ -716,19 +716,22 @@ def dec(v, hashable=False, initialized=False, instances=None, snapshot_field=Fal
             return float(inner)
         if key == "$int":
             return int(inner)
-        # The PyO3 binding converts these too. What does not read as one stays
-        # a dict: a hint of the project's own `Date` generates JavaScript dates.
-        try:
-            if key in ("$date", "$datetime", "$time"):
-                import datetime
-                return getattr(datetime, key[1:]).fromisoformat(inner)
-            if key == "$timedelta" and len(inner) == 3:
-                import datetime
-                return datetime.timedelta(*inner)
-            if key == "$range" and len(inner) == 3:
-                return range(*map(int, inner))
-        except (TypeError, ValueError, OverflowError):
-            pass
+        # The PyO3 binding converts these too, and writes them as standard_value
+        # does. Any other text stays a dict: a hint of the project's own `Date`
+        # generates JavaScript dates.
+        if key in ("$date", "$datetime", "$time", "$timedelta", "$range"):
+            import datetime
+            try:
+                if key == "$timedelta":
+                    value = datetime.timedelta(*inner)
+                elif key == "$range":
+                    value = range(*map(int, inner))
+                else:
+                    value = getattr(datetime, key[1:]).fromisoformat(inner)
+                if repr(standard_value(value, ())) == repr(v):
+                    return value
+            except (TypeError, ValueError, OverflowError):
+                pass
         # These are output markers written by enc, not additional input
         # syntax. Only recover them inside an initialized instance. A live
         # PyO3 call must see the same value, even when conversion fails.
@@ -1770,7 +1773,8 @@ for value in [aware, datetime.date(2020, 1, 1), datetime.time(11, 25), datetime.
     # An argument is the value itself, and the dict that reads like it stays a dict.
     replayed = m.dec(m.enc([value, m.enc(value)]))
     assert type(replayed[0]) is type(value) and replayed == [value, m.enc(value)], replayed
-for other in [{"$date": "2024-02-29T12:00:00.000Z"}, {"$date": "Invalid"}, {"$datetime": 5}, {"$timedelta": ["1", 2, 3]}, {"$range": 3}]:
+for other in [{"$date": "2024-02-29T12:00:00.000Z"}, {"$date": "Invalid"}, {"$datetime": 5}, {"$datetime": "2026-01-01"}, {"$time": "11:25"},
+              {"$timedelta": ["1", 2, 3]}, {"$timedelta": [0, 86400, 0]}, {"$range": 3}, {"$range": "123"}, {"$range": [0, 3, 1]}, {"$range": ["0", "3", "0"]}]:
     assert m.dec(other) == other
 @dataclass
 class WithDict(Meter):
