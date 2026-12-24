@@ -152,7 +152,9 @@ fn bridge_and_gate_name_what_a_python_all_leaves_out() {
          def severity(s: str) -> str:\n    return s.lower()\n\n\n\
          def reference(s: str) -> str:\n    return s.strip()\n\n\n\
          class Finding:\n    pass\n\n\n\
-         def _private(s: str) -> str:\n    return s\n";
+         def _private(s: str) -> str:\n    return s\n\n\n\
+         def helper(s: str) -> str:\n    return s\n\n\n\
+         del helper\n";
     let root = project("python-all", "models.py", source);
     let outcome = try_bridge(&root, "models.py", &[]).unwrap();
     assert_eq!(outcome.exports, ["severity"]);
