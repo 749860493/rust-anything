@@ -4672,9 +4672,7 @@ pub(crate) fn outside_dunder_all(source: &str) -> Vec<(String, u32)> {
     let mut out: Vec<(String, u32)> = Vec::new();
     for item in named_children(root) {
         if item.kind() == "delete_statement" {
-            let deleted = text(item, source).trim_start_matches("del");
-            let deleted: Vec<_> = deleted.split([',', '(', ')']).map(str::trim).collect();
-            out.retain(|(name, _)| !deleted.contains(&name.as_str()));
+            out.retain(|(name, _)| !binding_target_contains(item, name, source));
         }
         let (_, definition) = unwrap_decorated(item, source);
         if !matches!(

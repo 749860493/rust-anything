@@ -154,17 +154,17 @@ fn bridge_and_gate_name_what_a_python_all_leaves_out() {
          class Finding:\n    pass\n\n\n\
          def _private(s: str) -> str:\n    return s\n\n\n\
          def helper(s: str) -> str:\n    return s\n\n\n\
-         del helper\n";
+         def listed(s: str) -> str:\n    return s\n\n\n\
+         del helper, [listed]\n\
+         cache = {(\"a\", reference): 1}\n\
+         del cache[\"a\", reference]\n";
     let root = project("python-all", "models.py", source);
     let outcome = try_bridge(&root, "models.py", &[]).unwrap();
     assert_eq!(outcome.exports, ["severity"]);
     let left = "Not ported, because `__all__` leaves them out: `reference` (models.py:8), \
          `Finding` (models.py:12)";
-    assert!(
-        outcome.notes.iter().any(|n| n.starts_with(left)),
-        "{:?}",
-        outcome.notes
-    );
+    let bridge_note = format!("{left}. To bridge one, add it to `__all__`.");
+    assert!(outcome.notes.contains(&bridge_note), "{:?}", outcome.notes);
     let gate = |dir: &Path| export_gaps::gate_note(&Manifest::load(dir).unwrap());
     let note = gate(&outcome.crate_dir).unwrap();
     assert!(note.ends_with(left), "{note}");
