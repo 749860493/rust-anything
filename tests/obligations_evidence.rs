@@ -288,6 +288,23 @@ fn a_function_export_is_linked_to_the_cases_that_call_it() {
 }
 
 #[test]
+fn a_unit_manifest_saved_with_a_bom_still_lists_its_cases() {
+    let root = repo("errors", "unit-bom");
+    parse_crate(&root, &[r#"{"fn":"parse","args":["7"],"ok":7}"#]);
+    let path = "rust/parse-port/rust-anything.json";
+    let manifest = std::fs::read_to_string(root.join(path)).unwrap();
+    put(&root, path, &format!("\u{feff}{manifest}"));
+    let (_, ev) = read(&root);
+    assert_matched(
+        &ev,
+        "export:src/parse.ts#parse",
+        "unit-fn",
+        &["unit:rust/parse-port:1"],
+    );
+    assert_eq!(ev.sources.units.len(), 1);
+}
+
+#[test]
 fn a_line_of_cases_jsonl_counts_blank_lines_in_its_reference() {
     let root = repo("errors", "unit-lines");
     parse_crate(&root, &["", r#"{"fn":"double","args":[2],"ok":4}"#]);
