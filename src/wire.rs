@@ -1184,6 +1184,17 @@ pub fn rust_read_args(
     schema_prefix: &str,
     statics: &mut String,
 ) -> Option<String> {
+    rust_read_args_with_static_attributes(params, port_params, schema_prefix, "", statics)
+}
+
+/// Like [`rust_read_args`], with attributes written before each generated schema static.
+pub fn rust_read_args_with_static_attributes(
+    params: &[(String, Ty)],
+    port_params: &[(String, String)],
+    schema_prefix: &str,
+    static_attributes: &str,
+    statics: &mut String,
+) -> Option<String> {
     let mut out = String::new();
     for (i, ((_, ty), (name, rust))) in params.iter().zip(port_params).enumerate() {
         let schema = format!("{schema_prefix}_{i}");
@@ -1191,7 +1202,7 @@ pub fn rust_read_args(
         if read.contains(&schema) {
             let _ = writeln!(
                 statics,
-                "static {schema}: wire::Schema = {};",
+                "{static_attributes}static {schema}: wire::Schema = {};",
                 schema_expr(ty)
             );
         }
