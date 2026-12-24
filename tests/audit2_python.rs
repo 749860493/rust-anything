@@ -345,3 +345,171 @@ fn generic_factories_preserve_type_arguments_before_dialect_mapping() {
     );
     assert_eq!(exported[1].blocker, None);
 }
+
+#[test]
+fn a_method_that_takes_the_units_plain_class_keeps_it_in_python() {
+    let classes = classes(
+        "class Point:\n    def __init__(self, x: int):\n        self._x = x\n\nclass Line:\n    def touches(self, point: Point) -> bool:\n        return True\n",
+    );
+    let line = classes
+        .iter()
+        .find(|c| c.name == "Line")
+        .expect("Line is exported");
+    let reason = rust_anything::bridge::class_reason(line, &[], false)
+        .expect("a plain class argument cannot cross as data");
+    assert!(
+        reason.contains("`touches`: takes an instance of `Point`"),
+        "reason was {reason:?}"
+    );
+}
+
+#[test]
+fn a_constructor_that_takes_the_units_plain_class_keeps_it_in_python() {
+    let classes = classes(
+        "class Point:\n    def __init__(self, x: int):\n        self._x = x\n\nclass Line:\n    def __init__(self, start: Point):\n        self._start = start\n",
+    );
+    let line = classes
+        .iter()
+        .find(|c| c.name == "Line")
+        .expect("Line is exported");
+    let reason = rust_anything::bridge::class_reason(line, &[], false)
+        .expect("a plain class argument cannot cross as data");
+    assert!(
+        reason.contains("constructor takes an instance of `Point`"),
+        "reason was {reason:?}"
+    );
+}
+
+#[test]
+fn a_method_that_takes_the_units_dataclass_can_cross() {
+    let classes = classes(
+        "from dataclasses import dataclass\n\n@dataclass\nclass Point:\n    x: int\n\nclass Line:\n    def touches(self, point: Point) -> bool:\n        return True\n",
+    );
+    let line = classes
+        .iter()
+        .find(|c| c.name == "Line")
+        .expect("Line is exported");
+    assert_eq!(rust_anything::bridge::class_reason(line, &[], false), None);
+}
+
+#[test]
+fn an_annotated_receiver_is_not_an_opaque_parameter() {
+    let classes = classes(
+        "class Counter:\n    def __init__(self: \"Counter\") -> None:\n        self._n = 0\n\n    def value(self: \"Counter\") -> int:\n        return self._n\n",
+    );
+    let counter = classes.first().expect("the class is exported");
+    assert_eq!(counter.blocker, None, "{:?}", counter.blocker);
+    let method = counter
+        .methods
+        .iter()
+        .find(|m| m.name == "value")
+        .expect("the method is exported");
+    assert_eq!(method.blocker, None, "{:?}", method.blocker);
+}
+
+#[test]
+fn a_class_type_parameter_named_like_a_plain_class_is_masked() {
+    let classes = classes(
+        "class User:\n    pass\n\nclass Box[User]:\n    def __init__(self, value: User):\n        self._value = value\n\n    def accept(self, value: User) -> int:\n        return 1\n",
+    );
+    let box_ = classes
+        .iter()
+        .find(|c| c.name == "Box")
+        .expect("the class is exported");
+    assert_eq!(box_.blocker, None, "{:?}", box_.blocker);
+    let method = box_
+        .methods
+        .iter()
+        .find(|m| m.name == "accept")
+        .expect("the method is exported");
+    assert_eq!(method.blocker, None, "{:?}", method.blocker);
+}
+
+#[test]
+fn a_class_bound_name_does_not_break_alias_target_resolution() {
+    let classes = classes(
+        "from typing import TypeAlias\n\nclass Point:\n    pass\n\nA: TypeAlias = Point\nB: TypeAlias = A\n\nclass Line:\n    def A(self) -> int:\n        return 1\n\n    def touch(self, p: B) -> bool:\n        return True\n",
+    );
+    let line = classes
+        .iter()
+        .find(|c| c.name == "Line")
+        .expect("the class is exported");
+    let reason = rust_anything::bridge::class_reason(line, &[], false)
+        .expect("a plain class argument cannot cross as data");
+    assert!(
+        reason.contains("`touch`: takes an instance of `Point`"),
+        "reason was {reason:?}"
+    );
+}
+
+#[test]
+fn an_aliased_dataclass_decorator_is_not_an_opaque_class() {
+    let classes = classes(
+        "from dataclasses import dataclass as my_dataclass\n\n@my_dataclass\nclass Point:\n    x: int\n\nclass Mover:\n    def move(self, p: Point) -> bool:\n        return True\n",
+    );
+    let mover = classes
+        .iter()
+        .find(|c| c.name == "Mover")
+        .expect("the class is exported");
+    assert_eq!(mover.blocker, None, "{:?}", mover.blocker);
+    let method = mover
+        .methods
+        .iter()
+        .find(|m| m.name == "move")
+        .expect("the method is exported");
+    assert_eq!(method.blocker, None, "{:?}", method.blocker);
+}
+
+#[test]
+fn a_later_import_alias_does_not_change_an_earlier_dataclass() {
+    let classes = classes(
+        "from dataclasses import dataclass\n\n@dataclass\nclass Point:\n    x: int\n\nfrom functools import cache as dataclass\n\nclass Line:\n    def touches(self, point: Point) -> bool:\n        return True\n",
+    );
+    let line = classes
+        .iter()
+        .find(|c| c.name == "Line")
+        .expect("the class is exported");
+    assert_eq!(line.blocker, None, "{:?}", line.blocker);
+    let method = line
+        .methods
+        .iter()
+        .find(|m| m.name == "touches")
+        .expect("the method is exported");
+    assert_eq!(method.blocker, None, "{:?}", method.blocker);
+}
+
+#[test]
+fn a_conditional_import_does_not_make_a_class_a_dataclass() {
+    let source = "from typing import final as model\n\nif False:\n    from dataclasses import dataclass as model\n\n@model\nclass Point:\n    x: int\n\ndef consume(point: Point) -> int:\n    return 1\n";
+    let exported = functions(source);
+    let consume = exported
+        .iter()
+        .find(|f| f.name == "consume")
+        .expect("the function is exported");
+    assert!(
+        consume
+            .blocker
+            .as_deref()
+            .is_some_and(|b| b.contains("takes an instance of `Point`")),
+        "{:?}",
+        consume.blocker
+    );
+}
+
+#[test]
+fn a_conditional_rebinding_of_a_dataclass_decorator_is_not_certain() {
+    let source = "from dataclasses import dataclass as model\n\nif True:\n    from typing import final as model\n\n@model\nclass Point:\n    x: int\n\ndef consume(point: Point) -> int:\n    return 1\n";
+    let exported = functions(source);
+    let consume = exported
+        .iter()
+        .find(|f| f.name == "consume")
+        .expect("the function is exported");
+    assert!(
+        consume
+            .blocker
+            .as_deref()
+            .is_some_and(|b| b.contains("takes an instance of `Point`")),
+        "{:?}",
+        consume.blocker
+    );
+}
