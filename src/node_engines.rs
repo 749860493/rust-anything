@@ -109,10 +109,13 @@ pub fn parse_version(text: &str) -> Option<[u64; 3]> {
 
 /// Whether a Node `version` is in an npm range; `None` when either cannot be read.
 pub fn satisfies(version: &str, spec: &str) -> Option<bool> {
-    let version = parse_version(version)?;
+    let parsed = parse_version(version)?;
+    let prerelease = runtime_prerelease(version);
     let mut any = false;
     for alternative in spec.split("||") {
-        any |= alternative_holds(version, alternative)?;
+        let holds = alternative_holds(parsed, prerelease, alternative)?;
+        any |= holds
+            && prerelease.is_none_or(|_| alternative_mentions_prerelease(alternative, parsed));
     }
     Some(any)
 }
@@ -120,22 +123,28 @@ pub fn satisfies(version: &str, spec: &str) -> Option<bool> {
 /// `satisfies` for `tool_versions`: one version that matches is enough, whatever the others are,
 /// and `system` is the Node already on `PATH`.
 pub(crate) fn satisfies_tool_versions(version: &str, spec: &str) -> Option<bool> {
-    let version = parse_version(version)?;
+    let parsed = parse_version(version)?;
+    let prerelease = runtime_prerelease(version);
     let mut all_readable = true;
     for alternative in spec.split(" || ") {
         if alternative == "system" {
             return Some(true);
         }
-        match alternative_holds(version, alternative) {
-            Some(true) => return Some(true),
-            Some(false) => {}
+        match alternative_holds(parsed, prerelease, alternative) {
+            Some(true)
+                if prerelease
+                    .is_none_or(|_| alternative_mentions_prerelease(alternative, parsed)) =>
+            {
+                return Some(true);
+            }
+            Some(true) | Some(false) => {}
             None => all_readable = false,
         }
     }
     all_readable.then_some(false)
 }
 
-fn alternative_holds(v: [u64; 3], text: &str) -> Option<bool> {
+fn alternative_holds(v: [u64; 3], runtime_prerelease: Option<&str>, text: &str) -> Option<bool> {
     static SPACED: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let spaced = SPACED.get_or_init(|| regex::Regex::new(r"([<>=~^])\s+").unwrap());
     let text = spaced.replace_all(text, "$1");
@@ -156,16 +165,78 @@ fn alternative_holds(v: [u64; 3], text: &str) -> Option<bool> {
     }
     let mut holds = true;
     for word in words {
-        holds &= comparator_holds(v, word)?;
+        holds &= comparator_holds(v, runtime_prerelease, word)?;
     }
     Some(holds)
+}
+
+fn runtime_prerelease(version: &str) -> Option<&str> {
+    let version = version.strip_prefix(['v', 'V']).unwrap_or(version.trim());
+    let core = version.split('+').next()?;
+    core.split_once('-').map(|(_, prerelease)| prerelease)
+}
+
+fn alternative_mentions_prerelease(text: &str, version: [u64; 3]) -> bool {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let candidates: Vec<&str> = if let [low, "-", high] = words.as_slice() {
+        vec![low, high]
+    } else {
+        words
+    };
+    candidates.into_iter().any(|token| {
+        let split = token
+            .find(|c: char| !matches!(c, '<' | '>' | '=' | '^' | '~'))
+            .unwrap_or(token.len());
+        let rest = &token[split..];
+        has_prerelease(rest)
+            && partial(rest).is_some_and(|parts| parts.len() == 3 && pad(&parts) == version)
+    })
+}
+
+fn prerelease_identifier(version: &str) -> Option<&str> {
+    version
+        .split('+')
+        .next()?
+        .split_once('-')
+        .map(|(_, prerelease)| prerelease)
+}
+
+fn compare_prerelease(left: &str, right: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+
+    let mut left_parts = left.split('.');
+    let mut right_parts = right.split('.');
+    loop {
+        match (left_parts.next(), right_parts.next()) {
+            (Some(left), Some(right)) => {
+                let left_numeric = left.bytes().all(|byte| byte.is_ascii_digit());
+                let right_numeric = right.bytes().all(|byte| byte.is_ascii_digit());
+                let ordering = match (left_numeric, right_numeric) {
+                    (true, true) => {
+                        let left = left.trim_start_matches('0');
+                        let right = right.trim_start_matches('0');
+                        left.len().cmp(&right.len()).then_with(|| left.cmp(right))
+                    }
+                    (true, false) => Ordering::Less,
+                    (false, true) => Ordering::Greater,
+                    (false, false) => left.cmp(right),
+                };
+                if ordering != Ordering::Equal {
+                    return ordering;
+                }
+            }
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (None, None) => return Ordering::Equal,
+        }
+    }
 }
 
 fn has_prerelease(text: &str) -> bool {
     text.split('+').next().unwrap_or_default().contains('-')
 }
 
-fn comparator_holds(v: [u64; 3], token: &str) -> Option<bool> {
+fn comparator_holds(v: [u64; 3], runtime_prerelease: Option<&str>, token: &str) -> Option<bool> {
     let split = token
         .find(|c: char| !matches!(c, '<' | '>' | '=' | '^' | '~'))
         .unwrap_or(token.len());
@@ -175,6 +246,26 @@ fn comparator_holds(v: [u64; 3], token: &str) -> Option<bool> {
     }
     let p = partial(rest)?;
     let low = pad(&p);
+    // Compare prerelease identifiers when the runtime and comparator share a core.
+    // A prerelease is lower than the corresponding stable release.
+    if p.len() == 3
+        && v == low
+        && let Some(runtime) = runtime_prerelease
+    {
+        let comparator = prerelease_identifier(rest);
+        let ordering = comparator.map_or(std::cmp::Ordering::Less, |expected| {
+            compare_prerelease(runtime, expected)
+        });
+        return match op {
+            ">" => Some(ordering == std::cmp::Ordering::Greater),
+            ">=" => Some(ordering != std::cmp::Ordering::Less),
+            "<" => Some(ordering == std::cmp::Ordering::Less),
+            "<=" => Some(ordering != std::cmp::Ordering::Greater),
+            "" | "=" => Some(ordering == std::cmp::Ordering::Equal),
+            "~" | "~>" | "^" => Some(ordering != std::cmp::Ordering::Less),
+            _ => None,
+        };
+    }
     // A stable runtime sorts after every prerelease with the same core.
     if p.len() == 3 && v == low && has_prerelease(rest) {
         return match op {
@@ -417,6 +508,31 @@ mod tests {
 
     fn holds(version: &str, range: &str) -> Option<bool> {
         satisfies(version, range)
+    }
+
+    #[test]
+    fn prerelease_runtime_requires_a_matching_prerelease_range() {
+        for (version, prerelease) in [("v22.0.0-rc.1", "rc.1"), ("22.0.0-beta.2", "beta.2")] {
+            for range in [">=22.0.0", "^22", "22.x", "*", ""] {
+                assert_eq!(holds(version, range), Some(false), "{version} in {range}");
+            }
+            for range in [
+                format!(">=22.0.0-{prerelease}"),
+                format!("22.0.0-{prerelease}"),
+            ] {
+                assert_eq!(holds(version, &range), Some(true), "{version} in {range}");
+            }
+        }
+        assert_eq!(holds("v22.0.0", ">=22.0.0"), Some(true));
+        assert_eq!(holds("v22.0.0", ">=22.0.0-rc.1"), Some(true));
+        assert_eq!(
+            satisfies_tool_versions("v22.0.0-rc.1", "22 || system"),
+            Some(true)
+        );
+        assert_eq!(
+            satisfies_tool_versions("v22.0.0-rc.1", "22 || 20"),
+            Some(false)
+        );
     }
 
     #[test]
