@@ -2177,9 +2177,11 @@ fn jvm_mutation_target(lang: Lang, args: &str) -> Option<&str> {
             && let Some((ty, value)) = arg.split_once(')')
             && (ty.trim_end().ends_with(']')
                 || lang == Lang::Csharp && matches!(ty.trim_end(), "Array" | "System.Array"))
-            && ty
-                .chars()
-                .all(|c| is_ident(c) || c.is_whitespace() || matches!(c, '.' | '[' | ']'))
+            && ty.chars().all(|c| {
+                is_ident(c)
+                    || c.is_whitespace()
+                    || matches!(c, '.' | '[' | ']' | '<' | '>' | ',' | '?')
+            })
             && value
                 .trim_start()
                 .starts_with(|c| is_ident(c) || matches!(c, '(' | '@'))
@@ -2202,11 +2204,18 @@ fn jvm_mutation_target(lang: Lang, args: &str) -> Option<&str> {
             && let Some(rest) = tail.strip_prefix(not_null)
         {
             tail = rest;
+        } else if lang == Lang::Csharp
+            && let Some(ty) = tail.strip_prefix("as ")
+        {
+            // `xs as int[]` is a cast too.
+            tail = ty.trim_start_matches(|c| is_ident(c) || matches!(c, ' ' | '.' | '[' | ']'));
         } else if depth > 0 {
             tail = tail.strip_prefix(')')?;
             depth -= 1;
         } else {
-            return (!name.is_empty() && tail.starts_with([',', ')'])).then_some(name);
+            let ends =
+                tail.starts_with([',', ')']) || lang == Lang::Csharp && tail.starts_with("??");
+            return (!name.is_empty() && ends).then_some(name);
         }
     }
 }
@@ -2524,27 +2533,11 @@ fn copy_destination(lang: Lang, params: &[&str], code: &str) -> Option<String> {
             });
             let at = if args.len() == 3 { 1 } else { 2 };
             let to = format!("{})", named.or_else(|| args.get(at).copied())?);
-            let to = jvm_mutation_target(lang, &to).or_else(|| moved_within(lang, &args))?;
+            let to = jvm_mutation_target(lang, &to)?;
             let p = params.iter().find(|p| **p == to)?;
             Some(format!("mutates its argument `{p}` in place ({name})"))
         })
     })
-}
-
-/// The first argument of a C# copy when a later one holds the same array in a form that is not
-/// read as a name (`xs as Array`, `xs ?? other`): the copy then moves elements within `xs`.
-fn moved_within<'a>(lang: Lang, args: &[&'a str]) -> Option<&'a str> {
-    let (first, rest) = args.split_first()?;
-    let name = &first[..first.len() - first.trim_start_matches(is_ident).len()];
-    let holds = |arg: &str| {
-        arg.match_indices(name).any(|(i, _)| {
-            let after = &arg[i + name.len()..];
-            !arg[..i].ends_with(|c| is_ident(c) || c == '.')
-                && !after.starts_with(is_ident)
-                && !after.trim_start().starts_with(['.', '[', '('])
-        })
-    };
-    (lang == Lang::Csharp && !name.is_empty() && rest.iter().any(|arg| holds(arg))).then_some(name)
 }
 
 /// Whether `record` keeps what a call of a top-level function did besides returning (the
@@ -4367,6 +4360,7 @@ mod tests {
             "(int[]) @to",
             "(to)",
             "to as Array",
+            "(to as int[])",
             "to ?? copy",
             "(List<int>[]) to",
             "(int[,]) to",
@@ -4374,10 +4368,22 @@ mod tests {
             let call = format!("Array.Copy(to, 0, {to}, 1, 2);");
             assert_eq!(changed(Lang::Csharp, &call), ["to"], "{call}");
         }
-        for copy in ["@to.Clone()", "this.to", "to.Inner", "to[0]"] {
+        for copy in [
+            "@to.Clone()",
+            "(int[])(to).Clone()",
+            "(to as int[]).Clone()",
+            "copy as Array",
+            "copy ?? to",
+            "this.to",
+            "to.Inner",
+            "to[0]",
+        ] {
             let call = format!("Array.Copy(to, 0, {copy}, 1, 2);");
             assert!(changed(Lang::Csharp, &call).is_empty(), "{call}");
         }
+        // Another argument that names the source says nothing about the destination.
+        let call = "Array.Copy(to, to == null ? 0 : 1, copy as Array, 0, 1);";
+        assert!(changed(Lang::Csharp, call).is_empty());
         // In PHP `<` and `>` only compare.
         assert_eq!(top_level_args(Lang::Php, "A<B, true, C>(1)").len(), 3);
     }
