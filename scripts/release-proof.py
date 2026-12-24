@@ -42,10 +42,12 @@ def verify(release, folder):
     allowed = inventory(tag)
     assets = {asset["name"]: asset for asset in release["assets"]}
     expected = {name: allowed[name] for name in allowed if name in assets}
+    musl = set(allowed) - set(required)
     if release["draft"] or release["prerelease"]:
         raise ValueError("expected a public stable release")
     if (len(assets) != len(release["assets"])
             or not set(required) <= set(assets)
+            or len(set(assets) & musl) not in (0, len(musl))
             or set(assets) != set(expected) | {"SHA256SUMS"}):
         raise ValueError(f"unexpected release inventory for {tag}: {sorted(assets)}")
     checksums = {}

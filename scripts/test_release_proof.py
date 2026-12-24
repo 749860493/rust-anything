@@ -56,6 +56,24 @@ class ReleaseProof(unittest.TestCase):
                 proof["verify"](self.release, self.folder)
             asset["digest"] = digest
 
+    def test_release_with_only_x64_musl_archive_is_rejected(self):
+        self.build_release(include_musl=True)
+        self.assets[:] = [
+            asset for asset in self.assets
+            if "aarch64-unknown-linux-musl" not in asset["name"]
+        ]
+        with self.assertRaisesRegex(ValueError, "unexpected release inventory"):
+            proof["verify"](self.release, self.folder)
+
+    def test_release_with_only_arm64_musl_archive_is_rejected(self):
+        self.build_release(include_musl=True)
+        self.assets[:] = [
+            asset for asset in self.assets
+            if "x86_64-unknown-linux-musl" not in asset["name"]
+        ]
+        with self.assertRaisesRegex(ValueError, "unexpected release inventory"):
+            proof["verify"](self.release, self.folder)
+
     def test_unknown_extra_asset_is_rejected(self):
         name = "unexpected.tar.gz"
         data = b"unexpected"
