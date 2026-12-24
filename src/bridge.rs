@@ -2911,6 +2911,7 @@ fn validate_names(m: &Manifest) -> Result<()> {
             name("exception", t)?;
         }
         for i in &f.throws_imports {
+            let i = i.strip_prefix("static ").unwrap_or(i);
             name("import", i.strip_suffix(".*").unwrap_or(i))?;
         }
     }

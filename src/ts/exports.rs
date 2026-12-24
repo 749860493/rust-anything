@@ -80,7 +80,7 @@ pub struct ExportedFn {
     /// Java: the exception types of the `throws` clause, nested and imported ones qualified.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub throws: Vec<String>,
-    /// Java: the source file's on-demand imports, which `throws` may need.
+    /// Java: the source file's on-demand and `static` imports that `throws` may need.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub throws_imports: Vec<String>,
 }

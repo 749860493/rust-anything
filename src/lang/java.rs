@@ -1050,8 +1050,7 @@ fn declared_type(node: Node, source: &str, fallback: &str) -> String {
 
 /// The types of a method's `throws` clause, for the generated classes that stand outside the
 /// source file: a type nested in an enclosing one is qualified, and an imported one is written
-/// in full. An import of it there could clash with the class's own names, and an `import static`
-/// of an inherited type has no plain `import` form.
+/// in full, as an import of it there could clash with the class's own names.
 fn thrown_types(
     method: Node,
     source: &str,
@@ -1083,10 +1082,10 @@ fn thrown_types(
                 None => match file
                     .imports
                     .iter()
-                    .filter(|(path, _)| path.rsplit('.').next() == Some(parts[0]))
-                    // A static import of the name may be of a method: the plain one is the type.
-                    .min_by_key(|(_, is_static)| *is_static)
-                {
+                    // An `import static` may name a method, so `thrown_imports` keeps it as is.
+                    .find(|(path, is_static)| {
+                        !is_static && path.rsplit('.').next() == Some(parts[0])
+                    }) {
                     Some((path, _)) => std::iter::once(path.as_str())
                         .chain(parts[1..].iter().copied())
                         .collect::<Vec<_>>()
@@ -1163,8 +1162,14 @@ fn type_name_parts<'a>(node: Node, source: &'a str, out: &mut Vec<&'a str>) {
     }
 }
 
-/// The file's on-demand imports, which a name in `throws` that is not written in full may need.
-fn thrown_imports(method: Node, source: &str, throws: &[String]) -> Vec<String> {
+/// The file's imports that a name in `throws` not written in full may need: the on-demand ones,
+/// and `static x.Y.Name` ones, where javac itself tells a type from a method of the same name.
+fn thrown_imports(
+    method: Node,
+    source: &str,
+    imports: &[(String, bool)],
+    throws: &[String],
+) -> Vec<String> {
     if throws.is_empty() {
         return Vec::new();
     }
@@ -1177,6 +1182,15 @@ fn thrown_imports(method: Node, source: &str, throws: &[String]) -> Vec<String> 
         .filter(|n| n.kind() == "import_declaration")
         .map(|n| import_spec(n, source))
         .filter(|path| path.ends_with(".*"))
+        .chain(
+            imports
+                .iter()
+                .filter(|(path, is_static)| {
+                    let name = path.rsplit('.').next();
+                    *is_static && throws.iter().any(|t| t.split('.').next() == name)
+                })
+                .map(|(path, _)| format!("static {path}")),
+        )
         .collect()
 }
 
@@ -1523,7 +1537,7 @@ fn visit_type(
         let (mutates, prints) =
             crate::ts::exports::observed_effects(super::Lang::Java, &params, &observed);
         let throws = thrown_types(method, source, file, scopes);
-        let throws_imports = thrown_imports(method, source, &throws);
+        let throws_imports = thrown_imports(method, source, file.imports, &throws);
         out.push(ExportedFn {
             throws,
             throws_imports,
@@ -3496,13 +3510,9 @@ class Reader { static String home() { return getenv("HOME"); } }"#;
         );
         assert_eq!(
             found[0].throws,
-            [
-                "acme.Errs.Deep",
-                "acme.more.AtomicLong",
-                "acme.more.Outer.In"
-            ]
+            ["Deep", "acme.more.AtomicLong", "acme.more.Outer.In"]
         );
-        assert!(found[0].throws_imports.is_empty());
+        assert_eq!(found[0].throws_imports, ["static acme.Errs.Deep"]);
         let found = exports(
             "acme/P.java",
             "package acme;\nimport java.io.IOException;\npublic class P {\n\
