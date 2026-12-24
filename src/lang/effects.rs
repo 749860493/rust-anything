@@ -1464,10 +1464,11 @@ fn interpolation_end(lang: Lang, quote: u8, b: &[u8], open: usize, at: usize) ->
                 return None;
             }
         }
-        Lang::Php if quote == b'"' && rest.starts_with(b"{$") => (at + 1, b'}'),
-        Lang::Php if quote == b'"' && rest.starts_with(b"${") => (at + 2, b'}'),
+        // A command in backticks interpolates as a double-quoted string does.
+        Lang::Php if quote != b'\'' && rest.starts_with(b"{$") => (at + 1, b'}'),
+        Lang::Php if quote != b'\'' && rest.starts_with(b"${") => (at + 2, b'}'),
         // `"$a[key]"` and `"$a->key"` read the variable; the key is text, or a variable of its own.
-        Lang::Php if quote == b'"' && rest.first() == Some(&b'$') => {
+        Lang::Php if quote != b'\'' && rest.first() == Some(&b'$') => {
             let name = rest[1..]
                 .iter()
                 .take_while(|c| c.is_ascii_alphanumeric() || **c == b'_' || !c.is_ascii())
@@ -7483,6 +7484,11 @@ function f(): string {
                 format!("function f($a) {{\n  return <<<SQL\n  {text}\n  SQL;\n}}"),
             ]
         };
+        // Blanking keeps every line break where it was, and the length.
+        let line_breaks = |code: &str| {
+            let at: Vec<usize> = code.match_indices('\n').map(|(at, _)| at).collect();
+            (code.len(), at)
+        };
         // `$name` without braces is read when the string is.
         for text in [
             "host $_SERVER[HOST]",
@@ -7492,10 +7498,15 @@ function f(): string {
             "é$_SERVER[HOST]",
             "\\\\$_SERVER[HOST]",
             "{$a[\"$_SERVER[HOST]\"]}",
+            "{$a[`echo $_SERVER[HOST]`]}",
         ] {
             for code in forms(text) {
                 assert!(reason(Lang::Php, &["a"], &code).is_some(), "{code}");
-                assert_eq!(blank(Lang::Php, &code).len(), code.len(), "{code}");
+                assert_eq!(
+                    line_breaks(&blank(Lang::Php, &code)),
+                    line_breaks(&code),
+                    "{code}"
+                );
             }
         }
         // An escaped `$`, a longer name, and the text of a key or a comment inside `{$...}` are not.
@@ -7512,7 +7523,11 @@ function f(): string {
             for code in forms(text) {
                 assert_eq!(reason(Lang::Php, &["a"], &code), None, "{code}");
                 assert!(!observed(Lang::Php, &[], &code).prints, "{code}");
-                assert_eq!(blank(Lang::Php, &code).len(), code.len(), "{code}");
+                assert_eq!(
+                    line_breaks(&blank(Lang::Php, &code)),
+                    line_breaks(&code),
+                    "{code}"
+                );
             }
         }
         // Neither a single-quoted string nor a nowdoc has any.
@@ -7522,6 +7537,8 @@ function f(): string {
         ] {
             assert_eq!(reason(Lang::Php, &["a"], code), None, "{code}");
         }
+        let code = "function f($a) { return `echo $_SERVER[HOST]`; }";
+        assert!(reason(Lang::Php, &["a"], code).is_some());
         // Strings nested past the limit keep an effect visible.
         let nested = format!("{}getenv('X'){}", "\"{$a[".repeat(50), "]}\"".repeat(50));
         let code = format!("function f($a) {{ return {nested}; }}");
