@@ -297,6 +297,7 @@ rust-anything chạy trên máy của bạn. CLI, MCP server cục bộ của n�
 <p align="center">
   Sản xuất tại Türkiye 🇹🇷 bởi <a href="https://github.com/erkamyaman">erKam Yaman</a><br>
   X: <a href="https://x.com/RustAnything">@RustAnything</a> · <a href="https://x.com/erkamyaman_ng">@erkamyaman_ng</a><br>
+  Một dự án khác của tôi: <a href="https://github.com/erkamyaman/blood-native">Blood Native</a>, ứng dụng iOS và Android bằng ngôn ngữ Blood<br>
   Rust Anything miễn phí và mã nguồn mở. Nếu nó giúp ích cho công việc của bạn, tài trợ sẽ giúp dự án tiếp tục.
 </p>
 

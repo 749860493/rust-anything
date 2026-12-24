@@ -297,6 +297,7 @@ rust-anything 在你自己的机器上运行。CLI、它的本地 MCP 服务器�
 <p align="center">
   由 <a href="https://github.com/erkamyaman">erKam Yaman</a> 在 Türkiye 🇹🇷 制作<br>
   X: <a href="https://x.com/RustAnything">@RustAnything</a> · <a href="https://x.com/erkamyaman_ng">@erkamyaman_ng</a><br>
+  我的另一个项目：<a href="https://github.com/erkamyaman/blood-native">Blood Native</a>，用 Blood 语言编写的 iOS 和 Android 应用<br>
   Rust Anything 免费且开源。如果它对你的工作有帮助，你的赞助能让它持续发展。
 </p>
 

@@ -300,6 +300,7 @@ Moving a codebase to Rust? I offer consulting for Rust migrations: [hello@rustan
 <p align="center">
   Made in Türkiye 🇹🇷 by <a href="https://github.com/erkamyaman">erKam Yaman</a><br>
   X: <a href="https://x.com/RustAnything">@RustAnything</a> · <a href="https://x.com/erkamyaman_ng">@erkamyaman_ng</a><br>
+  Also by me: <a href="https://github.com/erkamyaman/blood-native">Blood Native</a>, iOS and Android apps in the Blood language<br>
   Rust Anything is free and open source. If it helps your work, sponsoring keeps it going.
 </p>
 

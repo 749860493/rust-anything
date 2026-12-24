@@ -300,6 +300,7 @@ Kod bazanızı Rust-a köçürürsünüz? Rust miqrasiyaları üzrə məsləhət
 <p align="center">
   Türkiyədə 🇹🇷 <a href="https://github.com/erkamyaman">erKam Yaman</a> tərəfindən hazırlanıb<br>
   X: <a href="https://x.com/RustAnything">@RustAnything</a> · <a href="https://x.com/erkamyaman_ng">@erkamyaman_ng</a><br>
+  Digər layihəm: <a href="https://github.com/erkamyaman/blood-native">Blood Native</a>, Blood dilində iOS və Android tətbiqləri<br>
   Rust Anything pulsuz və açıq mənbəlidir. İşinizə yarayırsa, sponsorluğunuz onun inkişafını davam etdirir.
 </p>
 

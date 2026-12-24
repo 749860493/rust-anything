@@ -300,6 +300,7 @@ rust-anything உங்க machine-ல தான் run ஆகும். CLI, �
 <p align="center">
   Türkiye-ல 🇹🇷 <a href="https://github.com/erkamyaman">erKam Yaman</a> உருவாக்கியது<br>
   X: <a href="https://x.com/RustAnything">@RustAnything</a> · <a href="https://x.com/erkamyaman_ng">@erkamyaman_ng</a><br>
+  என்னோட இன்னொரு project: <a href="https://github.com/erkamyaman/blood-native">Blood Native</a>, Blood மொழியில iOS, Android apps<br>
   Rust Anything free மற்றும் open source. உங்க வேலைக்கு இது உதவுதுன்னா, sponsor பண்றது இதைத் தொடர்ந்து கொண்டு போக உதவும்.
 </p>
 

@@ -300,6 +300,7 @@ Memindahkan codebase ke Rust? Saya menawarkan konsultasi untuk migrasi ke Rust: 
 <p align="center">
   Dibuat di Türkiye 🇹🇷 oleh <a href="https://github.com/erkamyaman">erKam Yaman</a><br>
   X: <a href="https://x.com/RustAnything">@RustAnything</a> · <a href="https://x.com/erkamyaman_ng">@erkamyaman_ng</a><br>
+  Proyek saya yang lain: <a href="https://github.com/erkamyaman/blood-native">Blood Native</a>, aplikasi iOS dan Android dalam bahasa Blood<br>
   Rust Anything gratis dan open source. Jika membantu pekerjaan Anda, sponsor Anda membuatnya terus berjalan.
 </p>
 

@@ -300,6 +300,7 @@ rust-anything se ejecuta en tu máquina. La CLI, su servidor MCP local y la skil
 <p align="center">
   Hecho en Türkiye 🇹🇷 por <a href="https://github.com/erkamyaman">erKam Yaman</a><br>
   X: <a href="https://x.com/RustAnything">@RustAnything</a> · <a href="https://x.com/erkamyaman_ng">@erkamyaman_ng</a><br>
+  Otro proyecto mío: <a href="https://github.com/erkamyaman/blood-native">Blood Native</a>, apps para iOS y Android en el lenguaje Blood<br>
   Rust Anything es gratuito y de código abierto. Si te ayuda en tu trabajo, tu patrocinio lo mantiene en marcha.
 </p>
 

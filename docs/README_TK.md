@@ -297,6 +297,7 @@ Kod bazaňyzy Rust-a geçirýärsiňizmi? Rust-a geçiş boýunça maslahat hyzm
 <p align="center">
   Türkiýede 🇹🇷 <a href="https://github.com/erkamyaman">erKam Yaman</a> tarapyndan ýasaldy<br>
   X: <a href="https://x.com/RustAnything">@RustAnything</a> · <a href="https://x.com/erkamyaman_ng">@erkamyaman_ng</a><br>
+  Ýene bir taslamam: <a href="https://github.com/erkamyaman/blood-native">Blood Native</a>, Blood dilindäki iOS we Android programmalary<br>
   Rust Anything mugt we açyk çeşmeli. Işiňize kömek etse, hemaýatkärligiňiz ony dowam etdirýär.
 </p>
 

@@ -300,6 +300,7 @@ rust-anything ทำงานบนเครื่องของคุณ ต�
 <p align="center">
   สร้างใน Türkiye 🇹🇷 โดย <a href="https://github.com/erkamyaman">erKam Yaman</a><br>
   X: <a href="https://x.com/RustAnything">@RustAnything</a> · <a href="https://x.com/erkamyaman_ng">@erkamyaman_ng</a><br>
+  อีกโปรเจกต์จากผู้พัฒนาเดียวกัน: <a href="https://github.com/erkamyaman/blood-native">Blood Native</a> แอป iOS และ Android ที่เขียนด้วยภาษา Blood<br>
   Rust Anything ฟรีและเป็นโอเพนซอร์ส ถ้ามันช่วยงานของคุณ การสนับสนุนของคุณช่วยให้โครงการเดินหน้าต่อ
 </p>
 

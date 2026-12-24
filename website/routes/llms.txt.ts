@@ -114,7 +114,7 @@ ${skillGroups.map(group => '### ' + group.title + '\n\n' +
 
 ## Founder
 
-[Erkam Yaman](https://rustanything.ai/about) is the founder of Rust Anything (18k ⭐), an OSS maintainer and an Angular contributor. He builds [Rustify](https://github.com/erkamyaman/rustify), the desktop app for Rust Anything. See his [profile](https://erkamyaman.dev/llms.txt) for his other projects and open-source programs.
+[Erkam Yaman](https://rustanything.ai/about) is the founder of Rust Anything (18k ⭐), an OSS maintainer and an Angular contributor. He builds [Rustify](https://github.com/erkamyaman/rustify), the desktop app for Rust Anything, and [Blood Native](https://github.com/erkamyaman/blood-native), for writing iOS and Android apps in the Blood language. See his [profile](https://erkamyaman.dev/llms.txt) for his other projects and open-source programs.
 
 ## Links
 

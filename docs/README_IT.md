@@ -300,6 +300,7 @@ Stai portando una codebase in Rust? Offro consulenza per le migrazioni a Rust: [
 <p align="center">
   Fatto in Türkiye 🇹🇷 da <a href="https://github.com/erkamyaman">erKam Yaman</a><br>
   X: <a href="https://x.com/RustAnything">@RustAnything</a> · <a href="https://x.com/erkamyaman_ng">@erkamyaman_ng</a><br>
+  Un altro mio progetto: <a href="https://github.com/erkamyaman/blood-native">Blood Native</a>, app iOS e Android nel linguaggio Blood<br>
   Rust Anything è gratuito e open source. Se ti aiuta nel lavoro, la tua sponsorizzazione lo fa andare avanti.
 </p>
 

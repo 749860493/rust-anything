@@ -297,6 +297,7 @@ Kod bazangizni Rust'ga ko'chiryapsizmi? Rust'ga migratsiya bo'yicha konsalting x
 <p align="center">
   Türkiye 🇹🇷 da <a href="https://github.com/erkamyaman">erKam Yaman</a> tomonidan yaratilgan<br>
   X: <a href="https://x.com/RustAnything">@RustAnything</a> · <a href="https://x.com/erkamyaman_ng">@erkamyaman_ng</a><br>
+  Yana bir loyiham: <a href="https://github.com/erkamyaman/blood-native">Blood Native</a>, Blood tilidagi iOS va Android ilovalari<br>
   Rust Anything bepul va ochiq manbali. Agar ishingizga yordam bersa, homiyligingiz uni davom ettiradi.
 </p>
 

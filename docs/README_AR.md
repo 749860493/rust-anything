@@ -302,6 +302,7 @@ rust-anything app inspect trace-01 --status 404
 <p align="center">
   صُنع في Türkiye 🇹🇷 بواسطة <a href="https://github.com/erkamyaman">erKam Yaman</a><br>
   X: <a href="https://x.com/RustAnything">@RustAnything</a> · <a href="https://x.com/erkamyaman_ng">@erkamyaman_ng</a><br>
+  من مشاريعي أيضًا: <a href="https://github.com/erkamyaman/blood-native">Blood Native</a>، تطبيقات iOS وAndroid بلغة Blood<br>
   Rust Anything مجاني ومفتوح المصدر. إن كان يفيدك في عملك، فرعايتك تبقيه مستمرًا.
 </p>
 

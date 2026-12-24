@@ -300,6 +300,7 @@ rust-anything сіздің компьютеріңізде жұмыс істей�
 <p align="center">
   Türkiye 🇹🇷 елінде <a href="https://github.com/erkamyaman">erKam Yaman</a> жасаған<br>
   X: <a href="https://x.com/RustAnything">@RustAnything</a> · <a href="https://x.com/erkamyaman_ng">@erkamyaman_ng</a><br>
+  Тағы бір жобам: <a href="https://github.com/erkamyaman/blood-native">Blood Native</a>, Blood тіліндегі iOS және Android қолданбалары<br>
   Rust Anything тегін әрі ашық бастапқы кодты. Жұмысыңызға пайдасы тисе, демеушілігіңіз оны алға жылжытады.
 </p>
 

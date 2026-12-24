@@ -300,6 +300,7 @@ Vai migrar uma base de código para Rust? Ofereço consultoria para migrações 
 <p align="center">
   Feito na Türkiye 🇹🇷 por <a href="https://github.com/erkamyaman">erKam Yaman</a><br>
   X: <a href="https://x.com/RustAnything">@RustAnything</a> · <a href="https://x.com/erkamyaman_ng">@erkamyaman_ng</a><br>
+  Outro projeto meu: <a href="https://github.com/erkamyaman/blood-native">Blood Native</a>, apps para iOS e Android na linguagem Blood<br>
   O Rust Anything é gratuito e de código aberto. Se ele ajuda no seu trabalho, o seu patrocínio mantém-no em andamento.
 </p>
 
