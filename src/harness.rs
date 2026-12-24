@@ -730,16 +730,16 @@ pub(crate) fn python_types_cached(
     // shape::resolve uses the first matching name. Prefer local declarations,
     // then the precise imported class, then the existing sorted sibling fallback.
     let mut types = Vec::new();
-    if let Some(primary) = cache.get(&files[0]) {
-        if !primary.types.is_empty() {
-            let module = python_runtime_module(&files[0]);
-            types.extend(
-                primary
-                    .types
-                    .iter()
-                    .map(|ty| qualified_dataclass(ty, &module)),
-            );
-        }
+    if let Some(primary) = cache.get(&files[0])
+        && !primary.types.is_empty()
+    {
+        let module = python_runtime_module(&files[0]);
+        types.extend(
+            primary
+                .types
+                .iter()
+                .map(|ty| qualified_dataclass(ty, &module)),
+        );
     }
     types.extend(imported);
     for path in &files[1..] {
