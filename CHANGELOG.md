@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `gate`'s `literals` check no longer counts a recording's provenance (`"from": {"source": ..., "line": N}`) as recorded values. With `record --inputs`, its line numbers used to fail the check whenever the port or a path dependency held the same number, for example a generated Unicode table (#2931).
+- `gate`'s `literals` check no longer counts a recording's provenance (`"from": {"source": ..., "line": N}`) as recorded values. With `record --inputs`, its line numbers used to count as recorded values whenever the port or a path dependency held the same number, for example a generated Unicode table, and enough of them failed the check (#2931).
 
 ## 6.4.0 (2026-12-23)
 
