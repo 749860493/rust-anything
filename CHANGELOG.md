@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Python: a `datetime`, `date`, `time`, `timedelta` or `range` argument reaches the port as the marker a result already uses, such as `{"$datetime": "2026-01-01T00:00:00"}`. It raised `TypeError: unsupported argument type`. `record --inputs` reads the same markers as those values instead of plain dicts; write a dict with such a key under `$object` (#2926).
+
 ## 6.4.0 (2026-12-23)
 
 - **Security:** a repository you did not write could make rust-anything delete or change folders outside the project, crash it, or put code into the files it generates. Update before you run it on someone else's repository. Reported by Aarish Bhesania (@bhesaniaaarish), except where noted.

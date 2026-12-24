@@ -716,6 +716,19 @@ def dec(v, hashable=False, initialized=False, instances=None, snapshot_field=Fal
             return float(inner)
         if key == "$int":
             return int(inner)
+        # The PyO3 binding converts these too. What does not read as one stays
+        # a dict: a hint of the project's own `Date` generates JavaScript dates.
+        try:
+            if key in ("$date", "$datetime", "$time"):
+                import datetime
+                return getattr(datetime, key[1:]).fromisoformat(inner)
+            if key == "$timedelta" and len(inner) == 3:
+                import datetime
+                return datetime.timedelta(*inner)
+            if key == "$range" and len(inner) == 3:
+                return range(*map(int, inner))
+        except (TypeError, ValueError, OverflowError):
+            pass
         # These are output markers written by enc, not additional input
         # syntax. Only recover them inside an initialized instance. A live
         # PyO3 call must see the same value, even when conversion fails.
@@ -723,11 +736,6 @@ def dec(v, hashable=False, initialized=False, instances=None, snapshot_field=Fal
             if key == "$decimal":
                 import decimal
                 return decimal.Decimal(inner)
-            if key in ("$date", "$datetime", "$time", "$timedelta"):
-                import datetime
-                if key == "$timedelta":
-                    return datetime.timedelta(*inner)
-                return getattr(datetime, key[1:]).fromisoformat(inner)
             if key == "$fraction":
                 import fractions
                 return fractions.Fraction(*map(int, inner))
@@ -736,8 +744,6 @@ def dec(v, hashable=False, initialized=False, instances=None, snapshot_field=Fal
                 return uuid.UUID(inner)
             if key == "$complex":
                 return complex(*map(child, inner))
-            if key == "$range":
-                return range(*map(int, inner))
         if key == "$tuple":
             return tuple(child(x, hashable) for x in inner)
         if key in ("$set", "$dict"):
@@ -1759,6 +1765,13 @@ for value in [a for a, _ in pairs.values()] + [datetime.time(11, 25), datetime.t
     replayed = m.dec(marker, initialized=True).reading["pair"]
     assert type(replayed[0]) is type(value) and replayed == [value, m.enc(value)], replayed
 assert m.dec({"$decimal": "9"}, initialized=True) == {"$decimal": "9"}
+aware = datetime.datetime(2020, 1, 1, tzinfo=datetime.timezone(datetime.timedelta(hours=-5)))
+for value in [aware, datetime.date(2020, 1, 1), datetime.time(11, 25), datetime.timedelta(-1, 2, 3), range(1, 9, 2)]:
+    # An argument is the value itself, and the dict that reads like it stays a dict.
+    replayed = m.dec(m.enc([value, m.enc(value)]))
+    assert type(replayed[0]) is type(value) and replayed == [value, m.enc(value)], replayed
+for other in [{"$date": "2024-02-29T12:00:00.000Z"}, {"$date": "Invalid"}, {"$datetime": 5}, {"$timedelta": ["1", 2, 3]}, {"$range": 3}]:
+    assert m.dec(other) == other
 @dataclass
 class WithDict(Meter):
     label: str

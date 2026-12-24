@@ -349,6 +349,9 @@ fn hashmap_value(ty: &str) -> Option<&str> {
 /// Markers written by the recorder for values the live PyO3 bridge cannot
 /// reconstruct. In raw inputs these keys still describe an ordinary dict.
 fn python_output_marker(fields: &serde_json::Map<String, Value>) -> bool {
+    if python_clock_or_range(fields) {
+        return false;
+    }
     match fields.len() {
         1 => fields.keys().any(|key| {
             matches!(
@@ -368,6 +371,28 @@ fn python_output_marker(fields: &serde_json::Map<String, Value>) -> bool {
             )
         }),
         2 => fields.contains_key("$repr") && fields.contains_key("text"),
+        _ => false,
+    }
+}
+
+/// Whether `dec()` reads this marker as a date, time, duration or range, which the live binding
+/// passes on as the same marker.
+fn python_clock_or_range(fields: &serde_json::Map<String, Value>) -> bool {
+    let day = |text: &str| {
+        text.len() >= 10
+            && text.bytes().take(10).enumerate().all(|(i, b)| match i {
+                4 | 7 => b == b'-',
+                _ => b.is_ascii_digit(),
+            })
+    };
+    let Some((key, inner)) = fields.iter().next().filter(|_| fields.len() == 1) else {
+        return false;
+    };
+    match (key.as_str(), inner) {
+        ("$date", Value::String(text)) => text.len() == 10 && day(text),
+        ("$datetime", Value::String(text)) => day(text),
+        ("$time", Value::String(text)) => text.contains(':'),
+        ("$timedelta" | "$range", Value::Array(parts)) => parts.len() == 3,
         _ => false,
     }
 }
@@ -5087,7 +5112,7 @@ fn main() {{\n\
         }
         for marker in [
             decimal,
-            json!({"$date":"2026-01-01"}),
+            json!({"$uuid":"00000000-0000-0000-0000-000000000000"}),
             json!({"$complex":[1,2]}),
             json!({"$repr":"object"}),
             json!({"$repr":"Token","text":"Token(1)"}),
@@ -5104,9 +5129,31 @@ fn main() {{\n\
             )));
         }
         assert!(python_snapshot_supported(&json!([
+            row(json!({"$date":"2026-01-01"})), row(json!({"$range":["0","3","1"]})),
             {"$bytes":[0,255]}, {"$path":"data"}, {"$tuple":[{"$float":"2.0"}]},
             {"$decimal":"ordinary field","other":true}
         ])));
+    }
+
+    #[test]
+    fn python_dates_and_ranges_reach_the_port_as_their_markers() {
+        for marker in [
+            json!({"$datetime":"2026-01-01T00:00:00"}),
+            json!({"$date":"2026-01-01"}),
+            json!({"$time":"11:25:00"}),
+            json!({"$timedelta":[-1,2,3]}),
+            json!({"$range":["0","3","1"]}),
+        ] {
+            // The value, then a dict that reads like it.
+            let args = json!([marker, {"$object": marker}]);
+            let (_, key) =
+                rust_expr_with(&args, "Value", Escapes::PythonDirect, &mut false).unwrap();
+            assert_eq!(key, format!("J:{args}"));
+        }
+        // What does not read as a date is a dict in the live call.
+        let other = json!({"$date":"2024-02-29T12:00:00.000Z"});
+        let (_, key) = rust_expr_with(&other, "Value", Escapes::PythonDirect, &mut false).unwrap();
+        assert_eq!(key, format!("J:{}", json!({"$object": other})));
     }
 
     #[test]
