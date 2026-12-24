@@ -1734,7 +1734,7 @@ fn recorded_values(crate_dir: &Path) -> Option<Recorded> {
         for (key, value) in &case {
             if !matches!(
                 key.as_str(),
-                "fn" | "class" | "module" | "error" | "error_type"
+                "fn" | "class" | "module" | "error" | "error_type" | "from"
             ) {
                 recorded.add(value);
             }
@@ -7829,6 +7829,35 @@ mod tests {
             escaped_data.detail,
             "no recorded values written into the port"
         );
+    }
+
+    #[test]
+    fn provenance_line_numbers_are_not_recorded_values() {
+        let dir = crate::app::temp_dir("gate-literals-from").unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("lib.ts"), "export const f = (n: string) => n\n").unwrap();
+        std::fs::write(
+            dir.join(CASES),
+            "{\"fn\":\"f\",\"args\":[\"a\"],\"ok\":\"a\",\"from\":{\"source\":\"inputs\",\"line\":11264}}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("src/port.rs"),
+            "pub fn f(n: &str) -> String { let _x = 11264; n.to_string() }\n",
+        )
+        .unwrap();
+        let manifest: crate::bridge::Manifest = serde_json::from_value(serde_json::json!({
+            "schema": crate::bridge::SCHEMA,
+            "root": dir,
+            "unit": "lib.ts",
+            "crate_name": "demo",
+            "kind": "napi",
+            "exports": [],
+        }))
+        .unwrap();
+        let check = super::literals_check(&dir, &manifest).unwrap();
+        assert!(check.passed, "{check:?}");
+        assert_eq!(check.detail, "no recorded values written into the port");
     }
 
     #[test]
