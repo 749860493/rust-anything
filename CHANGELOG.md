@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Python: `record`, `fuzz` and `held-out` build instances of a dataclass imported from another package of the project (`from ..core.models import Manifest`, `from app.core.models import Manifest`), or through a package that re-exports it. Only the file's own folder was searched, so the function was given plain dicts and every case ended in `AttributeError` (#2936).
+
 ## 6.4.0 (2026-12-23)
 
 - **Security:** a repository you did not write could make rust-anything delete or change folders outside the project, crash it, or put code into the files it generates. Update before you run it on someone else's repository. Reported by Aarish Bhesania (@bhesaniaaarish), except where noted.

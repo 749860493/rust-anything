@@ -346,7 +346,7 @@ pub struct RecordOptions<'a> {
 #[derive(Default)]
 pub(crate) struct PythonTypeFile {
     types: Vec<LocalType>,
-    // Local spelling -> (sibling source, runtime module, original class).
+    // Local spelling -> (source file, runtime module, original class).
     imports: BTreeMap<String, (PathBuf, String, String)>,
 }
 
@@ -384,10 +384,37 @@ fn qualified_dataclass(ty: &LocalType, module: &str) -> LocalType {
     instance
 }
 
-/// Resolve explicit module-level imports against the sibling files already
-/// considered for discovery. A local function import or a string containing
-/// an import must not change the module's annotations.
+/// The file of the project a module name in `path` stands for, when it is not one of the sibling
+/// files: `..core.models`, `app.core.models`, or a package's `__init__.py`.
+fn python_module_file(root: &Path, path: &Path, module: &str) -> Option<PathBuf> {
+    let name = module.trim_start_matches('.');
+    let dots = module.len() - name.len();
+    let within = |base: &Path| {
+        let mut target = base.to_path_buf();
+        target.extend(name.split('.').filter(|part| !part.is_empty()));
+        let file = (!name.is_empty()).then(|| target.with_extension("py"));
+        [Some(target.join("__init__.py")), file]
+            .into_iter()
+            .flatten()
+            .find(|f| f.is_file())
+    };
+    if dots > 0 {
+        let base = path.ancestors().nth(dots)?;
+        return base.starts_with(root).then(|| within(base)).flatten();
+    }
+    // Absolute names start where the driver imports from: above the file's own package.
+    path.ancestors()
+        .skip(1)
+        .take_while(|dir| dir.starts_with(root))
+        .skip_while(|dir| dir.join("__init__.py").is_file())
+        .find_map(within)
+}
+
+/// Resolve explicit module-level imports against the project's files. A local
+/// function import or a string containing an import must not change the
+/// module's annotations.
 fn python_dataclass_imports(
+    root: &Path,
     path: &Path,
     source: &str,
 ) -> BTreeMap<String, (PathBuf, String, String)> {
@@ -410,6 +437,7 @@ fn python_dataclass_imports(
         let module = text(module, source);
         let sibling = match module.rsplit_once('.') {
             None => module,
+            // `from . import Limits` reads the package's `__init__.py`.
             Some(("", name)) => name,
             // An absolute package import must point at this same directory.
             Some((package, name))
@@ -420,12 +448,16 @@ fn python_dataclass_imports(
             {
                 name
             }
-            _ => continue,
+            _ => "",
         };
-        if sibling.is_empty() {
+        let beside = path.with_file_name(format!("{sibling}.py"));
+        let sibling = if !sibling.is_empty() && beside.is_file() {
+            beside
+        } else if let Some(elsewhere) = python_module_file(root, path, module) {
+            elsewhere
+        } else {
             continue;
-        }
-        let sibling = path.with_file_name(format!("{sibling}.py"));
+        };
         // Keep an absolute import exactly as written, even inside a package.
         let runtime = if module.starts_with('.') {
             python_runtime_module(&sibling)
@@ -449,8 +481,12 @@ fn python_dataclass_imports(
     imports
 }
 
-/// The dataclasses a Python file can take: its own and its package's, so a type imported from
-/// a sibling module (`from .models import Limits`) is found too.
+/// How many re-exports an imported name is followed through.
+const MAX_PYTHON_REEXPORTS: usize = 8;
+
+/// The dataclasses a Python file can take: its own, its package's, and the ones it imports from
+/// another module of the project (`from ..core.models import Limits`), directly or through a
+/// package that re-exports them.
 pub(crate) fn python_types_cached(
     root: &Path,
     file: &str,
@@ -633,19 +669,21 @@ pub(crate) fn python_types_cached(
     }
     // Cache the declarations and bindings separately. A file first encountered
     // as a sibling may itself be a later export's primary file.
-    for (index, path) in files.iter().enumerate() {
+    let load = |path: &PathBuf, cache: &mut BTreeMap<PathBuf, PythonTypeFile>| -> Result<()> {
         if cache.contains_key(path) {
-            continue;
+            return Ok(());
         }
         let bytes = match std::fs::read(path) {
             Ok(bytes) => bytes,
-            Err(e) if index > 0 || e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) if path != &files[0] || e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(());
+            }
             Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
         };
         let parsed = match source(&bytes) {
             Some(text) => PythonTypeFile {
                 types: crate::lang::python::dataclass_types(&text),
-                imports: python_dataclass_imports(path, &text),
+                imports: python_dataclass_imports(root, path, &text),
             },
             None => {
                 eprintln!(
@@ -657,6 +695,36 @@ pub(crate) fn python_types_cached(
             }
         };
         cache.insert(path.clone(), parsed);
+        Ok(())
+    };
+    for path in &files {
+        load(path, cache)?;
+    }
+
+    // An alias changes the hint. Preserve the declaring module as well as the
+    // original class name when constructing inputs.
+    let mut imported = Vec::new();
+    let mut elsewhere = BTreeMap::new();
+    let bindings = cache.get(&files[0]).map(|primary| primary.imports.clone());
+    for (local, mut binding) in bindings.into_iter().flatten() {
+        for _ in 0..=MAX_PYTHON_REEXPORTS {
+            let (path, runtime, original) = &binding;
+            load(path, cache)?;
+            let Some(module) = cache.get(path) else { break };
+            if let Some(ty) = module.types.iter().find(|ty| &ty.name == original) {
+                let mut ty = qualified_dataclass(ty, runtime);
+                ty.name = local;
+                imported.push(ty);
+                if !files.contains(path) {
+                    elsewhere.insert(path.clone(), runtime.clone());
+                }
+                break;
+            }
+            let Some(next) = module.imports.get(original) else {
+                break;
+            };
+            binding = next.clone();
+        }
     }
 
     // shape::resolve uses the first matching name. Prefer local declarations,
@@ -672,21 +740,22 @@ pub(crate) fn python_types_cached(
                     .map(|ty| qualified_dataclass(ty, &module)),
             );
         }
-        for (local, (path, runtime, original)) in &primary.imports {
-            if let Some(module) = cache.get(path)
-                && let Some(ty) = module.types.iter().find(|ty| &ty.name == original)
-            {
-                // An alias changes the hint. Preserve the declaring module as
-                // well as the original class name when constructing inputs.
-                let mut imported = qualified_dataclass(ty, runtime);
-                imported.name.clone_from(local);
-                types.push(imported);
-            }
-        }
     }
+    types.extend(imported);
     for path in &files[1..] {
         if let Some(module) = cache.get(path) {
             types.extend_from_slice(&module.types);
+        }
+    }
+    // The fields of an imported dataclass can name the others of its file.
+    for (path, runtime) in &elsewhere {
+        if let Some(module) = cache.get(path) {
+            types.extend(
+                module
+                    .types
+                    .iter()
+                    .map(|ty| qualified_dataclass(ty, runtime)),
+            );
         }
     }
     Ok(types)
@@ -9069,6 +9138,64 @@ def unrelated():
             assert!(arg["attrs"]["low"].is_i64(), "{arg}");
             assert!(arg["attrs"].get("label").is_none());
         }
+    }
+
+    #[test]
+    fn python_types_follow_imports_into_other_packages() {
+        let dir = Scratch(crate::app::temp_dir("python-types-packages").unwrap());
+        let write = |file: &str, text: &str| {
+            let path = dir.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        for package in ["app", "app/sub", "app/loop"] {
+            write(&format!("src/{package}/__init__.py"), "");
+        }
+        write(
+            "src/app/core/__init__.py",
+            "from .models import Limits as Public\n",
+        );
+        write(
+            "src/app/core/models.py",
+            "@dataclass\nclass Range:\n    low: int\n\
+             @dataclass\nclass Limits:\n    range: Range\n",
+        );
+        // Two packages that import a name from each other end the search.
+        write("src/app/loop/a.py", "from .b import Lost\n");
+        write("src/app/loop/b.py", "from .a import Lost\n");
+        // The same class name beside the file must not win over the import.
+        write(
+            "src/app/sub/other.py",
+            "@dataclass\nclass Limits:\n    label: str\n",
+        );
+        write(
+            "src/app/sub/phases.py",
+            "from ..core.models import Limits\n\
+             from app.core.models import Limits as Absolute\n\
+             from app.core import Public\n\
+             from ..loop.a import Lost\n\
+             from ....outside import Nothing\n",
+        );
+        let types = python_types(dir.path(), "src/app/sub/phases.py");
+        for hint in ["Limits", "Absolute", "Public"] {
+            let arg = shaped(&shape::parse(hint), &types, &mut Rng::new(7), 0);
+            assert_eq!(arg["$object"]["name"], "Limits", "{hint}: {arg}");
+            assert_eq!(
+                arg["$object"]["$module"], "app.core.models",
+                "{hint}: {arg}"
+            );
+            let range = &arg["attrs"]["range"];
+            assert_eq!(range["$object"]["name"], "Range", "{hint}: {arg}");
+            assert_eq!(
+                range["$object"]["$module"], "app.core.models",
+                "{hint}: {arg}"
+            );
+        }
+        assert!(
+            types
+                .iter()
+                .all(|t| t.name != "Lost" && t.name != "Nothing")
+        );
     }
 
     #[test]
