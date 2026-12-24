@@ -346,36 +346,61 @@ fn file_exists_as_executable(path: &Path) -> bool {
 
 /// `Command::new` for a program the user named. On Windows, `npm`, `npx`, `tsc` and other tools
 /// installed by a package manager are `.cmd` files, which `Command` only starts when the name has
-/// its extension. A name with no `.exe` on `PATH` runs its `.cmd` or `.bat` instead.
+/// its extension. A name `Command` would find no `.exe` for runs its `.cmd` or `.bat` instead.
 pub(crate) fn command(program: impl AsRef<OsStr>) -> Command {
+    command_with_path(program, None)
+}
+
+/// [`command`] for a child that is given its own `PATH`, which `Command` searches first.
+pub(crate) fn command_with_path(program: impl AsRef<OsStr>, child_path: Option<&OsStr>) -> Command {
     let program = program.as_ref();
     #[cfg(windows)]
-    if let Some(script) = std::env::var_os("PATH").and_then(|paths| batch_on_path(program, &paths))
-    {
+    if let Some(script) = batch_script(program, child_path) {
         return Command::new(script);
     }
+    #[cfg(not(windows))]
+    let _ = child_path;
     Command::new(program)
 }
 
-/// The `.cmd` or `.bat` that `program`, a bare name with no `.exe` on `paths`, stands for.
+/// The `.cmd` or `.bat` that `program`, a bare name `Command` would find no `.exe` for, stands for.
 #[cfg(windows)]
-fn batch_on_path(program: &OsStr, paths: &OsStr) -> Option<PathBuf> {
+fn batch_script(program: &OsStr, child_path: Option<&OsStr>) -> Option<PathBuf> {
     let name = Path::new(program);
-    let mut exe = program.to_os_string();
-    exe.push(".exe");
-    // Not `find_on_path(program, ..)`: npm puts a shell script named `npx` beside `npx.cmd`.
-    if name.components().count() != 1
-        || name.extension().is_some()
-        || find_on_path(&exe, paths, None).is_some()
-    {
+    // `file_name` drops a trailing separator, so `tool\` is a path here, not a bare name.
+    if name.file_name() != Some(program) || name.extension().is_some() {
         return None;
     }
-    std::env::split_paths(paths).find_map(|dir| {
+    let parent_path = std::env::var_os("PATH");
+    let paths = || {
+        child_path
+            .into_iter()
+            .chain(parent_path.as_deref())
+            .flat_map(std::env::split_paths)
+            .filter(|dir| !dir.as_os_str().is_empty())
+    };
+    // `Command` also looks beside this program and in the system directories.
+    let system = std::env::var_os("SystemRoot").map(PathBuf::from);
+    let native = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+        .into_iter()
+        .chain(system.iter().map(|root| root.join("System32")))
+        .chain(system.clone());
+    let mut exe = program.to_os_string();
+    exe.push(".exe");
+    // Only the `.exe` counts: npm puts a shell script named `npx` beside `npx.cmd`.
+    if paths().chain(native).any(|dir| dir.join(&exe).is_file()) {
+        return None;
+    }
+    let script = paths().find_map(|dir| {
         ["cmd", "bat"]
             .iter()
             .map(|ext| dir.join(name).with_extension(ext))
             .find(|script| script.is_file())
-    })
+    })?;
+    // A relative `PATH` entry must not be looked up again from the child's directory.
+    std::path::absolute(script).ok()
 }
 
 /// Whether `cmd`'s executable exists at its explicit path or on `cmd`'s effective `PATH`.
