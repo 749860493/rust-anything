@@ -157,10 +157,14 @@ fn all_package_references(text: &str) -> Vec<(String, bool)> {
 /// Build-only tooling packages (`BUILD_ONLY`) and references with `PrivateAssets="all"` (as an
 /// attribute or child element) are excluded.
 pub fn package_references(text: &str) -> Vec<String> {
-    all_package_references(text)
-        .into_iter()
-        .filter_map(|(name, build_only)| (!build_only).then_some(name))
-        .collect()
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for (name, build_only) in all_package_references(text) {
+        if !build_only && seen.insert(name.to_ascii_lowercase()) {
+            out.push(name);
+        }
+    }
+    out
 }
 
 pub(crate) fn open_tag_end(text: &str) -> Option<usize> {
@@ -277,7 +281,12 @@ pub fn discover(root: &Path) -> Result<Workspace> {
             files.push(rel);
         }
     }
-    if packages.is_empty() {
+    let has_unowned_file = files.iter().any(|path| {
+        !packages
+            .iter()
+            .any(|p| p.dir.is_empty() || path.starts_with(&format!("{}/", p.dir)))
+    });
+    if packages.is_empty() || (!packages.iter().any(|p| p.dir.is_empty()) && has_unowned_file) {
         packages.push(Package {
             name: root
                 .file_name()
@@ -4455,5 +4464,49 @@ class C { bool F(string s) => Regex.IsMatch(s, @"(?<=\"")x"""); }"#;
             let f = &exports("M.cs", src)[0];
             assert_eq!(f.blocker.as_deref(), Some(expected), "{src}");
         }
+    }
+
+    #[test]
+    fn discover_synthesizes_root_package_and_deduplicates_package_references() {
+        let root = crate::app::temp_dir("csharp-root-and-dedup").unwrap();
+        std::fs::create_dir_all(root.join("Sub")).unwrap();
+        std::fs::write(
+            root.join("Sub/Sub.csproj"),
+            r#"<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <PackageReference Include="Serilog" Version="4.0.0" />
+    <PackageReference Include="Dapper" Version="2.1.0" />
+    <PackageReference Include="serilog" Version="4.1.0" />
+  </ItemGroup>
+</Project>
+"#,
+        )
+        .unwrap();
+        std::fs::write(root.join("Sub/Lib.cs"), "public static class Lib {}\n").unwrap();
+        std::fs::write(root.join("Program.cs"), "public static class Program {}\n").unwrap();
+
+        let ws = discover(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert_eq!(ws.packages.len(), 2);
+        let root_idx = ws.packages.iter().position(|p| p.dir.is_empty()).unwrap();
+        let sub_idx = ws.packages.iter().position(|p| p.dir == "Sub").unwrap();
+        assert_eq!(ws.packages[sub_idx].deps, vec!["Serilog", "Dapper"]);
+        assert_eq!(
+            ws.files
+                .iter()
+                .find(|f| f.path == "Program.cs")
+                .unwrap()
+                .package,
+            root_idx
+        );
+        assert_eq!(
+            ws.files
+                .iter()
+                .find(|f| f.path == "Sub/Lib.cs")
+                .unwrap()
+                .package,
+            sub_idx
+        );
     }
 }
