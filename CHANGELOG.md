@@ -7,6 +7,7 @@
 - Windows: `app record`, `app replay`, `record --from-tests`, `fuzz --generator` and `profile` (also inside `go`) start a `.cmd` or `.bat` tool named without its extension, such as `npm`, `npx`, `tsc` or `gradle`. `record <crate> --from-tests -- npx jest` used to stop with "program not found".
 - C#: `analyze`, `bridge` and the other commands that read a project's exports no longer copy the list of all its type names for every file, so their time no longer grows with files times types on large projects. The output is unchanged.
 - C#, Java and Kotlin: the array a library copy writes to is the one marked as changed. `Array.Copy(src, dst, n)` marked `src`, so the generated port took the source by `&mut` and not the destination; `System.arraycopy`, `Array.ConstrainedCopy` and `Buffer.BlockCopy` marked nothing.
+- PHP: `$_SERVER[HOST]` or `$GLOBALS[rate]` written without braces in a double-quoted string or a heredoc counts as the read it is, so `bridge` keeps the function in PHP. Before, only `{$_SERVER['HOST']}` did. The text of an array key or a comment inside `{$...}` no longer counts as code: `{$a['getenv(']}` kept its function in PHP.
 
 ## 6.4.0 (2026-12-23)
 
