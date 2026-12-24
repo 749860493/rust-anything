@@ -47,17 +47,20 @@ fn is_alias(range: &str) -> bool {
         return false;
     }
     let lower = range.to_ascii_lowercase();
-    lower.strip_prefix("lts/").is_some_and(|name| {
-        name == "*"
-            || (!name.is_empty()
-                && name
+    lower
+        .strip_prefix("lts")
+        .and_then(|rest| rest.strip_prefix(['/', '-']))
+        .is_some_and(|name| {
+            name == "*"
+                || (name
                     .bytes()
                     .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-                && name.bytes().any(|byte| byte.is_ascii_alphabetic()))
-    }) || matches!(
-        lower.as_str(),
-        "node" | "stable" | "latest" | "current" | "system" | "iojs"
-    )
+                    && name.bytes().any(|byte| byte.is_ascii_alphanumeric()))
+        })
+        || matches!(
+            lower.as_str(),
+            "lts" | "node" | "stable" | "latest" | "current" | "system" | "iojs"
+        )
 }
 
 pub fn mismatches(root: &Path, running: &str) -> Vec<String> {
@@ -276,10 +279,17 @@ mod tests {
 
     #[test]
     fn malformed_lts_aliases_are_reported_instead_of_skipped() {
-        for alias in ["ltsgarbage", "lts-invalid", "lts/", "lts/-"] {
+        for alias in ["ltsgarbage", "lts_invalid", "lts/", "lts/-"] {
             assert!(!is_alias(alias), "{alias} must not be treated as an alias");
         }
-        for alias in ["lts/*", "lts/argon", "LTS/IRON"] {
+        for alias in [
+            "lts",
+            "lts/*",
+            "lts/argon",
+            "lts-iron",
+            "lts/-1",
+            "LTS/IRON",
+        ] {
             assert!(is_alias(alias), "{alias} must remain a valid alias");
         }
         assert!(!is_alias("lts/* || 22.1.0"));
