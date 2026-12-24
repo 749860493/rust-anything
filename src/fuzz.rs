@@ -1777,7 +1777,7 @@ pub(crate) fn from_generator(
     let work = record_opts.crate_dir.join(WORK_DIR);
     let (out_path, err_path) = (work.join("generator-out"), work.join("generator-err"));
     let _leftovers = Leftovers(vec![out_path.clone(), err_path.clone()]);
-    let mut cmd = std::process::Command::new(program);
+    let mut cmd = crate::process::command(program);
     cmd.args(args)
         .env("RUST_ANYTHING_SEED", seed.to_string())
         .env("RUST_ANYTHING_CASES", cases.to_string())

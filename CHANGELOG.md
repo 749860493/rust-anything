@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Windows: `app record`, `app replay`, `record --from-tests`, `fuzz --generator` and `profile` (also inside `go`) start a `.cmd` or `.bat` tool named without its extension, such as `npm`, `npx`, `tsc` or `gradle`. `record <crate> --from-tests -- npx jest` used to stop with "program not found".
+
 ## 6.4.0 (2026-12-23)
 
 - **Security:** a repository you did not write could make rust-anything delete or change folders outside the project, crash it, or put code into the files it generates. Update before you run it on someone else's repository. Reported by Aarish Bhesania (@bhesaniaaarish), except where noted.
