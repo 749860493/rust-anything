@@ -144,11 +144,7 @@ pub(crate) fn satisfies_tool_versions(version: &str, spec: &str) -> Option<bool>
     all_readable.then_some(false)
 }
 
-fn alternative_holds(
-    v: [u64; 3],
-    runtime_prerelease: Option<&str>,
-    text: &str,
-) -> Option<bool> {
+fn alternative_holds(v: [u64; 3], runtime_prerelease: Option<&str>, text: &str) -> Option<bool> {
     static SPACED: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let spaced = SPACED.get_or_init(|| regex::Regex::new(r"([<>=~^])\s+").unwrap());
     let text = spaced.replace_all(text, "$1");
@@ -240,11 +236,7 @@ fn has_prerelease(text: &str) -> bool {
     text.split('+').next().unwrap_or_default().contains('-')
 }
 
-fn comparator_holds(
-    v: [u64; 3],
-    runtime_prerelease: Option<&str>,
-    token: &str,
-) -> Option<bool> {
+fn comparator_holds(v: [u64; 3], runtime_prerelease: Option<&str>, token: &str) -> Option<bool> {
     let split = token
         .find(|c: char| !matches!(c, '<' | '>' | '=' | '^' | '~'))
         .unwrap_or(token.len());
