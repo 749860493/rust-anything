@@ -2175,7 +2175,8 @@ fn jvm_mutation_target(lang: Lang, args: &str) -> Option<&str> {
         if matches!(lang, Lang::Java | Lang::Csharp)
             && !arg.starts_with('(')
             && let Some((ty, value)) = arg.split_once(')')
-            && ty.trim_end().ends_with(']')
+            && (ty.trim_end().ends_with(']')
+                || lang == Lang::Csharp && matches!(ty.trim_end(), "Array" | "System.Array"))
             && ty
                 .chars()
                 .all(|c| is_ident(c) || c.is_whitespace() || matches!(c, '.' | '[' | ']'))
@@ -2748,7 +2749,7 @@ fn type_args_end(lang: Lang, args: &str, at: usize) -> usize {
     let name = before.trim_end_matches(|c| is_ident(c) || c == '.');
     let named =
         before.ends_with(is_ident) && (lang != Lang::Java || name.trim_end().ends_with("new"));
-    if !explicit && !named {
+    if !explicit && !named || args[at..].starts_with("<<") {
         return at;
     }
     let mut open: Vec<(char, usize)> = Vec::new();
@@ -4262,6 +4263,7 @@ mod tests {
             ),
             (Lang::Csharp, "Array.Copy(from, i<j?0:1, to, k>(2)?0:1, 2);"),
             (Lang::Csharp, "Array.Copy(from, i<<2, to, j>>(1), 2);"),
+            (Lang::Csharp, "Array.Copy(from, i<<k, to, j>>(k), 2);"),
             (Lang::Csharp, "Array.Copy(from, at[a<b], to, at[c>(d)], 1);"),
             (Lang::Csharp, "Array.Copy(from, a<(b), to, c>(d), 2);"),
             (Lang::Csharp, "Array.Copy(from, a<b[0], to, c>(d), 2);"),
@@ -4289,6 +4291,11 @@ mod tests {
             ),
             (Lang::Csharp, "Array.Copy(from, 0, (int[]) to, 0, 2);"),
             (Lang::Csharp, "Array.Copy(from, 0, (to!), 0, 2);"),
+            (Lang::Csharp, "Array.Copy(from, 0, (Array)to, 0, 2);"),
+            (
+                Lang::Csharp,
+                "Array.Copy(from, 0, destinationArray: (System.Array) to, destinationIndex: 0, length: 2);",
+            ),
             (
                 Lang::Csharp,
                 "Array.Copy(from, 0, destinationArray: to, destinationIndex: 1, length: 2);",
@@ -4319,6 +4326,10 @@ mod tests {
             (
                 Lang::Csharp,
                 "Array.Copy(from, 0, (int[]) to.Clone(), 0, 2);",
+            ),
+            (
+                Lang::Csharp,
+                "Array.Copy(from, 0, (Array) to.Clone(), 0, 2);",
             ),
             (Lang::Java, "System.arraycopy(from, 0, to.clone(), 0, n);"),
             (Lang::Java, "com.acme.System.arraycopy(from, 0, to, 0, n);"),
