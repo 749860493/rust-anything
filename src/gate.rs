@@ -5775,8 +5775,6 @@ fn app_include_root(dir: &Path) -> Option<PathBuf> {
 /// does not ship in the library. Keep this walk separate from gate exemptions
 /// and the static check's smaller path-dependency limit.
 pub(crate) fn evidence_sources(dir: &Path) -> Result<Vec<PathBuf>> {
-    // A port translated by hand may include files from the repository around `rust/`.
-    let app_root = app_include_root(dir);
     let mut seen = BTreeSet::new();
     let mut remaining = MAX_LITERAL_INCLUDES;
     let mut pending = vec![dir.to_owned()];
@@ -5804,13 +5802,10 @@ pub(crate) fn evidence_sources(dir: &Path) -> Result<Vec<PathBuf>> {
         if dir != root && dir.starts_with(&root) {
             sources.retain(|f| !f.starts_with(dir));
         }
-        collect_includes_within(
-            &root,
-            app_root.as_deref().unwrap_or(root.as_path()),
-            sources,
-            &mut files,
-            &mut remaining,
-        )?;
+        // Only the hand-ported app crate may reach around itself into its repository; a path
+        // dependency keeps its own crate as the include boundary.
+        let allowed = app_include_root(&root).unwrap_or_else(|| root.clone());
+        collect_includes_within(&root, &allowed, sources, &mut files, &mut remaining)?;
     }
     Ok(files)
 }
@@ -6857,7 +6852,10 @@ mod tests {
     fn a_hand_ported_app_may_include_files_from_its_repository() {
         use std::fs;
         let scratch = crate::harness::Scratch(crate::app::temp_dir("app-includes").unwrap());
-        let repo = scratch.path().canonicalize().unwrap();
+        let base = scratch.path().canonicalize().unwrap();
+        let repo = base.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        let repo = repo.canonicalize().unwrap();
         let krate = repo.join("rust");
         fs::create_dir_all(krate.join("src")).unwrap();
         fs::create_dir_all(krate.join("app-cases")).unwrap();
@@ -6897,7 +6895,7 @@ mod tests {
             r#"const E: &str = include_str!("../../../outside.txt");"#,
         )
         .unwrap();
-        fs::write(repo.parent().unwrap().join("outside.txt"), "x").unwrap();
+        fs::write(base.join("outside.txt"), "x").unwrap();
         let error = id().unwrap_err();
         assert!(error.to_string().contains("outside the crate"), "{error}");
         fs::remove_file(krate.join("src/escape.rs")).unwrap();
