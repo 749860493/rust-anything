@@ -5,13 +5,13 @@ description: "Port a function, CLI or HTTP server to Rust and replay recorded ca
 
 # Rustify
 
-[![Rustify for Apple Silicon](/brand/rustify-mac.svg){width=197 height=28}](https://github.com/erkamyaman/rustify/releases/tag/v0.4.0)
+[![Rustify for Apple Silicon](/brand/rustify-mac.svg){width=197 height=28}](https://github.com/erkamyaman/rustify/releases/tag/v0.4.1)
 
 Rustify brings Rust Anything to the Mac desktop. Choose a Git project and a command. You can prepare a task for review or let your coding tool write Rust in a copy of the project.
 
 ## Whole app migration
 
-[Rustify 0.4.0](https://github.com/erkamyaman/rustify/releases/tag/v0.4.0) includes whole CLI and HTTP server migration alongside Function mode.
+[Rustify 0.4.1](https://github.com/erkamyaman/rustify/releases/tag/v0.4.1) includes whole CLI and HTTP server migration alongside Function mode.
 
 ![Rustify showing 11 matching CLI cases and remaining coverage gaps](/brand/rustify-cli-light.png){width=1180 height=806}
 
@@ -85,11 +85,11 @@ Rustify is available for **macOS on Apple Silicon**. Windows and Linux versions 
 
 ## Install on Mac
 
-[Download Rustify 0.4.0 for Apple Silicon](https://github.com/erkamyaman/rustify/releases/download/v0.4.0/Rustify-0.4.0-macOS-arm64.zip). Compare the zip with [SHA256SUMS](https://github.com/erkamyaman/rustify/releases/download/v0.4.0/SHA256SUMS), unzip it and move Rustify.app into Applications.
+[Download Rustify 0.4.1 for Apple Silicon](https://github.com/erkamyaman/rustify/releases/download/v0.4.1/Rustify-0.4.1-macOS-arm64.zip). Compare the zip with [SHA256SUMS](https://github.com/erkamyaman/rustify/releases/download/v0.4.1/SHA256SUMS), unzip it and move Rustify.app into Applications.
 
-**Rustify 0.4.0 is ad hoc signed.** It has no Apple Developer ID signature or notarization. macOS may block it. If you need a notarized build, wait for a future release.
+**Rustify 0.4.1 is ad hoc signed.** It has no Apple Developer ID signature or notarization. macOS may block it. If you need a notarized build, wait for a future release.
 
-The app includes Rust Anything 6.3.0 with the `worth-it` command. Install Git, Rust with Cargo, Clippy and rustfmt, and the runtime for your project. Start with Python 3 for the example below.
+The app includes Rust Anything 6.4.0 with the `worth-it` command. Install Git, Rust with Cargo, Clippy and rustfmt, and the runtime for your project. Start with Python 3 for the example below.
 
 ## Try a function
 
@@ -110,7 +110,7 @@ git commit -m "Add score workload"
 
 ### Replay a TypeScript function from the CLI
 
-Use [Rust Anything 6.1.0](https://github.com/erkamyaman/rust-anything/releases/tag/v6.1.0), Node.js 24 with npm, and Rust 1.97 or newer with Cargo and the platform C build tools. No desktop app, model account or coding agent is needed. The first run may download build dependencies.
+Use [Rust Anything 6.4.0](https://github.com/erkamyaman/rust-anything/releases/tag/v6.4.0), Node.js 24 with npm, and Rust 1.97 or newer with Cargo and the platform C build tools. No desktop app, model account or coding agent is needed. The first run may download build dependencies.
 
 From a fresh Rustify clone, build the bridge for the [TypeScript example](https://github.com/erkamyaman/rustify/blob/main/examples/typescript/score.ts) and record only its three [explicit inputs](https://github.com/erkamyaman/rustify/blob/main/examples/typescript/cases.jsonl):
 
