@@ -1054,16 +1054,16 @@ fn declared_type_names(root: Node<'_>, source: &str) -> std::collections::HashSe
     names
 }
 
-fn known_project_type_names() -> std::collections::HashSet<String> {
-    let mut names = PROJECT_TYPE_NAMES.with(|declared| declared.borrow().clone());
-    SHAPES.with(|shapes| names.extend(shapes.borrow().keys().cloned()));
-    names
+/// Looks in the sets [`use_shapes`] filled, without copying them: this runs for every file.
+fn is_known_project_type(name: &str) -> bool {
+    PROJECT_TYPE_NAMES.with_borrow(|names| names.contains(name))
+        || SHAPES.with_borrow(|shapes| shapes.contains_key(name))
 }
 
 fn unambiguous_aliases(
     aliases: Vec<super::TypeAlias>,
-    declared: &std::collections::HashSet<String>,
-    project_type_names: &std::collections::HashSet<String>,
+    declared: impl Fn(&str) -> bool,
+    is_project_type: impl Fn(&str) -> bool,
 ) -> Vec<super::TypeAlias> {
     let mut counts = std::collections::HashMap::new();
     for alias in &aliases {
@@ -1072,8 +1072,8 @@ fn unambiguous_aliases(
     aliases
         .into_iter()
         .filter(|alias| {
-            !declared.contains(&alias.name)
-                && first_name_in_type(&alias.target, project_type_names).is_none()
+            !declared(&alias.name)
+                && first_name_in_type(&alias.target, &is_project_type).is_none()
                 && counts[&alias.name] == 1
         })
         .collect()
@@ -1994,10 +1994,7 @@ fn simple_name_in_type<'a>(
 /// names a project-declared type. Alias targets are bound in the project's C# namespace context;
 /// conservatively leaving any such target on the old path avoids mapping a project type as a
 /// framework type with the same short name.
-fn first_name_in_type<'a>(
-    t: &str,
-    names: &'a std::collections::HashSet<String>,
-) -> Option<&'a str> {
+fn first_name_in_type(t: &str, is_named: impl Fn(&str) -> bool) -> Option<&str> {
     let mut chars = t.char_indices().peekable();
     while let Some((start, ch)) = chars.next() {
         if !(ch.is_alphabetic() || ch == '_') {
@@ -2011,8 +2008,8 @@ fn first_name_in_type<'a>(
             chars.next();
             end = at + next.len_utf8();
         }
-        if let Some(name) = names.get(&t[start..end]) {
-            return Some(name);
+        if is_named(&t[start..end]) {
+            return Some(&t[start..end]);
         }
     }
     None
@@ -2273,19 +2270,26 @@ fn exports_in(
     source: &str,
     unit_alias_collisions: &std::collections::HashSet<String>,
 ) -> Vec<ExportedFn> {
-    let mut project_type_names = declared_type_names(root, source);
-    project_type_names.extend(known_project_type_names());
-    let mut declared = project_type_names.clone();
-    declared.extend(namespace_scoped_alias_names(root, source));
-    declared.extend(unit_alias_collisions.iter().cloned());
     let candidates = compilation_unit_aliases(root, source);
-    let mut project_alias_collisions: std::collections::HashSet<String> = candidates
-        .iter()
-        .filter(|alias| declared.contains(&alias.name))
-        .map(|alias| alias.name.clone())
-        .collect();
-    project_alias_collisions.extend(unit_alias_collisions.iter().cloned());
-    let aliases = unambiguous_aliases(candidates, &declared, &project_type_names);
+    let mut project_alias_collisions = unit_alias_collisions.clone();
+    // Only an alias can collide with a name, so a file without one needs neither tree walk.
+    let aliases = if candidates.is_empty() {
+        candidates
+    } else {
+        let file_types = declared_type_names(root, source);
+        let scoped = namespace_scoped_alias_names(root, source);
+        let is_project_type = |name: &str| file_types.contains(name) || is_known_project_type(name);
+        let declared = |name: &str| {
+            is_project_type(name) || scoped.contains(name) || unit_alias_collisions.contains(name)
+        };
+        project_alias_collisions.extend(
+            candidates
+                .iter()
+                .filter(|alias| declared(&alias.name))
+                .map(|alias| alias.name.clone()),
+        );
+        unambiguous_aliases(candidates, declared, is_project_type)
+    };
     let mut out = Vec::new();
     collect(
         root,
@@ -2709,6 +2713,22 @@ mod tests {
         assert_eq!(f.params[0].ts_type, "unknown");
         assert_eq!(f.returns, "unknown");
         assert_eq!(f.blocker.as_deref(), Some("uses the type `Rows`"));
+    }
+
+    #[test]
+    fn an_alias_target_naming_a_type_from_another_file_keeps_the_old_refusal() {
+        let src = "using Rows = System.Collections.Generic.List<Point>;\n\
+                   public static class Api { public static Rows Echo(Rows rows) => rows; }";
+        PROJECT_TYPE_NAMES.with(|names| names.borrow_mut().insert("Point".into()));
+        let f = &exports("Api.cs", src)[0];
+        assert_eq!(f.params[0].ts_type, "unknown");
+        assert_eq!(f.blocker.as_deref(), Some("uses the type `Rows`"));
+        PROJECT_TYPE_NAMES.with(|names| names.borrow_mut().clear());
+
+        SHAPES.with(|shapes| shapes.borrow_mut().insert("Point".into(), None));
+        let f = &exports("Api.cs", src)[0];
+        assert_eq!(f.blocker.as_deref(), Some("uses the type `Rows`"));
+        SHAPES.with(|shapes| shapes.borrow_mut().clear());
     }
 
     #[test]
