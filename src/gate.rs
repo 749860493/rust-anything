@@ -5690,7 +5690,8 @@ pub(crate) fn collect_includes(
 
 /// `allowed` is the widest folder an include may point into. It is `root`, except for a port
 /// translated by hand: its crate at `rust/` embeds repository files such as `protocol/` and
-/// `skill/`, so an include may reach anywhere under the repository around it, never outside.
+/// `skill/`, so it may include data files from the repository around it, but no source code
+/// of a supported language and nothing outside the repository.
 fn collect_includes_within(
     root: &Path,
     allowed: &Path,
@@ -5723,8 +5724,17 @@ fn collect_includes_within(
         for include in literal_includes(stream, remaining)? {
             let path = file.parent().unwrap_or(root).join(include.path);
             let target = lexical(&path);
+            let asset = !include.code
+                && target
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| {
+                        !crate::lang::Lang::ALL
+                            .iter()
+                            .any(|l| l.extensions().contains(&e))
+                    });
             anyhow::ensure!(
-                target.starts_with(allowed),
+                target.starts_with(root) || (asset && target.starts_with(allowed)),
                 "Rust include outside the crate"
             );
             // A missing file under cfg still contributes an absence marker.
@@ -6896,6 +6906,17 @@ mod tests {
         )
         .unwrap();
         fs::write(base.join("outside.txt"), "x").unwrap();
+        let error = id().unwrap_err();
+        assert!(error.to_string().contains("outside the crate"), "{error}");
+
+        // So is the original's own source inside the repository.
+        fs::create_dir_all(repo.join("src")).unwrap();
+        fs::write(repo.join("src/cli.js"), "module.exports = 1;").unwrap();
+        fs::write(
+            krate.join("src/escape.rs"),
+            r#"const E: &str = include_str!("../../src/cli.js");"#,
+        )
+        .unwrap();
         let error = id().unwrap_err();
         assert!(error.to_string().contains("outside the crate"), "{error}");
         fs::remove_file(krate.join("src/escape.rs")).unwrap();
