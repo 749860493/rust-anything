@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `gate` no longer fails its `clippy` check on a unit whose exports all take no arguments, in the languages whose crate has the JSON dispatcher (Go, Java, Kotlin, PHP, C#, PowerShell and Swift). The generated `src/lib.rs` had an unused `args` (#2921).
+
 ## 6.4.0 (2026-12-23)
 
 - **Security:** a repository you did not write could make rust-anything delete or change folders outside the project, crash it, or put code into the files it generates. Update before you run it on someone else's repository. Reported by Aarish Bhesania (@bhesaniaaarish), except where noted.

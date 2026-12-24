@@ -175,6 +175,12 @@ pub fn lib_rs(m: &Manifest, api: &PortApi) -> String {
             out = out_expr(f),
         );
     }
+    // With no argument to read in any arm, a plain `args` fails the gate's `clippy -D warnings`.
+    let dispatch_args = if api.functions.iter().all(|f| f.visible().is_empty()) {
+        "_args"
+    } else {
+        "args"
+    };
     let entry = if matches!(m.language, Lang::Java | Lang::Kotlin) {
         format!(
             r#"
@@ -310,7 +316,7 @@ fn out_num(x: f64) -> Value {{
     }}
 }}
 
-fn dispatch(name: &str, args: &[Value]) -> Result<Value, String> {{
+fn dispatch(name: &str, {dispatch_args}: &[Value]) -> Result<Value, String> {{
     match name {{
 {arms}        _ => Err(format!("no function `{{name}}`")),
     }}
@@ -486,6 +492,28 @@ mod tests {
 
         let f_opt_vec = port_fn(vec![], "Option<Vec<f64>>");
         assert!(out_expr(&f_opt_vec).contains("out_num"));
+    }
+
+    #[test]
+    fn dispatch_marks_its_arguments_unused_only_when_no_function_reads_one() {
+        // #2921: `args` that no arm reads fails the gate's `clippy -D warnings`.
+        let lib = |functions: Vec<PortFn>| {
+            let api = PortApi {
+                functions,
+                ..Default::default()
+            };
+            lib_rs(&manifest("unit-rs"), &api)
+        };
+        let unused = "fn dispatch(name: &str, _args: &[Value])";
+        let used = "fn dispatch(name: &str, args: &[Value])";
+        let plain = || port_fn(vec![], "i64");
+        // The text a port prints is no argument of its caller.
+        let prints = || port_fn(vec![("stdout", "&mut String")], "()");
+        assert!(lib(vec![plain()]).contains(unused));
+        assert!(lib(vec![plain(), prints()]).contains(unused));
+        assert!(lib(vec![plain(), port_fn(vec![("a", "i64")], "i64")]).contains(used));
+        let both = vec![("a", "i64"), ("stdout", "&mut String")];
+        assert!(lib(vec![port_fn(both, "()")]).contains(used));
     }
 
     #[test]

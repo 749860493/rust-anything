@@ -1,8 +1,9 @@
-//! A zero-argument Go export on the binary wire must generate a crate that passes
+//! A zero-argument Go export must generate a crate that passes
 //! `cargo clippy --all-targets -- -D warnings`.
 //!
-//! The wrapper has no argument list to decode, so binding the wire reader would leave an
-//! unused variable in the generated `src/lib.rs` and fail the lint gate.
+//! Neither its wire wrapper nor a JSON dispatcher over such exports alone has an argument to
+//! decode, so binding one would leave an unused variable in the generated `src/lib.rs` and fail
+//! the lint gate.
 
 mod common;
 
@@ -14,8 +15,7 @@ const SOURCE: &str = "package counts
 
 func Numbers() []int { return []int{1, 2} }
 
-// Add keeps the JSON dispatcher's `args` used, so the zero-argument wrapper's unused
-// bindings are the only diagnostic this crate can produce.
+// Add keeps the JSON dispatcher's `args` used, so only the wire wrapper can leave one unused.
 func Add(x int) int { return x + 1 }
 ";
 
@@ -65,20 +65,21 @@ fn tool_available(
     false
 }
 
-#[test]
-fn a_zero_argument_go_export_passes_clippy() {
+/// Bridges `source`, a one-file Go package, writes `port` into the crate and runs the gate's
+/// clippy check on it. Returns the generated `src/lib.rs`, or `None` without Go or cargo.
+fn bridge_and_lint(label: &str, source: &str, port: &str) -> Option<String> {
     if !tool_available("go", "go", &["version"], None)
         || !tool_available("cargo", "cargo", &["--version"], None)
     {
-        return;
+        return None;
     }
-    let root = common::Scratch::unique("rust-anything-go-zero-arg");
+    let root = common::Scratch::unique(label);
     std::fs::write(
         root.join("go.mod"),
         "module example.com/counts\n\ngo 1.21\n",
     )
     .unwrap();
-    std::fs::write(root.join("counts.go"), SOURCE).unwrap();
+    std::fs::write(root.join("counts.go"), source).unwrap();
     let out = root.join("port");
     bridge::bridge(&bridge::Options {
         root: &root,
@@ -95,13 +96,9 @@ fn a_zero_argument_go_export_passes_clippy() {
     })
     .unwrap();
     let lib = std::fs::read_to_string(out.join("src/lib.rs")).unwrap();
-    assert!(
-        lib.contains("pub unsafe extern \"C\" fn rust_anything_w_Numbers("),
-        "Numbers did not take the wire path:\n{lib}"
-    );
-    std::fs::write(out.join("src/port.rs"), PORT).unwrap();
+    std::fs::write(out.join("src/port.rs"), port).unwrap();
     if !tool_available("clippy", "cargo", &["clippy", "--version"], Some(&out)) {
-        return;
+        return None;
     }
     let output = process::output(
         Command::new("cargo")
@@ -111,4 +108,29 @@ fn a_zero_argument_go_export_passes_clippy() {
     )
     .unwrap();
     assert!(output.status.success(), "{}", output.stderr_text());
+    Some(lib)
+}
+
+#[test]
+fn a_zero_argument_go_export_passes_clippy() {
+    let Some(lib) = bridge_and_lint("rust-anything-go-zero-arg", SOURCE, PORT) else {
+        return;
+    };
+    assert!(
+        lib.contains("pub unsafe extern \"C\" fn rust_anything_w_Numbers("),
+        "Numbers did not take the wire path:\n{lib}"
+    );
+}
+
+/// #2921: with no parameter in the whole unit, the JSON dispatcher reads no argument either.
+#[test]
+fn a_go_unit_without_any_parameter_passes_clippy() {
+    let source = "package counts\n\nfunc Numbers() []int { return []int{1, 2} }\n";
+    let port = "#![forbid(unsafe_code)]
+
+pub fn numbers() -> Result<Vec<i64>, String> {
+    Ok(vec![1, 2])
+}
+";
+    bridge_and_lint("rust-anything-go-no-params", source, port);
 }
