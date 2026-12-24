@@ -513,3 +513,14 @@ fn a_conditional_rebinding_of_a_dataclass_decorator_is_not_certain() {
         consume.blocker
     );
 }
+
+#[test]
+fn a_dataclass_imported_under_try_and_except_is_still_a_dataclass() {
+    let source = "try:\n    from dataclasses import dataclass\nexcept ImportError:\n    from attr import dataclass\n\n@dataclass\nclass Point:\n    x: int\n\ndef consume(point: Point) -> int:\n    return 1\n";
+    let exported = functions(source);
+    let consume = exported
+        .iter()
+        .find(|f| f.name == "consume")
+        .expect("the function is exported");
+    assert_eq!(consume.blocker, None, "{:?}", consume.blocker);
+}

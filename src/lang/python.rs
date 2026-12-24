@@ -703,13 +703,10 @@ fn is_dataclass_decorator(
     all_imports: &HashMap<String, String>,
 ) -> bool {
     let base = decorator.split('(').next().unwrap_or(decorator).trim();
-    let first = base.split('.').next().unwrap_or(base);
-    // A conditional import before the class can rebind the decorator; the binding is then not
-    // certainly `dataclass`.
-    if all_imports.get(first) != imports.get(first) {
-        return false;
-    }
-    resolve_alias(base, imports).rsplit('.').next() == Some("dataclass")
+    let names_dataclass = |aliases: &HashMap<String, String>| {
+        resolve_alias(base, aliases).rsplit('.').next() == Some("dataclass")
+    };
+    names_dataclass(imports) && names_dataclass(all_imports)
 }
 
 /// `callee` with its first segment replaced by what that name was imported as.
@@ -3114,16 +3111,18 @@ pub fn exports_in(
         let name = text(name, source).to_string();
         // Resolve decorator names through the imports in effect at the class definition:
         // a later re-import of the same name does not change an earlier class.
-        let imported_aliases = import_aliases(root, source, &|node| {
-            node.parent().is_some_and(|parent| parent.id() == root.id())
-                && node.start_byte() < definition.start_byte()
-        });
-        let all_imports = import_aliases(root, source, &|node| {
-            at_module_level(node, root) && node.start_byte() < definition.start_byte()
-        });
-        let dataclass = decorators
-            .iter()
-            .any(|decorator| is_dataclass_decorator(decorator, &imported_aliases, &all_imports));
+        let dataclass = !decorators.is_empty() && {
+            let imported_aliases = import_aliases(root, source, &|node| {
+                node.parent().is_some_and(|parent| parent.id() == root.id())
+                    && node.start_byte() < definition.start_byte()
+            });
+            let all_imports = import_aliases(root, source, &|node| {
+                at_module_level(node, root) && node.start_byte() < definition.start_byte()
+            });
+            decorators
+                .iter()
+                .any(|decorator| is_dataclass_decorator(decorator, &imported_aliases, &all_imports))
+        };
         let typed_dict = definition
             .child_by_field_name("superclasses")
             .is_some_and(|bases| text(bases, source).contains("TypedDict"));
@@ -3490,7 +3489,7 @@ pub fn dataclass_types(source: &str) -> Vec<crate::ts::exports::LocalType> {
     let mut out = Vec::new();
     for item in named_children(tree.root_node()) {
         let (decorators, definition) = unwrap_decorated(item, source);
-        if definition.kind() != "class_definition" {
+        if definition.kind() != "class_definition" || decorators.is_empty() {
             continue;
         }
         // Resolve decorator names through the imports in effect at the class definition.
