@@ -393,14 +393,18 @@ fn module_scoped(name: &str, module: &str) -> String {
 /// Point the type names in `ty`'s fields at the classes of its own file.
 fn scope_fields(ty: &mut LocalType, own: &[LocalType], module: &str) {
     let mut out = String::new();
-    let mut quoted = false;
+    let mut quote = None;
     let mut rest = ty.text.as_str();
     while let Some(c) = rest.chars().next() {
         let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
         let end = rest.find(|c| !word(c)).unwrap_or(rest.len());
-        if quoted || end == 0 {
-            let escaped = usize::from(quoted && c == '\\');
-            quoted ^= c == '"';
+        if quote.is_some() || end == 0 {
+            let escaped = usize::from(quote.is_some() && c == '\\');
+            if quote == Some(c) {
+                quote = None;
+            } else if quote.is_none() && matches!(c, '"' | '\'') {
+                quote = Some(c);
+            }
             let len = rest.chars().take(1 + escaped).map(char::len_utf8).sum();
             out.push_str(&rest[..len]);
             rest = &rest[len..];
@@ -432,6 +436,12 @@ fn relative_runtime_module(path: &Path, module: &str) -> Option<String> {
     Some(parts.join("."))
 }
 
+/// Whether a file is in the project folder, also when it is a link.
+fn in_project(root: &Path, file: &Path) -> bool {
+    let (file, root) = (file.canonicalize(), root.canonicalize());
+    file.is_ok_and(|file| root.is_ok_and(|root| file.starts_with(root)))
+}
+
 /// The file of the project a module name in `path` stands for, when it is not one of the sibling
 /// files: `..core.models`, `app.core.models`, or a package's `__init__.py`.
 fn python_module_file(root: &Path, path: &Path, module: &str) -> Option<PathBuf> {
@@ -445,11 +455,7 @@ fn python_module_file(root: &Path, path: &Path, module: &str) -> Option<PathBuf>
             .into_iter()
             .flatten()
             .find(|f| f.is_file())
-            // A link can lead out of the project.
-            .filter(|f| {
-                let (file, root) = (f.canonicalize(), root.canonicalize());
-                file.is_ok_and(|file| root.is_ok_and(|root| file.starts_with(root)))
-            })
+            .filter(|f| in_project(root, f))
     };
     if dots > 0 {
         return path.ancestors().nth(dots).and_then(within);
@@ -507,7 +513,11 @@ fn python_dataclass_imports(
         let beside = path.with_file_name(format!("{sibling}.py"));
         // Python takes a package over a module of the same name.
         let package = path.with_file_name(sibling).join("__init__.py");
-        let sibling = if !sibling.is_empty() && beside.is_file() && !package.is_file() {
+        let sibling = if !sibling.is_empty()
+            && beside.is_file()
+            && !package.is_file()
+            && in_project(root, &beside)
+        {
             beside
         } else if let Some(elsewhere) = python_module_file(root, path, module) {
             elsewhere
@@ -9210,7 +9220,7 @@ def unrelated():
         }
         write(
             "src/app/core/__init__.py",
-            "from .models import Limits as Public\nfrom .both import Both\n",
+            "from .models import Limits as Public\nfrom .both import Both\nfrom .linked import Reached\n",
         );
         // Python takes the package `both`, not `both.py`.
         write(
@@ -9228,8 +9238,8 @@ def unrelated():
         );
         write(
             "src/app/core/models.py",
-            "@dataclass\nclass Range:\n    low: int\n\
-             @dataclass\nclass Limits:\n    range: Range\n    Range: list[Range]\n",
+            "from typing import Literal\n@dataclass\nclass Range:\n    low: int\n\
+             @dataclass\nclass Limits:\n    range: Range\n    Range: list[Range]\n    kind: Literal[\"Range\"]\n",
         );
         // Two packages that import a name from each other end the search.
         write("src/app/loop/a.py", "from .b import Lost\n");
@@ -9244,7 +9254,7 @@ def unrelated():
             "src/app/sub/phases.py",
             "from ..core.models import Limits\n\
              from app.core.models import Limits as Absolute\n\
-             from app.core import Public, Both\n\
+             from app.core import Public, Both, Reached\n\
              from ..plain.models import Flat\n\
              from ..loop.a import Lost\n\
              from ..linked import Linked\n\
@@ -9255,13 +9265,12 @@ def unrelated():
         {
             write(
                 "elsewhere.py",
-                "@dataclass\nclass Linked:\n    value: int\n",
+                "@dataclass\nclass Linked:\n    value: int\n@dataclass\nclass Reached:\n    value: int\n",
             );
-            std::os::unix::fs::symlink(
-                dir.path().join("elsewhere.py"),
-                dir.path().join("src/app/linked.py"),
-            )
-            .unwrap();
+            for link in ["src/app/linked.py", "src/app/core/linked.py"] {
+                std::os::unix::fs::symlink(dir.path().join("elsewhere.py"), dir.path().join(link))
+                    .unwrap();
+            }
         }
         // The project folder can be the package itself.
         let roots = [("src", "app/sub/phases.py"), ("src/app", "sub/phases.py")];
@@ -9276,6 +9285,7 @@ def unrelated():
                 assert_eq!(range["$object"], core("Range"), "{root} {hint}: {arg}");
                 assert!(range["attrs"].get("low").is_some(), "{root} {hint}: {arg}");
                 assert!(arg["attrs"]["Range"].is_array(), "{root} {hint}: {arg}");
+                assert_eq!(arg["attrs"]["kind"], "Range", "{root} {hint}: {arg}");
             }
             assert!(build("Range")["attrs"]["own"].is_string());
             assert!(build("Both")["attrs"]["right"].is_number());
@@ -9283,7 +9293,7 @@ def unrelated():
             assert!(
                 types
                     .iter()
-                    .all(|t| !["Lost", "Nothing", "Linked"].contains(&t.name.as_str()))
+                    .all(|t| !["Lost", "Nothing", "Linked", "Reached"].contains(&t.name.as_str()))
             );
         }
     }
