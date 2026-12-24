@@ -523,7 +523,8 @@ fn manifest_targets(
         let Ok(text) = std::fs::read_to_string(root.join(&manifest)) else {
             continue;
         };
-        let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
+        let Ok(json) = serde_json::from_str::<serde_json::Value>(crate::lang::without_bom(&text))
+        else {
             gaps.push(Gap {
                 families: all(),
                 site: format!("{manifest}:1"),
@@ -599,7 +600,9 @@ pub(super) fn declares_bin(root: &Path, workspace: &Workspace) -> bool {
     workspace.packages.iter().any(|package| {
         let manifest = crate::ts::discover::join(&package.dir, "package.json");
         crate::obligations::read_inside(root, &manifest)
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|t| {
+                serde_json::from_str::<serde_json::Value>(crate::lang::without_bom(&t)).ok()
+            })
             .is_some_and(|j| {
                 j.get("bin").is_some_and(|bin| match bin {
                     serde_json::Value::Object(entries) => !entries.is_empty(),
@@ -746,5 +749,51 @@ mod tests {
             ledger.obligations
         );
         assert!(ledger.unresolved.is_empty(), "{:?}", ledger.unresolved);
+    }
+
+    #[test]
+    fn a_package_manifest_with_a_utf8_bom_is_read() {
+        let root = (0_u64..)
+            .find_map(|id| {
+                let candidate = std::env::temp_dir().join(format!(
+                    "rust-anything-gaps-bom-{}-{id}",
+                    std::process::id()
+                ));
+                match std::fs::create_dir(&candidate) {
+                    Ok(()) => Some(candidate),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => None,
+                    Err(e) => panic!("creating {}: {e}", candidate.display()),
+                }
+            })
+            .expect("a fresh temp directory");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(
+            root.join("package.json"),
+            "\u{feff}{\"name\":\"demo\",\"bin\":{\"demo\":\"dist/demo.js\"}}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("src/demo.ts"),
+            "export function run() { return 1 }\n",
+        )
+        .unwrap();
+        let ledger = crate::obligations::ledger(&root, Some(Lang::Ts)).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            !ledger
+                .unresolved
+                .iter()
+                .any(|u| u.reason.contains("not valid JSON")),
+            "{:?}",
+            ledger.unresolved
+        );
+        assert!(
+            ledger
+                .obligations
+                .iter()
+                .any(|o| o.id == "export:src/demo.ts#run"),
+            "{:?}",
+            ledger.obligations
+        );
     }
 }

@@ -1062,7 +1062,20 @@ impl MutableState {
                     if hides(receiver, node.start_byte()) {
                         return;
                     }
-                    if let Some(var) = self.vars.iter().find(|v| v.qualified == written) {
+                    // A named companion's short name (`Factory.used`) refers to the companion
+                    // whose full path is `<Owner>.Factory`, which is what `vars` records.
+                    let short = owner.and_then(|owner| {
+                        let (class, name) = owner.rsplit_once('.')?;
+                        written
+                            .strip_prefix(name)?
+                            .strip_prefix('.')
+                            .map(|rest| format!("{class}.{name}.{rest}"))
+                    });
+                    let var = short
+                        .as_deref()
+                        .and_then(|w| self.vars.iter().find(|v| v.qualified == w))
+                        .or_else(|| self.vars.iter().find(|v| v.qualified == written));
+                    if let Some(var) = var {
                         hit = Some(super::reads_app_state(&format!("`{}`", var.qualified)));
                     }
                 }
@@ -1162,7 +1175,7 @@ fn object_state(container: Node<'_>, source: &str, package: Option<&str>, vars: 
         .flatten()
         .and_then(|c| object_path(c, source));
     for member in named_children(container) {
-        if member.kind() != "class_body" {
+        if !matches!(member.kind(), "class_body" | "enum_class_body") {
             continue;
         }
         for item in named_children(member) {
@@ -1206,7 +1219,7 @@ fn object_path(node: Node<'_>, source: &str) -> Option<String> {
     };
     match node
         .parent()
-        .filter(|p| p.kind() == "class_body")
+        .filter(|p| matches!(p.kind(), "class_body" | "enum_class_body"))
         .and_then(|b| b.parent())
     {
         Some(outer) => Some(format!("{}.{own}", object_path(outer, source)?)),
@@ -1649,9 +1662,36 @@ fn property_reads<'a, 'tree>(
                         .unwrap_or(r),
                 ),
             };
-            let property = properties
-                .iter()
-                .find(|p| p.name == name && p.owner.as_deref() == wanted)
+            // `Factory.current` from inside companion `Factory` of `<Owner>` names the
+            // companion's property, recorded with owner `<Owner>.Factory`. A package-qualified
+            // receiver (`pkg.Factory.current`) names that path explicitly, not the companion.
+            let qualified_with_package = receiver.is_some_and(|r| {
+                Some(r) != package
+                    && package.is_some_and(|pkg| {
+                        r.strip_prefix(pkg)
+                            .and_then(|rest| rest.strip_prefix('.'))
+                            .is_some()
+                    })
+            });
+            let short_owner = if qualified_with_package {
+                None
+            } else {
+                scope.filter(|s| {
+                    s.rsplit_once('.')
+                        .is_some_and(|(_, short)| Some(short) == wanted)
+                })
+            };
+            let property = short_owner
+                .and_then(|owner| {
+                    properties
+                        .iter()
+                        .find(|p| p.name == name && p.owner.as_deref() == Some(owner))
+                })
+                .or_else(|| {
+                    properties
+                        .iter()
+                        .find(|p| p.name == name && p.owner.as_deref() == wanted)
+                })
                 .or_else(|| {
                     wanted.and_then(|class| {
                         properties
@@ -1705,7 +1745,7 @@ fn collect_properties<'tree>(
             "object_declaration" | "class_declaration" | "companion_object" => {
                 let name = object_path(child, source);
                 for body in named_children(child) {
-                    if body.kind() == "class_body" {
+                    if matches!(body.kind(), "class_body" | "enum_class_body") {
                         collect_properties(body, name.as_deref(), source, out);
                     }
                 }
@@ -2215,7 +2255,7 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
                 };
                 let class_owner = owner(text(name, source));
                 for member in named_children(child) {
-                    if member.kind() == "class_body" {
+                    if matches!(member.kind(), "class_body" | "enum_class_body") {
                         for decl in named_children(member) {
                             if decl.kind() == "object_declaration" {
                                 // A nested object has its own JVM class; only a companion
@@ -3978,5 +4018,94 @@ fun global(key: String): String = Env.getenv(key)
         let fns = exports("foo.kt.kt", "fun hi(): Int = 1\n");
         assert_eq!(fns.len(), 1);
         assert_eq!(fns[0].prototype.as_deref(), Some("Foo.ktKt.hi()"));
+    }
+
+    #[test]
+    fn jvm_static_functions_of_an_enum_companion_are_exports() {
+        // Kotlin parses `enum class` as a class whose members live in an `enum_class_body`.
+        // The JVM still carries a `public static` method for an `@JvmStatic` companion function.
+        let src = "package demo\n\nenum class Mode {\n    Fast;\n\n    companion object {\n        var used = 0\n\n        @JvmStatic\n        fun parse(text: String): Int = text.length\n\n        @JvmStatic\n        fun next(): Int { used += 1; return used }\n\n        @JvmStatic\n        fun qualified(): Int = Mode.Companion.used\n\n        val current: Int get() = used\n\n        @JvmStatic\n        fun read(): Int = current\n    }\n}\n";
+        let fns = exports("src/Mode.kt", src);
+        let by_name = |name: &str| fns.iter().find(|f| f.name == name).expect("export");
+        let parse = by_name("parse");
+        assert_eq!(receiver(parse).0, "demo.Mode");
+        assert_eq!(
+            parse.prototype.as_deref(),
+            Some("demo.Mode.parse(String text)")
+        );
+        assert_eq!(parse.returns, "int");
+        assert!(parse.blocker.is_none(), "{:?}", parse.blocker);
+        assert_eq!(
+            by_name("next").blocker.as_deref(),
+            Some("reads app state (`used`)"),
+            "{fns:?}"
+        );
+        assert!(
+            by_name("qualified")
+                .blocker
+                .as_deref()
+                .is_some_and(|b| b.starts_with("reads app state")),
+            "{fns:?}"
+        );
+        assert_eq!(
+            by_name("read").blocker.as_deref(),
+            Some("reads app state (`used`)"),
+            "{fns:?}"
+        );
+    }
+
+    #[test]
+    fn short_named_companion_qualifiers_reach_enum_state() {
+        let src = "package demo\n\nenum class Mode {\n    Fast;\n\n    companion object Factory {\n        var used = 0\n\n        @JvmStatic\n        fun viaState(): Int = Factory.used\n\n        @JvmStatic\n        fun viaProperty(): Int = Factory.current\n\n        @JvmStatic\n        fun viaGetter(): Int = current\n\n        val current: Int get() = Factory.used\n    }\n}\n";
+        let fns = exports("src/Mode.kt", src);
+        let by_name = |name: &str| fns.iter().find(|f| f.name == name).expect("export");
+        for name in ["viaState", "viaProperty", "viaGetter"] {
+            let blocker = by_name(name).blocker.as_deref();
+            assert!(
+                blocker.is_some_and(|b| b.starts_with("reads app state")),
+                "{name}: {blocker:?} / {fns:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn short_companion_qualifiers_prefer_the_lexical_companion() {
+        let src = "package demo\n\nobject Factory {\n    var used = 0\n}\n\nenum class Mode {\n    Fast;\n\n    companion object Factory {\n        var used = 0\n\n        @JvmStatic\n        fun own(): Int = Factory.used\n    }\n}\n";
+        let fns = exports("src/Mode.kt", src);
+        let own = fns.iter().find(|f| f.name == "own").expect("export");
+        assert_eq!(
+            own.blocker.as_deref(),
+            Some("reads app state (`Mode.Factory.used`)"),
+            "{:?}",
+            own.blocker
+        );
+    }
+
+    #[test]
+    fn a_package_qualified_companion_name_does_not_alias_the_lexical_companion() {
+        let src = "package demo\n\nclass Mode {\n    companion object Factory {\n        val current: Int = 1\n\n        @JvmStatic\n        fun read(): Int = demo.Factory.current\n    }\n}\n\nobject Factory {\n    var used = 0\n    val current: Int get() = used\n}\n";
+        let fns = exports("src/app.kt", src);
+        let read = fns.iter().find(|f| f.name == "read").expect("export");
+        assert!(
+            read.blocker
+                .as_deref()
+                .is_some_and(|b| b.starts_with("reads app state")),
+            "{:?}",
+            read.blocker
+        );
+    }
+
+    #[test]
+    fn an_unqualified_receiver_does_not_fall_back_to_a_top_level_property() {
+        let src = "package demo\n\nval current: Int = 0\n\nobject Store {\n    var used = 0\n    val current: Int get() = used\n}\n\nfun read(): Int = Store.current\n";
+        let fns = exports("src/app.kt", src);
+        let read = fns.iter().find(|f| f.name == "read").expect("export");
+        assert!(
+            read.blocker
+                .as_deref()
+                .is_some_and(|b| b.starts_with("reads app state")),
+            "{:?}",
+            read.blocker
+        );
     }
 }
