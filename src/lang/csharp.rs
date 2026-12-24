@@ -2354,6 +2354,19 @@ mod tests {
     }
 
     #[test]
+    fn an_array_copy_changes_the_destination_parameter() {
+        for call in [
+            "Array.Copy(src, dst, src.Length)",
+            "Array.Copy(src, 0, dst, 0, src.Length)",
+        ] {
+            let src = format!(
+                "using System; public static class M {{ public static int Run(int[] src, int[] dst) {{ {call}; return dst.Length; }} }}"
+            );
+            assert_eq!(exports("M.cs", &src)[0].mutates, ["dst"], "{src}");
+        }
+    }
+
+    #[test]
     fn same_file_using_aliases_map_like_their_targets() {
         let src = "global using Row = System.Collections.Generic.List<int>;\n\
                    using System.Collections.Generic;\n\
