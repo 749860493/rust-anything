@@ -88,13 +88,17 @@ class ReleaseProof(unittest.TestCase):
             proof["verify"](self.release, self.folder)
 
     def test_section_handles_releases_with_and_without_musl(self):
-        musl_name = f"rust-anything-{self.tag}-x86_64-unknown-linux-musl.tar.gz"
+        musl_names = (
+            f"rust-anything-{self.tag}-x86_64-unknown-linux-musl.tar.gz",
+            f"rust-anything-{self.tag}-aarch64-unknown-linux-musl.tar.gz",
+        )
         for include_musl in (False, True):
             with self.subTest(include_musl=include_musl):
                 self.build_release(include_musl=include_musl)
                 checksums = proof["verify"](self.release, self.folder)
                 table = proof["section"](self.release, checksums)
-                self.assertEqual(musl_name in table, include_musl)
+                for name in musl_names:
+                    self.assertEqual(f"/{name})" in table, include_musl)
 
     def test_replaced_bytes_even_at_the_same_length(self):
         file = self.folder / self.assets[0]["name"]
