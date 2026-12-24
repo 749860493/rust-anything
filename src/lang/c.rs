@@ -758,13 +758,20 @@ fn struct_fields(spec: Node, source: &str) -> Option<Fields> {
             return None;
         }
         let ty = field.child_by_field_name("type")?;
-        if !matches!(
-            ty.kind(),
-            "primitive_type" | "sized_type_specifier" | "type_identifier"
-        ) {
-            return None;
-        }
-        let ty = base_type(field, source);
+        // A C field declared `enum Color color` occupies an `int`, as an `enum Color`
+        // parameter does in `resolve_type`. Only a reference to an enum declared elsewhere:
+        // an enum defined in the field introduces a type the generated struct would drop.
+        let ty = match ty.kind() {
+            "enum_specifier"
+                if ty.child_by_field_name("body").is_none() && !text(ty, source).contains(':') =>
+            {
+                "int".to_string()
+            }
+            "primitive_type" | "sized_type_specifier" | "type_identifier" => {
+                base_type(field, source)
+            }
+            _ => return None,
+        };
         let mut cursor = field.walk();
         let names: Vec<Node> = field
             .children_by_field_name("declarator", &mut cursor)
@@ -2846,6 +2853,37 @@ mod tests {
                 .as_deref()
                 .unwrap()
                 .contains("pointer to a pointer")
+        );
+    }
+
+    #[test]
+    fn a_struct_field_naming_an_enum_is_a_scalar_field() {
+        let header = "enum Color { RED, GREEN };\n\
+            struct pixel { enum Color color; int x; };\n\
+            struct inline_color { enum { A, B } tag; int y; };\n";
+        let dir = std::env::temp_dir().join(format!("ra-enum-field-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("t.h"), header).unwrap();
+        use_typedefs(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let found = exports(
+            "s.c",
+            "struct pixel echo(struct pixel p) { return p; }\n\
+             int tag(struct inline_color p) { return p.y; }\n",
+        );
+        assert_eq!(
+            found[0].params[0].ts_type,
+            "struct:struct pixel:int color,int x"
+        );
+        assert_eq!(found[0].returns, "struct:struct pixel:int color,int x");
+        assert_eq!(found[0].blocker, None, "{:?}", found[0].blocker);
+        assert!(
+            found[1]
+                .blocker
+                .as_deref()
+                .is_some_and(|why| why.contains("not all of its fields")),
+            "{:?}",
+            found[1].blocker
         );
     }
 
