@@ -1270,10 +1270,11 @@ fn blank_nested(lang: Lang, code: &str, depth: usize) -> String {
                 } else if (b[j] == b'\n' || (b[j] == b'\r' && lang == Lang::Java))
                     && c != b'`'
                     && !csharp_verbatim
+                    && lang != Lang::Php
                 {
-                    // An unterminated quote (an apostrophe in a comment-like text): stop at the line.
-                    // A bare CR ends the line only in Java and Gradle text, whose one-line strings can't
-                    // hold one; a PHP or Ruby string may.
+                    // PHP strings span lines. Elsewhere this is an unterminated quote (an apostrophe
+                    // in a comment-like text): stop at the line. A bare CR ends the line only in Java
+                    // and Gradle text, whose one-line strings can't hold one; a Ruby string may.
                     break;
                 } else if b[j] == c && hashes_at(j + 1) {
                     break;
@@ -1536,8 +1537,11 @@ fn interpolation_end(lang: Lang, quote: u8, b: &[u8], open: usize, at: usize) ->
             continue;
         }
         match b[k] {
-            q @ (b'"' | b'\'') if q != quote || depth > 0 => {
-                // A string inside the interpolation: skip it whole. PHP's may span lines.
+            q @ (b'"' | b'\'' | b'`')
+                if (q != quote || depth > 0) && (q != b'`' || lang == Lang::Php) =>
+            {
+                // A string inside the interpolation, or a PHP command in backticks: skip it whole.
+                // PHP's may span lines.
                 k += 1;
                 while k < b.len() && b[k] != q && (b[k] != b'\n' || lang == Lang::Php) {
                     if b[k] == b'\\' {
@@ -1878,8 +1882,11 @@ fn find_all_in_prefix<'a>(
                 || (rest.starts_with('!') && !rest.starts_with("!=") && !rest.starts_with("!~"));
             // In PowerShell, another `$` starts a new variable rather than continuing the name,
             // while an adjacent `-` continues a cmdlet name (so `Get-Date-Format` is not `Get-Date`).
-            let longer_name = rest.starts_with(|c| {
-                (is_ident(c) && !(powershell_variable && c == '$'))
+            // A PHP name never holds a `$` (`"$_ENV$a"` reads two variables) and may hold any other
+            // character outside ASCII.
+            let longer_name = rest.starts_with(|c: char| {
+                (lang == Lang::Php && !c.is_ascii())
+                    || (is_ident(c) && !((powershell_variable || lang == Lang::Php) && c == '$'))
                     || (powershell_cmdlet_for_match && c == '-')
             });
             let longer = ((method || now || whole || powershell_cmdlet_for_match) && longer_name)
@@ -7499,6 +7506,12 @@ function f(): string {
             "\\\\$_SERVER[HOST]",
             "{$a[\"$_SERVER[HOST]\"]}",
             "{$a[`echo $_SERVER[HOST]`]}",
+            "$_SERVER$a",
+            "$_ENV$_a",
+            // A string or a command inside may span lines and hold a bracket.
+            "{$a['x\n' . getenv('HOST')]}",
+            "{$a[\"x\n\" . getenv('HOST')]}",
+            "{$a[`echo }`]} $_SERVER[HOST]",
         ] {
             for code in forms(text) {
                 assert!(reason(Lang::Php, &["a"], &code).is_some(), "{code}");
@@ -7514,7 +7527,9 @@ function f(): string {
             "\\$_SERVER[HOST]",
             "$a_SERVER[HOST] $a->_ENV",
             "$ _SERVER[HOST]",
+            "$_SERVERé $_SERVER\u{1f600}",
             "{$a['getenv(']}",
+            "{$a['x\ngetenv(']}",
             "{$a['global $x']}",
             "{$a[\"echo \"]}",
             "{$a[ # getenv( \"\n0]}",
@@ -7537,8 +7552,13 @@ function f(): string {
         ] {
             assert_eq!(reason(Lang::Php, &["a"], code), None, "{code}");
         }
-        let code = "function f($a) { return `echo $_SERVER[HOST]`; }";
-        assert!(reason(Lang::Php, &["a"], code).is_some());
+        for code in [
+            "function f($a) { return `echo $_SERVER[HOST]`; }",
+            "function f($a) { return `echo {$a[`echo }`]}` . getenv('HOST'); }",
+            "function f($a) { return 'x\n' . getenv('HOST'); }",
+        ] {
+            assert!(reason(Lang::Php, &["a"], code).is_some(), "{code}");
+        }
         // Strings nested past the limit keep an effect visible.
         let nested = format!("{}getenv('X'){}", "\"{$a[".repeat(50), "]}\"".repeat(50));
         let code = format!("function f($a) {{ return {nested}; }}");
