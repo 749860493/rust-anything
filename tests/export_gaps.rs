@@ -147,6 +147,41 @@ fn gate_names_an_export_the_manifest_does_not_mention() {
 }
 
 #[test]
+fn bridge_and_gate_name_what_a_python_all_leaves_out() {
+    let source = "__all__ = [\"severity\"]\n\n\n\
+         def severity(s: str) -> str:\n    return s.lower()\n\n\n\
+         def reference(s: str) -> str:\n    return s.strip()\n\n\n\
+         class Finding:\n    pass\n\n\n\
+         def _private(s: str) -> str:\n    return s\n";
+    let root = project("python-all", "models.py", source);
+    let outcome = try_bridge(&root, "models.py", &[]).unwrap();
+    assert_eq!(outcome.exports, ["severity"]);
+    let left = "Not ported, because `__all__` leaves them out: `reference` (models.py:8), \
+         `Finding` (models.py:12)";
+    assert!(
+        outcome.notes.iter().any(|n| n.starts_with(left)),
+        "{:?}",
+        outcome.notes
+    );
+    let gate = |dir: &Path| export_gaps::gate_note(&Manifest::load(dir).unwrap());
+    let note = gate(&outcome.crate_dir).unwrap();
+    assert!(note.ends_with(left), "{note}");
+
+    // A port made while `__all__` listed the name still has it.
+    let shorter = source.replace("[\"severity\"]", "[\"Finding\"]");
+    std::fs::write(root.join("models.py"), shorter).unwrap();
+    let note = gate(&outcome.crate_dir).unwrap();
+    assert!(!note.contains("`severity`"), "{note}");
+
+    // Without `__all__` every name with no underscore is an export with its own entry.
+    let (_, open) = source.split_once("\n\n\n").unwrap();
+    let root = project("python-no-all", "models.py", open);
+    let outcome = try_bridge(&root, "models.py", &[]).unwrap();
+    assert_eq!(outcome.exports, ["severity", "reference", "class Finding"]);
+    assert_eq!(gate(&outcome.crate_dir), None);
+}
+
+#[test]
 fn refresh_keeps_the_contract_of_a_port_made_before_the_fuller_list() {
     let root = project("contract", "a.js", MIXED);
     let dir = bridged(&root, "a.js");

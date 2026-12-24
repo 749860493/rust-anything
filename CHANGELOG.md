@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Python: `bridge` and `gate` name the functions and classes a module's `__all__` leaves out, with their lines. Such a function was in neither the exports nor the list of what stays in Python, and nothing said so (#2937).
+
 ## 6.4.0 (2026-12-23)
 
 - **Security:** a repository you did not write could make rust-anything delete or change folders outside the project, crash it, or put code into the files it generates. Update before you run it on someone else's repository. Reported by Aarish Bhesania (@bhesaniaaarish), except where noted.
