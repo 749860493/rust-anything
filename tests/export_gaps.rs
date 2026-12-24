@@ -177,6 +177,7 @@ fn bridge_and_gate_name_what_a_python_all_leaves_out() {
 
     // Without `__all__` every name with no underscore is an export with its own entry.
     let (_, open) = source.split_once("\n\n\n").unwrap();
+    let (open, _) = open.split_once("def helper").unwrap();
     let root = project("python-no-all", "models.py", open);
     let outcome = try_bridge(&root, "models.py", &[]).unwrap();
     assert_eq!(outcome.exports, ["severity", "reference", "class Finding"]);
