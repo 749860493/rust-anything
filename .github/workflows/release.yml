@@ -28,6 +28,8 @@ jobs:
         include:
           - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, npm: linux-x64 }
           - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, npm: linux-arm64 }
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-musl, npm: linux-x64-musl }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-musl, npm: linux-arm64-musl }
           - { os: macos-latest, target: aarch64-apple-darwin, npm: darwin-arm64 }
           - { os: macos-latest, target: x86_64-apple-darwin, npm: darwin-x64 }
           - { os: windows-latest, target: x86_64-pc-windows-msvc, npm: win32-x64 }
@@ -37,12 +39,29 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+      - name: Install musl compiler
+        if: endsWith(matrix.target, '-musl')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
       - name: Check the tag matches Cargo.toml
         shell: bash
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           test "v$version" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME, Cargo.toml $version"; exit 1; }
       - run: cargo build --release --locked --target ${{ matrix.target }}
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          CC_aarch64_unknown_linux_musl: musl-gcc
+      - name: Smoke-test musl binary
+        if: endsWith(matrix.target, '-musl')
+        shell: bash
+        run: |
+          bin="target/${{ matrix.target }}/release/rust-anything"
+          file_output=$(file "$bin")
+          echo "$file_output"
+          echo "$file_output" | grep -E 'statically linked|static-pie linked'
+          "$bin" --version
       - name: Package
         shell: bash
         run: |
@@ -56,7 +75,7 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then 7z a "$name.zip" "$name" > /dev/null; else tar czf "$name.tar.gz" "$name"; fi
           rm -rf "$name"
       - name: Debian package
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && endsWith(matrix.target, '-gnu')
         run: |
           cargo install cargo-deb --locked
           cargo deb --no-build --no-strip --target ${{ matrix.target }} --output dist/
