@@ -290,7 +290,7 @@ fn unit_crate(root: &Path, name: &str, refused: &mut Vec<String>) -> Option<Unit
             return None;
         }
     };
-    let schema = match serde_json::from_str::<Value>(&text) {
+    let schema = match serde_json::from_str::<Value>(crate::lang::without_bom(&text)) {
         Ok(schema) => schema,
         // Not JSON at all: no schema to compare, so this is a manifest that could not be read
         // rather than one of another project.

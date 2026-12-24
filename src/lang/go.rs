@@ -49,6 +49,7 @@ fn module_name(path: &str) -> Option<String> {
 
 fn requirements(go_mod: &str) -> Vec<String> {
     let mut out = Vec::new();
+    let mut seen = HashSet::new();
     let mut in_block = false;
     for raw in super::without_bom(go_mod).lines() {
         let (code, comment) = raw
@@ -70,11 +71,14 @@ fn requirements(go_mod: &str) -> Vec<String> {
                 let trimmed = rest.trim();
                 (!trimmed.is_empty()).then_some(trimmed)
             }
-        } else if in_block && line == ")" {
-            in_block = false;
-            continue;
         } else if in_block {
-            Some(line)
+            if let Some((before, _)) = line.split_once(')') {
+                in_block = false;
+                let trimmed = before.trim();
+                (!trimmed.is_empty()).then_some(trimmed)
+            } else {
+                Some(line)
+            }
         } else if let Some(after) = line.strip_prefix("require")
             && after.starts_with(char::is_whitespace)
         {
@@ -95,6 +99,7 @@ fn requirements(go_mod: &str) -> Vec<String> {
             && !is_indirect
             && let Some(name) = spec.split_whitespace().next()
             && let Some(name) = module_name(name).filter(|n| !n.is_empty())
+            && seen.insert(name.clone())
         {
             out.push(name);
         }
@@ -6000,6 +6005,24 @@ func Total(o Order) int { return o.Qty + len(o.Note) }"#,
         assert_eq!(
             struct_fields(&[source], "Order").unwrap()[1],
             ("Note".into(), "string".into(), "-".into())
+        );
+    }
+
+    #[test]
+    fn requirements_close_inline_paren_and_deduplicate() {
+        let go_mod = "\
+module example.com/app
+
+require (
+    golang.org/x/sync v0.8.0
+    github.com/pkg/errors v0.9.1)
+
+replace github.com/pkg/errors => ../errors
+require golang.org/x/sync v0.8.0
+";
+        assert_eq!(
+            requirements(go_mod),
+            vec!["golang.org/x/sync", "github.com/pkg/errors"]
         );
     }
 }

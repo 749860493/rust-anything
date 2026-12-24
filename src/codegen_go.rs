@@ -1249,6 +1249,8 @@ unsafe fn give(bytes: Vec<u8>, out: *mut u8, out_cap: usize, out_len: *mut usize
 /// # Safety
 ///
 /// `held` is what that call wrote, taken once; `out` has room for the bytes.
+#[cfg_attr(not(feature = "bridge-exports"), allow(dead_code))]
+#[cfg(feature = "bridge-exports")]
 // SAFETY: exported unmangled under a name only rust-anything defines.
 #[unsafe(no_mangle)]
 // SAFETY: callers uphold the contract under `# Safety`.
@@ -1309,7 +1311,7 @@ pub unsafe extern "C" fn rust_anything_take(held: *mut std::ffi::c_void, out: *m
         let _ = writeln!(
             out,
             "\n/// `{proto}`: a typed call.\n///\n/// # Safety\n///\n/// Called by the generated Go wrapper with valid pointers.\n\
-             // SAFETY: exported unmangled under a name only rust-anything defines.\n#[unsafe(no_mangle)]\n\
+             #[cfg_attr(not(feature = \"bridge-exports\"), allow(dead_code))]\n#[cfg(feature = \"bridge-exports\")]\n// SAFETY: exported unmangled under a name only rust-anything defines.\n#[unsafe(no_mangle)]\n\
              // SAFETY: callers uphold the contract under `# Safety`.\n\
              pub unsafe extern \"C\" fn rust_anything_t_{name}({params}) -> i32 {{\n{convert}    \
              match {run_call} {{\n        Ok(value) => {ok}\n        \
@@ -1704,7 +1706,13 @@ fn wire_rs_fn(
         .enumerate()
         .map(|(index, (_, ty))| (format!("ra_arg{index}"), ty.clone()))
         .collect();
-    let reads = crate::wire::rust_read_args(params, &bindings, &prefix, &mut statics)?;
+    let reads = crate::wire::rust_read_args_with_static_attributes(
+        params,
+        &bindings,
+        &prefix,
+        "#[cfg_attr(not(feature = \"bridge-exports\"), allow(dead_code))]\n",
+        &mut statics,
+    )?;
     let args: Vec<&str> = bindings.iter().map(|(n, _)| n.as_str()).collect();
     let call = format!("port::{}({})", f.rust_name, args.join(", "));
     let call = if f.fallible { format!("{call}?") } else { call };
@@ -1721,7 +1729,7 @@ fn wire_rs_fn(
             if w.contains(&schema) {
                 let _ = writeln!(
                     statics,
-                    "static {schema}: wire::Schema = {};",
+                    "#[cfg_attr(not(feature = \"bridge-exports\"), allow(dead_code))]\nstatic {schema}: wire::Schema = {};",
                     crate::wire::schema_expr(t)
                 );
             }
@@ -1739,7 +1747,7 @@ fn wire_rs_fn(
     };
     Some(format!(
         "\n{statics}\n/// `{proto}`: binary wire.\n///\n/// # Safety\n///\n/// Called by the generated Go wrapper with valid pointers.\n\
-         // SAFETY: exported unmangled under a name only rust-anything defines.\n#[unsafe(no_mangle)]\n\
+         #[cfg_attr(not(feature = \"bridge-exports\"), allow(dead_code))]\n#[cfg(feature = \"bridge-exports\")]\n// SAFETY: exported unmangled under a name only rust-anything defines.\n#[unsafe(no_mangle)]\n\
          // SAFETY: callers uphold the contract under `# Safety`.\n\
          pub unsafe extern \"C\" fn rust_anything_w_{name}(in_ptr: *const u8, in_len: usize, out: *mut u8, out_cap: usize, out_len: *mut usize, held: *mut *mut std::ffi::c_void, err: *mut *mut c_char) -> i32 {{\n    \
          let {input_name}: &[u8] = if in_len == 0 {{\n        &[]\n    }} else {{\n        \
@@ -3238,6 +3246,92 @@ func Json(raw uint64) uint64 { return raw }"#,
         assert!(typed.contains("port::typed(ra_arg0, ra_arg1)"));
         let wire = wire_rs(&manifest, &api);
         assert!(wire.contains("port::wire(ra_arg0, ra_arg1)"));
+
+        let assert_gated_export = |generated: &str, name: &str| {
+            let declaration = format!("fn {name}(");
+            let function = generated
+                .find(&declaration)
+                .unwrap_or_else(|| panic!("missing {name}: {generated}"));
+            let attributes = "#[cfg(feature = \"bridge-exports\")]\n// SAFETY: exported unmangled under a name only rust-anything defines.\n#[unsafe(no_mangle)]\n";
+            let attribute = generated[..function]
+                .rfind(attributes)
+                .unwrap_or_else(|| panic!("missing export attributes on {name}: {generated}"));
+            assert!(
+                !generated[attribute + attributes.len()..function].contains("\n}"),
+                "attributes belong to an earlier function, not {name}: {generated}"
+            );
+        };
+        assert_gated_export(&typed, "rust_anything_take");
+        assert_gated_export(&typed, "rust_anything_t_Typed");
+        assert_gated_export(&wire, "rust_anything_w_Wire");
+
+        // Separately reject any generated unmangled export that lacks the feature gate.
+        for generated in [&typed, &wire] {
+            let mut saw_no_mangle = false;
+            let mut current_item_has_gate = false;
+            for (line, previous) in generated
+                .lines()
+                .zip(std::iter::once("").chain(generated.lines()))
+            {
+                if line == "#[cfg(feature = \"bridge-exports\")]" {
+                    current_item_has_gate = true;
+                }
+                if line == "#[unsafe(no_mangle)]" {
+                    saw_no_mangle = true;
+                    assert!(previous.contains("SAFETY:"), "{generated}");
+                    assert!(
+                        current_item_has_gate,
+                        "unmangled export lacks bridge-exports gate: {generated}"
+                    );
+                }
+                if line.starts_with("fn ")
+                    || line.starts_with("pub fn ")
+                    || line.starts_with("pub unsafe extern ")
+                {
+                    current_item_has_gate = false;
+                }
+            }
+            assert!(saw_no_mangle, "{generated}");
+        }
+    }
+
+    #[test]
+    fn wire_static_attributes_do_not_rewrite_go_json_field_names() {
+        let dir = crate::app::temp_dir("go-wire-static-field").unwrap();
+        let source = r#"package rows
+type Row struct { Count int `json:"static count"` }
+func Echo(row Row) Row { return row }
+"#;
+        std::fs::write(dir.join("rows.go"), source).unwrap();
+        let manifest = Manifest {
+            schema: String::new(),
+            root: dir.clone(),
+            root_written: None,
+            unit: "rows.go".into(),
+            language: crate::lang::Lang::Go,
+            kind: crate::bridge::Kind::Ffi,
+            crate_name: "rows-rs".into(),
+            exports: crate::lang::go::exports("rows.go", source),
+            classes: vec![],
+            js_only: vec![],
+            batches: vec![],
+            allocator: Default::default(),
+            float_tolerance: None,
+            ignore_key_order: false,
+            messages: false,
+            no_messages: false,
+            end_state: None,
+            domain: Default::default(),
+        };
+        let mut api = crate::codegen::parse_port(&crate::codegen::port_rs(&manifest));
+        crate::bridge::match_export_names(&manifest, &mut api);
+        let rust = wire_rs(&manifest, &api);
+        let _ = std::fs::remove_dir_all(dir);
+        assert!(
+            rust.contains("(\"static count\", wire::Schema::I64)"),
+            "{rust}"
+        );
+        syn::parse_file(&rust).unwrap_or_else(|error| panic!("{error}: {rust}"));
     }
 
     #[test]

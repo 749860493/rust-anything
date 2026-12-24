@@ -696,6 +696,19 @@ fn enclosing_function(node: Node) -> Option<Node> {
     std::iter::successors(node.parent(), |n| n.parent()).find(|n| n.kind() == "function_definition")
 }
 
+/// Whether a class decorator names `dataclasses.dataclass` (through an import alias too).
+fn is_dataclass_decorator(
+    decorator: &str,
+    imports: &HashMap<String, String>,
+    all_imports: &HashMap<String, String>,
+) -> bool {
+    let base = decorator.split('(').next().unwrap_or(decorator).trim();
+    let names_dataclass = |aliases: &HashMap<String, String>| {
+        resolve_alias(base, aliases).rsplit('.').next() == Some("dataclass")
+    };
+    names_dataclass(imports) && names_dataclass(all_imports)
+}
+
 /// `callee` with its first segment replaced by what that name was imported as.
 fn resolve_alias(callee: &str, aliases: &HashMap<String, String>) -> String {
     let (first, rest) = callee.split_once('.').map_or((callee, ""), |(f, r)| (f, r));
@@ -3096,10 +3109,20 @@ pub fn exports_in(
             continue;
         };
         let name = text(name, source).to_string();
-        let dataclass = decorators.iter().any(|decorator| {
-            let base = decorator.split('(').next().unwrap_or(decorator).trim();
-            base == "dataclass" || base.ends_with(".dataclass")
-        });
+        // Resolve decorator names through the imports in effect at the class definition:
+        // a later re-import of the same name does not change an earlier class.
+        let dataclass = !decorators.is_empty() && {
+            let imported_aliases = import_aliases(root, source, &|node| {
+                node.parent().is_some_and(|parent| parent.id() == root.id())
+                    && node.start_byte() < definition.start_byte()
+            });
+            let all_imports = import_aliases(root, source, &|node| {
+                at_module_level(node, root) && node.start_byte() < definition.start_byte()
+            });
+            decorators
+                .iter()
+                .any(|decorator| is_dataclass_decorator(decorator, &imported_aliases, &all_imports))
+        };
         let typed_dict = definition
             .child_by_field_name("superclasses")
             .is_some_and(|bases| text(bases, source).contains("TypedDict"));
@@ -3166,7 +3189,9 @@ pub fn exports_in(
                         source,
                         &opaque_class_names,
                         &type_aliases,
+                        &type_aliases,
                         &type_params,
+                        false,
                     )
                 {
                     f.blocker = Some(format!(
@@ -3179,6 +3204,7 @@ pub fn exports_in(
                     && let Some(class) = named_class(
                         text(hint, source),
                         &class_names,
+                        &type_aliases,
                         &type_aliases,
                         &type_params,
                     )
@@ -3200,6 +3226,7 @@ pub fn exports_in(
                     &type_aliases,
                     &aliases,
                     &definition_reads,
+                    &opaque_class_names,
                 ) else {
                     continue;
                 };
@@ -3462,8 +3489,21 @@ pub fn dataclass_types(source: &str) -> Vec<crate::ts::exports::LocalType> {
     let mut out = Vec::new();
     for item in named_children(tree.root_node()) {
         let (decorators, definition) = unwrap_decorated(item, source);
-        if definition.kind() != "class_definition"
-            || !decorators.iter().any(|d| d.contains("dataclass"))
+        if definition.kind() != "class_definition" || decorators.is_empty() {
+            continue;
+        }
+        // Resolve decorator names through the imports in effect at the class definition.
+        let imports = import_aliases(tree.root_node(), source, &|node| {
+            node.parent()
+                .is_some_and(|parent| parent.id() == tree.root_node().id())
+                && node.start_byte() < definition.start_byte()
+        });
+        let all_imports = import_aliases(tree.root_node(), source, &|node| {
+            at_module_level(node, tree.root_node()) && node.start_byte() < definition.start_byte()
+        });
+        if !decorators
+            .iter()
+            .any(|decorator| is_dataclass_decorator(decorator, &imports, &all_imports))
         {
             continue;
         }
@@ -5499,6 +5539,7 @@ fn parameters(
     (params, blocker)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn class(
     path: &str,
     node: Node,
@@ -5507,10 +5548,12 @@ fn class(
     file_aliases: &[super::TypeAlias],
     module_aliases: &ImportedBindings,
     definition_reads: &HashMap<usize, String>,
+    opaque_classes: &[String],
 ) -> Option<ExportedClass> {
     let visible_aliases = without_type_parameter_aliases(node, source, file_aliases);
     let visible_aliases = class_aliases(node, source, &visible_aliases);
     let name = text(node.child_by_field_name("name")?, source).to_string();
+    let class_type_params = type_parameter_names(node, source);
     let mut blockers = Vec::new();
     blockers.extend(definition_reads.get(&node.id()).cloned());
     if let Some(bases) = node.child_by_field_name("superclasses") {
@@ -5560,6 +5603,24 @@ fn class(
                         &constructor,
                         definition_reads,
                     ));
+                    let mut type_params = class_type_params.clone();
+                    type_params.extend(type_parameter_names(definition, source));
+                    if blockers.is_empty()
+                        && let Some(class) = named_parameter_class(
+                            definition,
+                            source,
+                            opaque_classes,
+                            &constructor_aliases,
+                            file_aliases,
+                            &type_params,
+                            true,
+                        )
+                    {
+                        blockers.push(format!(
+                            "constructor takes an instance of `{class}`, which would cross as \
+                             plain data, not as the class"
+                        ));
+                    }
                     if constructor.iter().any(|p| p.keyword_only) {
                         blockers.push("constructor takes a keyword-only parameter".into());
                     }
@@ -5598,6 +5659,24 @@ fn class(
                             &f.params,
                             definition_reads,
                         );
+                    }
+                    if f.blocker.is_none() {
+                        let mut type_params = class_type_params.clone();
+                        type_params.extend(type_parameter_names(definition, source));
+                        if let Some(class) = named_parameter_class(
+                            definition,
+                            source,
+                            opaque_classes,
+                            &visible_aliases,
+                            file_aliases,
+                            &type_params,
+                            true,
+                        ) {
+                            f.blocker = Some(format!(
+                                "takes an instance of `{class}`, which would cross as plain data, \
+                                 not as the class"
+                            ));
+                        }
                     }
                     methods.push(f);
                 }
@@ -5739,7 +5818,8 @@ fn mask_type_parameters(hint: &str, type_params: &BTreeSet<String>) -> String {
 fn named_class(
     hint: &str,
     classes: &[String],
-    aliases: &[super::TypeAlias],
+    visible_aliases: &[super::TypeAlias],
+    file_aliases: &[super::TypeAlias],
     type_params: &BTreeSet<String>,
 ) -> Option<String> {
     // Hide Literal values and Annotated metadata, but retain quoted forward references.
@@ -5748,14 +5828,18 @@ fn named_class(
     // so `def f[User](x: User)` is not treated as module class `User`, while
     // `type UserAlias = User; def g[User](x: UserAlias)` still resolves to `User`.
     let hint = mask_type_parameters(&protect(hint), type_params);
-    let aliases = aliases
-        .iter()
-        .map(|alias| super::TypeAlias {
-            target: protect(&alias.target),
-            ..alias.clone()
-        })
-        .collect::<Vec<_>>();
-    let expanded = super::resolve_type_aliases(&hint, &aliases).ok()?;
+    let protect_aliases = |aliases: &[super::TypeAlias]| -> Vec<super::TypeAlias> {
+        aliases
+            .iter()
+            .map(|alias| super::TypeAlias {
+                target: protect(&alias.target),
+                ..alias.clone()
+            })
+            .collect()
+    };
+    let visible = protect_aliases(visible_aliases);
+    let file = protect_aliases(file_aliases);
+    let expanded = super::resolve_type_aliases_at_use(&hint, &visible, &file).ok()?;
     expanded
         .text
         .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
@@ -5764,19 +5848,49 @@ fn named_class(
 }
 
 /// The first class of this unit that a function parameter hint names, if any.
+#[allow(clippy::too_many_arguments)]
 fn named_parameter_class(
     definition: Node<'_>,
     source: &str,
     classes: &[String],
-    aliases: &[super::TypeAlias],
+    visible_aliases: &[super::TypeAlias],
+    file_aliases: &[super::TypeAlias],
     type_params: &BTreeSet<String>,
+    method: bool,
 ) -> Option<String> {
+    let skip_receiver = |index: usize, parameter: Node<'_>| {
+        if !method || index != 0 {
+            return false;
+        }
+        let name = match parameter.kind() {
+            "identifier" => text(parameter, source),
+            "typed_parameter" => named_children(parameter)
+                .into_iter()
+                .next()
+                .map_or("", |n| text(n, source)),
+            "default_parameter" | "typed_default_parameter" => parameter
+                .child_by_field_name("name")
+                .map_or("", |n| text(n, source)),
+            _ => "",
+        };
+        matches!(name, "self" | "cls")
+    };
     definition
         .child_by_field_name("parameters")
         .into_iter()
         .flat_map(named_children)
-        .filter_map(|parameter| parameter.child_by_field_name("type"))
-        .find_map(|hint| named_class(text(hint, source), classes, aliases, type_params))
+        .enumerate()
+        .filter(|(index, parameter)| !skip_receiver(*index, *parameter))
+        .filter_map(|(_, parameter)| parameter.child_by_field_name("type"))
+        .find_map(|hint| {
+            named_class(
+                text(hint, source),
+                classes,
+                visible_aliases,
+                file_aliases,
+                type_params,
+            )
+        })
 }
 
 /// The integer values of a `Literal[...]` hint, also under `Annotated[...]`, so `record` can

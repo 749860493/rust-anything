@@ -1650,6 +1650,88 @@ fn unported_stubs_never_match_a_java_runtime_exception() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// The replacement classes compile in `diff` without the original sources, so a `throws` clause
+/// naming a project exception (same package, nested or imported) must not reach them.
+#[test]
+fn java_diff_passes_a_unit_that_throws_project_exceptions() {
+    if !common::have("javac") {
+        return;
+    }
+    let exception = |package: &str, name: &str| {
+        format!(
+            "package {package};\n\npublic class {name} extends Exception {{\n    public {name}(String m) {{ super(m); }}\n}}\n"
+        )
+    };
+    let root = project(
+        "throws-java",
+        &[
+            (
+                "pom.xml",
+                "<project xmlns=\"http://maven.apache.org/POM/4.0.0\">\n  <modelVersion>4.0.0</modelVersion>\n  <groupId>com.example</groupId>\n  <artifactId>shout</artifactId>\n  <version>0.1.0</version>\n</project>\n",
+            ),
+            (
+                "src/main/java/com/example/shout/BadInput.java",
+                &exception("com.example.shout", "BadInput"),
+            ),
+            (
+                "src/main/java/com/example/err/Odd.java",
+                &exception("com.example.err", "Odd"),
+            ),
+            (
+                "src/main/java/com/example/shout/Shout.java",
+                "package com.example.shout;\n\nimport com.example.err.Odd;\n\npublic final class Shout {\n    public static class Bad extends Exception {}\n    public static int length(String s) throws BadInput, Bad, Odd {\n        return s.length();\n    }\n}\n",
+            ),
+        ],
+    );
+    let dir = root.join("port");
+    bridge::bridge(&bridge::Options {
+        root: &root,
+        unit: "src/main/java/com/example/shout/",
+        kind: None,
+        out: Some(dir.clone()),
+        name: Some("throws-java-rs".into()),
+        force: false,
+        keep: Vec::new(),
+        lang: None,
+        batch: Vec::new(),
+        as_json: Vec::new(),
+        allocator: Default::default(),
+    })
+    .unwrap();
+    harness::record(&RecordOptions {
+        crate_dir: &dir,
+        count: 20,
+        inputs: None,
+        module: None,
+        resolve_from: None,
+        node_args: &[],
+        sandbox: false,
+    })
+    .unwrap();
+    let port_path = dir.join("src/port.rs");
+    let port = std::fs::read_to_string(&port_path).unwrap();
+    let start = port.find("unimplemented!(").unwrap();
+    let end = start + port[start..].find('\n').unwrap();
+    let ported = format!(
+        "{}Ok(s.encode_utf16().count() as i64){}",
+        &port[..start],
+        &port[end..]
+    );
+    std::fs::write(&port_path, ported).unwrap();
+    harness::build(&dir).unwrap();
+    // Written beside the replacement classes; `diff` must leave it out.
+    rust_anything::shadow::shadow(&dir, None).unwrap();
+    let outcome = harness::diff(&DiffOptions {
+        crate_dir: &dir,
+        module: None,
+        ignore_key_order: false,
+        node_args: &[],
+        float_tolerance: None,
+    })
+    .unwrap();
+    assert!(outcome.total > 0 && outcome.failed == 0, "{outcome:#?}");
+}
+
 #[test]
 fn unported_stubs_never_match_a_go_panic() {
     let root = project(

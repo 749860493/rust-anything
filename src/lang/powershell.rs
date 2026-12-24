@@ -251,10 +251,18 @@ pub(super) fn filter_manifest(root: &Path, path: &str, functions: &mut Vec<Expor
     };
     if let Some(modules) = manifest_values(&source, "RootModule")
         && !modules.iter().any(|m| {
-            file.file_name().is_some_and(|f| {
-                f.to_string_lossy()
-                    .eq_ignore_ascii_case(m.trim_start_matches("./").trim_start_matches(".\\"))
-            })
+            let mut trimmed = m.as_str();
+            while let Some(rest) = trimmed
+                .strip_prefix("./")
+                .or_else(|| trimmed.strip_prefix(".\\"))
+            {
+                trimmed = rest;
+            }
+            file.file_name()
+                .is_some_and(|f| f.to_string_lossy().eq_ignore_ascii_case(trimmed))
+                || file
+                    .file_stem()
+                    .is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case(trimmed))
         })
     {
         return;
@@ -1054,11 +1062,51 @@ fn function_list_details(arguments: &str) -> (Vec<String>, bool) {
 }
 
 fn wildcard(pattern: &str, name: &str) -> bool {
-    let pattern = regex::escape(&pattern.to_ascii_lowercase())
-        .replace(r"\*", ".*")
-        .replace(r"\?", ".");
-    regex::Regex::new(&format!("^{pattern}$"))
-        .is_ok_and(|re| re.is_match(&name.to_ascii_lowercase()))
+    let lower_pattern = pattern.to_lowercase();
+    let chars: Vec<char> = lower_pattern.chars().collect();
+    let mut re = String::with_capacity(lower_pattern.len() + 2);
+    re.push('^');
+    let mut i = 0;
+    let mut has_close_bracket = true;
+    while i < chars.len() {
+        match chars[i] {
+            '*' => re.push_str(".*"),
+            '?' => re.push('.'),
+            '[' => {
+                if has_close_bracket
+                    && let Some(rel_end) = chars[i + 1..].iter().position(|&c| c == ']')
+                {
+                    if rel_end > 0 {
+                        let end = i + 1 + rel_end;
+                        let class = &chars[i + 1..end];
+                        re.push('[');
+                        for (offset, &ch) in class.iter().enumerate() {
+                            if matches!(ch, '\\' | '[' | '&' | '~')
+                                || (ch == '^' && offset == 0)
+                                || (ch == '-'
+                                    && (class.get(offset + 1) == Some(&'-')
+                                        || (offset > 0 && class[offset - 1] == '-')))
+                            {
+                                re.push('\\');
+                            }
+                            re.push(ch);
+                        }
+                        re.push(']');
+                        i = end;
+                    } else {
+                        re.push_str(r"\[");
+                    }
+                } else {
+                    has_close_bracket = false;
+                    re.push_str(r"\[");
+                }
+            }
+            ch => re.push_str(&regex::escape(&ch.to_string())),
+        }
+        i += 1;
+    }
+    re.push('$');
+    regex::Regex::new(&re).is_ok_and(|re| re.is_match(&name.to_lowercase()))
 }
 
 /// What keeps a parameter of type `t` in PowerShell, if anything.
@@ -2177,6 +2225,39 @@ A "quote" and # inside.
                 .deps
                 .iter()
                 .any(|d| d.eq_ignore_ascii_case("PSReadLine"))
+        );
+    }
+
+    #[test]
+    fn filter_manifest_matches_root_module_without_psm1_extension() {
+        let root = crate::app::temp_dir("ps-root-module-stem").unwrap();
+        let module_src = "function Get-Alpha { 1 }\nfunction Get-Beta { 2 }\nfunction Get-Gamma { 3 }\nfunction Get-Éclair { 4 }\n";
+        std::fs::write(root.join("MyTools.psm1"), module_src).unwrap();
+        std::fs::write(
+            root.join("MyTools.psd1"),
+            "@{\n    ModuleVersion = '1.0.0'\n    RootModule = './MyTools'\n    FunctionsToExport = @('Get-[AB]*', 'Get-éclair')\n}\n",
+        )
+        .unwrap();
+
+        let mut fns = exports("MyTools.psm1", module_src);
+        filter_manifest(&root, "MyTools.psm1", &mut fns);
+        let names: Vec<&str> = fns.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, vec!["Get-Alpha", "Get-Beta", "Get-Éclair"]);
+
+        std::fs::write(
+            root.join("MyTools.psd1"),
+            "@{\n    ModuleVersion = '1.0.0'\n    RootModule = 'OtherModule'\n    FunctionsToExport = @('Get-Alpha')\n}\n",
+        )
+        .unwrap();
+        let mut other_fns = exports("MyTools.psm1", module_src);
+        filter_manifest(&root, "MyTools.psm1", &mut other_fns);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(other_fns.len(), 4);
+        assert!(wildcard("Get-[a&&b]", "Get-a") && wildcard("Get-[a&&b]", "Get-b"));
+        assert!(
+            wildcard("Get-[a~~b]", "Get-a")
+                && wildcard("Get-[a--b]", "Get-b")
+                && wildcard("Get-[a-c]", "Get-b")
         );
     }
 }

@@ -824,7 +824,7 @@ fn run_in(
         .map(|_| crate::dumped::hold(&work, dumped));
     let log = sandbox.join("fallback.log");
     let (program, rest) = command.split_first().context("empty command")?;
-    let mut cmd = Command::new(resolve_word(repo, program));
+    let mut cmd = crate::process::command(resolve_word(repo, program));
     cmd.args(rest.iter().map(|w| resolve_word(repo, w)))
         .args(&case.args)
         .current_dir(&work);

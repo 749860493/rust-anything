@@ -3,6 +3,13 @@
 ## Unreleased
 
 - Python: a `datetime`, `date`, `time`, `timedelta` or `range` argument reaches the port as the marker a result already uses, such as `{"$datetime": "2026-01-01T00:00:00"}`. It raised `TypeError: unsupported argument type`. `record --inputs` reads the same markers as those values instead of plain dicts; write a dict with such a key under `$object` (#2926).
+- `gate`'s `literals` check no longer counts a recording's provenance (`"from": {"source": ..., "line": N}`) as recorded values. With `record --inputs`, its line numbers used to count as recorded values whenever the port or a path dependency held the same number, for example a generated Unicode table, and enough of them failed the check (#2931).
+- `gate` no longer fails its `clippy` check on a unit whose exports all take no arguments, in the languages whose crate has the JSON dispatcher (Go, Java, Kotlin, PHP, C#, PowerShell and Swift). The generated `src/lib.rs` had an unused `args` (#2921).
+- Windows: `app record`, `app replay`, `record --from-tests`, `fuzz --generator` and `profile` (also inside `go`) start a `.cmd` or `.bat` tool named without its extension, such as `npm`, `npx`, `tsc` or `gradle`. `record <crate> --from-tests -- npx jest` used to stop with "program not found".
+- C#: `analyze`, `bridge` and the other commands that read a project's exports no longer copy the list of all its type names for every file, so their time no longer grows with files times types on large projects. The output is unchanged.
+- C#, Java and Kotlin: the array a library copy writes to is the one marked as changed. `Array.Copy(src, dst, n)` marked `src`, so the generated port took the source by `&mut` and not the destination; `System.arraycopy`, `Array.ConstrainedCopy` and `Buffer.BlockCopy` marked nothing.
+- PHP: `$_SERVER[HOST]` or `$GLOBALS[rate]` written without braces in a double-quoted string or a heredoc counts as the read it is, so `bridge` keeps the function in PHP. Before, only `{$_SERVER['HOST']}` did. The text of an array key or a comment inside `{$...}` no longer counts as code: `{$a['getenv(']}` kept its function in PHP.
+- Java: a shadow class of a method that throws a checked exception compiles. It declares the method's `throws` clause, and shadow mode compares an exception or error the port raises instead of passing it to the caller; Kotlin shadow classes, which come from the same generator, do too. `diff` leaves shadow classes out of what it compiles.
 
 ## 6.4.0 (2026-12-23)
 
