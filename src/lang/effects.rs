@@ -1084,6 +1084,15 @@ fn php_opening_tag(rest: &[u8]) -> bool {
 /// `code` with comments and the insides of string literals blanked, so a docstring that says
 /// `print(x)` is not a print. Offsets and line breaks stay.
 pub fn blank(lang: Lang, code: &str) -> String {
+    blank_nested(lang, code, 0)
+}
+
+/// How deep [`blank`] follows PHP strings inside the interpolations of strings. Code nested deeper
+/// stays visible as a whole, so an effect in it is still seen.
+const NESTED_STRINGS: usize = 8;
+
+/// [`blank`] for code that sits in the interpolations of `depth` strings.
+fn blank_nested(lang: Lang, code: &str, depth: usize) -> String {
     if lang == Lang::Ruby
         && let Some(blanked) = blank_ruby(code)
     {
@@ -1103,6 +1112,13 @@ pub fn blank(lang: Lang, code: &str) -> String {
             } else if *byte >= 0x80 {
                 *byte = b'?';
             }
+        }
+    };
+    // The code of a PHP interpolation has literals and comments of its own: `{$a['echo ']}`.
+    let blank_inside = |out: &mut Vec<u8>, from: usize, to: usize| {
+        if lang == Lang::Php && depth < NESTED_STRINGS {
+            let inside = blank_nested(lang, &code[from..to], depth + 1);
+            out[from..to].copy_from_slice(inside.as_bytes());
         }
     };
     let mut i = 0;
@@ -1164,14 +1180,17 @@ pub fn blank(lang: Lang, code: &str) -> String {
             blank_range(&mut out, i, end);
             i = end;
         } else if let Some((from, to)) = php_heredoc(lang, code, i) {
-            // As in a double-quoted string, `{$x->f()}` runs in a heredoc; a nowdoc is all text.
+            // As in a double-quoted string, `$x` and `{$x->f()}` run in a heredoc; a nowdoc is all
+            // text.
             let nowdoc = b[..from].trim_ascii_end().ends_with(b"'");
             let mut j = from;
             let mut text = from;
             while !nowdoc && j < to {
                 if let Some(end) = interpolation_end(lang, b'"', b, i, j) {
                     blank_range(&mut out, text, j);
-                    j = end.min(to);
+                    let end = end.min(to);
+                    blank_inside(&mut out, j, end);
+                    j = end;
                     text = j;
                 } else {
                     j += if b[j] == b'\\' { 2 } else { 1 };
@@ -1273,6 +1292,7 @@ pub fn blank(lang: Lang, code: &str) -> String {
             let mut from = open + quote_len;
             for (keep_from, keep_to) in kept {
                 blank_range(&mut out, from, keep_from);
+                blank_inside(&mut out, keep_from, keep_to);
                 from = keep_to;
             }
             blank_range(&mut out, from, end);
@@ -1446,6 +1466,15 @@ fn interpolation_end(lang: Lang, quote: u8, b: &[u8], open: usize, at: usize) ->
         }
         Lang::Php if quote == b'"' && rest.starts_with(b"{$") => (at + 1, b'}'),
         Lang::Php if quote == b'"' && rest.starts_with(b"${") => (at + 2, b'}'),
+        // `"$a[key]"` and `"$a->key"` read the variable; the key is text, or a variable of its own.
+        Lang::Php if quote == b'"' && rest.first() == Some(&b'$') => {
+            let name = rest[1..]
+                .iter()
+                .take_while(|c| c.is_ascii_alphanumeric() || **c == b'_' || !c.is_ascii())
+                .count();
+            let starts = rest.get(1).is_some_and(|c| !c.is_ascii_digit());
+            return (name > 0 && starts).then_some(at + 1 + name);
+        }
         // In a raw string, `\#(` with as many `#` as opened it (`#"a \#(x) b"#`).
         Lang::Swift if quote == b'"' => {
             let hashes = b[..open].iter().rev().take_while(|&&x| x == b'#').count();
@@ -7443,6 +7472,61 @@ function f(): string {
         // A shift is not a heredoc.
         let code = "function f($a) { $b = $a << 2; echo $b; }";
         assert!(observed(Lang::Php, &[], code).prints);
+    }
+
+    #[test]
+    fn php_strings_run_their_simple_interpolations_and_no_text_inside_one() {
+        // Each body as a double-quoted string and as a heredoc: PHP reads both the same way.
+        let forms = |text: &str| {
+            [
+                format!("function f($a) {{ return \"{text}\"; }}"),
+                format!("function f($a) {{\n  return <<<SQL\n  {text}\n  SQL;\n}}"),
+            ]
+        };
+        // `$name` without braces is read when the string is.
+        for text in [
+            "host $_SERVER[HOST]",
+            "$_ENV[HOME]",
+            "n $GLOBALS[rate] $a",
+            "$$_SERVER[HOST]",
+            "é$_SERVER[HOST]",
+            "\\\\$_SERVER[HOST]",
+            "{$a[\"$_SERVER[HOST]\"]}",
+        ] {
+            for code in forms(text) {
+                assert!(reason(Lang::Php, &["a"], &code).is_some(), "{code}");
+                assert_eq!(blank(Lang::Php, &code).len(), code.len(), "{code}");
+            }
+        }
+        // An escaped `$`, a longer name, and the text of a key or a comment inside `{$...}` are not.
+        for text in [
+            "\\$_SERVER[HOST]",
+            "$a_SERVER[HOST] $a->_ENV",
+            "$ _SERVER[HOST]",
+            "{$a['getenv(']}",
+            "{$a['global $x']}",
+            "{$a[\"echo \"]}",
+            "{$a[ # getenv( \"\n0]}",
+            "{$a[/* echo */ 0]}",
+        ] {
+            for code in forms(text) {
+                assert_eq!(reason(Lang::Php, &["a"], &code), None, "{code}");
+                assert!(!observed(Lang::Php, &[], &code).prints, "{code}");
+                assert_eq!(blank(Lang::Php, &code).len(), code.len(), "{code}");
+            }
+        }
+        // Neither a single-quoted string nor a nowdoc has any.
+        for code in [
+            "function f($a) { return '$_SERVER[HOST]'; }",
+            "function f($a) {\n  return <<<'SQL'\n  $_SERVER[HOST]\n  SQL;\n}",
+        ] {
+            assert_eq!(reason(Lang::Php, &["a"], code), None, "{code}");
+        }
+        // Strings nested past the limit keep an effect visible.
+        let nested = format!("{}getenv('X'){}", "\"{$a[".repeat(50), "]}\"".repeat(50));
+        let code = format!("function f($a) {{ return {nested}; }}");
+        assert!(reason(Lang::Php, &["a"], &code).is_some());
+        assert_eq!(blank(Lang::Php, &code).len(), code.len());
     }
 
     #[test]

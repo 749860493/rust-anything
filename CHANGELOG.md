@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- PHP: `$_SERVER[HOST]` or `$GLOBALS[rate]` written without braces in a double-quoted string or a heredoc counts as the read it is, so `bridge` keeps the function in PHP. Before, only `{$_SERVER['HOST']}` did. The text of an array key or a comment inside `{$...}` no longer counts as code: `{$a['getenv(']}` kept its function in PHP.
+
 ## 6.4.0 (2026-12-23)
 
 - **Security:** a repository you did not write could make rust-anything delete or change folders outside the project, crash it, or put code into the files it generates. Update before you run it on someone else's repository. Reported by Aarish Bhesania (@bhesaniaaarish), except where noted.
