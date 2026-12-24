@@ -1734,7 +1734,7 @@ fn recorded_values(crate_dir: &Path) -> Option<Recorded> {
         for (key, value) in &case {
             if !matches!(
                 key.as_str(),
-                "fn" | "class" | "module" | "error" | "error_type"
+                "fn" | "class" | "module" | "error" | "error_type" | "from"
             ) {
                 recorded.add(value);
             }
@@ -5681,6 +5681,20 @@ fn literal_includes(
 /// is an included expression with no .rs extension.
 pub(crate) fn collect_includes(
     root: &Path,
+    pending: Vec<PathBuf>,
+    files: &mut Vec<PathBuf>,
+    remaining: &mut usize,
+) -> Result<()> {
+    collect_includes_within(root, root, pending, files, remaining)
+}
+
+/// `allowed` is the widest folder an include may point into. It is `root`, except for a port
+/// translated by hand: its crate at `rust/` embeds repository files such as `protocol/` and
+/// `skill/`, so it may include data files from the repository around it, but no source code
+/// of a supported language and nothing outside the repository.
+fn collect_includes_within(
+    root: &Path,
+    allowed: &Path,
     mut pending: Vec<PathBuf>,
     files: &mut Vec<PathBuf>,
     remaining: &mut usize,
@@ -5710,7 +5724,19 @@ pub(crate) fn collect_includes(
         for include in literal_includes(stream, remaining)? {
             let path = file.parent().unwrap_or(root).join(include.path);
             let target = lexical(&path);
-            anyhow::ensure!(target.starts_with(root), "Rust include outside the crate");
+            let asset = !include.code
+                && target
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| {
+                        !crate::lang::Lang::ALL
+                            .iter()
+                            .any(|l| l.extensions().contains(&e))
+                    });
+            anyhow::ensure!(
+                target.starts_with(root) || (asset && target.starts_with(allowed)),
+                "Rust include outside the crate"
+            );
             // A missing file under cfg still contributes an absence marker.
             // Avoid following links or interpreting a path through a link/..
             // differently than the compiler does.
@@ -5739,6 +5765,20 @@ pub(crate) fn collect_includes(
         );
     }
     Ok(())
+}
+
+/// The repository around a port translated by hand ([`crate::app::port_crate`]), or `None` for
+/// any other crate. Its crate at `rust/` may include repository files (`protocol/`, `skill/`);
+/// an include must still stay inside the repository.
+fn app_include_root(dir: &Path) -> Option<PathBuf> {
+    let dir = dir.canonicalize().ok()?;
+    let repo = dir.parent()?;
+    let krate = crate::app::port_crate(repo)?;
+    if krate.canonicalize().ok()? == dir {
+        repo.canonicalize().ok()
+    } else {
+        None
+    }
 }
 
 /// Build and test dependencies affect the observation even when their code
@@ -5772,7 +5812,10 @@ pub(crate) fn evidence_sources(dir: &Path) -> Result<Vec<PathBuf>> {
         if dir != root && dir.starts_with(&root) {
             sources.retain(|f| !f.starts_with(dir));
         }
-        collect_includes(&root, sources, &mut files, &mut remaining)?;
+        // Only the hand-ported app crate may reach around itself into its repository; a path
+        // dependency keeps its own crate as the include boundary.
+        let allowed = app_include_root(&root).unwrap_or_else(|| root.clone());
+        collect_includes_within(&root, &allowed, sources, &mut files, &mut remaining)?;
     }
     Ok(files)
 }
@@ -6816,6 +6859,71 @@ mod tests {
     }
 
     #[test]
+    fn a_hand_ported_app_may_include_files_from_its_repository() {
+        use std::fs;
+        let scratch = crate::harness::Scratch(crate::app::temp_dir("app-includes").unwrap());
+        let base = scratch.path().canonicalize().unwrap();
+        let repo = base.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        let repo = repo.canonicalize().unwrap();
+        let krate = repo.join("rust");
+        fs::create_dir_all(krate.join("src")).unwrap();
+        fs::create_dir_all(krate.join("app-cases")).unwrap();
+        fs::create_dir_all(repo.join("protocol")).unwrap();
+        fs::write(krate.join("Cargo.toml"), "[workspace]\n").unwrap();
+        fs::write(repo.join("protocol/catalog.json"), "{}").unwrap();
+        fs::write(
+            krate.join("src/lib.rs"),
+            r#"const C: &str = include_str!("../../protocol/catalog.json");"#,
+        )
+        .unwrap();
+        let id = || crate::state::gate_source_id(&krate, false);
+        let first = id().unwrap();
+        let sources = crate::gate::evidence_sources(&krate).unwrap();
+        assert!(sources.contains(&repo.join("protocol/catalog.json")));
+        fs::write(repo.join("protocol/catalog.json"), "[]").unwrap();
+        assert_ne!(id().unwrap(), first);
+
+        // A unit crate at `rust/<name>` still may not include files outside itself.
+        let unit = krate.join("unit");
+        fs::create_dir_all(unit.join("src")).unwrap();
+        fs::write(
+            unit.join("Cargo.toml"),
+            "[package]\nname='unit'\nversion='0.1.0'\n",
+        )
+        .unwrap();
+        fs::write(
+            unit.join("src/lib.rs"),
+            r#"const C: &str = include_str!("../../../protocol/catalog.json");"#,
+        )
+        .unwrap();
+        assert!(crate::gate::evidence_sources(&unit).is_err());
+
+        // An include that leaves the repository is rejected for the app as well.
+        fs::write(
+            krate.join("src/escape.rs"),
+            r#"const E: &str = include_str!("../../../outside.txt");"#,
+        )
+        .unwrap();
+        fs::write(base.join("outside.txt"), "x").unwrap();
+        let error = id().unwrap_err();
+        assert!(error.to_string().contains("outside the crate"), "{error}");
+
+        // So is the original's own source inside the repository.
+        fs::create_dir_all(repo.join("src")).unwrap();
+        fs::write(repo.join("src/cli.js"), "module.exports = 1;").unwrap();
+        fs::write(
+            krate.join("src/escape.rs"),
+            r#"const E: &str = include_str!("../../src/cli.js");"#,
+        )
+        .unwrap();
+        let error = id().unwrap_err();
+        assert!(error.to_string().contains("outside the crate"), "{error}");
+        fs::remove_file(krate.join("src/escape.rs")).unwrap();
+        assert!(id().is_ok());
+    }
+
+    #[test]
     fn rust_named_fixtures_are_hashed_even_when_their_contents_are_not_rust() {
         use std::fs;
         let scratch = crate::harness::Scratch(crate::app::temp_dir("include-data").unwrap());
@@ -7829,6 +7937,35 @@ mod tests {
             escaped_data.detail,
             "no recorded values written into the port"
         );
+    }
+
+    #[test]
+    fn provenance_line_numbers_are_not_recorded_values() {
+        let dir = crate::app::temp_dir("gate-literals-from").unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("lib.ts"), "export const f = (n: string) => n\n").unwrap();
+        std::fs::write(
+            dir.join(CASES),
+            "{\"fn\":\"f\",\"args\":[\"a\"],\"ok\":\"a\",\"from\":{\"source\":\"inputs\",\"line\":11264}}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("src/port.rs"),
+            "pub fn f(n: &str) -> String { let _x = 11264; n.to_string() }\n",
+        )
+        .unwrap();
+        let manifest: crate::bridge::Manifest = serde_json::from_value(serde_json::json!({
+            "schema": crate::bridge::SCHEMA,
+            "root": dir,
+            "unit": "lib.ts",
+            "crate_name": "demo",
+            "kind": "napi",
+            "exports": [],
+        }))
+        .unwrap();
+        let check = super::literals_check(&dir, &manifest).unwrap();
+        assert!(check.passed, "{check:?}");
+        assert_eq!(check.detail, "no recorded values written into the port");
     }
 
     #[test]

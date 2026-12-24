@@ -344,6 +344,40 @@ fn file_exists_as_executable(path: &Path) -> bool {
     path.is_file()
 }
 
+/// `Command::new` for a program the user named. On Windows, `npm`, `npx`, `tsc` and other tools
+/// installed by a package manager are `.cmd` files, which `Command` only starts when the name has
+/// its extension. A name with no `.exe` on `PATH` runs its `.cmd` or `.bat` instead.
+pub(crate) fn command(program: impl AsRef<OsStr>) -> Command {
+    let program = program.as_ref();
+    #[cfg(windows)]
+    if let Some(script) = std::env::var_os("PATH").and_then(|paths| batch_on_path(program, &paths))
+    {
+        return Command::new(script);
+    }
+    Command::new(program)
+}
+
+/// The `.cmd` or `.bat` that `program`, a bare name with no `.exe` on `paths`, stands for.
+#[cfg(windows)]
+fn batch_on_path(program: &OsStr, paths: &OsStr) -> Option<PathBuf> {
+    let name = Path::new(program);
+    let mut exe = program.to_os_string();
+    exe.push(".exe");
+    // Not `find_on_path(program, ..)`: npm puts a shell script named `npx` beside `npx.cmd`.
+    if name.components().count() != 1
+        || name.extension().is_some()
+        || find_on_path(&exe, paths, None).is_some()
+    {
+        return None;
+    }
+    std::env::split_paths(paths).find_map(|dir| {
+        ["cmd", "bat"]
+            .iter()
+            .map(|ext| dir.join(name).with_extension(ext))
+            .find(|script| script.is_file())
+    })
+}
+
 /// Whether `cmd`'s executable exists at its explicit path or on `cmd`'s effective `PATH`.
 /// Used to distinguish a missing executable from `ENOENT` caused by a missing shebang or ELF
 /// interpreter on Linux.

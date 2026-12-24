@@ -157,10 +157,14 @@ fn all_package_references(text: &str) -> Vec<(String, bool)> {
 /// Build-only tooling packages (`BUILD_ONLY`) and references with `PrivateAssets="all"` (as an
 /// attribute or child element) are excluded.
 pub fn package_references(text: &str) -> Vec<String> {
-    all_package_references(text)
-        .into_iter()
-        .filter_map(|(name, build_only)| (!build_only).then_some(name))
-        .collect()
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for (name, build_only) in all_package_references(text) {
+        if !build_only && seen.insert(name.to_ascii_lowercase()) {
+            out.push(name);
+        }
+    }
+    out
 }
 
 pub(crate) fn open_tag_end(text: &str) -> Option<usize> {
@@ -277,7 +281,12 @@ pub fn discover(root: &Path) -> Result<Workspace> {
             files.push(rel);
         }
     }
-    if packages.is_empty() {
+    let has_unowned_file = files.iter().any(|path| {
+        !packages
+            .iter()
+            .any(|p| p.dir.is_empty() || path.starts_with(&format!("{}/", p.dir)))
+    });
+    if packages.is_empty() || (!packages.iter().any(|p| p.dir.is_empty()) && has_unowned_file) {
         packages.push(Package {
             name: root
                 .file_name()
@@ -1045,16 +1054,16 @@ fn declared_type_names(root: Node<'_>, source: &str) -> std::collections::HashSe
     names
 }
 
-fn known_project_type_names() -> std::collections::HashSet<String> {
-    let mut names = PROJECT_TYPE_NAMES.with(|declared| declared.borrow().clone());
-    SHAPES.with(|shapes| names.extend(shapes.borrow().keys().cloned()));
-    names
+/// Looks in the sets [`use_shapes`] filled, without copying them: this runs for every file.
+fn is_known_project_type(name: &str) -> bool {
+    PROJECT_TYPE_NAMES.with_borrow(|names| names.contains(name))
+        || SHAPES.with_borrow(|shapes| shapes.contains_key(name))
 }
 
 fn unambiguous_aliases(
     aliases: Vec<super::TypeAlias>,
-    declared: &std::collections::HashSet<String>,
-    project_type_names: &std::collections::HashSet<String>,
+    declared: impl Fn(&str) -> bool,
+    is_project_type: impl Fn(&str) -> bool,
 ) -> Vec<super::TypeAlias> {
     let mut counts = std::collections::HashMap::new();
     for alias in &aliases {
@@ -1063,8 +1072,8 @@ fn unambiguous_aliases(
     aliases
         .into_iter()
         .filter(|alias| {
-            !declared.contains(&alias.name)
-                && first_name_in_type(&alias.target, project_type_names).is_none()
+            !declared(&alias.name)
+                && first_name_in_type(&alias.target, &is_project_type).is_none()
                 && counts[&alias.name] == 1
         })
         .collect()
@@ -1985,10 +1994,7 @@ fn simple_name_in_type<'a>(
 /// names a project-declared type. Alias targets are bound in the project's C# namespace context;
 /// conservatively leaving any such target on the old path avoids mapping a project type as a
 /// framework type with the same short name.
-fn first_name_in_type<'a>(
-    t: &str,
-    names: &'a std::collections::HashSet<String>,
-) -> Option<&'a str> {
+fn first_name_in_type(t: &str, is_named: impl Fn(&str) -> bool) -> Option<&str> {
     let mut chars = t.char_indices().peekable();
     while let Some((start, ch)) = chars.next() {
         if !(ch.is_alphabetic() || ch == '_') {
@@ -2002,8 +2008,8 @@ fn first_name_in_type<'a>(
             chars.next();
             end = at + next.len_utf8();
         }
-        if let Some(name) = names.get(&t[start..end]) {
-            return Some(name);
+        if is_named(&t[start..end]) {
+            return Some(&t[start..end]);
         }
     }
     None
@@ -2264,19 +2270,26 @@ fn exports_in(
     source: &str,
     unit_alias_collisions: &std::collections::HashSet<String>,
 ) -> Vec<ExportedFn> {
-    let mut project_type_names = declared_type_names(root, source);
-    project_type_names.extend(known_project_type_names());
-    let mut declared = project_type_names.clone();
-    declared.extend(namespace_scoped_alias_names(root, source));
-    declared.extend(unit_alias_collisions.iter().cloned());
     let candidates = compilation_unit_aliases(root, source);
-    let mut project_alias_collisions: std::collections::HashSet<String> = candidates
-        .iter()
-        .filter(|alias| declared.contains(&alias.name))
-        .map(|alias| alias.name.clone())
-        .collect();
-    project_alias_collisions.extend(unit_alias_collisions.iter().cloned());
-    let aliases = unambiguous_aliases(candidates, &declared, &project_type_names);
+    let mut project_alias_collisions = unit_alias_collisions.clone();
+    // Only an alias can collide with a name, so a file without one needs neither tree walk.
+    let aliases = if candidates.is_empty() {
+        candidates
+    } else {
+        let file_types = declared_type_names(root, source);
+        let scoped = namespace_scoped_alias_names(root, source);
+        let is_project_type = |name: &str| file_types.contains(name) || is_known_project_type(name);
+        let declared = |name: &str| {
+            is_project_type(name) || scoped.contains(name) || unit_alias_collisions.contains(name)
+        };
+        project_alias_collisions.extend(
+            candidates
+                .iter()
+                .filter(|alias| declared(&alias.name))
+                .map(|alias| alias.name.clone()),
+        );
+        unambiguous_aliases(candidates, declared, is_project_type)
+    };
     let mut out = Vec::new();
     collect(
         root,
@@ -2338,6 +2351,19 @@ mod tests {
         }
         let src = "using System.Collections.Generic; public static class M { public static int Run(List<int> xs) { new List<int>(xs).InsertRange(0, xs); return xs.Count; } }";
         assert!(exports("M.cs", src)[0].mutates.is_empty(), "{src}");
+    }
+
+    #[test]
+    fn an_array_copy_changes_the_destination_parameter() {
+        for call in [
+            "Array.Copy(src, dst, src.Length)",
+            "Array.Copy(src, 0, dst, 0, src.Length)",
+        ] {
+            let src = format!(
+                "using System; public static class M {{ public static int Run(int[] src, int[] dst) {{ {call}; return dst.Length; }} }}"
+            );
+            assert_eq!(exports("M.cs", &src)[0].mutates, ["dst"], "{src}");
+        }
     }
 
     #[test]
@@ -2700,6 +2726,22 @@ mod tests {
         assert_eq!(f.params[0].ts_type, "unknown");
         assert_eq!(f.returns, "unknown");
         assert_eq!(f.blocker.as_deref(), Some("uses the type `Rows`"));
+    }
+
+    #[test]
+    fn an_alias_target_naming_a_type_from_another_file_keeps_the_old_refusal() {
+        let src = "using Rows = System.Collections.Generic.List<Point>;\n\
+                   public static class Api { public static Rows Echo(Rows rows) => rows; }";
+        PROJECT_TYPE_NAMES.with(|names| names.borrow_mut().insert("Point".into()));
+        let f = &exports("Api.cs", src)[0];
+        assert_eq!(f.params[0].ts_type, "unknown");
+        assert_eq!(f.blocker.as_deref(), Some("uses the type `Rows`"));
+        PROJECT_TYPE_NAMES.with(|names| names.borrow_mut().clear());
+
+        SHAPES.with(|shapes| shapes.borrow_mut().insert("Point".into(), None));
+        let f = &exports("Api.cs", src)[0];
+        assert_eq!(f.blocker.as_deref(), Some("uses the type `Rows`"));
+        SHAPES.with(|shapes| shapes.borrow_mut().clear());
     }
 
     #[test]
@@ -4455,5 +4497,49 @@ class C { bool F(string s) => Regex.IsMatch(s, @"(?<=\"")x"""); }"#;
             let f = &exports("M.cs", src)[0];
             assert_eq!(f.blocker.as_deref(), Some(expected), "{src}");
         }
+    }
+
+    #[test]
+    fn discover_synthesizes_root_package_and_deduplicates_package_references() {
+        let root = crate::app::temp_dir("csharp-root-and-dedup").unwrap();
+        std::fs::create_dir_all(root.join("Sub")).unwrap();
+        std::fs::write(
+            root.join("Sub/Sub.csproj"),
+            r#"<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <PackageReference Include="Serilog" Version="4.0.0" />
+    <PackageReference Include="Dapper" Version="2.1.0" />
+    <PackageReference Include="serilog" Version="4.1.0" />
+  </ItemGroup>
+</Project>
+"#,
+        )
+        .unwrap();
+        std::fs::write(root.join("Sub/Lib.cs"), "public static class Lib {}\n").unwrap();
+        std::fs::write(root.join("Program.cs"), "public static class Program {}\n").unwrap();
+
+        let ws = discover(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert_eq!(ws.packages.len(), 2);
+        let root_idx = ws.packages.iter().position(|p| p.dir.is_empty()).unwrap();
+        let sub_idx = ws.packages.iter().position(|p| p.dir == "Sub").unwrap();
+        assert_eq!(ws.packages[sub_idx].deps, vec!["Serilog", "Dapper"]);
+        assert_eq!(
+            ws.files
+                .iter()
+                .find(|f| f.path == "Program.cs")
+                .unwrap()
+                .package,
+            root_idx
+        );
+        assert_eq!(
+            ws.files
+                .iter()
+                .find(|f| f.path == "Sub/Lib.cs")
+                .unwrap()
+                .package,
+            sub_idx
+        );
     }
 }

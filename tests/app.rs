@@ -2678,6 +2678,37 @@ fn a_missing_command_is_named_and_leaves_no_lock_folder() {
     assert!(left.is_empty(), "{left:?}");
 }
 
+/// `npm`, `npx` and `tsc` are `.cmd` files on Windows: a command named without the extension runs.
+#[cfg(windows)]
+#[test]
+fn a_cmd_launcher_on_path_records_under_its_bare_name() {
+    let repo = common::Scratch::new(
+        std::env::temp_dir().join(format!("rust-anything-app-cmd-{}", std::process::id())),
+    );
+    let bin = repo.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("greet-tool.cmd"), "@echo hello %1\r\n").unwrap();
+    // npm puts a shell script without an extension beside each `.cmd`.
+    std::fs::write(bin.join("greet-tool"), "#!/bin/sh\n").unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(bin.clone())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let out = common::cli()
+        .args(["app", "record"])
+        .arg(&*repo)
+        .args(["--", "greet-tool"])
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 #[test]
 fn filtered_success_and_incomplete_fallback_measure_different_things() {
     let Some(python) = common::python() else {

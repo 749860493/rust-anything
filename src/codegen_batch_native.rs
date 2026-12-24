@@ -479,6 +479,7 @@ const GO_BATCH_RS: &str = r#"
 /// # Safety
 ///
 /// `ptr` points at `len` readable values, or `len` is 0.
+#[cfg_attr(not(feature = "bridge-exports"), allow(dead_code))]
 // SAFETY: unsafe to call; callers uphold the contract above.
 unsafe fn batch_in<'a, T>(ptr: *const T, len: usize) -> &'a [T] {
     if len == 0 || ptr.is_null() {
@@ -493,6 +494,7 @@ unsafe fn batch_in<'a, T>(ptr: *const T, len: usize) -> &'a [T] {
 /// # Safety
 ///
 /// `bytes` holds `bytes_len` bytes and `lens` holds `count` lengths that sum to at most it.
+#[cfg_attr(not(feature = "bridge-exports"), allow(dead_code))]
 // SAFETY: unsafe to call; callers uphold the contract above.
 unsafe fn batch_strings(bytes: *const u8, bytes_len: usize, lens: *const usize, count: usize) -> Vec<String> {
     // SAFETY: as documented above.
@@ -513,6 +515,7 @@ unsafe fn batch_strings(bytes: *const u8, bytes_len: usize, lens: *const usize, 
 /// # Safety
 ///
 /// `out` points at `cap` writable values, or `cap` is 0.
+#[cfg_attr(not(feature = "bridge-exports"), allow(dead_code))]
 // SAFETY: unsafe to call; callers uphold the contract above.
 unsafe fn batch_out<T: Copy>(out: *mut T, cap: usize, values: &[T]) {
     if cap == 0 || out.is_null() {
@@ -532,6 +535,8 @@ unsafe fn batch_out<T: Copy>(out: *mut T, cap: usize, values: &[T]) {
 ///
 /// `res` comes from a batch's `run` and is taken once; `buf` holds `len` bytes, the results'
 /// total from `run`, and `lens` holds `cap` values.
+#[cfg_attr(not(feature = "bridge-exports"), allow(dead_code))]
+#[cfg(feature = "bridge-exports")]
 // SAFETY: exported unmangled under a name only rust-anything defines.
 #[unsafe(no_mangle)]
 // SAFETY: callers uphold the contract under `# Safety`.
@@ -608,18 +613,18 @@ pub fn go_rs(m: &Manifest, api: &PortApi) -> Result<String, String> {
         let _ = write!(
             out,
             "\n/// Builds a `{class}`: the items cross once.\n///\n/// # Safety\n///\n/// Called by the generated Go wrapper with valid pointers.\n\
-             // SAFETY: exported unmangled under a name only rust-anything defines.\n#[unsafe(no_mangle)]\n\
+             #[cfg_attr(not(feature = \"bridge-exports\"), allow(dead_code))]\n#[cfg(feature = \"bridge-exports\")]\n// SAFETY: exported unmangled under a name only rust-anything defines.\n#[unsafe(no_mangle)]\n\
              // SAFETY: callers uphold the contract under `# Safety`.\n\
              pub unsafe extern \"C\" fn rust_anything_b_{name}_new({items}) -> *mut {index} {{\n    \
              // SAFETY: Go passes its items' memory (see above).\n    let items = unsafe {{ {read_items} }};\n    \
              std::panic::catch_unwind(|| {index}::new(items))\n        .map_or(std::ptr::null_mut(), |index| Box::into_raw(Box::new(index)))\n}}\n\n\
              /// Frees a `{class}`.\n///\n/// # Safety\n///\n/// `h` comes from `rust_anything_b_{name}_new`, once.\n\
-             // SAFETY: exported unmangled under a name only rust-anything defines.\n#[unsafe(no_mangle)]\n\
+             #[cfg_attr(not(feature = \"bridge-exports\"), allow(dead_code))]\n#[cfg(feature = \"bridge-exports\")]\n// SAFETY: exported unmangled under a name only rust-anything defines.\n#[unsafe(no_mangle)]\n\
              // SAFETY: callers uphold the contract under `# Safety`.\n\
              pub unsafe extern \"C\" fn rust_anything_b_{name}_free(h: *mut {index}) {{\n    if !h.is_null() {{\n        \
              // SAFETY: `h` was boxed by `_new` and is freed once.\n        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(unsafe {{ Box::from_raw(h) }})));\n    }}\n}}\n\n\
              /// `{name}` over every item: 0, or 1 with the error in `err`.\n///\n/// # Safety\n///\n/// Called by the generated Go wrapper with a live handle and valid pointers.\n\
-             // SAFETY: exported unmangled under a name only rust-anything defines.\n#[unsafe(no_mangle)]\n\
+             #[cfg_attr(not(feature = \"bridge-exports\"), allow(dead_code))]\n#[cfg(feature = \"bridge-exports\")]\n// SAFETY: exported unmangled under a name only rust-anything defines.\n#[unsafe(no_mangle)]\n\
              // SAFETY: callers uphold the contract under `# Safety`.\n\
              pub unsafe extern \"C\" fn rust_anything_b_{name}_run({h}: *const {index}{pre}, {outs}, {err}: *mut *mut c_char) -> i32 {{\n    \
              if {h}.is_null() {{\n        // SAFETY: Go passes a valid `{err}`.\n        return unsafe {{ crate::fail({err}, \"{class} is closed\".into()) }};\n    }}\n{convert}    \
@@ -639,7 +644,7 @@ pub fn go_rs(m: &Manifest, api: &PortApi) -> Result<String, String> {
                 out,
                 "\n/// Indexes of the items whose result is at least `min`, best first: 0, or 1 with the error.\n///\n/// # Safety\n///\n\
                  /// Called by the generated Go wrapper with a live handle and valid pointers.\n\
-                 // SAFETY: exported unmangled under a name only rust-anything defines.\n#[unsafe(no_mangle)]\n\
+                 #[cfg_attr(not(feature = \"bridge-exports\"), allow(dead_code))]\n#[cfg(feature = \"bridge-exports\")]\n// SAFETY: exported unmangled under a name only rust-anything defines.\n#[unsafe(no_mangle)]\n\
                  // SAFETY: callers uphold the contract under `# Safety`.\n\
                  pub unsafe extern \"C\" fn rust_anything_b_{name}_rank({h}: *const {index}{pre}, {min}: f64, {order_out}: *mut u32, {cap}: usize, {n}: *mut usize, {err}: *mut *mut c_char) -> i32 {{\n    \
                  if {h}.is_null() {{\n        // SAFETY: Go passes a valid `{err}`.\n        return unsafe {{ crate::fail({err}, \"{class} is closed\".into()) }};\n    }}\n{convert}    \
@@ -987,6 +992,7 @@ const JAVA_BATCH_RS: &str = r#"
 /// # Safety
 ///
 /// `handle` comes from a batch's `nNew` and is not freed yet; Java checks it is not 0.
+#[cfg_attr(not(feature = "bridge-exports"), allow(dead_code))]
 // SAFETY: unsafe to call; callers uphold the contract above.
 unsafe fn batch_ref<'a, T>(handle: jni::sys::jlong) -> &'a T {
     // SAFETY: as documented above.
@@ -994,6 +1000,7 @@ unsafe fn batch_ref<'a, T>(handle: jni::sys::jlong) -> &'a T {
 }
 
 /// A Java `String[]` as strings; `None` with a NullPointerException pending for a null element.
+#[cfg_attr(not(feature = "bridge-exports"), allow(dead_code))]
 fn batch_strings(env: &mut jni::JNIEnv, items: &jni::objects::JObjectArray) -> Option<Vec<String>> {
     let n = env.get_array_length(items).ok()?;
     let mut out = Vec::with_capacity(usize::try_from(n).unwrap_or(0));
@@ -1009,6 +1016,7 @@ fn batch_strings(env: &mut jni::JNIEnv, items: &jni::objects::JObjectArray) -> O
 /// String results as one `char[]` of UTF-16, each result's length written to `lens`: Java
 /// slices it into strings, instead of one JNI call per string. Encoding and freeing run on all
 /// cores.
+#[cfg_attr(not(feature = "bridge-exports"), allow(dead_code))]
 fn batch_utf16(env: &mut jni::JNIEnv, values: Vec<String>, lens: &jni::objects::JIntArray) -> jni::sys::jcharArray {
     use rayon::prelude::*;
     let sizes: Vec<usize> = values.par_iter().with_min_len(256).map(|v| v.encode_utf16().count()).collect();
@@ -1056,6 +1064,7 @@ fn batch_bool(v: jni::sys::jboolean) -> bool {
 }
 
 /// Indexes as a Java `int[]`.
+#[cfg_attr(not(feature = "bridge-exports"), allow(dead_code))]
 fn batch_int_array(env: &mut jni::JNIEnv, order: &[u32]) -> jni::sys::jintArray {
     let values: Vec<jni::sys::jint> = order.iter().map(|&i| jni::sys::jint::try_from(i).unwrap_or(jni::sys::jint::MAX)).collect();
     let n = jni::sys::jsize::try_from(values.len()).unwrap_or(jni::sys::jsize::MAX);
@@ -1165,16 +1174,16 @@ pub fn java_rs(m: &Manifest, api: &PortApi) -> Result<String, String> {
         let _ = write!(
             out,
             "\n/// Builds a `{class}`: the items cross once; Java keeps the handle.\n\
-             // SAFETY: the JNI symbol of `{package}.{class}.nNew`; nothing else defines it.\n#[unsafe(no_mangle)]\n\
+             #[cfg_attr(not(feature = \"bridge-exports\"), allow(dead_code))]\n#[cfg(feature = \"bridge-exports\")]\n// SAFETY: the JNI symbol of `{package}.{class}.nNew`; nothing else defines it.\n#[unsafe(no_mangle)]\n\
              pub extern \"system\" fn {new}<'local>(mut env: jni::JNIEnv<'local>, _class: jni::objects::JClass<'local>, items: {item_array}) -> jni::sys::jlong {{\n\
              {read_items}    match std::panic::catch_unwind(|| {index}::new(items)) {{\n        \
              Ok(index) => Box::into_raw(Box::new(index)) as jni::sys::jlong,\n        \
              Err(_) => {{\n            let _ = env.throw_new(\"java/lang/RuntimeException\", \"Rust panic building {class}\");\n            0\n        }}\n    }}\n}}\n\n\
-             /// Frees a `{class}`.\n// SAFETY: the JNI symbol of `{package}.{class}.nFree`; nothing else defines it.\n#[unsafe(no_mangle)]\n\
+             /// Frees a `{class}`.\n#[cfg_attr(not(feature = \"bridge-exports\"), allow(dead_code))]\n#[cfg(feature = \"bridge-exports\")]\n// SAFETY: the JNI symbol of `{package}.{class}.nFree`; nothing else defines it.\n#[unsafe(no_mangle)]\n\
              pub extern \"system\" fn {free}<'local>(_env: jni::JNIEnv<'local>, _class: jni::objects::JClass<'local>, handle: jni::sys::jlong) {{\n    \
              if handle != 0 {{\n        // SAFETY: Java frees each handle from `nNew` once (its Cleaner runs once).\n        \
              let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(unsafe {{ Box::from_raw(handle as *mut {index}) }})));\n    }}\n}}\n\n\
-             /// `{name}` over every item; errors go to `slot`.\n// SAFETY: the JNI symbol of `{package}.{class}.nRun`; nothing else defines it.\n#[unsafe(no_mangle)]\n\
+             /// `{name}` over every item; errors go to `slot`.\n#[cfg_attr(not(feature = \"bridge-exports\"), allow(dead_code))]\n#[cfg(feature = \"bridge-exports\")]\n// SAFETY: the JNI symbol of `{package}.{class}.nRun`; nothing else defines it.\n#[unsafe(no_mangle)]\n\
              pub extern \"system\" fn {run}<'local>(mut {env}: jni::JNIEnv<'local>, {this}: jni::objects::JClass<'local>, {handle}: jni::sys::jlong{params}{lens_param}, {slot}: jni::objects::JObjectArray<'local>) -> {array_ty} {{\n    \
              if {handle} == 0 {{\n        crate::report(&mut {env}, &{slot}, \"IllegalStateException: {class} is closed\");\n        return std::ptr::null_mut();\n    }}\n\
              {convert}    // SAFETY: Java passes a live handle (it checks for 0 and holds the read lock across the call).\n    \
@@ -1208,7 +1217,7 @@ pub fn java_rs(m: &Manifest, api: &PortApi) -> Result<String, String> {
             let _ = write!(
                 out,
                 "\n/// Indexes of the items whose result is at least `min`, best first.\n\
-                 // SAFETY: the JNI symbol of `{package}.{class}.nRank`; nothing else defines it.\n#[unsafe(no_mangle)]\n\
+                 #[cfg_attr(not(feature = \"bridge-exports\"), allow(dead_code))]\n#[cfg(feature = \"bridge-exports\")]\n// SAFETY: the JNI symbol of `{package}.{class}.nRank`; nothing else defines it.\n#[unsafe(no_mangle)]\n\
                  pub extern \"system\" fn {rank_sym}<'local>(mut {env}: jni::JNIEnv<'local>, {this}: jni::objects::JClass<'local>, {handle}: jni::sys::jlong{params}, {min}: jni::sys::jdouble, {slot}: jni::objects::JObjectArray<'local>) -> jni::sys::jintArray {{\n    \
                  if {handle} == 0 {{\n        crate::report(&mut {env}, &{slot}, \"IllegalStateException: {class} is closed\");\n        return std::ptr::null_mut();\n    }}\n\
                  {convert}    // SAFETY: Java passes a live handle (it checks for 0 and holds the read lock across the call).\n    \
@@ -1640,6 +1649,98 @@ mod tests {
         assert!(rs.contains(", min: i64, min_: f64,"), "{rs}");
         assert_eq!(rs.matches(">= min_)").count(), 1, "{rs}");
         assert_eq!(rs.matches(">= min)").count(), 0, "{rs}");
+    }
+
+    #[test]
+    fn native_batch_helpers_are_allowed_when_exports_are_disabled() {
+        let allow = "#[cfg_attr(not(feature = \"bridge-exports\"), allow(dead_code))]";
+        let gate = "#[cfg(feature = \"bridge-exports\")]";
+
+        let go = manifest(
+            crate::lang::Lang::Go,
+            "score.go",
+            "package score\n\nfunc Score(text string) float64 { return float64(len(text)) }\n",
+            "Score:text",
+        );
+        let go_rs = generated(&go, |m, api| go_rs(m, api).unwrap());
+        for helper in ["batch_in", "batch_strings", "batch_out"] {
+            let header = format!("unsafe fn {helper}");
+            let at = go_rs
+                .find(&header)
+                .unwrap_or_else(|| panic!("no {header} in\n{go_rs}"));
+            assert!(
+                go_rs[..at].ends_with(&format!(
+                    "{allow}\n// SAFETY: unsafe to call; callers uphold the contract above.\n"
+                )),
+                "{helper}: {go_rs}"
+            );
+        }
+        let go_export_attributes = format!(
+            "{allow}\n{gate}\n// SAFETY: exported unmangled under a name only rust-anything defines.\n#[unsafe(no_mangle)]\n"
+        );
+        for export in [
+            "rust_anything_b_take_strings",
+            "rust_anything_b_Score_new",
+            "rust_anything_b_Score_free",
+            "rust_anything_b_Score_run",
+            "rust_anything_b_Score_rank",
+        ] {
+            let at = go_rs
+                .find(&format!("fn {export}"))
+                .unwrap_or_else(|| panic!("no {export} in\n{go_rs}"));
+            assert!(
+                go_rs[..at].ends_with(&format!(
+                    "{go_export_attributes}// SAFETY: callers uphold the contract under `# Safety`.\npub unsafe extern \"C\" "
+                )),
+                "{export}: {go_rs}"
+            );
+        }
+
+        let java = manifest(
+            crate::lang::Lang::Java,
+            "com/example/Score.java",
+            "package com.example;\n\npublic final class Score {\n    public static int score(String text) { return text.length(); }\n}\n",
+            "score:text",
+        );
+        let java_rs = generated(&java, |m, api| java_rs(m, api).unwrap());
+        for helper in ["batch_strings", "batch_utf16", "batch_int_array"] {
+            let header = format!("fn {helper}");
+            let at = java_rs
+                .find(&header)
+                .unwrap_or_else(|| panic!("no {header} in\n{java_rs}"));
+            assert!(
+                java_rs[..at].ends_with(&format!("{allow}\n")),
+                "{helper}: {java_rs}"
+            );
+        }
+        let at = java_rs.find("unsafe fn batch_ref").unwrap();
+        assert!(
+            java_rs[..at].ends_with(&format!(
+                "{allow}\n// SAFETY: unsafe to call; callers uphold the contract above.\n"
+            )),
+            "batch_ref: {java_rs}"
+        );
+        for helper in ["batch_jint", "batch_bool"] {
+            let header = format!("fn {helper}");
+            let at = java_rs
+                .find(&header)
+                .unwrap_or_else(|| panic!("no {header} in\n{java_rs}"));
+            assert!(
+                java_rs[..at].ends_with("#[allow(dead_code)]\n"),
+                "{helper}: {java_rs}"
+            );
+        }
+        for export in ["nNew", "nFree", "nRun", "nRank"] {
+            let at = java_rs
+                .find(&format!("fn Java_com_example_ScoreBatch_{export}"))
+                .unwrap_or_else(|| panic!("no {export} in\n{java_rs}"));
+            assert!(
+                java_rs[..at].ends_with(&format!(
+                    "{allow}\n{gate}\n// SAFETY: the JNI symbol of `com.example.ScoreBatch.{export}`; nothing else defines it.\n#[unsafe(no_mangle)]\npub extern \"system\" "
+                )),
+                "{export}: {java_rs}"
+            );
+        }
     }
 
     #[test]

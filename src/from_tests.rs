@@ -17,6 +17,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
+#[cfg(test)]
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
@@ -260,7 +261,7 @@ fn capture_with_max_bytes(
     let raw = std::path::absolute(run_dir.join(format!("test-calls.{run_id}.raw.jsonl")))?;
     let _ = std::fs::remove_file(&raw);
     let _raw_guard = RemoveFileOnDrop::new(raw.clone());
-    let mut cmd = Command::new(program);
+    let mut cmd = crate::process::command(program);
     cmd.args(args)
         .current_dir(&m.root)
         .stdout(std::io::stderr())
