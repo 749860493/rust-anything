@@ -69,8 +69,12 @@ cargo install --path .
 
 The plugin starts `rust-anything mcp` from `PATH`. If the binary is missing in a cloud
 environment, add an installation command to the environment's setup script.
-The npm package ships prebuilt binaries for macOS (arm64, x64), Linux with glibc (arm64, x64) and
-Windows x64 only; on Linux musl (such as Alpine) or any other platform, use `cargo install rust-anything`.
+The npm package ships prebuilt binaries for macOS (arm64, x64), Linux with glibc or musl (arm64,
+x64, including Alpine) and Windows x64. GitHub releases also include static
+`x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` tarballs. They run on glibc systems
+too old for the glibc build, but a musl build leaves the host's native build out of `package`
+output and skips the anneal check, so prefer the glibc build when it runs. On any other platform,
+use `cargo install rust-anything`.
 On Windows the plugin cannot start npm's `.cmd` shim, so use Scoop or Cargo there.
 
 `record`, `diff` and `bench` run the original in its own runtime: Node 22.6+ for TS (it runs `.ts`

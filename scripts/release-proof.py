@@ -15,7 +15,7 @@ START = "## Release evidence\n"
 END = "## Package managers\n"
 
 
-def inventory(tag):
+def inventory(tag, include_musl=True):
     if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
         raise ValueError("expected a stable vX.Y.Z tag")
     archives = {
@@ -23,8 +23,13 @@ def inventory(tag):
         "macOS (Intel)": "x86_64-apple-darwin.tar.gz",
         "Linux (glibc, arm64)": "aarch64-unknown-linux-gnu.tar.gz",
         "Linux (glibc, x64)": "x86_64-unknown-linux-gnu.tar.gz",
-        "Windows (x64)": "x86_64-pc-windows-msvc.zip",
     }
+    if include_musl:
+        archives.update({
+            "Linux (musl, arm64)": "aarch64-unknown-linux-musl.tar.gz",
+            "Linux (musl, x64)": "x86_64-unknown-linux-musl.tar.gz",
+        })
+    archives["Windows (x64)"] = "x86_64-pc-windows-msvc.zip"
     names = {f"rust-anything-{tag}-{target}": label for label, target in archives.items()}
     for arch in ("amd64", "arm64"):
         names[f"rust-anything_{tag[1:]}-1_{arch}.deb"] = f"Debian / Ubuntu ({arch})"
@@ -33,11 +38,17 @@ def inventory(tag):
 
 def verify(release, folder):
     tag = release["tag_name"]
-    expected = inventory(tag)
+    required = inventory(tag, include_musl=False)
+    allowed = inventory(tag)
     assets = {asset["name"]: asset for asset in release["assets"]}
+    expected = {name: allowed[name] for name in allowed if name in assets}
+    musl = set(allowed) - set(required)
     if release["draft"] or release["prerelease"]:
         raise ValueError("expected a public stable release")
-    if len(assets) != len(release["assets"]) or set(assets) != set(expected) | {"SHA256SUMS"}:
+    if (len(assets) != len(release["assets"])
+            or not set(required) <= set(assets)
+            or len(set(assets) & musl) not in (0, len(musl))
+            or set(assets) != set(expected) | {"SHA256SUMS"}):
         raise ValueError(f"unexpected release inventory for {tag}: {sorted(assets)}")
     checksums = {}
     for line in (folder / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
@@ -69,6 +80,8 @@ def section(release, checksums):
             "| Platform | Download | SHA-256 prefix |",
             "| --- | --- | --- |"]
     for name, platform in inventory(tag).items():
+        if name not in checksums:
+            continue
         kind = "tar.gz" if name.endswith(".tar.gz") else name.rsplit(".", 1)[1]
         rows.append(f"| {platform} | [{kind}]({downloads}/{name}) | `{checksums[name][:12]}` |")
     rows.extend(["", "Compare the **full** SHA-256 of your download with the linked checksum file. "
@@ -86,7 +99,8 @@ def main():
     update = args.parse_args().update
     release = json.loads(subprocess.check_output(["gh", "api", f"repos/{REPO}/releases/latest"]))
     tag = release["tag_name"]
-    names = inventory(tag)
+    assets = {asset["name"] for asset in release["assets"]}
+    names = [name for name in inventory(tag) if name in assets]
     with tempfile.TemporaryDirectory() as dest:
         cmd = ["gh", "release", "download", tag, "--repo", REPO, "--dir", dest]
         for name in [*names, "SHA256SUMS"]:

@@ -26,10 +26,18 @@ function find() {
 
 const bin = find()
 if (!bin) {
-  const known = ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64', 'win32-x64'].includes(key)
+  const known = [
+    'darwin-arm64',
+    'darwin-x64',
+    'linux-arm64',
+    'linux-arm64-musl',
+    'linux-x64',
+    'linux-x64-musl',
+    'win32-x64',
+  ].includes(key)
   if (!known) {
     console.error(
-      `rust-anything: no prebuilt binary for ${key}${musl ? ' (the Linux binaries need glibc)' : ''}.\n` +
+      `rust-anything: no prebuilt binary for ${key}.\n` +
         'Install it with Cargo instead: cargo install rust-anything',
     )
   } else if (bundled) {
