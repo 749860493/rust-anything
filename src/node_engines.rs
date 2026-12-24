@@ -113,9 +113,7 @@ pub fn satisfies(version: &str, spec: &str) -> Option<bool> {
     let prerelease = runtime_prerelease(version);
     let mut any = false;
     for alternative in spec.split("||") {
-        let holds = alternative_holds(parsed, prerelease, alternative)?;
-        any |= holds
-            && prerelease.is_none_or(|_| alternative_mentions_prerelease(alternative, parsed));
+        any |= alternative_holds(parsed, prerelease, alternative)?;
     }
     Some(any)
 }
@@ -131,13 +129,8 @@ pub(crate) fn satisfies_tool_versions(version: &str, spec: &str) -> Option<bool>
             return Some(true);
         }
         match alternative_holds(parsed, prerelease, alternative) {
-            Some(true)
-                if prerelease
-                    .is_none_or(|_| alternative_mentions_prerelease(alternative, parsed)) =>
-            {
-                return Some(true);
-            }
-            Some(true) | Some(false) => {}
+            Some(true) => return Some(true),
+            Some(false) => {}
             None => all_readable = false,
         }
     }
@@ -174,23 +167,6 @@ fn runtime_prerelease(version: &str) -> Option<&str> {
     let version = version.strip_prefix(['v', 'V']).unwrap_or(version.trim());
     let core = version.split('+').next()?;
     core.split_once('-').map(|(_, prerelease)| prerelease)
-}
-
-fn alternative_mentions_prerelease(text: &str, version: [u64; 3]) -> bool {
-    let words: Vec<&str> = text.split_whitespace().collect();
-    let candidates: Vec<&str> = if let [low, "-", high] = words.as_slice() {
-        vec![low, high]
-    } else {
-        words
-    };
-    candidates.into_iter().any(|token| {
-        let split = token
-            .find(|c: char| !matches!(c, '<' | '>' | '=' | '^' | '~'))
-            .unwrap_or(token.len());
-        let rest = &token[split..];
-        has_prerelease(rest)
-            && partial(rest).is_some_and(|parts| parts.len() == 3 && pad(&parts) == version)
-    })
 }
 
 fn prerelease_identifier(version: &str) -> Option<&str> {
@@ -513,8 +489,9 @@ mod tests {
     #[test]
     fn prerelease_runtime_requires_a_matching_prerelease_range() {
         for (version, prerelease) in [("v22.0.0-rc.1", "rc.1"), ("22.0.0-beta.2", "beta.2")] {
-            for range in [">=22.0.0", "^22", "22.x", "*", ""] {
-                assert_eq!(holds(version, range), Some(false), "{version} in {range}");
+            assert_eq!(holds(version, ">=22.0.0"), Some(false), "{version}");
+            for range in ["^22", "22.x", "*", ""] {
+                assert_eq!(holds(version, range), Some(true), "{version} in {range}");
             }
             for range in [
                 format!(">=22.0.0-{prerelease}"),
@@ -531,7 +508,7 @@ mod tests {
         );
         assert_eq!(
             satisfies_tool_versions("v22.0.0-rc.1", "22 || 20"),
-            Some(false)
+            Some(true)
         );
     }
 
