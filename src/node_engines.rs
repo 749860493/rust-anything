@@ -248,7 +248,10 @@ fn comparator_holds(v: [u64; 3], runtime_prerelease: Option<&str>, token: &str) 
     let low = pad(&p);
     // Compare prerelease identifiers when the runtime and comparator share a core.
     // A prerelease is lower than the corresponding stable release.
-    if p.len() == 3 && v == low && let Some(runtime) = runtime_prerelease {
+    if p.len() == 3
+        && v == low
+        && let Some(runtime) = runtime_prerelease
+    {
         let comparator = prerelease_identifier(rest);
         let ordering = comparator.map_or(std::cmp::Ordering::Less, |expected| {
             compare_prerelease(runtime, expected)
