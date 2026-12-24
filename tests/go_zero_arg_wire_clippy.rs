@@ -66,7 +66,8 @@ fn tool_available(
 }
 
 /// Bridges `source`, a one-file Go package, writes `port` into the crate and runs the gate's
-/// clippy check on it. Returns the generated `src/lib.rs`, or `None` without Go or cargo.
+/// clippy check on it, if clippy is there. Returns the generated `src/lib.rs`, or `None` without
+/// Go or cargo.
 fn bridge_and_lint(label: &str, source: &str, port: &str) -> Option<String> {
     if !tool_available("go", "go", &["version"], None)
         || !tool_available("cargo", "cargo", &["--version"], None)
@@ -98,7 +99,7 @@ fn bridge_and_lint(label: &str, source: &str, port: &str) -> Option<String> {
     let lib = std::fs::read_to_string(out.join("src/lib.rs")).unwrap();
     std::fs::write(out.join("src/port.rs"), port).unwrap();
     if !tool_available("clippy", "cargo", &["clippy", "--version"], Some(&out)) {
-        return None;
+        return Some(lib);
     }
     let output = process::output(
         Command::new("cargo")
