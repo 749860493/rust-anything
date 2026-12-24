@@ -4,6 +4,7 @@
 
 - `gate`'s `literals` check no longer counts a recording's provenance (`"from": {"source": ..., "line": N}`) as recorded values. With `record --inputs`, its line numbers used to count as recorded values whenever the port or a path dependency held the same number, for example a generated Unicode table, and enough of them failed the check (#2931).
 - `gate` no longer fails its `clippy` check on a unit whose exports all take no arguments, in the languages whose crate has the JSON dispatcher (Go, Java, Kotlin, PHP, C#, PowerShell and Swift). The generated `src/lib.rs` had an unused `args` (#2921).
+- Windows: `app record`, `app replay`, `record --from-tests`, `fuzz --generator` and `profile` (also inside `go`) start a `.cmd` or `.bat` tool named without its extension, such as `npm`, `npx`, `tsc` or `gradle`. `record <crate> --from-tests -- npx jest` used to stop with "program not found".
 
 ## 6.4.0 (2026-12-23)
 

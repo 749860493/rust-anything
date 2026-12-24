@@ -727,7 +727,7 @@ fn is_node(program: &str) -> bool {
 /// the workload gets, and without `NODE_OPTIONS`, so a preload named there runs once, in the
 /// workload.
 fn cpu_prof_probe(program: &str, root: &Path) -> Command {
-    let mut cmd = Command::new(program);
+    let mut cmd = crate::process::command(program);
     cmd.args([
         "-p",
         "process.version + ' ' + process.allowedNodeEnvironmentFlags.has('--cpu-prof')",
@@ -804,7 +804,7 @@ fn node(
     let refused = node_refusing_cpu_prof_option(probed, root);
     let inherited = std::env::var("NODE_OPTIONS").unwrap_or_default();
     let launch = node_launch(command, refused.as_deref(), &dir, &inherited, caller)?;
-    let mut run = Command::new(&command[0]);
+    let mut run = crate::process::command(&command[0]);
     run.stdout(std::io::stderr())
         .args(&launch.args)
         .current_dir(root);
@@ -1225,7 +1225,7 @@ fn python(root: &Path, command: &[String], work: &Path, rerun: &str) -> Result<W
     std::fs::write(&runner, CPROFILE_RUN_PY)?;
     let start = std::time::Instant::now();
     let status = crate::process::status(
-        Command::new(&command[0])
+        crate::process::command(&command[0])
             .stdout(std::io::stderr())
             .arg(&runner)
             .arg(&stats)
@@ -1242,7 +1242,7 @@ fn python(root: &Path, command: &[String], work: &Path, rerun: &str) -> Result<W
     let script = work.join("pstats_json.py");
     std::fs::write(&script, PSTATS_PY)?;
     let status = crate::process::status(
-        Command::new(&command[0])
+        crate::process::command(&command[0])
             .stdout(std::io::stderr())
             .arg(&script)
             .arg(&stats)
@@ -1853,7 +1853,7 @@ fn go(
     }
     let out = work.join("cpu.pprof");
     let status = crate::process::status(
-        Command::new(&command[0])
+        crate::process::command(&command[0])
             .stdout(std::io::stderr())
             .arg("test")
             .arg(format!("-cpuprofile={}", out.display()))
@@ -1951,7 +1951,7 @@ fn java(root: &Path, command: &[String], work: &Path) -> Result<(HashMap<Key, Ac
         recordings.join("profile-%p.jfr").display()
     ));
     let status = crate::process::status(
-        Command::new(&command[0])
+        crate::process::command(&command[0])
             .stdout(std::io::stderr())
             .args(&command[1..])
             .current_dir(root)
@@ -2152,7 +2152,7 @@ fn ruby(root: &Path, command: &[String], work: &Path) -> Result<(HashMap<Key, Ac
     rubyopt.push_str(&format!(" -r{}", tracer.display()));
     let start = std::time::Instant::now();
     let status = crate::process::status(
-        Command::new(&command[0])
+        crate::process::command(&command[0])
             .stdout(std::io::stderr())
             .args(&command[1..])
             .current_dir(root)

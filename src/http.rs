@@ -1284,7 +1284,7 @@ impl Server {
                 Ok(sinks)
             })
             .transpose()?;
-        let mut cmd = Command::new(program);
+        let mut cmd = crate::process::command(program);
         cmd.args(rest)
             .args(
                 launch
