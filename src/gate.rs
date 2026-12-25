@@ -7662,6 +7662,26 @@ mod tests {
     }
 
     #[test]
+    fn a_test_ignored_through_cfg_attr_ignore_reason_is_counted() {
+        let dir = crate::app::temp_dir("gate-cfg-attr-ignore-reason").unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let port = "pub fn halves(n: u32) -> u32 { n }\\n\\n#[cfg(test)]\\nmod tests {\\n    #[test]\\n    fn halves_two() {\\n        assert_eq!(halves(2), 1);\\n    }\\n}\\n";
+        std::fs::write(dir.join("src/port.rs"), port).unwrap();
+        save_tests_baseline(&dir).unwrap();
+
+        let ignored = port.replace(
+            "#[test]",
+            "#[cfg_attr(all(), ignore = \"slow\")]\\n    #[test]",
+        );
+        std::fs::write(dir.join("src/port.rs"), ignored).unwrap();
+        let after = tests_check(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert!(!after.passed, "{after:?}");
+        assert_eq!(after.detail, "ignored 0 -> 1 since the last passing gate");
+    }
+
+    #[test]
     fn unsafe_pass_detail_handles_zero_one_and_multiple_uses() {
         assert_eq!(unsafe_pass_detail(0), "no unsafe code");
         assert_eq!(
