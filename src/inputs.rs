@@ -692,8 +692,10 @@ mod tests {
         let name_environment = vec![("PAYMENT_API_KEY".to_string(), secret.to_string())];
         retain_non_secret_cases(&mut name_secret, &name_environment, Lang::Ts);
         assert_eq!(name_secret.cases, vec![other_same_name_case]);
-        assert_eq!(name_secret.incomplete_domain_ids, HashSet::from([name_secret_id]));
+        assert_eq!(name_secret.incomplete_domain_ids, HashSet::from([name_secret_id.clone()]));
         assert_eq!(name_secret.domains.len(), 2);
+        assert_eq!(name_secret.domains[0].1, HashSet::from([name_secret_id]));
+        assert_eq!(name_secret.domains[1].1, HashSet::from([other_same_name_id]));
         assert!(name_secret.boundary.notes.iter().all(|note| !note.contains(secret)));
 
         let mut ordered = Added {
