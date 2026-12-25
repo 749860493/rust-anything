@@ -120,8 +120,10 @@ pub(crate) fn added(w: &Wanted) -> Result<Added> {
         {
             if w.salt == 0 && calls.len() > w.opts.count.max(MAX_CASES) {
                 out.boundary.notes.push(format!(
-                    "the {} of the declared domain exceed `--count`; the held-out check runs them all when the original is fast enough",
+                    "the {} of the declared domain of `{}` are more than `--count`: the held-out \
+                     check runs them all when the original is fast enough",
                     crate::report::count(calls.len(), "call"),
+                    f.name
                 ));
                 continue;
             }
