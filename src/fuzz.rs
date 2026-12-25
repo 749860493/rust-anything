@@ -742,6 +742,9 @@ impl<'a> Sides<'a> {
         let mut left = DOMAIN_TIME;
         for domain in added.large_domains() {
             let calls = added.calls_of(&domain.function);
+            if calls.is_empty() {
+                continue;
+            }
             let asked = &calls[..crate::boundaries::MAX_CASES.min(calls.len())];
             let share =
                 |time: Duration| time.mul_f64(asked.len() as f64 / (2 * calls.len()) as f64);
