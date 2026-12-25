@@ -207,17 +207,27 @@ fn strip_scheme<'a>(url: &'a str, scheme: &str) -> Option<&'a str> {
         .map(|_| &url[scheme.len()..])
 }
 
-/// The URL in the script's last `//# sourceMappingURL=` comment (or the older `//@`), when a
-/// line starts with one.
+/// The last `sourceMappingURL` comment, provided no executable code follows it.
 fn mapping_url(text: &str) -> Option<&str> {
-    text.lines().rev().find_map(|line| {
+    let mut found = None;
+    for line in text.lines() {
         let line = line.trim_start();
-        let rest = line
+        if line.is_empty() || (line.starts_with("//") && !line.starts_with("//#") && !line.starts_with("//@")) {
+            continue;
+        }
+        let Some(rest) = line
             .strip_prefix("//#")
-            .or_else(|| line.strip_prefix("//@"))?;
-        let url = rest.trim_start().strip_prefix("sourceMappingURL=")?.trim();
-        (!url.is_empty()).then_some(url)
-    })
+            .or_else(|| line.strip_prefix("//@"))
+        else {
+            // Source-map annotations only apply at the end of generated code. Later code
+            // invalidates an earlier annotation; comments and blank lines do not.
+            found = None;
+            continue;
+        };
+        let url = rest.trim_start().strip_prefix("sourceMappingURL=").map(str::trim);
+        found = url.filter(|url| !url.is_empty());
+    }
+    found
 }
 
 /// The JSON of a `data:` URL, after `data:`.
@@ -570,6 +580,16 @@ mod tests {
                 "//# sourceMappingURL=first.map\ny();\n  //# sourceMappingURL=last.map  \n"
             ),
             Some("last.map")
+        );
+        assert_eq!(
+            mapping_url("//# sourceMappingURL=stale.map\nconst x = 1;"),
+            None,
+            "executable code after the annotation makes it stale"
+        );
+        assert_eq!(
+            mapping_url("//# sourceMappingURL=a.map\n// trailing comment\n"),
+            Some("a.map"),
+            "comments after the annotation do not invalidate it"
         );
         assert_eq!(mapping_url("const s = '//# sourceMappingURL=x';"), None);
         assert_eq!(mapping_url("x();"), None);
