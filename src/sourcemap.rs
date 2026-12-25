@@ -212,7 +212,11 @@ fn mapping_url(text: &str) -> Option<&str> {
     let mut found = None;
     for line in text.lines() {
         let line = line.trim_start();
-        if line.is_empty() || (line.starts_with("//") && !line.starts_with("//#") && !line.starts_with("//@")) {
+        if line.is_empty()
+            || (line.starts_with("//")
+                && !line.starts_with("//#")
+                && !line.starts_with("//@"))
+        {
             continue;
         }
         let Some(rest) = line
@@ -220,7 +224,7 @@ fn mapping_url(text: &str) -> Option<&str> {
             .or_else(|| line.strip_prefix("//@"))
         else {
             // Source-map annotations only apply at the end of generated code. Later code
-            // invalidates an earlier annotation; comments and blank lines do not.
+            // invalidates an earlier annotation; line comments and blank lines do not.
             found = None;
             continue;
         };
