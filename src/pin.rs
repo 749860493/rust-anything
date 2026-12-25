@@ -347,7 +347,11 @@ mod tests {
         let helper = dir.join("helper.rs");
         std::fs::write(&helper, HELPER_RS).unwrap();
 
-        let executable = dir.join(if cfg!(windows) { "helper.exe" } else { "helper" });
+        let executable = dir.join(if cfg!(windows) {
+            "helper.exe"
+        } else {
+            "helper"
+        });
         let output = std::process::Command::new("rustc")
             .arg("--edition=2021")
             .arg("--test")
