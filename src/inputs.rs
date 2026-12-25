@@ -693,7 +693,7 @@ mod tests {
             )],
             incomplete_domain_ids: HashSet::new(),
         };
-        retain_non_secret_cases(&mut name_secret, &name_environment, Lang::Ts);
+        retain_non_secret_cases(&mut name_secret, &environment, Lang::Ts);
         assert!(name_secret.cases.is_empty());
         assert_eq!(
             name_secret.incomplete_domain_ids,
@@ -739,7 +739,7 @@ mod tests {
             ],
             incomplete_domain_ids: HashSet::new(),
         };
-        retain_non_secret_cases(&mut same_name, &name_environment, Lang::Ts);
+        retain_non_secret_cases(&mut same_name, &environment, Lang::Ts);
         assert_eq!(same_name.cases, vec![shared_b]);
         assert_eq!(
             same_name.incomplete_domain_ids,
