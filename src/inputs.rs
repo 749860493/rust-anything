@@ -671,19 +671,35 @@ mod tests {
             "args": ["public-value"],
             "from": { "source": DOMAIN }
         });
+        let name_secret_id = crate::fuzz::case_id_for_language(&name_secret_case, Lang::Ts);
         let name_secret_domain = CompleteDomain {
             function: secret.into(),
             calls: 1,
         };
+        let other_same_name_case = json!({
+            "fn": secret,
+            "args": ["different-safe-value"],
+            "from": { "source": DOMAIN }
+        });
+        let other_same_name_id = crate::fuzz::case_id_for_language(&other_same_name_case, Lang::Ts);
+        let other_same_name_domain = CompleteDomain {
+            function: secret.into(),
+            calls: 1,
+        };
         let mut name_secret = Added {
-            cases: vec![name_secret_case],
+            cases: vec![name_secret_case, other_same_name_case.clone()],
             boundary: Boundary::default(),
-            domains: vec![(name_secret_domain, HashSet::new())],
+            domains: vec![
+                (name_secret_domain, HashSet::from([name_secret_id.clone()])),
+                (other_same_name_domain, HashSet::from([other_same_name_id.clone()])),
+            ],
             incomplete_domain_ids: HashSet::new(),
         };
         let name_environment = vec![("PAYMENT_API_KEY".to_string(), secret.to_string())];
         retain_non_secret_cases(&mut name_secret, &name_environment, Lang::Ts);
-        assert!(name_secret.cases.is_empty());
+        assert_eq!(name_secret.cases, vec![other_same_name_case]);
+        assert_eq!(name_secret.incomplete_domain_ids, HashSet::from([name_secret_id]));
+        assert_eq!(name_secret.domains.len(), 2);
         assert!(name_secret.boundary.notes.iter().all(|note| !note.contains(secret)));
 
         let mut ordered = Added {
