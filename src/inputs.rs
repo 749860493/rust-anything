@@ -172,7 +172,7 @@ pub(crate) fn added(w: &Wanted) -> Result<Added> {
 /// Keep domain bookkeeping in sync so a partial domain is never reported as fully tested.
 fn retain_non_secret_cases(added: &mut Added, environment: &[(String, String)], language: Lang) {
     let mut withheld_ids = HashSet::new();
-    let mut retained_ids: BTreeMap<String, HashSet<String>> = BTreeMap::new();
+    let mut retained_ids = HashSet::new();
 
     added.cases.retain(|case| {
         let secret =
@@ -185,11 +185,8 @@ fn retain_non_secret_cases(added: &mut Added, environment: &[(String, String)], 
             let id = crate::fuzz::case_id_for_language(case, language);
             if secret {
                 withheld_ids.insert(id);
-            } else if let Some(function) = case["fn"].as_str() {
-                retained_ids
-                    .entry(function.to_string())
-                    .or_default()
-                    .insert(id);
+            } else {
+                retained_ids.insert(id);
             }
         }
         !secret
@@ -203,15 +200,14 @@ fn retain_non_secret_cases(added: &mut Added, environment: &[(String, String)], 
     // for scheduling. Withheld IDs remain explicit evidence of incompleteness.
     added.incomplete_domain_ids.extend(withheld_ids.iter().cloned());
     for (domain, ids) in &mut added.domains {
-        if let Some(retained) = retained_ids.get(&domain.function) {
-            ids.retain(|id| retained.contains(id));
+        if ids.iter().any(|id| withheld_ids.contains(id)) {
+            ids.retain(|id| retained_ids.contains(id));
             domain.calls = ids.len();
         }
     }
     added.boundary.domains.retain(|domain| {
         !added.domains.iter().any(|(entry, ids)| {
-            entry.function == domain.function
-                && ids.iter().any(|id| added.incomplete_domain_ids.contains(id))
+            entry == domain && ids.iter().any(|id| added.incomplete_domain_ids.contains(id))
         })
     });
     added.boundary.notes.push(
@@ -654,7 +650,7 @@ mod tests {
                 ..Boundary::default()
             },
             domains: vec![(domain, HashSet::from([secret_id, safe_id.clone()]))],
-            incomplete_domains: HashSet::new(),
+            incomplete_domain_ids: HashSet::new(),
         };
 
         retain_non_secret_cases(&mut added, &environment, Lang::Ts);
@@ -665,7 +661,7 @@ mod tests {
         assert_eq!(added.domains[0].1, HashSet::from([safe_id]));
         assert!(added.boundary.domains.is_empty());
         assert_eq!(added.boundary.inputs, 0);
-        assert_eq!(added.incomplete_domains, HashSet::from(["domain_fn".to_string()]));
+        assert_eq!(added.incomplete_domain_ids, HashSet::from([secret_id.clone()]));
         assert_eq!(added.boundary.notes.len(), 1);
         assert!(added.boundary.notes[0].contains("the full domain was not tested"));
         assert!(!added.boundary.notes[0].contains(secret));
@@ -683,7 +679,7 @@ mod tests {
             cases: vec![name_secret_case],
             boundary: Boundary::default(),
             domains: vec![(name_secret_domain, HashSet::new())],
-            incomplete_domains: HashSet::new(),
+            incomplete_domain_ids: HashSet::new(),
         };
         let name_environment = vec![("PAYMENT_API_KEY".to_string(), secret.to_string())];
         retain_non_secret_cases(&mut name_secret, &name_environment, Lang::Ts);
@@ -697,7 +693,7 @@ mod tests {
             ],
             boundary: Boundary::default(),
             domains: Vec::new(),
-            incomplete_domains: HashSet::new(),
+            incomplete_domain_ids: HashSet::new(),
         };
         retain_non_secret_cases(&mut ordered, &environment, Lang::Ts);
         assert_eq!(ordered.boundary.notes.len(), 1);
