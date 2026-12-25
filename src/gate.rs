@@ -2301,7 +2301,10 @@ pub fn test_counts(crate_dir: &Path) -> TestCounts {
     let patterns = [
         r"#\[\s*(?:\w+::)*test\s*\]",
         r"\b(?:debug_)?assert(?:_\w+)?!",
-        r"#\[\s*(?:ignore\b|cfg_attr\s*\((?:[^()]|\([^()]*\))*?,\s*ignore\s*(?:,|\)))",
+        // Ignore attributes introduced by cfg_attr, including nested cfg_attr calls.
+        // This stays lexical like the other test counters; comments and strings are removed
+        // first by scan_rust.
+        r"#\[\s*(?:ignore\b|cfg_attr\s*\((?:[^()]|\([^()]*\))*?,\s*ignore\s*(?:\s*\([^()]*\))?\s*(?:,|\)))",
         r"#\[\s*should_panic\b",
     ]
     .map(|p| regex::Regex::new(p).ok());
