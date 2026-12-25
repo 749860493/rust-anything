@@ -168,11 +168,7 @@ pub(crate) fn added(w: &Wanted) -> Result<Added> {
 
 /// Remove generated cases that contain a value from a secret-looking environment variable.
 /// Keep domain bookkeeping in sync so a partial domain is never reported as fully tested.
-fn retain_non_secret_cases(
-    added: &mut Added,
-    environment: &[(String, String)],
-    language: Lang,
-) {
+fn retain_non_secret_cases(added: &mut Added, environment: &[(String, String)], language: Lang) {
     let mut withheld_domains = HashSet::new();
     added.cases.retain(|case| {
         let secret =
