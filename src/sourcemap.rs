@@ -210,26 +210,43 @@ fn strip_scheme<'a>(url: &'a str, scheme: &str) -> Option<&'a str> {
 /// The last `sourceMappingURL` comment, provided no executable code follows it.
 fn mapping_url(text: &str) -> Option<&str> {
     let mut found = None;
+    let mut in_block_comment = false;
     for line in text.lines() {
-        let line = line.trim_start();
-        if line.is_empty()
-            || (line.starts_with("//")
-                && !line.starts_with("//#")
-                && !line.starts_with("//@"))
-        {
-            continue;
-        }
-        let Some(rest) = line
-            .strip_prefix("//#")
-            .or_else(|| line.strip_prefix("//@"))
-        else {
-            // Source-map annotations only apply at the end of generated code. Later code
-            // invalidates an earlier annotation; line comments and blank lines do not.
+        let mut rest = line.trim_start();
+        loop {
+            if rest.is_empty() {
+                break;
+            }
+            if in_block_comment {
+                let Some(end) = rest.find("*/") else {
+                    break;
+                };
+                rest = &rest[end + 2..];
+                in_block_comment = false;
+                continue;
+            }
+            if let Some(comment) = rest.strip_prefix("//") {
+                if let Some(rest) = comment
+                    .strip_prefix('#')
+                    .or_else(|| comment.strip_prefix('@'))
+                {
+                    let url = rest.trim_start().strip_prefix("sourceMappingURL=").map(str::trim);
+                    found = url.filter(|url| !url.is_empty());
+                }
+                break;
+            }
+            if let Some(comment) = rest.strip_prefix("/*") {
+                if let Some(end) = comment.find("*/") {
+                    rest = &comment[end + 2..];
+                    continue;
+                }
+                in_block_comment = true;
+                break;
+            }
+            // Any code after an annotation makes that annotation stale.
             found = None;
-            continue;
-        };
-        let url = rest.trim_start().strip_prefix("sourceMappingURL=").map(str::trim);
-        found = url.filter(|url| !url.is_empty());
+            break;
+        }
     }
     found
 }
@@ -593,7 +610,17 @@ mod tests {
         assert_eq!(
             mapping_url("//# sourceMappingURL=a.map\n// trailing comment\n"),
             Some("a.map"),
-            "comments after the annotation do not invalidate it"
+            "line comments after the annotation do not invalidate it"
+        );
+        assert_eq!(
+            mapping_url("//# sourceMappingURL=a.map\n/* trailing\n comment */\n"),
+            Some("a.map"),
+            "block comments after the annotation do not invalidate it"
+        );
+        assert_eq!(
+            mapping_url("/*\n//# sourceMappingURL=fake.map\n*/\nconst x = 1;"),
+            None,
+            "directive-looking text inside a block comment is not an annotation"
         );
         assert_eq!(mapping_url("const s = '//# sourceMappingURL=x';"), None);
         assert_eq!(mapping_url("x();"), None);
