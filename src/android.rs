@@ -271,7 +271,7 @@ fn publish_libraries(libraries: &[(PathBuf, PathBuf)]) -> Result<()> {
         installed: bool,
     }
 
-    let mut pending = Vec::with_capacity(libraries.len());
+    let mut pending: Vec<Pending> = Vec::with_capacity(libraries.len());
     for (index, (staged, destination)) in libraries.iter().enumerate() {
         let parent = destination
             .parent()
@@ -311,10 +311,7 @@ fn publish_libraries(libraries: &[(PathBuf, PathBuf)]) -> Result<()> {
 
     for index in 0..pending.len() {
         if pending[index].destination.exists() {
-            if let Err(error) = std::fs::rename(
-                &pending[index].destination,
-                &pending[index].backup,
-            )
+            if let Err(error) = std::fs::rename(&pending[index].destination, &pending[index].backup)
             .with_context(|| {
                 format!(
                     "backing up existing Android library {}",
@@ -336,10 +333,7 @@ fn publish_libraries(libraries: &[(PathBuf, PathBuf)]) -> Result<()> {
     }
 
     for index in 0..pending.len() {
-        if let Err(error) = std::fs::rename(
-            &pending[index].temporary,
-            &pending[index].destination,
-        )
+        if let Err(error) = std::fs::rename(&pending[index].temporary, &pending[index].destination)
         .with_context(|| {
             format!(
                 "publishing Android library {}",
@@ -926,9 +920,7 @@ mod tests {
 
     #[test]
     fn failed_android_publication_preserves_every_existing_abi() {
-        let scratch = crate::harness::Scratch(
-            crate::app::temp_dir("android-publish-failure").unwrap(),
-        );
+        let scratch = crate::harness::Scratch(crate::app::temp_dir("android-publish-failure").unwrap());
         let root = scratch.path();
         let out = root.join("jniLibs");
         let arm = out.join("arm64-v8a/libbridge.so");
@@ -952,9 +944,7 @@ mod tests {
 
     #[test]
     fn android_publication_replaces_the_requested_abi_set() {
-        let scratch = crate::harness::Scratch(
-            crate::app::temp_dir("android-publish-success").unwrap(),
-        );
+        let scratch = crate::harness::Scratch(crate::app::temp_dir("android-publish-success").unwrap());
         let root = scratch.path();
         let arm = root.join("jniLibs/arm64-v8a/libbridge.so");
         let x86 = root.join("jniLibs/x86_64/libbridge.so");
