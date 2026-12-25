@@ -654,10 +654,16 @@ mod tests {
         assert_eq!(added.cases, vec![safe_case]);
         assert_eq!(added.domains.len(), 1);
         assert_eq!(added.domains[0].0.calls, 2);
-        assert_eq!(added.domains[0].1, HashSet::from([secret_id.clone(), safe_id]));
+        assert_eq!(
+            added.domains[0].1,
+            HashSet::from([secret_id.clone(), safe_id])
+        );
         assert!(added.boundary.domains.is_empty());
         assert_eq!(added.boundary.inputs, 0);
-        assert_eq!(added.incomplete_domain_ids, HashSet::from([secret_id.clone()]));
+        assert_eq!(
+            added.incomplete_domain_ids,
+            HashSet::from([secret_id.clone()])
+        );
         assert_eq!(added.boundary.notes.len(), 1);
         assert!(added.boundary.notes[0].contains("the full domain was not tested"));
         assert!(!added.boundary.notes[0].contains(secret));
@@ -689,23 +695,41 @@ mod tests {
             boundary: Boundary::default(),
             domains: vec![
                 (name_secret_domain, HashSet::from([name_secret_id.clone()])),
-                (other_same_name_domain, HashSet::from([other_same_name_id.clone()])),
+                (
+                    other_same_name_domain,
+                    HashSet::from([other_same_name_id.clone()]),
+                ),
             ],
             incomplete_domain_ids: HashSet::new(),
         };
         let name_environment = vec![("PAYMENT_API_KEY".to_string(), secret.to_string())];
         retain_non_secret_cases(&mut name_secret, &name_environment, Lang::Ts);
         assert_eq!(name_secret.cases, vec![other_same_name_case]);
-        assert_eq!(name_secret.incomplete_domain_ids, HashSet::from([name_secret_id.clone()]));
+        assert_eq!(
+            name_secret.incomplete_domain_ids,
+            HashSet::from([name_secret_id.clone()])
+        );
         assert_eq!(name_secret.domains.len(), 2);
-        assert_eq!(name_secret.domains[0].1, HashSet::from([name_secret_id.clone()]));
-        assert_eq!(name_secret.domains[1].1, HashSet::from([other_same_name_id]));
-        assert!(name_secret.boundary.notes.iter().all(|note| !note.contains(secret)));
+        assert_eq!(
+            name_secret.domains[0].1,
+            HashSet::from([name_secret_id.clone()])
+        );
+        assert_eq!(
+            name_secret.domains[1].1,
+            HashSet::from([other_same_name_id])
+        );
+        assert!(
+            name_secret
+                .boundary
+                .notes
+                .iter()
+                .all(|note| !note.contains(secret))
+        );
 
         let mut ordered = Added {
             cases: vec![
                 json!({ "fn": "zeta", "args": [secret], "from": { "source": DOMAIN } }),
-                json!({ "fn": "alpha", "args": [secret], "from": { "source": DOMAIN } })
+                json!({ "fn": "alpha", "args": [secret], "from": { "source": DOMAIN } }),
             ],
             boundary: Boundary::default(),
             domains: Vec::new(),
