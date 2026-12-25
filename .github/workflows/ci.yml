@@ -127,7 +127,7 @@ jobs:
           ruby-version: "3.4"
       - uses: actions/setup-java@v6
         with:
-          distribution: microsoft
+          distribution: temurin
           java-version: "21"
       - name: Install PowerShell 7 when the image lacks it
         run: command -v pwsh || brew install powershell
