@@ -294,6 +294,7 @@ fn publish_libraries(libraries: &[(PathBuf, PathBuf)]) -> Result<()> {
         if let Err(error) = std::fs::copy(staged, &temporary)
             .with_context(|| format!("staging {} for publication", staged.display()))
         {
+            let _ = std::fs::remove_file(&temporary);
             for item in &pending {
                 let _ = std::fs::remove_file(&item.temporary);
             }
