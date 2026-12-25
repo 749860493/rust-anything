@@ -1615,6 +1615,9 @@ mod tests {
             );
             repo.put("src/port.rs", PORT);
             repo.commit();
+            // Keep a fixture-local baseline name that cannot resolve to the
+            // outer checkout's branch when CI checks this test out detached.
+            run_git(&repo.0.0, &["update-ref", "refs/guard-test/main", "HEAD"]);
             repo
         }
 
@@ -1644,17 +1647,16 @@ mod tests {
 
     fn check_at(dir: &Path, base: &str, accepted: &[String]) -> (Check, GateOptions, Vec<String>) {
         let mut notes = Vec::new();
-        // Resolve requested refs inside the fixture, never in the outer checkout.
-        // The default "main" baseline must remain the fixture's first commit when
-        // a test has checked out another branch; non-repositories stay unresolved.
-        let base = match git_line(
-            dir,
-            &["rev-parse", "--verify", &format!("{base}^{{commit}}")],
-        ) {
-            Ok(_) => base.to_string(),
-            Err(_) if base == "main" => git_line(dir, &["rev-parse", "refs/heads/main"])
-                .unwrap_or_else(|_| base.to_string()),
-            Err(_) => base.to_string(),
+        // Use a fixture-private ref for the default baseline. In CI, "main"
+        // may resolve through the runner's checkout rather than this synthetic repo.
+        // Explicit refs (including main~1) retain their normal fixture semantics.
+        let base = if base == "main"
+            && git_line(dir, &["rev-parse", "--verify", "refs/guard-test/main^{commit}"])
+                .is_ok()
+        {
+            "refs/guard-test/main".to_string()
+        } else {
+            base.to_string()
         };
         let opts = GateOptions {
             trust: Trust {
