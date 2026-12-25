@@ -387,6 +387,39 @@ fn program_exists(cmd: &Command) -> bool {
 
 /// Where `cmd`'s executable is: its explicit path, or the first match on its effective `PATH`.
 fn find_program(cmd: &Command) -> Option<PathBuf> {
+    find_program_with_paths(cmd, &effective_env(cmd, "PATH")?)
+}
+
+/// Resolves a command as it will be found with the environment the caller will give it.
+/// In particular, Unix `Command::spawn` uses the platform default search path when PATH is
+/// removed, while Windows still searches the parent PATH after its system directories.
+fn find_program_for_env(cmd: &Command, inherit_env: bool) -> Option<PathBuf> {
+    let paths = effective_path(cmd, inherit_env)?;
+    find_program_with_paths(cmd, &paths)
+}
+
+fn effective_path(cmd: &Command, inherit_env: bool) -> Option<std::ffi::OsString> {
+    let mut overridden = None;
+    for (key, value) in cmd.get_envs() {
+        let matches = if cfg!(windows) {
+            key.to_string_lossy().eq_ignore_ascii_case("PATH")
+        } else {
+            key == OsStr::new("PATH")
+        };
+        if matches {
+            overridden = Some(value);
+        }
+    }
+    match overridden {
+        Some(Some(path)) => Some(path.to_os_string()),
+        Some(None) | None if !inherit_env && !cfg!(windows) => {
+            Some(std::ffi::OsString::from("/bin:/usr/bin"))
+        }
+        Some(None) | None => std::env::var_os("PATH"),
+    }
+}
+
+fn find_program_with_paths(cmd: &Command, paths: &OsStr) -> Option<PathBuf> {
     let program = cmd.get_program();
     let prog_str = program.to_string_lossy();
     let base = cmd
@@ -402,7 +435,6 @@ fn find_program(cmd: &Command) -> Option<PathBuf> {
         };
         return file_exists_as_executable(&path).then_some(path);
     }
-    let paths = effective_env(cmd, "PATH")?;
     // On Unix, `Command::spawn` changes into `current_dir` before searching `PATH`; on Windows,
     // `resolve_exe` resolves relative `PATH` entries against the parent's working directory.
     let path_base = if cfg!(windows) {
@@ -410,7 +442,7 @@ fn find_program(cmd: &Command) -> Option<PathBuf> {
     } else {
         base
     };
-    find_on_path(program, &paths, path_base.as_deref())
+    find_on_path(program, paths, path_base.as_deref())
 }
 
 /// Where `program` is on the `PATH`-shaped `paths`: the first directory holding a file
@@ -803,7 +835,7 @@ impl Sandbox<'_> {
                  (`--effects`). Record those without `--sandbox`; on macOS loopback stays open"
             );
         }
-        let program = find_program(cmd).ok_or_else(|| {
+        let program = find_program_for_env(cmd, inherit_env).ok_or_else(|| {
             spawn_error(
                 cmd,
                 &format!("`{}`", shown(cmd)),
@@ -1537,6 +1569,45 @@ mod tests {
             cleared.get("FOO").is_some_and(|value| value == "1"),
             "FOO was not kept as the command set it"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sandbox_lookup_uses_the_default_path_when_environment_is_cleared() {
+        let mut cmd = Command::new("sh");
+        cmd.env_clear();
+
+        assert_eq!(
+            effective_path(&cmd, false),
+            Some(std::ffi::OsString::from("/bin:/usr/bin"))
+        );
+        assert!(
+            find_program_for_env(&cmd, false).is_some(),
+            "the platform default PATH should still resolve standard tools"
+        );
+    }
+
+    #[test]
+    fn sandbox_lookup_keeps_an_explicit_path_in_a_cleared_environment() {
+        let dir = std::env::temp_dir().join(format!("ra-proc-explicit-path-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let name = if cfg!(windows) {
+            "ra-explicit-path-tool.exe"
+        } else {
+            "ra-explicit-path-tool"
+        };
+        let executable = dir.join(name);
+        std::fs::write(&executable, "").unwrap();
+
+        let mut cmd = Command::new("ra-explicit-path-tool");
+        cmd.env_clear().env("PATH", &dir);
+        assert_eq!(
+            find_program_for_env(&cmd, false),
+            Some(executable)
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
