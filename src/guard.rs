@@ -1644,20 +1644,19 @@ mod tests {
 
     fn check_at(dir: &Path, base: &str, accepted: &[String]) -> (Check, GateOptions, Vec<String>) {
         let mut notes = Vec::new();
-        // Resolve the requested ref inside this fixture. If the default fixture
-        // baseline is requested after switching branches, anchor it to the
-        // fixture's main branch rather than the surrounding checkout.
-        let base = if git_line(
+        // Resolve requested refs inside the fixture, never in the outer checkout.
+        // The default "main" baseline must remain the fixture's first commit when
+        // a test has checked out another branch; non-repositories stay unresolved.
+        let base = match git_line(
             dir,
             &["rev-parse", "--verify", &format!("{base}^{{commit}}")],
-        )
-        .is_ok()
-        {
-            base.to_string()
-        } else if base == "main" {
-            git_line(dir, &["rev-parse", "refs/heads/main"]).unwrap()
-        } else {
-            base.to_string()
+        ) {
+            Ok(_) => base.to_string(),
+            Err(_) if base == "main" => {
+                git_line(dir, &["rev-parse", "refs/heads/main"])
+                    .unwrap_or_else(|_| base.to_string())
+            }
+            Err(_) => base.to_string(),
         };
         let opts = GateOptions {
             trust: Trust {
