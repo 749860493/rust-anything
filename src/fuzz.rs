@@ -2408,7 +2408,9 @@ pub(crate) fn held_out_reviewed(
         .into_iter()
         .filter(|(domain, ids)| {
             !d.missing.contains(&domain.function)
-                && !ids.iter().any(|id| added.incomplete_domain_ids.contains(id))
+                && !ids
+                    .iter()
+                    .any(|id| added.incomplete_domain_ids.contains(id))
                 && ids.is_subset(&tried)
         })
         .map(|(domain, _)| domain)
