@@ -1869,7 +1869,12 @@ mod tests {
             } else {
                 0
             };
-            assert_eq!(extra_changes.count(), allowed_cfg_attr_effects, "{}", found.detail);
+            assert_eq!(
+                extra_changes.count(),
+                allowed_cfg_attr_effects,
+                "{}",
+                found.detail
+            );
             assert!(!found.detail.contains("secret"), "{}", found.detail);
             assert!(opts.trust.reviewed.is_none());
         }
