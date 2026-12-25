@@ -1615,6 +1615,7 @@ mod tests {
             );
             repo.put("src/port.rs", PORT);
             repo.commit();
+            run_git(&repo.0.0, &["update-ref", "refs/guard-test/main", "HEAD"]);
             repo
         }
 
@@ -1631,11 +1632,6 @@ mod tests {
         fn commit(&self) {
             run_git(&self.0.0, &["add", "-A"]);
             run_git(&self.0.0, &["commit", "-q", "-m", "x"]);
-            if git_line(&self.0.0, &["branch", "--show-current"])
-                .is_ok_and(|branch| branch == "main")
-            {
-                run_git(&self.0.0, &["update-ref", "refs/guard-test/main", "HEAD"]);
-            }
         }
 
         fn dir(&self) -> PathBuf {
@@ -1649,9 +1645,9 @@ mod tests {
 
     fn check_at(dir: &Path, base: &str, accepted: &[String]) -> (Check, GateOptions, Vec<String>) {
         let mut notes = Vec::new();
-        // Resolve fixture branch references locally: CI may check this test out
-        // detached, so a bare "main" can otherwise resolve outside the fixture.
-        let base = if let Some(suffix) = base.strip_prefix("main") {
+        // Resolve default and relative main references through the fixture's
+        // private baseline ref. Keep the user-facing base name as "main".
+        let resolved_base = if let Some(suffix) = base.strip_prefix("main") {
             if suffix.is_empty() || suffix.starts_with('~') || suffix.starts_with('^') {
                 format!("refs/guard-test/main{suffix}")
             } else {
@@ -1662,7 +1658,7 @@ mod tests {
         };
         let opts = GateOptions {
             trust: Trust {
-                base: Some(base),
+                base: Some(resolved_base),
                 accepted: accepted.to_vec(),
                 reviewed: None,
             },
