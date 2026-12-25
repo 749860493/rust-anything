@@ -1592,9 +1592,6 @@ mod tests {
         fn new() -> Self {
             let repo = Self(Scratch(crate::app::temp_dir("guard-test").unwrap()));
             run_git(&repo.0.0, &["init", "-q", "-b", "main"]);
-            // This is a self-contained fixture. Do not let the surrounding
-            // checkout's base branch affect comparisons in this temporary repo.
-            run_git(&repo.0.0, &["config", "core.repositoryformatversion", "0"]);
             repo.write("src/a.ts", "export function f(s: string) { return s }\n");
             repo.write("Cargo.toml", "[workspace]\nmembers = [\"rust/unit\"]\n");
             repo.put(MANIFEST, &manifest().to_string());
