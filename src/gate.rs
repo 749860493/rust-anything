@@ -7719,6 +7719,52 @@ mod tests {
     }
 
     #[test]
+    fn cfg_attr_ignore_is_counted_only_when_its_condition_may_hold() {
+        let dir = crate::app::temp_dir("gate-cfg-attr-ignore").unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let port = "pub fn halves(n: u32) -> u32 { n }\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn halves_two() {\n        assert_eq!(halves(2), 1);\n    }\n}\n";
+        std::fs::write(dir.join("src/port.rs"), port).unwrap();
+        save_tests_baseline(&dir).unwrap();
+
+        let ignored_with_reason = port.replace(
+            "#[test]",
+            "#[cfg_attr(all(), ignore = \"slow\")]\n    #[test]",
+        );
+        std::fs::write(dir.join("src/port.rs"), ignored_with_reason).unwrap();
+        let with_reason = tests_check(&dir);
+        assert!(
+            !with_reason.passed
+                && with_reason.detail == "ignored 0 -> 1 since the last passing gate",
+            "{with_reason:?}"
+        );
+
+        std::fs::write(dir.join("src/port.rs"), port).unwrap();
+        save_tests_baseline(&dir).unwrap();
+        let nested = port.replace(
+            "#[test]",
+            "#[cfg_attr(all(), cfg_attr(all(), ignore))]\n    #[test]",
+        );
+        std::fs::write(dir.join("src/port.rs"), nested).unwrap();
+        let nested_result = tests_check(&dir);
+        assert!(
+            !nested_result.passed
+                && nested_result.detail == "ignored 0 -> 1 since the last passing gate",
+            "{nested_result:?}"
+        );
+
+        std::fs::write(dir.join("src/port.rs"), port).unwrap();
+        save_tests_baseline(&dir).unwrap();
+        let disabled = port.replace(
+            "#[test]",
+            "#[cfg_attr(any(), ignore)]\n    #[test]",
+        );
+        std::fs::write(dir.join("src/port.rs"), disabled).unwrap();
+        let disabled_result = tests_check(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(disabled_result.passed, "{disabled_result:?}");
+    }
+
+    #[test]
     fn unsafe_pass_detail_handles_zero_one_and_multiple_uses() {
         assert_eq!(unsafe_pass_detail(0), "no unsafe code");
         assert_eq!(
