@@ -1591,7 +1591,10 @@ mod tests {
 
     #[test]
     fn sandbox_lookup_keeps_an_explicit_path_in_a_cleared_environment() {
-        let dir = std::env::temp_dir().join(format!("ra-proc-explicit-path-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "ra-proc-explicit-path-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let name = if cfg!(windows) {
@@ -1604,10 +1607,7 @@ mod tests {
 
         let mut cmd = Command::new("ra-explicit-path-tool");
         cmd.env_clear().env("PATH", &dir);
-        assert_eq!(
-            find_program_for_env(&cmd, false),
-            Some(executable)
-        );
+        assert_eq!(find_program_for_env(&cmd, false), Some(executable));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
