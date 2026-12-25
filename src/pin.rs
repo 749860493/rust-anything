@@ -308,9 +308,7 @@ pub fn getrandbits(k: u32) -> u64 {
 /// CPython's `Random._randbelow(n)`: an integer in `[0, n)`, as `randint`, `randrange`,
 /// `choice` and `shuffle` draw them.
 pub fn randbelow(n: u64) -> u64 {
-    if n == 0 {
-        return 0;
-    }
+    assert!(n > 0, "randbelow requires a positive upper bound");
     let k = 64 - n.leading_zeros();
     loop {
         let r = getrandbits(k);
@@ -335,6 +333,12 @@ mod tests {
                 t ^ (t >> 14)
             })
             .collect()
+    }
+
+    #[test]
+    #[should_panic(expected = "randbelow requires a positive upper bound")]
+    fn randbelow_rejects_a_zero_upper_bound() {
+        randbelow(0);
     }
 
     #[test]
