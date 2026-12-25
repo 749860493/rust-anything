@@ -414,9 +414,7 @@ fn effective_path(cmd: &Command, inherit_env: bool) -> Option<std::ffi::OsString
         Some(Some(path)) => Some(path.to_os_string()),
         Some(None) if !cfg!(windows) => Some(std::ffi::OsString::from("/bin:/usr/bin")),
         Some(None) => std::env::var_os("PATH"),
-        None if !inherit_env && !cfg!(windows) => {
-            Some(std::ffi::OsString::from("/bin:/usr/bin"))
-        }
+        None if !inherit_env && !cfg!(windows) => Some(std::ffi::OsString::from("/bin:/usr/bin")),
         None => std::env::var_os("PATH"),
     }
 }
@@ -1591,10 +1589,8 @@ mod tests {
 
     #[test]
     fn sandbox_lookup_keeps_an_explicit_path_in_a_cleared_environment() {
-        let dir = std::env::temp_dir().join(format!(
-            "ra-proc-explicit-path-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("ra-proc-explicit-path-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let name = if cfg!(windows) {
