@@ -1634,10 +1634,7 @@ mod tests {
             if git_line(&self.0.0, &["branch", "--show-current"])
                 .is_ok_and(|branch| branch == "main")
             {
-                run_git(
-                    &self.0.0,
-                    &["update-ref", "refs/guard-test/main", "HEAD"],
-                );
+                run_git(&self.0.0, &["update-ref", "refs/guard-test/main", "HEAD"]);
             }
         }
 
