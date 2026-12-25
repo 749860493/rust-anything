@@ -1877,12 +1877,7 @@ mod tests {
                     found.detail
                 );
             } else {
-                assert_eq!(
-                    changes,
-                    [expected],
-                    "{}",
-                    found.detail
-                );
+                assert_eq!(changes, [expected], "{}", found.detail);
             }
             assert!(!found.detail.contains("secret"), "{}", found.detail);
             assert!(opts.trust.reviewed.is_none());
