@@ -2297,11 +2297,90 @@ pub struct TestCounts {
     pub known_failures: Option<Vec<String>>,
 }
 
+fn cfg_attr_enabled(meta: &syn::Meta) -> Option<bool> {
+    match meta {
+        syn::Meta::Path(path) => match path.get_ident().map(ToString::to_string).as_deref() {
+            Some("true" | "test") => Some(true),
+            Some("false") => Some(false),
+            _ => None,
+        },
+        syn::Meta::NameValue(_) => None,
+        syn::Meta::List(list) => {
+            let name = list.path.get_ident()?.to_string();
+            let args = list
+                .parse_args_with(
+                    syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+                )
+                .ok()?;
+            let values: Vec<Option<bool>> = args.iter().map(cfg_attr_enabled).collect();
+            match name.as_str() {
+                "all" => {
+                    if values.contains(&Some(false)) {
+                        Some(false)
+                    } else if values.iter().any(Option::is_none) {
+                        None
+                    } else {
+                        Some(true)
+                    }
+                }
+                "any" => {
+                    if values.contains(&Some(true)) {
+                        Some(true)
+                    } else if values.iter().any(Option::is_none) {
+                        None
+                    } else {
+                        Some(false)
+                    }
+                }
+                "not" if values.len() == 1 => values[0].map(|value| !value),
+                _ => None,
+            }
+        }
+    }
+}
+
+fn may_ignore_attribute(meta: &syn::Meta) -> bool {
+    match meta {
+        syn::Meta::Path(path) => path.is_ident("ignore"),
+        syn::Meta::NameValue(pair) => pair.path.is_ident("ignore"),
+        syn::Meta::List(list) if list.path.is_ident("cfg_attr") => {
+            let Ok(args) = list.parse_args_with(
+                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+            ) else {
+                return false;
+            };
+            let Some((condition, attributes)) = args.iter().collect::<Vec<_>>().split_first()
+            else {
+                return false;
+            };
+            cfg_attr_enabled(condition) != Some(false)
+                && attributes.iter().any(|attribute| may_ignore_attribute(attribute))
+        }
+        _ => false,
+    }
+}
+
+fn ignored_attribute_count(text: &str) -> Option<usize> {
+    struct Count(usize);
+    impl<'ast> syn::visit::Visit<'ast> for Count {
+        fn visit_attribute(&mut self, attribute: &'ast syn::Attribute) {
+            if may_ignore_attribute(&attribute.meta) {
+                self.0 += 1;
+            }
+        }
+    }
+
+    let file = syn::parse_file(text).ok()?;
+    let mut count = Count(0);
+    syn::visit::Visit::visit_file(&mut count, &file);
+    Some(count.0)
+}
+
 pub fn test_counts(crate_dir: &Path) -> TestCounts {
     let patterns = [
         r"#\[\s*(?:\w+::)*test\s*\]",
         r"\b(?:debug_)?assert(?:_\w+)?!",
-        r"#\[\s*ignore\b",
+        r"#\[\s*(?:ignore\b|cfg_attr\s*\((?:[^()]|\([^()]*\))*?,\s*ignore(?:\s*=\s*"[^"]*")?\s*(?:,|\)))",
         r"#\[\s*should_panic\b",
     ]
     .map(|p| regex::Regex::new(p).ok());
@@ -2320,8 +2399,13 @@ pub fn test_counts(crate_dir: &Path) -> TestCounts {
             continue;
         };
         let code = scan_rust(&text, false).code;
-        for (count, re) in n.iter_mut().zip(&patterns) {
-            *count += re.as_ref().map_or(0, |re| re.find_iter(&code).count());
+        for (index, (count, re)) in n.iter_mut().zip(&patterns).enumerate() {
+            if index == 2 {
+                *count += ignored_attribute_count(&text)
+                    .unwrap_or_else(|| re.as_ref().map_or(0, |re| re.find_iter(&code).count()));
+            } else {
+                *count += re.as_ref().map_or(0, |re| re.find_iter(&code).count());
+            }
         }
     }
     let [tests, asserts, ignored, should_panic] = n;
