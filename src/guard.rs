@@ -1647,7 +1647,12 @@ mod tests {
         // Resolve the requested ref inside this fixture. If the default fixture
         // baseline is requested after switching branches, anchor it to the
         // fixture's main branch rather than the surrounding checkout.
-        let base = if git_line(dir, &["rev-parse", "--verify", &format!("{base}^{{commit}}")]).is_ok() {
+        let base = if git_line(
+            dir,
+            &["rev-parse", "--verify", &format!("{base}^{{commit}}")],
+        )
+        .is_ok()
+        {
             base.to_string()
         } else if base == "main" {
             git_line(dir, &["rev-parse", "refs/heads/main"]).unwrap()
