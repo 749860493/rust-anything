@@ -171,7 +171,7 @@ pub(crate) fn added(w: &Wanted) -> Result<Added> {
 /// Remove generated cases that contain a value from a secret-looking environment variable.
 /// Keep domain bookkeeping in sync so a partial domain is never reported as fully tested.
 fn retain_non_secret_cases(added: &mut Added, environment: &[(String, String)], language: Lang) {
-    let mut withheld_domains = HashSet::new();
+    let mut withheld_ids = HashSet::new();
     let mut retained_ids: BTreeMap<String, HashSet<String>> = BTreeMap::new();
 
     added.cases.retain(|case| {
@@ -181,40 +181,41 @@ fn retain_non_secret_cases(added: &mut Added, environment: &[(String, String)], 
         if secret && source == Some(BOUNDARY) {
             added.boundary.inputs = added.boundary.inputs.saturating_sub(1);
         }
-        if secret && source == Some(DOMAIN) {
-            if let Some(function) = case["fn"].as_str() {
-                withheld_domains.insert(function.to_string());
+        if source == Some(DOMAIN) {
+            let id = crate::fuzz::case_id_for_language(case, language);
+            if secret {
+                withheld_ids.insert(id);
+            } else if let Some(function) = case["fn"].as_str() {
+                retained_ids
+                    .entry(function.to_string())
+                    .or_default()
+                    .insert(id);
             }
-        } else if !secret
-            && source == Some(DOMAIN)
-            && let Some(function) = case["fn"].as_str()
-        {
-            retained_ids
-                .entry(function.to_string())
-                .or_default()
-                .insert(crate::fuzz::case_id_for_language(case, language));
         }
         !secret
     });
 
-    if withheld_domains.is_empty() {
+    if withheld_ids.is_empty() {
         return;
     }
 
-    added.incomplete_domains.extend(withheld_domains.iter().cloned());
+    // Preserve each domain's original required IDs. The held-out report uses
+    // these IDs to decide completeness, so deleting a withheld ID prevents a
+    // partially filtered domain from being certified as fully tested.
     for (domain, ids) in &mut added.domains {
-        if withheld_domains.contains(&domain.function) {
-            *ids = retained_ids.get(&domain.function).cloned().unwrap_or_default();
+        let retained = retained_ids.get(&domain.function);
+        if ids.iter().any(|id| withheld_ids.contains(id)) {
+            added.incomplete_domains.insert(domain.function.clone());
+        }
+        if let Some(retained) = retained {
+            ids.retain(|id| retained.contains(id));
             domain.calls = ids.len();
         }
     }
-    added.domains.retain(|(domain, ids)| {
-        !ids.is_empty() && !withheld_domains.contains(&domain.function)
-    });
     added
         .boundary
         .domains
-        .retain(|domain| !withheld_domains.contains(&domain.function));
+        .retain(|domain| !added.incomplete_domains.contains(&domain.function));
     added.boundary.notes.push(
         "some declared-domain inputs were withheld because they contain a secret-looking environment variable; the full domain was not tested".to_string(),
     );
