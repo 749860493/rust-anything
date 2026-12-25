@@ -2349,12 +2349,12 @@ fn may_ignore_attribute(meta: &syn::Meta) -> bool {
             ) else {
                 return false;
             };
-            let Some((condition, attributes)) = args.iter().collect::<Vec<_>>().split_first()
-            else {
+            let mut attributes = args.iter();
+            let Some(condition) = attributes.next() else {
                 return false;
             };
             cfg_attr_enabled(condition) != Some(false)
-                && attributes.iter().any(|attribute| may_ignore_attribute(attribute))
+                && attributes.any(may_ignore_attribute)
         }
         _ => false,
     }
@@ -2380,7 +2380,7 @@ pub fn test_counts(crate_dir: &Path) -> TestCounts {
     let patterns = [
         r"#\[\s*(?:\w+::)*test\s*\]",
         r"\b(?:debug_)?assert(?:_\w+)?!",
-        r"#\[\s*(?:ignore\b|cfg_attr\s*\((?:[^()]|\([^()]*\))*?,\s*ignore(?:\s*=\s*"[^"]*")?\s*(?:,|\)))",
+        r"#\[\s*(?:ignore\b|cfg_attr\s*\((?:[^()]|\([^()]*\))*?,\s*ignore(?:\s*=\s*[^,)]+)?\s*(?:,|\)))",
         r"#\[\s*should_panic\b",
     ]
     .map(|p| regex::Regex::new(p).ok());
