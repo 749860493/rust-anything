@@ -1631,7 +1631,9 @@ mod tests {
         fn commit(&self) {
             run_git(&self.0.0, &["add", "-A"]);
             run_git(&self.0.0, &["commit", "-q", "-m", "x"]);
-            if git_line(&self.0.0, &["branch", "--show-current"]).as_deref() == Ok("main") {
+            if git_line(&self.0.0, &["branch", "--show-current"])
+                .is_ok_and(|branch| branch == "main")
+            {
                 run_git(
                     &self.0.0,
                     &["update-ref", "refs/guard-test/main", "HEAD"],
@@ -1653,7 +1655,7 @@ mod tests {
         // Resolve fixture branch references locally: CI may check this test out
         // detached, so a bare "main" can otherwise resolve outside the fixture.
         let base = if let Some(suffix) = base.strip_prefix("main") {
-            if suffix.is_empty() || suffix.starts_with(['~', '^']) {
+            if suffix.is_empty() || suffix.starts_with('~') || suffix.starts_with('^') {
                 format!("refs/guard-test/main{suffix}")
             } else {
                 base.to_string()
