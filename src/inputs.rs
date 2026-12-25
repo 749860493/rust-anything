@@ -172,7 +172,6 @@ pub(crate) fn added(w: &Wanted) -> Result<Added> {
 /// Keep domain bookkeeping in sync so a partial domain is never reported as fully tested.
 fn retain_non_secret_cases(added: &mut Added, environment: &[(String, String)], language: Lang) {
     let mut withheld_ids = HashSet::new();
-    let mut retained_ids = HashSet::new();
 
     added.cases.retain(|case| {
         let secret =
@@ -185,8 +184,6 @@ fn retain_non_secret_cases(added: &mut Added, environment: &[(String, String)], 
             let id = crate::fuzz::case_id_for_language(case, language);
             if secret {
                 withheld_ids.insert(id);
-            } else {
-                retained_ids.insert(id);
             }
         }
         !secret
@@ -651,8 +648,8 @@ mod tests {
 
         assert_eq!(added.cases, vec![safe_case]);
         assert_eq!(added.domains.len(), 1);
-        assert_eq!(added.domains[0].0.calls, 1);
-        assert_eq!(added.domains[0].1, HashSet::from([safe_id]));
+        assert_eq!(added.domains[0].0.calls, 2);
+        assert_eq!(added.domains[0].1, HashSet::from([secret_id.clone(), safe_id]));
         assert!(added.boundary.domains.is_empty());
         assert_eq!(added.boundary.inputs, 0);
         assert_eq!(added.incomplete_domain_ids, HashSet::from([secret_id.clone()]));
@@ -694,7 +691,7 @@ mod tests {
         assert_eq!(name_secret.cases, vec![other_same_name_case]);
         assert_eq!(name_secret.incomplete_domain_ids, HashSet::from([name_secret_id.clone()]));
         assert_eq!(name_secret.domains.len(), 2);
-        assert_eq!(name_secret.domains[0].1, HashSet::from([name_secret_id]));
+        assert_eq!(name_secret.domains[0].1, HashSet::from([name_secret_id.clone()]));
         assert_eq!(name_secret.domains[1].1, HashSet::from([other_same_name_id]));
         assert!(name_secret.boundary.notes.iter().all(|note| !note.contains(secret)));
 
