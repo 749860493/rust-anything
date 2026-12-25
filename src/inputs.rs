@@ -119,12 +119,9 @@ pub(crate) fn added(w: &Wanted) -> Result<Added> {
             && let Ok(calls) = boundaries::complete_domain(m, f, types)
         {
             if w.salt == 0 && calls.len() > w.opts.count.max(MAX_CASES) {
-                out.boundary.notes.push(format!(
-                    "the {} of the declared domain of `{}` are more than `--count`: the held-out \
-                     check runs them all when the original is fast enough",
-                    crate::report::count(calls.len(), "call"),
-                    f.name
-                ));
+                out.boundary.notes.push(
+                    "a declared domain exceeds `--count`; the held-out check runs it all when the original is fast enough".to_string(),
+                );
                 continue;
             }
             let domain = CompleteDomain {
@@ -670,62 +667,78 @@ mod tests {
 
         let name_secret_case = json!({
             "fn": secret,
-            "module": "module_a",
             "args": ["public-value"],
             "from": { "source": DOMAIN }
         });
         let name_secret_id = crate::fuzz::case_id_for_language(&name_secret_case, Lang::Ts);
-        let name_secret_domain = CompleteDomain {
-            function: secret.into(),
-            calls: 1,
-        };
-        let other_same_name_case = json!({
+        let other_name_secret_case = json!({
             "fn": secret,
-            "module": "module_b",
             "args": ["different-safe-value"],
             "from": { "source": DOMAIN }
         });
-        let other_same_name_id = crate::fuzz::case_id_for_language(&other_same_name_case, Lang::Ts);
-        let other_same_name_domain = CompleteDomain {
-            function: secret.into(),
+        let other_name_secret_id =
+            crate::fuzz::case_id_for_language(&other_name_secret_case, Lang::Ts);
+        let mut name_secret = Added {
+            cases: vec![name_secret_case, other_name_secret_case],
+            boundary: Boundary::default(),
+            domains: vec![(
+                CompleteDomain {
+                    function: secret.into(),
+                    calls: 2,
+                },
+                HashSet::from([name_secret_id.clone(), other_name_secret_id.clone()]),
+            )],
+            incomplete_domain_ids: HashSet::new(),
+        };
+        retain_non_secret_cases(&mut name_secret, &name_environment, Lang::Ts);
+        assert!(name_secret.cases.is_empty());
+        assert_eq!(
+            name_secret.incomplete_domain_ids,
+            HashSet::from([name_secret_id.clone(), other_name_secret_id.clone()])
+        );
+        assert_eq!(name_secret.domains.len(), 1);
+        assert_eq!(name_secret.domains[0].0.calls, 2);
+        assert_eq!(name_secret.domains[0].1.len(), 2);
+        assert!(name_secret.boundary.notes.iter().all(|note| !note.contains(secret)));
+
+        // Same-named exports remain separate by case identity: withholding one
+        // module's secret-bearing argument must not mark the other module's calls withheld.
+        let shared_a = json!({
+            "fn": "shared_fn",
+            "module": "module_a",
+            "args": [secret],
+            "from": { "source": DOMAIN }
+        });
+        let shared_b = json!({
+            "fn": "shared_fn",
+            "module": "module_b",
+            "args": ["safe-value"],
+            "from": { "source": DOMAIN }
+        });
+        let shared_a_id = crate::fuzz::case_id_for_language(&shared_a, Lang::Ts);
+        let shared_b_id = crate::fuzz::case_id_for_language(&shared_b, Lang::Ts);
+        let shared_domain = CompleteDomain {
+            function: "shared_fn".into(),
             calls: 1,
         };
-        let mut name_secret = Added {
-            cases: vec![name_secret_case, other_same_name_case.clone()],
+        let mut same_name = Added {
+            cases: vec![shared_a, shared_b.clone()],
             boundary: Boundary::default(),
             domains: vec![
-                (name_secret_domain, HashSet::from([name_secret_id.clone()])),
-                (
-                    other_same_name_domain,
-                    HashSet::from([other_same_name_id.clone()]),
-                ),
+                (shared_domain.clone(), HashSet::from([shared_a_id.clone()])),
+                (shared_domain, HashSet::from([shared_b_id.clone()])),
             ],
             incomplete_domain_ids: HashSet::new(),
         };
-        let name_environment = vec![("PAYMENT_API_KEY".to_string(), secret.to_string())];
-        retain_non_secret_cases(&mut name_secret, &name_environment, Lang::Ts);
-        assert_eq!(name_secret.cases, vec![other_same_name_case]);
+        retain_non_secret_cases(&mut same_name, &name_environment, Lang::Ts);
+        assert_eq!(same_name.cases, vec![shared_b]);
         assert_eq!(
-            name_secret.incomplete_domain_ids,
-            HashSet::from([name_secret_id.clone()])
+            same_name.incomplete_domain_ids,
+            HashSet::from([shared_a_id])
         );
-        assert_eq!(name_secret.domains.len(), 2);
-        assert_eq!(
-            name_secret.domains[0].1,
-            HashSet::from([name_secret_id.clone()])
-        );
-        assert_eq!(
-            name_secret.domains[1].1,
-            HashSet::from([other_same_name_id])
-        );
-        assert!(
-            name_secret
-                .boundary
-                .notes
-                .iter()
-                .all(|note| !note.contains(secret))
-        );
-
+        assert_eq!(same_name.domains.len(), 2);
+        assert_eq!(same_name.domains[0].1.len(), 1);
+        assert_eq!(same_name.domains[1].1, HashSet::from([shared_b_id]));
         let mut ordered = Added {
             cases: vec![
                 json!({ "fn": "zeta", "args": [secret], "from": { "source": DOMAIN } }),
