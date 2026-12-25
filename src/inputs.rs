@@ -80,7 +80,7 @@ pub(crate) struct Added {
     pub cases: Vec<Value>,
     pub boundary: Boundary,
     pub domains: Vec<(CompleteDomain, HashSet<String>)>,
-    pub incomplete_domains: HashSet<String>,
+    pub incomplete_domain_ids: HashSet<String>,
 }
 
 pub(crate) fn added(w: &Wanted) -> Result<Added> {
@@ -89,7 +89,7 @@ pub(crate) fn added(w: &Wanted) -> Result<Added> {
         cases: Vec::new(),
         boundary: Boundary::default(),
         domains: Vec::new(),
-        incomplete_domains: HashSet::new(),
+        incomplete_domain_ids: HashSet::new(),
     };
     if w.opts.count == 0 {
         return Ok(out);
@@ -199,23 +199,21 @@ fn retain_non_secret_cases(added: &mut Added, environment: &[(String, String)], 
         return;
     }
 
-    // Preserve each domain's original required IDs. The held-out report uses
-    // these IDs to decide completeness, so deleting a withheld ID prevents a
-    // partially filtered domain from being certified as fully tested.
+    // Preserve original completeness requirements, but use retained IDs only
+    // for scheduling. Withheld IDs remain explicit evidence of incompleteness.
+    added.incomplete_domain_ids.extend(withheld_ids.iter().cloned());
     for (domain, ids) in &mut added.domains {
-        let retained = retained_ids.get(&domain.function);
-        if ids.iter().any(|id| withheld_ids.contains(id)) {
-            added.incomplete_domains.insert(domain.function.clone());
-        }
-        if let Some(retained) = retained {
+        if let Some(retained) = retained_ids.get(&domain.function) {
             ids.retain(|id| retained.contains(id));
             domain.calls = ids.len();
         }
     }
-    added
-        .boundary
-        .domains
-        .retain(|domain| !added.incomplete_domains.contains(&domain.function));
+    added.boundary.domains.retain(|domain| {
+        !added.domains.iter().any(|(entry, ids)| {
+            entry.function == domain.function
+                && ids.iter().any(|id| added.incomplete_domain_ids.contains(id))
+        })
+    });
     added.boundary.notes.push(
         "some declared-domain inputs were withheld because they contain a secret-looking environment variable; the full domain was not tested".to_string(),
     );
