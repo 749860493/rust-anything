@@ -230,7 +230,10 @@ fn mapping_url(text: &str) -> Option<&str> {
                     .strip_prefix('#')
                     .or_else(|| comment.strip_prefix('@'))
                 {
-                    let url = rest.trim_start().strip_prefix("sourceMappingURL=").map(str::trim);
+                    let url = rest
+                        .trim_start()
+                        .strip_prefix("sourceMappingURL=")
+                        .map(str::trim);
                     found = url.filter(|url| !url.is_empty());
                 }
                 break;
