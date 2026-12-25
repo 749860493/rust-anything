@@ -1615,9 +1615,6 @@ mod tests {
             );
             repo.put("src/port.rs", PORT);
             repo.commit();
-            // Keep a fixture-local baseline name that cannot resolve to the
-            // outer checkout's branch when CI checks this test out detached.
-            run_git(&repo.0.0, &["update-ref", "refs/guard-test/main", "HEAD"]);
             repo
         }
 
@@ -1634,6 +1631,12 @@ mod tests {
         fn commit(&self) {
             run_git(&self.0.0, &["add", "-A"]);
             run_git(&self.0.0, &["commit", "-q", "-m", "x"]);
+            if git_line(&self.0.0, &["branch", "--show-current"]).as_deref() == Ok("main") {
+                run_git(
+                    &self.0.0,
+                    &["update-ref", "refs/guard-test/main", "HEAD"],
+                );
+            }
         }
 
         fn dir(&self) -> PathBuf {
@@ -1647,14 +1650,14 @@ mod tests {
 
     fn check_at(dir: &Path, base: &str, accepted: &[String]) -> (Check, GateOptions, Vec<String>) {
         let mut notes = Vec::new();
-        // Use a fixture-private ref for the default baseline. In CI, "main"
-        // may resolve through the runner's checkout rather than this synthetic repo.
-        // Explicit refs (including main~1) retain their normal fixture semantics.
-        let base = if base == "main"
-            && git_line(dir, &["rev-parse", "--verify", "refs/guard-test/main^{commit}"])
-                .is_ok()
-        {
-            "refs/guard-test/main".to_string()
+        // Resolve fixture branch references locally: CI may check this test out
+        // detached, so a bare "main" can otherwise resolve outside the fixture.
+        let base = if let Some(suffix) = base.strip_prefix("main") {
+            if suffix.is_empty() || suffix.starts_with(['~', '^']) {
+                format!("refs/guard-test/main{suffix}")
+            } else {
+                base.to_string()
+            }
         } else {
             base.to_string()
         };
