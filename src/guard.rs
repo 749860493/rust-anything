@@ -1857,24 +1857,33 @@ mod tests {
                 "{expected}\n{}",
                 found.detail
             );
-            let extra_changes = found.detail.lines().filter(|line| {
-                line.starts_with("- ")
-                    && !line.contains(expected)
-                    && !line.starts_with("- assertions a plain `cargo test` may leave out")
-            });
-            let allowed_cfg_attr_effects = if expected == "may leave out: 0 -> 1 (`keeps`)"
+            let changes: Vec<_> = found
+                .detail
+                .lines()
+                .filter_map(|line| line.strip_prefix("- "))
+                .map(|line| line.rsplit_once(" [").map_or(line, |(message, _)| message))
+                .collect();
+            if expected == "may leave out: 0 -> 1 (`keeps`)"
                 && text.contains("#[cfg_attr(all(), ignore)]")
             {
-                2
+                assert_eq!(
+                    changes,
+                    [
+                        "ignored tests: 0 -> 1",
+                        "tests a plain `cargo test` may leave out: 0 -> 1 (`keeps`)",
+                        "assertions a plain `cargo test` may leave out: 0 -> 1",
+                    ],
+                    "{}",
+                    found.detail
+                );
             } else {
-                0
-            };
-            assert_eq!(
-                extra_changes.count(),
-                allowed_cfg_attr_effects,
-                "{}",
-                found.detail
-            );
+                assert_eq!(
+                    changes,
+                    [expected],
+                    "{}",
+                    found.detail
+                );
+            }
             assert!(!found.detail.contains("secret"), "{}", found.detail);
             assert!(opts.trust.reviewed.is_none());
         }
