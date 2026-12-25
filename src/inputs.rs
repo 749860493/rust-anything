@@ -162,11 +162,60 @@ pub(crate) fn added(w: &Wanted) -> Result<Added> {
             push(args, BOUNDARY);
         }
     }
-    out.cases.retain(|c| {
-        c[crate::recording::FROM]["source"] == DOMAIN
-            || harness::recorded_secrets(&c.to_string(), environment.iter().cloned()).is_empty()
-    });
+    retain_non_secret_cases(&mut out, &environment, m.language);
     Ok(out)
+}
+
+/// Remove generated cases that contain a value from a secret-looking environment variable.
+/// Keep domain bookkeeping in sync so a partial domain is never reported as fully tested.
+fn retain_non_secret_cases(
+    added: &mut Added,
+    environment: &[(String, String)],
+    language: Lang,
+) {
+    let mut withheld_domains = HashSet::new();
+    added.cases.retain(|case| {
+        let secret =
+            !harness::recorded_secrets(&case.to_string(), environment.iter().cloned()).is_empty();
+        if secret && case[crate::recording::FROM]["source"] == DOMAIN {
+            if let Some(function) = case["fn"].as_str() {
+                withheld_domains.insert(function.to_string());
+            }
+        }
+        !secret
+    });
+
+    if withheld_domains.is_empty() {
+        return;
+    }
+
+    let mut retained_ids: BTreeMap<String, HashSet<String>> = BTreeMap::new();
+    for case in &added.cases {
+        if case[crate::recording::FROM]["source"] == DOMAIN
+            && let Some(function) = case["fn"].as_str()
+        {
+            retained_ids
+                .entry(function.to_string())
+                .or_default()
+                .insert(crate::fuzz::case_id_for_language(case, language));
+        }
+    }
+    for (domain, ids) in &mut added.domains {
+        if withheld_domains.contains(&domain.function) {
+            *ids = retained_ids.remove(&domain.function).unwrap_or_default();
+            domain.calls = ids.len();
+        }
+    }
+    added.domains.retain(|(_, ids)| !ids.is_empty());
+    added
+        .boundary
+        .domains
+        .retain(|domain| !withheld_domains.contains(&domain.function));
+    for function in withheld_domains {
+        added.boundary.notes.push(format!(
+            "some declared-domain inputs for `{function}` were withheld because they contain a secret-looking environment variable; the full domain was not tested"
+        ));
+    }
 }
 
 impl Added {
@@ -569,5 +618,53 @@ mod tests {
         assert!(a.cases.is_empty());
         assert_eq!(a.boundary.lines().len(), 1, "{:?}", a.boundary);
         std::fs::remove_dir_all(&m.root).unwrap();
+    }
+
+    #[test]
+    fn declared_domain_inputs_are_filtered_without_claiming_full_coverage() {
+        let secret = "sk_live_domain_secret_value";
+        let environment = vec![("PAYMENT_API_KEY".to_string(), secret.to_string())];
+        let secret_case = json!({
+            "fn": "domain_fn",
+            "args": [secret],
+            "from": { "source": DOMAIN }
+        });
+        let boundary_secret_case = json!({
+            "fn": "boundary_fn",
+            "args": [secret],
+            "from": { "source": BOUNDARY }
+        });
+        let safe_case = json!({
+            "fn": "domain_fn",
+            "args": ["public-value"],
+            "from": { "source": DOMAIN }
+        });
+        let secret_id = crate::fuzz::case_id_for_language(&secret_case, Lang::Ts);
+        let safe_id = crate::fuzz::case_id_for_language(&safe_case, Lang::Ts);
+        let domain = CompleteDomain {
+            function: "domain_fn".into(),
+            calls: 2,
+        };
+        let mut added = Added {
+            cases: vec![secret_case, boundary_secret_case, safe_case.clone()],
+            boundary: Boundary {
+                domains: vec![domain.clone()],
+                ..Boundary::default()
+            },
+            domains: vec![(domain, HashSet::from([secret_id, safe_id.clone()]))],
+        };
+
+        retain_non_secret_cases(&mut added, &environment, Lang::Ts);
+
+        assert_eq!(added.cases, vec![safe_case]);
+        assert_eq!(added.domains.len(), 1);
+        assert_eq!(added.domains[0].0.calls, 1);
+        assert_eq!(added.domains[0].1, HashSet::from([safe_id]));
+        assert!(added.boundary.domains.is_empty());
+        assert!(
+            added.boundary.notes[0].contains("the full domain was not tested"),
+            "{:?}",
+            added.boundary.notes
+        );
     }
 }
