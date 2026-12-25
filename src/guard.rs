@@ -1652,10 +1652,8 @@ mod tests {
             &["rev-parse", "--verify", &format!("{base}^{{commit}}")],
         ) {
             Ok(_) => base.to_string(),
-            Err(_) if base == "main" => {
-                git_line(dir, &["rev-parse", "refs/heads/main"])
-                    .unwrap_or_else(|_| base.to_string())
-            }
+            Err(_) if base == "main" => git_line(dir, &["rev-parse", "refs/heads/main"])
+                .unwrap_or_else(|_| base.to_string()),
             Err(_) => base.to_string(),
         };
         let opts = GateOptions {
