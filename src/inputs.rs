@@ -196,15 +196,9 @@ fn retain_non_secret_cases(added: &mut Added, environment: &[(String, String)], 
         return;
     }
 
-    // Preserve original completeness requirements, but use retained IDs only
-    // for scheduling. Withheld IDs remain explicit evidence of incompleteness.
-    added.incomplete_domain_ids.extend(withheld_ids.iter().cloned());
-    for (domain, ids) in &mut added.domains {
-        if ids.iter().any(|id| withheld_ids.contains(id)) {
-            ids.retain(|id| retained_ids.contains(id));
-            domain.calls = ids.len();
-        }
-    }
+    // Keep every original domain ID as a required call. Since withheld IDs
+    // cannot be scheduled, held-out validation cannot certify full coverage.
+    added.incomplete_domain_ids.extend(withheld_ids);
     added.boundary.domains.retain(|domain| {
         !added.domains.iter().any(|(entry, ids)| {
             entry == domain && ids.iter().any(|id| added.incomplete_domain_ids.contains(id))
