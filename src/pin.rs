@@ -345,7 +345,13 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
 
         let helper = dir.join("helper.rs");
-        std::fs::write(&helper, HELPER_RS).unwrap();
+        std::fs::write(
+            &helper,
+            format!(
+                "{HELPER_RS}\n#[test]\n#[should_panic(expected = \"randbelow requires a positive upper bound\")]\nfn randbelow_rejects_a_zero_upper_bound() {{\n    randbelow(0);\n}}\n"
+            ),
+        )
+        .unwrap();
 
         let executable = dir.join(if cfg!(windows) {
             "helper.exe"
@@ -362,7 +368,7 @@ mod tests {
             .unwrap_or_else(|error| panic!("could not start rustc: {error}"));
         assert!(
             output.status.success(),
-            "generated helper did not compile:\\n{}",
+            "generated helper did not compile:\n{}",
             String::from_utf8_lossy(&output.stderr)
         );
 
@@ -373,12 +379,13 @@ mod tests {
             .unwrap_or_else(|error| panic!("could not run generated helper: {error}"));
         let _ = std::fs::remove_dir_all(&dir);
 
+        let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
-            output.status.success(),
-            "generated helper's zero-bound regression test failed:\\n{}",
-            String::from_utf8_lossy(&output.stdout)
+            output.status.success() && stdout.contains("1 passed"),
+            "generated helper's zero-bound regression test failed:\n{stdout}"
         );
     }
+
     #[test]
     fn the_js_generator_is_mulberry32_and_restarts_per_case() {
         if std::process::Command::new("node")
