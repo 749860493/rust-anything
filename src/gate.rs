@@ -2353,8 +2353,7 @@ fn may_ignore_attribute(meta: &syn::Meta) -> bool {
             let Some(condition) = attributes.next() else {
                 return false;
             };
-            cfg_attr_enabled(condition) != Some(false)
-                && attributes.any(may_ignore_attribute)
+            cfg_attr_enabled(condition) != Some(false) && attributes.any(may_ignore_attribute)
         }
         _ => false,
     }
@@ -7754,10 +7753,7 @@ mod tests {
 
         std::fs::write(dir.join("src/port.rs"), port).unwrap();
         save_tests_baseline(&dir).unwrap();
-        let disabled = port.replace(
-            "#[test]",
-            "#[cfg_attr(any(), ignore)]\n    #[test]",
-        );
+        let disabled = port.replace("#[test]", "#[cfg_attr(any(), ignore)]\n    #[test]");
         std::fs::write(dir.join("src/port.rs"), disabled).unwrap();
         let disabled_result = tests_check(&dir);
         std::fs::remove_dir_all(&dir).unwrap();
