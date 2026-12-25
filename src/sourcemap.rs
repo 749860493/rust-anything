@@ -226,15 +226,14 @@ fn mapping_url(text: &str) -> Option<&str> {
                 continue;
             }
             if let Some(comment) = rest.strip_prefix("//") {
-                if let Some(rest) = comment
+                if let Some(url) = comment
                     .strip_prefix('#')
                     .or_else(|| comment.strip_prefix('@'))
+                    .and_then(|rest| rest.trim_start().strip_prefix("sourceMappingURL="))
+                    .map(str::trim)
+                    .filter(|url| !url.is_empty())
                 {
-                    let url = rest
-                        .trim_start()
-                        .strip_prefix("sourceMappingURL=")
-                        .map(str::trim);
-                    found = url.filter(|url| !url.is_empty());
+                    found = Some(url);
                 }
                 break;
             }
@@ -614,6 +613,11 @@ mod tests {
             mapping_url("//# sourceMappingURL=a.map\n// trailing comment\n"),
             Some("a.map"),
             "line comments after the annotation do not invalidate it"
+        );
+        assert_eq!(
+            mapping_url("x();\n//# sourceMappingURL=a.map\n//# sourceURL=a.js\n//#endregion\n"),
+            Some("a.map"),
+            "another `//#` comment after the annotation does not invalidate it"
         );
         assert_eq!(
             mapping_url("//# sourceMappingURL=a.map\n/* trailing\n comment */\n"),
