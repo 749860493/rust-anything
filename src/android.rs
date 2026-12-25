@@ -920,7 +920,8 @@ mod tests {
 
     #[test]
     fn failed_android_publication_preserves_every_existing_abi() {
-        let scratch = crate::harness::Scratch(crate::app::temp_dir("android-publish-failure").unwrap());
+        let scratch =
+            crate::harness::Scratch(crate::app::temp_dir("android-publish-failure").unwrap());
         let root = scratch.path();
         let out = root.join("jniLibs");
         let arm = out.join("arm64-v8a/libbridge.so");
@@ -944,7 +945,8 @@ mod tests {
 
     #[test]
     fn android_publication_replaces_the_requested_abi_set() {
-        let scratch = crate::harness::Scratch(crate::app::temp_dir("android-publish-success").unwrap());
+        let scratch =
+            crate::harness::Scratch(crate::app::temp_dir("android-publish-success").unwrap());
         let root = scratch.path();
         let arm = root.join("jniLibs/arm64-v8a/libbridge.so");
         let x86 = root.join("jniLibs/x86_64/libbridge.so");
@@ -953,8 +955,7 @@ mod tests {
         std::fs::write(&staged_arm, b"new-arm").unwrap();
         std::fs::write(&staged_x86, b"new-x86").unwrap();
 
-        publish_libraries(&[(staged_arm, arm.clone()), (staged_x86, x86.clone())])
-        .unwrap();
+        publish_libraries(&[(staged_arm, arm.clone()), (staged_x86, x86.clone())]).unwrap();
 
         assert_eq!(std::fs::read(arm).unwrap(), b"new-arm");
         assert_eq!(std::fs::read(x86).unwrap(), b"new-x86");
