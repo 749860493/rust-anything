@@ -312,12 +312,13 @@ fn publish_libraries(libraries: &[(PathBuf, PathBuf)]) -> Result<()> {
     for index in 0..pending.len() {
         if pending[index].destination.exists() {
             if let Err(error) = std::fs::rename(&pending[index].destination, &pending[index].backup)
-            .with_context(|| {
-                format!(
-                    "backing up existing Android library {}",
-                    pending[index].destination.display()
-                )
-            }) {
+                .with_context(|| {
+                    format!(
+                        "backing up existing Android library {}",
+                        pending[index].destination.display()
+                    )
+                })
+            {
                 for item in pending.iter().take(index) {
                     if item.had_previous {
                         let _ = std::fs::rename(&item.backup, &item.destination);
@@ -334,12 +335,13 @@ fn publish_libraries(libraries: &[(PathBuf, PathBuf)]) -> Result<()> {
 
     for index in 0..pending.len() {
         if let Err(error) = std::fs::rename(&pending[index].temporary, &pending[index].destination)
-        .with_context(|| {
-            format!(
-                "publishing Android library {}",
-                pending[index].destination.display()
-            )
-        }) {
+            .with_context(|| {
+                format!(
+                    "publishing Android library {}",
+                    pending[index].destination.display()
+                )
+            })
+        {
             for item in pending.iter().take(index) {
                 if item.installed {
                     let _ = std::fs::remove_file(&item.destination);
