@@ -3386,6 +3386,9 @@ pub(crate) fn replay(
                         ),
                         Some(actual) => {
                             let expected = app::redact_repo(expected, &repo_forms);
+                            let joined = (key == "set-cookie" && !expected.contains('\n'))
+                                .then(|| actual.replace('\n', ", "));
+                            let actual = joined.as_deref().unwrap_or(actual);
                             let (e, a) = (norm.apply(&expected), norm.apply(actual));
                             let wild = e.contains("[..]")
                                 && !spec.literals.contains(&format!("header {key}"));
