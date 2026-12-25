@@ -7638,7 +7638,7 @@ mod tests {
     fn a_test_ignored_through_cfg_attr_since_the_last_passing_gate_fails_the_tests_check() {
         let dir = crate::app::temp_dir("gate-cfg-attr-ignore").unwrap();
         std::fs::create_dir_all(dir.join("src")).unwrap();
-        let port = "pub fn halves(n: u32) -> u32 { n }\\n\\n#[cfg(test)]\\nmod tests {\\n    #[test]\\n    fn halves_two() {\\n        assert_eq!(halves(2), 1);\\n    }\\n}\\n";
+        let port = "pub fn halves(n: u32) -> u32 { n }\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn halves_two() {\n        assert_eq!(halves(2), 1);\n    }\n}\n";
         std::fs::write(dir.join("src/port.rs"), port).unwrap();
         save_tests_baseline(&dir).unwrap();
         let before = tests_check(&dir);
@@ -7646,7 +7646,7 @@ mod tests {
 
         let ignored = port.replace(
             "#[test]",
-            "#[cfg_attr(all(), ignore)]\\n    #[test]",
+            "#[cfg_attr(all(), ignore)]\n    #[test]",
         );
         std::fs::write(dir.join("src/port.rs"), ignored).unwrap();
         let after = tests_check(&dir);
