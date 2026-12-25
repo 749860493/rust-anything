@@ -119,9 +119,10 @@ pub(crate) fn added(w: &Wanted) -> Result<Added> {
             && let Ok(calls) = boundaries::complete_domain(m, f, types)
         {
             if w.salt == 0 && calls.len() > w.opts.count.max(MAX_CASES) {
-                out.boundary.notes.push(
-                    "a declared domain exceeds `--count`; the held-out check runs it all when the original is fast enough".to_string(),
-                );
+                out.boundary.notes.push(format!(
+                    "the {} of the declared domain exceed `--count`; the held-out check runs them all when the original is fast enough",
+                    crate::report::count(calls.len(), "call"),
+                ));
                 continue;
             }
             let domain = CompleteDomain {
