@@ -1645,11 +1645,18 @@ mod tests {
         }
     }
 
-    fn check_at(dir: &Path, _base: &str, accepted: &[String]) -> (Check, GateOptions, Vec<String>) {
+    fn check_at(dir: &Path, base: &str, accepted: &[String]) -> (Check, GateOptions, Vec<String>) {
         let mut notes = Vec::new();
-        // Each Repo fixture owns its Git history; use its initial commit so
-        // tests never compare against the rust-anything checkout's main branch.
-        let base = git_line(dir, &["rev-parse", "HEAD"]).unwrap();
+        // Resolve the requested ref inside this fixture. If the default fixture
+        // baseline is requested after switching branches, anchor it to the
+        // fixture's main branch rather than the surrounding checkout.
+        let base = if git_line(dir, &["rev-parse", "--verify", &format!("{base}^{{commit}}")]).is_ok() {
+            base.to_string()
+        } else if base == "main" {
+            git_line(dir, &["rev-parse", "refs/heads/main"]).unwrap()
+        } else {
+            base.to_string()
+        };
         let opts = GateOptions {
             trust: Trust {
                 base: Some(base),
