@@ -2406,7 +2406,11 @@ pub(crate) fn held_out_reviewed(
     outcome.domains = added
         .domains
         .into_iter()
-        .filter(|(domain, ids)| !d.missing.contains(&domain.function) && ids.is_subset(&tried))
+        .filter(|(domain, ids)| {
+            !d.missing.contains(&domain.function)
+                && !added.incomplete_domains.contains(&domain.function)
+                && ids.is_subset(&tried)
+        })
         .map(|(domain, _)| domain)
         .collect();
     outcome.missing = d.missing;
