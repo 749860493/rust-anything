@@ -1857,12 +1857,32 @@ mod tests {
                 "{expected}\n{}",
                 found.detail
             );
-            let others = found.detail.lines().filter(|line| {
-                line.starts_with("- ")
-                    && !line.contains(expected)
-                    && !line.starts_with("- assertions a plain `cargo test` may leave out")
-            });
-            assert_eq!(others.count(), 0, "{}", found.detail);
+            let changes: Vec<_> = found
+                .detail
+                .lines()
+                .filter_map(|line| line.strip_prefix("- "))
+                .map(|line| line.rsplit_once(" [").map_or(line, |(message, _)| message))
+                .collect();
+            if expected == "may leave out: 0 -> 1 (`keeps`)"
+                && text.contains("#[cfg_attr(all(), ignore)]")
+            {
+                assert_eq!(
+                    changes,
+                    [
+                        "ignored tests: 0 -> 1",
+                        "tests a plain `cargo test` may leave out: 0 -> 1 (`keeps`)",
+                        "assertions a plain `cargo test` may leave out: 0 -> 1",
+                    ],
+                    "{}",
+                    found.detail
+                );
+            } else {
+                let others = changes.iter().filter(|line| {
+                    !line.contains(expected)
+                        && !line.starts_with("assertions a plain `cargo test` may leave out")
+                });
+                assert_eq!(others.count(), 0, "{}", found.detail);
+            }
             assert!(!found.detail.contains("secret"), "{}", found.detail);
             assert!(opts.trust.reviewed.is_none());
         }
@@ -2171,16 +2191,19 @@ mod tests {
     #[test]
     fn a_base_the_branch_does_not_contain_is_said() {
         let repo = Repo::new();
+        run_git(&repo.0.0, &["update-ref", "refs/guard-test/main", "main"]);
         run_git(&repo.0.0, &["checkout", "-q", "-b", "work"]);
         repo.write("note.txt", "x");
         repo.commit();
         run_git(&repo.0.0, &["checkout", "-q", "main"]);
+        run_git(&repo.0.0, &["update-ref", "refs/guard-test/main", "main"]);
         repo.put(
             CASES,
             "{\"fn\":\"f\",\"args\":[\"\"],\"ok\":\"\"}\n{\"fn\":\"f\",\"args\":[\"secret\"],\"ok\":\"secret\"}\n{\"fn\":\"f\",\"args\":[\"z\"],\"ok\":\"z\"}\n",
         );
         repo.commit();
         run_git(&repo.0.0, &["checkout", "-q", "work"]);
+        run_git(&repo.0.0, &["update-ref", "refs/guard-test/main", "main"]);
         let (found, _, _) = repo.check("main", &[]);
         assert!(
             !found.passed && found.detail.contains("HEAD does not contain main"),

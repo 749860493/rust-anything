@@ -2297,11 +2297,89 @@ pub struct TestCounts {
     pub known_failures: Option<Vec<String>>,
 }
 
+fn cfg_attr_enabled(meta: &syn::Meta) -> Option<bool> {
+    match meta {
+        syn::Meta::Path(path) => match path.get_ident().map(ToString::to_string).as_deref() {
+            Some("true" | "test") => Some(true),
+            Some("false") => Some(false),
+            _ => None,
+        },
+        syn::Meta::NameValue(_) => None,
+        syn::Meta::List(list) => {
+            let name = list.path.get_ident()?.to_string();
+            let args = list
+                .parse_args_with(
+                    syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+                )
+                .ok()?;
+            let values: Vec<Option<bool>> = args.iter().map(cfg_attr_enabled).collect();
+            match name.as_str() {
+                "all" => {
+                    if values.contains(&Some(false)) {
+                        Some(false)
+                    } else if values.iter().any(Option::is_none) {
+                        None
+                    } else {
+                        Some(true)
+                    }
+                }
+                "any" => {
+                    if values.contains(&Some(true)) {
+                        Some(true)
+                    } else if values.iter().any(Option::is_none) {
+                        None
+                    } else {
+                        Some(false)
+                    }
+                }
+                "not" if values.len() == 1 => values[0].map(|value| !value),
+                _ => None,
+            }
+        }
+    }
+}
+
+fn may_ignore_attribute(meta: &syn::Meta) -> bool {
+    match meta {
+        syn::Meta::Path(path) => path.is_ident("ignore"),
+        syn::Meta::NameValue(pair) => pair.path.is_ident("ignore"),
+        syn::Meta::List(list) if list.path.is_ident("cfg_attr") => {
+            let Ok(args) = list.parse_args_with(
+                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+            ) else {
+                return false;
+            };
+            let mut attributes = args.iter();
+            let Some(condition) = attributes.next() else {
+                return false;
+            };
+            cfg_attr_enabled(condition) != Some(false) && attributes.any(may_ignore_attribute)
+        }
+        _ => false,
+    }
+}
+
+fn ignored_attribute_count(text: &str) -> Option<usize> {
+    struct Count(usize);
+    impl<'ast> syn::visit::Visit<'ast> for Count {
+        fn visit_attribute(&mut self, attribute: &'ast syn::Attribute) {
+            if may_ignore_attribute(&attribute.meta) {
+                self.0 += 1;
+            }
+        }
+    }
+
+    let file = syn::parse_file(text).ok()?;
+    let mut count = Count(0);
+    syn::visit::Visit::visit_file(&mut count, &file);
+    Some(count.0)
+}
+
 pub fn test_counts(crate_dir: &Path) -> TestCounts {
     let patterns = [
         r"#\[\s*(?:\w+::)*test\s*\]",
         r"\b(?:debug_)?assert(?:_\w+)?!",
-        r"#\[\s*ignore\b",
+        r"#\[\s*(?:ignore\b|cfg_attr\s*\((?:[^()]|\([^()]*\))*?,\s*ignore(?:\s*=\s*[^,)]+)?\s*(?:,|\)))",
         r"#\[\s*should_panic\b",
     ]
     .map(|p| regex::Regex::new(p).ok());
@@ -2320,8 +2398,13 @@ pub fn test_counts(crate_dir: &Path) -> TestCounts {
             continue;
         };
         let code = scan_rust(&text, false).code;
-        for (count, re) in n.iter_mut().zip(&patterns) {
-            *count += re.as_ref().map_or(0, |re| re.find_iter(&code).count());
+        for (index, (count, re)) in n.iter_mut().zip(&patterns).enumerate() {
+            if index == 2 {
+                *count += ignored_attribute_count(&text)
+                    .unwrap_or_else(|| re.as_ref().map_or(0, |re| re.find_iter(&code).count()));
+            } else {
+                *count += re.as_ref().map_or(0, |re| re.find_iter(&code).count());
+            }
         }
     }
     let [tests, asserts, ignored, should_panic] = n;
@@ -7632,6 +7715,49 @@ mod tests {
         let reverted = tests_check(&dir);
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(reverted.passed, "{reverted:?}");
+    }
+
+    #[test]
+    fn cfg_attr_ignore_is_counted_only_when_its_condition_may_hold() {
+        let dir = crate::app::temp_dir("gate-cfg-attr-ignore").unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let port = "pub fn halves(n: u32) -> u32 { n }\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn halves_two() {\n        assert_eq!(halves(2), 1);\n    }\n}\n";
+        std::fs::write(dir.join("src/port.rs"), port).unwrap();
+        save_tests_baseline(&dir).unwrap();
+
+        let ignored_with_reason = port.replace(
+            "#[test]",
+            "#[cfg_attr(all(), ignore = \"slow\")]\n    #[test]",
+        );
+        std::fs::write(dir.join("src/port.rs"), ignored_with_reason).unwrap();
+        let with_reason = tests_check(&dir);
+        assert!(
+            !with_reason.passed
+                && with_reason.detail == "ignored 0 -> 1 since the last passing gate",
+            "{with_reason:?}"
+        );
+
+        std::fs::write(dir.join("src/port.rs"), port).unwrap();
+        save_tests_baseline(&dir).unwrap();
+        let nested = port.replace(
+            "#[test]",
+            "#[cfg_attr(all(), cfg_attr(all(), ignore))]\n    #[test]",
+        );
+        std::fs::write(dir.join("src/port.rs"), nested).unwrap();
+        let nested_result = tests_check(&dir);
+        assert!(
+            !nested_result.passed
+                && nested_result.detail == "ignored 0 -> 1 since the last passing gate",
+            "{nested_result:?}"
+        );
+
+        std::fs::write(dir.join("src/port.rs"), port).unwrap();
+        save_tests_baseline(&dir).unwrap();
+        let disabled = port.replace("#[test]", "#[cfg_attr(any(), ignore)]\n    #[test]");
+        std::fs::write(dir.join("src/port.rs"), disabled).unwrap();
+        let disabled_result = tests_check(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(disabled_result.passed, "{disabled_result:?}");
     }
 
     #[test]
