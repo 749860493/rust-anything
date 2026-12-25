@@ -201,7 +201,11 @@ jobs:
           components: rustfmt, clippy
       - name: Install PowerShell 7 when the image lacks it
         if: runner.os == 'Linux'
-        run: command -v pwsh || sudo snap install powershell --classic
+        run: |
+          if ! command -v pwsh >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install --yes powershell
+          fi
       - name: PowerShell version
         run: pwsh -NoProfile -NonInteractive -Version
       - uses: Swatinem/rust-cache@v2
