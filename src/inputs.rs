@@ -659,6 +659,7 @@ mod tests {
 
         let name_secret_case = json!({
             "fn": secret,
+            "module": "module_a",
             "args": ["public-value"],
             "from": { "source": DOMAIN }
         });
@@ -669,6 +670,7 @@ mod tests {
         };
         let other_same_name_case = json!({
             "fn": secret,
+            "module": "module_b",
             "args": ["different-safe-value"],
             "from": { "source": DOMAIN }
         });
