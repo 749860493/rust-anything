@@ -1385,7 +1385,8 @@ fn pyo3_dates_durations_and_ranges_cross_as_arguments() {
              import dataclasses, sys, types\n\
              Point = dataclasses.make_dataclass('Point', ['x'])\n\
              sys.modules['datetime'] = types.ModuleType('datetime')\n\
-             assert m.kind(Point(1)) == 'other' and m.kind(range(3)) == 'range'\n",
+             sys.modules['datetime'].date = Point\n\
+             assert [m.kind(v) for v in (Point(1), range(3), dt.date(2026, 1, 1))] == ['other', 'range', 'date']\n",
         ])
         .output()
         .unwrap();

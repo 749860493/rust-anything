@@ -611,10 +611,22 @@ def well_formed_text(v):
     return v.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
 
 
+def standard_datetime():
+    """The standard library's `datetime`, also when a module of the project has that name."""
+    try:
+        import _datetime  # CPython's own module with the same classes
+    except ImportError:
+        import datetime
+        return datetime
+    # pin_clock replaces classes in `datetime` itself, but not `timedelta`.
+    loaded = sys.modules.get("datetime")
+    return loaded if getattr(loaded, "timedelta", None) is _datetime.timedelta else _datetime
+
+
 def standard_value(v, stack):
     """Values of the standard library and NumPy that have no `__dict__`, recorded by value: two
     different `Decimal`s, dates or arrays must not record as the same thing."""
-    import datetime
+    datetime = standard_datetime()
     import decimal
     import fractions
     import uuid
@@ -720,7 +732,7 @@ def dec(v, hashable=False, initialized=False, instances=None, snapshot_field=Fal
         # does. Any other text stays a dict: a hint of the project's own `Date`
         # generates JavaScript dates.
         if key in ("$date", "$datetime", "$time", "$timedelta", "$range"):
-            import datetime
+            datetime = standard_datetime()
             try:
                 if key == "$timedelta":
                     value = datetime.timedelta(*inner)
@@ -730,8 +742,7 @@ def dec(v, hashable=False, initialized=False, instances=None, snapshot_field=Fal
                     value = getattr(datetime, key[1:]).fromisoformat(inner)
                 if repr(standard_value(value, ())) == repr(v):
                     return value
-            # AttributeError: a module of the project is named datetime.
-            except (AttributeError, TypeError, ValueError, OverflowError):
+            except (TypeError, ValueError, OverflowError):
                 pass
         # These are output markers written by enc, not additional input
         # syntax. Only recover them inside an initialized instance. A live
@@ -1779,7 +1790,8 @@ for other in [{"$date": "2024-02-29T12:00:00.000Z"}, {"$date": "Invalid"}, {"$da
     assert m.dec(other) == other
 # A module of the project can be named datetime.
 sys.modules["datetime"] = types.ModuleType("datetime")
-assert m.dec({"$date": "2026-01-01"}) == {"$date": "2026-01-01"}
+for value in [aware, datetime.date(2020, 1, 1), range(1, 9, 2)]:
+    assert m.dec(m.enc([value, m.enc(value)])) == [value, m.enc(value)]
 sys.modules["datetime"] = datetime
 @dataclass
 class WithDict(Meter):
