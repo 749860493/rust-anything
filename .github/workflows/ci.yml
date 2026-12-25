@@ -173,7 +173,7 @@ jobs:
           ruby-version: "3.4"
       - uses: actions/setup-java@v6
         with:
-          distribution: microsoft
+          distribution: temurin
           java-version: "21"
       - uses: Swatinem/rust-cache@v2
       - name: Test Windows command parsing
