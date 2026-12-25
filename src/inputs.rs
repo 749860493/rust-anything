@@ -193,15 +193,15 @@ fn retain_non_secret_cases(added: &mut Added, environment: &[(String, String)], 
     // Keep every original domain ID as a required call. Since withheld IDs
     // cannot be scheduled, held-out validation cannot certify full coverage.
     added.incomplete_domain_ids.extend(withheld_ids);
-    // A boundary summary is complete only when no required ID for that
-    // function was withheld. Keep this report conservative across module aliases.
+    // Preserve boundary entries for clean same-named exports. Each domain
+    // summary corresponds to the same-position entry in the per-export list.
+    let mut domain_index = 0;
     added.boundary.domains.retain(|domain| {
-        !added.domains.iter().any(|(entry, ids)| {
-            entry == domain
-                && ids
-                    .iter()
-                    .any(|id| added.incomplete_domain_ids.contains(id))
-        })
+        let Some((entry, ids)) = added.domains.get(domain_index) else {
+            return true;
+        };
+        domain_index += 1;
+        entry != domain || !ids.iter().any(|id| added.incomplete_domain_ids.contains(id))
     });
     added.boundary.notes.push(
         "some declared-domain inputs were withheld because they contain a secret-looking environment variable; the full domain was not tested".to_string(),
