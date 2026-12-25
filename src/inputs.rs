@@ -200,7 +200,10 @@ fn retain_non_secret_cases(added: &mut Added, environment: &[(String, String)], 
     // function was withheld. Keep this report conservative across module aliases.
     added.boundary.domains.retain(|domain| {
         !added.domains.iter().any(|(entry, ids)| {
-            entry == domain && ids.iter().any(|id| added.incomplete_domain_ids.contains(id))
+            entry == domain
+                && ids
+                    .iter()
+                    .any(|id| added.incomplete_domain_ids.contains(id))
         })
     });
     added.boundary.notes.push(
@@ -642,7 +645,7 @@ mod tests {
                 domains: vec![domain.clone()],
                 ..Boundary::default()
             },
-            domains: vec![(domain, HashSet::from([secret_id, safe_id.clone()]))],
+            domains: vec![(domain, HashSet::from([secret_id.clone(), safe_id.clone()]))],
             incomplete_domain_ids: HashSet::new(),
         };
 
