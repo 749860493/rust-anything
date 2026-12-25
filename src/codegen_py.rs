@@ -1910,8 +1910,7 @@ pub fn from_py(obj: &Bound<'_, PyAny>) -> Result<Value, String> {
 /// A `datetime`, `date`, `time`, `timedelta` or `range`, as the recorder writes it.
 fn clock_or_range(obj: &Bound<'_, PyAny>) -> PyResult<Option<Value>> {
     let py = obj.py();
-    // CPython's own module with the same classes: one of the project can be named `datetime`.
-    let datetime = py.import("_datetime").or_else(|_| py.import("datetime"))?;
+    let datetime = standard_datetime(py)?;
     // A `datetime` is a `date` too.
     for class in ["datetime", "date", "time"] {
         if obj.is_instance(&datetime.getattr(class)?)? {

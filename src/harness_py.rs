@@ -611,16 +611,18 @@ def well_formed_text(v):
     return v.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
 
 
+PINNED_DATETIME = None
+
+
 def standard_datetime():
     """The standard library's `datetime`, also when a module of the project has that name."""
+    if PINNED_DATETIME is not None:
+        return PINNED_DATETIME
     try:
-        import _datetime  # CPython's own module with the same classes
+        import _datetime as datetime  # CPython's own module with the same classes
     except ImportError:
         import datetime
-        return datetime
-    # pin_clock replaces classes in `datetime` itself, but not `timedelta`.
-    loaded = sys.modules.get("datetime")
-    return loaded if getattr(loaded, "timedelta", None) is _datetime.timedelta else _datetime
+    return datetime
 
 
 def standard_value(v, stack):
@@ -874,7 +876,7 @@ PIN_CASE = None
 def pin_clock():
     """With RUST_ANYTHING_NOW_MS set: a fixed clock and mulberry32 behind `random`, restarted
     from RUST_ANYTHING_SEED by PIN_CASE before each case (see rust-anything's `pinned.rs`)."""
-    global PIN_CASE
+    global PIN_CASE, PINNED_DATETIME
     now = os.environ.get("RUST_ANYTHING_NOW_MS")
     if now is None:
         return
@@ -905,6 +907,7 @@ def pin_clock():
         "today": lambda cls: base_datetime.fromtimestamp(seconds),
     })
     dt.date = pinned_type(base_date, {"today": lambda cls: base_date.fromtimestamp(seconds)})
+    PINNED_DATETIME = dt
     state = [seed]
 
     def next_u32():
@@ -1790,6 +1793,7 @@ for other in [{"$date": "2024-02-29T12:00:00.000Z"}, {"$date": "Invalid"}, {"$da
     assert m.dec(other) == other
 # A module of the project can be named datetime.
 sys.modules["datetime"] = types.ModuleType("datetime")
+sys.modules["datetime"].timedelta = datetime.timedelta
 for value in [aware, datetime.date(2020, 1, 1), range(1, 9, 2)]:
     assert m.dec(m.enc([value, m.enc(value)])) == [value, m.enc(value)]
 sys.modules["datetime"] = datetime
