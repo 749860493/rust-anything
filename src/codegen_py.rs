@@ -1909,21 +1909,24 @@ pub fn from_py(obj: &Bound<'_, PyAny>) -> Result<Value, String> {
 
 /// A `datetime`, `date`, `time`, `timedelta` or `range`, as the recorder writes it.
 fn clock_or_range(obj: &Bound<'_, PyAny>) -> PyResult<Option<Value>> {
-    let py = obj.py();
-    let datetime = py.import("datetime")?;
+    // A module of the project can be named `datetime` and lack the class.
+    let is = |module: &str, class: &str| {
+        let class = obj.py().import(module).and_then(|m| m.getattr(class));
+        class.and_then(|c| obj.is_instance(&c)).unwrap_or(false)
+    };
     // A `datetime` is a `date` too.
     for class in ["datetime", "date", "time"] {
-        if obj.is_instance(&datetime.getattr(class)?)? {
+        if is("datetime", class) {
             let text: String = obj.call_method0("isoformat")?.extract()?;
             return Ok(Some(marked(&format!("${class}"), Value::String(text))));
         }
     }
-    if obj.is_instance(&datetime.getattr("timedelta")?)? {
+    if is("datetime", "timedelta") {
         let part = |name: &str| obj.getattr(name)?.extract::<i64>();
         let parts = json!([part("days")?, part("seconds")?, part("microseconds")?]);
         return Ok(Some(marked("$timedelta", parts)));
     }
-    if obj.is_instance(&py.import("builtins")?.getattr("range")?)? {
+    if is("builtins", "range") {
         // The bounds may exceed i64.
         let part = |name: &str| Ok::<_, PyErr>(obj.getattr(name)?.str()?.to_string());
         let parts = json!([part("start")?, part("stop")?, part("step")?]);

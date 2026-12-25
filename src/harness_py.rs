@@ -730,7 +730,8 @@ def dec(v, hashable=False, initialized=False, instances=None, snapshot_field=Fal
                     value = getattr(datetime, key[1:]).fromisoformat(inner)
                 if repr(standard_value(value, ())) == repr(v):
                     return value
-            except (TypeError, ValueError, OverflowError):
+            # AttributeError: a module of the project is named datetime.
+            except (AttributeError, TypeError, ValueError, OverflowError):
                 pass
         # These are output markers written by enc, not additional input
         # syntax. Only recover them inside an initialized instance. A live
@@ -1776,6 +1777,10 @@ for value in [aware, datetime.date(2020, 1, 1), datetime.time(11, 25), datetime.
 for other in [{"$date": "2024-02-29T12:00:00.000Z"}, {"$date": "Invalid"}, {"$datetime": 5}, {"$datetime": "2026-01-01"}, {"$time": "11:25"},
               {"$timedelta": ["1", 2, 3]}, {"$timedelta": [0, 86400, 0]}, {"$range": 3}, {"$range": "123"}, {"$range": [0, 3, 1]}, {"$range": ["0", "3", "0"]}]:
     assert m.dec(other) == other
+# A module of the project can be named datetime.
+sys.modules["datetime"] = types.ModuleType("datetime")
+assert m.dec({"$date": "2026-01-01"}) == {"$date": "2026-01-01"}
+sys.modules["datetime"] = datetime
 @dataclass
 class WithDict(Meter):
     label: str

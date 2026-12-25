@@ -388,9 +388,15 @@ fn python_clock_or_range(fields: &serde_json::Map<String, Value>) -> bool {
         .unwrap()
     });
     static WHOLE: LazyLock<Regex> = LazyLock::new(|| Regex::new("^(?:0|-?[1-9][0-9]*)$").unwrap());
-    // `isoformat()` leaves out zero microseconds and has no `-00:00`.
-    let time =
-        |text: &str| TIME.is_match(text) && !text.contains(".000000") && !text.ends_with("-00:00");
+    // `isoformat()` leaves out zero microseconds and has no `-00:00`, and `fromisoformat()` reads
+    // an offset of less than a second as UTC.
+    let time = |text: &str| {
+        TIME.is_match(text)
+            && ![".000000", "+00:00:00.", "-00:00:00."]
+                .iter()
+                .any(|part| text.contains(part))
+            && !text.ends_with("-00:00")
+    };
     let date = |text: &str| {
         let number = |part: &str| {
             let digits = part.bytes().all(|b| b.is_ascii_digit());
@@ -485,8 +491,10 @@ fn python_wire_values(value: &mut Value, input: bool) {
             {
                 o.insert("$object".into(), Value::String(name.clone()));
             }
+            // dec() looks at the marker before it decodes what is inside.
+            let escape = input && python_output_marker(o);
             o.values_mut().for_each(child);
-            if input && python_output_marker(o) {
+            if escape {
                 // dec() keeps this input as a dict. from_py escapes a dict
                 // shaped like a marker. Batch expectations are already encoded.
                 let literal = Value::Object(std::mem::take(o));
@@ -5182,6 +5190,7 @@ fn main() {{\n\
             json!({"$time":"11:25:00"}),
             json!({"$timedelta":[-1,2,3]}),
             json!({"$datetime":"2024-02-29T23:59:59.000001-05:30"}),
+            json!({"$time":"11:25:00+00:00:01.000001"}),
             json!({"$range":["-10","18446744073709551616","-1"]}),
             json!({"$range":["0","3","1"]}),
         ] {
@@ -5201,6 +5210,7 @@ fn main() {{\n\
             json!({"$time":"11:25"}),
             json!({"$time":"11:25:00-00:00"}),
             json!({"$time":"11:25:00+01:00:00"}),
+            json!({"$time":"11:25:00+00:00:00.000001"}),
             json!({"$timedelta":[0,86400,0]}),
             json!({"$timedelta":["1",2,3]}),
             json!({"$timedelta":[1,2,3,"4"]}),
@@ -5213,6 +5223,10 @@ fn main() {{\n\
                 rust_expr_with(&other, "Value", Escapes::PythonDirect, &mut false).unwrap();
             assert_eq!(key, format!("J:{}", json!({"$object": other})));
         }
+        // The driver looks at the marker before it decodes the number inside.
+        let nested = json!({"$timedelta":[{"$int":"0"},2,3]});
+        let (_, key) = rust_expr_with(&nested, "Value", Escapes::PythonDirect, &mut false).unwrap();
+        assert_eq!(key, r#"J:{"$object":{"$timedelta":[0,2,3]}}"#);
     }
 
     #[test]

@@ -1380,7 +1380,12 @@ fn pyo3_dates_durations_and_ranges_cross_as_arguments() {
              \x20   assert m.kind(v) == type(v).__name__, m.kind(v)\n\
              \x20   for shape in (v, [v], {v}, {v: 1}, {'at': v}):\n\
              \x20       out = m.same(shape)\n\
-             \x20       assert out == shape and type(out) is type(shape), out\n",
+             \x20       assert out == shape and type(out) is type(shape), out\n\
+             # A module of the project can be named datetime.\n\
+             import dataclasses, sys, types\n\
+             Point = dataclasses.make_dataclass('Point', ['x'])\n\
+             sys.modules['datetime'] = types.ModuleType('datetime')\n\
+             assert m.kind(Point(1)) == 'other' and m.kind(range(3)) == 'range'\n",
         ])
         .output()
         .unwrap();
