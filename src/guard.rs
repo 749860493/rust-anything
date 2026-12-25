@@ -2191,19 +2191,16 @@ mod tests {
     #[test]
     fn a_base_the_branch_does_not_contain_is_said() {
         let repo = Repo::new();
-        run_git(&repo.0.0, &["update-ref", "refs/guard-test/main", "main"]);
         run_git(&repo.0.0, &["checkout", "-q", "-b", "work"]);
         repo.write("note.txt", "x");
         repo.commit();
         run_git(&repo.0.0, &["checkout", "-q", "main"]);
-        run_git(&repo.0.0, &["update-ref", "refs/guard-test/main", "main"]);
         repo.put(
             CASES,
             "{\"fn\":\"f\",\"args\":[\"\"],\"ok\":\"\"}\n{\"fn\":\"f\",\"args\":[\"secret\"],\"ok\":\"secret\"}\n{\"fn\":\"f\",\"args\":[\"z\"],\"ok\":\"z\"}\n",
         );
         repo.commit();
         run_git(&repo.0.0, &["checkout", "-q", "work"]);
-        run_git(&repo.0.0, &["update-ref", "refs/guard-test/main", "main"]);
         let (found, _, _) = repo.check("main", &[]);
         assert!(
             !found.passed && found.detail.contains("HEAD does not contain main"),

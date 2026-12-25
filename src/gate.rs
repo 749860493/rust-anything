@@ -2301,7 +2301,7 @@ fn cfg_attr_enabled(meta: &syn::Meta) -> Option<bool> {
     match meta {
         syn::Meta::Path(path) => match path.get_ident().map(ToString::to_string).as_deref() {
             Some("true" | "test") => Some(true),
-            Some("false") => Some(false),
+            Some("false" | "miri") => Some(false),
             _ => None,
         },
         syn::Meta::NameValue(_) => None,
@@ -2359,11 +2359,11 @@ fn may_ignore_attribute(meta: &syn::Meta) -> bool {
     }
 }
 
-fn ignored_attribute_count(text: &str) -> Option<usize> {
+fn conditional_ignores(text: &str) -> Option<usize> {
     struct Count(usize);
     impl<'ast> syn::visit::Visit<'ast> for Count {
         fn visit_attribute(&mut self, attribute: &'ast syn::Attribute) {
-            if may_ignore_attribute(&attribute.meta) {
+            if attribute.path().is_ident("cfg_attr") && may_ignore_attribute(&attribute.meta) {
                 self.0 += 1;
             }
         }
@@ -2379,10 +2379,14 @@ pub fn test_counts(crate_dir: &Path) -> TestCounts {
     let patterns = [
         r"#\[\s*(?:\w+::)*test\s*\]",
         r"\b(?:debug_)?assert(?:_\w+)?!",
-        r"#\[\s*(?:ignore\b|cfg_attr\s*\((?:[^()]|\([^()]*\))*?,\s*ignore(?:\s*=\s*[^,)]+)?\s*(?:,|\)))",
+        r"#\[\s*ignore\b",
         r"#\[\s*should_panic\b",
     ]
     .map(|p| regex::Regex::new(p).ok());
+    let conditional = regex::Regex::new(
+        r"#\[\s*cfg_attr\s*\((?:[^()]|\([^()]*\))*?,\s*ignore(?:\s*=\s*[^,)]+)?\s*(?:,|\))",
+    )
+    .ok();
     let tests = crate_dir.join("tests");
     let mut files = port_files(crate_dir);
     if tests.is_dir() {
@@ -2398,14 +2402,14 @@ pub fn test_counts(crate_dir: &Path) -> TestCounts {
             continue;
         };
         let code = scan_rust(&text, false).code;
-        for (index, (count, re)) in n.iter_mut().zip(&patterns).enumerate() {
-            if index == 2 {
-                *count += ignored_attribute_count(&text)
-                    .unwrap_or_else(|| re.as_ref().map_or(0, |re| re.find_iter(&code).count()));
-            } else {
-                *count += re.as_ref().map_or(0, |re| re.find_iter(&code).count());
-            }
+        for (count, re) in n.iter_mut().zip(&patterns) {
+            *count += re.as_ref().map_or(0, |re| re.find_iter(&code).count());
         }
+        n[2] += conditional_ignores(&text).unwrap_or_else(|| {
+            conditional
+                .as_ref()
+                .map_or(0, |re| re.find_iter(&code).count())
+        });
     }
     let [tests, asserts, ignored, should_panic] = n;
     let known_diff_ids = known_diff_ids(crate_dir).ok();
@@ -7756,8 +7760,27 @@ mod tests {
         let disabled = port.replace("#[test]", "#[cfg_attr(any(), ignore)]\n    #[test]");
         std::fs::write(dir.join("src/port.rs"), disabled).unwrap();
         let disabled_result = tests_check(&dir);
-        std::fs::remove_dir_all(&dir).unwrap();
         assert!(disabled_result.passed, "{disabled_result:?}");
+
+        let under_miri = port.replace("#[test]", "#[cfg_attr(miri, ignore)]\n    #[test]");
+        std::fs::write(dir.join("src/port.rs"), under_miri).unwrap();
+        let under_miri = tests_check(&dir);
+        assert!(under_miri.passed, "{under_miri:?}");
+
+        let made = |attribute: &str| {
+            format!(
+                "macro_rules! checks {{\n    ($($name:ident)*) => {{ $(#[test]{attribute} fn $name() {{ assert!(true); }})* }};\n}}\nchecks!(one two);\n"
+            )
+        };
+        std::fs::write(dir.join("src/port.rs"), made("")).unwrap();
+        save_tests_baseline(&dir).unwrap();
+        std::fs::write(dir.join("src/port.rs"), made(" #[ignore]")).unwrap();
+        let in_a_macro = tests_check(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            !in_a_macro.passed && in_a_macro.detail == "ignored 0 -> 1 since the last passing gate",
+            "{in_a_macro:?}"
+        );
     }
 
     #[test]
