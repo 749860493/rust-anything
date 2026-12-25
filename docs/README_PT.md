@@ -335,6 +335,14 @@ Vai migrar uma base de código para Rust? Ofereço consultoria para migrações 
   </a>
 </p>
 
+<div align="center">
+
+![Exa logo](https://exa.imgix.net/site/brand/exa-mark-email.png)
+
+Sponsored by **Exa**, the search engine for AI. [Try Exa Search →](<https://exa.ai/?utm_source=github&utm_medium=readme&utm_campaign=oss_builder_grant&utm_content=oss_6d73649a4b7e721f497273e1d0dbd75c>)
+
+</div>
+
 <p align="center">
   <a href="https://contextmode.ai">
     <picture>

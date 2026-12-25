@@ -56,6 +56,7 @@ const LANGS = [
 const CODERABBIT = 'https://coderabbit.link/er-kam'
 const HYDRALABS = 'https://www.hydralabs.ai/pricing'
 const NEON = 'https://neon.com'
+const EXA = 'https://exa.ai'
 const ATAK_DOMAIN = 'https://www.atakdomain.com/'
 const CONTEXT_MODE = 'https://contextmode.ai'
 
@@ -481,6 +482,14 @@ export default function Home({ hero, install, locale = 'en' }: { hero: React.Rea
               <span className="sponsor-co">
                 <img className="sponsor-wordmark only-light" src="/brands/neon.svg" width={119} height={34} alt="Neon" loading="lazy" />
                 <img className="sponsor-wordmark only-dark" src="/brands/neon-dark.svg" width={119} height={34} alt="Neon" loading="lazy" />
+              </span>
+              <span className="sponsor-role">{m.companySponsor}</span>
+            </a>
+            <a href={EXA} rel="sponsored" className="sponsor-tier">
+              <span className="sponsor-co">
+                <img className="only-light" src="/brands/exa.svg" width={36} height={34} alt="" loading="lazy" />
+                <img className="only-dark" src="/brands/exa-dark.svg" width={36} height={34} alt="" loading="lazy" />
+                Exa
               </span>
               <span className="sponsor-role">{m.companySponsor}</span>
             </a>

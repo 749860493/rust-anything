@@ -1452,21 +1452,18 @@
 }
 @media (min-width: 1080px) {
   .sponsor-tiers {
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
   .sponsor-tier:last-child:nth-child(odd) {
     grid-column: auto;
   }
-  .sponsor-tier {
-    padding-inline: 0 8px;
-  }
-  .sponsor-tier + .sponsor-tier {
+  .sponsor-tier:nth-child(n) {
     border-inline-start: 1px solid var(--line);
-    padding-inline-start: 16px;
+    padding-inline-start: 24px;
   }
-  .sponsor-co {
-    gap: 10px;
-    font-size: 19px;
+  .sponsor-tier:nth-child(3n + 1) {
+    border-inline-start: 0;
+    padding-inline-start: 0;
   }
 }
 .sponsor-tier:hover .sponsor-co {
