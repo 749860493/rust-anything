@@ -412,10 +412,12 @@ fn effective_path(cmd: &Command, inherit_env: bool) -> Option<std::ffi::OsString
     }
     match overridden {
         Some(Some(path)) => Some(path.to_os_string()),
-        Some(None) | None if !inherit_env && !cfg!(windows) => {
+        Some(None) if !cfg!(windows) => Some(std::ffi::OsString::from("/bin:/usr/bin")),
+        Some(None) => std::env::var_os("PATH"),
+        None if !inherit_env && !cfg!(windows) => {
             Some(std::ffi::OsString::from("/bin:/usr/bin"))
         }
-        Some(None) | None => std::env::var_os("PATH"),
+        None => std::env::var_os("PATH"),
     }
 }
 
