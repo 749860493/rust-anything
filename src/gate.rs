@@ -2301,7 +2301,7 @@ pub fn test_counts(crate_dir: &Path) -> TestCounts {
     let patterns = [
         r"#\[\s*(?:\w+::)*test\s*\]",
         r"\b(?:debug_)?assert(?:_\w+)?!",
-        r"#\[\s*ignore\b",
+        r"#\[\s*(?:ignore\b|cfg_attr\s*\((?:[^()]|\([^()]*\))*?,\s*ignore\s*(?:,|\)))",
         r"#\[\s*should_panic\b",
     ]
     .map(|p| regex::Regex::new(p).ok());
@@ -7632,6 +7632,30 @@ mod tests {
         let reverted = tests_check(&dir);
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(reverted.passed, "{reverted:?}");
+    }
+
+    #[test]
+    fn a_test_ignored_through_cfg_attr_since_the_last_passing_gate_fails_the_tests_check() {
+        let dir = crate::app::temp_dir("gate-cfg-attr-ignore").unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let port = "pub fn halves(n: u32) -> u32 { n }\\n\\n#[cfg(test)]\\nmod tests {\\n    #[test]\\n    fn halves_two() {\\n        assert_eq!(halves(2), 1);\\n    }\\n}\\n";
+        std::fs::write(dir.join("src/port.rs"), port).unwrap();
+        save_tests_baseline(&dir).unwrap();
+        let before = tests_check(&dir);
+        assert!(before.passed, "{before:?}");
+
+        let ignored = port.replace(
+            "#[test]",
+            "#[cfg_attr(all(), ignore)]\\n    #[test]",
+        );
+        std::fs::write(dir.join("src/port.rs"), ignored).unwrap();
+        let after = tests_check(&dir);
+        assert!(!after.passed, "{after:?}");
+        assert_eq!(
+            after.detail,
+            "ignored 0 -> 1 since the last passing gate"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
