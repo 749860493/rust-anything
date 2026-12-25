@@ -7662,6 +7662,25 @@ mod tests {
     }
 
     #[test]
+    fn a_test_ignored_through_cfg_attr_is_not_counted_when_disabled() {
+        let dir = crate::app::temp_dir("gate-disabled-cfg-attr-ignore").unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let port = "pub fn halves(n: u32) -> u32 { n }\\n\\n#[cfg(test)]\\nmod tests {\\n    #[test]\\n    fn halves_two() {\\n        assert_eq!(halves(2), 1);\\n    }\\n}\\n";
+        std::fs::write(dir.join("src/port.rs"), port).unwrap();
+        save_tests_baseline(&dir).unwrap();
+
+        let unchanged = port.replace(
+            "#[test]",
+            "#[cfg_attr(any(), ignore)]\\n    #[test]",
+        );
+        std::fs::write(dir.join("src/port.rs"), unchanged).unwrap();
+        let after = tests_check(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert!(after.passed, "{after:?}");
+    }
+
+    #[test]
     fn a_test_ignored_through_nested_cfg_attr_is_counted() {
         let dir = crate::app::temp_dir("gate-nested-cfg-attr-ignore").unwrap();
         std::fs::create_dir_all(dir.join("src")).unwrap();
