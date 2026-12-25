@@ -196,6 +196,8 @@ fn retain_non_secret_cases(added: &mut Added, environment: &[(String, String)], 
     // Keep every original domain ID as a required call. Since withheld IDs
     // cannot be scheduled, held-out validation cannot certify full coverage.
     added.incomplete_domain_ids.extend(withheld_ids);
+    // A boundary summary is complete only when no required ID for that
+    // function was withheld. Keep this report conservative across module aliases.
     added.boundary.domains.retain(|domain| {
         !added.domains.iter().any(|(entry, ids)| {
             entry == domain && ids.iter().any(|id| added.incomplete_domain_ids.contains(id))
