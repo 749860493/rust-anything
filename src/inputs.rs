@@ -201,7 +201,10 @@ fn retain_non_secret_cases(added: &mut Added, environment: &[(String, String)], 
             return true;
         };
         domain_index += 1;
-        entry != domain || !ids.iter().any(|id| added.incomplete_domain_ids.contains(id))
+        entry != domain
+            || !ids
+                .iter()
+                .any(|id| added.incomplete_domain_ids.contains(id))
     });
     added.boundary.notes.push(
         "some declared-domain inputs were withheld because they contain a secret-looking environment variable; the full domain was not tested".to_string(),
@@ -699,7 +702,13 @@ mod tests {
         assert_eq!(name_secret.domains.len(), 1);
         assert_eq!(name_secret.domains[0].0.calls, 2);
         assert_eq!(name_secret.domains[0].1.len(), 2);
-        assert!(name_secret.boundary.notes.iter().all(|note| !note.contains(secret)));
+        assert!(
+            name_secret
+                .boundary
+                .notes
+                .iter()
+                .all(|note| !note.contains(secret))
+        );
 
         // Same-named exports remain separate by case identity: withholding one
         // module's secret-bearing argument must not mark the other module's calls withheld.
