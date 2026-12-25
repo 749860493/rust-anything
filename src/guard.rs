@@ -1857,12 +1857,19 @@ mod tests {
                 "{expected}\n{}",
                 found.detail
             );
-            let others = found.detail.lines().filter(|line| {
+            let extra_changes = found.detail.lines().filter(|line| {
                 line.starts_with("- ")
                     && !line.contains(expected)
                     && !line.starts_with("- assertions a plain `cargo test` may leave out")
             });
-            assert_eq!(others.count(), 0, "{}", found.detail);
+            let allowed_cfg_attr_effects = if expected == "may leave out: 0 -> 1 (`keeps`)"
+                && text.contains("#[cfg_attr(all(), ignore)]")
+            {
+                2
+            } else {
+                0
+            };
+            assert_eq!(extra_changes.count(), allowed_cfg_attr_effects, "{}", found.detail);
             assert!(!found.detail.contains("secret"), "{}", found.detail);
             assert!(opts.trust.reviewed.is_none());
         }
