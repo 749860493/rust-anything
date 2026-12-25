@@ -173,10 +173,11 @@ fn retain_non_secret_cases(added: &mut Added, environment: &[(String, String)], 
     added.cases.retain(|case| {
         let secret =
             !harness::recorded_secrets(&case.to_string(), environment.iter().cloned()).is_empty();
-        if secret && case[crate::recording::FROM]["source"] == DOMAIN {
-            if let Some(function) = case["fn"].as_str() {
-                withheld_domains.insert(function.to_string());
-            }
+        if secret
+            && case[crate::recording::FROM]["source"] == DOMAIN
+            && let Some(function) = case["fn"].as_str()
+        {
+            withheld_domains.insert(function.to_string());
         }
         !secret
     });
