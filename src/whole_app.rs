@@ -324,45 +324,97 @@ fn manifest_entries(root: &Path, lang: Lang) -> Vec<EntryPoint> {
         }
     }
     if lang == Lang::Ruby {
-        let gemspec = std::fs::read_dir(root)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .find(|e| e.path().extension().is_some_and(|x| x == "gemspec"))
-            .map(|e| std::fs::read_to_string(e.path()).unwrap_or_default())
-            .unwrap_or_default();
         let list = Regex::new(
             r"(?m)^[^#\n]*executables\s*=\s*(?:\[([^\]]*)\]|%w(?:\[([^\]]*)\]|\(([^)]*)\)|\{([^}]*)\}|<([^>]*)>|\|([^|]*)\|))",
         )
         .expect("valid regex");
         // RubyGems looks in `bin` unless the gemspec sets `bindir`.
-        let bindir = Regex::new(r#"(?m)^[^#\n]*\.bindir\s*=\s*['"]([^'"]+)['"]"#)
-            .expect("valid regex")
-            .captures(&gemspec)
-            .map_or("bin".to_string(), |c| {
-                c[1].trim_end_matches('/').to_string()
-            });
-        if let Some(c) = list.captures(&gemspec) {
-            let names = c.iter().skip(1).flatten().next().map_or("", |m| m.as_str());
-            let array = c.get(1).is_some();
-            for name in names
-                .split(|ch: char| ch.is_whitespace() || (array && ch == ','))
-                .map(|n| match array {
-                    true => n.trim_end_matches(".freeze").trim_matches(['"', '\'']),
-                    false => n,
-                })
-                .filter(|n| !n.is_empty())
-            {
-                out.push(EntryPoint {
-                    kind: "cli",
-                    path: format!("{bindir}/{name}"),
-                    name: Some(name.to_string()),
-                    evidence: "gemspec `executables`".into(),
+        let bindir_pattern =
+            Regex::new(r#"(?m)^[^#\n]*\.bindir\s*=\s*['"]([^'"]+)['"]"#).expect("valid regex");
+        let mut gemspecs: Vec<_> = std::fs::read_dir(root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "gemspec"))
+            .filter(|p| p.metadata().is_ok_and(|m| m.is_file()))
+            .collect();
+        gemspecs.sort();
+        for gemspec_path in gemspecs {
+            let gemspec = std::fs::read_to_string(&gemspec_path).unwrap_or_default();
+            let masked = ruby_masked(&gemspec);
+            let bindir = bindir_pattern
+                .captures(&masked)
+                .and_then(|m| bindir_pattern.captures(&gemspec[m.get(0).unwrap().start()..]))
+                .map_or("bin".to_string(), |c| {
+                    c[1].trim_end_matches('/').to_string()
                 });
+            if let Some(c) = list
+                .captures(&masked)
+                .and_then(|m| list.captures(&gemspec[m.get(0).unwrap().start()..]))
+            {
+                let names = c.iter().skip(1).flatten().next().map_or("", |m| m.as_str());
+                let array = c.get(1).is_some();
+                for name in names
+                    .split(|ch: char| ch.is_whitespace() || (array && ch == ','))
+                    .map(|n| match array {
+                        true => n.trim_end_matches(".freeze").trim_matches(['"', '\'']),
+                        false => n,
+                    })
+                    .filter(|n| !n.is_empty())
+                {
+                    out.push(EntryPoint {
+                        kind: "cli",
+                        path: format!("{bindir}/{name}"),
+                        name: Some(name.to_string()),
+                        evidence: "gemspec `executables`".into(),
+                    });
+                }
             }
         }
     }
+    // Two gemspecs can name the same executable; keep one entry per distinct
+    // (kind, path, name), so different command names sharing a file both survive.
+    let mut seen = BTreeSet::new();
+    out.retain(|entry| seen.insert((entry.kind, entry.path.clone(), entry.name.clone())));
     out
+}
+
+/// Ruby source with the contents of string literals and comments blanked, keeping byte
+/// offsets: regexes on it cannot match `executables` or `bindir` written inside prose.
+fn ruby_masked(text: &str) -> String {
+    let mut out = text.as_bytes().to_vec();
+    let b = text.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'\'' | b'"' => {
+                let q = b[i];
+                i += 1;
+                while i < b.len() && b[i] != q {
+                    if b[i] == b'\\' && i + 1 < b.len() {
+                        i += 2;
+                        continue;
+                    }
+                    if b[i] != b'\n' {
+                        out[i] = b' ';
+                    }
+                    i += 1;
+                }
+                if i < b.len() {
+                    i += 1;
+                }
+            }
+            b'#' => {
+                while i < b.len() && b[i] != b'\n' {
+                    out[i] = b' ';
+                    i += 1;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// The first match that starts in real code, not inside a comment or string literal.
@@ -1524,6 +1576,107 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
                 "{list}"
             );
         }
+    }
+
+    #[test]
+    fn executables_are_read_from_every_gemspec_in_the_root() {
+        let dir = repo(&[
+            (
+                "a.gemspec",
+                "Gem::Specification.new do |s|\n  s.executables = [\"a\"]\nend\n",
+            ),
+            (
+                "b.gemspec",
+                "Gem::Specification.new do |s|\n  s.bindir = \"exe\"\n  s.executables = %w[b]\nend\n",
+            ),
+        ]);
+        let found = manifest_entries(&dir, Lang::Ruby);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let paths: Vec<String> = found.into_iter().map(|e| e.path).collect();
+        assert_eq!(paths, ["bin/a", "exe/b"]);
+    }
+
+    #[test]
+    fn an_executable_declared_by_two_gemspecs_is_listed_once() {
+        let dir = repo(&[
+            (
+                "a.gemspec",
+                "Gem::Specification.new do |s|\n  s.executables = [\"tool\"]\nend\n",
+            ),
+            (
+                "b.gemspec",
+                "Gem::Specification.new do |s|\n  s.executables = [\"tool\"]\nend\n",
+            ),
+        ]);
+        let found = manifest_entries(&dir, Lang::Ruby);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let paths: Vec<String> = found.into_iter().map(|e| e.path).collect();
+        assert_eq!(paths, ["bin/tool"]);
+    }
+
+    #[test]
+    fn gemspec_description_string_is_not_an_executable_assignment() {
+        let dir = repo(&[(
+            "a.gemspec",
+            "Gem::Specification.new do |s|\n  s.description = 'Set s.executables = [\"x\"] to ship a command'\n  s.bindir = 'bin'\nend\n",
+        )]);
+        let found = manifest_entries(&dir, Lang::Ruby);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(found.is_empty(), "{found:?}");
+    }
+
+    #[test]
+    fn distinct_executable_names_sharing_a_path_are_both_kept() {
+        let dir = repo(&[(
+            "package.json",
+            r#"{"name":"demo","bin":{"tool":"cli.js","tool-admin":"cli.js"}}"#,
+        )]);
+        let found = manifest_entries(&dir, Lang::Ts);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let names: Vec<Option<&str>> = found.iter().map(|e| e.name.as_deref()).collect();
+        assert!(
+            names.contains(&Some("tool")) && names.contains(&Some("tool-admin")),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn gemspec_discovery_skips_a_directory_named_like_a_gemspec() {
+        let dir = repo(&[(
+            "a.gemspec",
+            "Gem::Specification.new do |s|\n  s.executables = [\"a\"]\nend\n",
+        )]);
+        std::fs::create_dir(dir.join("z.gemspec")).unwrap();
+        let found = manifest_entries(&dir, Lang::Ruby);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let paths: Vec<String> = found.into_iter().map(|e| e.path).collect();
+        assert_eq!(paths, ["bin/a"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gemspec_discovery_skips_a_named_pipe() {
+        use std::os::unix::fs::FileTypeExt;
+
+        let dir = repo(&[(
+            "a.gemspec",
+            "Gem::Specification.new do |s|\n  s.executables = [\"a\"]\nend\n",
+        )]);
+        let fifo = dir.join("b.gemspec");
+        let created = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .is_ok_and(|status| status.success());
+        if !created {
+            // No `mkfifo` on this machine: the metadata filter still applies, nothing to check.
+            std::fs::remove_dir_all(&dir).unwrap();
+            return;
+        }
+        assert!(std::fs::metadata(&fifo).unwrap().file_type().is_fifo());
+        let found = manifest_entries(&dir, Lang::Ruby);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let paths: Vec<String> = found.into_iter().map(|e| e.path).collect();
+        assert_eq!(paths, ["bin/a"]);
     }
 
     #[test]
