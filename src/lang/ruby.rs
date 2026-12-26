@@ -1289,6 +1289,17 @@ struct Candidate {
     direct: bool,
 }
 
+/// Visibility for one receiver, shared by every reopening of its namespace.
+#[derive(Default)]
+struct HiddenNames {
+    /// Singleton methods that are private or protected. This also covers methods
+    /// inherited through `extend self`.
+    singleton: HashSet<String>,
+    /// Instance methods that `private :name` or `protected :name` hides. Only the
+    /// methods `extend self` exposes as singleton methods are affected.
+    inherited: HashSet<String>,
+}
+
 /// Module functions: `def self.name` in a module or class, and methods after `module_function`,
 /// in a module that calls `extend self`, or inside `class << self`. The receiver goes into
 /// `prototype` as `Module::Path.name(...)`.
@@ -1302,7 +1313,7 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     let lines: Vec<&str> = source.lines().collect();
     let mut out: Vec<Candidate> = Vec::new();
     // Visibility belongs to the receiver: reopening a class shares it with the last definition.
-    let mut hidden: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut visibility: HashMap<String, HiddenNames> = HashMap::new();
     let objects = object_constants(tree.root_node(), source);
     for child in named_children(tree.root_node()) {
         match child.kind() {
@@ -1313,7 +1324,7 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
                     source,
                     &lines,
                     &mut Vec::new(),
-                    &mut hidden,
+                    &mut visibility,
                     &mut out,
                 );
             }
@@ -1326,8 +1337,8 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
                     .filter(|constant| !objects.contains(constant))
                     && let Some(method) = method_fn(path, &constant, child, source, &lines)
                 {
-                    if let Some(names) = hidden.get_mut(&constant) {
-                        names.remove(&method.name);
+                    if let Some(names) = visibility.get_mut(&constant) {
+                        names.singleton.remove(&method.name);
                     }
                     out.push(Candidate {
                         method,
@@ -1345,9 +1356,9 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
                 else {
                     continue;
                 };
-                let names = hidden.entry(receiver.clone()).or_default();
+                let names = visibility.entry(receiver.clone()).or_default();
                 let mut private_here = false;
-                let mut found = Vec::new();
+                let mut found: Vec<ExportedFn> = Vec::new();
                 for item in child
                     .child_by_field_name("body")
                     .map(named_children)
@@ -1362,6 +1373,24 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
                         "call" if changes_default_visibility(item, source) => {
                             private_here = bare_method(item, source) != Some("public");
                         }
+                        // The method no longer exists, so an earlier definition must not
+                        // reappear after a later removal (or a later redefinition).
+                        "call"
+                            if matches!(
+                                bare_method(item, source),
+                                Some("remove_method" | "undef_method")
+                            ) =>
+                        {
+                            let removed = visibility_names(&visibility_arguments(item), source);
+                            found.retain(|f| !removed.contains(&f.name));
+                            out.retain(|f| {
+                                let (owner, name) = self::receiver(&f.method);
+                                owner != receiver || !removed.contains(&name)
+                            });
+                            for name in &removed {
+                                names.singleton.remove(name);
+                            }
+                        }
                         "call"
                             if matches!(
                                 bare_method(item, source),
@@ -1374,17 +1403,21 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
                                 if arg.kind() == "method" {
                                     define_singleton(
                                         &mut found,
-                                        names,
+                                        &mut names.singleton,
                                         method_fn(path, &receiver, arg, source, &lines),
                                         hide,
                                     );
                                 }
                             }
-                            set_visibility(names, visibility_names(&args, source), hide);
+                            set_visibility(
+                                &mut names.singleton,
+                                visibility_names(&args, source),
+                                hide,
+                            );
                         }
                         "method" => define_singleton(
                             &mut found,
-                            names,
+                            &mut names.singleton,
                             method_fn(path, &receiver, item, source, &lines),
                             private_here,
                         ),
@@ -1395,6 +1428,31 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
                     method,
                     direct: true,
                 }));
+            }
+            // `Calculator.private_class_method :triple` changes the visibility of a singleton
+            // method without reopening the class.
+            "call" => {
+                let Some(method) = child
+                    .child_by_field_name("method")
+                    .map(|method| text(method, source))
+                else {
+                    continue;
+                };
+                if !matches!(method, "private_class_method" | "public_class_method") {
+                    continue;
+                }
+                let Some(constant) = child
+                    .child_by_field_name("receiver")
+                    .and_then(|receiver| constant_receiver(receiver, source))
+                else {
+                    continue;
+                };
+                let args = visibility_arguments(child);
+                set_visibility(
+                    &mut visibility.entry(constant).or_default().singleton,
+                    visibility_names(&args, source),
+                    method != "public_class_method",
+                );
             }
             _ => {}
         }
@@ -1415,9 +1473,13 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
         }
         let latest = seen.insert(key.clone());
         latest
-            && !hidden
+            && !visibility
                 .get(&key.0)
-                .is_some_and(|names| names.contains(&key.1))
+                .is_some_and(|names| names.singleton.contains(&key.1))
+            && (f.direct
+                || !visibility
+                    .get(&key.0)
+                    .is_some_and(|names| names.inherited.contains(&key.1)))
     });
     out.reverse();
     out.into_iter().map(|f| f.method).collect()
@@ -1453,12 +1515,18 @@ fn makes_namespace(value: Node<'_>, source: &str) -> bool {
 }
 
 /// The name of a constant receiver, unwrapping parentheses: `Calculator` in `def Calculator.add`
-/// or `def (Calculator).add`. A local variable or `self` receiver names no exported module.
+/// or `def (Calculator).add`. A root-qualified `::Calculator` names the same constant. A local
+/// variable or `self` receiver names no exported module.
 fn constant_receiver(mut node: Node<'_>, source: &str) -> Option<String> {
     while node.kind() == "parenthesized_statements" {
         node = single_expression(node)?;
     }
-    (node.kind() == "constant").then(|| text(node, source).to_string())
+    if node.kind() == "constant" {
+        return Some(text(node, source).to_string());
+    }
+    let name = text(node, source);
+    (node.kind() == "scope_resolution" && name.starts_with("::"))
+        .then(|| name.trim_start_matches("::").to_string())
 }
 
 /// `def self.x` and `def x` inside `class << self` replace the same method.
@@ -1488,7 +1556,7 @@ fn namespace(
     source: &str,
     lines: &[&str],
     scope: &mut Vec<String>,
-    hidden_sets: &mut HashMap<String, HashSet<String>>,
+    visibility_sets: &mut HashMap<String, HiddenNames>,
     out: &mut Vec<Candidate>,
 ) {
     let Some(name) = node.child_by_field_name("name") else {
@@ -1496,7 +1564,10 @@ fn namespace(
     };
     scope.push(text(name, source).to_string());
     let receiver = scope.join("::");
-    let mut hidden = hidden_sets.remove(&receiver).unwrap_or_default();
+    let HiddenNames {
+        singleton: mut hidden,
+        inherited: mut inherited_hidden,
+    } = visibility_sets.remove(&receiver).unwrap_or_default();
     let is_module = node.kind() == "module";
     let body = node
         .child_by_field_name("body")
@@ -1509,9 +1580,8 @@ fn namespace(
             .any(|i| i.kind() == "call" && is_extend_self(*i, source));
     let mut module_function = false;
     let mut private = false;
-    let mut private_names: Vec<String> = Vec::new();
-    let mut extended = Vec::new();
-    let mut found = Vec::new();
+    let mut extended: Vec<ExportedFn> = Vec::new();
+    let mut found: Vec<ExportedFn> = Vec::new();
     // Instance methods so far, for `module_function :name` after them.
     let mut instance: Vec<Node> = Vec::new();
     for item in body {
@@ -1554,11 +1624,13 @@ fn namespace(
                 module_function = false;
             }
             "call" if matches!(bare_method(item, source), Some("private" | "protected")) => {
-                private_names.extend(visibility_names(&visibility_arguments(item), source));
+                inherited_hidden.extend(visibility_names(&visibility_arguments(item), source));
             }
             "call" if bare_method(item, source) == Some("public") => {
                 let public = visibility_names(&visibility_arguments(item), source);
-                private_names.retain(|n| !public.contains(n));
+                for name in public {
+                    inherited_hidden.remove(&name);
+                }
             }
             "call" if is_module && bare_method(item, source) == Some("module_function") => {
                 let args = visibility_arguments(item);
@@ -1569,12 +1641,11 @@ fn namespace(
                 // module body.
                 for &arg in &args {
                     if arg.kind() == "method" {
-                        define_singleton(
-                            &mut found,
-                            &mut hidden,
-                            method_fn(path, &receiver, arg, source, lines),
-                            false,
-                        );
+                        let method = method_fn(path, &receiver, arg, source, lines);
+                        if let Some(name) = method.as_ref().map(|method| method.name.clone()) {
+                            inherited_hidden.insert(name);
+                        }
+                        define_singleton(&mut found, &mut hidden, method, false);
                     }
                 }
                 for m in &instance {
@@ -1582,6 +1653,8 @@ fn namespace(
                         .child_by_field_name("name")
                         .map_or("", |n| text(n, source));
                     if named.iter().any(|s| s == name) {
+                        // `module_function :name` also makes the instance method private.
+                        inherited_hidden.insert(name.to_string());
                         define_singleton(
                             &mut found,
                             &mut hidden,
@@ -1601,13 +1674,40 @@ fn namespace(
             }
             "method" if (module_function || extend_self) && !private => {
                 let method = method_fn(path, &receiver, item, source, lines);
+                if let Some(name) = method.as_ref().map(|method| method.name.clone()) {
+                    if module_function {
+                        // The instance method becomes private; its singleton copy is public.
+                        inherited_hidden.insert(name);
+                    } else {
+                        // A new public instance method replaces an earlier private one.
+                        inherited_hidden.remove(&name);
+                    }
+                }
                 if module_function {
                     define_singleton(&mut found, &mut hidden, method, false);
                 } else {
                     extended.extend(method);
                 }
             }
-            "method" if !private => instance.push(item),
+            "method" if !private => {
+                if let Some(name) = item
+                    .child_by_field_name("name")
+                    .map(|name| text(name, source))
+                {
+                    inherited_hidden.remove(name);
+                }
+                instance.push(item);
+            }
+            "method" => {
+                // A new private instance method replaces the method an earlier
+                // `extend self` exposed under the same name.
+                if let Some(name) = item
+                    .child_by_field_name("name")
+                    .map(|name| text(name, source))
+                {
+                    inherited_hidden.insert(name.to_string());
+                }
+            }
             "singleton_class" if item.child_by_field_name("value").is_some_and(is_self) => {
                 let mut private_here = false;
                 for m in item
@@ -1623,6 +1723,26 @@ fn namespace(
                         },
                         "call" if changes_default_visibility(m, source) => {
                             private_here = bare_method(m, source) != Some("public");
+                        }
+                        // Removals and undefinitions in the singleton class delete the
+                        // method even when it was discovered before this reopening.
+                        "call"
+                            if matches!(
+                                bare_method(m, source),
+                                Some("remove_method" | "undef_method")
+                            ) =>
+                        {
+                            let removed = visibility_names(&visibility_arguments(m), source);
+                            found.retain(|f| !removed.contains(&f.name));
+                            extended.retain(|f| !removed.contains(&f.name));
+                            out.retain(|f| {
+                                let (owner, name) = self::receiver(&f.method);
+                                owner != receiver || !removed.contains(&name)
+                            });
+                            for name in &removed {
+                                hidden.remove(name);
+                                inherited_hidden.remove(name);
+                            }
                         }
                         // Here private_class_method targets the singleton class's
                         // own singleton methods, one level higher.
@@ -1657,15 +1777,14 @@ fn namespace(
                 }
             }
             "module" | "class" => {
-                namespace(path, item, source, lines, scope, hidden_sets, out);
+                namespace(path, item, source, lines, scope, visibility_sets, out);
             }
             _ => {}
         }
     }
     // A singleton definition shadows the method inherited via extend self,
     // including when the overriding method is private.
-    extended
-        .retain(|f| !private_names.contains(&f.name) && !found.iter().any(|s| s.name == f.name));
+    extended.retain(|f| !found.iter().any(|s| s.name == f.name));
     let mut methods: Vec<Candidate> = found
         .into_iter()
         .map(|method| Candidate {
@@ -1677,7 +1796,13 @@ fn namespace(
             direct: false,
         }))
         .collect();
-    hidden_sets.insert(receiver, hidden);
+    visibility_sets.insert(
+        receiver,
+        HiddenNames {
+            singleton: hidden,
+            inherited: inherited_hidden,
+        },
+    );
     methods.sort_by_key(|f| f.method.line);
     out.extend(methods);
     scope.pop();
@@ -2916,5 +3041,76 @@ end
         let unc = fns.iter().find(|f| f.name == "unclosed").unwrap();
         assert_eq!(unc.params[0].ts_type, "unknown");
         assert_eq!(unc.returns, "unknown");
+    }
+
+    #[test]
+    fn a_top_level_private_class_method_call_hides_the_singleton_method() {
+        let src = "class Calculator\n  def self.triple(x) = x * 3\nend\n\n\
+                   Calculator.private_class_method :triple\n";
+        assert!(exports("lib/calculator.rb", src).is_empty());
+
+        let src = "class Calculator\n  def self.triple(x) = x * 3\n  def self.quad(x) = x * 4\nend\n\n\
+                   Calculator.private_class_method [:triple, :quad]\n";
+        assert!(exports("lib/calculator.rb", src).is_empty());
+
+        let src = "class Calculator\n  def self.triple(x) = x * 3\nend\n\n\
+                   Calculator.private_class_method :triple\nCalculator.public_class_method :triple\n";
+        assert_eq!(exports("lib/calculator.rb", src).len(), 1);
+    }
+
+    #[test]
+    fn a_top_level_singleton_class_removal_discards_an_earlier_definition() {
+        let src = "class Calculator; end\ndef Calculator.triple(x) = x * 3\n\
+                   class << Calculator\n  undef_method :triple\nend\n";
+        assert!(exports("lib/calculator.rb", src).is_empty());
+
+        let src = "class Calculator; end\ndef Calculator.triple(x) = x * 3\n\
+                   class << Calculator\n  remove_method :triple\nend\n";
+        assert!(exports("lib/calculator.rb", src).is_empty());
+    }
+
+    #[test]
+    fn a_root_qualified_singleton_class_hides_the_discovered_method() {
+        let src = "class Calculator; end\ndef Calculator.triple(x) = x * 3\n\
+                   class << ::Calculator\n  private :triple\nend\n";
+        assert!(exports("lib/calculator.rb", src).is_empty());
+    }
+
+    #[test]
+    fn a_removal_after_a_definition_in_the_singleton_class_removes_it() {
+        let src = "class Calculator; end\n\
+                   class << Calculator\n  def triple(x) = x * 3\n  remove_method :triple\nend\n";
+        assert!(exports("lib/calculator.rb", src).is_empty());
+
+        let src = "class Calculator\n  class << self\n    def triple(x) = x * 3\n    undef_method :triple\n  end\nend\n";
+        assert!(exports("lib/calculator.rb", src).is_empty());
+    }
+
+    #[test]
+    fn a_reopening_hides_an_extend_self_method_made_private() {
+        let src = "module M\n  extend self\n  def helper(x) = x\nend\n\n\
+                   module M\n  private :helper\nend\n";
+        assert!(exports("lib/m.rb", src).is_empty());
+
+        let src = "module M\n  extend self\n  def helper(x) = x\nend\n\n\
+                   module M\n  private :helper\n  public :helper\nend\n";
+        assert_eq!(exports("lib/m.rb", src).len(), 1);
+    }
+
+    #[test]
+    fn an_instance_private_call_does_not_hide_a_direct_singleton_method() {
+        let src = "module M\n  extend self\n  def self.helper(x) = x\n  def helper(x) = x\nend\n\n\
+                   module M\n  private :helper\nend\n";
+        let fns = exports("lib/m.rb", src);
+        assert_eq!(fns.len(), 1, "{fns:?}");
+        assert_eq!(fns[0].name, "helper");
+    }
+
+    #[test]
+    fn redefining_an_extended_method_after_making_it_private_exports_the_new_public_one() {
+        let src = "module M\n  extend self\n  def helper(x) = x\n  private :helper\n  def helper(x, y) = x + y\nend\n";
+        let fns = exports("lib/m.rb", src);
+        assert_eq!(fns.len(), 1, "{fns:?}");
+        assert_eq!(signature(&fns[0]), "x, y");
     }
 }
