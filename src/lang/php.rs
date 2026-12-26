@@ -604,7 +604,7 @@ pub fn lookup(package: &str) -> Option<CrateMatch> {
 /// A PHP type (native or phpdoc: `?int`, `string|null`, `int[]`, `array<string, int>`,
 /// `list<string>`) in the dialect.
 pub fn php_to_ts(t: &str) -> String {
-    let t = t.trim().trim_start_matches('\\');
+    let t = unwrap_outer_parens(t.trim().trim_start_matches('\\')).trim_start_matches('\\');
     if let Some(inner) = t.strip_prefix('?') {
         return format!("{} | undefined", php_to_ts(inner));
     }
@@ -650,6 +650,34 @@ pub fn php_to_ts(t: &str) -> String {
     }
 }
 
+fn unwrap_outer_parens(s: &str) -> &str {
+    let trimmed = s.trim();
+    let (mut cur, mut pairs) = (trimmed, Vec::new());
+    while let Some(inner) = cur.strip_prefix('(').and_then(|r| r.strip_suffix(')')) {
+        cur = inner.trim();
+        pairs.push(cur);
+    }
+    let (mut depth, mut min_depth) = (pairs.len(), pairs.len());
+    for ch in cur.chars() {
+        match ch {
+            '(' => depth += 1,
+            ')' => match depth.checked_sub(1) {
+                Some(next) => {
+                    depth = next;
+                    min_depth = min_depth.min(depth);
+                }
+                None => return trimmed,
+            },
+            _ => {}
+        }
+    }
+    if depth == pairs.len() && min_depth > 0 {
+        pairs[min_depth - 1]
+    } else {
+        trimmed
+    }
+}
+
 fn list_of(inner: &str) -> String {
     if inner.contains(' ') {
         format!("({inner})[]")
@@ -658,20 +686,42 @@ fn list_of(inner: &str) -> String {
     }
 }
 
-/// A tag body split into its type and the rest: a type may hold a space (`array<string, int>`),
-/// so the split happens at the first space outside `<>`, `()`, `[]` and `{}`.
+fn starts_with_intersection_amp(suffix: &str) -> bool {
+    let Some(after) = suffix.strip_prefix('&') else {
+        return false;
+    };
+    match after.chars().next() {
+        Some(c) if c.is_whitespace() || matches!(c, '(' | '\\') => true,
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {
+            !after.split_whitespace().next().unwrap_or("").contains(';')
+        }
+        _ => false,
+    }
+}
+
+/// Splits a tag body into its type and the rest outside `<>`, `()`, `[]`, and `{}` without
+/// breaking spaced union/intersection operators (`|` or `&`).
 fn type_and_rest(rest: &str) -> Option<(&str, &str)> {
     let rest = rest.trim_start();
     if rest.is_empty() {
         return None;
     }
-    let mut depth = 0i32;
-    for (i, c) in rest.char_indices() {
+    let (mut depth, mut chars) = (0i32, rest.char_indices().peekable());
+    while let Some((i, c)) = chars.next() {
         match c {
             '<' | '(' | '[' | '{' => depth += 1,
             '>' | ')' | ']' | '}' => depth -= 1,
             c if c.is_whitespace() && depth == 0 => {
-                return Some((&rest[..i], rest[i..].trim_start()));
+                while chars.next_if(|&(_, nc)| nc.is_whitespace()).is_some() {}
+                let next_idx = chars.peek().map_or(rest.len(), |&(j, _)| j);
+                let (prefix, suffix) = (&rest[..i], &rest[next_idx..]);
+                if prefix.ends_with(['|', '&'])
+                    || suffix.starts_with('|')
+                    || starts_with_intersection_amp(suffix)
+                {
+                    continue;
+                }
+                return Some((prefix, suffix));
             }
             _ => {}
         }
@@ -771,6 +821,51 @@ fn literal_type(value: &str) -> Option<&'static str> {
     } else {
         super::numeric_literal_type(v)
     }
+}
+
+/// A function's text with calls of imported global functions rewritten to the global name.
+/// `use function getenv as env;` makes `env('HOST')` read the environment, and PHP function
+/// names are case-insensitive. An import of another namespace names that namespace's function,
+/// not the global one the effects pass knows, so its calls stay as written.
+fn imported_calls_rewritten(node: Node, source: &str, imports: &HashMap<String, String>) -> String {
+    if imports.is_empty() {
+        return text(node, source).to_string();
+    }
+    let mut calls = Vec::new();
+    syntax::walk(node, |n| {
+        if n.kind() != "function_call_expression" {
+            return;
+        }
+        let Some(callee) = n.child_by_field_name("function") else {
+            return;
+        };
+        if callee.kind() != "name" {
+            return;
+        }
+        let Some(target) = imports.get(&text(callee, source).to_ascii_lowercase()) else {
+            return;
+        };
+        if target.trim_start_matches('\\').contains('\\') {
+            return;
+        }
+        calls.push((callee.start_byte(), callee.end_byte(), target.as_str()));
+    });
+    if calls.is_empty() {
+        return text(node, source).to_string();
+    }
+    calls.sort_by_key(|(start, _, _)| *start);
+    let mut out = String::with_capacity(node.byte_range().len());
+    let mut at = node.start_byte();
+    for (start, end, target) in calls {
+        if start < at {
+            continue;
+        }
+        out.push_str(&source[at..start]);
+        out.push_str(target);
+        at = end;
+    }
+    out.push_str(&source[at..node.end_byte()]);
+    out
 }
 
 fn function_fn(
@@ -943,12 +1038,12 @@ fn function_fn(
     } else {
         format!("{receiver}{sep}")
     };
+    let code = imported_calls_rewritten(node, source, imports);
     if blocker.is_none() {
         let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
-        blocker = super::effects::function_reason(super::Lang::Php, &names, text(node, source));
+        blocker = super::effects::function_reason(super::Lang::Php, &names, &code);
     }
-    let (_, prints) =
-        crate::ts::exports::observed_effects(super::Lang::Php, &params, text(node, source));
+    let (_, prints) = crate::ts::exports::observed_effects(super::Lang::Php, &params, &code);
     Some(ExportedFn {
         mutates: by_reference,
         prints,
@@ -1747,6 +1842,34 @@ pub fn qualify_clashing_methods(exports: &mut [ExportedFn]) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn imported_global_function_effects_are_read_through_their_local_name() {
+        for call in ["env('HOST')", "ENV('HOST')"] {
+            let source = format!(
+                "<?php\nnamespace App;\nuse function getenv as env;\nfunction host(): string {{ return {call}; }}\n"
+            );
+            let out = exports("x.php", &source);
+            assert_eq!(out.len(), 1, "{call}");
+            assert!(
+                out[0]
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|why| why.contains("reads the environment")),
+                "{call}: {:?}",
+                out[0].blocker
+            );
+        }
+        // An aliased print call is still output the recording keeps.
+        let source =
+            "<?php\nuse function var_dump as dump;\nfunction show($a): void { dump($a); }\n";
+        let out = exports("x.php", source);
+        assert!(out[0].prints, "{:?}", out[0]);
+        // Another namespace's `getenv` is not the global function the effects pass knows.
+        let source = "<?php\nnamespace App;\nuse function Tools\\getenv as env;\nfunction host(): string { return env('HOST'); }\n";
+        let out = exports("x.php", source);
+        assert_eq!(out[0].blocker, None, "{:?}", out[0]);
+    }
+
     #[test]
     fn foreign_namespace_does_not_resolve_by_basename() {
         let ws = Workspace {
@@ -2991,5 +3114,37 @@ $dyn = preg_match(pattern: "/$re/", subject: $s);
         let facts = scan(r"<?php use \Symfony\Component\{Yaml\Yaml};");
         assert_eq!(facts.imports.len(), 1);
         assert_eq!(facts.imports[0].specifier, r"Symfony\Component\Yaml\Yaml");
+    }
+
+    #[test]
+    fn php_to_ts_unwraps_parenthesized_phpdoc_types() {
+        for (raw, want) in [
+            ("(int|string)[]", "(int | string)[]"),
+            ("(?int)[]", "(int | undefined)[]"),
+            ("(string|null)[]", "(string | undefined)[]"),
+            ("((((int|string))))[]", "(int | string)[]"),
+            ("(int|string)|bool", "int | string | boolean"),
+            ("(int)|(string)", "int | string"),
+            ("((int)|(string))", "int | string"),
+            ("(Foo&Bar)|null", "unknown | undefined"),
+        ] {
+            assert_eq!(php_to_ts(raw), want);
+        }
+        for (input, expected) in [
+            ("(int) | bool", ("(int) | bool", "")),
+            ("(int) | bool $x desc", ("(int) | bool", "$x desc")),
+            ("string &mdash; text", ("string", "&mdash; text")),
+            ("string &#8212; text", ("string", "&#8212; text")),
+            ("Foo & Bar", ("Foo & Bar", "")),
+            ("(Foo) & Bar", ("(Foo) & Bar", "")),
+            ("Foo &Bar", ("Foo &Bar", "")),
+            (r"Foo &\Bar", (r"Foo &\Bar", "")),
+        ] {
+            assert_eq!(type_and_rest(input), Some(expected));
+        }
+        let src = "<?php\n/** @return (int) | bool */\nfunction pick() { return 1; }\n/** @return string &mdash; formatted text */\nfunction label() { return \"ok\"; }\n";
+        let ex = exports("test.php", src);
+        assert_eq!(ex[0].returns, "int | boolean");
+        assert_eq!(ex[1].returns, "string");
     }
 }

@@ -68,6 +68,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Check agent guides and batch recommendations
         run: node --test scripts/skillunit/cli-proof.test.mjs scripts/batch-sweep.test.mjs
+      - name: Check the npm launcher and packages
+        run: node --test scripts/npm-launcher.test.mjs scripts/npm-packages.test.mjs
       - name: Check SkillUnit target blocks
         working-directory: scripts/skillunit
         run: npm ci --ignore-scripts && npm run proof

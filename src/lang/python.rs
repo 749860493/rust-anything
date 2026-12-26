@@ -1616,18 +1616,22 @@ pub fn resolve_with(
         };
         return try_module(&base).map_or(Resolution::Unresolved, Resolution::File);
     }
+    let segments: Vec<&str> = spec.split('.').collect();
     let path = spec.replace('.', "/");
-    for &root in &paths.roots {
-        let base = if root.is_empty() {
-            path.clone()
-        } else {
-            format!("{root}/{path}")
-        };
-        if let Some(i) = try_module(&base) {
-            return Resolution::File(i);
+    // A module compiled into the interpreter is found before any `sys.path` entry, so a
+    // `sys.py` at a package root never answers `import sys` either.
+    if !BUILT_IN.contains(&segments[0]) {
+        for &root in &paths.roots {
+            let base = if root.is_empty() {
+                path.clone()
+            } else {
+                format!("{root}/{path}")
+            };
+            if let Some(i) = try_module(&base) {
+                return Resolution::File(i);
+            }
         }
     }
-    let segments: Vec<&str> = spec.split('.').collect();
     // A script's own folder is first on `sys.path`: a module beside the importing file is the
     // workspace's, whatever the package roots are. A module compiled into the interpreter is
     // found before any path is searched, so a sibling `sys.py` never answers `import sys`.
@@ -3129,7 +3133,9 @@ pub fn exports_in(
         if !dataclass && !typed_dict {
             opaque_class_names.push(name.clone());
         }
-        class_names.push(name);
+        if !typed_dict {
+            class_names.push(name);
+        }
     }
     let overloads = overload_stubs(root, source);
     for item in named_children(root) {
@@ -3226,6 +3232,7 @@ pub fn exports_in(
                     &type_aliases,
                     &aliases,
                     &definition_reads,
+                    &class_names,
                     &opaque_class_names,
                 ) else {
                     continue;
@@ -3588,6 +3595,7 @@ pub(super) fn requires_import(name: &str) -> bool {
                 | "shutil.get_terminal_size"
                 | "os.get_terminal_size"
                 | "shutil.disk_usage"
+                | "os.process_cpu_count"
                 | "os.getloadavg"
                 | "os.times"
                 | "shutil.which"
@@ -5585,6 +5593,7 @@ fn class(
     file_aliases: &[super::TypeAlias],
     module_aliases: &ImportedBindings,
     definition_reads: &HashMap<usize, String>,
+    all_classes: &[String],
     opaque_classes: &[String],
 ) -> Option<ExportedClass> {
     let visible_aliases = without_type_parameter_aliases(node, source, file_aliases);
@@ -5682,10 +5691,23 @@ fn class(
                     if f.is_async || f.is_generator {
                         blockers.push(format!("async or generator method `{}`", f.name));
                     }
-                    if f.returns
-                        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-                        .any(|w| w == name || w == "Self")
-                    {
+                    let mut type_params = class_type_params.clone();
+                    type_params.extend(type_parameter_names(definition, source));
+                    let mut returned = all_classes.to_vec();
+                    returned.extend(["Self".into(), ".Self".into(), format!(".{name}")]);
+                    let returns_instance = definition
+                        .child_by_field_name("return_type")
+                        .is_some_and(|hint| {
+                            named_class(
+                                text(hint, source),
+                                &returned,
+                                &visible_aliases,
+                                file_aliases,
+                                &type_params,
+                            )
+                            .is_some()
+                        });
+                    if returns_instance {
                         blockers.push(format!("method `{}` returns an instance", f.name));
                     }
                     if f.blocker.is_none() {
@@ -5697,10 +5719,8 @@ fn class(
                             definition_reads,
                         );
                     }
-                    if f.blocker.is_none() {
-                        let mut type_params = class_type_params.clone();
-                        type_params.extend(type_parameter_names(definition, source));
-                        if let Some(class) = named_parameter_class(
+                    if f.blocker.is_none()
+                        && let Some(class) = named_parameter_class(
                             definition,
                             source,
                             opaque_classes,
@@ -5708,12 +5728,12 @@ fn class(
                             file_aliases,
                             &type_params,
                             true,
-                        ) {
-                            f.blocker = Some(format!(
-                                "takes an instance of `{class}`, which would cross as plain data, \
-                                 not as the class"
-                            ));
-                        }
+                        )
+                    {
+                        f.blocker = Some(format!(
+                            "takes an instance of `{class}`, which would cross as plain data, \
+                             not as the class"
+                        ));
                     }
                     methods.push(f);
                 }
@@ -6892,6 +6912,197 @@ def first[
     }
 
     #[test]
+    fn a_method_returning_another_class_instance_blocks_the_class() {
+        let src = "class Token:\n    pass\n\nclass Parser:\n    def take(self) -> Token:\n        return Token()\n";
+        let (_, classes) = exports("parser.py", src);
+        let parser = classes.iter().find(|c| c.name == "Parser").unwrap();
+        assert!(
+            parser
+                .blocker
+                .as_deref()
+                .is_some_and(|b| b.contains("method `take` returns an instance")),
+            "{:?}",
+            parser.blocker
+        );
+        let scratch = crate::app::temp_dir("python-method-return").unwrap();
+        std::fs::write(scratch.join("parser.py"), src).unwrap();
+        let report = crate::analyze::analyze_lang(&scratch, crate::lang::Lang::Python).unwrap();
+        std::fs::remove_dir_all(&scratch).unwrap();
+        assert_eq!(report.units.len(), 1);
+        assert_eq!(report.units[0].exports, 2);
+        assert_eq!(report.units[0].bridgeable, 1, "{:?}", report.units[0].notes);
+    }
+
+    #[test]
+    fn mapped_method_return_names_do_not_block_classes() {
+        let src = r#"from typing import Literal
+
+class Token:
+    pass
+
+class string:
+    pass
+
+class Parser:
+    def token(self) -> Literal["Token"]:
+        return "Token"
+
+    def text(self) -> str:
+        return ""
+"#;
+        let (_, classes) = exports("mapped_returns.py", src);
+        let parser = classes.iter().find(|c| c.name == "Parser").unwrap();
+        assert_eq!(parser.blocker, None, "{:?}", parser.blocker);
+    }
+
+    #[test]
+    fn qualified_method_returns_block_the_containing_class() {
+        for hint in [r#""parser.Parser""#, "parser.Parser"] {
+            let src =
+                format!("class Parser:\n    def clone(self) -> {hint}:\n        return self\n");
+            let (_, classes) = exports("qualified_returns.py", &src);
+            let parser = classes.iter().find(|c| c.name == "Parser").unwrap();
+            assert!(
+                parser
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|b| b.contains("method `clone` returns an instance")),
+                "{hint}: {:?}",
+                parser.blocker
+            );
+        }
+    }
+
+    #[test]
+    fn tuple_method_returns_name_the_contained_class() {
+        let src = r#"class Token:
+    pass
+
+class Parser:
+    def take(self) -> tuple[Token, int]:
+        return Token(), 1
+"#;
+        let (_, classes) = exports("tuple_returns.py", src);
+        let parser = classes.iter().find(|c| c.name == "Parser").unwrap();
+        assert!(
+            parser
+                .blocker
+                .as_deref()
+                .is_some_and(|b| b.contains("method `take` returns an instance")),
+            "{:?}",
+            parser.blocker
+        );
+    }
+
+    #[test]
+    fn plain_dicts_and_classes_of_other_modules_do_not_block_returns_or_parameters() {
+        let src = r#"import datetime
+import typing
+from dataclasses import dataclass
+from typing import TypedDict
+
+@dataclass
+class Text:
+    value: int
+
+class date:
+    pass
+
+class Row(TypedDict):
+    name: str
+
+def label(x: int) -> typing.Text:
+    return str(x)
+
+def year(d: datetime.date) -> int:
+    return d.year
+
+def row(name: str) -> Row:
+    return {"name": name}
+
+def own(x: int) -> Text:
+    return Text(x)
+
+class Shelf:
+    def __init__(self, name: str):
+        self._name = name
+
+    def title(self) -> typing.Text:
+        return self._name
+
+    def row(self, name: str) -> Row:
+        return {"name": self._name + name}
+
+    def rows(self) -> list[Row]:
+        return []
+
+class Maker:
+    def make(self) -> list[Text]:
+        return []
+"#;
+        let (fns, classes) = exports("shelf.py", src);
+        let function = |name: &str| fns.iter().find(|f| f.name == name).unwrap().blocker.clone();
+        let class = |name: &str| {
+            let class = classes.iter().find(|c| c.name == name).unwrap();
+            class.blocker.clone()
+        };
+        for name in ["label", "year", "row"] {
+            assert_eq!(function(name), None, "{name}");
+        }
+        assert!(function("own").unwrap().contains("instance of `Text`"));
+        assert_eq!(class("Shelf"), None);
+        assert!(class("Maker").unwrap().contains("method `make` returns"));
+    }
+
+    #[test]
+    fn literal_self_does_not_block_but_self_annotations_do() {
+        let src = r#"import typing
+from typing import Literal, TypeAlias
+
+MySelf: TypeAlias = Self
+
+class LiteralOnly:
+    def label(self) -> Literal["Self"]:
+        return "Self"
+
+class Bare:
+    def clone(self) -> Self:
+        return self
+
+class Qualified:
+    def clone(self) -> typing.Self:
+        return self
+
+class Quoted:
+    def clone(self) -> "Self":
+        return self
+
+class Aliased:
+    def clone(self) -> MySelf:
+        return self
+"#;
+        let (_, classes) = exports("self_returns.py", src);
+        let blocker = |name: &str| {
+            classes
+                .iter()
+                .find(|c| c.name == name)
+                .unwrap()
+                .blocker
+                .clone()
+        };
+        assert_eq!(blocker("LiteralOnly"), None, "{:?}", blocker("LiteralOnly"));
+        for name in ["Bare", "Qualified", "Quoted", "Aliased"] {
+            assert!(
+                blocker(name)
+                    .as_deref()
+                    .is_some_and(|b| b.contains("method `clone` returns an instance")),
+                "{name}: {:?}",
+                blocker(name)
+            );
+        }
+    }
+
+    #[test]
     fn pep_695_class_type_parameters_shadow_aliases_in_constructors() {
         let src = r#"from typing import TypeAlias
 Row: TypeAlias = list[int]
@@ -7673,6 +7884,66 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
             Resolution::External(name) => assert_eq!(name, "yaml"),
             _ => panic!("yaml: not external"),
         }
+    }
+
+    #[test]
+    fn builtin_imports_take_precedence_over_the_workspace_root() {
+        let ws = Workspace {
+            packages: vec![],
+            files: vec![],
+        };
+        let index = HashMap::from([("sys.py", 0), ("json.py", 1)]);
+        assert!(matches!(
+            resolve("consumer.py", "json", &index, &ws),
+            Resolution::File(1)
+        ));
+        assert!(matches!(
+            resolve("consumer.py", "sys", &index, &ws),
+            Resolution::Stdlib
+        ));
+    }
+
+    #[test]
+    fn builtin_imports_take_precedence_over_a_package_source_root() {
+        let ws = Workspace {
+            packages: vec![Package {
+                name: "pkg".into(),
+                dir: String::new(),
+                src_root: "src".into(),
+                deps: vec![],
+                dev_deps: vec![],
+                namespaces: vec![],
+            }],
+            files: vec![],
+        };
+        let index = HashMap::from([("src/sys.py", 0), ("src/sys/sub.py", 1)]);
+        assert!(matches!(
+            resolve("consumer.py", "sys", &index, &ws),
+            Resolution::Stdlib
+        ));
+        assert!(matches!(
+            resolve("consumer.py", "sys.sub", &index, &ws),
+            Resolution::Stdlib
+        ));
+    }
+
+    #[test]
+    fn a_relative_import_can_resolve_a_file_with_a_builtin_name() {
+        let ws = Workspace {
+            packages: vec![],
+            files: vec![],
+        };
+        let index = HashMap::from([("pkg/__init__.py", 0), ("pkg/mod.py", 1), ("pkg/sys.py", 2)]);
+        let facts = scan("from . import sys\n");
+        let import = facts
+            .imports
+            .iter()
+            .find(|i| i.specifier == ".sys")
+            .unwrap();
+        assert!(matches!(
+            resolve("pkg/mod.py", &import.specifier, &index, &ws),
+            Resolution::File(2)
+        ));
     }
 
     #[test]
@@ -8740,6 +9011,7 @@ def joined(name: str) -> str: return str(pathlib.Path(name).parent)
             ("time", "time.tzname"),
             ("os", "os.get_terminal_size()"),
             ("os", "os.getloadavg()"),
+            ("os", "os.process_cpu_count()"),
             ("os", "os.times()"),
             ("shutil", "shutil.disk_usage('root')"),
             ("shutil", "shutil.which('git')"),
@@ -9013,7 +9285,9 @@ def own(system: str) -> str: return system.lower()
         let source = r#"import os
 import shutil
 from shutil import which as find
+from os import process_cpu_count as available
 
+def workers() -> int: return available() or 1
 def width() -> int: return shutil.get_terminal_size().columns
 def rows() -> int: return os.get_terminal_size().lines
 def free(path: str) -> int: return shutil.disk_usage(path).free
@@ -9031,6 +9305,7 @@ def own(width: int) -> int: return width * 2
                 .as_deref()
         };
         for (name, call) in [
+            ("workers", "os.process_cpu_count"),
             ("width", "shutil.get_terminal_size"),
             ("rows", "os.get_terminal_size"),
             ("free", "shutil.disk_usage"),
@@ -10619,6 +10894,7 @@ def nested_shadow() -> str:
         }
         // An attribute or a local that is only called `environ` is not the environment.
         for code in [
+            "from os import *\ndef f():\n    return process_cpu_count()\n",
             "def f(request):\n    return request.environ['PATH_INFO']\n",
             "def f(environ):\n    return environ['PATH_INFO']\n",
             "import sys\ndef f(request):\n    return request.argv[0]\n",
