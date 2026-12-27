@@ -689,33 +689,14 @@ fn modifiers(node: Node<'_>, source: &str) -> String {
     named_children(node)
         .into_iter()
         .filter(|c| MODIFIER_KINDS.contains(&c.kind()))
-        .map(|m| text(m, source))
+        .map(|m| without_trivia(m, source, true))
         .collect::<Vec<_>>()
         .join(" ")
 }
 
 fn modifier_words(mods: &str) -> impl Iterator<Item = &str> {
-    let mut depth = 0usize;
-    mods.split(move |c: char| {
-        match c {
-            '(' => depth += 1,
-            ')' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-        c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']') || depth > 0
-    })
-    .filter(|w| !w.is_empty())
-}
-
-fn has_jvm_annotation(mods: &str, name: &str) -> bool {
-    modifier_words(mods).any(|token| {
-        let stripped = token.trim_start_matches('@');
-        let stripped = stripped.split_once(':').map_or(stripped, |(_, n)| n);
-        stripped == name
-            || stripped
-                .strip_prefix("kotlin.jvm.")
-                .is_some_and(|rest| rest == name)
-    })
+    mods.split(|c: char| c.is_whitespace() || matches!(c, '[' | ']'))
+        .filter(|w| !w.is_empty())
 }
 
 /// The text of `node` with each comment node inside it replaced by a space, so
@@ -723,9 +704,17 @@ fn has_jvm_annotation(mods: &str, name: &str) -> bool {
 /// line break, so the break stays and the comment cannot swallow the next line; string
 /// contents are never comments in the tree, so they are kept as written.
 fn without_comments(node: Node<'_>, source: &str) -> String {
+    without_trivia(node, source, false)
+}
+
+// For modifiers, drop complete argument lists using parser spans. Quoted
+// parentheses and annotation arguments cannot introduce modifier tokens.
+fn without_trivia(node: Node<'_>, source: &str, skip_arguments: bool) -> String {
     let mut comments = Vec::new();
     syntax::walk(node, |c| {
-        if matches!(c.kind(), "line_comment" | "block_comment") {
+        if matches!(c.kind(), "line_comment" | "block_comment")
+            || (skip_arguments && c.kind() == "value_arguments")
+        {
             comments.push(c.byte_range());
         }
     });
@@ -1291,13 +1280,14 @@ fn declared_name(node: Node<'_>, source: &str) -> Option<String> {
     found
 }
 
-struct JvmOverloadsResolver {
+struct JvmAnnotation {
+    short: &'static str,
     aliases: Vec<String>,
     allow_unqualified: bool,
 }
 
-impl JvmOverloadsResolver {
-    fn from_root(root: Node<'_>, source: &str) -> Self {
+impl JvmAnnotation {
+    fn from_root(root: Node<'_>, source: &str, short: &'static str) -> Self {
         let mut aliases = Vec::new();
         let mut allow_unqualified = true;
         let mut explicit_kotlin_jvm = false;
@@ -1310,7 +1300,7 @@ impl JvmOverloadsResolver {
                 Some((p, a)) => (p.trim(), Some(a.trim())),
                 None => (spec, None),
             };
-            if path == "kotlin.jvm.JvmOverloads" {
+            if path.strip_prefix("kotlin.jvm.") == Some(short) {
                 if let Some(alias) = alias {
                     if !alias.is_empty() {
                         aliases.push(alias.to_string());
@@ -1319,32 +1309,25 @@ impl JvmOverloadsResolver {
                     explicit_kotlin_jvm = true;
                     allow_unqualified = true;
                 }
-            } else if alias.is_none() && path.ends_with(".JvmOverloads") && !explicit_kotlin_jvm {
+            } else if alias.unwrap_or_else(|| path.rsplit('.').next().unwrap_or(path)) == short
+                && !explicit_kotlin_jvm
+            {
                 allow_unqualified = false;
             }
         });
         Self {
+            short,
             aliases,
             allow_unqualified,
         }
     }
 
     fn matches(&self, mods: &str) -> bool {
-        let mut depth = 0usize;
-        mods.split(move |c: char| {
-            match c {
-                '(' => depth += 1,
-                ')' => depth = depth.saturating_sub(1),
-                _ => {}
-            }
-            c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']') || depth > 0
-        })
-        .filter(|w| !w.is_empty())
-        .any(|token| {
+        modifier_words(mods).any(|token| {
             let name = token.trim_start_matches('@');
             let name = name.split_once(':').map_or(name, |(_, n)| n);
-            name == "kotlin.jvm.JvmOverloads"
-                || (name == "JvmOverloads" && self.allow_unqualified)
+            name.strip_prefix("kotlin.jvm.") == Some(self.short)
+                || (name == self.short && self.allow_unqualified)
                 || self.aliases.iter().any(|a| a == name)
         })
     }
@@ -1452,7 +1435,9 @@ pub(super) fn expand_platform_imports(source: &str, code: &str) -> String {
 struct CollectCtx<'a> {
     imports: &'a PlatformImports,
     state: &'a MutableState,
-    jvm_overloads: &'a JvmOverloadsResolver,
+    jvm_overloads: JvmAnnotation,
+    jvm_static: JvmAnnotation,
+    jvm_name: JvmAnnotation,
     aliases: &'a [super::TypeAlias],
     classifiers: &'a [(String, Option<usize>)],
     package: Option<&'a str>,
@@ -1806,7 +1791,7 @@ fn collect(
         if has("private") || has("protected") || has("internal") {
             continue;
         }
-        if !default_static && !has_jvm_annotation(&mods, "JvmStatic") {
+        if !default_static && !ctx.jvm_static.matches(&mods) {
             continue;
         }
         let Some(name_node) = function.child_by_field_name("name") else {
@@ -1829,7 +1814,7 @@ fn collect(
         if has("inline") {
             blocker.get_or_insert_with(|| "inline functions are not callable over JNI".into());
         }
-        if has_jvm_annotation(&mods, "JvmName") {
+        if ctx.jvm_name.matches(&mods) {
             blocker.get_or_insert_with(|| "renames the JVM method with `@JvmName`".into());
         }
         if ctx.jvm_overloads.matches(&mods) {
@@ -2216,12 +2201,13 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     let mut out = Vec::new();
     let package = package_name_in(root, source);
     let state = MutableState::of(root, source, package.as_deref());
-    let jvm_overloads = JvmOverloadsResolver::from_root(root, source);
     let imports = PlatformImports::new(root, source);
     let ctx = CollectCtx {
         imports: &imports,
         state: &state,
-        jvm_overloads: &jvm_overloads,
+        jvm_overloads: JvmAnnotation::from_root(root, source, "JvmOverloads"),
+        jvm_static: JvmAnnotation::from_root(root, source, "JvmStatic"),
+        jvm_name: JvmAnnotation::from_root(root, source, "JvmName"),
         aliases: &aliases,
         classifiers: &classifiers,
         package: package.as_deref(),
@@ -4256,5 +4242,38 @@ object Box {
         assert_eq!(blocker("fqStatic"), Some(None));
         assert_eq!(blocker("bracketStatic"), Some(None));
         assert_eq!(blocker("foreignStatic"), None);
+    }
+
+    #[test]
+    fn annotation_arguments_cannot_hide_or_introduce_modifiers() {
+        let src = r#"package demo
+import foreign.JvmStatic
+import foreign.Other as JvmName
+import kotlin.jvm.JvmStatic as JS
+import kotlin.jvm.JvmName as Rename
+
+@Deprecated("(") suspend fun slow(): Int = 1
+@Deprecated(") inline ") fun ordinary(): Int = 2
+@Deprecated("(") @Rename("other") fun renamed(): Int = 3
+@JvmName("other") fun foreignName(): Int = 4
+object Box {
+    @[JvmStatic] fun foreignStatic(): Int = 1
+    @JS fun aliased(): Int = 2
+    @Deprecated(") JvmStatic ") fun hidden(): Int = 3
+}
+"#;
+        let fns = exports("src/main/kotlin/demo/M.kt", src);
+        let find = |name: &str| {
+            fns.iter()
+                .find(|f| f.name == name)
+                .map(|f| f.blocker.as_deref())
+        };
+        assert!(find("slow").flatten().unwrap().contains("suspend"));
+        assert!(find("renamed").flatten().unwrap().contains("JvmName"));
+        assert_eq!(find("ordinary"), Some(None));
+        assert_eq!(find("foreignName"), Some(None));
+        assert_eq!(find("aliased"), Some(None));
+        assert_eq!(find("foreignStatic"), None);
+        assert_eq!(find("hidden"), None);
     }
 }
