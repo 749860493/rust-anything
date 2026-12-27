@@ -835,6 +835,12 @@ fn phpdoc(node: Node, source: &str) -> Vec<String> {
     else {
         return Vec::new();
     };
+    let one_line = body.trim_start().starts_with('@') && !body.contains('\n');
+    let body = if one_line {
+        body.replace(" @", "\n@")
+    } else {
+        body.to_string()
+    };
     let mut tags: Vec<String> = Vec::new();
     for line in body.lines() {
         let trimmed = line.trim();
@@ -3267,5 +3273,14 @@ function one_line() { return 1; }\n";
         assert_eq!(ex[0].returns, "string");
         assert_eq!(ex[1].returns, "int");
         assert_eq!(tag_rest("@param-out int $x", "@param"), None);
+    }
+
+    #[test]
+    fn phpdoc_reads_every_tag_of_a_one_line_docblock() {
+        let src = "<?php\n/** @param int $a @param string $b @return string */\nfunction label($a, $b) { return $b . $a; }\n";
+        let ex = exports("test.php", src);
+        let types: Vec<_> = ex[0].params.iter().map(|p| p.ts_type.as_str()).collect();
+        assert_eq!(types, ["int", "string"]);
+        assert_eq!(ex[0].returns, "string");
     }
 }
