@@ -1322,7 +1322,11 @@ fn build(
             return Target::File(file);
         }
         // `baseUrl: "src"` lets `utils/date` name `src/utils/date.ts`.
-        if let Some(base) = &aliases.base_url
+        let importer = file_index
+            .get(from)
+            .map(|&i| &ws.packages[ws.files[i].package]);
+        if let (Some(base), Some(own)) = (&aliases.base_url, importer)
+            && !own.deps.iter().chain(&own.dev_deps).any(|dep| dep == spec)
             && let Some(file) = resolve_base(&discover::join(base, spec), &file_index)
         {
             return Target::File(file);
@@ -1341,15 +1345,14 @@ fn build(
                 .any(|ext| root.join(format!("{base}{ext}")).is_file())
         };
         let installed = |base: &String| base.split('/').any(|part| part == "node_modules");
-        if candidates
-            .iter()
-            .any(|base| !installed(base) && on_disk(base))
-        {
-            return Target::Unresolved;
-        }
         let name = deps::package_name(spec);
         if workspace_names.contains(name) {
             Target::Workspace(name.to_string())
+        } else if candidates
+            .iter()
+            .any(|base| !installed(base) && on_disk(base))
+        {
+            Target::Unresolved
         } else {
             Target::External(name.to_string())
         }
@@ -2991,7 +2994,7 @@ mod tests {
         for (path, text) in [
             (
                 "package.json",
-                r#"{"name":"demo","dependencies":{"zod":"3"}}"#,
+                r#"{"name":"utils","dependencies":{"zod":"3"}}"#,
             ),
             (
                 "tsconfig.json",
@@ -3005,6 +3008,8 @@ mod tests {
                 "src/utils/date.ts",
                 "export const day = (a: number) => a;\n",
             ),
+            ("src/utils/index.ts", "export * from './date';\n"),
+            ("src/zod.js", "module.exports = require('zod');\n"),
         ] {
             std::fs::write(root.join(path), text).unwrap();
         }
@@ -3017,6 +3022,52 @@ mod tests {
             .unwrap();
         assert_eq!(unit.external_deps, ["zod"]);
         assert_eq!(unit.internal_deps.len(), 1);
+    }
+
+    #[test]
+    fn a_workspace_package_aliased_to_its_build_stays_linked() {
+        let root = std::env::temp_dir().join(format!("ra-alias-dist-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for dir in ["packages/ui/src", "packages/ui/dist", "packages/web/src"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        for (path, text) in [
+            (
+                "package.json",
+                r#"{"name":"acme","private":true,"workspaces":["packages/*"]}"#,
+            ),
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions":{"baseUrl":".","paths":{"@acme/*":["packages/*/dist/index.d.ts"]}}}"#,
+            ),
+            ("packages/ui/package.json", r#"{"name":"@acme/ui"}"#),
+            (
+                "packages/ui/src/index.ts",
+                "export const wide = (a: number) => a > 9;\n",
+            ),
+            (
+                "packages/ui/dist/index.d.ts",
+                "export declare const wide: (a: number) => boolean;\n",
+            ),
+            (
+                "packages/web/package.json",
+                r#"{"name":"@acme/web","dependencies":{"@acme/ui":"*"}}"#,
+            ),
+            (
+                "packages/web/src/index.ts",
+                "import { wide } from '@acme/ui';\nexport const both = (a: number) => wide(a);\n",
+            ),
+        ] {
+            std::fs::write(root.join(path), text).unwrap();
+        }
+        let report = analyze_lang(&root, Lang::Ts).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        let web = report
+            .units
+            .iter()
+            .find(|u| u.files.iter().any(|f| f == "packages/web/src/index.ts"))
+            .unwrap();
+        assert_eq!(web.internal_deps.len(), 1, "{web:?}");
     }
 
     #[test]

@@ -1271,6 +1271,13 @@ mod tests {
         );
         assert_eq!(
             entries(
+                "setup.py",
+                "setup(entry_points={'console_scripts': '''\n    demo = demo.cli:main\n    # old = demo.old:run\n    demo-x = demo.x:run\n'''})\n",
+            ),
+            ["demo demo.cli:main", "demo-x demo.x:run"]
+        );
+        assert_eq!(
+            entries(
                 "setup.cfg",
                 "[options]\npackages = find:\n\n[options.entry_points]\nconsole_scripts =\n    demo = demo.cli:main\n    # demo-old = demo.old:main\ndemo.plugins =\n    a = demo.a\n",
             ),

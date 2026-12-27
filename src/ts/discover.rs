@@ -56,7 +56,7 @@ const SKIP_DIRS: &[&str] = &[
 const OUTPUT_DIRS: &[&str] = &["dist", "build", "out", "target", "coverage"];
 pub(crate) const SOURCE_EXTS: &[&str] = &["ts", "mts", "cts", "js", "mjs", "cjs"];
 pub(crate) const UI_EXTS: &[&str] = &["tsx", "jsx", "vue", "svelte", "astro"];
-const TEST_DIRS: &[&str] = &["test", "tests", "__tests__", "__mocks__", "e2e", "cypress"];
+const TEST_DIRS: &[&str] = &["test", "tests", "__tests__", "__mocks__", "e2e"];
 /// `login.test.ts`, `login.cy.ts` (Cypress), `login.e2e.ts`, `app.e2e-spec.ts` (Nest).
 const TEST_NAMES: &[&str] = &[".test.", ".spec.", ".cy.", ".e2e.", ".e2e-spec."];
 
@@ -277,7 +277,19 @@ fn targets(target: &serde_json::Value, found: &mut impl FnMut(&str)) {
     match target {
         serde_json::Value::String(path) => found(path),
         serde_json::Value::Array(list) => list.iter().for_each(|t| targets(t, found)),
-        serde_json::Value::Object(map) => map.values().for_each(|t| targets(t, found)),
+        serde_json::Value::Object(map) => {
+            let node = |key: &str| {
+                matches!(
+                    key,
+                    "node" | "import" | "module-sync" | "require" | "default"
+                )
+            };
+            for first in [true, false] {
+                map.iter()
+                    .filter(|(key, _)| node(key) == first)
+                    .for_each(|(_, t)| targets(t, found));
+            }
+        }
         _ => {}
     }
 }
@@ -345,10 +357,13 @@ mod tests {
             "src/login.cy.ts",
             "playwright/login.e2e.ts",
             "src/app.e2e-spec.ts",
-            "cypress/support/commands.ts",
         ] {
             assert_eq!(classify(test), Some(FileKind::Test), "{test}");
         }
+        assert_eq!(
+            classify("packages/cypress/src/index.ts"),
+            Some(FileKind::Source)
+        );
         assert_eq!(classify("src/cy.ts"), Some(FileKind::Source));
         assert_eq!(classify("src/App.vue"), Some(FileKind::Ui));
         assert_eq!(classify("src/types.d.ts"), None);
@@ -362,7 +377,7 @@ mod tests {
             "subpath",
             &[(
                 "web/package.json",
-                r##"{"name":"web","imports":{"#lib/*":"./src/lib/*.js","#lib/db/*":{"types":"./src/db/*.ts","default":"./dist/db/*.js"},"#env":["./src/env.ts"],"#dep":"zod"}}"##,
+                r##"{"name":"web","imports":{"#lib/*":"./src/lib/*.js","#lib/db/*":{"types":"./src/db/*.ts","default":"./dist/db/*.js"},"#env":["./src/env.ts"],"#dep":"zod","#db":{"test":"./src/mock.ts","default":"./src/db.ts"}}}"##,
             )],
         );
         let found = |spec| subpath_imports(&root, "web/src/pages", spec);
@@ -371,6 +386,7 @@ mod tests {
         db.sort();
         assert_eq!(db, ["web/dist/db/user.js", "web/src/db/user.ts"]);
         assert_eq!(found("#env"), ["web/src/env.ts"]);
+        assert_eq!(found("#db"), ["web/src/db.ts", "web/src/mock.ts"]);
         assert!(found("#dep").is_empty() && found("#gone").is_empty());
         assert!(subpath_imports(&root, "other", "#env").is_empty());
         let _ = std::fs::remove_dir_all(&root);

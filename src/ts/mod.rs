@@ -41,7 +41,8 @@ pub fn script_of(path: &str, text: &str) -> String {
         out.extend(rest[..open].chars().filter(|&c| c == '\n'));
         let after_open = &rest[open..];
         // `generics="T extends Record<string, unknown>"` holds a `>` of its own.
-        let tag_end = crate::lang::csharp::open_tag_end(after_open);
+        let head = after_open.find("</script>").unwrap_or(after_open.len());
+        let tag_end = crate::lang::csharp::open_tag_end(&after_open[..head]);
         let Some(tag_end) = tag_end.or_else(|| after_open.find('>')) else {
             break;
         };

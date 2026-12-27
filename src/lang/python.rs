@@ -37,7 +37,7 @@ pub(crate) const SKIP_DIRS: &[&str] = &[
 
 // ---- discovery -------------------------------------------------------------------------------
 
-fn uses_a_test_framework(path: &Path) -> bool {
+pub(crate) fn is_test_module(path: &Path) -> bool {
     std::fs::read(path).is_ok_and(|source| {
         let source = String::from_utf8_lossy(&source);
         ["unittest", "pytest", "TestCase", "django.test"]
@@ -75,7 +75,7 @@ pub fn discover(root: &Path) -> Result<Workspace> {
             }
         } else if name.ends_with(".py") && name != "setup.py" && name != "conftest.py" {
             // `startapp` writes the tests of an app to `tests.py`.
-            let is_test = (name == "tests.py" && uses_a_test_framework(entry.path()))
+            let is_test = (name == "tests.py" && is_test_module(entry.path()))
                 || name.starts_with("test_")
                 || name.ends_with("_test.py")
                 || rel
@@ -252,7 +252,12 @@ fn pipfile_packages(text: &str) -> Vec<String> {
     };
     doc.get("packages")
         .and_then(|p| p.as_table_like())
-        .map(|t| t.iter().map(|(name, _)| normalized_name(name)).collect())
+        .map(|t| {
+            t.iter()
+                .filter(|(_, spec)| spec.get("path").is_none())
+                .map(|(name, _)| normalized_name(name))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -318,7 +323,8 @@ pub(crate) fn setup_scripts(root: &Path) -> Vec<(String, String, &'static str)> 
         (setup_py_scripts(&read("setup.py")), "setup.py"),
         (setup_cfg_scripts(&read("setup.cfg")), "setup.cfg"),
     ] {
-        for line in lines {
+        let lines = lines.iter().flat_map(|text| text.lines());
+        for line in lines.filter(|line| !line.trim_start().starts_with('#')) {
             if let Some((name, target)) = line.split_once('=') {
                 // `demo = demo.cli:main [extra]` also names the extras it needs.
                 let target = target.split('[').next().unwrap_or(target);
@@ -8334,7 +8340,7 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(
             root.join("Pipfile"),
-            "[packages]\nflask = \"*\"\nPsycopg2_Binary = {version = \">=2.9\"}\n\n[dev-packages]\npytest = \"*\"\n\n[requires]\npython_version = \"3.12\"\n",
+            "[packages]\nflask = \"*\"\nmy-app = {path = \".\", editable = true}\nPsycopg2_Binary = {version = \">=2.9\"}\n\n[dev-packages]\npytest = \"*\"\n\n[requires]\npython_version = \"3.12\"\n",
         )
         .unwrap();
         let ws = discover(&root).unwrap();

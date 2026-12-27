@@ -227,9 +227,19 @@ fn of_the_unit(lang: Lang, name: &str) -> bool {
             matches!(
                 extension,
                 "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs"
-            ) && ![".d", ".test", ".spec", ".config", ".stories", ".bench"]
-                .iter()
-                .any(|end| stem.ends_with(end))
+            ) && ![
+                ".d",
+                ".test",
+                ".spec",
+                ".cy",
+                ".e2e",
+                ".e2e-spec",
+                ".config",
+                ".stories",
+                ".bench",
+            ]
+            .iter()
+            .any(|end| stem.ends_with(end))
         }
         _ => false,
     }
@@ -264,7 +274,10 @@ pub fn of_crate(manifest: &Manifest) -> Account {
     }
     for entry in std::fs::read_dir(&unit).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if of_the_unit(manifest.language, &name) && entry.path().is_file() {
+        if of_the_unit(manifest.language, &name)
+            && !(name == "tests.py" && crate::lang::python::is_test_module(&entry.path()))
+            && entry.path().is_file()
+        {
             files.push(match manifest.unit.trim_matches(['.', '/']) {
                 "" => name,
                 folder => format!("{folder}/{name}"),
@@ -1015,6 +1028,7 @@ mod tests {
             ("pkg/__init__.py", "RATE = 2\n"),
             ("pkg/words.py", "def one(n):\n    return n\n"),
             ("pkg/test_words.py", "def helper():\n    pass\n"),
+            ("pkg/tests.py", "import unittest\n\ndef more():\n    pass\n"),
         ] {
             std::fs::write(root.join(file), text).unwrap();
         }
@@ -1026,6 +1040,7 @@ mod tests {
         let account = of_crate(&serde_json::from_value(manifest).unwrap());
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(shown(&account), [("RATE", true)]);
+        assert!(!of_the_unit(Lang::Ts, "login.cy.ts"));
     }
 
     #[test]
