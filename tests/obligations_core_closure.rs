@@ -416,7 +416,7 @@ fn a_relative_import_of_a_file_the_scan_skips_or_cannot_find_is_a_site() {
             ),
             ("build/gen.ts", "export const gen = process.env.HIDDEN\n"),
             ("src/data.json", "{}\n"),
-            ("src/declared.d.ts", "export interface I {}\n"),
+            ("src/declared.d.ts", "export declare const I: number\n"),
         ],
     );
     let ledger = repo.ledger();
@@ -425,6 +425,7 @@ fn a_relative_import_of_a_file_the_scan_skips_or_cannot_find_is_a_site() {
         reasons(&ledger),
         [
             "import \"../build/gen\" is not followed: it loads build/gen.ts, which the scan does not read",
+            "import \"./declared\" is not followed: only a type declaration backs the runtime import",
             "import \"./routes.generated\" is not followed: no file of the repository backs it (a generated file?)",
         ],
         "{:#?}",
