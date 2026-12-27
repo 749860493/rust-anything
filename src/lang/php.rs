@@ -574,7 +574,9 @@ pub fn resolve(
     if ws.packages.iter().flat_map(|p| &p.namespaces).any(own) {
         return super::Resolution::Unresolved;
     }
-    if parts.len() <= 1 {
+    // `Random\Randomizer`, `Dom\HTMLDocument`, `Pdo\Mysql`: PHP's own extensions.
+    let built_in = ["BcMath", "Dom", "FFI", "Pdo", "Random", "Uri"];
+    if parts.len() <= 1 || built_in.iter().any(|ns| parts[0].eq_ignore_ascii_case(ns)) {
         return super::Resolution::Stdlib;
     }
     super::Resolution::External(package_of(spec))
@@ -2777,6 +2779,30 @@ class Extensible {
         assert_eq!(
             fns[0].prototype.as_deref(),
             Some("Def::size(array $xs = array())")
+        );
+    }
+
+    #[test]
+    fn classes_of_phps_own_namespaces_are_not_packages() {
+        let ws = Workspace {
+            packages: Vec::new(),
+            files: Vec::new(),
+        };
+        let resolved = |spec| resolve("src/A.php", spec, &HashMap::new(), &ws);
+        for spec in [
+            r"Random\Randomizer",
+            r"\Dom\HTMLDocument",
+            r"Pdo\Mysql",
+            r"BcMath\Number",
+            r"Uri\Rfc3986\Uri",
+        ] {
+            assert!(
+                matches!(resolved(spec), crate::lang::Resolution::Stdlib),
+                "{spec}"
+            );
+        }
+        assert!(
+            matches!(resolved(r"Money\Money"), crate::lang::Resolution::External(name) if name == "Money")
         );
     }
 
