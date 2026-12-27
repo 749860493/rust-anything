@@ -621,7 +621,11 @@ pub fn scan(source: &str) -> FileFacts {
             else {
                 return;
             };
-            let spec = text(name, source).to_string();
+            // `using global::Shop.Core;` only says where the lookup starts
+            let spec = text(name, source)
+                .trim_start_matches("global::")
+                .trim_start()
+                .to_string();
             let is_static = node
                 .children(&mut node.walk())
                 .any(|child| child.kind() == "static");
@@ -4555,6 +4559,16 @@ class Demo {
             "{:?}",
             facts.risks
         );
+    }
+
+    #[test]
+    fn a_using_that_starts_with_global_names_the_same_namespace() {
+        let facts = scan(
+            "using global::System.Threading;\nusing global::Shop.Core;\nusing static global::Shop.Text.Slug;\n",
+        );
+        let imports: Vec<&str> = facts.imports.iter().map(|i| &i.specifier[..]).collect();
+        assert_eq!(imports, ["System.Threading", "Shop.Core", "Shop.Text"]);
+        assert!(facts.risks.contains_key(&Risk::Concurrency));
     }
 
     #[test]
