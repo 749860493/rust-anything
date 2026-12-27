@@ -159,6 +159,9 @@ pub(crate) fn dependencies(text: &str) -> (Vec<String>, Vec<String>) {
     static ARG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r#"^\s*(group|name)\s*[:=]\s*(?:"([^"$\s]+)"|'([^'$\s]+)')\s*$"#).unwrap()
     });
+    static NEXT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"^[^'"\s]*['"]\s*,\s*['"]([^:'"\s]+:[^:'"\s]+)"#).unwrap()
+    });
     for c in GRADLE.captures_iter(&clean) {
         let at = c.get(0).expect("full match").start();
         if code.as_bytes()[at] == b' '
@@ -169,8 +172,15 @@ pub(crate) fn dependencies(text: &str) -> (Vec<String>, Vec<String>) {
             continue;
         }
         let kind = &c[1];
-        let name = if let Some(coordinates) = c.get(2) {
-            coordinates.as_str().to_owned()
+        let names = if let Some(coordinates) = c.get(2) {
+            let mut names = vec![coordinates.as_str().to_owned()];
+            // Groovy takes a list: `implementation 'a:b:1', 'c:d:2'`.
+            let mut rest = &clean[coordinates.end()..];
+            while let Some(next) = NEXT.captures(rest).and_then(|n| n.get(1)) {
+                names.push(next.as_str().to_owned());
+                rest = &rest[next.end()..];
+            }
+            names
         } else if let Some(args) = c.get(3).or_else(|| c.get(4)) {
             let (mut group, mut artifact) = (None, None);
             for part in args.as_str().split(',') {
@@ -187,7 +197,7 @@ pub(crate) fn dependencies(text: &str) -> (Vec<String>, Vec<String>) {
             let (Some(g), Some(a)) = (group, artifact) else {
                 continue;
             };
-            format!("{g}:{a}")
+            vec![format!("{g}:{a}")]
         } else {
             continue;
         };
@@ -196,8 +206,10 @@ pub(crate) fn dependencies(text: &str) -> (Vec<String>, Vec<String>) {
         } else {
             (&mut deps, &mut seen_deps)
         };
-        if seen.insert(name.clone()) {
-            target.push(name);
+        for name in names {
+            if seen.insert(name.clone()) {
+                target.push(name);
+            }
         }
     }
     (deps, dev)
@@ -1993,6 +2005,31 @@ testImplementation(name="d",group="a",version="1") }"#,
         assert_eq!(d, ["com.google.guava:guava"]);
         assert_eq!(t, ["org.junit.jupiter:junit-jupiter"]);
     }
+    #[test]
+    fn gradle_dependency_lists_are_read_whole() {
+        let (d, t) = dependencies(
+            r#"dependencies {
+                implementation 'com.google.guava:guava:33.0', 'org.slf4j:slf4j-api:2.0.9',
+                    "commons-io:commons-io:$ioVersion"
+                implementation 'a.b:first:1' // 'a.b:commented:1'
+                runtimeOnly('d.e:one:1', 'd.e:two:1')
+                testImplementation 'junit:junit:4.13', 'org.mockito:mockito-core:5.0'
+            }"#,
+        );
+        assert_eq!(
+            d,
+            [
+                "com.google.guava:guava",
+                "org.slf4j:slf4j-api",
+                "commons-io:commons-io",
+                "a.b:first",
+                "d.e:one",
+                "d.e:two",
+            ]
+        );
+        assert_eq!(t, ["junit:junit", "org.mockito:mockito-core"]);
+    }
+
     #[test]
     fn only_regex_compile_calls_are_dynamic() {
         for (prefix, call, expected) in [
