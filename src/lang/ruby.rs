@@ -912,6 +912,29 @@ const STDLIB: &[&str] = &[
     "openssl",
     "cgi",
     "rbconfig",
+    "delegate",
+    "did_you_mean",
+    "error_highlight",
+    "expect",
+    "fcntl",
+    "fiddle",
+    "find",
+    "io/console/size",
+    "io/nonblock",
+    "io/wait",
+    "ipaddr",
+    "net/https",
+    "net/protocol",
+    "pstore",
+    "pty",
+    "random/formatter",
+    "readline",
+    "reline",
+    "resolv",
+    "rubygems",
+    "tsort",
+    "un",
+    "win32ole",
 ];
 
 pub fn resolve(
@@ -1858,6 +1881,37 @@ pub fn signature(f: &ExportedFn) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_standard_library_is_not_a_gem() {
+        let ws = Workspace {
+            packages: Vec::new(),
+            files: Vec::new(),
+        };
+        let resolved = |spec| resolve("a.rb", spec, &HashMap::new(), &ws);
+        for spec in [
+            "delegate",
+            "find",
+            "io/wait",
+            "ipaddr",
+            "net/https",
+            "resolv",
+            "tsort",
+        ] {
+            assert!(
+                matches!(resolved(spec), crate::lang::Resolution::Stdlib),
+                "{spec}"
+            );
+        }
+        // Gems that share a first segment with a library stay gems, and so does `prime`, which
+        // Ruby bundles as a gem that a Gemfile has to name.
+        for spec in ["net/ssh", "io/event", "prime", "rack"] {
+            assert!(
+                matches!(resolved(spec), crate::lang::Resolution::External(_)),
+                "{spec}"
+            );
+        }
+    }
 
     #[test]
     fn production_gems_and_parenthesized_visibility() {
