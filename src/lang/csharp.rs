@@ -622,7 +622,9 @@ pub fn scan(source: &str) -> FileFacts {
                 return;
             };
             let spec = text(name, source).to_string();
-            let is_static = text(node, source).contains("using static");
+            let is_static = node
+                .children(&mut node.walk())
+                .any(|child| child.kind() == "static");
             match spec.as_str() {
                 s if s.starts_with("System.Reflection") => add(&mut facts, Risk::Reflection, node),
                 s if s.starts_with("System.Threading") => add(&mut facts, Risk::Concurrency, node),
@@ -631,9 +633,14 @@ pub fn scan(source: &str) -> FileFacts {
                 }
                 _ => {}
             }
-            if !is_static || spec.contains('.') {
+            // `using static A.B.Math;` names a class, and folders follow the namespace `A.B`.
+            let namespace = match is_static {
+                true => spec.rsplit_once('.').map(|(namespace, _)| namespace),
+                false => Some(spec.as_str()),
+            };
+            if let Some(namespace) = namespace {
                 facts.imports.push(Import {
-                    specifier: spec,
+                    specifier: namespace.to_string(),
                     type_only: false,
                     dynamic: false,
                 });
@@ -4012,6 +4019,24 @@ mod tests {
             Some(&vec![3, 4, 6, 7, 9, 10]),
             "{:?}",
             facts.risks
+        );
+    }
+
+    #[test]
+    fn a_static_using_imports_the_namespace_of_its_class() {
+        let facts = scan(
+            "using static Acme.Shop.Prices;\nusing static System.Math;\nusing static Helpers;\nusing Acme.Text;\nusing staticlib.Tools;\nusing /* static */ Acme.Data;\n",
+        );
+        let specs: Vec<_> = facts.imports.iter().map(|i| &i.specifier[..]).collect();
+        assert_eq!(
+            specs,
+            [
+                "Acme.Shop",
+                "System",
+                "Acme.Text",
+                "staticlib.Tools",
+                "Acme.Data"
+            ]
         );
     }
 
