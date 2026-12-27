@@ -65,7 +65,9 @@ pub fn discover(root: &Path) -> Result<Workspace> {
                 manifests.push(dir);
             }
         } else if name.ends_with(".py") && name != "setup.py" && name != "conftest.py" {
-            let is_test = name.starts_with("test_")
+            // `startapp` writes the tests of an app to `tests.py`.
+            let is_test = name == "tests.py"
+                || name.starts_with("test_")
                 || name.ends_with("_test.py")
                 || rel
                     .split('/')
@@ -7801,6 +7803,20 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
                 "{module} should resolve as stdlib"
             );
         }
+    }
+
+    #[test]
+    fn the_tests_module_of_a_django_app_is_a_test() {
+        let root = std::env::temp_dir().join(format!("ra-py-django-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("shop")).unwrap();
+        for file in ["contests.py", "models.py", "tests.py"] {
+            std::fs::write(root.join("shop").join(file), "").unwrap();
+        }
+        let ws = discover(&root).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        let kinds: Vec<_> = ws.files.iter().map(|f| f.kind).collect();
+        assert_eq!(kinds, [FileKind::Source, FileKind::Source, FileKind::Test]);
     }
 
     #[test]
