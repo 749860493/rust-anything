@@ -1984,6 +1984,28 @@ fn build_multipart(parts: &[FormPart]) -> (String, Vec<u8>) {
     (boundary, out)
 }
 
+/// `-H 'Name: value'` sends a header, `-H 'Name:'` removes the one curl would send by itself, and
+/// `-H 'Name;'` sends it without a value.
+fn add_curl_header(
+    header: &str,
+    headers: &mut BTreeMap<String, String>,
+    removed: &mut Vec<String>,
+) -> Option<()> {
+    if let Some((name, value)) = header.split_once(':') {
+        let (name, value) = (name.trim().to_string(), value.trim().to_string());
+        if value.is_empty() {
+            removed.push(name);
+        } else {
+            headers.insert(name, value);
+        }
+        return Some(());
+    }
+
+    let name = header.trim().strip_suffix(';')?;
+    headers.insert(name.to_string(), String::new());
+    Some(())
+}
+
 fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
     let toks = app::shell_tokens(line)?;
     if toks.iter().any(|t| t.op) {
@@ -1996,6 +2018,7 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
     }
     let mut method: Option<String> = None;
     let mut headers = BTreeMap::new();
+    let mut removed: Vec<String> = Vec::new();
     let mut data: Vec<Vec<u8>> = Vec::new();
     let mut form_parts: Vec<FormPart> = Vec::new();
     let mut json = false;
@@ -2037,9 +2060,7 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
         match arg.as_str() {
             "-X" | "--request" => method = Some(next()?),
             "-H" | "--header" => {
-                let h = next()?;
-                let (k, v) = h.split_once(':')?;
-                headers.insert(k.trim().to_string(), v.trim().to_string());
+                add_curl_header(&next()?, &mut headers, &mut removed)?;
             }
             "-d" | "--data" | "--data-raw" | "--data-binary" | "--data-ascii" => {
                 data.push(data_bytes(arg, next()?)?);
@@ -2098,8 +2119,7 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
                 method = Some(other[2..].to_string());
             }
             other if other.starts_with("-H") && other.len() > 2 => {
-                let (k, v) = other[2..].split_once(':')?;
-                headers.insert(k.trim().to_string(), v.trim().to_string());
+                add_curl_header(&other[2..], &mut headers, &mut removed)?;
             }
             other if other.starts_with("-d") && other.len() > 2 => {
                 data.push(data_bytes("-d", other[2..].to_string())?);
@@ -2122,7 +2142,11 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
     }
     if json {
         for name in ["Content-Type", "Accept"] {
-            if !headers.keys().any(|k| k.eq_ignore_ascii_case(name)) {
+            if !headers
+                .keys()
+                .chain(&removed)
+                .any(|k| k.eq_ignore_ascii_case(name))
+            {
                 headers.insert(name.to_string(), "application/json".to_string());
             }
         }
@@ -2181,6 +2205,7 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
         }
         if !headers
             .keys()
+            .chain(&removed)
             .any(|k| k.eq_ignore_ascii_case("content-type"))
         {
             headers.insert(
@@ -5565,6 +5590,29 @@ binary = true
         for kept in [r#""abc"#, r#""a"b"#, r#""a\"#] {
             assert_eq!(unquote_form_value(kept), kept);
         }
+    }
+
+    #[test]
+    fn curl_headers_without_a_value_are_removed_not_sent_empty() {
+        let here = Path::new(".");
+        let headers = |args: &str| {
+            parse_curl(&format!("curl {args} http://localhost/x"), here, here)
+                .unwrap()
+                .headers
+                .into_iter()
+                .collect::<Vec<_>>()
+        };
+        let pair = |k: &str, v: &str| (k.to_string(), v.to_string());
+        assert_eq!(headers("-H 'Expect:' -H'Accept:'"), []);
+        assert_eq!(headers("-H 'content-type:' -d a=1"), []);
+        assert_eq!(
+            headers("-H 'Accept:' --json '{}'"),
+            [pair("Content-Type", "application/json")]
+        );
+        assert_eq!(
+            headers("-H 'X-Empty;' -H 'X-A: 1'"),
+            [pair("X-A", "1"), pair("X-Empty", "")]
+        );
     }
 
     #[test]
