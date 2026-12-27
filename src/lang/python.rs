@@ -4534,11 +4534,22 @@ pub(crate) fn is_main_guard(statement: Node, source: &str) -> bool {
     if operator.kind() != "==" {
         return false;
     }
-    let operand = |node| text(unwrap_parens(node), source);
-    matches!(
-        (operand(*left), operand(*right)),
-        ("__name__", "\"__main__\"" | "'__main__'") | ("\"__main__\"" | "'__main__'", "__name__")
-    )
+    let (left, right) = (unwrap_parens(*left), unwrap_parens(*right));
+    let is_name = |node: Node| node.kind() == "identifier" && text(node, source) == "__name__";
+    let is_main = |node| {
+        // Only `str` prefixes: a template string (`t"__main__"`) never equals a str.
+        let mut str_prefixes = true;
+        syntax::walk(node, |n| {
+            if n.kind() == "string_start" {
+                let prefix = text(n, source).trim_end_matches(['"', '\'']);
+                str_prefixes &= ["", "r", "u", "f", "rf", "fr"]
+                    .iter()
+                    .any(|p| prefix.eq_ignore_ascii_case(p));
+            }
+        });
+        str_prefixes && plain_string_literal(node, source).as_deref() == Some("__main__")
+    };
+    (is_name(left) && is_main(right)) || (is_name(right) && is_main(left))
 }
 
 /// Names that read the command line or set the exit status.
@@ -6362,6 +6373,12 @@ mod tests {
             "__name__ == '__main__'",
             "\"__main__\" == __name__",
             "((__name__) == ((\"__main__\")))",
+            r#"__name__ == r"__main__""#,
+            "__name__ == u'__main__'",
+            r#"R"__main__" == __name__"#,
+            r#"__name__ == """__main__""""#,
+            "'''__main__''' == __name__",
+            r#"__name__ == ("__main" "__")"#,
         ] {
             let source = format!("def main() -> int:\n    return 0\nif {condition}:\n    main()\n");
             let (functions, _) = exports("app.py", &source);
@@ -6380,6 +6397,13 @@ mod tests {
             "__name__ != ('__main__')",
             "__name__ == ('__main__') == other",
             "\"__name__ == ('__main__')\"",
+            r#"__name__ == b"__main__""#,
+            "rb'__main__' == __name__",
+            r#"__name__ == f"{x}""#,
+            r#"__name__ == t"__main__""#,
+            "Tr'__main__' == __name__",
+            r#"__name__ == rr"__main__""#,
+            "`__main__` == __name__",
         ] {
             let source = format!("def main() -> int:\n    return 0\nif {condition}:\n    main()\n");
             let (functions, _) = exports("app.py", &source);
