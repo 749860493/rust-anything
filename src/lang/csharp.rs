@@ -232,6 +232,55 @@ pub fn is_test_project(text: &str) -> bool {
         .is_some_and(|value| value.eq_ignore_ascii_case("true"))
 }
 
+/// The `Directory.Build.props` a project imports: the nearest one at or above its folder, inside
+/// `root`. What depends on a condition is left out, since it need not hold for this project.
+fn build_props(root: &Path, dir: &str) -> String {
+    let mut current = Some(dir);
+    while let Some(folder) = current {
+        if let Ok(raw) = std::fs::read_to_string(root.join(folder).join("Directory.Build.props")) {
+            return unconditional(super::without_bom(&raw));
+        }
+        current = (!folder.is_empty()).then(|| folder.rsplit_once('/').map_or("", |(up, _)| up));
+    }
+    String::new()
+}
+
+/// The text without its comments and without the groups and packages that carry a `Condition`.
+fn unconditional(text: &str) -> String {
+    static CONDITIONAL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        let open = |tag: &str| {
+            format!(
+                r#"<{tag}\s(?:[^>"']|"[^"]*"|'[^']*')*?\bCondition\s*=(?:[^>"']|"[^"]*"|'[^']*')*"#
+            )
+        };
+        let groups = ["ItemGroup", "PropertyGroup", "Choose"].map(|tag| {
+            let start = match tag {
+                "Choose" => r"<Choose\s*".to_string(),
+                _ => open(tag),
+            };
+            // An empty group closes itself: `<ItemGroup Condition="..." />`.
+            format!(r"{start}/>|{start}>.*?</{tag}\s*>")
+        });
+        let single = ["PackageReference", "IsTestProject"].map(|tag| open(tag) + ">");
+        regex::Regex::new(&format!("(?s){}|{}", groups.join("|"), single.join("|"))).unwrap()
+    });
+    let text = super::syntax::without_xml_comments(text);
+    CONDITIONAL.replace_all(&text, "").into_owned()
+}
+
+/// `props` without the packages that the project takes out again with `Remove`.
+fn without_removed(props: String, project: &str) -> String {
+    unconditional(project)
+        .split("<PackageReference")
+        .skip(1)
+        .filter_map(|rest| attribute(&rest[..open_tag_end(rest)?], "Remove"))
+        .fold(props, |props, name| {
+            let include = format!(r#"Include\s*=\s*["']{}["']"#, regex::escape(&name));
+            let include = regex::Regex::new(&include).expect("valid regex");
+            include.replace_all(&props, "").into_owned()
+        })
+}
+
 pub fn discover(root: &Path) -> Result<Workspace> {
     let mut packages: Vec<Package> = Vec::new();
     let mut tests: Vec<String> = Vec::new();
@@ -259,8 +308,11 @@ pub fn discover(root: &Path) -> Result<Workspace> {
         if let Some(stem) = name.strip_suffix(".csproj") {
             let raw = std::fs::read_to_string(entry.path()).unwrap_or_default();
             let text = super::without_bom(&raw);
-            let deps = package_references(text);
-            let is_test = is_test_project(text);
+            // The project comes last, so what it sets itself wins.
+            let props = without_removed(build_props(root, &dir), text);
+            let all = format!("{props}{text}");
+            let deps = package_references(&all);
+            let is_test = is_test_project(&all);
             if is_test {
                 tests.push(dir.clone());
             }
@@ -3655,6 +3707,64 @@ mod tests {
             Ok("unknown"),
             "seven is still carried"
         );
+    }
+
+    #[test]
+    fn packages_of_directory_build_props_reach_the_projects_below() {
+        let root = std::env::temp_dir().join(format!("ra-cs-props-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (path, text) in [
+            (
+                "Directory.Build.props",
+                r#"<Project><ItemGroup><PackageReference Include="Serilog" /></ItemGroup>
+<ItemGroup Condition="'$(IsTestProject)' == 'true'"><PackageReference Include="xunit" /></ItemGroup>
+<PropertyGroup><IsTestProject Condition="$(MSBuildProjectName.EndsWith('Tests'))">true</IsTestProject></PropertyGroup></Project>"#,
+            ),
+            ("src/Shop/Shop.csproj", "<Project></Project>"),
+            ("src/Shop/Cart.cs", "class Cart {}"),
+            (
+                "tests/Directory.Build.props",
+                r#"<Project><ItemGroup><PackageReference Include="xunit" /></ItemGroup></Project>"#,
+            ),
+            ("tests/Checks/Checks.csproj", "<Project></Project>"),
+            ("tests/Checks/Fakes.cs", "class Fakes {}"),
+        ] {
+            let file = root.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+        let ws = discover(&root).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+
+        let deps: Vec<_> = ws.packages.iter().map(|p| (&p.name[..], &p.deps)).collect();
+        assert_eq!(deps[0], ("Shop", &vec!["Serilog".to_string()]));
+        assert_eq!(deps[1], ("Checks", &Vec::new()));
+        let kinds: Vec<_> = ws.files.iter().map(|f| f.kind).collect();
+        assert_eq!(kinds, [FileKind::Source, FileKind::Test]);
+    }
+
+    #[test]
+    fn a_project_can_take_back_what_the_shared_props_set() {
+        let props = r#"<ItemGroup Condition="false" /><ItemGroup><PackageReference Include="Serilog" /></ItemGroup><Choose ><When><PackageReference Include="xunit" /></When></Choose >"#;
+        assert_eq!(package_references(&unconditional(props)), ["Serilog"]);
+
+        let project = r#"<PackageReference Remove="xunit" />"#;
+        for shared in [
+            r#"<PackageReference Include="xunit" />"#,
+            "<PackageReference Include = 'xunit' />",
+        ] {
+            let left = |project: &str| without_removed(shared.into(), project);
+            assert!(package_references(&left(project)).is_empty());
+            for unused in [
+                format!("<!-- {project} -->"),
+                format!(r#"<ItemGroup Condition="false">{project}</ItemGroup>"#),
+            ] {
+                assert_eq!(package_references(&left(&unused)), ["xunit"]);
+            }
+        }
+
+        let flag = |value: &str| format!("<IsTestProject>{value}</IsTestProject>");
+        assert!(!is_test_project(&(flag("true") + &flag("false"))));
     }
 
     #[test]
