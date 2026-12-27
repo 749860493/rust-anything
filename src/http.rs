@@ -2022,6 +2022,7 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
     let mut data: Vec<Vec<u8>> = Vec::new();
     let mut form_parts: Vec<FormPart> = Vec::new();
     let mut json = false;
+    let mut as_query = false;
     let mut url: Option<String> = None;
     let mut cookies: Vec<String> = Vec::new();
     let mut i = 0;
@@ -2087,6 +2088,7 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
                 let spec = next()?;
                 form_parts.push(parse_form_part(&spec, true, &read_file_bytes)?);
             }
+            "-G" | "--get" => as_query = true,
             "-A" | "--user-agent" => {
                 headers.insert("User-Agent".to_string(), next()?);
             }
@@ -2157,7 +2159,32 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
         return None;
     }
     let rest = rest.split('#').next()?;
-    let (host, path) = split_authority(rest);
+    let join = |chunks: &[Vec<u8>]| {
+        let mut joined = Vec::new();
+        for chunk in chunks {
+            if !joined.is_empty() {
+                joined.push(b'&');
+            }
+            joined.extend_from_slice(chunk);
+        }
+        joined
+    };
+    let (host, mut path) = split_authority(rest);
+    // `-G` sends the data as the query of a GET.
+    if as_query && !data.is_empty() {
+        let query = String::from_utf8(join(&data)).ok()?;
+        // curl refuses a URL with a space or a line break in it
+        if query.contains(|c: char| c.is_ascii_whitespace() || c.is_ascii_control()) {
+            return None;
+        }
+        let separator = match path.split_once('?') {
+            None => "?",
+            Some((_, "")) => "",
+            Some(_) => "&",
+        };
+        path = format!("{path}{separator}{query}");
+        data.clear();
+    }
     if host.contains('@') {
         return None;
     }
@@ -2199,13 +2226,7 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
         }
         Req::from_body_bytes(raw)
     } else if !data.is_empty() {
-        let mut joined = Vec::new();
-        for chunk in data {
-            if !joined.is_empty() {
-                joined.push(b'&');
-            }
-            joined.extend_from_slice(&chunk);
-        }
+        let joined = join(&data);
         if !headers
             .keys()
             .chain(&removed)
@@ -4208,6 +4229,25 @@ binary = true
         let here = Path::new(".");
         let request = parse_curl("curl http://LOCALHOST:8080/health?full=1", here, here).unwrap();
         assert_eq!(request.path, "/health?full=1");
+    }
+
+    #[test]
+    fn curl_get_moves_the_data_into_the_query() {
+        let here = Path::new(".");
+        for (args, method, path) in [
+            ("-G -d a=1 -d b=2 http://localhost/x", "GET", "/x?a=1&b=2"),
+            ("--get http://localhost/x?z=0 -d a=1", "GET", "/x?z=0&a=1"),
+            ("-G -d a=1 'http://localhost/x?'", "GET", "/x?a=1"),
+            ("-G -d a=1 'http://localhost/x#top'", "GET", "/x?a=1"),
+            ("-X POST -G -d a=1 http://localhost/x", "POST", "/x?a=1"),
+            ("-G http://localhost/x", "GET", "/x"),
+            ("-G -d '' -d a=1 http://localhost/x", "GET", "/x?a=1"),
+        ] {
+            let req = parse_curl(&format!("curl {args}"), here, here).unwrap();
+            assert_eq!((&req.method[..], &req.path[..]), (method, path), "{args}");
+            assert!(req.body.is_none() && req.headers.is_empty(), "{args}");
+        }
+        assert!(parse_curl("curl -G -d 'a=b c' http://localhost/x", here, here).is_none());
     }
 
     #[test]
