@@ -2174,7 +2174,10 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
     }
     cookies.retain(|cookie| !cookie.is_empty());
     // curl drops the `-b` values when the example has its own Cookie header.
-    let own_cookie = headers.keys().any(|k| k.eq_ignore_ascii_case("cookie"));
+    let own_cookie = headers
+        .keys()
+        .chain(&removed)
+        .any(|k| k.eq_ignore_ascii_case("cookie"));
     if !cookies.is_empty() && !own_cookie {
         headers.insert("Cookie".to_string(), cookies.join(";"));
     }
@@ -4277,6 +4280,7 @@ binary = true
         assert_eq!(request("-b sid=1").unwrap().headers["Cookie"], "sid=1");
         assert!(request("-b cookies.txt").is_none());
         assert!(request("-b ''").unwrap().headers.is_empty());
+        assert!(request("-H 'Cookie:' -b a=1").unwrap().headers.is_empty());
         for args in ["-H 'cookie: a=1' -b b=2", "-b b=2 -H 'cookie: a=1'"] {
             let sent = request(args).unwrap().headers;
             assert_eq!(sent["cookie"], "a=1");
