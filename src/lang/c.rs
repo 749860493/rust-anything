@@ -260,11 +260,19 @@ pub fn scan(source: &str) -> FileFacts {
 pub fn resolve(from: &str, spec: &str, index: &HashMap<&str, usize>) -> super::Resolution {
     if spec.starts_with('<') {
         // The C standard library is part of every platform; other system headers are libraries.
-        return match lookup(spec) {
-            Some(m) if m.crates == "std" => super::Resolution::Stdlib,
-            _ if STANDARD_HEADERS.contains(&spec) => super::Resolution::Stdlib,
-            _ => super::Resolution::External(spec.to_string()),
-        };
+        let known = lookup(spec);
+        if known.as_ref().is_some_and(|m| m.crates == "std") || STANDARD_HEADERS.contains(&spec) {
+            return super::Resolution::Stdlib;
+        }
+        // `<shop/cart.h>` is the project's own when an include folder holds it. The including
+        // file's folder does not count: the compiler does not look there.
+        let header = spec.trim_start_matches('<').trim_end_matches('>');
+        if known.is_none()
+            && let found @ super::Resolution::File(_) = resolve("", header, index)
+        {
+            return found;
+        }
+        return super::Resolution::External(spec.to_string());
     }
     let dir = from.rsplit_once('/').map_or("", |(d, _)| d);
     let mut candidates = vec![
@@ -3309,6 +3317,34 @@ int same(struct T p) { struct T { int x; }; return p.x; }
             "#ifndef APP_C\n#define APP_C\nint main(void) { return 0; }\n#endif\n"
         ));
         assert!(defines_main("extern \"C\" int main(void) { return 0; }\n"));
+    }
+
+    #[test]
+    fn a_project_header_in_angle_brackets_is_followed() {
+        let index = HashMap::from([
+            ("include/shop/cart.h", 0),
+            ("src/price.c", 1),
+            ("src/deep/near.h", 2),
+            ("include/zlib.h", 3),
+        ]);
+        let resolved = |spec| resolve("src/deep/main.c", spec, &index);
+        assert!(matches!(
+            resolved("<shop/cart.h>"),
+            crate::lang::Resolution::File(0)
+        ));
+        assert!(matches!(
+            resolved("<price.h>"),
+            crate::lang::Resolution::File(1)
+        ));
+        for library in ["<near.h>", "<zlib.h>", "<uv.h>"] {
+            assert!(
+                matches!(resolved(library), crate::lang::Resolution::External(name) if name == library)
+            );
+        }
+        assert!(matches!(
+            resolved("<stdio.h>"),
+            crate::lang::Resolution::Stdlib
+        ));
     }
 
     #[test]
