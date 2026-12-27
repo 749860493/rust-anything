@@ -414,10 +414,7 @@ pub fn scan(source: &str) -> FileFacts {
             add(&mut facts, Risk::UnorderedIteration, node)
         }
         "synchronized_statement" => add(&mut facts, Risk::Concurrency, node),
-        "modifiers"
-            if text(node, source).contains("synchronized")
-                || text(node, source).contains("volatile") =>
-        {
+        "modifiers" if modifiers_have(node, "synchronized") || modifiers_have(node, "volatile") => {
             add(&mut facts, Risk::Concurrency, node)
         }
         "null_literal" => add(&mut facts, Risk::NullReferences, node),
@@ -494,9 +491,7 @@ pub fn scan(source: &str) -> FileFacts {
                 add(&mut facts, Risk::AppState, node);
             }
         }
-        "field_declaration" if is_static_mutable(node, source) => {
-            add(&mut facts, Risk::AppState, node)
-        }
+        "field_declaration" if is_static_mutable(node) => add(&mut facts, Risk::AppState, node),
         "for_statement" | "enhanced_for_statement" | "while_statement" | "do_statement" => {
             facts.loops += 1
         }
@@ -1340,16 +1335,24 @@ pub(crate) fn qualify_clashing_methods(methods: &mut [ExportedFn]) {
     }
 }
 
-/// Whether a type declaration is public. A type inside an interface is public even when the
-/// keyword is missing, because the language makes it so.
-fn type_is_public(node: Node<'_>, source: &str, implicit_public: bool) -> bool {
-    if implicit_public {
-        return true;
-    }
+fn modifiers_have(modifiers: Node<'_>, keyword: &str) -> bool {
+    let mut cursor = modifiers.walk();
+    modifiers
+        .children(&mut cursor)
+        .any(|t| !t.is_named() && t.kind() == keyword)
+}
+
+fn has_modifier(node: Node<'_>, keyword: &str) -> bool {
     named_children(node)
         .into_iter()
         .find(|c| c.kind() == "modifiers")
-        .is_some_and(|m| text(m, source).split_whitespace().any(|w| w == "public"))
+        .is_some_and(|m| modifiers_have(m, keyword))
+}
+
+/// Whether a type declaration is public. A type inside an interface is public even when the
+/// keyword is missing, because the language makes it so.
+fn type_is_public(node: Node<'_>, implicit_public: bool) -> bool {
+    implicit_public || has_modifier(node, "public")
 }
 
 /// Each enclosing type contributes both its name and its field bindings.
@@ -1388,7 +1391,7 @@ fn visit_type(
     ) {
         return;
     }
-    if !type_is_public(node, source, implicit_public) {
+    if !type_is_public(node, implicit_public) {
         return;
     }
     let Some(class_name) = node
@@ -1408,12 +1411,6 @@ fn visit_type(
         return;
     };
     let is_interface = node.kind() == "interface_declaration";
-    let modifiers = |n: Node| {
-        named_children(n)
-            .into_iter()
-            .find(|c| c.kind() == "modifiers")
-            .map_or(String::new(), |m| text(m, source).to_string())
-    };
     // An enum keeps its methods and nested types in one `enum_body_declarations` child, after
     // the constants and the `;` that ends them.
     let mut members = Vec::new();
@@ -1470,11 +1467,10 @@ fn visit_type(
         if method.kind() != "method_declaration" {
             continue;
         }
-        let mods = modifiers(method);
-        let words: Vec<&str> = mods.split_whitespace().collect();
         // Interface methods are public unless marked private; class methods must say public.
-        let visible = words.contains(&"public") || (is_interface && !words.contains(&"private"));
-        if !(visible && words.contains(&"static")) {
+        let visible =
+            has_modifier(method, "public") || (is_interface && !has_modifier(method, "private"));
+        if !(visible && has_modifier(method, "static")) {
             continue;
         }
         let Some(name) = method
@@ -1645,13 +1641,7 @@ fn mark_effectful_static_fields<'a>(
             continue;
         }
         // Interface constants are implicitly static and final.
-        let is_static = field.kind() == "constant_declaration"
-            || named_children(field)
-                .into_iter()
-                .find(|c| c.kind() == "modifiers")
-                .map_or("", |m| text(m, source))
-                .split_whitespace()
-                .any(|w| w == "static");
+        let is_static = field.kind() == "constant_declaration" || has_modifier(field, "static");
         if !is_static {
             continue;
         }
@@ -1713,20 +1703,15 @@ fn mark_effectful_static_fields<'a>(
 }
 
 /// Whether a field declaration is `static` and not `final`.
-fn is_static_mutable(field: Node, source: &str) -> bool {
-    let modifiers = named_children(field)
-        .into_iter()
-        .find(|c| c.kind() == "modifiers")
-        .map_or("", |m| text(m, source));
-    let words: Vec<&str> = modifiers.split_whitespace().collect();
-    words.contains(&"static") && !words.contains(&"final")
+fn is_static_mutable(field: Node) -> bool {
+    has_modifier(field, "static") && !has_modifier(field, "final")
 }
 
 /// The names of a class body's fields that are [`is_static_mutable`].
 fn static_mutable_fields(members: &[Node], source: &str) -> Vec<String> {
     let mut out = Vec::new();
     for &field in members {
-        if field.kind() != "field_declaration" || !is_static_mutable(field, source) {
+        if field.kind() != "field_declaration" || !is_static_mutable(field) {
             continue;
         }
         for declarator in named_children(field) {
@@ -3806,5 +3791,31 @@ class Reader { static String home() { return getenv("HOME"); } }"#;
         let (deps, dev) = dependencies(gradle);
         assert_eq!(deps, vec!["com.google.guava:guava", "org.slf4j:slf4j-api"]);
         assert_eq!(dev, vec!["org.junit.jupiter:junit-jupiter"]);
+    }
+
+    #[test]
+    fn modifier_checks_ignore_annotation_argument_text() {
+        let hidden = r#"@Deprecated(since = "not public anymore") class Hidden { public static int f() { return 1; } }"#;
+        assert!(exports("Hidden.java", hidden).is_empty());
+
+        let helper = r#"public class Box { @Deprecated(since = "not public static") int helper() { return 1; } }"#;
+        assert!(exports("Box.java", helper).is_empty());
+
+        let iface = exports(
+            "Api.java",
+            r#"public interface Api { @Deprecated(since = "made private") static int f() { return 1; } }"#,
+        );
+        assert_eq!(iface.len(), 1);
+
+        let state = r#"public class State {
+            @Deprecated(since = "not final yet") static int count = 0;
+            @Deprecated(since = "not static") int now = (int) System.currentTimeMillis();
+            public static int read() { return now; }
+        }"#;
+        assert!(scan(state).risks.contains_key(&Risk::AppState));
+        assert_eq!(exports("State.java", state)[0].blocker, None);
+
+        let sync = r#"public class Sync { @SuppressWarnings("synchronized") public static int f() { return 1; } }"#;
+        assert!(!scan(sync).risks.contains_key(&Risk::Concurrency));
     }
 }
