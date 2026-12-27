@@ -140,11 +140,13 @@ fn read_code(root: &Path, file: &str) -> String {
     crate::lang::without_bom(&text).to_string()
 }
 
-/// Whether a .csproj (without its comments) sets `<OutputType>` to `Exe`; MSBuild reads the
-/// value without regard to case.
+/// Whether a .csproj (without its comments) sets `<OutputType>` to `Exe`, or to `WinExe` as WPF
+/// and Windows Forms apps do; MSBuild reads the value without regard to case.
 fn output_type_is_exe(csproj: &str) -> bool {
-    Regex::new(r#"(?i)<OutputType(?:\s(?:[^>"']|"[^"]*"|'[^']*')*)?>\s*Exe\s*</OutputType\s*>"#)
-        .is_ok_and(|re| re.is_match(csproj))
+    Regex::new(
+        r#"(?i)<OutputType(?:\s(?:[^>"']|"[^"]*"|'[^']*')*)?>\s*(?:Win)?Exe\s*</OutputType\s*>"#,
+    )
+    .is_ok_and(|re| re.is_match(csproj))
 }
 
 /// Whether a project file names the SDK `Microsoft.NET.Sdk.<name>`, and not a longer name that
@@ -1180,6 +1182,8 @@ mod tests {
         assert_eq!(kinds(&project("<OutputType>Exe</OutputType>")), ["cli"]);
         assert_eq!(kinds(&project("<OutputType>exe</OutputType>")), ["cli"]);
         assert_eq!(kinds(&project("<OutputType> EXE </OutputType>")), ["cli"]);
+        assert_eq!(kinds(&project("<OutputType>WinExe</OutputType>")), ["cli"]);
+        assert!(kinds(&project("<OutputType>WinMDObj</OutputType>")).is_empty());
         // Only in a comment: a library.
         assert!(kinds(&project("<!-- <OutputType>Exe</OutputType> -->")).is_empty());
         assert!(kinds(&project("<OutputType>Library</OutputType>")).is_empty());
