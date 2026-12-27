@@ -1597,7 +1597,8 @@ pub fn resolve_with(
 ) -> Resolution {
     let try_module = |base: &str| -> Option<usize> {
         let base = base.trim_matches('/');
-        [format!("{base}.py"), format!("{base}/__init__.py")]
+        // In one folder CPython finds the package `name/` before the module `name.py`.
+        [format!("{base}/__init__.py"), format!("{base}.py")]
             .iter()
             .find_map(|c| index.get(c.as_str()).copied())
     };
@@ -7909,6 +7910,49 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
         match resolve("hooks/stop_guard.py", "yaml", &index, &ws) {
             Resolution::External(name) => assert_eq!(name, "yaml"),
             _ => panic!("yaml: not external"),
+        }
+    }
+
+    #[test]
+    fn a_package_takes_precedence_over_a_module_of_its_name() {
+        let ws = Workspace {
+            packages: vec![Package {
+                name: "lib".into(),
+                dir: String::new(),
+                src_root: "src".into(),
+                deps: vec![],
+                dev_deps: vec![],
+                namespaces: vec![],
+            }],
+            files: vec![],
+        };
+        let index = HashMap::from([
+            ("choice.py", 0),
+            ("choice/__init__.py", 1),
+            ("src/lib.py", 2),
+            ("src/lib/__init__.py", 3),
+            ("src/lib/choice.py", 4),
+            ("src/lib/choice/__init__.py", 5),
+            ("tools/choice2.py", 6),
+            ("tools/choice2/__init__.py", 7),
+            // Without an `__init__.py` the folder is a namespace package, and the module wins.
+            ("plain.py", 8),
+            ("plain/part.py", 9),
+        ]);
+        for (from, spec, file) in [
+            ("main.py", "choice", 1),
+            ("main.py", "lib", 3),
+            ("main.py", "lib.choice", 5),
+            ("src/lib/main.py", ".choice", 5),
+            ("src/lib/main.py", ".", 3),
+            ("src/lib/choice/part.py", "..choice", 5),
+            ("tools/run.py", "choice2", 7),
+            ("main.py", "plain", 8),
+        ] {
+            assert!(
+                matches!(resolve(from, spec, &index, &ws), Resolution::File(i) if i == file),
+                "{from}: {spec}"
+            );
         }
     }
 
