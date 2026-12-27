@@ -94,7 +94,7 @@ pub struct Decision {
     pub recommendation: String,
 }
 
-const SERVER: &str = r#"WebApplication\.Create(?:Slim)?Builder|\bHttpListener\(|\.UseKestrel\(|\$_SERVER\[\s*['"]REQUEST_(?:METHOD|URI)|\$_(?:GET|POST)\[|\.listen\(|createServer\(|ListenAndServe|HTTPServer\(|HttpServer\.create|uvicorn\.run|\bapp\.run\(|SpringApplication\.run|TCPServer\.new|WEBrick::HTTPServer|Sinatra::Base|FastAPI\(|Flask\(|\bexpress\(\)|\blisten\(\s*\w+\s*,\s*\w+\s*\)|\bserve\(\s*listener"#;
+const SERVER: &str = r#"WebApplication\.Create(?:Slim)?Builder|\bHttpListener\(|\.UseKestrel\(|\$_SERVER\[\s*['"]REQUEST_(?:METHOD|URI)|\$_(?:GET|POST)\[|\.listen\(|createServer\(|ListenAndServe|HTTPServer\(|HttpServer\.create|uvicorn\.run|\bapp\.run\(|SpringApplication\.run|TCPServer\.new|WEBrick::HTTPServer|Sinatra::Base|FastAPI\(|Flask\(|\bexpress\(\)|\blisten\(\s*\w+\s*,\s*\w+\s*\)|\bserve\(\s*listener|\bembeddedServer\(|\brunApplication<|\b(?:Bun|Deno)\.serve\(|\bweb\.run_app\(|\.(?:Run|Start|Listen)\(\s*"[\w.]*:\d+""#;
 
 fn main_pattern(lang: Lang) -> Option<&'static str> {
     Some(match lang {
@@ -1396,6 +1396,51 @@ mod tests {
             assert_eq!(found, expected, "{lang:?}");
             std::fs::remove_dir_all(&dir).unwrap();
         }
+    }
+
+    #[test]
+    fn web_frameworks_make_the_app_a_server() {
+        for (lang, file, text) in [
+            (
+                Lang::Kotlin,
+                "src/main/kotlin/App.kt",
+                "fun main() {\n    embeddedServer(Netty, port = 8080) {}.start(wait = true)\n}\n",
+            ),
+            (
+                Lang::Kotlin,
+                "src/main/kotlin/App.kt",
+                "fun main(args: Array<String>) {\n    runApplication<App>(*args)\n}\n",
+            ),
+            (
+                Lang::Ts,
+                "server.ts",
+                "Bun.serve({ fetch: () => new Response('') });\n",
+            ),
+            (
+                Lang::Ts,
+                "server.ts",
+                "Deno.serve(() => new Response(''));\n",
+            ),
+            (
+                Lang::Go,
+                "main.go",
+                "package main\n\nfunc main() {\n\tr := gin.Default()\n\tr.Run(\":8080\")\n}\n",
+            ),
+        ] {
+            let dir = repo(&[(file, text)]);
+            let report = crate::analyze::analyze_lang(&dir, lang).unwrap();
+            let plan = whole_app(&dir, &report);
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(plan.shape, "server", "{text}: {:?}", plan.entry_points);
+        }
+        let dir = repo(&[(
+            "main.go",
+            "package main\n\nfunc main() {\n\tcmd.Run(\"a: b\")\n\tcmd.Run()\n}\n",
+        )]);
+        let report = crate::analyze::analyze_lang(&dir, Lang::Go).unwrap();
+        let plan = whole_app(&dir, &report);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(plan.shape, "cli", "{:?}", plan.entry_points);
     }
 
     #[test]
