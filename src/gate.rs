@@ -5869,7 +5869,11 @@ fn evaluate_dependency_proof(
 
 /// Whether this crate's own current gate could have omitted source through a dependency proof.
 fn has_accepted_dependency_proof(crate_dir: &Path, manifest: &Manifest) -> Result<bool> {
-    if manifest.proved_dependencies.is_empty() {
+    if !manifest
+        .proved_dependencies
+        .iter()
+        .any(|proof| proof.source_id.is_some())
+    {
         return Ok(false);
     }
     let (deps, over) = discovered_path_deps(crate_dir);
@@ -5892,7 +5896,7 @@ fn has_accepted_dependency_proof(crate_dir: &Path, manifest: &Manifest) -> Resul
             let Some(proof) = manifest
                 .proved_dependencies
                 .iter()
-                .find(|proof| proof.name == *name)
+                .find(|proof| proof.name == *name && proof.source_id.is_some())
             else {
                 continue;
             };
@@ -6155,7 +6159,7 @@ fn port_literal_includes(stream: proc_macro2::TokenStream) -> Result<Vec<Literal
                     }
                 }
                 TokenTree::Group(group) => pending.push((group.stream(), in_definition)),
-                TokenTree::Ident(id) if in_definition && id.unraw() == "mod" => {
+                TokenTree::Ident(id) if in_definition && id == "mod" => {
                     anyhow::bail!(
                         "cannot establish the call site of a module declared in macro_rules!"
                     );
@@ -6271,6 +6275,13 @@ fn macro_path_prefix(tokens: &[proc_macro2::TokenTree], macro_index: usize) -> O
     let mut names = Vec::new();
     let mut cursor = macro_index - 2;
     while cursor > 0 {
+        // These keywords cannot be path segments. The :: after one starts a new path.
+        if matches!(
+            structural_token_ident(&tokens[cursor - 1]).as_deref(),
+            Some("return" | "break" | "yield" | "match" | "if" | "while" | "in" | "as")
+        ) {
+            break;
+        }
         let Some(name) = token_ident(&tokens[cursor - 1]) else {
             break;
         };
@@ -6356,7 +6367,11 @@ fn screen_proof_tokens(
             tokens.get(index + 1),
             Some(TokenTree::Punct(punct)) if punct.as_char() == '!'
         );
-        if structural_name == "use" {
+        // A use tree cannot start with '<'. Keep screening the capture bound's tokens
+        // individually, including any later imports and nested groups.
+        let capture_bound = context == TokenContext::Ordinary
+            && matches!(tokens.get(index + 1), Some(TokenTree::Punct(p)) if p.as_char() == '<');
+        if structural_name == "use" && !capture_bound {
             let mut use_tokens = proc_macro2::TokenStream::new();
             for token in tokens.iter().skip(index + 1) {
                 if matches!(token, TokenTree::Punct(punct) if punct.as_char() == ';') {
@@ -8232,6 +8247,42 @@ mod tests {
     }
 
     #[test]
+    fn port_include_collection_allows_raw_module_identifiers_in_macro_bodies() {
+        let source = "macro_rules! name { () => {{ let r#mod = 1; r#mod }} } name!()";
+        assert!(super::port_literal_includes(source.parse().unwrap()).is_ok());
+        let module = "macro_rules! load { () => { mod hidden; } } load!()";
+        assert!(super::port_literal_includes(module.parse().unwrap()).is_err());
+    }
+
+    #[test]
+    fn port_include_collection_accepts_absolute_standard_paths_after_return() {
+        let source = r#"fn value() -> u8 { return ::std::include!("value.inc"); }"#;
+        let includes = super::port_literal_includes(source.parse().unwrap()).unwrap();
+        assert_eq!(includes.len(), 1);
+        assert_eq!(includes[0].path, "value.inc");
+        assert!(includes[0].code);
+        for rejected in [
+            r#"other::std::include!("value.inc")"#,
+            r#"return ::std::include!(concat!("value", ".inc"))"#,
+        ] {
+            assert!(super::port_literal_includes(rejected.parse().unwrap()).is_err());
+        }
+    }
+
+    #[test]
+    fn proof_screening_distinguishes_precise_captures_from_imports() {
+        let source = "fn keep<'a, T>(x: &'a T) -> impl Copy + use<'a, T> {
+                          let include_str = x; include_str
+                      }";
+        assert!(super::port_literal_includes(source.parse().unwrap()).is_ok());
+        let import = "use ::std::include_str as load;";
+        assert!(super::port_literal_includes(import.parse().unwrap()).is_err());
+        let nested_import =
+            "fn keep<T>() -> impl Copy + use<T> { use ::std::include_str as load; }";
+        assert!(super::port_literal_includes(nested_import.parse().unwrap()).is_err());
+    }
+
+    #[test]
     fn a_hand_ported_app_may_include_files_from_its_repository() {
         use std::fs;
         let scratch = crate::harness::Scratch(crate::app::temp_dir("app-includes").unwrap());
@@ -8254,6 +8305,10 @@ mod tests {
         let first = id().unwrap();
         let sources = crate::gate::evidence_sources(&krate).unwrap();
         assert!(sources.contains(&repo.join("protocol/catalog.json")));
+        assert_eq!(
+            super::port_compiled_file_in_proved_root(&krate, &repo.join("protocol")).unwrap(),
+            Some(repo.join("protocol/catalog.json"))
+        );
         fs::write(repo.join("protocol/catalog.json"), "[]").unwrap();
         assert_ne!(id().unwrap(), first);
 
@@ -12597,12 +12652,13 @@ mod guard_tests {
         std::fs::create_dir_all(lib.join("tests")).unwrap();
         std::fs::write(
             lib.join("Cargo.toml"),
-            "[package]\nname = \"core-lib\"\n[lib]\npath = \"tests/lib.rs\"\n",
+            "[package]\nname = \"core-lib\"\n[lib]\npath = \"tests/lib.inc\"\n",
         )
         .unwrap();
         std::fs::write(
-            lib.join("tests/lib.rs"),
-            "#[macro_export]\nmacro_rules! load { ($path:literal) => { include!($path) } }\n",
+            lib.join("tests/lib.inc"),
+            "pub fn frame(_: usize) -> &'static str { \"x\" }\n\
+             #[macro_export]\nmacro_rules! load { ($path:literal) => { include!($path); } }\n",
         )
         .unwrap();
         std::fs::write(
@@ -12610,9 +12666,18 @@ mod guard_tests {
             "core_lib::load!(\"../../core/lib/src/extra.rs\");\npub use core_lib::frame;\n",
         )
         .unwrap();
+        std::fs::write(lib.join("src/extra.rs"), "pub fn extra() {}\n").unwrap();
         prove_dependency(&mut manifest, &lib);
 
         assert_rejected_proof_keeps_dependency_checks(&krate, &manifest, "core/lib/src/lib.rs");
+        let runtime = runtime_check(&krate, &manifest);
+        assert!(
+            runtime
+                .detail
+                .contains("screening proved dependency source"),
+            "{runtime:?}"
+        );
+        assert!(runtime.detail.contains("tests/lib.inc"), "{runtime:?}");
         std::fs::remove_dir_all(repo).unwrap();
     }
 
@@ -12909,13 +12974,28 @@ mod guard_tests {
 
     #[test]
     fn only_an_accepted_dependency_proof_makes_its_saved_receipt_untrusted() {
-        for case in ["stale", "unmatched", "unused", "accepted"] {
+        for case in [
+            "stale",
+            "unmatched",
+            "unused",
+            "accepted",
+            "unpinned",
+            "mixed",
+            "pinned-error",
+        ] {
             let tag = format!("guard-dep-gated-own-proof-{case}");
             let (repo, krate, lib, m) = bridge_over_library(&tag);
             let hidden = lib.join("hidden");
             std::fs::create_dir_all(hidden.join("src")).unwrap();
             std::fs::write(hidden.join("Cargo.toml"), "[package]\nname = \"hidden\"\n").unwrap();
-            std::fs::write(hidden.join("src/lib.rs"), "pub fn hidden() {}\n").unwrap();
+            let screening_error = matches!(case, "unpinned" | "mixed" | "pinned-error");
+            let hidden_source = if screening_error {
+                std::fs::write(hidden.join("src/data.txt"), "data").unwrap();
+                "pub const DATA: &str = include_str!(concat!(\"data\", \".txt\"));\n"
+            } else {
+                "pub fn hidden() {}\n"
+            };
+            std::fs::write(hidden.join("src/lib.rs"), hidden_source).unwrap();
             std::fs::write(
                 lib.join("Cargo.toml"),
                 "[package]\nname = \"core-lib\"\n[dependencies]\nhidden = { path = \"hidden\" }\n",
@@ -12929,7 +13009,11 @@ mod guard_tests {
             } else {
                 body
             };
-            std::fs::write(lib.join("src/lib.rs"), body).unwrap();
+            std::fs::write(
+                lib.join("src/lib.rs"),
+                format!("{body}pub fn frame() {{}}\n"),
+            )
+            .unwrap();
             let mut own = serde_json::to_value(&m).unwrap();
             own["crate_name"] = serde_json::json!("core-lib");
             own["proved_dependencies"] = serde_json::json!([{
@@ -12941,11 +13025,42 @@ mod guard_tests {
                     crate::state::gate_source_id(&hidden, true).unwrap()
                 },
             }]);
+            if matches!(case, "unpinned" | "mixed") {
+                own["proved_dependencies"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("source_id");
+            }
+            if case == "mixed" {
+                own["proved_dependencies"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(serde_json::json!({
+                        "name": "missing",
+                        "evidence": "tests/missing.rs::matches",
+                        "source_id": "0".repeat(64),
+                    }));
+            }
             std::fs::write(
                 lib.join(crate::bridge::MANIFEST),
                 serde_json::to_string(&own).unwrap(),
             )
             .unwrap();
+            let live = runtime_check(&lib, &Manifest::load(&lib).unwrap());
+            if case == "accepted" {
+                assert!(
+                    live.detail
+                        .contains("proved by `tests/hidden_matches_original.rs::matches`"),
+                    "{live:?}"
+                );
+            }
+            if screening_error {
+                assert!(
+                    live.detail
+                        .contains("the proof cannot safely exclude Rust source"),
+                    "{live:?}"
+                );
+            }
             crate::state::save(
                 &lib,
                 crate::state::LAST_GATE,
@@ -12962,7 +13077,7 @@ mod guard_tests {
             let receipt_used = size
                 .detail
                 .contains("gated rust-anything crate `core-lib` not counted");
-            if case == "accepted" {
+            if matches!(case, "accepted" | "pinned-error") {
                 assert!(!size.passed && !receipt_used, "{case}: {size:?}");
             } else {
                 assert!(size.passed && receipt_used, "{case}: {size:?}");
@@ -13421,6 +13536,9 @@ mod guard_tests {
             ),
             "{stopped:?}"
         );
+        assert!(has_accepted_dependency_proof(&krate, &m).is_err());
+        m.proved_dependencies[0].source_id = None;
+        assert!(!has_accepted_dependency_proof(&krate, &m).unwrap());
         std::fs::remove_dir_all(repo).unwrap();
     }
 
