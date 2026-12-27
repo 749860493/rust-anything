@@ -335,9 +335,7 @@ pub fn resolve(
     let spec = spec.trim().trim_end_matches(';').trim_end();
     let spec = spec.split(" as ").next().unwrap_or(spec).trim();
     let wildcard = spec.ends_with(".*");
-    let first = spec.split('.').next().unwrap_or("");
-    if matches!(first, "kotlin" | "java" | "javax" | "jdk" | "sun") || spec.starts_with("com.sun.")
-    {
+    if spec.split('.').next() == Some("kotlin") || super::java::is_jdk(spec) {
         return super::Resolution::Stdlib;
     }
     let path = spec.trim_end_matches(".*").replace('.', "/");
@@ -4152,6 +4150,24 @@ import okhttp3.OkHttpClient;
         assert!(matches!(
             resolve("okhttp3.OkHttpClient;", &index, &ws, &dirs),
             crate::lang::Resolution::External(ref pkg) if !pkg.ends_with(';')
+        ));
+    }
+
+    #[test]
+    fn javax_imports_respect_jdk_packages_and_aliases() {
+        let ws = Workspace {
+            packages: Vec::new(),
+            files: Vec::new(),
+        };
+        let index = HashMap::new();
+        let dirs = crate::lang::java::DirIndex::new(&index);
+        assert!(matches!(
+            resolve("javax.jnlp.BasicService as Service;", &index, &ws, &dirs),
+            crate::lang::Resolution::Stdlib
+        ));
+        assert!(matches!(
+            resolve("javax.inject.Inject as InjectDep;", &index, &ws, &dirs),
+            crate::lang::Resolution::External(ref pkg) if pkg == "javax.inject"
         ));
     }
 

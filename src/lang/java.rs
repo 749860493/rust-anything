@@ -529,14 +529,51 @@ impl<'a> DirIndex<'a> {
     }
 }
 
+/// The `javax` packages a JDK ships, or shipped up to Java 10. The rest of `javax`
+/// (`javax.servlet`, `javax.inject`, `javax.persistence`) comes from a library.
+const JDK_JAVAX: &[&str] = &[
+    "accessibility",
+    "activation",
+    "activity",
+    "annotation",
+    "crypto",
+    "imageio",
+    "jnlp",
+    "jws",
+    "lang",
+    "management",
+    "naming",
+    "net",
+    "print",
+    "rmi",
+    "script",
+    "security",
+    "smartcardio",
+    "sound",
+    "sql",
+    "swing",
+    "tools",
+    "transaction",
+    "xml",
+];
+
+/// Whether an import names a package of the JDK.
+pub(crate) fn is_jdk(spec: &str) -> bool {
+    let mut parts = spec.split('.');
+    match parts.next().unwrap_or("") {
+        "java" | "jdk" | "sun" => true,
+        "javax" => parts.next().is_some_and(|p| JDK_JAVAX.contains(&p)),
+        _ => spec.starts_with("com.sun."),
+    }
+}
+
 pub fn resolve(
     spec: &str,
     index: &HashMap<&str, usize>,
     ws: &Workspace,
     dirs: &DirIndex,
 ) -> super::Resolution {
-    let first = spec.split('.').next().unwrap_or("");
-    if matches!(first, "java" | "javax" | "jdk" | "sun") || spec.starts_with("com.sun.") {
+    if is_jdk(spec) {
         return super::Resolution::Stdlib;
     }
     let path = spec.strip_suffix(".*").unwrap_or(spec).replace('.', "/");
@@ -1934,6 +1971,37 @@ fn ordered_map_supplier(node: Node, source: &str, name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_javax_library_is_not_the_jdk() {
+        let ws = Workspace {
+            packages: Vec::new(),
+            files: Vec::new(),
+        };
+        let resolved = |spec| resolve(spec, &HashMap::new(), &ws, &DirIndex::new(&HashMap::new()));
+        for spec in [
+            "javax.jnlp.BasicService",
+            "javax.crypto.Cipher",
+            "javax.net.ssl.SSLContext",
+            "javax.xml.parsers.*",
+            "java.util.List",
+        ] {
+            assert!(
+                matches!(resolved(spec), crate::lang::Resolution::Stdlib),
+                "{spec}"
+            );
+        }
+        for (spec, library) in [
+            ("javax.servlet.http.HttpServletRequest", "javax.servlet"),
+            ("javax.inject.Inject", "javax.inject"),
+            ("javax.persistence.*", "javax.persistence"),
+        ] {
+            assert!(
+                matches!(resolved(spec), crate::lang::Resolution::External(name) if name == library),
+                "{spec}"
+            );
+        }
+    }
+
     #[test]
     fn gradle_constraints_do_not_add_modules() {
         let (d, t) = dependencies(
