@@ -835,6 +835,20 @@ pub fn scan(source: &str) -> FileFacts {
                         _ => add(&mut facts, Risk::DynamicCode, node),
                     }
                 }
+                // `autoload :Parser, "mygem/parser"` requires the file when the constant is used.
+                "autoload" => {
+                    let path = node
+                        .child_by_field_name("arguments")
+                        .and_then(|a| named_children(a).into_iter().nth(1))
+                        .filter(|p| p.kind() == "string" && !text(*p, source).contains("#{"));
+                    if let Some(path) = path {
+                        facts.imports.push(Import {
+                            specifier: text(path, source).trim_matches(['"', '\'']).to_string(),
+                            type_only: false,
+                            dynamic: false,
+                        });
+                    }
+                }
                 "eval" | "instance_exec" | "class_exec" => add(&mut facts, Risk::DynamicCode, node),
                 "send" | "public_send" | "__send__" | "method" | "const_get" | "respond_to?"
                 | "is_a?" | "kind_of?" | "instance_of?" => add(&mut facts, Risk::Reflection, node),
@@ -2397,6 +2411,15 @@ end
         assert_eq!(literal_type("0x_ff"), None);
         assert_eq!(literal_type("1__0"), None);
         assert_eq!(literal_type("inf"), None);
+    }
+
+    #[test]
+    fn autoloaded_files_are_imports() {
+        let facts = scan(
+            "module Mygem\n  autoload :Parser, \"mygem/parser\"\n  autoload(:Fmt, 'mygem/fmt')\n  autoload :Bare\nend\nMygem.autoload :Late, \"mygem/late\"\nautoload :Built, \"#{dir}/built\"\n",
+        );
+        let specs: Vec<&str> = facts.imports.iter().map(|i| i.specifier.as_str()).collect();
+        assert_eq!(specs, ["mygem/parser", "mygem/fmt", "mygem/late"]);
     }
 
     #[test]
