@@ -164,7 +164,7 @@ fn runtime_group(line: &str) -> bool {
     static RUNTIME: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let pattern = RUNTIME.get_or_init(|| {
         regex::Regex::new(
-            r#"^group[\s(]+(?:(?::\w+|['"]\w+['"])\s*,\s*)*(?::(?:production|default)\b|['"](?:production|default)['"])"#,
+            r#"^group[\s(]+(?:(?::\w+|['"]\w+['"])\s*,\s*)*(?::(?:production|default)|['"](?:production|default)['"])(?:$|[\s,){}])"#,
         )
         .unwrap()
     });
@@ -1900,13 +1900,19 @@ end
   gem "redis"
 end
 group(:staging, "production") { gem "pg" }
+group :staging, :production? do
+  gem "debug"
+end
+group :staging, :default! do
+  gem "mock"
+end
 group :development, :test do
   gem "rspec"
 end
 "#,
         );
         assert_eq!(deps, ["redis", "pg"]);
-        assert_eq!(dev, ["rspec"]);
+        assert_eq!(dev, ["debug", "mock", "rspec"]);
     }
 
     #[test]
