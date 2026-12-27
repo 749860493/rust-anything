@@ -237,6 +237,16 @@ fn manifest_entries(root: &Path, lang: Lang) -> Vec<EntryPoint> {
             }
         }
     }
+    if lang == Lang::Python {
+        for (name, target, manifest) in crate::lang::python::setup_scripts(root) {
+            out.push(EntryPoint {
+                kind: "cli",
+                path: target,
+                name: Some(name),
+                evidence: format!("{manifest} entry points"),
+            });
+        }
+    }
     if lang == Lang::Go
         && let Ok(entries) = std::fs::read_dir(root.join("cmd"))
     {
@@ -1113,6 +1123,33 @@ mod tests {
         assert_eq!(entries(r#"["bin/demo"]"#), one);
         assert_eq!(entries(r#"["./bin/a","bin/b"]"#).len(), 2);
         assert!(entries("null").is_empty());
+    }
+
+    #[test]
+    fn setup_files_name_the_console_scripts() {
+        let entries = |file: &str, text: &str| {
+            let dir = repo(&[(file, text)]);
+            let found = manifest_entries(&dir, Lang::Python);
+            std::fs::remove_dir_all(&dir).unwrap();
+            found
+                .into_iter()
+                .map(|e| format!("{} {}", e.name.unwrap_or_default(), e.path))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            entries(
+                "setup.py",
+                "setup(\n    name='demo',\n    entry_points={\n        'console_scripts': ['demo=demo.cli:main', 'demo-x = demo.x:run [fast]'],\n        'demo.plugins': ['a = demo.a'],\n    },\n)\n",
+            ),
+            ["demo demo.cli:main", "demo-x demo.x:run"]
+        );
+        assert_eq!(
+            entries(
+                "setup.cfg",
+                "[options]\npackages = find:\n\n[options.entry_points]\nconsole_scripts =\n    demo = demo.cli:main\n    # demo-old = demo.old:main\ndemo.plugins =\n    a = demo.a\n",
+            ),
+            ["demo demo.cli:main"]
+        );
     }
 
     #[test]
