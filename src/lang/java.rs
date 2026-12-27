@@ -215,6 +215,96 @@ pub(crate) fn dependencies(text: &str) -> (Vec<String>, Vec<String>) {
     (deps, dev)
 }
 
+/// What a build file in `dir` declares, with coordinates written in place or taken from the
+/// version catalog.
+pub(crate) fn gradle_dependencies(
+    root: &Path,
+    dir: &str,
+    text: &str,
+) -> (Vec<String>, Vec<String>) {
+    static ALIAS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\b(implementation|api|compileOnly|compileOnlyApi|runtimeOnly|testImplementation|testCompileOnly|testRuntimeOnly|androidTestImplementation)\s*\(?\s*libs\.([\w.]+)").unwrap()
+    });
+    let (mut deps, mut dev) = dependencies(text);
+    let clean = syntax::without_slash_comments(text);
+    if !ALIAS.is_match(&clean) {
+        return (deps, dev);
+    }
+    let code = super::effects::blank(super::Lang::Java, &clean);
+    let catalog = version_catalog(root, dir);
+    for c in ALIAS.captures_iter(&clean) {
+        let found = c.get(0).expect("full match");
+        if code.as_bytes()[found.start()] == b' ' {
+            continue;
+        }
+        let target = match c[1].starts_with("test") || c[1].starts_with("androidTest") {
+            true => &mut dev,
+            false => &mut deps,
+        };
+        // `libs.okio.get()` is a call, `libs.client.get` may be an alias.
+        let alias = match clean[found.end()..].starts_with('(') {
+            true => c[2].strip_suffix(".get").unwrap_or(&c[2]),
+            false => &c[2],
+        };
+        for name in catalog.get(alias).into_iter().flatten() {
+            if !target.contains(name) {
+                target.push(name.clone());
+            }
+        }
+    }
+    (deps, dev)
+}
+
+/// The aliases of the nearest `gradle/libs.versions.toml` at or above `dir`, as build files write
+/// them (`okio-core` is `libs.okio.core`), with the coordinates each one stands for.
+fn version_catalog(root: &Path, dir: &str) -> HashMap<String, Vec<String>> {
+    let text = root
+        .join(dir)
+        .ancestors()
+        .take_while(|folder| folder.starts_with(root))
+        .find_map(|folder| std::fs::read_to_string(folder.join("gradle/libs.versions.toml")).ok());
+    let doc = text.and_then(|t| {
+        super::without_bom(&t)
+            .parse::<toml_edit::DocumentMut>()
+            .ok()
+    });
+    let Some(doc) = doc else {
+        return HashMap::new();
+    };
+    let accessor = |alias: &str| alias.replace(['-', '_'], ".");
+    let entries = |table: &str| {
+        doc.get(table)
+            .and_then(|t| t.as_table_like())
+            .into_iter()
+            .flat_map(|t| t.iter())
+    };
+    let mut out = HashMap::new();
+    for (alias, library) in entries("libraries") {
+        let field = |name: &str| library.get(name).and_then(|v| v.as_str());
+        let coordinates = match (field("group"), field("name")) {
+            (Some(group), Some(name)) => Some(format!("{group}:{name}")),
+            _ => field("module")
+                .or_else(|| library.as_str())
+                .map(|module| module.splitn(3, ':').take(2).collect::<Vec<_>>().join(":")),
+        };
+        if let Some(coordinates) = coordinates {
+            out.insert(accessor(alias), vec![coordinates]);
+        }
+    }
+    for (bundle, aliases) in entries("bundles") {
+        let names = aliases
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|alias| out.get(&accessor(alias.as_str()?)))
+            .flatten()
+            .cloned()
+            .collect();
+        out.insert(format!("bundles.{}", accessor(bundle)), names);
+    }
+    out
+}
+
 pub fn discover(root: &Path) -> Result<Workspace> {
     let mut packages: Vec<Package> = Vec::new();
     let mut files = Vec::new();
@@ -243,7 +333,7 @@ pub fn discover(root: &Path) -> Result<Workspace> {
             let (artifact, deps, dev) = if name == "pom.xml" {
                 parse_pom(&text)
             } else {
-                let (deps, dev) = dependencies(&text);
+                let (deps, dev) = gradle_dependencies(root, &dir, &text);
                 (None, deps, dev)
             };
             packages.push(Package {
@@ -2096,6 +2186,56 @@ testImplementation(name="d",group="a",version="1") }"#,
             ]
         );
         assert_eq!(t, ["junit:junit", "org.mockito:mockito-core"]);
+    }
+
+    #[test]
+    fn a_version_catalog_names_the_dependencies() {
+        let root = std::env::temp_dir().join(format!("ra-catalog-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (path, text) in [
+            (
+                "gradle/libs.versions.toml",
+                r#"[versions]
+okio = "3.9.0"
+
+[libraries]
+okio-core = { module = "com.squareup.okio:okio", version.ref = "okio" }
+gson = "com.google.code.gson:gson:2.10"
+client-get = "com.acme:client:1"
+jackson_core = { group = "com.fasterxml.jackson.core", name = "jackson-core", version = "2.17" }
+junit = { module = "junit:junit", version = "4.13" }
+
+[bundles]
+json = ["gson", "jackson_core"]
+"#,
+            ),
+            (
+                "app/build.gradle.kts",
+                "dependencies {\n    implementation(libs.okio.core)\n    api(libs.bundles.json)\n    // implementation(libs.old)\n    implementation(libs.missing)\n    println(\"implementation(libs.junit)\")\n    implementation(libs.client.get)\n    testImplementation(libs.junit)\n    runtimeOnly(\"org.slf4j:slf4j-simple:2.0\")\n}\n",
+            ),
+            ("app/src/main/java/A.java", "class A {}"),
+        ] {
+            let file = root.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+        let java = discover(&root).unwrap();
+        let kotlin = super::super::kotlin::discover(&root).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        for ws in [java, kotlin] {
+            let app = ws.packages.iter().find(|p| p.dir == "app").unwrap();
+            assert_eq!(
+                app.deps,
+                [
+                    "org.slf4j:slf4j-simple",
+                    "com.squareup.okio:okio",
+                    "com.google.code.gson:gson",
+                    "com.fasterxml.jackson.core:jackson-core",
+                    "com.acme:client",
+                ]
+            );
+            assert_eq!(app.dev_deps, ["junit:junit"]);
+        }
     }
 
     #[test]
