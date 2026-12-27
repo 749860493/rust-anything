@@ -141,20 +141,49 @@ fn decode_swift_string(after: &str) -> Option<String> {
     None
 }
 
+fn skip_swift_string(s: &str) -> Option<&str> {
+    let hashes = s.len() - s.trim_start_matches('#').len();
+    let after_hashes = &s[hashes..];
+    let (delim, mut rest) = if let Some(b) = after_hashes.strip_prefix("\"\"\"") {
+        ("\"\"\"", b)
+    } else {
+        ("\"", after_hashes.strip_prefix('"')?)
+    };
+    let hash_slice = &s[..hashes];
+    while let Some(ch) = rest.chars().next() {
+        if rest.starts_with(delim) && rest[delim.len()..].starts_with(hash_slice) {
+            return Some(&rest[delim.len() + hashes..]);
+        }
+        if ch == '\\' && rest[1..].starts_with(hash_slice) {
+            rest = &rest[1 + hashes..];
+            if let Some(next) = rest.chars().next() {
+                rest = &rest[next.len_utf8()..];
+            }
+        } else {
+            rest = &rest[ch.len_utf8()..];
+        }
+    }
+    Some("")
+}
+
 fn package_name(call: &str) -> Option<String> {
     let quoted = |key: &str| -> Option<String> {
-        for (idx, _) in call.match_indices(key) {
-            if call[..idx]
-                .chars()
-                .next_back()
-                .is_some_and(|c| c.is_alphanumeric() || c == '_')
-            {
+        let mut rest = call;
+        while let Some(ch) = rest.chars().next() {
+            if let Some(after_str) = skip_swift_string(rest) {
+                rest = after_str;
                 continue;
             }
-            let Some(after) = call[idx + key.len()..].trim_start().strip_prefix(':') else {
-                continue;
-            };
-            return decode_swift_string(after.trim_start());
+            if rest.starts_with(key)
+                && !call[..call.len() - rest.len()]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_alphanumeric() || c == '_')
+                && let Some(after) = rest[key.len()..].trim_start().strip_prefix(':')
+            {
+                return decode_swift_string(after.trim_start());
+            }
+            rest = &rest[ch.len_utf8()..];
         }
         None
     };
@@ -2332,6 +2361,22 @@ let package = Package(
             package_name(r#"(name: "Foo" + suffix, url: "https://example.test/bar.git")"#)
                 .as_deref(),
             Some("bar")
+        );
+        assert_eq!(
+            package_name(r#"(name: "Quote\"Pkg" + "Tail", path: "../Actual")"#).as_deref(),
+            Some("Actual")
+        );
+        assert_eq!(
+            package_name(
+                r#"(name: String("url:ignored"), url: "https://example.test/Actual.git", from: "1.0.0")"#
+            )
+            .as_deref(),
+            Some("Actual")
+        );
+        assert_eq!(
+            package_name("(name: \"\"\"\nurl: \"https://example.test/Ghost.git\"\n\"\"\", path: \"../Actual\")")
+                .as_deref(),
+            Some("Actual")
         );
         assert_eq!(decode_swift_string(r#""\u{+41}""#), None);
     }
