@@ -693,6 +693,23 @@ pub fn whole_app_in(root: &Path, report: &Report, workspace: &Workspace) -> Whol
     plan(root, report, declared_in(workspace))
 }
 
+/// What `gem "rails"` installs, by the name that code requires.
+const RAILS_PARTS: &[&str] = &[
+    "action_cable",
+    "action_controller",
+    "action_dispatch",
+    "action_mailbox",
+    "action_mailer",
+    "action_pack",
+    "action_text",
+    "action_view",
+    "active_job",
+    "active_model",
+    "active_record",
+    "active_storage",
+    "active_support",
+];
+
 fn plan(root: &Path, report: &Report, declared: BTreeSet<String>) -> WholeApp {
     let lang = report.language;
     let mut entry_points = manifest_entries(root, lang);
@@ -750,7 +767,10 @@ fn plan(root: &Path, report: &Report, declared: BTreeSet<String>) -> WholeApp {
         if !dep.names.contains(name) {
             dep.names.push(name.clone());
         }
-        dep.declared |= declared.contains(name);
+        dep.declared |= declared.contains(name)
+            || (lang == Lang::Ruby
+                && declared.contains("rails")
+                && RAILS_PARTS.contains(&name.split('/').next().unwrap_or(name)));
     }
     for unit in &report.units {
         let keys: BTreeSet<_> = unit.external_deps.iter().map(|n| key(n)).collect();
@@ -1719,6 +1739,28 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
             shape(&[app, gem, ("config.ru", "run Combustion::Application\n")]),
             "library"
         );
+    }
+
+    #[test]
+    fn the_rails_gem_declares_its_parts() {
+        let declared = |gemfile: &str| {
+            let dir = repo(&[
+                ("Gemfile", gemfile),
+                (
+                    "lib/a.rb",
+                    "require \"active_support/core_ext\"\nmodule A\n  def self.total(a) = a\nend\n",
+                ),
+            ]);
+            let report = crate::analyze::analyze_lang(&dir, Lang::Ruby).unwrap();
+            let app = whole_app(&dir, &report);
+            std::fs::remove_dir_all(&dir).unwrap();
+            app.dependencies
+                .iter()
+                .find(|d| d.name == "active_support")
+                .map(|d| d.declared)
+        };
+        assert_eq!(declared("gem \"rails\"\n"), Some(true));
+        assert_eq!(declared("gem \"sinatra\"\n"), Some(false));
     }
 
     #[test]
