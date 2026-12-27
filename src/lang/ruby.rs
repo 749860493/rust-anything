@@ -733,6 +733,58 @@ const METAPROGRAMMING: &[&str] = &[
     "refine",
 ];
 
+/// The text of a quoted string without interpolation or escapes.
+fn plain_string<'a>(node: Node, source: &'a str) -> Option<&'a str> {
+    let literal = text(node, source);
+    let plain = node.kind() == "string"
+        && literal.starts_with(['"', '\''])
+        && !literal.contains('\\')
+        && !literal.contains("#{");
+
+    plain.then(|| literal.trim_matches(['"', '\'']))
+}
+
+/// The path of a `require` that starts at the file's own folder, as `./path`:
+/// `File.expand_path("../util", __FILE__)`, `File.join(__dir__, "util")` and
+/// `File.dirname(__FILE__) + "/util"`. Anything else is computed at runtime.
+fn beside_file(node: Node, source: &str) -> Option<String> {
+    let own_folder = |n: Node| matches!(text(n, source), "__dir__" | "File.dirname(__FILE__)");
+    if node.kind() == "binary" {
+        if text(node.child_by_field_name("operator")?, source) != "+" {
+            return None;
+        }
+
+        let folder = node.child_by_field_name("left").filter(|n| own_folder(*n));
+        let path = plain_string(node.child_by_field_name("right")?, source)?;
+        return folder.and(path.strip_prefix('/')).map(|p| format!("./{p}"));
+    }
+
+    if text(node.child_by_field_name("receiver")?, source) != "File" {
+        return None;
+    }
+
+    let args = named_children(node.child_by_field_name("arguments")?);
+    match (text(node.child_by_field_name("method")?, source), &args[..]) {
+        ("join", [folder, parts @ ..]) if own_folder(*folder) && !parts.is_empty() => {
+            let parts: Option<Vec<&str>> = parts.iter().map(|p| plain_string(*p, source)).collect();
+            Some(format!("./{}", parts?.join("/")))
+        }
+        ("expand_path", [path]) => beside_file(*path, source),
+        ("expand_path", [path, folder]) if own_folder(*folder) => {
+            // `/tmp/a` and `~/a` replace the folder.
+            plain_string(*path, source)
+                .filter(|p| !p.starts_with(['/', '~']))
+                .map(|p| format!("./{p}"))
+        }
+        // `__FILE__` is the file, so the first `..` only leaves its name.
+        ("expand_path", [path, file]) if text(*file, source) == "__FILE__" => {
+            let path = plain_string(*path, source)?.strip_prefix("../")?;
+            Some(format!("./{path}"))
+        }
+        _ => None,
+    }
+}
+
 pub fn scan(source: &str) -> FileFacts {
     let mut facts = FileFacts {
         loc: syntax::loc(source, crate::lang::Lang::Ruby),
@@ -761,7 +813,13 @@ pub fn scan(source: &str) -> FileFacts {
                     let arg = node
                         .child_by_field_name("arguments")
                         .and_then(|a| named_children(a).into_iter().next());
+                    let beside = arg.and_then(|a| beside_file(a, source));
                     match arg {
+                        _ if beside.is_some() => facts.imports.push(Import {
+                            specifier: beside.unwrap_or_default(),
+                            type_only: false,
+                            dynamic: false,
+                        }),
                         Some(a) if a.kind() == "string" && !text(a, source).contains("#{") => {
                             let spec = text(a, source).trim_matches(|c| c == '"' || c == '\'');
                             facts.imports.push(Import {
@@ -2351,6 +2409,51 @@ end
         assert_eq!(
             facts.risks.get(&Risk::IntegerSemantics).map(Vec::as_slice),
             Some(&[4, 5, 6][..])
+        );
+    }
+
+    #[test]
+    fn a_require_from_the_files_own_folder_is_an_import() {
+        let facts = scan(
+            r#"
+require File.expand_path("../mygem/util", __FILE__)
+require File.expand_path("mygem/more", __dir__)
+require File.expand_path("../other", File.dirname(__FILE__))
+require File.join(File.dirname(__FILE__), "mygem", "extra")
+require File.dirname(__FILE__) + "/mygem/old"
+require File.expand_path(File.dirname(__FILE__) + "/mygem/older")
+"#,
+        );
+        let specs: Vec<&str> = facts.imports.iter().map(|i| i.specifier.as_str()).collect();
+        assert_eq!(
+            specs,
+            [
+                "./mygem/util",
+                "./mygem/more",
+                "./../other",
+                "./mygem/extra",
+                "./mygem/old",
+                "./mygem/older"
+            ]
+        );
+        assert!(!facts.risks.contains_key(&Risk::DynamicCode));
+
+        let computed = scan(
+            r##"
+require File.join(__dir__, name)
+require File.join(root, "a")
+require File.expand_path("#{name}", __dir__)
+require File.expand_path("a", __FILE__)
+require File.expand_path("/tmp/a", __dir__)
+require File.join(__dir__, "u\x74il")
+require(__dir__ || "/a")
+require name
+"##,
+        );
+        assert!(computed.imports.is_empty(), "{:?}", computed.imports);
+        assert_eq!(
+            computed.risks.get(&Risk::DynamicCode).map(Vec::len),
+            Some(8)
         );
     }
 
