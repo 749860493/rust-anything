@@ -582,7 +582,8 @@ pub(crate) fn workspace_targets(packages: &[(String, PathBuf)], spec: &str) -> V
     Vec::new()
 }
 
-/// The original's files a port stands for: the unit, plus what it imports (TS) or calls (C).
+/// The original's files a port stands for: the unit, plus what it imports (TS and Go) or
+/// calls (C).
 fn source_files(manifest: &Manifest) -> Vec<PathBuf> {
     let mut files = files_under(
         &manifest.root.join(&manifest.unit),
@@ -594,6 +595,9 @@ fn source_files(manifest: &Manifest) -> Vec<PathBuf> {
             &crate::harness::unit_aliases(manifest),
             files,
         );
+    }
+    if manifest.language == crate::lang::Lang::Go {
+        files = with_local_go_imports(manifest, files);
     }
     if manifest.language == crate::lang::Lang::C {
         let ported: Vec<&str> = manifest.exports.iter().map(|f| f.name.as_str()).collect();
@@ -696,11 +700,7 @@ fn size_sources(crate_dir: &Path, manifest: &Manifest) -> (Vec<PathBuf>, &'stati
         crate::lang::Lang::C => "(the unit and the implementations it calls)",
         _ => "(the unit)",
     };
-    let mut files = source_files(manifest);
-    if manifest.language == crate::lang::Lang::Go {
-        files = with_local_go_imports(manifest, files);
-    }
-    (files, how)
+    (source_files(manifest), how)
 }
 
 /// Lines of Rust in the port and its path dependencies (but gated rust-anything crates) against

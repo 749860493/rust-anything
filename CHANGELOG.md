@@ -4,6 +4,7 @@
 
 - `diff --sandbox` replays recorded cases with the same network and file write limits as `record --sandbox` on supported host drivers (#2930). The first line of the verdict says so.
 - Python: a recorded dataclass that holds a plain `Enum` member replays in `diff`, `batch` and `bench` (#2974, #2975 by @aris1009). A field that holds a class of your own is still refused.
+- Go: `gate` reads the same-module packages a unit imports when its `literals`, `runtime` and `spawns` checks read the original, as `size` already did (#2934).
 
 ## 6.4.1 (2026-12-27)
 
