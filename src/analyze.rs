@@ -1321,6 +1321,19 @@ fn build(
         {
             return Target::Unresolved;
         }
+        // `@root/package.json` names a file of the repository that is not planned code.
+        let on_disk = |base: &String| {
+            ["", ".ts", ".js", ".mjs"]
+                .iter()
+                .any(|ext| root.join(format!("{base}{ext}")).is_file())
+        };
+        let installed = |base: &String| base.split('/').any(|part| part == "node_modules");
+        if candidates
+            .iter()
+            .any(|base| !installed(base) && on_disk(base))
+        {
+            return Target::Unresolved;
+        }
         let name = deps::package_name(spec);
         if workspace_names.contains(name) {
             Target::Workspace(name.to_string())
@@ -2668,6 +2681,32 @@ mod tests {
             100,
             "99.875 rounds to 100"
         );
+    }
+
+    #[test]
+    fn an_aliased_file_that_is_not_code_is_not_a_package() {
+        let root = std::env::temp_dir().join(format!("ra-alias-asset-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(root.join("node_modules")).unwrap();
+        for (path, text) in [
+            ("package.json", r#"{"name":"demo"}"#),
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions":{"paths":{"@root/*":["./*"],"lodash":["./node_modules/lodash.js"]}}}"#,
+            ),
+            ("node_modules/lodash.js", "export default {};\n"),
+            ("seo.config.ts", "export default {};\n"),
+            (
+                "src/index.ts",
+                "import pkg from '@root/package.json';\nimport seo from '@root/seo.config';\nimport gone from '@root/gone';\nimport _ from 'lodash';\nexport const name = () => [pkg, seo, gone, _];\n",
+            ),
+        ] {
+            std::fs::write(root.join(path), text).unwrap();
+        }
+        let report = analyze_lang(&root, Lang::Ts).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(report.units[0].external_deps, ["@root/gone", "lodash"]);
     }
 
     #[test]
