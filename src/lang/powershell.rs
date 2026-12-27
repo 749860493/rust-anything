@@ -713,7 +713,7 @@ pub fn scan(source: &str) -> FileFacts {
         }
         "cast_expression" => add(&mut facts, Risk::LooseConversion, node),
         "multiplicative_expression" | "multiplicative_argument_expression"
-            if named_children(node).len() > 1 && text(node, source).contains('/') =>
+            if has_division_operator(node) =>
         {
             add(&mut facts, Risk::LooseConversion, node)
         }
@@ -747,6 +747,12 @@ pub fn scan(source: &str) -> FileFacts {
         _ => {}
     });
     facts
+}
+
+fn has_division_operator(node: Node) -> bool {
+    let mut cursor = node.walk();
+    node.children(&mut cursor)
+        .any(|child| !child.is_named() && child.kind() == "/")
 }
 
 /// Modules that ship with PowerShell: no crate needed to replace an import of them.
@@ -2420,6 +2426,23 @@ A "quote" and # inside.
             let imports = scan(src).imports;
             assert_eq!(imports.len(), 1, "expected 1 import for `{src}`");
             assert_eq!(imports[0].specifier, expected, "for `{src}`");
+        }
+    }
+
+    #[test]
+    fn division_risk_checks_direct_operator_token() {
+        for src in [r#"$rep = "a/b" * 3"#, r#"$scaled = 2 * $counts["a/b"]"#] {
+            let facts = scan(src);
+            assert!(!facts.risks.contains_key(&Risk::LooseConversion), "{src}");
+        }
+
+        for src in ["$ratio = $a / $b * $c", "$q = $a / $b"] {
+            let facts = scan(src);
+            assert_eq!(
+                facts.risks.get(&Risk::LooseConversion).map(Vec::as_slice),
+                Some(&[1][..]),
+                "{src}"
+            );
         }
     }
 }
