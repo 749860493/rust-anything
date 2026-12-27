@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `diff --sandbox` replays recorded cases with the same network and file write limits as `record --sandbox` on supported host drivers (#2930). The first line of the verdict says so.
+- Python: an initialized snapshot that holds an enum member or class replays instead of failing with `SnapshotError: cannot replay a lossy Python attribute snapshot`, and batch checks and `bench` accept the same snapshot. A lossy `mappingproxy` marker used as a class namespace (an object's `attrs`) decodes to an empty `MappingProxyType`; other lossy attribute markers, including a `mappingproxy` in an ordinary field, are still refused.
 
 ## 6.4.1 (2026-12-27)
 
