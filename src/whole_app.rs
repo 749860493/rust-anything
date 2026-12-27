@@ -335,6 +335,14 @@ fn manifest_entries(root: &Path, lang: Lang) -> Vec<EntryPoint> {
             }
         }
     }
+    if lang == Lang::Ruby && root.join("config.ru").is_file() {
+        out.push(EntryPoint {
+            kind: "server",
+            path: "config.ru".into(),
+            name: None,
+            evidence: "`config.ru`, a Rack app: serve it with `rackup`".into(),
+        });
+    }
     if lang == Lang::Ruby {
         let mut gemspecs: Vec<_> = std::fs::read_dir(root)
             .into_iter()
@@ -1679,6 +1687,23 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
             .collect();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(found, ["demo.cli:main", "bin/run.sh", "demo.extra:main"]);
+    }
+
+    #[test]
+    fn a_rack_app_is_a_server() {
+        let shape = |files: &[(&str, &str)]| {
+            let dir = repo(files);
+            let report = crate::analyze::analyze_lang(&dir, Lang::Ruby).unwrap();
+            let plan = whole_app(&dir, &report);
+            std::fs::remove_dir_all(&dir).unwrap();
+            plan.shape
+        };
+        let app = ("app.rb", "class App\n  def self.call(env)\n  end\nend\n");
+        assert_eq!(
+            shape(&[app, ("config.ru", "require_relative 'app'\nrun App\n")]),
+            "server"
+        );
+        assert_eq!(shape(&[app]), "library");
     }
 
     #[test]
