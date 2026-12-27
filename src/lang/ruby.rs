@@ -172,12 +172,20 @@ fn runtime_group(line: &str) -> bool {
 }
 
 /// Whether the trailing options on a `gem` line assign it to a Bundler group (`group:`,
-/// `groups:`, `:group =>`, `:groups =>`) outside string literals and `#` comments.
+/// `groups:`, `:group =>`, `:groups =>`) outside string literals and `#` comments. A gem the
+/// production or default group holds is a runtime one, as in a `group :production do` block.
 fn has_inline_group(rest: &str) -> bool {
     static INLINE_GROUP: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let pattern = INLINE_GROUP.get_or_init(|| {
         regex::Regex::new(r#"(?:^|[,\s(])(?:groups?:(?:[^:]|$)|:groups?\s*=>)"#)
             .expect("valid regex")
+    });
+    static RUNTIME: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let runtime = RUNTIME.get_or_init(|| {
+        regex::Regex::new(
+            r"(?:^|[,\s(])(?:groups?:|:groups?\s*=>)\s*(?::|\[[^\]]*:|%i\[[^\]]*\b)(?:production|default)\b",
+        )
+        .expect("valid regex")
     });
     let mut code = String::with_capacity(rest.len());
     let mut chars = rest.chars().peekable();
@@ -202,7 +210,7 @@ fn has_inline_group(rest: &str) -> bool {
             },
         }
     }
-    pattern.is_match(&code)
+    pattern.is_match(&code) && !runtime.is_match(&code)
 }
 
 /// The structural braces of a Ruby line in source order: `(byte offset, brace)` pairs,
@@ -1872,6 +1880,22 @@ mod tests {
         );
         assert_eq!(f.len(), 1);
         assert!(f[0].name.contains("visible"));
+    }
+
+    #[test]
+    fn an_inline_production_group_is_a_runtime_dependency() {
+        let (deps, dev) = gem_names(
+            r#"gem "pg", group: :production
+gem "puma", "~> 6.0", groups: [:staging, :production]
+gem "redis", :group => :default
+gem "newrelic", group: %i[production staging]
+gem "rspec", group: :test
+gem "pry", groups: [:development, :test], require: :production
+gem "mock", group: :production_like
+"#,
+        );
+        assert_eq!(deps, ["pg", "puma", "redis", "newrelic"]);
+        assert_eq!(dev, ["rspec", "pry", "mock"]);
     }
 
     #[test]
