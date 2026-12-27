@@ -56,7 +56,9 @@ const SKIP_DIRS: &[&str] = &[
 const OUTPUT_DIRS: &[&str] = &["dist", "build", "out", "target", "coverage"];
 pub(crate) const SOURCE_EXTS: &[&str] = &["ts", "mts", "cts", "js", "mjs", "cjs"];
 pub(crate) const UI_EXTS: &[&str] = &["tsx", "jsx", "vue", "svelte", "astro"];
-const TEST_DIRS: &[&str] = &["test", "tests", "__tests__", "e2e"];
+const TEST_DIRS: &[&str] = &["test", "tests", "__tests__", "__mocks__", "e2e", "cypress"];
+/// `login.test.ts`, `login.cy.ts` (Cypress), `login.e2e.ts`, `app.e2e-spec.ts` (Nest).
+const TEST_NAMES: &[&str] = &[".test.", ".spec.", ".cy.", ".e2e.", ".e2e-spec."];
 
 /// Whether discovery skips the folder named `name` under `parent`, in the repository `top`,
 /// because of that name. The obligation registry asks here too, so the folders it calls skipped
@@ -150,8 +152,7 @@ fn classify(rel: &str) -> Option<FileKind> {
     if name.contains(".config.") || name.starts_with('.') {
         return None;
     }
-    let is_test = name.contains(".test.")
-        || name.contains(".spec.")
+    let is_test = TEST_NAMES.iter().any(|mark| name.contains(mark))
         || rel.split('/').any(|part| TEST_DIRS.contains(&part));
     if SOURCE_EXTS.contains(&ext) {
         Some(if is_test {
@@ -287,6 +288,16 @@ mod tests {
         assert_eq!(classify("src/a.ts"), Some(FileKind::Source));
         assert_eq!(classify("src/a.test.ts"), Some(FileKind::Test));
         assert_eq!(classify("test/_utils.ts"), Some(FileKind::Test));
+        for test in [
+            "src/__mocks__/api.ts",
+            "src/login.cy.ts",
+            "playwright/login.e2e.ts",
+            "src/app.e2e-spec.ts",
+            "cypress/support/commands.ts",
+        ] {
+            assert_eq!(classify(test), Some(FileKind::Test), "{test}");
+        }
+        assert_eq!(classify("src/cy.ts"), Some(FileKind::Source));
         assert_eq!(classify("src/App.vue"), Some(FileKind::Ui));
         assert_eq!(classify("src/types.d.ts"), None);
         assert_eq!(classify("vite.config.ts"), None);
