@@ -972,7 +972,7 @@ fit = "good"
 note = "Lombok's generated code becomes derives"
 
 [[java]]
-prefixes = ["com.squareup.okhttp3", "org.apache.httpcomponents"]
+prefixes = ["okhttp3", "com.squareup.okhttp3", "org.apache.httpcomponents"]
 crates = "reqwest"
 fit = "good"
 
@@ -1325,7 +1325,7 @@ crates = "tracing"
 fit = "good"
 
 [[kotlin]]
-prefixes = ["io.ktor", "com.squareup.okhttp3"]
+prefixes = ["io.ktor", "okhttp3", "com.squareup.okhttp3"]
 crates = "axum, reqwest"
 fit = "partial"
 

@@ -279,6 +279,20 @@ mod tests {
     }
 
     #[test]
+    fn okhttp_is_known_by_its_import_and_its_coordinates() {
+        for lang in ["java", "kotlin"] {
+            assert_eq!(
+                longest_prefix(lang, "okhttp3.OkHttpClient"),
+                Some("okhttp3"),
+                "{lang}"
+            );
+            let row = |name| find(lang, name).map(|m| m.row);
+            assert!(row("okhttp3").is_some(), "{lang}");
+            assert_eq!(row("okhttp3"), row("com.squareup.okhttp3"), "{lang}");
+        }
+    }
+
+    #[test]
     fn the_first_match_wins() {
         assert_eq!(find("ts", "json5").map(|m| m.crates), Some("json5"));
         assert_eq!(
