@@ -292,20 +292,25 @@ fn folders_up(node: Node, source: &str) -> Option<usize> {
     folders_up(path, source)?.checked_add(levels)
 }
 
+fn has_interpolation(node: Node) -> bool {
+    node.kind() == "encapsed_string"
+        && named_children(node)
+            .into_iter()
+            .any(|c| !matches!(c.kind(), "string_content" | "escape_sequence"))
+}
+
 /// The path a `require`/`include` names: `'x.php'`, `__DIR__ . '/x.php'` or
 /// `dirname(__FILE__) . '/x.php'`.
 fn include_target(arg: Node, source: &str) -> Option<String> {
     let literal = |n: Node| -> Option<String> {
-        matches!(n.kind(), "string" | "encapsed_string")
-            .then(|| {
-                let raw = text(n, source);
-                raw.strip_prefix('\'')
-                    .and_then(|s| s.strip_suffix('\''))
-                    .or_else(|| raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')))
-                    .unwrap_or(raw)
-                    .to_string()
-            })
-            .filter(|s| !s.contains('$'))
+        (matches!(n.kind(), "string" | "encapsed_string") && !has_interpolation(n)).then(|| {
+            let raw = text(n, source);
+            raw.strip_prefix('\'')
+                .and_then(|s| s.strip_suffix('\''))
+                .or_else(|| raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')))
+                .unwrap_or(raw)
+                .to_string()
+        })
     };
     if let Some(s) = literal(arg) {
         return Some(if s.starts_with('/') || s.starts_with('.') {
@@ -431,9 +436,7 @@ pub fn scan(source: &str) -> FileFacts {
                 {
                     let pattern = preg_pattern(node, source);
                     match pattern.filter(|p| matches!(p.kind(), "string" | "encapsed_string")) {
-                        Some(p)
-                            if p.kind() == "encapsed_string" && text(p, source).contains('$') =>
-                        {
+                        Some(p) if has_interpolation(p) => {
                             add(&mut facts, Risk::DynamicRegex, node)
                         }
                         Some(p) => {
@@ -3337,5 +3340,43 @@ function one_line() { return 1; }\n";
         let types: Vec<_> = ex[0].params.iter().map(|p| p.ts_type.as_str()).collect();
         assert_eq!(types, ["int", "string"]);
         assert_eq!(ex[0].returns, "string");
+    }
+
+    #[test]
+    fn dollar_literals_in_regexes_and_includes_are_not_treated_as_interpolation() {
+        for src in [
+            r#"<?php preg_match("/^[a-z]+$/", $s);"#,
+            r#"<?php preg_match("/^foo\$/", $s);"#,
+        ] {
+            let facts = scan(src);
+            assert!(!facts.risks.contains_key(&Risk::DynamicRegex), "{src}");
+            assert!(!facts.risks.contains_key(&Risk::RegexSyntax), "{src}");
+        }
+
+        let atomic = scan(r#"<?php preg_match("/^(?>a+)$/", $s);"#);
+        assert!(atomic.risks.contains_key(&Risk::RegexSyntax));
+        assert!(!atomic.risks.contains_key(&Risk::DynamicRegex));
+
+        for src in [
+            r#"<?php preg_match("/^$pat$/", $s);"#,
+            r#"<?php preg_match("/^{$pat}$/", $s);"#,
+        ] {
+            let facts = scan(src);
+            assert!(facts.risks.contains_key(&Risk::DynamicRegex), "{src}");
+        }
+
+        for (src, expected) in [
+            ("<?php require 'price$1.php';", "./price$1.php"),
+            (r#"<?php require "cost$.php";"#, "./cost$.php"),
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.imports.len(), 1, "{src}");
+            assert_eq!(facts.imports[0].specifier, expected, "{src}");
+            assert!(!facts.risks.contains_key(&Risk::DynamicCode), "{src}");
+        }
+
+        let dynamic = scan(r#"<?php require "$dir.php";"#);
+        assert!(dynamic.imports.is_empty());
+        assert!(dynamic.risks.contains_key(&Risk::DynamicCode));
     }
 }
