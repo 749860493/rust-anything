@@ -183,31 +183,32 @@ fn has_inline_group(rest: &str) -> bool {
     static RUNTIME: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let runtime = RUNTIME.get_or_init(|| {
         regex::Regex::new(
-            r"(?:^|[,\s(])(?:groups?:|:groups?\s*=>)\s*(?::|\[[^\]]*:|%i\[[^\]]*\b)(?:production|default)\b",
+            r"(?:^|[,\s(])(?:groups?:|:groups?\s*=>)\s*(?::|\[[^\]]*:|%[iw]\[\s*(?:[^\s\]]+\s+)*)(?:production|default)(?:$|[\s,\]);])",
         )
         .expect("valid regex")
     });
     let mut code = String::with_capacity(rest.len());
-    let mut chars = rest.chars().peekable();
-    let mut quote: Option<char> = None;
-    while let Some(ch) = chars.next() {
-        match quote {
-            Some(q) => {
-                if ch == '\\' {
-                    let _ = chars.next();
-                } else if ch == q {
-                    quote = None;
-                    code.push(' ');
+    let mut chars = rest.char_indices();
+    while let Some((start, ch)) = chars.next() {
+        match ch {
+            '\'' | '"' => {
+                code.push(' ');
+                while let Some((end, c)) = chars.next() {
+                    if c == '\\' {
+                        chars.next();
+                    } else if c == ch {
+                        let value = &rest[start + 1..end];
+                        if matches!(value, "production" | "default") {
+                            code.push(':');
+                            code.push_str(value);
+                        }
+                        break;
+                    }
                 }
+                code.push(' ');
             }
-            None => match ch {
-                '\'' | '"' => {
-                    quote = Some(ch);
-                    code.push(' ');
-                }
-                '#' => break,
-                _ => code.push(ch),
-            },
+            '#' | ';' => break,
+            _ => code.push(ch),
         }
     }
     pattern.is_match(&code) && !runtime.is_match(&code)
@@ -244,7 +245,7 @@ fn brace_events(line: &str) -> Vec<(usize, char)> {
 /// The gem names called with `gem` in a fragment of a line (inside a one-line block):
 /// only calls in executable tokens count, so the contents of comments and of unrelated
 /// strings are skipped, while a real call's own string argument is read.
-fn inline_gems(body: &str) -> Vec<String> {
+fn inline_gems(body: &str) -> Vec<(usize, String)> {
     let chars: Vec<(usize, char)> = body.char_indices().collect();
     let word = |c: char| c.is_alphanumeric() || c == '_';
     let mut out = Vec::new();
@@ -299,7 +300,7 @@ fn inline_gems(body: &str) -> Vec<String> {
                     }
                 }
                 if !name.is_empty() {
-                    out.push(name);
+                    out.push((pos, name));
                 }
                 i = j;
                 continue;
@@ -375,9 +376,10 @@ fn is_group_opener(before: &str, do_block: bool) -> bool {
 /// the group context of that stretch. `inline_gems` skips comments and unrelated strings,
 /// so a decoy `gem` in a quoted string does not count.
 fn add_segment_gems(segment: &str, in_group: bool, deps: &mut Vec<String>, dev: &mut Vec<String>) {
-    let grouped = in_group || has_inline_group(segment);
-    for name in inline_gems(segment) {
-        if grouped {
+    let mut calls = inline_gems(segment).into_iter().peekable();
+    while let Some((start, name)) = calls.next() {
+        let end = calls.peek().map_or(segment.len(), |(next, _)| *next);
+        if in_group || has_inline_group(&segment[start..end]) {
             dev.push(name);
         } else {
             deps.push(name);
@@ -1880,6 +1882,21 @@ mod tests {
         );
         assert_eq!(f.len(), 1);
         assert!(f[0].name.contains("visible"));
+    }
+
+    #[test]
+    fn inline_groups_belong_to_their_own_gem_call() {
+        let (deps, dev) = gem_names(
+            r#"gem "rspec", group: :test; gem "pg", group: "production"
+gem("db", groups: ['staging', 'default']); gem "mock", group: :production?
+gem "server", groups: %w[test production]
+gem "tool", groups: %w[test production-like]
+gem "foo", require: "group: 'production'", group: :test
+gem "bar", group: :test, require: "production"
+"#,
+        );
+        assert_eq!(deps, ["pg", "db", "server"]);
+        assert_eq!(dev, ["rspec", "mock", "tool", "foo", "bar"]);
     }
 
     #[test]
