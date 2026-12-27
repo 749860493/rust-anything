@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `diff --sandbox` replays recorded cases with the same network and file write limits as `record --sandbox` on supported host drivers (#2930).
+
 ## 6.4.1 (2026-12-27)
 
 - **Security:** a `package.json` whose `"tsconfig"` field points back to its own folder, or two that point to each other, no longer crashes `analyze`, `bridge` and the other commands that read a project's path aliases. The field is followed once, as TypeScript does. Only 6.4.0 was affected. Reported by Antoine Gaubil (Konvu).

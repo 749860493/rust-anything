@@ -5127,7 +5127,30 @@ impl Rng {
 }
 
 thread_local! {
+    static DIFF_SANDBOX: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
     static DEADLINE: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Apply the recording limits to the host diff driver for this replay only.
+/// A build or a separate batch check is outside this driver.
+pub fn with_diff_sandbox<T>(manifest: &Manifest, replay: impl FnOnce() -> Result<T>) -> Result<T> {
+    use crate::lang::Lang;
+    if manifest.kind != Kind::CAbi
+        && !matches!(
+            manifest.language,
+            Lang::Python | Lang::Ts | Lang::Go | Lang::Ruby | Lang::Php | Lang::Java
+        )
+    {
+        bail!("diff --sandbox does not support this language yet");
+    }
+    struct Restore(Option<PathBuf>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            DIFF_SANDBOX.replace(self.0.take());
+        }
+    }
+    let _restore = Restore(DIFF_SANDBOX.replace(Some(manifest.root.clone())));
+    replay()
 }
 
 pub(crate) struct Deadline(Option<std::time::Instant>);
@@ -5960,9 +5983,22 @@ fn watched_run(
     input: Option<Vec<u8>>,
     cases: impl FnOnce() -> String,
 ) -> Result<crate::process::Output> {
-    let _scratch = scratch_cwd(cmd)?;
+    let scratch = scratch_cwd(cmd)?;
     let progress = work.join("diff-progress");
     cmd.env("RUST_ANYTHING_PROGRESS", &progress);
+    let mut isolated;
+    let cmd = if let Some(read_only) = DIFF_SANDBOX.with_borrow(Clone::clone) {
+        isolated = crate::process::Sandbox {
+            read_only: &read_only,
+            scratch: scratch.as_ref().map_or(work, |s| s.0.as_path()),
+            writable: &[work],
+            loopback: false,
+        }
+        .wrap(cmd, true)?;
+        &mut isolated
+    } else {
+        cmd
+    };
     let timeout = case_timeout();
     let output = match crate::process::output_watched(cmd, input, &progress, timeout)? {
         crate::process::Watched::Done(output) => output,

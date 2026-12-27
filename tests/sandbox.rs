@@ -359,3 +359,58 @@ fn linux_memory_limit_is_enforced() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn diff_can_replay_a_python_port_with_the_recording_sandbox() {
+    if !common::have("python3") || !sandbox_runs() {
+        return;
+    }
+    let root = project(
+        "diff",
+        &[
+            (
+                "pyproject.toml",
+                "[project]\nname = \"probe\"\nversion = \"0.1.0\"\n",
+            ),
+            ("probe.py", TOUCH_PY),
+        ],
+    );
+    let dir = root.join("port");
+    ok(cli(&[
+        "bridge".as_ref(),
+        root.as_os_str(),
+        "probe.py".as_ref(),
+        "--out".as_ref(),
+        dir.as_os_str(),
+    ]));
+    let inputs = root.join("inputs.jsonl");
+    std::fs::write(&inputs, "{\"fn\":\"touch\",\"args\":[7]}\n").unwrap();
+    ok(cli(&[
+        "record".as_ref(),
+        dir.as_os_str(),
+        "--count".as_ref(),
+        "0".as_ref(),
+        "--inputs".as_ref(),
+        inputs.as_os_str(),
+        "--sandbox".as_ref(),
+    ]));
+    let lib = rust_anything::bridge::Manifest::load(&dir)
+        .unwrap()
+        .lib_name();
+    let package = dir.join("python").join(lib);
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(package.join("__init__.py"), TOUCH_PY).unwrap();
+    common::mark_built(&dir);
+    let marker = package.join("marker.txt");
+    let plain = cli(&["diff".as_ref(), dir.as_os_str()]);
+    ok(plain);
+    assert!(marker.is_file());
+    std::fs::remove_file(&marker).unwrap();
+    ok(cli(&[
+        "diff".as_ref(),
+        dir.as_os_str(),
+        "--sandbox".as_ref(),
+    ]));
+    assert!(!marker.exists());
+    let _ = std::fs::remove_dir_all(root);
+}
