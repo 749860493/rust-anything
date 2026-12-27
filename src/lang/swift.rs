@@ -103,7 +103,8 @@ fn decode_swift_string(after: &str) -> Option<String> {
     let (mut decoded, mut rest) = (String::new(), body);
     while let Some(ch) = rest.chars().next() {
         if ch == '"' && rest[1..].starts_with(hash_slice) {
-            return (!rest[1 + hashes..].starts_with('#')).then_some(decoded);
+            let tail = rest[1 + hashes..].trim_start();
+            return (tail.is_empty() || tail.starts_with([',', ')'])).then_some(decoded);
         }
         if matches!(ch, '\n' | '\r') {
             return None;
@@ -112,6 +113,9 @@ fn decode_swift_string(after: &str) -> Option<String> {
             let after_esc = &rest[1 + hashes..];
             if let Some(hex) = after_esc.strip_prefix("u{") {
                 let (digits, suffix) = hex.split_once('}')?;
+                if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return None;
+                }
                 let code = (1..=8)
                     .contains(&digits.len())
                     .then(|| u32::from_str_radix(digits, 16).ok())
@@ -150,9 +154,7 @@ fn package_name(call: &str) -> Option<String> {
             let Some(after) = call[idx + key.len()..].trim_start().strip_prefix(':') else {
                 continue;
             };
-            if let Some(decoded) = decode_swift_string(after.trim_start()) {
-                return Some(decoded);
-            }
+            return decode_swift_string(after.trim_start());
         }
         None
     };
@@ -2322,6 +2324,16 @@ let package = Package(
         assert_eq!(fns[0].name, "add");
         assert!(exports("Package.swift", src).is_empty());
         assert!(exports("sub/Package.swift", src).is_empty());
+    }
+
+    #[test]
+    fn reject_computed_names_and_signed_scalars() {
+        assert_eq!(
+            package_name(r#"(name: "Foo" + suffix, url: "https://example.test/bar.git")"#)
+                .as_deref(),
+            Some("bar")
+        );
+        assert_eq!(decode_swift_string(r#""\u{+41}""#), None);
     }
 
     #[test]
