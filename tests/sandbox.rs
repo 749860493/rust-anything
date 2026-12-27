@@ -406,11 +406,21 @@ fn diff_can_replay_a_python_port_with_the_recording_sandbox() {
     ok(plain);
     assert!(marker.is_file());
     std::fs::remove_file(&marker).unwrap();
+    let saved = |name: &str| -> serde_json::Value {
+        let text = std::fs::read_to_string(dir.join(".rust-anything").join(name)).unwrap();
+        serde_json::from_str(&text).unwrap()
+    };
+    let default_id = saved("last-diff.json")["replay_id"].clone();
+    assert!(default_id.is_string());
     ok(cli(&[
         "diff".as_ref(),
         dir.as_os_str(),
         "--sandbox".as_ref(),
     ]));
     assert!(!marker.exists());
+    let sandboxed = saved("last-diff.json");
+    assert!(sandboxed["replay_id"].is_null());
+    assert_eq!(sandboxed["uses_default_receipt"], true);
+    assert_eq!(saved("last-default-diff.json")["replay_id"], default_id);
     let _ = std::fs::remove_dir_all(root);
 }

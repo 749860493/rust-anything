@@ -3423,8 +3423,11 @@ pub fn diff_full(opts: &DiffOptions) -> Result<DiffOutcome> {
 pub(crate) fn diff_reviewed(opts: &DiffOptions, entries: &[Value]) -> Result<DiffOutcome> {
     let _lock = crate::fuzz::RecordingLock::take_recovered(&std::path::absolute(opts.crate_dir)?)?;
     let port = crate::state::port_version(opts.crate_dir);
-    let custom =
-        !opts.node_args.is_empty() || opts.ignore_key_order || opts.float_tolerance.is_some();
+    // A sandboxed replay can pass where a plain one fails, so it never stands in for the default verdict.
+    let custom = !opts.node_args.is_empty()
+        || opts.ignore_key_order
+        || opts.float_tolerance.is_some()
+        || DIFF_SANDBOX.with_borrow(Option::is_some);
     let replay_id = if opts.module.is_none() && !custom {
         crate::state::replay_id(opts.crate_dir)
     } else {
