@@ -275,7 +275,12 @@ pub fn discover(root: &Path) -> Result<Workspace> {
                 dir,
                 deps,
                 dev_deps,
-                namespaces: Vec::new(),
+                // `$(Company).Shop` is only known to MSBuild.
+                namespaces: elements(text, "RootNamespace")
+                    .pop()
+                    .filter(|namespace| !namespace.is_empty() && !namespace.contains('$'))
+                    .into_iter()
+                    .collect(),
             });
         } else if name.ends_with(".cs") {
             files.push(rel);
@@ -302,6 +307,7 @@ pub fn discover(root: &Path) -> Result<Workspace> {
     packages.dedup_by(|a, b| {
         let same = a.dir == b.dir;
         if same {
+            b.namespaces.append(&mut a.namespaces);
             for dep in a.deps.drain(..) {
                 if !b.deps.contains(&dep) {
                     b.deps.push(dep);
@@ -1142,8 +1148,25 @@ pub fn resolve(spec: &str, ws: &Workspace, folders: &FolderIndex) -> super::Reso
     if first == "System" || (first == "Microsoft" && in_runtime) {
         return super::Resolution::Stdlib;
     }
-    for p in &ws.packages {
-        for dir in [namespace_dir(spec, &p.name), spec.replace('.', "/")] {
+    let holds_spec = |root: &&String| {
+        spec.strip_prefix(root.as_str())
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    };
+    let mut packages: Vec<_> = ws
+        .packages
+        .iter()
+        .map(|p| {
+            let names = std::iter::once(&p.name).chain(&p.namespaces);
+            let mut roots: Vec<_> = names.filter(holds_spec).collect();
+            roots.sort_by_key(|root| std::cmp::Reverse(root.len()));
+            (p, roots)
+        })
+        .collect();
+    // `Acme.Shop` says more than `Acme`
+    packages.sort_by_key(|(_, roots)| std::cmp::Reverse(roots.first().map_or(0, |r| r.len())));
+    for (p, roots) in packages {
+        let dirs = roots.iter().map(|root| namespace_dir(spec, root));
+        for dir in dirs.chain([spec.replace('.', "/")]) {
             if dir.is_empty() {
                 continue;
             }
@@ -1152,7 +1175,8 @@ pub fn resolve(spec: &str, ws: &Workspace, folders: &FolderIndex) -> super::Reso
             }
         }
     }
-    if ws.packages.iter().any(|p| spec == p.name) {
+    let is_root = |p: &Package| spec == p.name || p.namespaces.iter().any(|n| n == spec);
+    if ws.packages.iter().any(is_root) {
         return super::Resolution::Stdlib;
     }
     let external = crate::crates::longest_prefix("csharp", spec)
@@ -4143,6 +4167,65 @@ mod tests {
             </ItemGroup></Project>"#;
         assert!(is_test_project(test_proj));
         assert!(package_references(test_proj).is_empty());
+    }
+
+    #[test]
+    fn a_using_resolves_through_the_root_namespace() {
+        let root = std::env::temp_dir().join(format!("ra-cs-root-ns-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src/Core/Text")).unwrap();
+        std::fs::write(
+            root.join("src/Core/Core.csproj"),
+            "<Project><PropertyGroup><RootNamespace>Old</RootNamespace><RootNamespace>Acme.Shop</RootNamespace></PropertyGroup></Project>",
+        )
+        .unwrap();
+        std::fs::write(root.join("src/Core/Text/Slug.cs"), "class Slug {}").unwrap();
+        let ws = discover(&root).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+
+        let index = HashMap::from([("src/Core/Text/Slug.cs", 0)]);
+        let folders = FolderIndex::new(&index);
+        let resolved = |spec| resolve(spec, &ws, &folders);
+        assert!(matches!(
+            resolved("Acme.Shop.Text"),
+            crate::lang::Resolution::File(0)
+        ));
+        assert!(matches!(
+            resolved("Acme.Shop"),
+            crate::lang::Resolution::Stdlib
+        ));
+        assert!(matches!(
+            resolved("Acme.Shopping.Text"),
+            crate::lang::Resolution::External(_)
+        ));
+    }
+
+    #[test]
+    fn the_project_with_the_longest_matching_root_wins() {
+        let project = |name: &str, dir: &str, root: &str| Package {
+            name: name.into(),
+            dir: dir.into(),
+            src_root: dir.into(),
+            deps: Vec::new(),
+            dev_deps: Vec::new(),
+            namespaces: vec![root.into()],
+        };
+        let ws = Workspace {
+            packages: vec![
+                project("Core", "src/Core", "Acme"),
+                project("Web", "src/Web", "Acme.Shop"),
+            ],
+            files: Vec::new(),
+        };
+        let index = HashMap::from([
+            ("src/Core/Shop/Text/Other.cs", 0),
+            ("src/Web/Text/Slug.cs", 1),
+        ]);
+        let folders = FolderIndex::new(&index);
+        assert!(matches!(
+            resolve("Acme.Shop.Text", &ws, &folders),
+            crate::lang::Resolution::File(1)
+        ));
     }
 
     #[test]
