@@ -94,6 +94,49 @@ pub fn package_dependencies(manifest: &str) -> Vec<String> {
     out
 }
 
+fn decode_swift_string(after: &str) -> Option<String> {
+    let hashes = after.len() - after.trim_start_matches('#').len();
+    let body = after[hashes..]
+        .strip_prefix('"')
+        .filter(|b| !b.starts_with("\"\""))?;
+    let hash_slice = &after[..hashes];
+    let (mut decoded, mut rest) = (String::new(), body);
+    while let Some(ch) = rest.chars().next() {
+        if ch == '"' && rest[1..].starts_with(hash_slice) {
+            return (!rest[1 + hashes..].starts_with('#')).then_some(decoded);
+        }
+        if matches!(ch, '\n' | '\r') {
+            return None;
+        }
+        if ch == '\\' && rest[1..].starts_with(hash_slice) {
+            let after_esc = &rest[1 + hashes..];
+            if let Some(hex) = after_esc.strip_prefix("u{") {
+                let (digits, suffix) = hex.split_once('}')?;
+                let code = (1..=8)
+                    .contains(&digits.len())
+                    .then(|| u32::from_str_radix(digits, 16).ok())
+                    .flatten()?;
+                decoded.push(char::from_u32(code)?);
+                rest = suffix;
+            } else {
+                decoded.push(match *after_esc.as_bytes().first()? {
+                    b @ (b'\\' | b'"' | b'\'') => char::from(b),
+                    b'0' => '\0',
+                    b't' => '\t',
+                    b'n' => '\n',
+                    b'r' => '\r',
+                    _ => return None,
+                });
+                rest = &after_esc[1..];
+            }
+        } else {
+            decoded.push(ch);
+            rest = &rest[ch.len_utf8()..];
+        }
+    }
+    None
+}
+
 fn package_name(call: &str) -> Option<String> {
     let quoted = |key: &str| -> Option<String> {
         for (idx, _) in call.match_indices(key) {
@@ -107,40 +150,9 @@ fn package_name(call: &str) -> Option<String> {
             let Some(after) = call[idx + key.len()..].trim_start().strip_prefix(':') else {
                 continue;
             };
-            let after = after.trim_start();
-            let hashes = after.len() - after.trim_start_matches('#').len();
-            let Some(body) = after[hashes..].strip_prefix('"') else {
-                continue;
-            };
-            let end = format!("\"{}", &after[..hashes]);
-            let Some((value, tail)) = body.split_once(&end) else {
-                continue;
-            };
-            if tail.starts_with('#') {
-                return None;
+            if let Some(decoded) = decode_swift_string(after.trim_start()) {
+                return Some(decoded);
             }
-            let marker = format!("\\{}", &after[..hashes]);
-            let mut rest = value;
-            let mut decoded = String::new();
-            while let Some((prefix, tail)) = rest.split_once(&marker) {
-                decoded.push_str(prefix);
-                if let Some(hex) = tail.strip_prefix("u{") {
-                    let (digits, suffix) = hex.split_once('}')?;
-                    decoded.push(char::from_u32(u32::from_str_radix(digits, 16).ok()?)?);
-                    rest = suffix;
-                } else {
-                    decoded.push(match tail.as_bytes().first()? {
-                        b'\\' => '\\',
-                        b't' => '\t',
-                        b'n' => '\n',
-                        b'r' => '\r',
-                        _ => return None,
-                    });
-                    rest = &tail[1..];
-                }
-            }
-            decoded.push_str(rest);
-            return Some(decoded);
         }
         None
     };
@@ -2310,5 +2322,22 @@ let package = Package(
         assert_eq!(fns[0].name, "add");
         assert!(exports("Package.swift", src).is_empty());
         assert!(exports("sub/Package.swift", src).is_empty());
+    }
+
+    #[test]
+    fn package_dependencies_decode_escaped_quotes_and_reject_multiline() {
+        let manifest = concat!(
+            r####"let package = Package(dependencies: [
+            .package(name: "Quote\"Pkg", url: "https://example.test/a.git", from: "1.0.0"),
+            .package(name: "Slash\\", url: "https://example.test/b.git", from: "1.0.0"),
+            .package(name: #"Raw"Esc\#"End"#, url: "https://example.test/c.git", from: "1.0.0"),
+            .package(name: "Single\'Quote\u{21}", url: "https://example.test/d.git", from: "1.0.0"),
+            .package(name: #"ExtraHash"##),"####,
+            "\n.package(name: \"\"\"\nMulti\n\"\"\"),.package(name: #\"\"\"\nExt\n\"\"\"#)])"
+        );
+        assert_eq!(
+            package_dependencies(manifest),
+            ["Quote\"Pkg", "Slash\\", "Raw\"Esc\"End", "Single'Quote!"]
+        );
     }
 }
