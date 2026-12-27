@@ -392,27 +392,92 @@ fn command_name(node: Node, source: &str) -> Option<String> {
     (name.kind() == "command_name").then(|| text(name, source).to_ascii_lowercase())
 }
 
-/// The arguments of a command that are not `-Parameter` names, in order.
+fn takes_param_value(param: &str) -> bool {
+    const VALUE_PARAMS: &str = "-alias -argumentlist -assembly -cimnamespace -cimresourceuri \
+        -cimsession -cmdlet -custompipename -edition -function \
+        -maximumversion -minimumversion -moduleinfo -prefix -pssession -requiredversion \
+        -scope -variable -erroraction -ea -errorvariable -ev -informationaction -infa \
+        -informationvariable -iv -outbuffer -ob -outvariable -ov -pipelinevariable -pv \
+        -progressaction -proga -warningaction -wa -warningvariable -wv";
+    let name = param.to_ascii_lowercase();
+    // Only infer an abbreviated value parameter when it cannot be a switch.
+    const SWITCHES: &str = "-force -global -asCustomObject -disableNameChecking -passThru -noClobber -useWindowsPowerShell -skipEditionCheck -verbose -debug";
+    let takes = VALUE_PARAMS.split_ascii_whitespace();
+    takes.clone().any(|p| p == name)
+        || (name.len() > 2
+            && takes.clone().any(|p| p.starts_with(&name))
+            && !SWITCHES
+                .split_ascii_whitespace()
+                .any(|p| p.to_ascii_lowercase().starts_with(&name)))
+}
+
+/// The arguments of a command that are not `-Parameter` names (or their values), in order.
 fn command_words<'s>(node: Node, source: &'s str) -> Vec<&'s str> {
     let Some(elements) = node.child_by_field_name("command_elements") else {
         return Vec::new();
     };
     let mut words = Vec::new();
     let mut named = false;
+    let mut skip_value = false;
+    let mut prev_skipped_end = None;
     for child in named_children(elements) {
         match child.kind() {
-            "command_parameter" => named = text(child, source).eq_ignore_ascii_case("-Name"),
-            "command_argument_sep" | "redirection" => {}
-            "generic_token" | "string_literal" | "array_literal_expression" => {
-                if named {
-                    words.clear();
-                }
-                words.push(text(child, source).trim().trim_matches(['\'', '"']));
-                if named {
-                    break;
+            "command_parameter" => {
+                prev_skipped_end = None;
+                let raw = text(child, source);
+                let (pname, colon_val) = match raw.split_once(':') {
+                    Some((name, val)) => (name, Some(val)),
+                    None => (raw, None),
+                };
+                if pname.eq_ignore_ascii_case("-Name")
+                    || pname.eq_ignore_ascii_case("-FullyQualifiedName")
+                {
+                    if let Some(val) = colon_val.filter(|v| !v.is_empty()) {
+                        words.clear();
+                        words.push(val.trim().trim_matches(['\'', '"']));
+                        break;
+                    }
+                    named = true;
+                    skip_value = false;
+                } else {
+                    named = false;
+                    skip_value = colon_val.is_some_and(str::is_empty)
+                        || (colon_val.is_none() && takes_param_value(pname));
                 }
             }
-            _ => {}
+            "command_argument_sep" => {
+                if text(child, source).trim() == ":" && !named {
+                    skip_value = true;
+                }
+            }
+            "redirection" => {}
+            kind => {
+                let raw = text(child, source).trim();
+                let comma_cont = prev_skipped_end.is_some_and(|prev_end| {
+                    source
+                        .get(prev_end..child.start_byte())
+                        .is_some_and(|gap| gap.contains(','))
+                        || raw.starts_with(',')
+                });
+                if skip_value || comma_cont {
+                    skip_value = raw.ends_with(',');
+                    prev_skipped_end = Some(child.end_byte());
+                    continue;
+                }
+                prev_skipped_end = None;
+                if matches!(
+                    kind,
+                    "generic_token" | "string_literal" | "array_literal_expression"
+                ) {
+                    if named {
+                        words.clear();
+                    }
+                    words.push(raw.trim_matches(['\'', '"']));
+                    if named {
+                        break;
+                    }
+                }
+            }
         }
     }
     words
@@ -2281,7 +2346,6 @@ A "quote" and # inside.
                 && wildcard("Get-[a-c]", "Get-b")
         );
     }
-
     #[test]
     fn scope_qualifiers_are_not_part_of_the_exported_command_name() {
         let source = "function ScRiPt:Get-Script { 1 }\n\
@@ -2320,5 +2384,42 @@ A "quote" and # inside.
             .unwrap();
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!((unit.exports, unit.bridgeable), (4, 4), "{unit:?}");
+    }
+
+    #[test]
+    fn import_module_skips_value_taking_parameter_arguments() {
+        for (src, expected) in [
+            (
+                "Import-Module -FullyQualifiedName 'Microsoft.PowerShell.Utility'",
+                "Microsoft.PowerShell.Utility",
+            ),
+            ("Import-Module -Func Foo Pester", "Pester"),
+            ("Import-Module -RequiredVersion 5.0.0 Pester", "Pester"),
+            (
+                "Import-Module -ErrorAction Stop ./Helpers.psm1",
+                "./Helpers.psm1",
+            ),
+            (
+                "Import-Module -Scope Local -MinimumVersion 2.0 MyModule",
+                "MyModule",
+            ),
+            ("Import-Module -Function Foo, Bar MyModule", "MyModule"),
+            ("Import-Module -Function Foo,Bar MyModule", "MyModule"),
+            ("Import-Module -Function 'Foo', 'Bar' MyModule", "MyModule"),
+            ("Import-Module -Name:Pester", "Pester"),
+            ("Import-Module -Force:$false Pester", "Pester"),
+            (
+                "Import-Module -Force -Global -DisableNameChecking MyModule",
+                "MyModule",
+            ),
+            (
+                "Import-Module -RequiredVersion:5.0.0 -ErrorAction:Stop Pester",
+                "Pester",
+            ),
+        ] {
+            let imports = scan(src).imports;
+            assert_eq!(imports.len(), 1, "expected 1 import for `{src}`");
+            assert_eq!(imports[0].specifier, expected, "for `{src}`");
+        }
     }
 }
