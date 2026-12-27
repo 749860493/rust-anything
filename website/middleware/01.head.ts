@@ -167,7 +167,6 @@ function structuredData(path: string, title: string, description: string, html: 
           url: SITE_ORIGIN,
           downloadUrl: 'https://crates.io/crates/rust-anything',
           softwareHelp: `${SITE_ORIGIN}/docs/introduction/quick-start`,
-          codeRepository: REPO_URL,
           license: 'https://opensource.org/licenses/MIT',
           offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
           author: AUTHOR,
