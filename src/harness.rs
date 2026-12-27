@@ -3423,8 +3423,11 @@ pub fn diff_full(opts: &DiffOptions) -> Result<DiffOutcome> {
 pub(crate) fn diff_reviewed(opts: &DiffOptions, entries: &[Value]) -> Result<DiffOutcome> {
     let _lock = crate::fuzz::RecordingLock::take_recovered(&std::path::absolute(opts.crate_dir)?)?;
     let port = crate::state::port_version(opts.crate_dir);
-    let custom =
-        !opts.node_args.is_empty() || opts.ignore_key_order || opts.float_tolerance.is_some();
+    // A sandboxed replay can pass where a plain one fails, so it never stands in for the default verdict.
+    let custom = !opts.node_args.is_empty()
+        || opts.ignore_key_order
+        || opts.float_tolerance.is_some()
+        || diff_sandboxed();
     let replay_id = if opts.module.is_none() && !custom {
         crate::state::replay_id(opts.crate_dir)
     } else {
@@ -3718,6 +3721,8 @@ pub(crate) fn settle_replay(
     if let Some((cases, android)) = history
         && opts.module.is_none()
         && outcome.total > 0
+        // Sandboxed counts would overwrite the plain ones for the same port.
+        && !diff_sandboxed()
     {
         let profile =
             crate::recording::comparison_profile(opts, manifest.as_ref(), entries, cases, android);
@@ -5127,7 +5132,34 @@ impl Rng {
 }
 
 thread_local! {
+    static DIFF_SANDBOX: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
     static DEADLINE: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+fn diff_sandboxed() -> bool {
+    DIFF_SANDBOX.with_borrow(Option::is_some)
+}
+
+/// Apply the recording limits to the host diff driver for this replay only.
+/// A build or a separate batch check is outside this driver.
+pub fn with_diff_sandbox<T>(manifest: &Manifest, replay: impl FnOnce() -> Result<T>) -> Result<T> {
+    use crate::lang::Lang;
+    if manifest.kind != Kind::CAbi
+        && !matches!(
+            manifest.language,
+            Lang::Python | Lang::Ts | Lang::Go | Lang::Ruby | Lang::Php | Lang::Java
+        )
+    {
+        bail!("diff --sandbox does not support this language yet");
+    }
+    struct Restore(Option<PathBuf>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            DIFF_SANDBOX.replace(self.0.take());
+        }
+    }
+    let _restore = Restore(DIFF_SANDBOX.replace(Some(manifest.root.clone())));
+    replay()
 }
 
 pub(crate) struct Deadline(Option<std::time::Instant>);
@@ -5960,9 +5992,22 @@ fn watched_run(
     input: Option<Vec<u8>>,
     cases: impl FnOnce() -> String,
 ) -> Result<crate::process::Output> {
-    let _scratch = scratch_cwd(cmd)?;
+    let scratch = scratch_cwd(cmd)?;
     let progress = work.join("diff-progress");
     cmd.env("RUST_ANYTHING_PROGRESS", &progress);
+    let mut isolated;
+    let cmd = if let Some(read_only) = DIFF_SANDBOX.with_borrow(Clone::clone) {
+        isolated = crate::process::Sandbox {
+            read_only: &read_only,
+            scratch: scratch.as_ref().map_or(work, |s| s.0.as_path()),
+            writable: &[work],
+            loopback: false,
+        }
+        .wrap(cmd, true)?;
+        &mut isolated
+    } else {
+        cmd
+    };
     let timeout = case_timeout();
     let output = match crate::process::output_watched(cmd, input, &progress, timeout)? {
         crate::process::Watched::Done(output) => output,
