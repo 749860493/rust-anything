@@ -412,6 +412,8 @@ fn diff_can_replay_a_python_port_with_the_recording_sandbox() {
     };
     let default_id = saved("last-diff.json")["replay_id"].clone();
     assert!(default_id.is_string());
+    let history = dir.join(".rust-anything/diff-history.jsonl");
+    std::fs::remove_file(&history).unwrap();
     ok(cli(&[
         "diff".as_ref(),
         dir.as_os_str(),
@@ -422,5 +424,6 @@ fn diff_can_replay_a_python_port_with_the_recording_sandbox() {
     assert!(sandboxed["replay_id"].is_null());
     assert_eq!(sandboxed["uses_default_receipt"], true);
     assert_eq!(saved("last-default-diff.json")["replay_id"], default_id);
+    assert!(!history.exists());
     let _ = std::fs::remove_dir_all(root);
 }

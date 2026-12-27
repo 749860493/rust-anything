@@ -3427,7 +3427,7 @@ pub(crate) fn diff_reviewed(opts: &DiffOptions, entries: &[Value]) -> Result<Dif
     let custom = !opts.node_args.is_empty()
         || opts.ignore_key_order
         || opts.float_tolerance.is_some()
-        || DIFF_SANDBOX.with_borrow(Option::is_some);
+        || diff_sandboxed();
     let replay_id = if opts.module.is_none() && !custom {
         crate::state::replay_id(opts.crate_dir)
     } else {
@@ -3721,6 +3721,8 @@ pub(crate) fn settle_replay(
     if let Some((cases, android)) = history
         && opts.module.is_none()
         && outcome.total > 0
+        // Sandboxed counts would overwrite the plain ones for the same port.
+        && !diff_sandboxed()
     {
         let profile =
             crate::recording::comparison_profile(opts, manifest.as_ref(), entries, cases, android);
@@ -5132,6 +5134,10 @@ impl Rng {
 thread_local! {
     static DIFF_SANDBOX: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
     static DEADLINE: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+fn diff_sandboxed() -> bool {
+    DIFF_SANDBOX.with_borrow(Option::is_some)
 }
 
 /// Apply the recording limits to the host diff driver for this replay only.
