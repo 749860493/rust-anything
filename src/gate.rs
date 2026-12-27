@@ -8659,6 +8659,16 @@ mod tests {
                     .replace('\\', "/")
             })
             .collect();
+        let original_relative: Vec<String> = super::original_files(&krate, &manifest)
+            .iter()
+            .map(|file| {
+                let file = file.canonical().unwrap_or_else(|_| file.clone());
+                file.strip_prefix(&real_repo)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
         let check = super::size_check(&krate, &manifest, &mut Vec::new()).unwrap();
         std::fs::remove_dir_all(repo).unwrap();
 
@@ -8672,6 +8682,7 @@ mod tests {
                 "testdata/orderref/adapter.go",
             ]
         );
+        assert_eq!(original_relative, relative);
         assert!(
             check.detail.contains(
                 "for 15 lines of Go in 5 files (the unit and same-module packages it imports)"
