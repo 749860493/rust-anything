@@ -1999,6 +1999,7 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
     let mut form_parts: Vec<FormPart> = Vec::new();
     let mut json = false;
     let mut url: Option<String> = None;
+    let mut cookies: Vec<String> = Vec::new();
     let mut i = 0;
     let repo_canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
     let read_file_bytes = |name: &str| -> Option<Vec<u8>> {
@@ -2064,7 +2065,14 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
                 headers.insert("User-Agent".to_string(), next()?);
             }
             "-b" | "--cookie" => {
-                headers.insert("Cookie".to_string(), next()?);
+                // Without a `=` the value names a cookie file, which is not a header to record.
+                // An empty one only turns cookies on.
+                let cookie = next()?;
+                if !cookie.is_empty() && !cookie.contains('=') {
+                    return None;
+                }
+
+                cookies.push(cookie);
             }
             "-e" | "--referer" => {
                 headers.insert("Referer".to_string(), next()?);
@@ -2135,6 +2143,13 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
     {
         return None;
     }
+    cookies.retain(|cookie| !cookie.is_empty());
+    // curl drops the `-b` values when the example has its own Cookie header.
+    let own_cookie = headers.keys().any(|k| k.eq_ignore_ascii_case("cookie"));
+    if !cookies.is_empty() && !own_cookie {
+        headers.insert("Cookie".to_string(), cookies.join(";"));
+    }
+
     let (body, body_base64) = if !form_parts.is_empty() {
         let (boundary, raw) = build_multipart(&form_parts);
         if let Some(existing_key) = headers
@@ -4201,6 +4216,27 @@ binary = true
         );
         assert_eq!(reqs[0].body.as_deref(), Some("{\"name\":\"ada\"}"));
         assert_eq!(reqs[0].headers["Content-Type"], "application/json");
+    }
+
+    #[test]
+    fn curl_cookies_are_joined_and_a_cookie_file_is_skipped() {
+        let here = Path::new(".");
+        let request =
+            |args: &str| parse_curl(&format!("curl {args} http://localhost/x"), here, here);
+        assert_eq!(
+            request("-b sid=1 --cookie 'theme=dark; lang=en'")
+                .unwrap()
+                .headers["Cookie"],
+            "sid=1;theme=dark; lang=en"
+        );
+        assert_eq!(request("-b sid=1").unwrap().headers["Cookie"], "sid=1");
+        assert!(request("-b cookies.txt").is_none());
+        assert!(request("-b ''").unwrap().headers.is_empty());
+        for args in ["-H 'cookie: a=1' -b b=2", "-b b=2 -H 'cookie: a=1'"] {
+            let sent = request(args).unwrap().headers;
+            assert_eq!(sent["cookie"], "a=1");
+            assert!(!sent.contains_key("Cookie"), "{args}");
+        }
     }
 
     #[test]
