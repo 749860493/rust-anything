@@ -579,6 +579,17 @@ pub(crate) fn is_jdk(spec: &str) -> bool {
     }
 }
 
+/// The name of a library the crate table does not know: the first two segments of its package.
+/// A class is not part of it, or `dagger.Module` and `dagger.Provides` would be two libraries.
+pub(super) fn library_name(spec: &str) -> String {
+    let is_package = |s: &&str| *s != "*" && !s.starts_with(char::is_uppercase);
+    let package: Vec<&str> = spec.split('.').take(2).take_while(is_package).collect();
+    match package.is_empty() {
+        true => spec.to_string(),
+        false => package.join("."),
+    }
+}
+
 pub fn resolve(
     spec: &str,
     index: &HashMap<&str, usize>,
@@ -615,7 +626,7 @@ pub fn resolve(
     // `lang/kotlin.rs` already resolves this way.
     let external = crate::crates::longest_prefix("java", spec)
         .map(str::to_string)
-        .unwrap_or_else(|| spec.split('.').take(2).collect::<Vec<_>>().join("."));
+        .unwrap_or_else(|| library_name(spec));
     super::Resolution::External(external)
 }
 
@@ -3576,6 +3587,19 @@ public class T {
             "{fns:?}"
         );
         assert_eq!(fns[1].blocker, None, "{fns:?}");
+    }
+
+    #[test]
+    fn classes_of_one_library_share_its_name() {
+        for (spec, name) in [
+            ("dagger.Module", "dagger"),
+            ("dagger.*", "dagger"),
+            ("dagger.assisted.Assisted", "dagger.assisted"),
+            ("com.acme.Client", "com.acme"),
+            ("Standalone", "Standalone"),
+        ] {
+            assert_eq!(library_name(spec), name, "{spec}");
+        }
     }
 
     #[test]
