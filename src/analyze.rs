@@ -1331,6 +1331,24 @@ fn build(
         {
             return Target::File(file);
         }
+        // SvelteKit sets `$lib` to `src/lib` in a tsconfig it generates, and makes `$app` and
+        // `$env` itself.
+        let kit = |p: &&crate::ts::discover::Package| {
+            p.deps
+                .iter()
+                .chain(&p.dev_deps)
+                .any(|dep| dep == "@sveltejs/kit")
+        };
+        if spec.starts_with('$')
+            && let Some(own) = importer.filter(kit)
+        {
+            return spec
+                .strip_prefix("$lib")
+                .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+                .map(|rest| discover::join(&own.dir, &format!("src/lib{rest}")))
+                .and_then(|base| resolve_base(&base, &file_index))
+                .map_or(Target::Unresolved, Target::File);
+        }
         if spec.starts_with('#')
             || spec.starts_with('~')
             || spec.starts_with("@/")
@@ -3022,6 +3040,52 @@ mod tests {
             .unwrap();
         assert_eq!(unit.external_deps, ["zod"]);
         assert_eq!(unit.internal_deps.len(), 1);
+    }
+
+    #[test]
+    fn a_sveltekit_lib_import_is_a_file_of_the_project() {
+        let root = std::env::temp_dir().join(format!("ra-sveltekit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (path, text) in [
+            (
+                "web/package.json",
+                r#"{"name":"web","devDependencies":{"@sveltejs/kit":"2"}}"#,
+            ),
+            ("web/src/lib/index.ts", "export const a = 1;\n"),
+            (
+                "web/src/lib/price.ts",
+                "export const total = (a: number) => a;\n",
+            ),
+            (
+                "web/src/routes/api/+server.ts",
+                "import { total } from '$lib/price';\nimport { a } from '$lib';\nimport { env } from '$env/dynamic/private';\nexport const GET = () => total(a);\n",
+            ),
+            (
+                "tool/package.json",
+                r#"{"name":"tool","dependencies":{"svelte":"5"}}"#,
+            ),
+            (
+                "tool/index.ts",
+                "import { b } from '$lib/price';\nexport const c = b;\n",
+            ),
+        ] {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let report = analyze_lang(&root, Lang::Ts).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        let unit = |file: &str| {
+            report
+                .units
+                .iter()
+                .find(|u| u.files.iter().any(|f| f == file))
+                .unwrap()
+        };
+        let server = unit("web/src/routes/api/+server.ts");
+        assert!(server.external_deps.is_empty(), "{server:?}");
+        assert!(!server.internal_deps.is_empty(), "{server:?}");
+        assert_eq!(unit("tool/index.ts").external_deps, ["$lib"]);
     }
 
     #[test]
