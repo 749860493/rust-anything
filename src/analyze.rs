@@ -1314,6 +1314,12 @@ fn build(
         {
             return Target::File(file);
         }
+        // `baseUrl: "src"` lets `utils/date` name `src/utils/date.ts`.
+        if let Some(base) = &aliases.base_url
+            && let Some(file) = resolve_base(&discover::join(base, spec), &file_index)
+        {
+            return Target::File(file);
+        }
         if spec.starts_with('#')
             || spec.starts_with('~')
             || spec.starts_with("@/")
@@ -2929,6 +2935,42 @@ mod tests {
             each.starts_with("No export can cross the C ABI bridge"),
             "{each}"
         );
+    }
+
+    #[test]
+    fn an_import_below_the_base_url_is_not_a_package() {
+        let root = std::env::temp_dir().join(format!("ra-base-url-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src/utils")).unwrap();
+        for (path, text) in [
+            (
+                "package.json",
+                r#"{"name":"demo","dependencies":{"zod":"3"}}"#,
+            ),
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions":{"baseUrl":"./src"}}"#,
+            ),
+            (
+                "src/index.ts",
+                "import { day } from 'utils/date';\nimport { z } from 'zod';\nexport const today = () => day(z);\n",
+            ),
+            (
+                "src/utils/date.ts",
+                "export const day = (a: number) => a;\n",
+            ),
+        ] {
+            std::fs::write(root.join(path), text).unwrap();
+        }
+        let report = analyze_lang(&root, Lang::Ts).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        let unit = report
+            .units
+            .iter()
+            .find(|u| u.files.iter().any(|f| f == "src/index.ts"))
+            .unwrap();
+        assert_eq!(unit.external_deps, ["zod"]);
+        assert_eq!(unit.internal_deps.len(), 1);
     }
 
     #[test]

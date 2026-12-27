@@ -6300,7 +6300,10 @@ pub(crate) fn unit_aliases(manifest: &Manifest) -> crate::ts::tsconfig::PathAlia
             }
         }
     }
-    crate::ts::tsconfig::PathAliases { entries }
+    crate::ts::tsconfig::PathAliases {
+        entries,
+        base_url: None,
+    }
 }
 
 /// [`unit_aliases`] as JSON for the resolve hook: `[[pattern, [absolute targets]]]`.
