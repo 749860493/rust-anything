@@ -192,8 +192,23 @@ fn package_name(call: &str) -> Option<String> {
         })
 }
 
+/// `Tests` of a Swift package, or `ShopTests` and `ShopUITests` of an Xcode project. `ABTests`
+/// is a feature, not a test target.
+fn is_test_dir(dir: &str) -> bool {
+    dir.strip_suffix("Tests").is_some_and(|target| {
+        target.is_empty()
+            || target.ends_with("UI")
+            || target.ends_with(|c: char| c.is_lowercase() || c.is_ascii_digit())
+    })
+}
+
 fn is_test(rel: &str, name: &str) -> bool {
+    // `Sources` holds the code of a package, whatever the folders around it are called.
+    let is_test_target = |(dir, _): (&str, &str)| {
+        !dir.split('/').any(|part| part == "Sources") && dir.split('/').any(is_test_dir)
+    };
     rel.split('/').any(|c| c == "Tests")
+        || rel.rsplit_once('/').is_some_and(is_test_target)
         || name.ends_with("Tests.swift")
         || name.ends_with("Test.swift")
 }
@@ -1666,6 +1681,26 @@ func generic(_ value: Pair<Int>) -> Int { 0 }
             .as_deref(),
             Some("Option<u64>")
         );
+    }
+
+    #[test]
+    fn helpers_in_an_xcode_test_folder_are_tests() {
+        for path in [
+            "Tests/ShopTests/Fakes.swift",
+            "ShopTests/Fakes.swift",
+            "ShopUITests/Launch.swift",
+            "App/CartTests.swift",
+        ] {
+            assert!(is_test(path, path.rsplit('/').next().unwrap()), "{path}");
+        }
+        for path in [
+            "Shop/ABTests/Variant.swift",
+            "Shop/Latest.swift",
+            "Sources/Shop/SplitTests/Variant.swift",
+            "SplitTests/Sources/Core/Core.swift",
+        ] {
+            assert!(!is_test(path, path.rsplit('/').next().unwrap()), "{path}");
+        }
     }
 
     #[test]
