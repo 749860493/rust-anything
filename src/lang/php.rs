@@ -256,7 +256,44 @@ fn preg_pattern<'t>(node: Node<'t>, source: &'t str) -> Option<Node<'t>> {
         .and_then(|(name, val)| name.is_none().then_some(*val).flatten())
 }
 
-/// The path a `require`/`include` names: `'x.php'` or `__DIR__ . '/x.php'`.
+/// How many folders above the file's own an expression names: 0 for `__DIR__` and
+/// `dirname(__FILE__)`, 1 for `dirname(__DIR__)` and `dirname(__FILE__, 2)`.
+fn folders_up(node: Node, source: &str) -> Option<usize> {
+    if text(node, source) == "__DIR__" {
+        return Some(0);
+    }
+    if node.kind() != "function_call_expression" {
+        return None;
+    }
+    let function = text(node.child_by_field_name("function")?, source);
+    if !function
+        .trim_start_matches('\\')
+        .eq_ignore_ascii_case("dirname")
+    {
+        return None;
+    }
+    let args = named_children(node.child_by_field_name("arguments")?);
+    let mut values = args
+        .into_iter()
+        .filter_map(|arg| argument_name_and_value(arg, source).1);
+    let path = values.next()?;
+    let levels = match values.next() {
+        Some(n) => text(n, source)
+            // `010` is octal in PHP: leave it computed.
+            .parse::<usize>()
+            .ok()
+            .filter(|_| !text(n, source).starts_with('0'))?,
+        None => 1,
+    };
+    if text(path, source) == "__FILE__" {
+        return Some(levels - 1);
+    }
+
+    folders_up(path, source)?.checked_add(levels)
+}
+
+/// The path a `require`/`include` names: `'x.php'`, `__DIR__ . '/x.php'` or
+/// `dirname(__FILE__) . '/x.php'`.
 fn include_target(arg: Node, source: &str) -> Option<String> {
     let literal = |n: Node| -> Option<String> {
         matches!(n.kind(), "string" | "encapsed_string")
@@ -277,11 +314,15 @@ fn include_target(arg: Node, source: &str) -> Option<String> {
             format!("./{s}")
         });
     }
-    if arg.kind() == "binary_expression" {
+    if arg.kind() == "binary_expression" && operator(arg, source) == "." {
         let left = arg.child_by_field_name("left")?;
         let right = arg.child_by_field_name("right")?;
-        if text(left, source) == "__DIR__" {
-            return literal(right).map(|s| format!(".{s}"));
+        // Deeper than any real tree: leave it computed instead of building the path.
+        if let Some(up) = folders_up(left, source).filter(|up| *up < 64) {
+            // `dirname(__DIR__) . '.php'` names a file next to that folder, not one in it.
+            return literal(right)
+                .filter(|s| s.starts_with('/') || text(left, source) == "__DIR__")
+                .map(|s| format!(".{}{s}", "/..".repeat(up)));
         }
     }
     None
@@ -3081,6 +3122,48 @@ $dyn = preg_match(pattern: "/$re/", subject: $s);
         assert_eq!(php_to_ts("List<int>"), "int[]");
         assert_eq!(php_to_ts("Iterable<String>"), "string[]");
         assert_eq!(php_to_ts("Non-Empty-Array<Int>"), "int[]");
+    }
+
+    #[test]
+    fn an_include_from_dirname_names_its_file() {
+        let facts = scan(
+            r#"<?php
+require_once dirname(__FILE__) . '/a.php';
+require_once dirname(__DIR__) . '/b.php';
+require_once \dirname(__FILE__, 3) . "/c.php";
+require_once dirname(dirname(__FILE__)) . '/d.php';
+"#,
+        );
+        let specs: Vec<&str> = facts.imports.iter().map(|i| i.specifier.as_str()).collect();
+        assert_eq!(
+            specs,
+            ["./a.php", "./../b.php", "./../../c.php", "./../d.php"]
+        );
+        assert!(!facts.risks.contains_key(&Risk::DynamicCode));
+
+        let ws = Workspace {
+            files: vec![],
+            packages: vec![],
+        };
+        let index = HashMap::from([("src/a.php", 0), ("b.php", 1)]);
+        for (spec, file) in [(specs[0], 0), (specs[1], 1)] {
+            assert!(matches!(
+                resolve("src/main.php", spec, &index, &ws),
+                crate::lang::Resolution::File(i) if i == file
+            ));
+        }
+
+        let computed = scan(
+            r#"<?php
+require dirname($file) . '/a.php';
+require dirname(__DIR__, $n) . '/a.php';
+require dirname(__FILE__, 010) . '/a.php';
+require dirname(__DIR__) . '.php';
+require dirname(__FILE__) > '/a.php';
+"#,
+        );
+        assert!(computed.imports.is_empty());
+        assert_eq!(computed.risks[&Risk::DynamicCode].len(), 5);
     }
 
     #[test]
