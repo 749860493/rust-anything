@@ -335,9 +335,7 @@ pub fn resolve(
     let spec = spec.trim().trim_end_matches(';').trim_end();
     let spec = spec.split(" as ").next().unwrap_or(spec).trim();
     let wildcard = spec.ends_with(".*");
-    let first = spec.split('.').next().unwrap_or("");
-    if matches!(first, "kotlin" | "java" | "javax" | "jdk" | "sun") || spec.starts_with("com.sun.")
-    {
+    if spec.split('.').next() == Some("kotlin") || super::java::is_jdk(spec) {
         return super::Resolution::Stdlib;
     }
     let path = spec.trim_end_matches(".*").replace('.', "/");
