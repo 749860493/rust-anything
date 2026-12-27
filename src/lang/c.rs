@@ -2698,6 +2698,32 @@ mod tests {
     }
 
     #[test]
+    fn later_standard_headers_are_not_libraries() {
+        let index = HashMap::new();
+        for header in [
+            "<stdatomic.h>",
+            "<threads.h>",
+            "<stdalign.h>",
+            "<stdnoreturn.h>",
+            "<stdbit.h>",
+            "<stdckdint.h>",
+        ] {
+            assert!(
+                matches!(
+                    resolve("src/a.c", header, &index),
+                    crate::lang::Resolution::Stdlib
+                ),
+                "{header}"
+            );
+        }
+        assert_eq!(lookup("<complex.h>").unwrap().crates, "num-complex");
+        assert!(matches!(
+            resolve("src/a.c", "<uv.h>", &index),
+            crate::lang::Resolution::External(_)
+        ));
+    }
+
+    #[test]
     fn an_array_pointer_and_a_string_with_a_length_stay_in_c() {
         // One-cell outs for an array read out of bounds, and a random length over a literal reads
         // past it: both recorded as garbage and `SIGSEGV`, so the functions are kept.
