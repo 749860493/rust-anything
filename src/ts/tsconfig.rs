@@ -8,6 +8,8 @@ use serde_json::Value;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PathAliases {
     pub entries: Vec<(String, Vec<String>)>,
+    /// `baseUrl` as a root-relative folder: `utils/date` may name a file below it.
+    pub base_url: Option<String>,
 }
 
 impl PathAliases {
@@ -87,10 +89,14 @@ impl Config {
     }
 
     fn into_aliases(self, root: &Path) -> PathAliases {
+        let base_url = self.base_url;
         let Some(Paths { dir, mut entries }) = self.paths else {
-            return PathAliases::default();
+            return PathAliases {
+                entries: Vec::new(),
+                base_url,
+            };
         };
-        let base = self.base_url.unwrap_or(dir);
+        let base = base_url.clone().unwrap_or(dir);
         for (_, targets) in &mut entries {
             targets.retain_mut(|target| {
                 let Some(path) = project_target(root, &base, target) else {
@@ -100,7 +106,7 @@ impl Config {
                 true
             });
         }
-        PathAliases { entries }
+        PathAliases { entries, base_url }
     }
 }
 
@@ -652,6 +658,7 @@ mod tests {
                 ),
                 ("@lib/special".into(), vec!["src/special.ts".into()]),
             ],
+            base_url: None,
         };
         assert_eq!(aliases.candidates("~/util/strings"), ["src/util/strings"]);
         assert_eq!(
