@@ -8554,6 +8554,8 @@ mod tests {
 
     #[test]
     fn go_size_follows_the_adapter_to_same_module_packages_outside_its_root() {
+        use crate::walk::Canonical;
+
         let repo = crate::app::temp_dir("gate-size-go-adapter").unwrap();
         let adapter = repo.join("testdata/orderref");
         let helper = repo.join("testdata/helper");
