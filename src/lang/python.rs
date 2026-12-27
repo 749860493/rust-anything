@@ -297,6 +297,90 @@ fn setup_cfg_requirements(text: &str) -> Vec<String> {
     values.iter().filter_map(|v| requirement_name(v)).collect()
 }
 
+/// The commands `console_scripts` and `gui_scripts` install, as (name, target, manifest), from
+/// `entry_points` in setup.py and `[options.entry_points]` in setup.cfg.
+pub(crate) fn setup_scripts(root: &Path) -> Vec<(String, String, &'static str)> {
+    let read = |file: &str| {
+        let raw = std::fs::read_to_string(root.join(file)).unwrap_or_default();
+        super::without_bom(&raw).to_string()
+    };
+    let mut out = Vec::new();
+    for (lines, file) in [
+        (setup_py_scripts(&read("setup.py")), "setup.py"),
+        (setup_cfg_scripts(&read("setup.cfg")), "setup.cfg"),
+    ] {
+        for line in lines {
+            if let Some((name, target)) = line.split_once('=') {
+                // `demo = demo.cli:main [extra]` also names the extras it needs.
+                let target = target.split('[').next().unwrap_or(target);
+                out.push((name.trim().to_string(), target.trim().to_string(), file));
+            }
+        }
+    }
+    out
+}
+
+const SCRIPT_GROUPS: [&str; 2] = ["console_scripts", "gui_scripts"];
+
+/// The `name = module:function` strings of `entry_points={"console_scripts": [...]}`.
+fn setup_py_scripts(source: &str) -> Vec<String> {
+    let Some(tree) = syntax::parse(&language(), source) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    syntax::walk(tree.root_node(), |node| {
+        let field = |name| node.child_by_field_name(name);
+        let (Some(key), Some(value)) = (field("key"), field("value")) else {
+            return;
+        };
+        let in_entry_points = node
+            .parent()
+            .and_then(|dict| dict.parent())
+            .filter(|arg| arg.kind() == "keyword_argument")
+            .and_then(|arg| arg.child_by_field_name("name"))
+            .is_some_and(|name| text(name, source) == "entry_points");
+        let is_script = plain_string_literal(key, source)
+            .is_some_and(|group| SCRIPT_GROUPS.contains(&group.as_str()));
+        if !in_entry_points || !is_script {
+            return;
+        }
+        let items = match value.kind() {
+            "list" | "tuple" => named_children(value),
+            _ => vec![value],
+        };
+        out.extend(
+            items
+                .into_iter()
+                .filter_map(|i| plain_string_literal(i, source)),
+        );
+    });
+    out
+}
+
+/// The indented `name = module:function` lines of `[options.entry_points]`.
+fn setup_cfg_scripts(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let (mut in_section, mut in_group) = (false, false);
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with(['#', ';']) {
+            continue;
+        }
+        if line.starts_with(char::is_whitespace) {
+            if in_section && in_group {
+                out.push(trimmed.to_string());
+            }
+            continue;
+        }
+        if trimmed.starts_with('[') {
+            in_section = trimmed == "[options.entry_points]";
+        }
+        let key = trimmed.split('=').next().unwrap_or(trimmed).trim();
+        in_group = SCRIPT_GROUPS.contains(&key);
+    }
+    out
+}
+
 /// The files of `install_requires = file: a.txt, b.txt`, which setuptools reads the requirements
 /// from.
 fn setup_cfg_requirement_files(text: &str) -> Vec<String> {
