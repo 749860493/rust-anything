@@ -758,13 +758,20 @@ fn struct_fields(spec: Node, source: &str) -> Option<Fields> {
             return None;
         }
         let ty = field.child_by_field_name("type")?;
-        if !matches!(
-            ty.kind(),
-            "primitive_type" | "sized_type_specifier" | "type_identifier"
-        ) {
-            return None;
-        }
-        let ty = base_type(field, source);
+        // A C field declared `enum Color color` occupies an `int`, as an `enum Color`
+        // parameter does in `resolve_type`. Only a reference to an enum declared elsewhere:
+        // an enum defined in the field introduces a type the generated struct would drop.
+        let ty = match ty.kind() {
+            "enum_specifier"
+                if ty.child_by_field_name("body").is_none() && !text(ty, source).contains(':') =>
+            {
+                "int".to_string()
+            }
+            "primitive_type" | "sized_type_specifier" | "type_identifier" => {
+                base_type(field, source)
+            }
+            _ => return None,
+        };
         let mut cursor = field.walk();
         let names: Vec<Node> = field
             .children_by_field_name("declarator", &mut cursor)
@@ -1005,7 +1012,7 @@ fn pragma_pack_ranges(source: &str) -> Vec<(usize, usize)> {
         .split_inclusive('\n')
         .zip(ends.into_iter().chain([source.len()]))
     {
-        let Some(directive) = line.trim_start().strip_prefix('#') else {
+        let Some(directive) = super::without_bom(line).trim_start().strip_prefix('#') else {
             offset = end;
             continue;
         };
@@ -2691,6 +2698,32 @@ mod tests {
     }
 
     #[test]
+    fn later_standard_headers_are_not_libraries() {
+        let index = HashMap::new();
+        for header in [
+            "<stdatomic.h>",
+            "<threads.h>",
+            "<stdalign.h>",
+            "<stdnoreturn.h>",
+            "<stdbit.h>",
+            "<stdckdint.h>",
+        ] {
+            assert!(
+                matches!(
+                    resolve("src/a.c", header, &index),
+                    crate::lang::Resolution::Stdlib
+                ),
+                "{header}"
+            );
+        }
+        assert_eq!(lookup("<complex.h>").unwrap().crates, "num-complex");
+        assert!(matches!(
+            resolve("src/a.c", "<uv.h>", &index),
+            crate::lang::Resolution::External(_)
+        ));
+    }
+
+    #[test]
     fn an_array_pointer_and_a_string_with_a_length_stay_in_c() {
         // One-cell outs for an array read out of bounds, and a random length over a literal reads
         // past it: both recorded as garbage and `SIGSEGV`, so the functions are kept.
@@ -2846,6 +2879,37 @@ mod tests {
                 .as_deref()
                 .unwrap()
                 .contains("pointer to a pointer")
+        );
+    }
+
+    #[test]
+    fn a_struct_field_naming_an_enum_is_a_scalar_field() {
+        let header = "enum Color { RED, GREEN };\n\
+            struct pixel { enum Color color; int x; };\n\
+            struct inline_color { enum { A, B } tag; int y; };\n";
+        let dir = std::env::temp_dir().join(format!("ra-enum-field-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("t.h"), header).unwrap();
+        use_typedefs(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let found = exports(
+            "s.c",
+            "struct pixel echo(struct pixel p) { return p; }\n\
+             int tag(struct inline_color p) { return p.y; }\n",
+        );
+        assert_eq!(
+            found[0].params[0].ts_type,
+            "struct:struct pixel:int color,int x"
+        );
+        assert_eq!(found[0].returns, "struct:struct pixel:int color,int x");
+        assert_eq!(found[0].blocker, None, "{:?}", found[0].blocker);
+        assert!(
+            found[1]
+                .blocker
+                .as_deref()
+                .is_some_and(|why| why.contains("not all of its fields")),
+            "{:?}",
+            found[1].blocker
         );
     }
 
@@ -3312,5 +3376,21 @@ __attribute__((noinline)) int quoted(int x) { return x + ("visibility(\"hidden\"
             .map(|f| f.name)
             .collect();
         assert_eq!(kept, ["one", "two", "three", "four", "five", "six"]);
+    }
+
+    #[test]
+    fn pragma_pack_ranges_handles_utf8_bom_on_first_line() {
+        let source = "\u{feff}#pragma pack(push, 1)\nstruct S { char a; int b; };\n#pragma pack(pop)\nstruct T { int x; };\n";
+        let ranges = pragma_pack_ranges(source);
+        let s_pos = source.find("struct S").unwrap();
+        let t_pos = source.find("struct T").unwrap();
+        assert!(
+            ranges.iter().any(|&(a, b)| a <= s_pos && s_pos < b),
+            "expected struct S at {s_pos} to be inside packed range, got {ranges:?}"
+        );
+        assert!(
+            !ranges.iter().any(|&(a, b)| a <= t_pos && t_pos < b),
+            "expected struct T at {t_pos} to be outside packed range, got {ranges:?}"
+        );
     }
 }

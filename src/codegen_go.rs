@@ -423,12 +423,105 @@ func rustAnythingJSONEmpty(v reflect.Value) bool {
 	return false
 }
 
-// rustAnythingDecode decodes JSON into target; floats may be {"$num": "NaN" | "Infinity" | ...}.
+// Report whether a value can contain a string (for decoding `{"$bytes": [...]}` markers).
+func rustAnythingStringType(t reflect.Type) bool {
+	seen := map[reflect.Type]bool{}
+	var contains func(reflect.Type) bool
+	contains = func(t reflect.Type) bool {
+		if seen[t] {
+			return false
+		}
+		seen[t] = true
+		switch t.Kind() {
+		case reflect.String, reflect.Interface:
+			return true
+		case reflect.Pointer, reflect.Slice, reflect.Array:
+			return contains(t.Elem())
+		case reflect.Map:
+			return t.Key().Kind() == reflect.String && contains(t.Elem())
+		case reflect.Struct:
+			for i := 0; i < t.NumField(); i++ {
+				field := t.Field(i)
+				if field.IsExported() && field.Tag.Get("json") != "-" && contains(field.Type) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return contains(t)
+}
+
+func rustAnythingMayHaveBytesMarker(trimmed json.RawMessage) bool {
+	s := string(trimmed)
+	return strings.Contains(s, "$bytes") || strings.Contains(s, `\u`)
+}
+
+func rustAnythingDecodeBytesMarker(trimmed json.RawMessage) (string, error) {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &obj); err != nil {
+		return "", err
+	}
+	rawList, ok := obj["$bytes"]
+	if len(obj) != 1 || !ok {
+		return "", errors.New("not a $bytes string marker")
+	}
+	trimmedList := rustAnythingTrimJSON(rawList)
+	if len(trimmedList) == 0 || trimmedList[0] != '[' {
+		return "", errors.New("$bytes marker value must be an array")
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(trimmedList, &items); err != nil {
+		return "", err
+	}
+	out := make([]byte, len(items))
+	for i, item := range items {
+		text := strings.TrimSpace(string(item))
+		if len(text) == 0 {
+			return "", errors.New("$bytes item must be an integer 0..255")
+		}
+		for j := 0; j < len(text); j++ {
+			if text[j] < '0' || text[j] > '9' {
+				return "", errors.New("$bytes item must be an integer 0..255")
+			}
+		}
+		var n int
+		if err := json.Unmarshal([]byte(text), &n); err != nil || n < 0 || n > 255 {
+			return "", errors.New("$bytes item out of range 0..255")
+		}
+		out[i] = byte(n)
+	}
+	return string(out), nil
+}
+
+// rustAnythingDecode decodes JSON into target; floats may be {"$num": "NaN" | "Infinity" | ...}
+// and Go strings holding invalid UTF-8 may be {"$bytes": [0..255, ...]}.
 func rustAnythingDecode(raw json.RawMessage, target any) error {
 	rv := reflect.ValueOf(target).Elem()
 	trimmed := rustAnythingTrimJSON(raw)
-	if len(trimmed) > 0 && rustAnythingFloatType(rv.Type()) {
+	if len(trimmed) > 0 && (rustAnythingFloatType(rv.Type()) || ((rv.Kind() == reflect.String && trimmed[0] == '{') || (rustAnythingMayHaveBytesMarker(trimmed) && rustAnythingStringType(rv.Type())))) {
 		switch rv.Kind() {
+		case reflect.String:
+			if trimmed[0] != '{' {
+				break
+			}
+			s, err := rustAnythingDecodeBytesMarker(trimmed)
+			if err != nil {
+				return err
+			}
+			rv.SetString(s)
+			return nil
+		case reflect.Pointer:
+			if string(trimmed) == "null" {
+				rv.Set(reflect.Zero(rv.Type()))
+				return nil
+			}
+			elem := reflect.New(rv.Type().Elem())
+			if err := rustAnythingDecode(raw, elem.Interface()); err != nil {
+				return err
+			}
+			rv.Set(elem)
+			return nil
 		case reflect.Float32, reflect.Float64:
 			if trimmed[0] != '{' {
 				break
@@ -633,20 +726,45 @@ func rustAnythingEncodeWithNilMaps(v any, emptyNilMaps bool) any {
 pub fn wrapper(m: &Manifest, api: &crate::codegen::PortApi) -> String {
     let lib = m.lib_name();
     let sources = unit_sources(m);
+    let defined_strings = crate::lang::go::defined_string_keys(&sources);
     let mut used_types = used_types(m);
     let functions: Vec<String> = m.exports.iter().map(|export| export.name.clone()).collect();
     used_types.extend(crate::lang::go::used_exported_aliases(&sources, &functions));
     let types = crate::lang::go::type_decls(&sources, &used_types);
-    let sentinels = crate::lang::go::sentinel_errors(&unit_sources(m));
+    let sentinels = crate::lang::go::sentinel_errors(&sources);
+    let typed_fns: Vec<&str> = api
+        .functions
+        .iter()
+        .filter(|f| typed(m, f).is_some())
+        .map(|f| f.js_name.as_str())
+        .collect();
+    let wired = wire_fns(m, api);
     let any_effects = api
         .functions
         .iter()
         .any(crate::codegen::PortFn::has_effects);
+    let need_bytes_encode = m.exports.iter().any(|f| {
+        if typed_fns.contains(&f.name.as_str()) || wired.iter().any(|(e, ..)| e.name == f.name) {
+            return false;
+        }
+        let Some(port) = api.functions.iter().find(|p| p.js_name == f.name) else {
+            return false;
+        };
+        f.params.iter().zip(port.visible()).any(|(p, (_, ty, _))| {
+            let go_ty = p.native_type.as_deref().unwrap_or("").trim();
+            port_takes_bytes_json(go_ty, ty, &defined_strings)
+        })
+    });
     let extra_imports = match (sentinels.is_empty(), any_effects) {
         (true, false) => "\t\"strings\"\n",
         (false, false) => "\t\"fmt\"\n\t\"strings\"\n",
         (true, true) => "\t\"os\"\n\t\"strings\"\n",
         (false, true) => "\t\"fmt\"\n\t\"os\"\n\t\"strings\"\n",
+    };
+    let utf8_import = if need_bytes_encode {
+        "\trustAnythingUtf8 \"unicode/utf8\"\n"
+    } else {
+        ""
     };
     let mut out = format!(
         "// Package {pkg} is the Rust port of `{unit}`, generated by rust-anything: the same API, each\n\
@@ -657,7 +775,7 @@ pub fn wrapper(m: &Manifest, api: &crate::codegen::PortApi) -> String {
          char *rust_anything_call(const char *name, const char *args);\n\
          void rust_anything_free(char *ptr);\n\
          void rust_anything_take(void *held, uint8_t *out);\n{typed_c}*/\nimport \"C\"\n\n\
-         import (\n\t\"encoding/binary\"\n\t\"encoding/json\"\n\t\"errors\"\n{extra_imports}\t\"math\"\n\t\"reflect\"\n\t\"runtime\"\n\t\"sync\"\n\trustAnythingUnicode \"unicode\"\n\t\"unsafe\"\n)\n\nvar _ = binary.LittleEndian\nvar _ = runtime.KeepAlive\nvar _ sync.RWMutex\n\n\
+         import (\n\t\"encoding/binary\"\n\t\"encoding/json\"\n\t\"errors\"\n{extra_imports}\t\"math\"\n\t\"reflect\"\n\t\"runtime\"\n\t\"sync\"\n\trustAnythingUnicode \"unicode\"\n{utf8_import}\t\"unsafe\"\n)\n\nvar _ = binary.LittleEndian\nvar _ = runtime.KeepAlive\nvar _ sync.RWMutex\n\n\
          var RustAnythingStdout interface{{ Write([]byte) (int, error) }}\n",
         pkg = package_name(m),
         unit = m.unit,
@@ -713,13 +831,9 @@ func rustAnythingMust(err error) {
 }
 "#,
     );
-    let typed_fns: Vec<&str> = api
-        .functions
-        .iter()
-        .filter(|f| typed(m, f).is_some())
-        .map(|f| f.js_name.as_str())
-        .collect();
-    let wired = wire_fns(m, api);
+    if need_bytes_encode {
+        out.push_str(BYTES_ENCODE_HELPERS_GO);
+    }
     if any_effects {
         out.push_str(EFFECTS_HELPERS_GO);
         out.push_str(COPY_BACK_GO);
@@ -750,7 +864,22 @@ func rustAnythingMust(err error) {
             1 => format!(" {}", all_results[0]),
             _ => format!(" ({})", all_results.join(", ")),
         };
-        let args: Vec<String> = (0..f.params.len()).map(wrapper_arg).collect();
+        let port_fn = api.functions.iter().find(|p| p.js_name == f.name);
+        let port_visible: Vec<&str> = port_fn
+            .map(|p| p.visible().into_iter().map(|(_, ty, _)| ty).collect())
+            .unwrap_or_default();
+        let args: Vec<String> = (0..f.params.len())
+            .map(|i| {
+                let arg = wrapper_arg(i);
+                let go_ty = f.params[i].native_type.as_deref().unwrap_or("").trim();
+                let port_ty = port_visible.get(i).copied().unwrap_or("");
+                if port_takes_bytes_json(go_ty, port_ty, &defined_strings) {
+                    format!("rustAnythingEncodeBytes({arg})")
+                } else {
+                    arg
+                }
+            })
+            .collect();
         let call_args = if args.is_empty() {
             String::new()
         } else {
@@ -896,6 +1025,79 @@ pub(crate) fn typed_type(go: &str) -> Option<Typed> {
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GoStringShape {
+    None,
+    Scalar,
+    Seq,
+}
+
+/// Whether a Go type is a string (including defined string types in the unit) or a slice/fixed
+/// array of strings, so byte-exact `Vec<u8>` conversion only activates for Go strings and never
+/// for byte arrays (`[N]byte`, `[]byte`) or integer slices.
+pub(crate) fn go_string_shape(go_ty: &str, defined_strings: &HashSet<String>) -> GoStringShape {
+    let is_str = |t: &str| t == "string" || defined_strings.contains(t);
+    let go_ty = go_ty.trim();
+    if is_str(go_ty) {
+        return GoStringShape::Scalar;
+    }
+    if let Some(item) = go_ty
+        .strip_prefix("[]")
+        .or_else(|| fixed_array(go_ty).map(|(_, item)| item))
+        && is_str(item.trim())
+    {
+        return GoStringShape::Seq;
+    }
+    GoStringShape::None
+}
+
+fn port_takes_bytes_json(go_ty: &str, port_ty: &str, defined_strings: &HashSet<String>) -> bool {
+    let base = port_ty
+        .trim()
+        .strip_prefix("&mut ")
+        .unwrap_or(port_ty.trim());
+    match go_string_shape(go_ty, defined_strings) {
+        GoStringShape::Scalar => matches!(base, "Vec<u8>" | "Option<Vec<u8>>"),
+        GoStringShape::Seq => matches!(base, "Vec<Vec<u8>>" | "Option<Vec<Vec<u8>>>"),
+        GoStringShape::None => false,
+    }
+}
+
+const BYTES_ENCODE_HELPERS_GO: &str = r#"
+// rustAnythingEncodeBytes passes a string, or a list of strings, that is not valid UTF-8 as
+// `{"$bytes": [...]}` to a port that takes its bytes (`Vec<u8>`).
+func rustAnythingEncodeBytes(v any) any {
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.String:
+		s := rv.String()
+		if rustAnythingUtf8.ValidString(s) {
+			return v
+		}
+		raw := make([]int, len(s))
+		for i := range raw {
+			raw[i] = int(s[i])
+		}
+		return map[string]any{"$bytes": raw}
+	case reflect.Slice, reflect.Array:
+		if rv.Kind() == reflect.Slice && rv.IsNil() {
+			return v
+		}
+		items := make([]any, rv.Len())
+		for i := range items {
+			items[i] = rustAnythingEncodeBytes(rv.Index(i).Interface())
+		}
+		return items
+	}
+	return v
+}
+"#;
+
+/// Whether `port_ty` matches a typed Go parameter or result (`Vec<u8>` opts into byte-exact Go strings).
+pub(crate) fn typed_port_matches(t: &Typed, port_ty: &str) -> bool {
+    t.port == port_ty || (t.c == "string" && port_ty == "Vec<u8>")
+}
+
 /// Whether a function crosses as a typed cgo call: typed parameters, and no result, one typed
 /// result, or one with a trailing `error`; the port kept the matching Rust types.
 fn typed<'m>(m: &'m Manifest, f: &crate::codegen::PortFn) -> Option<&'m ExportedFn> {
@@ -908,14 +1110,14 @@ fn typed<'m>(m: &'m Manifest, f: &crate::codegen::PortFn) -> Option<&'m Exported
         return None;
     }
     for (p, (_, port)) in e.params.iter().zip(&f.params) {
-        if typed_type(p.native_type.as_deref()?)?.port != port {
+        if !typed_port_matches(&typed_type(p.native_type.as_deref()?)?, port) {
             return None;
         }
     }
     let (results, _) = results(e);
     match results.as_slice() {
         [] => (f.ret == "()").then_some(e),
-        [r] => (typed_type(r)?.port == f.ret).then_some(e),
+        [r] => typed_port_matches(&typed_type(r)?, &f.ret).then_some(e),
         _ => None,
     }
 }
@@ -1195,7 +1397,8 @@ fn run<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     })
 }
 
-/// A Go string argument.
+/// A Go string argument. Invalid UTF-8 bytes become one U+FFFD each, matching Go's `range`
+/// and `utf8.DecodeRune`.
 ///
 /// # Safety
 ///
@@ -1207,7 +1410,22 @@ unsafe fn go_str(ptr: *const u8, len: usize) -> String {
         return String::new();
     }
     // SAFETY: the caller passes a Go string's bytes and its length (see above).
-    String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(ptr, len) }).into_owned()
+    wire::from_utf8_per_byte(unsafe { std::slice::from_raw_parts(ptr, len) })
+}
+
+/// A Go string argument as raw bytes, preserving arbitrary non-UTF-8 bytes.
+///
+/// # Safety
+///
+/// `ptr` points at `len` readable bytes, or `len` is 0.
+#[allow(dead_code)]
+// SAFETY: unsafe to call; callers uphold the contract above.
+unsafe fn go_bytes(ptr: *const u8, len: usize) -> Vec<u8> {
+    if len == 0 {
+        return Vec::new();
+    }
+    // SAFETY: the caller passes a Go string's bytes and its length (see above).
+    unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec()
 }
 
 /// Reports an error through `err`.
@@ -1249,6 +1467,8 @@ unsafe fn give(bytes: Vec<u8>, out: *mut u8, out_cap: usize, out_len: *mut usize
 /// # Safety
 ///
 /// `held` is what that call wrote, taken once; `out` has room for the bytes.
+#[cfg_attr(not(feature = "bridge-exports"), allow(dead_code))]
+#[cfg(feature = "bridge-exports")]
 // SAFETY: exported unmangled under a name only rust-anything defines.
 #[unsafe(no_mangle)]
 // SAFETY: callers uphold the contract under `# Safety`.
@@ -1265,14 +1485,19 @@ pub unsafe extern "C" fn rust_anything_take(held: *mut std::ffi::c_void, out: *m
         let mut params = Vec::new();
         let mut convert = String::new();
         let mut args = Vec::new();
-        for (index, p) in e.params.iter().enumerate() {
+        for (index, (p, (_, port_ty))) in e.params.iter().zip(&f.params).enumerate() {
             let name = format!("ra_arg{index}");
             let t = typed_type(p.native_type.as_deref().unwrap_or_default()).expect("typed");
             if t.c == "string" {
                 params.push(format!("{name}_ptr: *const u8, {name}_len: usize"));
+                let helper = if port_ty == "Vec<u8>" {
+                    "go_bytes"
+                } else {
+                    "go_str"
+                };
                 let _ = writeln!(
                     convert,
-                    "    // SAFETY: Go passes the string's bytes and length.\n    let {name} = unsafe {{ go_str({name}_ptr, {name}_len) }};"
+                    "    // SAFETY: Go passes the string's bytes and length.\n    let {name} = unsafe {{ {helper}({name}_ptr, {name}_len) }};"
                 );
             } else {
                 params.push(format!("{name}: {}", t.rust));
@@ -1300,16 +1525,25 @@ pub unsafe extern "C" fn rust_anything_take(held: *mut std::ffi::c_void, out: *m
             format!("run(|| Ok({call}))")
         };
         let ok = match rt.as_ref().map(|t| t.c) {
-            Some("string") => "{\n            \
-                // SAFETY: Go passes a buffer of `out_cap` bytes and valid `out_len` and `held`.\n            \
-                unsafe { give(value.into_bytes(), out, out_cap, out_len, held) }\n        }".to_string(),
+            Some("string") => {
+                let raw = if f.ret == "Vec<u8>" {
+                    "value"
+                } else {
+                    "value.into_bytes()"
+                };
+                format!(
+                    "{{\n            \
+                    // SAFETY: Go passes a buffer of `out_cap` bytes and valid `out_len` and `held`.\n            \
+                    unsafe {{ give({raw}, out, out_cap, out_len, held) }}\n        }}"
+                )
+            }
             Some(_) => "{\n            // SAFETY: Go passes a valid `out`.\n            unsafe { *out = value };\n            0\n        }".to_string(),
             None => "{\n            let () = value;\n            0\n        }".to_string(),
         };
         let _ = writeln!(
             out,
             "\n/// `{proto}`: a typed call.\n///\n/// # Safety\n///\n/// Called by the generated Go wrapper with valid pointers.\n\
-             // SAFETY: exported unmangled under a name only rust-anything defines.\n#[unsafe(no_mangle)]\n\
+             #[cfg_attr(not(feature = \"bridge-exports\"), allow(dead_code))]\n#[cfg(feature = \"bridge-exports\")]\n// SAFETY: exported unmangled under a name only rust-anything defines.\n#[unsafe(no_mangle)]\n\
              // SAFETY: callers uphold the contract under `# Safety`.\n\
              pub unsafe extern \"C\" fn rust_anything_t_{name}({params}) -> i32 {{\n{convert}    \
              match {run_call} {{\n        Ok(value) => {ok}\n        \
@@ -1704,7 +1938,13 @@ fn wire_rs_fn(
         .enumerate()
         .map(|(index, (_, ty))| (format!("ra_arg{index}"), ty.clone()))
         .collect();
-    let reads = crate::wire::rust_read_args(params, &bindings, &prefix, &mut statics)?;
+    let reads = crate::wire::rust_read_args_with_static_attributes(
+        params,
+        &bindings,
+        &prefix,
+        "#[cfg_attr(not(feature = \"bridge-exports\"), allow(dead_code))]\n",
+        &mut statics,
+    )?;
     let args: Vec<&str> = bindings.iter().map(|(n, _)| n.as_str()).collect();
     let call = format!("port::{}({})", f.rust_name, args.join(", "));
     let call = if f.fallible { format!("{call}?") } else { call };
@@ -1721,7 +1961,7 @@ fn wire_rs_fn(
             if w.contains(&schema) {
                 let _ = writeln!(
                     statics,
-                    "static {schema}: wire::Schema = {};",
+                    "#[cfg_attr(not(feature = \"bridge-exports\"), allow(dead_code))]\nstatic {schema}: wire::Schema = {};",
                     crate::wire::schema_expr(t)
                 );
             }
@@ -1739,7 +1979,7 @@ fn wire_rs_fn(
     };
     Some(format!(
         "\n{statics}\n/// `{proto}`: binary wire.\n///\n/// # Safety\n///\n/// Called by the generated Go wrapper with valid pointers.\n\
-         // SAFETY: exported unmangled under a name only rust-anything defines.\n#[unsafe(no_mangle)]\n\
+         #[cfg_attr(not(feature = \"bridge-exports\"), allow(dead_code))]\n#[cfg(feature = \"bridge-exports\")]\n// SAFETY: exported unmangled under a name only rust-anything defines.\n#[unsafe(no_mangle)]\n\
          // SAFETY: callers uphold the contract under `# Safety`.\n\
          pub unsafe extern \"C\" fn rust_anything_w_{name}(in_ptr: *const u8, in_len: usize, out: *mut u8, out_cap: usize, out_len: *mut usize, held: *mut *mut std::ffi::c_void, err: *mut *mut c_char) -> i32 {{\n    \
          let {input_name}: &[u8] = if in_len == 0 {{\n        &[]\n    }} else {{\n        \
@@ -3240,6 +3480,93 @@ func Json(raw uint64) uint64 { return raw }"#,
         assert!(typed.contains("port::typed(ra_arg0, ra_arg1)"));
         let wire = wire_rs(&manifest, &api);
         assert!(wire.contains("port::wire(ra_arg0, ra_arg1)"));
+
+        let assert_gated_export = |generated: &str, name: &str| {
+            let declaration = format!("fn {name}(");
+            let function = generated
+                .find(&declaration)
+                .unwrap_or_else(|| panic!("missing {name}: {generated}"));
+            let attributes = "#[cfg(feature = \"bridge-exports\")]\n// SAFETY: exported unmangled under a name only rust-anything defines.\n#[unsafe(no_mangle)]\n";
+            let attribute = generated[..function]
+                .rfind(attributes)
+                .unwrap_or_else(|| panic!("missing export attributes on {name}: {generated}"));
+            assert!(
+                !generated[attribute + attributes.len()..function].contains("\n}"),
+                "attributes belong to an earlier function, not {name}: {generated}"
+            );
+        };
+        assert_gated_export(&typed, "rust_anything_take");
+        assert_gated_export(&typed, "rust_anything_t_Typed");
+        assert_gated_export(&wire, "rust_anything_w_Wire");
+
+        // Separately reject any generated unmangled export that lacks the feature gate.
+        for generated in [&typed, &wire] {
+            let mut saw_no_mangle = false;
+            let mut current_item_has_gate = false;
+            for (line, previous) in generated
+                .lines()
+                .zip(std::iter::once("").chain(generated.lines()))
+            {
+                if line == "#[cfg(feature = \"bridge-exports\")]" {
+                    current_item_has_gate = true;
+                }
+                if line == "#[unsafe(no_mangle)]" {
+                    saw_no_mangle = true;
+                    assert!(previous.contains("SAFETY:"), "{generated}");
+                    assert!(
+                        current_item_has_gate,
+                        "unmangled export lacks bridge-exports gate: {generated}"
+                    );
+                }
+                if line.starts_with("fn ")
+                    || line.starts_with("pub fn ")
+                    || line.starts_with("pub unsafe extern ")
+                {
+                    current_item_has_gate = false;
+                }
+            }
+            assert!(saw_no_mangle, "{generated}");
+        }
+    }
+
+    #[test]
+    fn wire_static_attributes_do_not_rewrite_go_json_field_names() {
+        let dir = crate::app::temp_dir("go-wire-static-field").unwrap();
+        let source = r#"package rows
+type Row struct { Count int `json:"static count"` }
+func Echo(row Row) Row { return row }
+"#;
+        std::fs::write(dir.join("rows.go"), source).unwrap();
+        let manifest = Manifest {
+            schema: String::new(),
+            root: dir.clone(),
+            root_written: None,
+            unit: "rows.go".into(),
+            language: crate::lang::Lang::Go,
+            kind: crate::bridge::Kind::Ffi,
+            crate_name: "rows-rs".into(),
+            exports: crate::lang::go::exports("rows.go", source),
+            classes: vec![],
+            js_only: vec![],
+            batches: vec![],
+            allocator: Default::default(),
+            float_tolerance: None,
+            ignore_key_order: false,
+            messages: false,
+            no_messages: false,
+            end_state: None,
+            proved_dependencies: Vec::new(),
+            domain: Default::default(),
+        };
+        let mut api = crate::codegen::parse_port(&crate::codegen::port_rs(&manifest));
+        crate::bridge::match_export_names(&manifest, &mut api);
+        let rust = wire_rs(&manifest, &api);
+        let _ = std::fs::remove_dir_all(dir);
+        assert!(
+            rust.contains("(\"static count\", wire::Schema::I64)"),
+            "{rust}"
+        );
+        syn::parse_file(&rust).unwrap_or_else(|error| panic!("{error}: {rust}"));
     }
 
     #[test]
@@ -4424,5 +4751,67 @@ func main() {{
             ..Default::default()
         };
         assert_eq!(results(&fallible), (vec!["func()".into()], true));
+    }
+
+    #[test]
+    fn typed_go_strings_use_per_byte_utf8_and_support_vec_u8() {
+        let src = r#"package text
+
+func Lower(s string) string { return s }
+func LowerASCII(s string) string { return s }
+func TagWithUint(s string, id uint64) string { return s }
+"#;
+        let exports = crate::lang::go::exports("text.go", src);
+        let manifest = Manifest {
+            schema: String::new(),
+            root: std::path::PathBuf::new(),
+            root_written: None,
+            unit: "text.go".into(),
+            language: crate::lang::Lang::Go,
+            kind: crate::bridge::Kind::Ffi,
+            crate_name: "text-rs".into(),
+            exports,
+            classes: vec![],
+            js_only: vec![],
+            batches: vec![],
+            allocator: Default::default(),
+            float_tolerance: None,
+            ignore_key_order: false,
+            messages: false,
+            no_messages: false,
+            end_state: None,
+            proved_dependencies: Vec::new(),
+            domain: Default::default(),
+        };
+        let mut api = crate::codegen::parse_port(
+            "pub fn lower(s: String) -> Result<String, String> { Ok(s) }\n\
+             pub fn lower_ascii(s: Vec<u8>) -> Result<Vec<u8>, String> { Ok(s) }\n\
+             pub fn tag_with_uint(s: Vec<u8>, _id: u64) -> Result<Vec<u8>, String> { Ok(s) }\n",
+        );
+        crate::bridge::match_export_names(&manifest, &mut api);
+        let typed = typed_rs(&manifest, &api);
+        assert!(typed.contains("wire::from_utf8_per_byte("), "{typed}");
+        assert!(!typed.contains("String::from_utf8_lossy"), "{typed}");
+        assert!(
+            typed.contains("let ra_arg0 = unsafe { go_bytes(ra_arg0_ptr, ra_arg0_len) };"),
+            "{typed}"
+        );
+        assert!(
+            typed.contains("unsafe { give(value, out, out_cap, out_len, held) }"),
+            "{typed}"
+        );
+        assert!(
+            typed.contains("unsafe { give(value.into_bytes(), out, out_cap, out_len, held) }"),
+            "{typed}"
+        );
+        let go = wrapper(&manifest, &api);
+        assert!(go.contains("C.rust_anything_t_LowerASCII("), "{go}");
+        assert!(go.contains("rustAnythingUtf8 \"unicode/utf8\""), "{go}");
+        assert!(
+            go.contains(
+                "rustAnythingCall(\"TagWithUint\", rustAnythingEncodeBytes(raArg0), raArg1)"
+            ),
+            "{go}"
+        );
     }
 }

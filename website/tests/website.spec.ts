@@ -2,6 +2,10 @@ import { expect, test } from '@playwright/test'
 import { createRequire } from 'node:module'
 import { securityChecks } from '../lib/proSecurity'
 import { CHECKOUT_URL, LAUNCH, PRO, TEAM_SEAT } from '../lib/pro'
+import {
+  isSupportedReleaseDownloadInventory,
+  releaseDownloadBase,
+} from '../lib/releaseDownloads'
 
 declare const axe: typeof import('axe-core')
 const require = createRequire(import.meta.url)
@@ -25,7 +29,10 @@ test('HydraLabs links to pricing in both sponsor placements', async ({ page }) =
   const neon = page.locator('.sponsor-tier').filter({ has: page.getByAltText('Neon', { exact: true }) })
   await expect(neon).toHaveAttribute('href', 'https://neon.com')
   await expect(neon).toHaveAttribute('rel', 'sponsored')
-  for (const [width, columns] of [[390, 1], [640, 2], [1080, 5]]) {
+  const exa = page.locator('.sponsor-tier').filter({ hasText: 'Exa' })
+  await expect(exa).toHaveAttribute('href', 'https://exa.ai')
+  await expect(exa).toHaveAttribute('rel', 'sponsored')
+  for (const [width, columns] of [[390, 1], [640, 2], [1080, 3]]) {
     await page.setViewportSize({ width, height: 800 })
     await card.scrollIntoViewIfNeeded()
     const grid = page.locator('.sponsor-tiers')
@@ -341,18 +348,16 @@ test('Pro links to a separate free verification example', async ({ page }) => {
   await expect(page.locator('#replay')).toBeInViewport()
 })
 
-test('the install guide links to seven files from one verified release', async ({ page }) => {
+test('the install guide links to a supported verified release inventory', async ({ page }) => {
   await page.setViewportSize({width: 390, height: 844})
   await page.goto('/')
   await page.getByRole('link', {name: 'downloads and checksums', exact: true}).click()
   await expect(page).toHaveURL(/\/docs\/introduction\/install#release-evidence$/)
   await expect(page.locator('#release-evidence')).toBeVisible()
-  const base = 'https://github.com/erkamyaman/rust-anything/releases/download/'
-  const links = page.locator(`a[href^="${base}"]`)
-  await expect(links).toHaveCount(8)
+  const links = page.locator(`a[href^="${releaseDownloadBase}"]`)
   const files = await links.evaluateAll(nodes => nodes.map(link => link.getAttribute('href')!))
-  expect(new Set(files).size).toBe(8)
-  expect(new Set(files.map(url => url.slice(base.length).split('/')[0])).size).toBe(1)
+  expect(isSupportedReleaseDownloadInventory(files)).toBe(true)
+  expect(new Set(files.map(url => url.slice(releaseDownloadBase.length).split('/')[0])).size).toBe(1)
   expect(files.filter(url => url.endsWith('/SHA256SUMS'))).toHaveLength(1)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 })

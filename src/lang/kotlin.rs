@@ -52,11 +52,15 @@ fn detect_src_root(root: &Path, dir: &str) -> String {
     dir.to_string()
 }
 
-fn is_test_source_dir(rel: &str) -> bool {
+pub(super) fn is_test_source_dir(rel: &str) -> bool {
     let parts: Vec<&str> = rel.split('/').collect();
-    parts
-        .windows(2)
-        .any(|w| w[0] == "src" && matches!(w[1], "test" | "androidTest" | "commonTest" | "jvmTest"))
+    parts.windows(2).any(|w| {
+        w[0] == "src"
+            && matches!(
+                w[1],
+                "test" | "androidTest" | "commonTest" | "jvmTest" | "integrationTest"
+            )
+    })
 }
 
 pub fn discover(root: &Path) -> Result<Workspace> {
@@ -197,6 +201,15 @@ const HASH_IMPORTS: [&str; 4] = [
 /// Calls that build a collection iterated in hash order.
 const HASH_BUILDERS: [&str; 4] = ["HashMap", "HashSet", "hashMapOf", "hashSetOf"];
 
+fn import_spec<'a>(node: Node<'_>, source: &'a str) -> &'a str {
+    let raw = text(node, source);
+    raw.strip_prefix("import")
+        .unwrap_or(raw)
+        .trim()
+        .trim_end_matches(';')
+        .trim_end()
+}
+
 pub fn scan(source: &str) -> FileFacts {
     let mut facts = FileFacts {
         loc: syntax::loc(source, crate::lang::Lang::Kotlin),
@@ -216,10 +229,7 @@ pub fn scan(source: &str) -> FileFacts {
     };
     syntax::walk(root, |node| match node.kind() {
         "import" if node.is_named() => {
-            let spec = text(node, source)
-                .trim_start_matches("import")
-                .trim()
-                .to_string();
+            let spec = import_spec(node, source).to_string();
             match spec.as_str() {
                 s if s.starts_with("kotlinx.coroutines") => {
                     add(&mut facts, Risk::Concurrency, node)
@@ -228,13 +238,7 @@ pub fn scan(source: &str) -> FileFacts {
                 s if s.starts_with("java.util.regex") || s.starts_with("kotlin.text.Regex") => {
                     add(&mut facts, Risk::RegexSyntax, node)
                 }
-                s if HASH_IMPORTS.contains(
-                    &s.split_whitespace()
-                        .next()
-                        .unwrap_or("")
-                        .trim_end_matches(';'),
-                ) =>
-                {
+                s if HASH_IMPORTS.contains(&s.split_whitespace().next().unwrap_or("")) => {
                     add(&mut facts, Risk::UnorderedIteration, node)
                 }
                 _ => {}
@@ -332,11 +336,10 @@ pub fn resolve(
     dirs: &super::java::DirIndex,
 ) -> super::Resolution {
     // `import a.b.C as Alias` keeps the dotted path, not the local alias.
+    let spec = spec.trim().trim_end_matches(';').trim_end();
     let spec = spec.split(" as ").next().unwrap_or(spec).trim();
     let wildcard = spec.ends_with(".*");
-    let first = spec.split('.').next().unwrap_or("");
-    if matches!(first, "kotlin" | "java" | "javax" | "jdk" | "sun") || spec.starts_with("com.sun.")
-    {
+    if spec.split('.').next() == Some("kotlin") || super::java::is_jdk(spec) {
         return super::Resolution::Stdlib;
     }
     let path = spec.trim_end_matches(".*").replace('.', "/");
@@ -688,22 +691,14 @@ fn modifiers(node: Node<'_>, source: &str) -> String {
     named_children(node)
         .into_iter()
         .filter(|c| MODIFIER_KINDS.contains(&c.kind()))
-        .map(|m| text(m, source))
+        .map(|m| without_trivia(m, source, true))
         .collect::<Vec<_>>()
         .join(" ")
 }
 
 fn modifier_words(mods: &str) -> impl Iterator<Item = &str> {
-    let mut depth = 0usize;
-    mods.split(move |c: char| {
-        match c {
-            '(' => depth += 1,
-            ')' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-        c.is_whitespace() || c == '(' || c == ')' || depth > 0
-    })
-    .filter(|w| !w.is_empty())
+    mods.split(|c: char| c.is_whitespace() || matches!(c, '[' | ']'))
+        .filter(|w| !w.is_empty())
 }
 
 /// The text of `node` with each comment node inside it replaced by a space, so
@@ -711,9 +706,17 @@ fn modifier_words(mods: &str) -> impl Iterator<Item = &str> {
 /// line break, so the break stays and the comment cannot swallow the next line; string
 /// contents are never comments in the tree, so they are kept as written.
 fn without_comments(node: Node<'_>, source: &str) -> String {
+    without_trivia(node, source, false)
+}
+
+// For modifiers, drop complete argument lists using parser spans. Quoted
+// parentheses and annotation arguments cannot introduce modifier tokens.
+fn without_trivia(node: Node<'_>, source: &str, skip_arguments: bool) -> String {
     let mut comments = Vec::new();
     syntax::walk(node, |c| {
-        if matches!(c.kind(), "line_comment" | "block_comment") {
+        if matches!(c.kind(), "line_comment" | "block_comment")
+            || (skip_arguments && c.kind() == "value_arguments")
+        {
             comments.push(c.byte_range());
         }
     });
@@ -1062,7 +1065,20 @@ impl MutableState {
                     if hides(receiver, node.start_byte()) {
                         return;
                     }
-                    if let Some(var) = self.vars.iter().find(|v| v.qualified == written) {
+                    // A named companion's short name (`Factory.used`) refers to the companion
+                    // whose full path is `<Owner>.Factory`, which is what `vars` records.
+                    let short = owner.and_then(|owner| {
+                        let (class, name) = owner.rsplit_once('.')?;
+                        written
+                            .strip_prefix(name)?
+                            .strip_prefix('.')
+                            .map(|rest| format!("{class}.{name}.{rest}"))
+                    });
+                    let var = short
+                        .as_deref()
+                        .and_then(|w| self.vars.iter().find(|v| v.qualified == w))
+                        .or_else(|| self.vars.iter().find(|v| v.qualified == written));
+                    if let Some(var) = var {
                         hit = Some(super::reads_app_state(&format!("`{}`", var.qualified)));
                     }
                 }
@@ -1162,7 +1178,7 @@ fn object_state(container: Node<'_>, source: &str, package: Option<&str>, vars: 
         .flatten()
         .and_then(|c| object_path(c, source));
     for member in named_children(container) {
-        if member.kind() != "class_body" {
+        if !matches!(member.kind(), "class_body" | "enum_class_body") {
             continue;
         }
         for item in named_children(member) {
@@ -1206,7 +1222,7 @@ fn object_path(node: Node<'_>, source: &str) -> Option<String> {
     };
     match node
         .parent()
-        .filter(|p| p.kind() == "class_body")
+        .filter(|p| matches!(p.kind(), "class_body" | "enum_class_body"))
         .and_then(|b| b.parent())
     {
         Some(outer) => Some(format!("{}.{own}", object_path(outer, source)?)),
@@ -1266,13 +1282,14 @@ fn declared_name(node: Node<'_>, source: &str) -> Option<String> {
     found
 }
 
-struct JvmOverloadsResolver {
+struct JvmAnnotation {
+    short: &'static str,
     aliases: Vec<String>,
     allow_unqualified: bool,
 }
 
-impl JvmOverloadsResolver {
-    fn from_root(root: Node<'_>, source: &str) -> Self {
+impl JvmAnnotation {
+    fn from_root(root: Node<'_>, source: &str, short: &'static str) -> Self {
         let mut aliases = Vec::new();
         let mut allow_unqualified = true;
         let mut explicit_kotlin_jvm = false;
@@ -1280,12 +1297,12 @@ impl JvmOverloadsResolver {
             if node.kind() != "import" || !node.is_named() {
                 return;
             }
-            let spec = text(node, source).trim_start_matches("import").trim();
+            let spec = import_spec(node, source);
             let (path, alias) = match spec.split_once(" as ") {
                 Some((p, a)) => (p.trim(), Some(a.trim())),
                 None => (spec, None),
             };
-            if path == "kotlin.jvm.JvmOverloads" {
+            if path.strip_prefix("kotlin.jvm.") == Some(short) {
                 if let Some(alias) = alias {
                     if !alias.is_empty() {
                         aliases.push(alias.to_string());
@@ -1294,32 +1311,25 @@ impl JvmOverloadsResolver {
                     explicit_kotlin_jvm = true;
                     allow_unqualified = true;
                 }
-            } else if alias.is_none() && path.ends_with(".JvmOverloads") && !explicit_kotlin_jvm {
+            } else if alias.unwrap_or_else(|| path.rsplit('.').next().unwrap_or(path)) == short
+                && !explicit_kotlin_jvm
+            {
                 allow_unqualified = false;
             }
         });
         Self {
+            short,
             aliases,
             allow_unqualified,
         }
     }
 
     fn matches(&self, mods: &str) -> bool {
-        let mut depth = 0usize;
-        mods.split(move |c: char| {
-            match c {
-                '(' => depth += 1,
-                ')' => depth = depth.saturating_sub(1),
-                _ => {}
-            }
-            c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']') || depth > 0
-        })
-        .filter(|w| !w.is_empty())
-        .any(|token| {
+        modifier_words(mods).any(|token| {
             let name = token.trim_start_matches('@');
             let name = name.split_once(':').map_or(name, |(_, n)| n);
-            name == "kotlin.jvm.JvmOverloads"
-                || (name == "JvmOverloads" && self.allow_unqualified)
+            name.strip_prefix("kotlin.jvm.") == Some(self.short)
+                || (name == self.short && self.allow_unqualified)
                 || self.aliases.iter().any(|a| a == name)
         })
     }
@@ -1383,10 +1393,7 @@ impl PlatformImports {
         let mut helpers = super::effects::JdkHelpers::default();
         for node in named_children(root) {
             if node.kind() == "import" {
-                let spec = text(node, source)
-                    .trim_start_matches("import")
-                    .trim()
-                    .trim_end_matches(';');
+                let spec = import_spec(node, source);
                 if !spec.contains(" as ") {
                     helpers.import(&spec.split_whitespace().collect::<String>());
                 }
@@ -1430,7 +1437,9 @@ pub(super) fn expand_platform_imports(source: &str, code: &str) -> String {
 struct CollectCtx<'a> {
     imports: &'a PlatformImports,
     state: &'a MutableState,
-    jvm_overloads: &'a JvmOverloadsResolver,
+    jvm_overloads: JvmAnnotation,
+    jvm_static: JvmAnnotation,
+    jvm_name: JvmAnnotation,
     aliases: &'a [super::TypeAlias],
     classifiers: &'a [(String, Option<usize>)],
     package: Option<&'a str>,
@@ -1649,9 +1658,36 @@ fn property_reads<'a, 'tree>(
                         .unwrap_or(r),
                 ),
             };
-            let property = properties
-                .iter()
-                .find(|p| p.name == name && p.owner.as_deref() == wanted)
+            // `Factory.current` from inside companion `Factory` of `<Owner>` names the
+            // companion's property, recorded with owner `<Owner>.Factory`. A package-qualified
+            // receiver (`pkg.Factory.current`) names that path explicitly, not the companion.
+            let qualified_with_package = receiver.is_some_and(|r| {
+                Some(r) != package
+                    && package.is_some_and(|pkg| {
+                        r.strip_prefix(pkg)
+                            .and_then(|rest| rest.strip_prefix('.'))
+                            .is_some()
+                    })
+            });
+            let short_owner = if qualified_with_package {
+                None
+            } else {
+                scope.filter(|s| {
+                    s.rsplit_once('.')
+                        .is_some_and(|(_, short)| Some(short) == wanted)
+                })
+            };
+            let property = short_owner
+                .and_then(|owner| {
+                    properties
+                        .iter()
+                        .find(|p| p.name == name && p.owner.as_deref() == Some(owner))
+                })
+                .or_else(|| {
+                    properties
+                        .iter()
+                        .find(|p| p.name == name && p.owner.as_deref() == wanted)
+                })
                 .or_else(|| {
                     wanted.and_then(|class| {
                         properties
@@ -1705,7 +1741,7 @@ fn collect_properties<'tree>(
             "object_declaration" | "class_declaration" | "companion_object" => {
                 let name = object_path(child, source);
                 for body in named_children(child) {
-                    if body.kind() == "class_body" {
+                    if matches!(body.kind(), "class_body" | "enum_class_body") {
                         collect_properties(body, name.as_deref(), source, out);
                     }
                 }
@@ -1757,7 +1793,7 @@ fn collect(
         if has("private") || has("protected") || has("internal") {
             continue;
         }
-        if !default_static && !has("@JvmStatic") {
+        if !default_static && !ctx.jvm_static.matches(&mods) {
             continue;
         }
         let Some(name_node) = function.child_by_field_name("name") else {
@@ -1774,13 +1810,13 @@ fn collect(
         {
             blocker.get_or_insert_with(|| "extension functions need a receiver".into());
         }
-        if mods.split_whitespace().any(|w| w == "suspend") {
+        if has("suspend") {
             blocker = Some("suspend functions keep their continuation in Kotlin".into());
         }
-        if mods.split_whitespace().any(|w| w == "inline") {
+        if has("inline") {
             blocker.get_or_insert_with(|| "inline functions are not callable over JNI".into());
         }
-        if mods.contains("JvmName") {
+        if ctx.jvm_name.matches(&mods) {
             blocker.get_or_insert_with(|| "renames the JVM method with `@JvmName`".into());
         }
         if ctx.jvm_overloads.matches(&mods) {
@@ -2091,10 +2127,7 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     let mut classifiers = Vec::new();
     syntax::walk(root, |node| {
         if node.kind() == "import" && node.is_named() {
-            let spec = text(node, source)
-                .trim_start_matches("import")
-                .trim()
-                .trim_end_matches(';');
+            let spec = import_spec(node, source);
             let (path, alias) = spec.split_once(" as ").unwrap_or((spec, ""));
             let name = if alias.is_empty() {
                 path.rsplit('.').next().unwrap_or(path)
@@ -2170,12 +2203,13 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     let mut out = Vec::new();
     let package = package_name_in(root, source);
     let state = MutableState::of(root, source, package.as_deref());
-    let jvm_overloads = JvmOverloadsResolver::from_root(root, source);
     let imports = PlatformImports::new(root, source);
     let ctx = CollectCtx {
         imports: &imports,
         state: &state,
-        jvm_overloads: &jvm_overloads,
+        jvm_overloads: JvmAnnotation::from_root(root, source, "JvmOverloads"),
+        jvm_static: JvmAnnotation::from_root(root, source, "JvmStatic"),
+        jvm_name: JvmAnnotation::from_root(root, source, "JvmName"),
         aliases: &aliases,
         classifiers: &classifiers,
         package: package.as_deref(),
@@ -2215,7 +2249,7 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
                 };
                 let class_owner = owner(text(name, source));
                 for member in named_children(child) {
-                    if member.kind() == "class_body" {
+                    if matches!(member.kind(), "class_body" | "enum_class_body") {
                         for decl in named_children(member) {
                             if decl.kind() == "object_declaration" {
                                 // A nested object has its own JVM class; only a companion
@@ -3978,5 +4012,288 @@ fun global(key: String): String = Env.getenv(key)
         let fns = exports("foo.kt.kt", "fun hi(): Int = 1\n");
         assert_eq!(fns.len(), 1);
         assert_eq!(fns[0].prototype.as_deref(), Some("Foo.ktKt.hi()"));
+    }
+
+    #[test]
+    fn jvm_static_functions_of_an_enum_companion_are_exports() {
+        // Kotlin parses `enum class` as a class whose members live in an `enum_class_body`.
+        // The JVM still carries a `public static` method for an `@JvmStatic` companion function.
+        let src = "package demo\n\nenum class Mode {\n    Fast;\n\n    companion object {\n        var used = 0\n\n        @JvmStatic\n        fun parse(text: String): Int = text.length\n\n        @JvmStatic\n        fun next(): Int { used += 1; return used }\n\n        @JvmStatic\n        fun qualified(): Int = Mode.Companion.used\n\n        val current: Int get() = used\n\n        @JvmStatic\n        fun read(): Int = current\n    }\n}\n";
+        let fns = exports("src/Mode.kt", src);
+        let by_name = |name: &str| fns.iter().find(|f| f.name == name).expect("export");
+        let parse = by_name("parse");
+        assert_eq!(receiver(parse).0, "demo.Mode");
+        assert_eq!(
+            parse.prototype.as_deref(),
+            Some("demo.Mode.parse(String text)")
+        );
+        assert_eq!(parse.returns, "int");
+        assert!(parse.blocker.is_none(), "{:?}", parse.blocker);
+        assert_eq!(
+            by_name("next").blocker.as_deref(),
+            Some("reads app state (`used`)"),
+            "{fns:?}"
+        );
+        assert!(
+            by_name("qualified")
+                .blocker
+                .as_deref()
+                .is_some_and(|b| b.starts_with("reads app state")),
+            "{fns:?}"
+        );
+        assert_eq!(
+            by_name("read").blocker.as_deref(),
+            Some("reads app state (`used`)"),
+            "{fns:?}"
+        );
+    }
+
+    #[test]
+    fn short_named_companion_qualifiers_reach_enum_state() {
+        let src = "package demo\n\nenum class Mode {\n    Fast;\n\n    companion object Factory {\n        var used = 0\n\n        @JvmStatic\n        fun viaState(): Int = Factory.used\n\n        @JvmStatic\n        fun viaProperty(): Int = Factory.current\n\n        @JvmStatic\n        fun viaGetter(): Int = current\n\n        val current: Int get() = Factory.used\n    }\n}\n";
+        let fns = exports("src/Mode.kt", src);
+        let by_name = |name: &str| fns.iter().find(|f| f.name == name).expect("export");
+        for name in ["viaState", "viaProperty", "viaGetter"] {
+            let blocker = by_name(name).blocker.as_deref();
+            assert!(
+                blocker.is_some_and(|b| b.starts_with("reads app state")),
+                "{name}: {blocker:?} / {fns:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn short_companion_qualifiers_prefer_the_lexical_companion() {
+        let src = "package demo\n\nobject Factory {\n    var used = 0\n}\n\nenum class Mode {\n    Fast;\n\n    companion object Factory {\n        var used = 0\n\n        @JvmStatic\n        fun own(): Int = Factory.used\n    }\n}\n";
+        let fns = exports("src/Mode.kt", src);
+        let own = fns.iter().find(|f| f.name == "own").expect("export");
+        assert_eq!(
+            own.blocker.as_deref(),
+            Some("reads app state (`Mode.Factory.used`)"),
+            "{:?}",
+            own.blocker
+        );
+    }
+
+    #[test]
+    fn a_package_qualified_companion_name_does_not_alias_the_lexical_companion() {
+        let src = "package demo\n\nclass Mode {\n    companion object Factory {\n        val current: Int = 1\n\n        @JvmStatic\n        fun read(): Int = demo.Factory.current\n    }\n}\n\nobject Factory {\n    var used = 0\n    val current: Int get() = used\n}\n";
+        let fns = exports("src/app.kt", src);
+        let read = fns.iter().find(|f| f.name == "read").expect("export");
+        assert!(
+            read.blocker
+                .as_deref()
+                .is_some_and(|b| b.starts_with("reads app state")),
+            "{:?}",
+            read.blocker
+        );
+    }
+
+    #[test]
+    fn an_unqualified_receiver_does_not_fall_back_to_a_top_level_property() {
+        let src = "package demo\n\nval current: Int = 0\n\nobject Store {\n    var used = 0\n    val current: Int get() = used\n}\n\nfun read(): Int = Store.current\n";
+        let fns = exports("src/app.kt", src);
+        let read = fns.iter().find(|f| f.name == "read").expect("export");
+        assert!(
+            read.blocker
+                .as_deref()
+                .is_some_and(|b| b.starts_with("reads app state")),
+            "{:?}",
+            read.blocker
+        );
+    }
+
+    #[test]
+    fn semicolon_terminated_imports_scan_and_resolve() {
+        let src = "\
+import Root;
+import a.b.Z ;
+import a.b.*;
+import a.b.Z as Alias;
+import okhttp3.OkHttpClient;
+";
+        let facts = scan(src);
+        let specs: Vec<&str> = facts.imports.iter().map(|i| i.specifier.as_str()).collect();
+        assert_eq!(
+            specs,
+            vec![
+                "Root",
+                "a.b.Z",
+                "a.b.*",
+                "a.b.Z as Alias",
+                "okhttp3.OkHttpClient",
+            ]
+        );
+
+        let ws = Workspace {
+            packages: vec![Package {
+                name: "app".into(),
+                dir: String::new(),
+                src_root: "src/main/kotlin".into(),
+                deps: Vec::new(),
+                dev_deps: Vec::new(),
+                namespaces: Vec::new(),
+            }],
+            files: Vec::new(),
+        };
+        let index = HashMap::from([
+            ("src/main/kotlin/a/b/Z.kt", 0usize),
+            ("src/main/kotlin/a/b/M.kt", 1usize),
+            ("src/main/kotlin/Root.kt", 2usize),
+        ]);
+        let dirs = crate::lang::java::DirIndex::new(&index);
+
+        let file = |spec: &str| match resolve(spec, &index, &ws, &dirs) {
+            crate::lang::Resolution::File(i) => Some(i),
+            _ => None,
+        };
+        assert_eq!(file("Root;"), Some(2));
+        assert_eq!(file("a.b.Z ;"), Some(0));
+        assert_eq!(file("a.b.*;"), Some(1));
+        assert_eq!(file("a.b.Z as Alias;"), Some(0));
+        assert!(matches!(
+            resolve("okhttp3.OkHttpClient;", &index, &ws, &dirs),
+            crate::lang::Resolution::External(ref pkg) if !pkg.ends_with(';')
+        ));
+    }
+
+    #[test]
+    fn javax_imports_respect_jdk_packages_and_aliases() {
+        let ws = Workspace {
+            packages: Vec::new(),
+            files: Vec::new(),
+        };
+        let index = HashMap::new();
+        let dirs = crate::lang::java::DirIndex::new(&index);
+        assert!(matches!(
+            resolve("javax.jnlp.BasicService as Service;", &index, &ws, &dirs),
+            crate::lang::Resolution::Stdlib
+        ));
+        assert!(matches!(
+            resolve("javax.inject.Inject as InjectDep;", &index, &ws, &dirs),
+            crate::lang::Resolution::External(ref pkg) if pkg == "javax.inject"
+        ));
+    }
+
+    #[test]
+    fn jvm_overloads_respects_semicolon_terminated_imports() {
+        let aliased_src = "\
+package com.example;
+
+import kotlin.jvm.JvmOverloads as JO;
+
+@JO fun aliased(s: String, width: Int = 10): String = s
+";
+        let aliased = exports("src/main/kotlin/com/example/Aliased.kt", aliased_src);
+        assert_eq!(aliased.len(), 1);
+        assert!(
+            aliased[0]
+                .blocker
+                .as_deref()
+                .unwrap_or("")
+                .contains("JvmOverloads"),
+            "{aliased:?}"
+        );
+
+        let shadowed_src = "\
+package com.example;
+
+import com.acme.JvmOverloads;
+
+@JvmOverloads fun shadowed(s: String): String = s
+";
+        let shadowed = exports("src/main/kotlin/com/example/Shadowed.kt", shadowed_src);
+        assert_eq!(shadowed.len(), 1);
+        assert_eq!(shadowed[0].blocker, None);
+
+        let reenabled_src = "\
+package com.example;
+
+import com.acme.JvmOverloads;
+import kotlin.jvm.JvmOverloads;
+
+@JvmOverloads fun reenabled(s: String, width: Int = 10): String = s
+";
+        let reenabled = exports("src/main/kotlin/com/example/Reenabled.kt", reenabled_src);
+        assert_eq!(reenabled.len(), 1);
+        assert!(
+            reenabled[0]
+                .blocker
+                .as_deref()
+                .unwrap_or("")
+                .contains("JvmOverloads"),
+            "{reenabled:?}"
+        );
+    }
+
+    #[test]
+    fn modifier_keywords_and_jvm_annotations_use_modifier_tokens() {
+        let src = "\
+package com.example
+
+@Deprecated(\"do not inline this\") fun notInline(): Int = 1
+@Deprecated(\"may suspend later\") fun notSuspend(): Int = 2
+@Suppress(\"JvmName\") fun notJvmName(): Int = 3
+@MyJvmName fun customAnn(): Int = 4
+@kotlin.jvm.JvmName(\"renamed\") fun renamed(): Int = 5
+
+object Box {
+    @kotlin.jvm.JvmStatic fun fqStatic(): Int = 1
+    @[JvmStatic] fun bracketStatic(): Int = 2
+    @com.acme.JvmStatic fun foreignStatic(): Int = 3
+}
+";
+        let fns = exports("src/main/kotlin/com/example/Mods.kt", src);
+        let blocker = |name: &str| {
+            fns.iter()
+                .find(|f| f.name == name)
+                .map(|f| f.blocker.as_deref())
+        };
+        assert_eq!(blocker("notInline"), Some(None));
+        assert_eq!(blocker("notSuspend"), Some(None));
+        assert_eq!(blocker("notJvmName"), Some(None));
+        assert_eq!(blocker("customAnn"), Some(None));
+        assert!(
+            blocker("renamed")
+                .flatten()
+                .unwrap_or("")
+                .contains("JvmName")
+        );
+        assert_eq!(blocker("fqStatic"), Some(None));
+        assert_eq!(blocker("bracketStatic"), Some(None));
+        assert_eq!(blocker("foreignStatic"), None);
+    }
+
+    #[test]
+    fn annotation_arguments_cannot_hide_or_introduce_modifiers() {
+        let src = r#"package demo
+import foreign.JvmStatic
+import foreign.Other as JvmName
+import kotlin.jvm.JvmStatic as JS
+import kotlin.jvm.JvmName as Rename
+
+@Deprecated("(") suspend fun slow(): Int = 1
+@Deprecated(") inline ") fun ordinary(): Int = 2
+@Deprecated("(") @Rename("other") fun renamed(): Int = 3
+@JvmName("other") fun foreignName(): Int = 4
+object Box {
+    @[JvmStatic] fun foreignStatic(): Int = 1
+    @JS fun aliased(): Int = 2
+    @Deprecated(") JvmStatic ") fun hidden(): Int = 3
+}
+"#;
+        let fns = exports("src/main/kotlin/demo/M.kt", src);
+        let find = |name: &str| {
+            fns.iter()
+                .find(|f| f.name == name)
+                .map(|f| f.blocker.as_deref())
+        };
+        assert!(find("slow").flatten().unwrap().contains("suspend"));
+        assert!(find("renamed").flatten().unwrap().contains("JvmName"));
+        assert_eq!(find("ordinary"), Some(None));
+        assert_eq!(find("foreignName"), Some(None));
+        assert_eq!(find("aliased"), Some(None));
+        assert_eq!(find("foreignStatic"), None);
+        assert_eq!(find("hidden"), None);
     }
 }

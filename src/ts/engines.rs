@@ -47,10 +47,19 @@ fn is_alias(range: &str) -> bool {
         return false;
     }
     let lower = range.to_ascii_lowercase();
-    lower.starts_with("lts")
+    lower
+        .strip_prefix("lts")
+        .and_then(|rest| rest.strip_prefix(['/', '-']))
+        .is_some_and(|name| {
+            name == "*"
+                || (name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+                    && name.bytes().any(|byte| byte.is_ascii_alphanumeric()))
+        })
         || matches!(
             lower.as_str(),
-            "node" | "stable" | "latest" | "current" | "system" | "iojs"
+            "lts" | "node" | "stable" | "latest" | "current" | "system" | "iojs"
         )
 }
 
@@ -265,6 +274,41 @@ mod tests {
                 ("`mise.toml` `tools.node`".into(), "22.0.0".into()),
                 ("`.tool-versions`".into(), "20.1.0".into()),
             ]
+        );
+    }
+
+    #[test]
+    fn malformed_lts_aliases_are_reported_instead_of_skipped() {
+        for alias in ["ltsgarbage", "lts_invalid", "lts/", "lts/-"] {
+            assert!(!is_alias(alias), "{alias} must not be treated as an alias");
+        }
+        for alias in [
+            "lts",
+            "lts/*",
+            "lts/argon",
+            "lts-iron",
+            "lts/-1",
+            "LTS/IRON",
+        ] {
+            assert!(is_alias(alias), "{alias} must remain a valid alias");
+        }
+        assert!(!is_alias("lts/* || 22.1.0"));
+
+        let root =
+            std::env::temp_dir().join(format!("ra-node-malformed-lts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join(".nvmrc"), "ltsgarbage\n").unwrap();
+
+        let wanted = wanted(&root);
+        let warnings = mismatches(&root, "v22.1.0");
+        std::fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(wanted.len(), 1, "{wanted:?}");
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].contains("which this check cannot read"),
+            "{warnings:?}"
         );
     }
 }

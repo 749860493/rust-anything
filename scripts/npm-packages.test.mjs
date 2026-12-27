@@ -12,7 +12,15 @@ const cargo = fs.readFileSync(path.join(root, 'Cargo.toml'), 'utf8')
 const version = cargo.match(/^version = "(.*)"/m)?.[1]
 assert.ok(version, 'Cargo.toml must declare a package version')
 
-const platforms = ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64', 'win32-x64']
+const platforms = [
+  'darwin-arm64',
+  'darwin-x64',
+  'linux-arm64',
+  'linux-arm64-musl',
+  'linux-x64',
+  'linux-x64-musl',
+  'win32-x64',
+]
 
 function fixture(t, missing) {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'npm-packages-'))
@@ -50,7 +58,11 @@ function assertPackages(binDir, outDir, bundle) {
     const dir = bundle ? path.join(mainDir, 'binaries', key) : path.join(outDir, `rust-anything-${key}`)
     assert.equal(fs.readFileSync(path.join(dir, exe), 'utf8'), `binary for ${key}\n`)
     if (!bundle) {
-      assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).name, `rust-anything-${key}`)
+      const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'))
+      assert.equal(pkg.name, `rust-anything-${key}`)
+      if (key.startsWith('linux-')) {
+        assert.deepEqual(pkg.libc, [key.endsWith('-musl') ? 'musl' : 'glibc'])
+      }
       assert.ok(fs.existsSync(path.join(dir, 'LICENSE-MIT')))
       assert.ok(fs.existsSync(path.join(dir, 'README.md')))
     }

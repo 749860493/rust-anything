@@ -36,8 +36,9 @@ export default function About() {
           </p>
           <h2>Other work</h2>
           <p>
-            I work at Kolay Randevu and contribute to Angular's docs and tooling. I also created{' '}
-            <a href="https://angularians.dev">Angularians</a>, <a href="https://slide-ng.dev">slide.ng</a> and{' '}
+            I work at Kolay Randevu and contribute to Angular's docs and tooling. I'm also building{' '}
+            <a href="https://github.com/erkamyaman/blood-native">Blood Native</a>, for writing iOS and Android apps in the
+            Blood language. I created <a href="https://angularians.dev">Angularians</a>, <a href="https://slide-ng.dev">slide.ng</a> and{' '}
             <a href="https://angular-docs.tr">angular-docs.tr</a>. I participate in{' '}
             <a href="https://openai.com/form/codex-for-oss/">Codex for Open Source</a> and{' '}
             <a href="https://claude.com/contact-sales/claude-for-oss">Claude for Open Source</a>.

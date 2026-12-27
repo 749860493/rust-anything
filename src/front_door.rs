@@ -1475,22 +1475,22 @@ pub struct WireOutcome {
     pub replay: Option<ReplayOutcome>,
 }
 
-/// How `rust/app` depends on a unit: by path, and without the unit's Python module when it has
-/// one. Every PyO3 unit defines the same `PyInit__native`, so linking two of them into one
-/// binary fails on the duplicate symbol.
+/// How `rust/app` depends on a unit: by path, and without process-global features. A Python
+/// module, allocator, or native bridge export can only have one owner in the final binary.
 fn unit_dependency(path: &str, crate_dir: &Path) -> InlineTable {
     let mut dep = InlineTable::new();
     dep.insert("path", path.into());
-    let has_module = std::fs::read_to_string(crate_dir.join("Cargo.toml"))
+    let has_link_feature = std::fs::read_to_string(crate_dir.join("Cargo.toml"))
         .ok()
         .and_then(|text| crate::lang::without_bom(&text).parse::<DocumentMut>().ok())
         .is_some_and(|doc| {
             doc.get("features").is_some_and(|f| {
                 f.get(crate::codegen::PYTHON_MODULE).is_some()
                     || f.get(crate::bridge::ALLOCATOR_FEATURE).is_some()
+                    || f.get(crate::codegen_ffi::BRIDGE_EXPORTS).is_some()
             })
         });
-    if has_module {
+    if has_link_feature {
         dep.insert("default-features", false.into());
     }
     dep
@@ -1836,7 +1836,7 @@ mod tests {
     }
 
     #[test]
-    fn a_unit_with_a_python_module_is_linked_without_it() {
+    fn a_unit_with_process_global_features_is_linked_without_them() {
         let dir = std::env::temp_dir().join(format!("rust-anything-dep-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -1853,6 +1853,13 @@ mod tests {
         );
         assert_eq!(
             allocator,
+            "{ path = \"../x-rs\", default-features = false }"
+        );
+        let bridge_exports = dep(
+            "[package]\nname = \"x-rs\"\n\n[features]\ndefault = [\"bridge-exports\"]\nbridge-exports = []\n",
+        );
+        assert_eq!(
+            bridge_exports,
             "{ path = \"../x-rs\", default-features = false }"
         );
         // A unit that has no such feature (Node, a hand-written crate) is linked as before.

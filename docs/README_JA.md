@@ -300,6 +300,7 @@ rust-anything はあなたのマシン上で動きます。CLI、そのローカ
 <p align="center">
   Türkiye 🇹🇷 で <a href="https://github.com/erkamyaman">erKam Yaman</a> が制作<br>
   X: <a href="https://x.com/RustAnything">@RustAnything</a> · <a href="https://x.com/erkamyaman_ng">@erkamyaman_ng</a><br>
+  ほかのプロジェクト: <a href="https://github.com/erkamyaman/blood-native">Blood Native</a>（Blood 言語で作る iOS と Android アプリ）<br>
   Rust Anything は無料のオープンソースです。お仕事の役に立っているなら、スポンサーが開発を支えます。
 </p>
 
@@ -334,6 +335,14 @@ rust-anything はあなたのマシン上で動きます。CLI、そのローカ
   </a>
 </p>
 
+<div align="center">
+
+![Exa logo](https://exa.imgix.net/site/brand/exa-mark-email.png)
+
+Sponsored by **Exa**, the search engine for AI. [Try Exa Search →](<https://exa.ai/?utm_source=github&utm_medium=readme&utm_campaign=oss_builder_grant&utm_content=oss_6d73649a4b7e721f497273e1d0dbd75c>)
+
+</div>
+
 <p align="center">
   <a href="https://contextmode.ai">
     <picture>
@@ -356,7 +365,7 @@ rust-anything はあなたのマシン上で動きます。CLI、そのローカ
   <a href="https://github.com/sponsors/erkamyaman">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/sponsors-dark.svg">
-      <img src="assets/sponsors/sponsors-light.svg" width="800" alt="スポンサー: Santosh Yadav、Hakan Soytürk、Ali Yilmaz、Ashley Hunter、Fatih Uzuntaş、bugrcvi、starwish.ing、omerrgoren">
+      <img src="assets/sponsors/sponsors-light.svg" width="800" alt="スポンサー: Santosh Yadav、Hakan Soytürk、Ali Yilmaz、Ashley Hunter、Fatih Uzuntaş、bugrcvi、starwish.ing、omerrgoren, Azazel">
     </picture>
   </a>
 </p>

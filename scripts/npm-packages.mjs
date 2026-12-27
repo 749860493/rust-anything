@@ -18,7 +18,15 @@ if (cargoVersion !== version) {
   process.exit(1)
 }
 
-const platforms = ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64', 'win32-x64']
+const platforms = [
+  'darwin-arm64',
+  'darwin-x64',
+  'linux-arm64',
+  'linux-arm64-musl',
+  'linux-x64',
+  'linux-x64-musl',
+  'win32-x64',
+]
 const inputs = platforms.map((key) => {
   const os = key.split('-')[0]
   const exe = os === 'win32' ? 'rust-anything.exe' : 'rust-anything'
@@ -53,7 +61,7 @@ try {
   }
 
   for (const { key, exe, from } of inputs) {
-    const [platform, cpu] = key.split('-')
+    const [platform, cpu, libc] = key.split('-')
     const name = `rust-anything-${key}`
     const dir = bundle ? path.join(mainDir, 'binaries', key) : path.join(stageDir, name)
     fs.mkdirSync(dir, { recursive: true })
@@ -74,7 +82,7 @@ try {
       cpu: [cpu],
       files: [exe, 'LICENSE-MIT'],
     }
-    if (platform === 'linux') pkg.libc = ['glibc']
+    if (platform === 'linux') pkg.libc = [libc ?? 'glibc']
     fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify(pkg, null, 2) + '\n')
     fs.writeFileSync(
       path.join(dir, 'README.md'),

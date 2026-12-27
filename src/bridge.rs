@@ -2365,10 +2365,42 @@ fn with_template_deps(cargo: &str, template: &str) -> Result<String> {
         }
     }
     if let Some(want) = template.get("features").and_then(|d| d.as_table()) {
+        let wanted_default = want
+            .get("default")
+            .and_then(toml_edit::Item::as_array)
+            .cloned();
         let features = doc["features"].or_insert(toml_edit::table());
+        let mut added = std::collections::HashSet::new();
         for (name, item) in want {
+            if name == "default" {
+                continue;
+            }
             if features.get(name).is_none() {
                 features[name] = item.clone();
+                added.insert(name);
+            }
+        }
+        // A generated feature that defaults on is a compatibility contract, not merely a table
+        // entry. Older bridges can already have defaults (notably `global-allocator`), so merge
+        // newly introduced template features without overriding an explicit opt-out.
+        if let Some(wanted) = wanted_default {
+            let newly_enabled: Vec<_> = wanted
+                .iter()
+                .filter_map(toml_edit::Value::as_str)
+                .filter(|feature| added.contains(feature))
+                .collect();
+            if features.get("default").is_none() && !newly_enabled.is_empty() {
+                features["default"] = toml_edit::value(toml_edit::Array::new());
+            }
+            if !newly_enabled.is_empty() {
+                let enabled = features["default"]
+                    .as_array_mut()
+                    .context("Cargo.toml [features].default is not a list")?;
+                for feature in newly_enabled {
+                    if !enabled.iter().any(|item| item.as_str() == Some(feature)) {
+                        enabled.push(feature);
+                    }
+                }
             }
         }
     }
@@ -2807,7 +2839,7 @@ fn refresh_crate(crate_dir: &Path) -> Result<Refreshed> {
             .context("reading src/port.rs")?;
         let mut api = codegen::parse_port(&port);
         match_export_names(&manifest, &mut api);
-        let mut files = ffi_bindings(&manifest, &api)?;
+        let files = ffi_bindings(&manifest, &api)?;
         let cargo =
             std::fs::read_to_string(crate_dir.join("Cargo.toml")).context("reading Cargo.toml")?;
         let template = if manifest.language == crate::lang::Lang::Ruby {
@@ -2816,7 +2848,9 @@ fn refresh_crate(crate_dir: &Path) -> Result<Refreshed> {
             crate::codegen_ffi::cargo_toml(&manifest)
         };
         let cargo = with_template_deps(&cargo, &template)?;
-        files.push(("Cargo.toml".into(), with_rayon(&manifest, cargo)?));
+        // Publish the feature contract before sources that rely on it. An interrupted refresh of
+        // an older crate must not leave newly gated exports behind an older manifest.
+        let files = ffi_refresh_files_manifest_first(files, with_rayon(&manifest, cargo)?);
         write_files(crate_dir, &files)?;
         format_rust(crate_dir);
         format_wrapper(crate_dir);
@@ -2957,6 +2991,13 @@ fn validate_names(m: &Manifest) -> Result<()> {
         path("source", &f.file)?;
         for p in &f.params {
             name("parameter", &p.name)?;
+        }
+        for t in &f.throws {
+            name("exception", t)?;
+        }
+        for i in &f.throws_imports {
+            let i = i.strip_prefix("static ").unwrap_or(i);
+            name("import", i.strip_suffix(".*").unwrap_or(i))?;
         }
     }
     for b in &m.batches {
@@ -3214,8 +3255,11 @@ fn bridge_selected(
                 continue;
             };
             text.clone()
-        } else if lang == crate::lang::Lang::Powershell {
-            // PowerShell reads UTF-16 sources saved by the Windows ISE; Node and Python do not.
+        } else if matches!(
+            lang,
+            crate::lang::Lang::Powershell | crate::lang::Lang::Csharp
+        ) {
+            // PowerShell and C# read UTF-16 sources saved on Windows; Node and Python do not.
             let bytes =
                 std::fs::read(root.join(file)).with_context(|| format!("reading {file}"))?;
             crate::recording::strip_enable_blocks(
@@ -4038,6 +4082,14 @@ fn ffi_bindings(m: &Manifest, api: &codegen::PortApi) -> Result<Vec<(String, Str
     Ok(files)
 }
 
+fn ffi_refresh_files_manifest_first(
+    mut bindings: Vec<(String, String)>,
+    cargo: String,
+) -> Vec<(String, String)> {
+    bindings.insert(0, ("Cargo.toml".into(), cargo));
+    bindings
+}
+
 fn bridge_ffi(
     manifest: &Manifest,
     on_disk: &Manifest,
@@ -4532,6 +4584,89 @@ mod tests {
     }
 
     #[test]
+    fn refresh_keeps_new_default_features_enabled_in_an_older_manifest() {
+        let manifest: Manifest = serde_json::from_str(
+            r#"{"schema":"rust-anything/bridge@1","root":".","unit":"f.go","language":"go","kind":"ffi","crate_name":"f-rs","exports":[]}"#,
+        )
+        .unwrap();
+        let older = "[package]\nname = \"f-rs\"\n\n[features]\ndefault = [\"global-allocator\"]\nglobal-allocator = []\n\n[dependencies]\n";
+        let template = crate::codegen_ffi::cargo_toml(&manifest);
+        let older_doc = older.parse::<toml_edit::DocumentMut>().unwrap();
+        assert!(
+            older_doc["features"]
+                .get(crate::codegen_ffi::BRIDGE_EXPORTS)
+                .is_none()
+        );
+        let out = with_template_deps(older, &template).unwrap();
+        let doc = out.parse::<toml_edit::DocumentMut>().unwrap();
+        let defaults: Vec<_> = doc["features"]["default"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(toml_edit::Value::as_str)
+            .collect();
+        assert_eq!(
+            defaults,
+            ["global-allocator", crate::codegen_ffi::BRIDGE_EXPORTS]
+        );
+        assert_eq!(with_template_deps(&out, &template).unwrap(), out);
+    }
+
+    #[test]
+    fn refresh_preserves_an_explicit_default_feature_opt_out() {
+        let manifest: Manifest = serde_json::from_str(
+            r#"{"schema":"rust-anything/bridge@1","root":".","unit":"f.go","language":"go","kind":"ffi","crate_name":"f-rs","exports":[]}"#,
+        )
+        .unwrap();
+        let opted_out = "[package]\nname = \"f-rs\"\n\n[features]\ndefault = [\"global-allocator\"]\nglobal-allocator = []\nbridge-exports = []\n\n[dependencies]\n";
+        let template = crate::codegen_ffi::cargo_toml(&manifest);
+        let out = with_template_deps(opted_out, &template).unwrap();
+        let doc = out.parse::<toml_edit::DocumentMut>().unwrap();
+        let defaults: Vec<_> = doc["features"]["default"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(toml_edit::Value::as_str)
+            .collect();
+        assert_eq!(defaults, ["global-allocator"]);
+        assert_eq!(with_template_deps(&out, &template).unwrap(), out);
+    }
+
+    #[test]
+    fn refresh_preserves_a_missing_default_when_bridge_exports_already_exists() {
+        let manifest: Manifest = serde_json::from_str(
+            r#"{"schema":"rust-anything/bridge@1","root":".","unit":"f.go","language":"go","kind":"ffi","crate_name":"f-rs","exports":[]}"#,
+        )
+        .unwrap();
+        let opted_out =
+            "[package]\nname = \"f-rs\"\n\n[features]\nbridge-exports = []\n\n[dependencies]\n";
+        let template = crate::codegen_ffi::cargo_toml(&manifest);
+        let out = with_template_deps(opted_out, &template).unwrap();
+        let doc = out.parse::<toml_edit::DocumentMut>().unwrap();
+        assert!(doc["features"].get("default").is_none(), "{out}");
+        assert!(
+            doc["features"]
+                .get(crate::codegen_ffi::BRIDGE_EXPORTS)
+                .is_some(),
+            "{out}"
+        );
+        assert_eq!(with_template_deps(&out, &template).unwrap(), out);
+    }
+
+    #[test]
+    fn ffi_refresh_writes_the_manifest_before_gated_sources() {
+        let files = ffi_refresh_files_manifest_first(
+            vec![
+                ("src/lib.rs".into(), "gated source".into()),
+                ("ps/unit.ps1".into(), "wrapper".into()),
+            ],
+            "[features]\nbridge-exports = []\n".into(),
+        );
+        assert_eq!(files[0].0, "Cargo.toml");
+        assert_eq!(files[1].0, "src/lib.rs");
+    }
+
+    #[test]
     fn a_literal_member_prefix_prevents_exclusion_without_listing_the_child() {
         use WorkspaceMembership::*;
         let doc = "[workspace]\nmembers = ['crates/parent']\n\
@@ -4986,6 +5121,49 @@ mod tests {
         let lib = std::fs::read_to_string(out.join("src/lib.rs")).unwrap();
         assert!(lib.contains("pub fn default"), "{lib}");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn bridge_reads_a_utf16_csharp_unit() {
+        let dir = crate::app::temp_dir("bridge-utf16-csharp").unwrap();
+        std::fs::write(
+            dir.join("Demo.csproj"),
+            "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>\n</Project>\n",
+        )
+        .unwrap();
+        let source = "using System.Collections.Generic;\r\n\r\nnamespace Demo;\r\n\r\npublic static class Calc\r\n{\r\n    public static int Twice(int x) => x * 2; // café\r\n}\r\n";
+        let mut le = vec![0xff, 0xfe];
+        le.extend(source.encode_utf16().flat_map(u16::to_le_bytes));
+        let mut be = vec![0xfe, 0xff];
+        be.extend(source.encode_utf16().flat_map(u16::to_be_bytes));
+        let out = dir.join("rust/calc");
+        let mut wrappers = Vec::new();
+        for original in [source.as_bytes().to_vec(), le, be] {
+            std::fs::write(dir.join("Calc.cs"), &original).unwrap();
+            let outcome = bridge(&Options {
+                root: &dir,
+                unit: "Calc.cs",
+                kind: None,
+                out: Some(out.clone()),
+                name: Some("calc-rs".into()),
+                force: false,
+                lang: None,
+                keep: vec![],
+                batch: vec![],
+                allocator: Allocator::default(),
+                as_json: vec![],
+            })
+            .unwrap();
+            assert_eq!(outcome.exports, ["Twice"]);
+            let manifest = Manifest::load(&out).unwrap();
+            let wrapper = out.join(crate::codegen_csharp::wrapper_path(&manifest));
+            wrappers.push(std::fs::read_to_string(wrapper).unwrap());
+            std::fs::remove_dir_all(&out).unwrap();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(wrappers[0].contains("using System.Collections.Generic;"));
+        assert_eq!(wrappers[1], wrappers[0]);
+        assert_eq!(wrappers[2], wrappers[0]);
     }
 
     #[test]

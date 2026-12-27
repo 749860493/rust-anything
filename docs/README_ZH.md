@@ -297,6 +297,7 @@ rust-anything 在你自己的机器上运行。CLI、它的本地 MCP 服务器�
 <p align="center">
   由 <a href="https://github.com/erkamyaman">erKam Yaman</a> 在 Türkiye 🇹🇷 制作<br>
   X: <a href="https://x.com/RustAnything">@RustAnything</a> · <a href="https://x.com/erkamyaman_ng">@erkamyaman_ng</a><br>
+  我的另一个项目：<a href="https://github.com/erkamyaman/blood-native">Blood Native</a>，用 Blood 语言编写的 iOS 和 Android 应用<br>
   Rust Anything 免费且开源。如果它对你的工作有帮助，你的赞助能让它持续发展。
 </p>
 
@@ -331,6 +332,14 @@ rust-anything 在你自己的机器上运行。CLI、它的本地 MCP 服务器�
   </a>
 </p>
 
+<div align="center">
+
+![Exa logo](https://exa.imgix.net/site/brand/exa-mark-email.png)
+
+Sponsored by **Exa**, the search engine for AI. [Try Exa Search →](<https://exa.ai/?utm_source=github&utm_medium=readme&utm_campaign=oss_builder_grant&utm_content=oss_6d73649a4b7e721f497273e1d0dbd75c>)
+
+</div>
+
 <p align="center">
   <a href="https://contextmode.ai">
     <picture>
@@ -353,7 +362,7 @@ rust-anything 在你自己的机器上运行。CLI、它的本地 MCP 服务器�
   <a href="https://github.com/sponsors/erkamyaman">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/sponsors-dark.svg">
-      <img src="assets/sponsors/sponsors-light.svg" width="800" alt="赞助商：Santosh Yadav、Hakan Soytürk、Ali Yilmaz、Ashley Hunter、Fatih Uzuntaş、bugrcvi、starwish.ing、omerrgoren">
+      <img src="assets/sponsors/sponsors-light.svg" width="800" alt="赞助商：Santosh Yadav、Hakan Soytürk、Ali Yilmaz、Ashley Hunter、Fatih Uzuntaş、bugrcvi、starwish.ing、omerrgoren, Azazel">
     </picture>
   </a>
 </p>

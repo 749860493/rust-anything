@@ -696,6 +696,19 @@ fn enclosing_function(node: Node) -> Option<Node> {
     std::iter::successors(node.parent(), |n| n.parent()).find(|n| n.kind() == "function_definition")
 }
 
+/// Whether a class decorator names `dataclasses.dataclass` (through an import alias too).
+fn is_dataclass_decorator(
+    decorator: &str,
+    imports: &HashMap<String, String>,
+    all_imports: &HashMap<String, String>,
+) -> bool {
+    let base = decorator.split('(').next().unwrap_or(decorator).trim();
+    let names_dataclass = |aliases: &HashMap<String, String>| {
+        resolve_alias(base, aliases).rsplit('.').next() == Some("dataclass")
+    };
+    names_dataclass(imports) && names_dataclass(all_imports)
+}
+
 /// `callee` with its first segment replaced by what that name was imported as.
 fn resolve_alias(callee: &str, aliases: &HashMap<String, String>) -> String {
     let (first, rest) = callee.split_once('.').map_or((callee, ""), |(f, r)| (f, r));
@@ -1603,18 +1616,22 @@ pub fn resolve_with(
         };
         return try_module(&base).map_or(Resolution::Unresolved, Resolution::File);
     }
+    let segments: Vec<&str> = spec.split('.').collect();
     let path = spec.replace('.', "/");
-    for &root in &paths.roots {
-        let base = if root.is_empty() {
-            path.clone()
-        } else {
-            format!("{root}/{path}")
-        };
-        if let Some(i) = try_module(&base) {
-            return Resolution::File(i);
+    // A module compiled into the interpreter is found before any `sys.path` entry, so a
+    // `sys.py` at a package root never answers `import sys` either.
+    if !BUILT_IN.contains(&segments[0]) {
+        for &root in &paths.roots {
+            let base = if root.is_empty() {
+                path.clone()
+            } else {
+                format!("{root}/{path}")
+            };
+            if let Some(i) = try_module(&base) {
+                return Resolution::File(i);
+            }
         }
     }
-    let segments: Vec<&str> = spec.split('.').collect();
     // A script's own folder is first on `sys.path`: a module beside the importing file is the
     // workspace's, whatever the package roots are. A module compiled into the interpreter is
     // found before any path is searched, so a sibling `sys.py` never answers `import sys`.
@@ -3096,17 +3113,29 @@ pub fn exports_in(
             continue;
         };
         let name = text(name, source).to_string();
-        let dataclass = decorators.iter().any(|decorator| {
-            let base = decorator.split('(').next().unwrap_or(decorator).trim();
-            base == "dataclass" || base.ends_with(".dataclass")
-        });
+        // Resolve decorator names through the imports in effect at the class definition:
+        // a later re-import of the same name does not change an earlier class.
+        let dataclass = !decorators.is_empty() && {
+            let imported_aliases = import_aliases(root, source, &|node| {
+                node.parent().is_some_and(|parent| parent.id() == root.id())
+                    && node.start_byte() < definition.start_byte()
+            });
+            let all_imports = import_aliases(root, source, &|node| {
+                at_module_level(node, root) && node.start_byte() < definition.start_byte()
+            });
+            decorators
+                .iter()
+                .any(|decorator| is_dataclass_decorator(decorator, &imported_aliases, &all_imports))
+        };
         let typed_dict = definition
             .child_by_field_name("superclasses")
             .is_some_and(|bases| text(bases, source).contains("TypedDict"));
         if !dataclass && !typed_dict {
             opaque_class_names.push(name.clone());
         }
-        class_names.push(name);
+        if !typed_dict {
+            class_names.push(name);
+        }
     }
     let overloads = overload_stubs(root, source);
     for item in named_children(root) {
@@ -3166,7 +3195,9 @@ pub fn exports_in(
                         source,
                         &opaque_class_names,
                         &type_aliases,
+                        &type_aliases,
                         &type_params,
+                        false,
                     )
                 {
                     f.blocker = Some(format!(
@@ -3179,6 +3210,7 @@ pub fn exports_in(
                     && let Some(class) = named_class(
                         text(hint, source),
                         &class_names,
+                        &type_aliases,
                         &type_aliases,
                         &type_params,
                     )
@@ -3200,6 +3232,8 @@ pub fn exports_in(
                     &type_aliases,
                     &aliases,
                     &definition_reads,
+                    &class_names,
+                    &opaque_class_names,
                 ) else {
                     continue;
                 };
@@ -3462,8 +3496,21 @@ pub fn dataclass_types(source: &str) -> Vec<crate::ts::exports::LocalType> {
     let mut out = Vec::new();
     for item in named_children(tree.root_node()) {
         let (decorators, definition) = unwrap_decorated(item, source);
-        if definition.kind() != "class_definition"
-            || !decorators.iter().any(|d| d.contains("dataclass"))
+        if definition.kind() != "class_definition" || decorators.is_empty() {
+            continue;
+        }
+        // Resolve decorator names through the imports in effect at the class definition.
+        let imports = import_aliases(tree.root_node(), source, &|node| {
+            node.parent()
+                .is_some_and(|parent| parent.id() == tree.root_node().id())
+                && node.start_byte() < definition.start_byte()
+        });
+        let all_imports = import_aliases(tree.root_node(), source, &|node| {
+            at_module_level(node, tree.root_node()) && node.start_byte() < definition.start_byte()
+        });
+        if !decorators
+            .iter()
+            .any(|decorator| is_dataclass_decorator(decorator, &imports, &all_imports))
         {
             continue;
         }
@@ -3548,6 +3595,7 @@ pub(super) fn requires_import(name: &str) -> bool {
                 | "shutil.get_terminal_size"
                 | "os.get_terminal_size"
                 | "shutil.disk_usage"
+                | "os.process_cpu_count"
                 | "os.getloadavg"
                 | "os.times"
                 | "shutil.which"
@@ -4486,11 +4534,22 @@ pub(crate) fn is_main_guard(statement: Node, source: &str) -> bool {
     if operator.kind() != "==" {
         return false;
     }
-    let operand = |node| text(unwrap_parens(node), source);
-    matches!(
-        (operand(*left), operand(*right)),
-        ("__name__", "\"__main__\"" | "'__main__'") | ("\"__main__\"" | "'__main__'", "__name__")
-    )
+    let (left, right) = (unwrap_parens(*left), unwrap_parens(*right));
+    let is_name = |node: Node| node.kind() == "identifier" && text(node, source) == "__name__";
+    let is_main = |node| {
+        // Only `str` prefixes: a template string (`t"__main__"`) never equals a str.
+        let mut str_prefixes = true;
+        syntax::walk(node, |n| {
+            if n.kind() == "string_start" {
+                let prefix = text(n, source).trim_end_matches(['"', '\'']);
+                str_prefixes &= ["", "r", "u", "f", "rf", "fr"]
+                    .iter()
+                    .any(|p| prefix.eq_ignore_ascii_case(p));
+            }
+        });
+        str_prefixes && plain_string_literal(node, source).as_deref() == Some("__main__")
+    };
+    (is_name(left) && is_main(right)) || (is_name(right) && is_main(left))
 }
 
 /// Names that read the command line or set the exit status.
@@ -4618,6 +4677,43 @@ pub(crate) fn dunder_all(root: Node, source: &str) -> Option<Vec<String>> {
     names
 }
 
+/// The top-level functions and classes whose names have no leading underscore and that `__all__`
+/// does not list, with their lines. Empty when the module has no `__all__` that can be read, since
+/// every such name is public then.
+pub(crate) fn outside_dunder_all(source: &str) -> Vec<(String, u32)> {
+    let Some(tree) = parse(source) else {
+        return Vec::new();
+    };
+    let root = tree.root_node();
+    let Some(all) = dunder_all(root, source) else {
+        return Vec::new();
+    };
+    let mut out: Vec<(String, u32)> = Vec::new();
+    for item in named_children(root) {
+        if item.kind() == "delete_statement" {
+            out.retain(|(name, _)| !binding_target_contains(item, name, source));
+        }
+        let (_, definition) = unwrap_decorated(item, source);
+        if !matches!(
+            definition.kind(),
+            "function_definition" | "class_definition"
+        ) {
+            continue;
+        }
+        let Some(name) = definition.child_by_field_name("name") else {
+            continue;
+        };
+        let name = text(name, source);
+        if name.starts_with('_') || all.iter().any(|n| n == name) {
+            continue;
+        }
+        // The last definition of a name is the one the module keeps.
+        out.retain(|(earlier, _)| earlier != name);
+        out.push((name.to_string(), syntax::line(definition)));
+    }
+    out
+}
+
 fn plain_string_literal(item: Node, source: &str) -> Option<String> {
     if item.kind() == "concatenated_string" {
         return named_children(item)
@@ -4644,8 +4740,10 @@ fn plain_string_literal(item: Node, source: &str) -> Option<String> {
     Some(content)
 }
 
-/// The values of a list or tuple made only of plain string literals (comments allowed).
+/// The values of a list or tuple made only of plain string literals (comments allowed), also
+/// inside parentheses: `__all__ = (['a'])` is still that list.
 fn string_literals(node: Node, source: &str) -> Option<Vec<String>> {
+    let node = unwrap_parens(node);
     if !matches!(node.kind(), "list" | "tuple" | "expression_list") {
         return None;
     }
@@ -5499,6 +5597,7 @@ fn parameters(
     (params, blocker)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn class(
     path: &str,
     node: Node,
@@ -5507,10 +5606,13 @@ fn class(
     file_aliases: &[super::TypeAlias],
     module_aliases: &ImportedBindings,
     definition_reads: &HashMap<usize, String>,
+    all_classes: &[String],
+    opaque_classes: &[String],
 ) -> Option<ExportedClass> {
     let visible_aliases = without_type_parameter_aliases(node, source, file_aliases);
     let visible_aliases = class_aliases(node, source, &visible_aliases);
     let name = text(node.child_by_field_name("name")?, source).to_string();
+    let class_type_params = type_parameter_names(node, source);
     let mut blockers = Vec::new();
     blockers.extend(definition_reads.get(&node.id()).cloned());
     if let Some(bases) = node.child_by_field_name("superclasses") {
@@ -5560,6 +5662,24 @@ fn class(
                         &constructor,
                         definition_reads,
                     ));
+                    let mut type_params = class_type_params.clone();
+                    type_params.extend(type_parameter_names(definition, source));
+                    if blockers.is_empty()
+                        && let Some(class) = named_parameter_class(
+                            definition,
+                            source,
+                            opaque_classes,
+                            &constructor_aliases,
+                            file_aliases,
+                            &type_params,
+                            true,
+                        )
+                    {
+                        blockers.push(format!(
+                            "constructor takes an instance of `{class}`, which would cross as \
+                             plain data, not as the class"
+                        ));
+                    }
                     if constructor.iter().any(|p| p.keyword_only) {
                         blockers.push("constructor takes a keyword-only parameter".into());
                     }
@@ -5584,10 +5704,23 @@ fn class(
                     if f.is_async || f.is_generator {
                         blockers.push(format!("async or generator method `{}`", f.name));
                     }
-                    if f.returns
-                        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-                        .any(|w| w == name || w == "Self")
-                    {
+                    let mut type_params = class_type_params.clone();
+                    type_params.extend(type_parameter_names(definition, source));
+                    let mut returned = all_classes.to_vec();
+                    returned.extend(["Self".into(), ".Self".into(), format!(".{name}")]);
+                    let returns_instance = definition
+                        .child_by_field_name("return_type")
+                        .is_some_and(|hint| {
+                            named_class(
+                                text(hint, source),
+                                &returned,
+                                &visible_aliases,
+                                file_aliases,
+                                &type_params,
+                            )
+                            .is_some()
+                        });
+                    if returns_instance {
                         blockers.push(format!("method `{}` returns an instance", f.name));
                     }
                     if f.blocker.is_none() {
@@ -5598,6 +5731,22 @@ fn class(
                             &f.params,
                             definition_reads,
                         );
+                    }
+                    if f.blocker.is_none()
+                        && let Some(class) = named_parameter_class(
+                            definition,
+                            source,
+                            opaque_classes,
+                            &visible_aliases,
+                            file_aliases,
+                            &type_params,
+                            true,
+                        )
+                    {
+                        f.blocker = Some(format!(
+                            "takes an instance of `{class}`, which would cross as plain data, \
+                             not as the class"
+                        ));
                     }
                     methods.push(f);
                 }
@@ -5739,7 +5888,8 @@ fn mask_type_parameters(hint: &str, type_params: &BTreeSet<String>) -> String {
 fn named_class(
     hint: &str,
     classes: &[String],
-    aliases: &[super::TypeAlias],
+    visible_aliases: &[super::TypeAlias],
+    file_aliases: &[super::TypeAlias],
     type_params: &BTreeSet<String>,
 ) -> Option<String> {
     // Hide Literal values and Annotated metadata, but retain quoted forward references.
@@ -5748,14 +5898,18 @@ fn named_class(
     // so `def f[User](x: User)` is not treated as module class `User`, while
     // `type UserAlias = User; def g[User](x: UserAlias)` still resolves to `User`.
     let hint = mask_type_parameters(&protect(hint), type_params);
-    let aliases = aliases
-        .iter()
-        .map(|alias| super::TypeAlias {
-            target: protect(&alias.target),
-            ..alias.clone()
-        })
-        .collect::<Vec<_>>();
-    let expanded = super::resolve_type_aliases(&hint, &aliases).ok()?;
+    let protect_aliases = |aliases: &[super::TypeAlias]| -> Vec<super::TypeAlias> {
+        aliases
+            .iter()
+            .map(|alias| super::TypeAlias {
+                target: protect(&alias.target),
+                ..alias.clone()
+            })
+            .collect()
+    };
+    let visible = protect_aliases(visible_aliases);
+    let file = protect_aliases(file_aliases);
+    let expanded = super::resolve_type_aliases_at_use(&hint, &visible, &file).ok()?;
     expanded
         .text
         .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
@@ -5764,19 +5918,49 @@ fn named_class(
 }
 
 /// The first class of this unit that a function parameter hint names, if any.
+#[allow(clippy::too_many_arguments)]
 fn named_parameter_class(
     definition: Node<'_>,
     source: &str,
     classes: &[String],
-    aliases: &[super::TypeAlias],
+    visible_aliases: &[super::TypeAlias],
+    file_aliases: &[super::TypeAlias],
     type_params: &BTreeSet<String>,
+    method: bool,
 ) -> Option<String> {
+    let skip_receiver = |index: usize, parameter: Node<'_>| {
+        if !method || index != 0 {
+            return false;
+        }
+        let name = match parameter.kind() {
+            "identifier" => text(parameter, source),
+            "typed_parameter" => named_children(parameter)
+                .into_iter()
+                .next()
+                .map_or("", |n| text(n, source)),
+            "default_parameter" | "typed_default_parameter" => parameter
+                .child_by_field_name("name")
+                .map_or("", |n| text(n, source)),
+            _ => "",
+        };
+        matches!(name, "self" | "cls")
+    };
     definition
         .child_by_field_name("parameters")
         .into_iter()
         .flat_map(named_children)
-        .filter_map(|parameter| parameter.child_by_field_name("type"))
-        .find_map(|hint| named_class(text(hint, source), classes, aliases, type_params))
+        .enumerate()
+        .filter(|(index, parameter)| !skip_receiver(*index, *parameter))
+        .filter_map(|(_, parameter)| parameter.child_by_field_name("type"))
+        .find_map(|hint| {
+            named_class(
+                text(hint, source),
+                classes,
+                visible_aliases,
+                file_aliases,
+                type_params,
+            )
+        })
 }
 
 /// The integer values of a `Literal[...]` hint, also under `Annotated[...]`, so `record` can
@@ -6189,6 +6373,12 @@ mod tests {
             "__name__ == '__main__'",
             "\"__main__\" == __name__",
             "((__name__) == ((\"__main__\")))",
+            r#"__name__ == r"__main__""#,
+            "__name__ == u'__main__'",
+            r#"R"__main__" == __name__"#,
+            r#"__name__ == """__main__""""#,
+            "'''__main__''' == __name__",
+            r#"__name__ == ("__main" "__")"#,
         ] {
             let source = format!("def main() -> int:\n    return 0\nif {condition}:\n    main()\n");
             let (functions, _) = exports("app.py", &source);
@@ -6207,6 +6397,13 @@ mod tests {
             "__name__ != ('__main__')",
             "__name__ == ('__main__') == other",
             "\"__name__ == ('__main__')\"",
+            r#"__name__ == b"__main__""#,
+            "rb'__main__' == __name__",
+            r#"__name__ == f"{x}""#,
+            r#"__name__ == t"__main__""#,
+            "Tr'__main__' == __name__",
+            r#"__name__ == rr"__main__""#,
+            "`__main__` == __name__",
         ] {
             let source = format!("def main() -> int:\n    return 0\nif {condition}:\n    main()\n");
             let (functions, _) = exports("app.py", &source);
@@ -6738,6 +6935,197 @@ def first[
         assert_eq!(fns[0].params[0].ts_type, "tuple");
         assert_eq!(fns[0].returns, "tuple");
         assert_eq!(fns[0].blocker, None);
+    }
+
+    #[test]
+    fn a_method_returning_another_class_instance_blocks_the_class() {
+        let src = "class Token:\n    pass\n\nclass Parser:\n    def take(self) -> Token:\n        return Token()\n";
+        let (_, classes) = exports("parser.py", src);
+        let parser = classes.iter().find(|c| c.name == "Parser").unwrap();
+        assert!(
+            parser
+                .blocker
+                .as_deref()
+                .is_some_and(|b| b.contains("method `take` returns an instance")),
+            "{:?}",
+            parser.blocker
+        );
+        let scratch = crate::app::temp_dir("python-method-return").unwrap();
+        std::fs::write(scratch.join("parser.py"), src).unwrap();
+        let report = crate::analyze::analyze_lang(&scratch, crate::lang::Lang::Python).unwrap();
+        std::fs::remove_dir_all(&scratch).unwrap();
+        assert_eq!(report.units.len(), 1);
+        assert_eq!(report.units[0].exports, 2);
+        assert_eq!(report.units[0].bridgeable, 1, "{:?}", report.units[0].notes);
+    }
+
+    #[test]
+    fn mapped_method_return_names_do_not_block_classes() {
+        let src = r#"from typing import Literal
+
+class Token:
+    pass
+
+class string:
+    pass
+
+class Parser:
+    def token(self) -> Literal["Token"]:
+        return "Token"
+
+    def text(self) -> str:
+        return ""
+"#;
+        let (_, classes) = exports("mapped_returns.py", src);
+        let parser = classes.iter().find(|c| c.name == "Parser").unwrap();
+        assert_eq!(parser.blocker, None, "{:?}", parser.blocker);
+    }
+
+    #[test]
+    fn qualified_method_returns_block_the_containing_class() {
+        for hint in [r#""parser.Parser""#, "parser.Parser"] {
+            let src =
+                format!("class Parser:\n    def clone(self) -> {hint}:\n        return self\n");
+            let (_, classes) = exports("qualified_returns.py", &src);
+            let parser = classes.iter().find(|c| c.name == "Parser").unwrap();
+            assert!(
+                parser
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|b| b.contains("method `clone` returns an instance")),
+                "{hint}: {:?}",
+                parser.blocker
+            );
+        }
+    }
+
+    #[test]
+    fn tuple_method_returns_name_the_contained_class() {
+        let src = r#"class Token:
+    pass
+
+class Parser:
+    def take(self) -> tuple[Token, int]:
+        return Token(), 1
+"#;
+        let (_, classes) = exports("tuple_returns.py", src);
+        let parser = classes.iter().find(|c| c.name == "Parser").unwrap();
+        assert!(
+            parser
+                .blocker
+                .as_deref()
+                .is_some_and(|b| b.contains("method `take` returns an instance")),
+            "{:?}",
+            parser.blocker
+        );
+    }
+
+    #[test]
+    fn plain_dicts_and_classes_of_other_modules_do_not_block_returns_or_parameters() {
+        let src = r#"import datetime
+import typing
+from dataclasses import dataclass
+from typing import TypedDict
+
+@dataclass
+class Text:
+    value: int
+
+class date:
+    pass
+
+class Row(TypedDict):
+    name: str
+
+def label(x: int) -> typing.Text:
+    return str(x)
+
+def year(d: datetime.date) -> int:
+    return d.year
+
+def row(name: str) -> Row:
+    return {"name": name}
+
+def own(x: int) -> Text:
+    return Text(x)
+
+class Shelf:
+    def __init__(self, name: str):
+        self._name = name
+
+    def title(self) -> typing.Text:
+        return self._name
+
+    def row(self, name: str) -> Row:
+        return {"name": self._name + name}
+
+    def rows(self) -> list[Row]:
+        return []
+
+class Maker:
+    def make(self) -> list[Text]:
+        return []
+"#;
+        let (fns, classes) = exports("shelf.py", src);
+        let function = |name: &str| fns.iter().find(|f| f.name == name).unwrap().blocker.clone();
+        let class = |name: &str| {
+            let class = classes.iter().find(|c| c.name == name).unwrap();
+            class.blocker.clone()
+        };
+        for name in ["label", "year", "row"] {
+            assert_eq!(function(name), None, "{name}");
+        }
+        assert!(function("own").unwrap().contains("instance of `Text`"));
+        assert_eq!(class("Shelf"), None);
+        assert!(class("Maker").unwrap().contains("method `make` returns"));
+    }
+
+    #[test]
+    fn literal_self_does_not_block_but_self_annotations_do() {
+        let src = r#"import typing
+from typing import Literal, TypeAlias
+
+MySelf: TypeAlias = Self
+
+class LiteralOnly:
+    def label(self) -> Literal["Self"]:
+        return "Self"
+
+class Bare:
+    def clone(self) -> Self:
+        return self
+
+class Qualified:
+    def clone(self) -> typing.Self:
+        return self
+
+class Quoted:
+    def clone(self) -> "Self":
+        return self
+
+class Aliased:
+    def clone(self) -> MySelf:
+        return self
+"#;
+        let (_, classes) = exports("self_returns.py", src);
+        let blocker = |name: &str| {
+            classes
+                .iter()
+                .find(|c| c.name == name)
+                .unwrap()
+                .blocker
+                .clone()
+        };
+        assert_eq!(blocker("LiteralOnly"), None, "{:?}", blocker("LiteralOnly"));
+        for name in ["Bare", "Qualified", "Quoted", "Aliased"] {
+            assert!(
+                blocker(name)
+                    .as_deref()
+                    .is_some_and(|b| b.contains("method `clone` returns an instance")),
+                "{name}: {:?}",
+                blocker(name)
+            );
+        }
     }
 
     #[test]
@@ -7525,6 +7913,66 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
     }
 
     #[test]
+    fn builtin_imports_take_precedence_over_the_workspace_root() {
+        let ws = Workspace {
+            packages: vec![],
+            files: vec![],
+        };
+        let index = HashMap::from([("sys.py", 0), ("json.py", 1)]);
+        assert!(matches!(
+            resolve("consumer.py", "json", &index, &ws),
+            Resolution::File(1)
+        ));
+        assert!(matches!(
+            resolve("consumer.py", "sys", &index, &ws),
+            Resolution::Stdlib
+        ));
+    }
+
+    #[test]
+    fn builtin_imports_take_precedence_over_a_package_source_root() {
+        let ws = Workspace {
+            packages: vec![Package {
+                name: "pkg".into(),
+                dir: String::new(),
+                src_root: "src".into(),
+                deps: vec![],
+                dev_deps: vec![],
+                namespaces: vec![],
+            }],
+            files: vec![],
+        };
+        let index = HashMap::from([("src/sys.py", 0), ("src/sys/sub.py", 1)]);
+        assert!(matches!(
+            resolve("consumer.py", "sys", &index, &ws),
+            Resolution::Stdlib
+        ));
+        assert!(matches!(
+            resolve("consumer.py", "sys.sub", &index, &ws),
+            Resolution::Stdlib
+        ));
+    }
+
+    #[test]
+    fn a_relative_import_can_resolve_a_file_with_a_builtin_name() {
+        let ws = Workspace {
+            packages: vec![],
+            files: vec![],
+        };
+        let index = HashMap::from([("pkg/__init__.py", 0), ("pkg/mod.py", 1), ("pkg/sys.py", 2)]);
+        let facts = scan("from . import sys\n");
+        let import = facts
+            .imports
+            .iter()
+            .find(|i| i.specifier == ".sys")
+            .unwrap();
+        assert!(matches!(
+            resolve("pkg/mod.py", &import.specifier, &index, &ws),
+            Resolution::File(2)
+        ));
+    }
+
+    #[test]
     fn reads_python_manifests_with_utf8_bom() {
         let root = std::env::temp_dir().join(format!("ra-py-bom-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -8006,6 +8454,22 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
         let source =
             "__all__: list[str]\n__all__: list[str] = [\n    r'a',  # first\n    \"_c\",\n]\n";
         assert_eq!(exported(source), ["a", "_c"]);
+    }
+
+    #[test]
+    fn a_parenthesized_all_list_is_read() {
+        assert_eq!(exported("__all__ = (['_c'])\n"), ["_c"]);
+        assert_eq!(
+            exported("__all__ = ((\n    'a',  # first\n    '_c',\n))\n"),
+            ["a", "_c"]
+        );
+        assert_eq!(
+            exported("__all__ = ['a']\n__all__ += (['_c'])\n"),
+            ["a", "_c"]
+        );
+        assert_eq!(exported("__all__: list[str] = (['_c'])\n"), ["_c"]);
+        // A parenthesized string is a string, not a list of names.
+        assert_eq!(exported("__all__ = ('a')\n"), ["a", "b"]);
     }
 
     #[test]
@@ -8589,6 +9053,7 @@ def joined(name: str) -> str: return str(pathlib.Path(name).parent)
             ("time", "time.tzname"),
             ("os", "os.get_terminal_size()"),
             ("os", "os.getloadavg()"),
+            ("os", "os.process_cpu_count()"),
             ("os", "os.times()"),
             ("shutil", "shutil.disk_usage('root')"),
             ("shutil", "shutil.which('git')"),
@@ -8862,7 +9327,9 @@ def own(system: str) -> str: return system.lower()
         let source = r#"import os
 import shutil
 from shutil import which as find
+from os import process_cpu_count as available
 
+def workers() -> int: return available() or 1
 def width() -> int: return shutil.get_terminal_size().columns
 def rows() -> int: return os.get_terminal_size().lines
 def free(path: str) -> int: return shutil.disk_usage(path).free
@@ -8880,6 +9347,7 @@ def own(width: int) -> int: return width * 2
                 .as_deref()
         };
         for (name, call) in [
+            ("workers", "os.process_cpu_count"),
             ("width", "shutil.get_terminal_size"),
             ("rows", "os.get_terminal_size"),
             ("free", "shutil.disk_usage"),
@@ -10468,6 +10936,7 @@ def nested_shadow() -> str:
         }
         // An attribute or a local that is only called `environ` is not the environment.
         for code in [
+            "from os import *\ndef f():\n    return process_cpu_count()\n",
             "def f(request):\n    return request.environ['PATH_INFO']\n",
             "def f(environ):\n    return environ['PATH_INFO']\n",
             "import sys\ndef f(request):\n    return request.argv[0]\n",

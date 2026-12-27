@@ -167,7 +167,7 @@ impl Sources {
         })?;
         let config_path = format!("{CASES_DIR}/{}", app::CONFIG_FILE);
         let config = match open(root, &config_path) {
-            Opened::Text(text) => serde_json::from_str(&text).ok(),
+            Opened::Text(text) => serde_json::from_str(crate::lang::without_bom(&text)).ok(),
             Opened::Refused(why) => {
                 refused.push(format!("{config_path}: {why}"));
                 None
@@ -290,7 +290,7 @@ fn unit_crate(root: &Path, name: &str, refused: &mut Vec<String>) -> Option<Unit
             return None;
         }
     };
-    let schema = match serde_json::from_str::<Value>(&text) {
+    let schema = match serde_json::from_str::<Value>(crate::lang::without_bom(&text)) {
         Ok(schema) => schema,
         // Not JSON at all: no schema to compare, so this is a manifest that could not be read
         // rather than one of another project.

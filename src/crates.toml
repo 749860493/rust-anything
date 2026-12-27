@@ -656,6 +656,18 @@ fit = "good"
 note = '''The labels follow the web: `ISO-8859-1` is read as windows-1252, so the byte 0x80 gives `€` and not U+0080. `CP437` and `CP850` do not exist in the crate.'''
 
 [[c]]
+names = ["<stdatomic.h>", "<threads.h>", "<stdalign.h>", "<stdnoreturn.h>", "<stdbit.h>", "<stdckdint.h>"]
+crates = "std"
+fit = "good"
+note = "`std::sync::atomic`, `std::thread`, `#[repr(align)]`, `!`, the methods of the integer types, and `checked_add` and friends."
+
+[[c]]
+names = ["<complex.h>"]
+crates = "num-complex"
+fit = "partial"
+note = "`Complex<f64>` has the arithmetic and the common functions. C fixes neither the last digit nor every branch cut: compare them on recorded cases."
+
+[[c]]
 names = ["<math.h>", "<string.h>", "<stdlib.h>", "<stdio.h>", "<ctype.h>", "<stdint.h>", "<stdbool.h>", "<stddef.h>", "<limits.h>", "<errno.h>", "<assert.h>"]
 crates = "std"
 fit = "good"

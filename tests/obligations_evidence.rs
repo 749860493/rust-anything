@@ -288,6 +288,23 @@ fn a_function_export_is_linked_to_the_cases_that_call_it() {
 }
 
 #[test]
+fn a_unit_manifest_saved_with_a_bom_still_lists_its_cases() {
+    let root = repo("errors", "unit-bom");
+    parse_crate(&root, &[r#"{"fn":"parse","args":["7"],"ok":7}"#]);
+    let path = "rust/parse-port/rust-anything.json";
+    let manifest = std::fs::read_to_string(root.join(path)).unwrap();
+    put(&root, path, &format!("\u{feff}{manifest}"));
+    let (_, ev) = read(&root);
+    assert_matched(
+        &ev,
+        "export:src/parse.ts#parse",
+        "unit-fn",
+        &["unit:rust/parse-port:1"],
+    );
+    assert_eq!(ev.sources.units.len(), 1);
+}
+
+#[test]
 fn a_line_of_cases_jsonl_counts_blank_lines_in_its_reference() {
     let root = repo("errors", "unit-lines");
     parse_crate(&root, &["", r#"{"fn":"double","args":[2],"ok":4}"#]);
@@ -2348,6 +2365,18 @@ fn the_port_variable_is_linked_when_every_start_takes_it_from_the_environment() 
         "env:STATUS_TEXT",
         "no recorded CLI case sets `STATUS_TEXT`",
     );
+}
+
+#[test]
+fn a_recording_config_saved_with_a_utf8_bom_still_links_the_port() {
+    let root = repo("ts-server", "http-port-bom");
+    http_case(&root, "health", "GET", "/health", 200);
+    app_config(&root, Some(json!({})));
+    let path = "rust/app-cases/rust-anything.json";
+    let text = std::fs::read_to_string(root.join(path)).unwrap();
+    put(&root, path, &format!("\u{feff}{text}"));
+    let (_, ev) = read(&root);
+    assert_matched(&ev, "env:PORT", "http-port", &["http:health"]);
 }
 
 #[test]

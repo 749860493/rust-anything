@@ -128,7 +128,7 @@ pub(crate) fn dependencies(text: &str) -> (Vec<String>, Vec<String>) {
     let mut seen_deps: HashSet<String> = deps.iter().cloned().collect();
     let mut seen_dev: HashSet<String> = dev.iter().cloned().collect();
     static GRADLE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r#"\b(implementation|api|compile|compileOnly|compileOnlyApi|runtimeOnly|testImplementation|testCompile|testCompileOnly|testRuntimeOnly|androidTestImplementation)\s*(?:\(?\s*['"]([^:'"\s]+:[^:'"\s]+)|\(([^()]*)\))"#).expect("valid Gradle dependency pattern")
+        regex::Regex::new(r#"\b(implementation|api|compile|compileOnly|compileOnlyApi|runtimeOnly|testImplementation|testCompile|testCompileOnly|testRuntimeOnly|androidTestImplementation)(?:\s*\(?\s*['"]([^:'"\s]+:[^:'"\s]+)|\s*\(([^()]*)\)|[ \t]+([^\r\n;{}()]+))"#).expect("valid Gradle dependency pattern")
     });
     let clean = syntax::without_slash_comments(text);
     let code = super::effects::blank(super::Lang::Java, &clean);
@@ -159,6 +159,9 @@ pub(crate) fn dependencies(text: &str) -> (Vec<String>, Vec<String>) {
     static ARG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r#"^\s*(group|name)\s*[:=]\s*(?:"([^"$\s]+)"|'([^'$\s]+)')\s*$"#).unwrap()
     });
+    static NEXT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"^[^'"\s]*['"]\s*,\s*['"]([^:'"\s]+:[^:'"\s]+)"#).unwrap()
+    });
     for c in GRADLE.captures_iter(&clean) {
         let at = c.get(0).expect("full match").start();
         if code.as_bytes()[at] == b' '
@@ -169,11 +172,18 @@ pub(crate) fn dependencies(text: &str) -> (Vec<String>, Vec<String>) {
             continue;
         }
         let kind = &c[1];
-        let name = if let Some(coordinates) = c.get(2) {
-            coordinates.as_str().to_owned()
-        } else {
+        let names = if let Some(coordinates) = c.get(2) {
+            let mut names = vec![coordinates.as_str().to_owned()];
+            // Groovy takes a list: `implementation 'a:b:1', 'c:d:2'`.
+            let mut rest = &clean[coordinates.end()..];
+            while let Some(next) = NEXT.captures(rest).and_then(|n| n.get(1)) {
+                names.push(next.as_str().to_owned());
+                rest = &rest[next.end()..];
+            }
+            names
+        } else if let Some(args) = c.get(3).or_else(|| c.get(4)) {
             let (mut group, mut artifact) = (None, None);
-            for part in c[3].split(',') {
+            for part in args.as_str().split(',') {
                 let Some(arg) = ARG.captures(part) else {
                     continue;
                 };
@@ -187,15 +197,19 @@ pub(crate) fn dependencies(text: &str) -> (Vec<String>, Vec<String>) {
             let (Some(g), Some(a)) = (group, artifact) else {
                 continue;
             };
-            format!("{g}:{a}")
+            vec![format!("{g}:{a}")]
+        } else {
+            continue;
         };
         let (target, seen) = if kind.starts_with("test") || kind.starts_with("androidTest") {
             (&mut dev, &mut seen_dev)
         } else {
             (&mut deps, &mut seen_deps)
         };
-        if seen.insert(name.clone()) {
-            target.push(name);
+        for name in names {
+            if seen.insert(name.clone()) {
+                target.push(name);
+            }
         }
     }
     (deps, dev)
@@ -252,7 +266,7 @@ pub fn discover(root: &Path) -> Result<Workspace> {
                 namespaces: Vec::new(),
             });
         } else if name.ends_with(".java") {
-            let is_test = rel.contains("src/test/")
+            let is_test = super::kotlin::is_test_source_dir(&rel)
                 || name.ends_with("Test.java")
                 || name.ends_with("Tests.java")
                 || name.ends_with("IT.java");
@@ -527,14 +541,51 @@ impl<'a> DirIndex<'a> {
     }
 }
 
+/// The `javax` packages a JDK ships, or shipped up to Java 10. The rest of `javax`
+/// (`javax.servlet`, `javax.inject`, `javax.persistence`) comes from a library.
+const JDK_JAVAX: &[&str] = &[
+    "accessibility",
+    "activation",
+    "activity",
+    "annotation",
+    "crypto",
+    "imageio",
+    "jnlp",
+    "jws",
+    "lang",
+    "management",
+    "naming",
+    "net",
+    "print",
+    "rmi",
+    "script",
+    "security",
+    "smartcardio",
+    "sound",
+    "sql",
+    "swing",
+    "tools",
+    "transaction",
+    "xml",
+];
+
+/// Whether an import names a package of the JDK.
+pub(crate) fn is_jdk(spec: &str) -> bool {
+    let mut parts = spec.split('.');
+    match parts.next().unwrap_or("") {
+        "java" | "jdk" | "sun" => true,
+        "javax" => parts.next().is_some_and(|p| JDK_JAVAX.contains(&p)),
+        _ => spec.starts_with("com.sun."),
+    }
+}
+
 pub fn resolve(
     spec: &str,
     index: &HashMap<&str, usize>,
     ws: &Workspace,
     dirs: &DirIndex,
 ) -> super::Resolution {
-    let first = spec.split('.').next().unwrap_or("");
-    if matches!(first, "java" | "javax" | "jdk" | "sun") || spec.starts_with("com.sun.") {
+    if is_jdk(spec) {
         return super::Resolution::Stdlib;
     }
     let path = spec.strip_suffix(".*").unwrap_or(spec).replace('.', "/");
@@ -1048,6 +1099,152 @@ fn declared_type(node: Node, source: &str, fallback: &str) -> String {
     ty
 }
 
+/// The types of a method's `throws` clause, for the generated classes that stand outside the
+/// source file: a type nested in an enclosing one is qualified, and an imported one is written
+/// in full, as an import of it there could clash with the class's own names.
+fn thrown_types(
+    method: Node,
+    source: &str,
+    file: JavaFile<'_>,
+    scopes: &[FieldScope],
+) -> Vec<String> {
+    let types: Vec<Vec<&str>> = named_children(method)
+        .into_iter()
+        .filter(|n| n.kind() == "throws")
+        .flat_map(named_children)
+        .map(|ty| {
+            let mut parts = Vec::new();
+            type_name_parts(ty, source, &mut parts);
+            parts
+        })
+        // A comment is a child of the clause too, and names nothing.
+        .filter(|parts| !parts.is_empty())
+        .collect();
+    let mut resolved: Vec<String> = types
+        .into_iter()
+        .map(|parts| {
+            let name = parts.join(".");
+            match scopes
+                .iter()
+                .rev()
+                .find(|s| s.nested_types.contains(parts[0]))
+            {
+                Some(scope) => format!("{}.{name}", scope.owner),
+                None => match file
+                    .imports
+                    .iter()
+                    // An `import static` may name a method, so `thrown_imports` keeps it as is.
+                    .find(|(path, is_static)| {
+                        !is_static && path.rsplit('.').next() == Some(parts[0])
+                    }) {
+                    Some((path, _)) => std::iter::once(path.as_str())
+                        .chain(parts[1..].iter().copied())
+                        .collect::<Vec<_>>()
+                        .join("."),
+                    None => name,
+                },
+            }
+        })
+        .collect();
+    // A class outside this file cannot name a private type, so leave that one out.
+    if !resolved.is_empty() {
+        let private = private_types(method, source, file.package);
+        resolved.retain(|t| {
+            // As written, or under this file's package: `P.Hidden` is `acme.P.Hidden`.
+            let local = file.package.map(|package| format!("{package}.{t}."));
+            let t = format!("{t}.");
+            !private.iter().any(|p| {
+                t.starts_with(p) || local.as_ref().is_some_and(|local| local.starts_with(p))
+            })
+        });
+    }
+    resolved
+}
+
+/// The full names of the types this file declares private, each with a trailing dot.
+fn private_types(method: Node, source: &str, package: Option<&str>) -> Vec<String> {
+    let mut root = method;
+    while let Some(parent) = root.parent() {
+        root = parent;
+    }
+    let declares_type = |node: Node| {
+        matches!(
+            node.kind(),
+            "class_declaration"
+                | "record_declaration"
+                | "interface_declaration"
+                | "enum_declaration"
+        )
+    };
+    let mut found = Vec::new();
+    syntax::walk(root, |node| {
+        // By token, not by text: a comment may touch the keyword.
+        let private = named_children(node).into_iter().any(|c| {
+            let mut cursor = c.walk();
+            c.kind() == "modifiers" && c.children(&mut cursor).any(|t| t.kind() == "private")
+        });
+        if !declares_type(node) || !private {
+            return;
+        }
+        let mut path = String::new();
+        for n in std::iter::successors(Some(node), |n| n.parent()).filter(|n| declares_type(*n)) {
+            if let Some(name) = n.child_by_field_name("name") {
+                path.insert_str(0, &format!("{}.", text(name, source)));
+            }
+        }
+        if let Some(package) = package {
+            path.insert_str(0, &format!("{package}."));
+        }
+        found.push(path);
+    });
+    found
+}
+
+/// The identifiers of a type's name, without the annotations and comments between them.
+fn type_name_parts<'a>(node: Node, source: &'a str, out: &mut Vec<&'a str>) {
+    match node.kind() {
+        "type_identifier" => out.push(text(node, source)),
+        "annotation" | "marker_annotation" => {}
+        _ => {
+            for child in named_children(node) {
+                type_name_parts(child, source, out);
+            }
+        }
+    }
+}
+
+/// The file's imports that a name in `throws` not written in full may need: the on-demand ones,
+/// and `static x.Y.Name` ones, where javac itself tells a type from a method of the same name.
+fn thrown_imports(
+    method: Node,
+    source: &str,
+    imports: &[(String, bool)],
+    throws: &[String],
+) -> Vec<String> {
+    if throws.is_empty() {
+        return Vec::new();
+    }
+    let mut root = method;
+    while let Some(parent) = root.parent() {
+        root = parent;
+    }
+    named_children(root)
+        .into_iter()
+        .filter(|n| n.kind() == "import_declaration")
+        .map(|n| import_spec(n, source))
+        .filter(|path| path.ends_with(".*"))
+        .chain(
+            imports
+                .iter()
+                .filter(|(path, is_static)| {
+                    let name = path.rsplit('.').next();
+                    *is_static && throws.iter().any(|t| t.split('.').next() == name)
+                })
+                .map(|(path, _)| format!("static {path}")),
+        )
+        .collect()
+}
+
 /// `public static` methods of the file's public types: top-level classes, records, interfaces
 /// and enums, plus the public types nested in them. `prototype` holds the declaring type's
 /// fully qualified name and the signature: `com.x.Strings.slugify(String text)`.
@@ -1390,7 +1587,11 @@ fn visit_type(
         });
         let (mutates, prints) =
             crate::ts::exports::observed_effects(super::Lang::Java, &params, &observed);
+        let throws = thrown_types(method, source, file, scopes);
+        let throws_imports = thrown_imports(method, source, file.imports, &throws);
         out.push(ExportedFn {
+            throws,
+            throws_imports,
             mutates,
             prints,
             name,
@@ -1783,6 +1984,37 @@ fn ordered_map_supplier(node: Node, source: &str, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_javax_library_is_not_the_jdk() {
+        let ws = Workspace {
+            packages: Vec::new(),
+            files: Vec::new(),
+        };
+        let resolved = |spec| resolve(spec, &HashMap::new(), &ws, &DirIndex::new(&HashMap::new()));
+        for spec in [
+            "javax.jnlp.BasicService",
+            "javax.crypto.Cipher",
+            "javax.net.ssl.SSLContext",
+            "javax.xml.parsers.*",
+            "java.util.List",
+        ] {
+            assert!(
+                matches!(resolved(spec), crate::lang::Resolution::Stdlib),
+                "{spec}"
+            );
+        }
+        for (spec, library) in [
+            ("javax.servlet.http.HttpServletRequest", "javax.servlet"),
+            ("javax.inject.Inject", "javax.inject"),
+            ("javax.persistence.*", "javax.persistence"),
+        ] {
+            assert!(
+                matches!(resolved(spec), crate::lang::Resolution::External(name) if name == library),
+                "{spec}"
+            );
+        }
+    }
+
+    #[test]
     fn gradle_constraints_do_not_add_modules() {
         let (d, t) = dependencies(
             r#"dependencies { constraints { implementation("a:b:1") { because("}") } } api("a:c:1")
@@ -1841,6 +2073,31 @@ testImplementation(name="d",group="a",version="1") }"#,
         assert_eq!(d, ["com.google.guava:guava"]);
         assert_eq!(t, ["org.junit.jupiter:junit-jupiter"]);
     }
+    #[test]
+    fn gradle_dependency_lists_are_read_whole() {
+        let (d, t) = dependencies(
+            r#"dependencies {
+                implementation 'com.google.guava:guava:33.0', 'org.slf4j:slf4j-api:2.0.9',
+                    "commons-io:commons-io:$ioVersion"
+                implementation 'a.b:first:1' // 'a.b:commented:1'
+                runtimeOnly('d.e:one:1', 'd.e:two:1')
+                testImplementation 'junit:junit:4.13', 'org.mockito:mockito-core:5.0'
+            }"#,
+        );
+        assert_eq!(
+            d,
+            [
+                "com.google.guava:guava",
+                "org.slf4j:slf4j-api",
+                "commons-io:commons-io",
+                "a.b:first",
+                "d.e:one",
+                "d.e:two",
+            ]
+        );
+        assert_eq!(t, ["junit:junit", "org.mockito:mockito-core"]);
+    }
+
     #[test]
     fn only_regex_compile_calls_are_dynamic() {
         for (prefix, call, expected) in [
@@ -2897,6 +3154,27 @@ import com.acme.BigDecimal;
     }
 
     #[test]
+    fn helpers_in_android_and_integration_tests_are_tests() {
+        let root = std::env::temp_dir().join(format!("ra-java-test-sets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for set in ["androidTest", "integrationTest", "main", "test"] {
+            let dir = root.join("src").join(set).join("java");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("Helper.java"), "class Helper {}").unwrap();
+        }
+        let ws = discover(&root).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        let sources: Vec<&str> = ws
+            .files
+            .iter()
+            .filter(|f| f.kind == FileKind::Source)
+            .map(|f| f.path.as_str())
+            .collect();
+        assert_eq!(ws.files.len(), 4);
+        assert_eq!(sources, ["src/main/java/Helper.java"]);
+    }
+
+    #[test]
     fn fallback_root_does_not_resolve_files_owned_by_nested_builds() {
         let root = std::env::temp_dir().join(format!("ra-java-root-import-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -3336,6 +3614,70 @@ class Reader { static String home() { return getenv("HOME"); } }"#;
     }
 
     #[test]
+    fn a_throws_clause_is_recorded_with_the_imports_it_needs() {
+        let src = "package acme;\nimport java.io.*;\nimport java.text.ParseException;\nimport java.util.List;\n\
+                   public class Conf {\n    public static class Bad extends Exception {}\n\
+                   \x20   public static int parse(String s) throws Bad, /* why */ ParseException, java.sql.@Nn SQLException { return 0; }\n\
+                   \x20   public static int plain(String s) { return 0; }\n}\n";
+        let found = exports("acme/Conf.java", src);
+        assert_eq!(
+            found[0].throws,
+            [
+                "acme.Conf.Bad",
+                "java.text.ParseException",
+                "java.sql.SQLException"
+            ]
+        );
+        assert_eq!(found[0].throws_imports, ["java.io.*"]);
+        assert!(found[1].throws.is_empty() && found[1].throws_imports.is_empty());
+        let found = exports(
+            "acme/S.java",
+            "package acme;\nimport static acme.Errs.Deep;\nimport acme.more.AtomicLong;\n\
+             import acme.more.Outer;\n\
+             public class S { public static int f() throws Deep, AtomicLong, Outer.In { return 0; } }\n",
+        );
+        assert_eq!(
+            found[0].throws,
+            ["Deep", "acme.more.AtomicLong", "acme.more.Outer.In"]
+        );
+        assert_eq!(found[0].throws_imports, ["static acme.Errs.Deep"]);
+        let found = exports(
+            "acme/P.java",
+            "package acme;\nimport java.io.IOException;\npublic class P {\n\
+             \x20   private/* kept out */ static class Hidden extends RuntimeException {}\n\
+             \x20   public static int f() throws IOException, P.Hidden { return 0; }\n}\n",
+        );
+        // Only the private one is left out: callers must still be able to catch the rest.
+        assert_eq!(found[0].throws, ["java.io.IOException"]);
+        // Named from inside, or a type nested in a private one, is just as out of reach.
+        let found = exports(
+            "acme/P.java",
+            "package acme;\npublic class P {\n\
+             \x20   private static class Hidden extends RuntimeException {\n\
+             \x20       public static class In extends RuntimeException {}\n    }\n\
+             \x20   public static int f() throws Hidden { return 0; }\n\
+             \x20   public static int g() throws P.Hidden.In { return 0; }\n}\n",
+        );
+        assert!(found[0].throws.is_empty() && found[1].throws.is_empty());
+        // A private type elsewhere in the file that only shares the simple name is not it.
+        let found = exports(
+            "acme/P.java",
+            "package acme;\nimport acme.err.Bad;\npublic class P {\n\
+             \x20   static class Other { private static class Bad extends RuntimeException {} }\n\
+             \x20   public static int f() throws Bad { return 0; }\n}\n",
+        );
+        assert_eq!(found[0].throws, ["acme.err.Bad"]);
+        // Nor is one whose path only ends the same way.
+        let found = exports(
+            "acme/P.java",
+            "package acme;\npublic class P {\n\
+             \x20   private static class Bad extends RuntimeException {}\n\
+             \x20   public static int f() throws other.P.Bad, acme.P.Bad { return 0; }\n}\n",
+        );
+        assert_eq!(found[0].throws, ["other.P.Bad"]);
+    }
+
+    #[test]
     fn a_nested_type_must_not_shadow_the_runtime_package() {
         let source = "public class Outer { public static int ok(){return 1;} public static class rustanything { public static int inc(int i){return i+1;} } }";
         let methods = exports("Outer.java", source);
@@ -3450,5 +3792,19 @@ class Reader { static String home() { return getenv("HOME"); } }"#;
             gradle_dev,
             vec!["org.junit.jupiter:junit-jupiter", "junit:junit"]
         );
+    }
+
+    #[test]
+    fn gradle_unparenthesized_groovy_map_notation_is_parsed() {
+        let gradle = "dependencies {\n\
+            implementation group: 'com.google.guava', name: 'guava', version: '33.0.0-jre'\n\
+            api group: \"org.slf4j\", name: \"slf4j-api\", version: \"2.0.12\" {\n\
+                transitive = false\n\
+            }\n\
+            testImplementation group: 'org.junit.jupiter', name: 'junit-jupiter', version: '5.10.2'\n\
+        }\n";
+        let (deps, dev) = dependencies(gradle);
+        assert_eq!(deps, vec!["com.google.guava:guava", "org.slf4j:slf4j-api"]);
+        assert_eq!(dev, vec!["org.junit.jupiter:junit-jupiter"]);
     }
 }

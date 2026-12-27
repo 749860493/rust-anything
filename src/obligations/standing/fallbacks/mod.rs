@@ -146,7 +146,7 @@ pub(super) fn app_kind(root: &Path) -> Result<AppKind> {
             bail!("no front door in {dir}: run `rust-anything app front-door {repo}` first")
         }
         Opened::Refused(why) => bail!("{rel} is not opened: {why}"),
-        Opened::Text(text) => serde_json::from_str::<State>(&text)
+        Opened::Text(text) => serde_json::from_str::<State>(crate::lang::without_bom(&text))
             .map(|state| state.kind)
             .with_context(|| format!("parsing {rel}")),
     }
@@ -839,6 +839,32 @@ mod tests {
         let got = stored(&root).unwrap();
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].status, Some(3));
+    }
+
+    #[test]
+    fn a_front_door_state_saved_with_a_utf8_bom_still_names_the_kind() {
+        let root = app_root("state-bom", "cli");
+        let path = root.join(APP_DIR).join(STATE_FILE);
+        let state = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, format!("\u{feff}{state}")).unwrap();
+        let line = "{\"v\":1,\"kind\":\"cli\",\"args\":[\"x\"],\"status\":3}\n";
+        std::fs::write(root.join(STORED_FILE), line).unwrap();
+
+        let got = stored(&root).unwrap();
+        assert_eq!(got.len(), 1);
+    }
+
+    #[test]
+    fn a_stored_or_journal_line_saved_with_a_utf8_bom_is_still_read() {
+        let line = "{\"v\":1,\"kind\":\"cli\",\"args\":[\"x\"],\"status\":3}\n";
+        let root = app_root("stored-bom-jsonl", "cli");
+        std::fs::write(root.join(STORED_FILE), format!("\u{feff}{line}")).unwrap();
+        let got = stored(&root).unwrap();
+        assert_eq!(got.len(), 1, "the stored file with a BOM is read");
+
+        let read = entry::read(&format!("\u{feff}{line}"), "j", AppKind::Cli);
+        assert!(read.faults.is_empty(), "{:?}", read.faults);
+        assert_eq!(read.entries.len(), 1, "the journal with a BOM is read");
     }
 
     #[test]

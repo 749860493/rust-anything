@@ -1753,7 +1753,7 @@ fn recorded_values(crate_dir: &Path) -> Option<Recorded> {
         for (key, value) in &case {
             if !matches!(
                 key.as_str(),
-                "fn" | "class" | "module" | "error" | "error_type"
+                "fn" | "class" | "module" | "error" | "error_type" | "from"
             ) {
                 recorded.add(value);
             }
@@ -2318,6 +2318,84 @@ pub struct TestCounts {
     pub known_failures: Option<Vec<String>>,
 }
 
+fn cfg_attr_enabled(meta: &syn::Meta) -> Option<bool> {
+    match meta {
+        syn::Meta::Path(path) => match path.get_ident().map(ToString::to_string).as_deref() {
+            Some("true" | "test") => Some(true),
+            Some("false" | "miri") => Some(false),
+            _ => None,
+        },
+        syn::Meta::NameValue(_) => None,
+        syn::Meta::List(list) => {
+            let name = list.path.get_ident()?.to_string();
+            let args = list
+                .parse_args_with(
+                    syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+                )
+                .ok()?;
+            let values: Vec<Option<bool>> = args.iter().map(cfg_attr_enabled).collect();
+            match name.as_str() {
+                "all" => {
+                    if values.contains(&Some(false)) {
+                        Some(false)
+                    } else if values.iter().any(Option::is_none) {
+                        None
+                    } else {
+                        Some(true)
+                    }
+                }
+                "any" => {
+                    if values.contains(&Some(true)) {
+                        Some(true)
+                    } else if values.iter().any(Option::is_none) {
+                        None
+                    } else {
+                        Some(false)
+                    }
+                }
+                "not" if values.len() == 1 => values[0].map(|value| !value),
+                _ => None,
+            }
+        }
+    }
+}
+
+fn may_ignore_attribute(meta: &syn::Meta) -> bool {
+    match meta {
+        syn::Meta::Path(path) => path.is_ident("ignore"),
+        syn::Meta::NameValue(pair) => pair.path.is_ident("ignore"),
+        syn::Meta::List(list) if list.path.is_ident("cfg_attr") => {
+            let Ok(args) = list.parse_args_with(
+                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+            ) else {
+                return false;
+            };
+            let mut attributes = args.iter();
+            let Some(condition) = attributes.next() else {
+                return false;
+            };
+            cfg_attr_enabled(condition) != Some(false) && attributes.any(may_ignore_attribute)
+        }
+        _ => false,
+    }
+}
+
+fn conditional_ignores(text: &str) -> Option<usize> {
+    struct Count(usize);
+    impl<'ast> syn::visit::Visit<'ast> for Count {
+        fn visit_attribute(&mut self, attribute: &'ast syn::Attribute) {
+            if attribute.path().is_ident("cfg_attr") && may_ignore_attribute(&attribute.meta) {
+                self.0 += 1;
+            }
+        }
+    }
+
+    let file = syn::parse_file(text).ok()?;
+    let mut count = Count(0);
+    syn::visit::Visit::visit_file(&mut count, &file);
+    Some(count.0)
+}
+
 pub fn test_counts(crate_dir: &Path) -> TestCounts {
     let patterns = [
         r"#\[\s*(?:\w+::)*test\s*\]",
@@ -2326,6 +2404,10 @@ pub fn test_counts(crate_dir: &Path) -> TestCounts {
         r"#\[\s*should_panic\b",
     ]
     .map(|p| regex::Regex::new(p).ok());
+    let conditional = regex::Regex::new(
+        r"#\[\s*cfg_attr\s*\((?:[^()]|\([^()]*\))*?,\s*ignore(?:\s*=\s*[^,)]+)?\s*(?:,|\))",
+    )
+    .ok();
     let tests = crate_dir.join("tests");
     let mut files = port_files(crate_dir);
     if tests.is_dir() {
@@ -2344,6 +2426,11 @@ pub fn test_counts(crate_dir: &Path) -> TestCounts {
         for (count, re) in n.iter_mut().zip(&patterns) {
             *count += re.as_ref().map_or(0, |re| re.find_iter(&code).count());
         }
+        n[2] += conditional_ignores(&text).unwrap_or_else(|| {
+            conditional
+                .as_ref()
+                .map_or(0, |re| re.find_iter(&code).count())
+        });
     }
     let [tests, asserts, ignored, should_panic] = n;
     let known_diff_ids = known_diff_ids(crate_dir).ok();
@@ -6825,7 +6912,20 @@ pub(crate) fn collect_includes(
     files: &mut Vec<PathBuf>,
     remaining: &mut usize,
 ) -> Result<()> {
-    let mut pending = pending;
+    collect_includes_within(root, root, pending, files, remaining)
+}
+
+/// `allowed` is the widest folder an include may point into. It is `root`, except for a port
+/// translated by hand: its crate at `rust/` embeds repository files such as `protocol/` and
+/// `skill/`, so it may include data files from the repository around it, but no source code
+/// of a supported language and nothing outside the repository.
+fn collect_includes_within(
+    root: &Path,
+    allowed: &Path,
+    mut pending: Vec<PathBuf>,
+    files: &mut Vec<PathBuf>,
+    remaining: &mut usize,
+) -> Result<()> {
     let mut scanned = BTreeSet::new();
     let mut fragments = Vec::new();
     let mut data = BTreeSet::new();
@@ -6851,7 +6951,19 @@ pub(crate) fn collect_includes(
         for include in literal_includes(stream, remaining)? {
             let path = file.parent().unwrap_or(root).join(include.path);
             let target = lexical(&path);
-            anyhow::ensure!(target.starts_with(root), "Rust include outside the crate");
+            let asset = !include.code
+                && target
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| {
+                        !crate::lang::Lang::ALL
+                            .iter()
+                            .any(|l| l.extensions().contains(&e))
+                    });
+            anyhow::ensure!(
+                target.starts_with(root) || (asset && target.starts_with(allowed)),
+                "Rust include outside the crate"
+            );
             // A missing file under cfg still contributes an absence marker.
             // Avoid following links or interpreting a path through a link/..
             // differently than the compiler does.
@@ -6880,6 +6992,20 @@ pub(crate) fn collect_includes(
         );
     }
     Ok(())
+}
+
+/// The repository around a port translated by hand ([`crate::app::port_crate`]), or `None` for
+/// any other crate. Its crate at `rust/` may include repository files (`protocol/`, `skill/`);
+/// an include must still stay inside the repository.
+fn app_include_root(dir: &Path) -> Option<PathBuf> {
+    let dir = dir.canonicalize().ok()?;
+    let repo = dir.parent()?;
+    let krate = crate::app::port_crate(repo)?;
+    if krate.canonicalize().ok()? == dir {
+        repo.canonicalize().ok()
+    } else {
+        None
+    }
 }
 
 /// Build and test dependencies affect the observation even when their code
@@ -6913,7 +7039,10 @@ pub(crate) fn evidence_sources(dir: &Path) -> Result<Vec<PathBuf>> {
         if dir != root && dir.starts_with(&root) {
             sources.retain(|f| !f.starts_with(dir));
         }
-        collect_includes(&root, sources, &mut files, &mut remaining)?;
+        // Only the hand-ported app crate may reach around itself into its repository; a path
+        // dependency keeps its own crate as the include boundary.
+        let allowed = app_include_root(&root).unwrap_or_else(|| root.clone());
+        collect_includes_within(&root, &allowed, sources, &mut files, &mut remaining)?;
     }
     Ok(files)
 }
@@ -8103,6 +8232,71 @@ mod tests {
     }
 
     #[test]
+    fn a_hand_ported_app_may_include_files_from_its_repository() {
+        use std::fs;
+        let scratch = crate::harness::Scratch(crate::app::temp_dir("app-includes").unwrap());
+        let base = scratch.path().canonicalize().unwrap();
+        let repo = base.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        let repo = repo.canonicalize().unwrap();
+        let krate = repo.join("rust");
+        fs::create_dir_all(krate.join("src")).unwrap();
+        fs::create_dir_all(krate.join("app-cases")).unwrap();
+        fs::create_dir_all(repo.join("protocol")).unwrap();
+        fs::write(krate.join("Cargo.toml"), "[workspace]\n").unwrap();
+        fs::write(repo.join("protocol/catalog.json"), "{}").unwrap();
+        fs::write(
+            krate.join("src/lib.rs"),
+            r#"const C: &str = include_str!("../../protocol/catalog.json");"#,
+        )
+        .unwrap();
+        let id = || crate::state::gate_source_id(&krate, false);
+        let first = id().unwrap();
+        let sources = crate::gate::evidence_sources(&krate).unwrap();
+        assert!(sources.contains(&repo.join("protocol/catalog.json")));
+        fs::write(repo.join("protocol/catalog.json"), "[]").unwrap();
+        assert_ne!(id().unwrap(), first);
+
+        // A unit crate at `rust/<name>` still may not include files outside itself.
+        let unit = krate.join("unit");
+        fs::create_dir_all(unit.join("src")).unwrap();
+        fs::write(
+            unit.join("Cargo.toml"),
+            "[package]\nname='unit'\nversion='0.1.0'\n",
+        )
+        .unwrap();
+        fs::write(
+            unit.join("src/lib.rs"),
+            r#"const C: &str = include_str!("../../../protocol/catalog.json");"#,
+        )
+        .unwrap();
+        assert!(crate::gate::evidence_sources(&unit).is_err());
+
+        // An include that leaves the repository is rejected for the app as well.
+        fs::write(
+            krate.join("src/escape.rs"),
+            r#"const E: &str = include_str!("../../../outside.txt");"#,
+        )
+        .unwrap();
+        fs::write(base.join("outside.txt"), "x").unwrap();
+        let error = id().unwrap_err();
+        assert!(error.to_string().contains("outside the crate"), "{error}");
+
+        // So is the original's own source inside the repository.
+        fs::create_dir_all(repo.join("src")).unwrap();
+        fs::write(repo.join("src/cli.js"), "module.exports = 1;").unwrap();
+        fs::write(
+            krate.join("src/escape.rs"),
+            r#"const E: &str = include_str!("../../src/cli.js");"#,
+        )
+        .unwrap();
+        let error = id().unwrap_err();
+        assert!(error.to_string().contains("outside the crate"), "{error}");
+        fs::remove_file(krate.join("src/escape.rs")).unwrap();
+        assert!(id().is_ok());
+    }
+
+    #[test]
     fn rust_named_fixtures_are_hashed_even_when_their_contents_are_not_rust() {
         use std::fs;
         let scratch = crate::harness::Scratch(crate::app::temp_dir("include-data").unwrap());
@@ -8814,6 +9008,68 @@ mod tests {
     }
 
     #[test]
+    fn cfg_attr_ignore_is_counted_only_when_its_condition_may_hold() {
+        let dir = crate::app::temp_dir("gate-cfg-attr-ignore").unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let port = "pub fn halves(n: u32) -> u32 { n }\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn halves_two() {\n        assert_eq!(halves(2), 1);\n    }\n}\n";
+        std::fs::write(dir.join("src/port.rs"), port).unwrap();
+        save_tests_baseline(&dir).unwrap();
+
+        let ignored_with_reason = port.replace(
+            "#[test]",
+            "#[cfg_attr(all(), ignore = \"slow\")]\n    #[test]",
+        );
+        std::fs::write(dir.join("src/port.rs"), ignored_with_reason).unwrap();
+        let with_reason = tests_check(&dir);
+        assert!(
+            !with_reason.passed
+                && with_reason.detail == "ignored 0 -> 1 since the last passing gate",
+            "{with_reason:?}"
+        );
+
+        std::fs::write(dir.join("src/port.rs"), port).unwrap();
+        save_tests_baseline(&dir).unwrap();
+        let nested = port.replace(
+            "#[test]",
+            "#[cfg_attr(all(), cfg_attr(all(), ignore))]\n    #[test]",
+        );
+        std::fs::write(dir.join("src/port.rs"), nested).unwrap();
+        let nested_result = tests_check(&dir);
+        assert!(
+            !nested_result.passed
+                && nested_result.detail == "ignored 0 -> 1 since the last passing gate",
+            "{nested_result:?}"
+        );
+
+        std::fs::write(dir.join("src/port.rs"), port).unwrap();
+        save_tests_baseline(&dir).unwrap();
+        let disabled = port.replace("#[test]", "#[cfg_attr(any(), ignore)]\n    #[test]");
+        std::fs::write(dir.join("src/port.rs"), disabled).unwrap();
+        let disabled_result = tests_check(&dir);
+        assert!(disabled_result.passed, "{disabled_result:?}");
+
+        let under_miri = port.replace("#[test]", "#[cfg_attr(miri, ignore)]\n    #[test]");
+        std::fs::write(dir.join("src/port.rs"), under_miri).unwrap();
+        let under_miri = tests_check(&dir);
+        assert!(under_miri.passed, "{under_miri:?}");
+
+        let made = |attribute: &str| {
+            format!(
+                "macro_rules! checks {{\n    ($($name:ident)*) => {{ $(#[test]{attribute} fn $name() {{ assert!(true); }})* }};\n}}\nchecks!(one two);\n"
+            )
+        };
+        std::fs::write(dir.join("src/port.rs"), made("")).unwrap();
+        save_tests_baseline(&dir).unwrap();
+        std::fs::write(dir.join("src/port.rs"), made(" #[ignore]")).unwrap();
+        let in_a_macro = tests_check(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            !in_a_macro.passed && in_a_macro.detail == "ignored 0 -> 1 since the last passing gate",
+            "{in_a_macro:?}"
+        );
+    }
+
+    #[test]
     fn unsafe_pass_detail_handles_zero_one_and_multiple_uses() {
         assert_eq!(unsafe_pass_detail(0), "no unsafe code");
         assert_eq!(
@@ -9116,6 +9372,35 @@ mod tests {
             escaped_data.detail,
             "no recorded values written into the port"
         );
+    }
+
+    #[test]
+    fn provenance_line_numbers_are_not_recorded_values() {
+        let dir = crate::app::temp_dir("gate-literals-from").unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("lib.ts"), "export const f = (n: string) => n\n").unwrap();
+        std::fs::write(
+            dir.join(CASES),
+            "{\"fn\":\"f\",\"args\":[\"a\"],\"ok\":\"a\",\"from\":{\"source\":\"inputs\",\"line\":11264}}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("src/port.rs"),
+            "pub fn f(n: &str) -> String { let _x = 11264; n.to_string() }\n",
+        )
+        .unwrap();
+        let manifest: crate::bridge::Manifest = serde_json::from_value(serde_json::json!({
+            "schema": crate::bridge::SCHEMA,
+            "root": dir,
+            "unit": "lib.ts",
+            "crate_name": "demo",
+            "kind": "napi",
+            "exports": [],
+        }))
+        .unwrap();
+        let check = super::literals_check(&dir, &manifest).unwrap();
+        assert!(check.passed, "{check:?}");
+        assert_eq!(check.detail, "no recorded values written into the port");
     }
 
     #[test]

@@ -742,6 +742,9 @@ impl<'a> Sides<'a> {
         let mut left = DOMAIN_TIME;
         for domain in added.large_domains() {
             let calls = added.calls_of(&domain.function);
+            if calls.is_empty() {
+                continue;
+            }
             let asked = &calls[..crate::boundaries::MAX_CASES.min(calls.len())];
             let share =
                 |time: Duration| time.mul_f64(asked.len() as f64 / (2 * calls.len()) as f64);
@@ -1777,7 +1780,7 @@ pub(crate) fn from_generator(
     let work = record_opts.crate_dir.join(WORK_DIR);
     let (out_path, err_path) = (work.join("generator-out"), work.join("generator-err"));
     let _leftovers = Leftovers(vec![out_path.clone(), err_path.clone()]);
-    let mut cmd = std::process::Command::new(program);
+    let mut cmd = crate::process::command(program);
     cmd.args(args)
         .env("RUST_ANYTHING_SEED", seed.to_string())
         .env("RUST_ANYTHING_CASES", cases.to_string())
@@ -2406,7 +2409,13 @@ pub(crate) fn held_out_reviewed(
     outcome.domains = added
         .domains
         .into_iter()
-        .filter(|(domain, ids)| !d.missing.contains(&domain.function) && ids.is_subset(&tried))
+        .filter(|(domain, ids)| {
+            !d.missing.contains(&domain.function)
+                && !ids
+                    .iter()
+                    .any(|id| added.incomplete_domain_ids.contains(id))
+                && ids.is_subset(&tried)
+        })
         .map(|(domain, _)| domain)
         .collect();
     outcome.missing = d.missing;

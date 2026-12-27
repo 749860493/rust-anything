@@ -4,8 +4,10 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { spawnSync } = require('node:child_process')
 
+const libc = process.env.RUST_ANYTHING_LIBC
 const musl =
-  process.platform === 'linux' && !(process.report?.getReport()?.header?.glibcVersionRuntime)
+  process.platform === 'linux' &&
+  (libc === 'musl' || (libc !== 'glibc' && !process.report?.getReport()?.header?.glibcVersionRuntime))
 const key = `${process.platform}-${process.arch}${musl ? '-musl' : ''}`
 const exe = process.platform === 'win32' ? 'rust-anything.exe' : 'rust-anything'
 
@@ -26,10 +28,18 @@ function find() {
 
 const bin = find()
 if (!bin) {
-  const known = ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64', 'win32-x64'].includes(key)
+  const known = [
+    'darwin-arm64',
+    'darwin-x64',
+    'linux-arm64',
+    'linux-arm64-musl',
+    'linux-x64',
+    'linux-x64-musl',
+    'win32-x64',
+  ].includes(key)
   if (!known) {
     console.error(
-      `rust-anything: no prebuilt binary for ${key}${musl ? ' (the Linux binaries need glibc)' : ''}.\n` +
+      `rust-anything: no prebuilt binary for ${key}.\n` +
         'Install it with Cargo instead: cargo install rust-anything',
     )
   } else if (bundled) {

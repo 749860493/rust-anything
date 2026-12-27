@@ -722,12 +722,11 @@ fn is_node(program: &str) -> bool {
     Path::new(program).file_stem().is_some_and(|s| s == "node")
 }
 
-/// Asks `program` for its version and whether it allows `--cpu-prof` in `NODE_OPTIONS`. It runs
+/// Asks `cmd`, a node, for its version and whether it allows `--cpu-prof` in `NODE_OPTIONS`. It runs
 /// in the workload's directory, where a relative path or a version manager's shim finds the node
 /// the workload gets, and without `NODE_OPTIONS`, so a preload named there runs once, in the
 /// workload.
-fn cpu_prof_probe(program: &str, root: &Path) -> Command {
-    let mut cmd = Command::new(program);
+fn cpu_prof_probe(mut cmd: Command, root: &Path) -> Command {
     cmd.args([
         "-p",
         "process.version + ' ' + process.allowedNodeEnvironmentFlags.has('--cpu-prof')",
@@ -739,8 +738,8 @@ fn cpu_prof_probe(program: &str, root: &Path) -> Command {
 
 /// The version of a node that refuses `--cpu-prof` in `NODE_OPTIONS` (22.14 does; 22.23 and 26
 /// do not), asked of the node itself. `None` when it accepts the flag or could not be asked.
-fn node_refusing_cpu_prof_option(program: &str, root: &Path) -> Option<String> {
-    let out = crate::process::output(&mut cpu_prof_probe(program, root), crate::process::QUICK)
+fn node_refusing_cpu_prof_option(node: Command, root: &Path) -> Option<String> {
+    let out = crate::process::output(&mut cpu_prof_probe(node, root), crate::process::QUICK)
         .ok()
         .filter(|out| out.success())?;
     let answer = out.stdout_text();
@@ -796,15 +795,16 @@ fn node(
 ) -> Result<(Waited, Vec<ScriptMap>)> {
     let dir = work.join("node");
     std::fs::create_dir_all(&dir)?;
+    // A wrapper may bring its own node, so a `node.cmd` on `PATH` must not get to refuse it.
     let probed = if is_node(&command[0]) {
-        command[0].as_str()
+        crate::process::command(&command[0])
     } else {
-        "node"
+        Command::new("node")
     };
     let refused = node_refusing_cpu_prof_option(probed, root);
     let inherited = std::env::var("NODE_OPTIONS").unwrap_or_default();
     let launch = node_launch(command, refused.as_deref(), &dir, &inherited, caller)?;
-    let mut run = Command::new(&command[0]);
+    let mut run = crate::process::command(&command[0]);
     run.stdout(std::io::stderr())
         .args(&launch.args)
         .current_dir(root);
@@ -1225,7 +1225,7 @@ fn python(root: &Path, command: &[String], work: &Path, rerun: &str) -> Result<W
     std::fs::write(&runner, CPROFILE_RUN_PY)?;
     let start = std::time::Instant::now();
     let status = crate::process::status(
-        Command::new(&command[0])
+        crate::process::command(&command[0])
             .stdout(std::io::stderr())
             .arg(&runner)
             .arg(&stats)
@@ -1242,7 +1242,7 @@ fn python(root: &Path, command: &[String], work: &Path, rerun: &str) -> Result<W
     let script = work.join("pstats_json.py");
     std::fs::write(&script, PSTATS_PY)?;
     let status = crate::process::status(
-        Command::new(&command[0])
+        crate::process::command(&command[0])
             .stdout(std::io::stderr())
             .arg(&script)
             .arg(&stats)
@@ -1853,7 +1853,7 @@ fn go(
     }
     let out = work.join("cpu.pprof");
     let status = crate::process::status(
-        Command::new(&command[0])
+        crate::process::command(&command[0])
             .stdout(std::io::stderr())
             .arg("test")
             .arg(format!("-cpuprofile={}", out.display()))
@@ -1951,7 +1951,7 @@ fn java(root: &Path, command: &[String], work: &Path) -> Result<(HashMap<Key, Ac
         recordings.join("profile-%p.jfr").display()
     ));
     let status = crate::process::status(
-        Command::new(&command[0])
+        crate::process::command(&command[0])
             .stdout(std::io::stderr())
             .args(&command[1..])
             .current_dir(root)
@@ -2152,7 +2152,7 @@ fn ruby(root: &Path, command: &[String], work: &Path) -> Result<(HashMap<Key, Ac
     rubyopt.push_str(&format!(" -r{}", tracer.display()));
     let start = std::time::Instant::now();
     let status = crate::process::status(
-        Command::new(&command[0])
+        crate::process::command(&command[0])
             .stdout(std::io::stderr())
             .args(&command[1..])
             .current_dir(root)
@@ -4606,7 +4606,7 @@ assert not in_stdlib(r"D:\Python\Lib\subprocess.py")
         // In the workload's directory a relative `./bin/node`, or a version manager's shim, is
         // the node the workload gets. A `--require` in NODE_OPTIONS must run once, in the workload.
         let root = Path::new("/repo");
-        let probe = cpu_prof_probe("./bin/node", root);
+        let probe = cpu_prof_probe(Command::new("./bin/node"), root);
         assert_eq!(probe.get_program(), "./bin/node");
         assert_eq!(probe.get_current_dir(), Some(root));
         assert!(
