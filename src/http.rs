@@ -2050,7 +2050,11 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
                 } else {
                     d.into_bytes()
                 };
-                data.push(bytes);
+                // curl puts `&` before a `--data` piece, never before a `--json` one.
+                match data.last_mut() {
+                    Some(last) => last.extend(bytes),
+                    None => data.push(bytes),
+                }
                 json = true;
             }
             "-F" | "--form" => {
@@ -4129,6 +4133,21 @@ binary = true
         assert!(parse_curl("curl ftp://localhost/file", here, here).is_none());
         assert!(parse_curl("curl --unknown x http://localhost/", here, here).is_none());
         assert!(parse_curl("curl http://localhost/ | jq .", here, here).is_none());
+    }
+
+    #[test]
+    fn curl_json_pieces_are_joined_without_a_separator() {
+        let here = Path::new(".");
+        let body = |args: &str| {
+            parse_curl(&format!("curl {args} http://localhost/x"), here, here)
+                .unwrap()
+                .body
+                .unwrap()
+        };
+        assert_eq!(body(r#"--json '{"a":' --json '1}'"#), r#"{"a":1}"#);
+        assert_eq!(body("-d a=1 --json b"), "a=1b");
+        assert_eq!(body("--json a -d b=1"), "a&b=1");
+        assert_eq!(body("-d a=1 -d b=2"), "a=1&b=2");
     }
 
     #[test]
