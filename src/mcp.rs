@@ -1359,6 +1359,7 @@ fn tool_schemas() -> Value {
             "description": "Replay cases.jsonl against the built Rust module and list mismatches. `comparison` says what was loosened (float tolerance, key order, known differences) and `recording` whether the recording can be trusted (changed original, edited cases, no fingerprint, dropped cases); a failed verdict sets isError and `verdict: \"fail\"`. With `profile: \"android\"`, replay on the device against the .so built for its ABI.",
             "inputSchema": { "type": "object", "properties": {
                 "crate": crate_dir,
+                "sandbox": { "type": "boolean", "description": "Limit network access and writes for the host replay driver. Builds and batch checks run outside the sandbox." },
                 "profile": { "type": "string", "enum": ["host", "android"], "description": "Diff on this machine (default) or on a connected Android device (JVM crates)." },
                 "device": { "type": "string", "description": "Android device serial; picked automatically when only one is connected." },
                 "jni_libs": { "type": "string", "description": "Android libraries folder to diff; defaults to `<crate>/jniLibs`." },
@@ -2312,6 +2313,10 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             };
             let redact = opt_bool(args, "redact")?.unwrap_or(false);
             let profile = profile_arg(args)?;
+            let sandbox = opt_bool(args, "sandbox")?.unwrap_or(false);
+            if sandbox && profile != Profile::Host {
+                anyhow::bail!("`sandbox` needs profile `host`");
+            }
             // The profile's arguments before the folder is read: a value of the wrong type is an
             // argument error whatever the folder holds.
             let device = opt_string(args, "device")?;
@@ -2338,7 +2343,7 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                     "`write_known_failures` and `prune_known_failures` need profile `host`"
                 );
             }
-            crate::bridge::Manifest::load(&crate_dir)?;
+            let manifest = crate::bridge::Manifest::load(&crate_dir)?;
             let functions = strings("fn")?;
             let group = opt_string(args, "group")?;
             let show = opt_usize(args, "show")?;
@@ -2347,8 +2352,12 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             }
             let (mut d, mut known, updated) = match profile {
                 Profile::Host => {
-                    let (d, p, said) =
-                        crate::known_failures::diff_updating(&opts, update, &functions)?;
+                    let replay = || crate::known_failures::diff_updating(&opts, update, &functions);
+                    let (d, p, said) = if sandbox {
+                        harness::with_diff_sandbox(&manifest, replay)?
+                    } else {
+                        replay()?
+                    };
                     (d, Some(p), said)
                 }
                 Profile::Android => {
@@ -5828,6 +5837,13 @@ mod tests {
     }
 
     #[test]
+    fn diff_rejects_android_sandbox_before_reading_the_crate() {
+        let args = json!({ "crate": "nonexistent", "profile": "android", "sandbox": true });
+        let err = call("diff", &args).unwrap_err();
+        assert!(format!("{err:#}").contains("`sandbox` needs profile `host`"));
+    }
+
+    #[test]
     fn a_list_argument_that_is_not_an_array_of_strings_is_refused_not_dropped() {
         let dir = std::env::temp_dir().join(format!("ra-mcp-lists-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -6103,6 +6119,7 @@ mod tests {
                 json!({ "crate": ".", "messages": "true", "test_command": ["nonexistent"] }),
             ),
             ("diff", json!({ "crate": ".", "ignore_key_order": "false" })),
+            ("diff", json!({ "crate": ".", "sandbox": "true" })),
             ("drift", json!({ "crate": "nonexistent", "all": "true" })),
             ("package", json!({ "crate": ".", "dry_run": "true" })),
             ("enable", json!({ "crate": ".", "partial": "true" })),

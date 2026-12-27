@@ -132,6 +132,7 @@ Runs the built port against recorded cases.
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
 | `crate` | string | yes | Folder of the generated crate (holds rust-anything.json). |
+| `sandbox` | boolean |  | Limit network access and writes for the host replay driver. Builds and batch checks run outside the sandbox. |
 | `profile` | string |  | Diff on this machine (default) or on a connected Android device (JVM crates). |
 | `device` | string |  | Android device serial; picked automatically when only one is connected. |
 | `jni_libs` | string |  | Android libraries folder to diff; defaults to `<crate>/jniLibs`. |
