@@ -6537,21 +6537,18 @@ fn screen_proved_dependency_sources(root: &Path) -> Result<()> {
     {
         pending.push(script);
     }
-    if let Some(path) = manifest
-        .as_ref()
-        .and_then(|doc| doc.get("lib"))
-        .and_then(|target| target.get("path"))
-        .and_then(|path| path.as_str())
-    {
-        pending.push(root.join(path));
-    }
-    if let Some(bins) = manifest.as_ref().and_then(|doc| doc.get("bin")) {
-        pending.extend(
-            (0..)
-                .map_while(|index| bins.get(index))
-                .filter_map(|target| target.get("path")?.as_str())
-                .map(|path| root.join(path)),
+    for path in explicit_cargo_targets(&root, manifest.as_ref(), &["lib", "bin"]) {
+        // Cargo and the fingerprint open the path as written, while the screen reads its lexical
+        // form. Both must be the same file, or the pin and the screen would cover different ones.
+        let target = path
+            .canonicalize()
+            .with_context(|| format!("reading proved dependency target {}", path.display()))?;
+        anyhow::ensure!(
+            target == lexical(&path),
+            "linked proved dependency target: {}",
+            path.display()
         );
+        pending.push(target);
     }
 
     let mut screened = BTreeSet::new();
@@ -6765,16 +6762,18 @@ fn port_modules(
 fn explicit_cargo_targets(
     crate_dir: &Path,
     manifest: Option<&toml_edit::DocumentMut>,
+    kinds: &[&str],
 ) -> Vec<PathBuf> {
     let mut targets = Vec::new();
-    if let Some(path) = manifest
-        .and_then(|doc| doc.get("lib"))
-        .and_then(|target| target.get("path"))
-        .and_then(|path| path.as_str())
+    if kinds.contains(&"lib")
+        && let Some(path) = manifest
+            .and_then(|doc| doc.get("lib"))
+            .and_then(|target| target.get("path"))
+            .and_then(|path| path.as_str())
     {
         targets.push(crate_dir.join(path));
     }
-    for kind in ["bin", "test", "bench", "example"] {
+    for &kind in kinds {
         let Some(items) = manifest.and_then(|doc| doc.get(kind)) else {
             continue;
         };
@@ -6844,7 +6843,11 @@ fn port_compiled_file_in_proved_root(
         .filter(|file| is_generated(crate_dir, file))
         .collect();
     cargo_sources(crate_dir, manifest.as_ref(), &mut roots)?;
-    roots.extend(explicit_cargo_targets(crate_dir, manifest.as_ref()));
+    roots.extend(explicit_cargo_targets(
+        crate_dir,
+        manifest.as_ref(),
+        &["lib", "bin", "test", "bench", "example"],
+    ));
     roots.extend(auto_discovered_cargo_targets(crate_dir));
     roots.sort();
     roots.dedup();
@@ -7051,6 +7054,16 @@ pub(crate) fn evidence_sources(dir: &Path) -> Result<Vec<PathBuf>> {
         files.push(root.join("Cargo.lock"));
         let mut sources = walk_rs(&root);
         cargo_sources(&root, Some(&doc), &mut sources)?;
+        // Proof screening reads explicit binaries, so the pin must cover them too. They stay out
+        // of `cargo_sources`: a dependency's binary cannot make a built library stale.
+        for path in explicit_cargo_targets(&root, Some(&doc), &["bin"]) {
+            if path.try_exists()? || path.is_symlink() {
+                // One spelling per file, so the include scan reads each file once.
+                let target = lexical(&path);
+                let same = path.canonicalize().is_ok_and(|real| real == target);
+                sources.push(if same { target } else { path });
+            }
+        }
         if dir != root && dir.starts_with(&root) {
             sources.retain(|f| !f.starts_with(dir));
         }
@@ -12393,9 +12406,10 @@ mod guard_tests {
         assert!(literals.passed, "{literals:?}");
         assert!(runtime.passed, "{runtime:?}");
 
+        std::fs::write(lib.join("src/value.inc"), "2\n").unwrap();
         std::fs::write(
             krate.join("src/value.inc"),
-            "include!(\"../../core/lib/src/lib.rs\")\n",
+            "include!(\"../../core/lib/src/value.inc\")\n",
         )
         .unwrap();
         m.proved_dependencies.clear();
@@ -12403,7 +12417,7 @@ mod guard_tests {
         let nested = runtime_check(&krate, &m);
         assert!(
             !nested.passed
-                && nested.detail.contains("core/lib/src/lib.rs")
+                && nested.detail.contains("core/lib/src/value.inc")
                 && nested
                     .detail
                     .contains("a proof cannot cover a file the port compiles"),
@@ -13467,6 +13481,75 @@ mod guard_tests {
             "{runtime:?}"
         );
         assert!(!spawns.passed && spawns.detail.contains("core/lib/src/lib.rs"));
+        std::fs::remove_dir_all(repo).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_explicit_binary_reached_through_a_link_rejects_a_proof() {
+        let (repo, krate, lib, mut m) = dependency_that_needs_proof("guard-dep-linked-bin");
+        std::fs::write(
+            lib.join("Cargo.toml"),
+            "[package]\nname = \"core-lib\"\n[[bin]]\nname = \"tool\"\npath = \"node_modules/link/../tool.rs\"\n",
+        )
+        .unwrap();
+        let elsewhere = repo.join("elsewhere");
+        std::fs::create_dir_all(elsewhere.join("inner")).unwrap();
+        std::fs::write(elsewhere.join("tool.rs"), "fn main() {}\n").unwrap();
+        std::fs::create_dir(lib.join("node_modules")).unwrap();
+        std::fs::write(lib.join("node_modules/tool.rs"), "fn main() {}\n").unwrap();
+        std::os::unix::fs::symlink(elsewhere.join("inner"), lib.join("node_modules/link")).unwrap();
+        prove_dependency(&mut m, &lib);
+
+        let runtime = runtime_check(&krate, &m);
+        assert!(
+            !runtime.passed && runtime.detail.contains("linked proved dependency target"),
+            "{runtime:?}"
+        );
+        std::fs::remove_dir_all(repo).unwrap();
+    }
+
+    #[test]
+    fn an_explicit_binary_in_an_excluded_directory_invalidates_a_proof() {
+        let (repo, krate, lib, mut m) = dependency_that_needs_proof("guard-dep-stale-bin");
+        std::fs::write(
+            lib.join("Cargo.toml"),
+            "[package]\nname = \"core-lib\"\n[[bin]]\nname = \"tool\"\npath = \"node_modules/sub/../tool.rs\"\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(lib.join("node_modules/sub")).unwrap();
+        let binary = lib.join("node_modules/tool.rs");
+        std::fs::write(&binary, "fn main() {}\n").unwrap();
+        // Cargo does not build a dependency's binary into the library.
+        let inputs = crate::harness::build_inputs(&lib).unwrap();
+        assert!(
+            !inputs
+                .iter()
+                .any(|path| path.ends_with("node_modules/tool.rs")),
+            "{inputs:?}"
+        );
+        let evidence = evidence_sources(&lib).unwrap();
+        assert!(
+            evidence.contains(&binary.canonicalize().unwrap()),
+            "{evidence:?}"
+        );
+        let pinned = prove_dependency(&mut m, &lib);
+        let runtime = runtime_check(&krate, &m);
+        assert!(runtime.passed, "{runtime:?}");
+
+        std::fs::write(&binary, "fn main() { let _ = 1; }\n").unwrap();
+        let runtime = runtime_check(&krate, &m);
+        assert_ne!(
+            crate::state::gate_source_id(&lib, true).unwrap(),
+            pinned,
+            "{runtime:?}"
+        );
+        assert!(
+            !runtime.passed
+                && runtime.detail.contains("proof")
+                && runtime.detail.contains("is stale"),
+            "{runtime:?}"
+        );
         std::fs::remove_dir_all(repo).unwrap();
     }
 
