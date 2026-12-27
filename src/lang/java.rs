@@ -266,7 +266,7 @@ pub fn discover(root: &Path) -> Result<Workspace> {
                 namespaces: Vec::new(),
             });
         } else if name.ends_with(".java") {
-            let is_test = rel.contains("src/test/")
+            let is_test = super::kotlin::is_test_source_dir(&rel)
                 || name.ends_with("Test.java")
                 || name.ends_with("Tests.java")
                 || name.ends_with("IT.java");
@@ -3151,6 +3151,27 @@ import com.acme.BigDecimal;
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(ws.packages[ws.files[0].package].dir, "");
         assert_eq!(ws.packages[ws.files[1].package].dir, "module");
+    }
+
+    #[test]
+    fn helpers_in_android_and_integration_tests_are_tests() {
+        let root = std::env::temp_dir().join(format!("ra-java-test-sets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for set in ["androidTest", "integrationTest", "main", "test"] {
+            let dir = root.join("src").join(set).join("java");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("Helper.java"), "class Helper {}").unwrap();
+        }
+        let ws = discover(&root).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        let sources: Vec<&str> = ws
+            .files
+            .iter()
+            .filter(|f| f.kind == FileKind::Source)
+            .map(|f| f.path.as_str())
+            .collect();
+        assert_eq!(ws.files.len(), 4);
+        assert_eq!(sources, ["src/main/java/Helper.java"]);
     }
 
     #[test]

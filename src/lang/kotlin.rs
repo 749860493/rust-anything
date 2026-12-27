@@ -52,11 +52,15 @@ fn detect_src_root(root: &Path, dir: &str) -> String {
     dir.to_string()
 }
 
-fn is_test_source_dir(rel: &str) -> bool {
+pub(super) fn is_test_source_dir(rel: &str) -> bool {
     let parts: Vec<&str> = rel.split('/').collect();
-    parts
-        .windows(2)
-        .any(|w| w[0] == "src" && matches!(w[1], "test" | "androidTest" | "commonTest" | "jvmTest"))
+    parts.windows(2).any(|w| {
+        w[0] == "src"
+            && matches!(
+                w[1],
+                "test" | "androidTest" | "commonTest" | "jvmTest" | "integrationTest"
+            )
+    })
 }
 
 pub fn discover(root: &Path) -> Result<Workspace> {
