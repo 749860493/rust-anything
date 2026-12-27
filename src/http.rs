@@ -2006,6 +2006,16 @@ fn add_curl_header(
     Some(())
 }
 
+/// `-sX POST` is `-s -X POST`: the part of a group of short flags that takes a value, behind flags
+/// that do not change the request.
+fn curl_flag_with_value(arg: &str) -> Option<String> {
+    let group = arg.strip_prefix('-')?;
+    let rest = group.trim_start_matches(|c| "sSivLfk".contains(c));
+    let takes_value = rest.starts_with(|c| "XHdFAbeowm".contains(c));
+
+    (rest.len() < group.len() && takes_value).then(|| format!("-{rest}"))
+}
+
 fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
     let toks = app::shell_tokens(line)?;
     if toks.iter().any(|t| t.op) {
@@ -2016,6 +2026,7 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
     if first != "curl" {
         return None;
     }
+    let mut args = args.to_vec();
     let mut method: Option<String> = None;
     let mut headers = BTreeMap::new();
     let mut removed: Vec<String> = Vec::new();
@@ -2052,6 +2063,9 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
         Some(raw)
     };
     while i < args.len() {
+        if let Some(flag) = curl_flag_with_value(&args[i]) {
+            args[i] = flag;
+        }
         let arg = &args[i];
         let mut next = || -> Option<String> {
             i += 1;
@@ -4194,6 +4208,30 @@ binary = true
         assert_eq!(body("-d a=1 --json b"), "a=1b");
         assert_eq!(body("--json a -d b=1"), "a&b=1");
         assert_eq!(body("-d a=1 -d b=2"), "a=1&b=2");
+    }
+
+    #[test]
+    fn curl_short_flags_can_be_written_together() {
+        let here = Path::new(".");
+        let request = |args: &str| {
+            let req = parse_curl(&format!("curl {args} http://localhost/x"), here, here).unwrap();
+            (req.method, req.body, req.headers.get("X-A").cloned())
+        };
+        assert_eq!(request("-sX DELETE"), ("DELETE".into(), None, None));
+        assert_eq!(request("-sSXPUT"), ("PUT".into(), None, None));
+        assert_eq!(
+            request("-sd a=1"),
+            ("POST".into(), Some("a=1".into()), None)
+        );
+        assert_eq!(
+            request("-iLH 'X-A: -sX'"),
+            ("GET".into(), None, Some("-sX".into()))
+        );
+        assert_eq!(
+            request("-so out.txt -d -sX"),
+            ("POST".into(), Some("-sX".into()), None)
+        );
+        assert!(parse_curl("curl -sT file http://localhost/x", here, here).is_none());
     }
 
     #[test]
