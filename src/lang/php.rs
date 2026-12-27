@@ -681,8 +681,22 @@ pub fn php_to_ts(t: &str) -> String {
         }
     }
     match t.to_ascii_lowercase().as_str() {
-        "string" | "non-empty-string" | "class-string" | "numeric-string" => "string".into(),
-        "int" | "integer" | "positive-int" | "negative-int" | "non-negative-int" => "int".into(),
+        "string"
+        | "non-empty-string"
+        | "class-string"
+        | "numeric-string"
+        | "literal-string"
+        | "non-falsy-string"
+        | "truthy-string"
+        | "lowercase-string"
+        | "uppercase-string"
+        | "non-empty-lowercase-string"
+        | "non-empty-uppercase-string" => "string".into(),
+        "int" | "integer" | "positive-int" | "negative-int" | "non-negative-int"
+        | "non-positive-int" | "non-zero-int" => "int".into(),
+        // `int<0, max>` is a range and `class-string<Model>` a bound: the value is the same.
+        range if range.starts_with("int<") && range.ends_with('>') => "int".into(),
+        name if name.starts_with("class-string<") && name.ends_with('>') => "string".into(),
         "float" | "double" => "number".into(),
         "bool" | "boolean" | "true" | "false" => "boolean".into(),
         "null" | "void" => "undefined".into(),
@@ -2207,6 +2221,21 @@ namespace B {
             "Record<int, int | string>"
         );
         assert_eq!(php_to_ts("\\DateTime"), "unknown");
+    }
+
+    #[test]
+    fn maps_phpstan_scalars() {
+        assert_eq!(php_to_ts("int<0, max>"), "int");
+        assert_eq!(php_to_ts("int<1, 10>|null"), "int | undefined");
+        assert_eq!(php_to_ts("list<int<0, 255>>"), "int[]");
+        assert_eq!(
+            php_to_ts("array<non-falsy-string, int<0, max>>"),
+            "Record<string, int>"
+        );
+        assert_eq!(php_to_ts("class-string<Model>"), "string");
+        assert_eq!(php_to_ts("literal-string"), "string");
+        assert_eq!(php_to_ts("non-zero-int"), "int");
+        assert_eq!(php_to_ts("Collection<int, string>"), "unknown");
     }
 
     #[test]
