@@ -62,6 +62,74 @@ const SYSTEM_MODULES: &[&str] = &[
     "_Concurrency",
 ];
 
+/// More frameworks of Apple's platforms and C modules of the Swift toolchains. A target of the
+/// project can share one of these names (`Network`, `Security`), so its own folder comes first.
+const PLATFORM_MODULES: &[&str] = &[
+    "ARKit",
+    "AVFAudio",
+    "AVFoundation",
+    "AVKit",
+    "Accelerate",
+    "AppIntents",
+    "AudioToolbox",
+    "AuthenticationServices",
+    "BackgroundTasks",
+    "CloudKit",
+    "CommonCrypto",
+    "Compression",
+    "Contacts",
+    "CoreAudio",
+    "CoreBluetooth",
+    "CoreImage",
+    "CoreLocation",
+    "CoreML",
+    "CoreMedia",
+    "CoreMotion",
+    "CoreServices",
+    "CoreSpotlight",
+    "CoreTelephony",
+    "CoreText",
+    "CoreVideo",
+    "EventKit",
+    "GameplayKit",
+    "HealthKit",
+    "IOKit",
+    "ImageIO",
+    "Intents",
+    "LocalAuthentication",
+    "MapKit",
+    "MediaPlayer",
+    "MessageUI",
+    "Metal",
+    "MetalKit",
+    "NaturalLanguage",
+    "Network",
+    "NetworkExtension",
+    "OSLog",
+    "ObjectiveC",
+    "PDFKit",
+    "PassKit",
+    "Photos",
+    "PhotosUI",
+    "QuartzCore",
+    "QuickLook",
+    "SafariServices",
+    "SceneKit",
+    "Security",
+    "Speech",
+    "SpriteKit",
+    "StoreKit",
+    "SwiftData",
+    "SystemConfiguration",
+    "UniformTypeIdentifiers",
+    "UserNotifications",
+    "Vision",
+    "WatchConnectivity",
+    "WatchKit",
+    "WebKit",
+    "WidgetKit",
+];
+
 /// UI frameworks: a file that imports one is UI, flagged and not ported.
 const UI_MODULES: &[&str] = &["SwiftUI", "UIKit", "AppKit", "WatchKit"];
 
@@ -602,6 +670,10 @@ pub fn resolve(spec: &str, index: &HashMap<&str, usize>, ws: &Workspace) -> supe
             return super::Resolution::File(*i);
         }
     }
+    if PLATFORM_MODULES.contains(&module) {
+        return super::Resolution::Stdlib;
+    }
+
     super::Resolution::External(module.to_string())
 }
 
@@ -1878,6 +1950,40 @@ func rawGreet(_ name: String, note: String = #"hi \#(defaultWidth)"#) -> String 
 
         let untyped = out.iter().find(|f| f.name == "untyped").unwrap();
         assert_eq!(untyped.blocker, None);
+    }
+
+    #[test]
+    fn an_apple_framework_is_not_a_package() {
+        let ws = Workspace {
+            packages: vec![Package {
+                name: "app".into(),
+                dir: String::new(),
+                src_root: "Sources".into(),
+                deps: Vec::new(),
+                dev_deps: Vec::new(),
+                namespaces: Vec::new(),
+            }],
+            files: Vec::new(),
+        };
+        let index = HashMap::from([("Sources/Network/Client.swift", 0usize)]);
+        for module in ["CoreLocation", "Security", "OSLog", "WebKit"] {
+            assert!(
+                matches!(
+                    resolve(module, &index, &ws),
+                    crate::lang::Resolution::Stdlib
+                ),
+                "{module}"
+            );
+        }
+        // The project's own `Network` target wins over Apple's framework.
+        assert!(matches!(
+            resolve("Network", &index, &ws),
+            crate::lang::Resolution::File(0)
+        ));
+        assert!(matches!(
+            resolve("Alamofire", &index, &ws),
+            crate::lang::Resolution::External(_)
+        ));
     }
 
     #[test]
