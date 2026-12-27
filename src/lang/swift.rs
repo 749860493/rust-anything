@@ -1064,10 +1064,22 @@ fn visibility(function: Node, source: &str) -> Option<String> {
 }
 
 fn has_attribute(function: Node, source: &str, name: &str) -> bool {
+    let target = name.strip_prefix('@').unwrap_or(name);
     named_children(function)
         .into_iter()
         .filter(|n| n.kind() == "modifiers")
-        .any(|m| text(m, source).contains(name))
+        .flat_map(named_children)
+        .filter(|n| n.kind() == "attribute")
+        .any(|attr| {
+            named_children(attr)
+                .into_iter()
+                .find(|n| n.kind() == "user_type")
+                .is_some_and(|ty| {
+                    let attr_name: String = text(ty, source).split_whitespace().collect();
+                    attr_name == target
+                        || (target == "MainActor" && attr_name == "_Concurrency.MainActor")
+                })
+        })
 }
 
 /// The functions a declaration's body calls, by the name written at the call.
@@ -2501,6 +2513,69 @@ let package = Package(
         assert_eq!(
             package_dependencies(manifest),
             ["Quote\"Pkg", "Slash\\", "Raw\"Esc\"End", "Single'Quote!"]
+        );
+    }
+
+    #[test]
+    fn has_attribute_matches_attribute_ast_nodes_only() {
+        let src = r#"
+@available(*, deprecated, message: "Use @MainActor instead")
+public func deprecatedMainActorMsg(_ x: Int) -> Int { x }
+
+@available(*, deprecated, message: "No longer @objc")
+public func deprecatedObjcMsg(_ x: Int) -> Int { x }
+
+@MainActorHelper
+public func customMainActorPrefix(_ x: Int) -> Int { x }
+
+@objcCompatible
+public func customObjcPrefix(_ x: Int) -> Int { x }
+
+@_Concurrency.MainActor
+public func qualifiedMainActor(_ x: Int) -> Int { x }
+
+@MainActor
+public func plainMainActor(_ x: Int) -> Int { x }
+
+@objc
+public func plainObjc(_ x: Int) -> Int { x }
+
+@objc(customName)
+public func namedObjc(_ x: Int) -> Int { x }
+"#;
+        let fns = exports("Sources/Cache/Cache.swift", src);
+        let blocker = |name: &str| {
+            fns.iter()
+                .find(|f| f.name == name)
+                .map(|f| f.blocker.as_deref())
+        };
+        assert_eq!(blocker("deprecatedMainActorMsg"), Some(None));
+        assert_eq!(blocker("deprecatedObjcMsg"), Some(None));
+        assert_eq!(blocker("customMainActorPrefix"), Some(None));
+        assert_eq!(blocker("customObjcPrefix"), Some(None));
+        assert!(
+            blocker("qualifiedMainActor")
+                .flatten()
+                .unwrap_or("")
+                .contains("@MainActor")
+        );
+        assert!(
+            blocker("plainMainActor")
+                .flatten()
+                .unwrap_or("")
+                .contains("@MainActor")
+        );
+        assert!(
+            blocker("plainObjc")
+                .flatten()
+                .unwrap_or("")
+                .contains("@objc")
+        );
+        assert!(
+            blocker("namedObjc")
+                .flatten()
+                .unwrap_or("")
+                .contains("@objc")
         );
     }
 }
