@@ -37,6 +37,15 @@ pub(crate) const SKIP_DIRS: &[&str] = &[
 
 // ---- discovery -------------------------------------------------------------------------------
 
+fn uses_a_test_framework(path: &Path) -> bool {
+    std::fs::read(path).is_ok_and(|source| {
+        let source = String::from_utf8_lossy(&source);
+        ["unittest", "pytest", "TestCase", "django.test"]
+            .iter()
+            .any(|word| source.contains(word))
+    })
+}
+
 pub fn discover(root: &Path) -> Result<Workspace> {
     let mut manifests = Vec::new();
     let mut files = Vec::new();
@@ -66,7 +75,7 @@ pub fn discover(root: &Path) -> Result<Workspace> {
             }
         } else if name.ends_with(".py") && name != "setup.py" && name != "conftest.py" {
             // `startapp` writes the tests of an app to `tests.py`.
-            let is_test = name == "tests.py"
+            let is_test = (name == "tests.py" && uses_a_test_framework(entry.path()))
                 || name.starts_with("test_")
                 || name.ends_with("_test.py")
                 || rel
@@ -7937,14 +7946,28 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
     fn the_tests_module_of_a_django_app_is_a_test() {
         let root = std::env::temp_dir().join(format!("ra-py-django-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join("shop")).unwrap();
-        for file in ["contests.py", "models.py", "tests.py"] {
-            std::fs::write(root.join("shop").join(file), "").unwrap();
+        let jinja =
+            "from .runtime import Undefined\n\ndef test_odd(value):\n    return value % 2 == 1\n";
+        for (file, text) in [
+            ("jinja/tests.py", jinja),
+            ("shop/contests.py", "import unittest\n"),
+            ("shop/models.py", ""),
+            ("shop/tests.py", "from django.test import TestCase\n"),
+        ] {
+            let file = root.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
         }
         let ws = discover(&root).unwrap();
         std::fs::remove_dir_all(&root).unwrap();
-        let kinds: Vec<_> = ws.files.iter().map(|f| f.kind).collect();
-        assert_eq!(kinds, [FileKind::Source, FileKind::Source, FileKind::Test]);
+        let tests: Vec<_> = ws
+            .files
+            .iter()
+            .filter(|f| f.kind == FileKind::Test)
+            .collect();
+        assert_eq!(ws.files.len(), 4);
+        assert_eq!(tests.len(), 1);
+        assert_eq!(tests[0].path, "shop/tests.py");
     }
 
     #[test]
