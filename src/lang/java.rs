@@ -265,6 +265,9 @@ pub fn discover(root: &Path) -> Result<Workspace> {
                 dev_deps: dev,
                 namespaces: Vec::new(),
             });
+        } else if matches!(name, "package-info.java" | "module-info.java") {
+            // They describe a package or a module and hold no code.
+            continue;
         } else if name.ends_with(".java") {
             let is_test = super::kotlin::is_test_source_dir(&rel)
                 || name.ends_with("Test.java")
@@ -3128,6 +3131,25 @@ import com.acme.BigDecimal;
         );
         assert_eq!(deps, ["demo:api-annotations"]);
         assert_eq!(dev, ["demo:test-annotations", "demo:test-runtime"]);
+    }
+
+    #[test]
+    fn files_that_describe_a_package_or_a_module_are_not_code() {
+        let root = std::env::temp_dir().join(format!("ra-java-info-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("src/main/java/com/acme");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            root.join("src/main/java/module-info.java"),
+            "module acme {}",
+        )
+        .unwrap();
+        std::fs::write(dir.join("package-info.java"), "package com.acme;").unwrap();
+        std::fs::write(dir.join("Info.java"), "package com.acme; class Info {}").unwrap();
+        let ws = discover(&root).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        let paths: Vec<_> = ws.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["src/main/java/com/acme/Info.java"]);
     }
 
     #[test]
