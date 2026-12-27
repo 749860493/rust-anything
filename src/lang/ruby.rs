@@ -1603,6 +1603,7 @@ fn namespace<'t>(
                             && let Some(name) = arg.child_by_field_name("name")
                         {
                             methods.instance.insert(text(name, source).into(), arg);
+                            methods.private.remove(text(name, source));
                         }
                     }
                     let names = visibility_names(&args, source);
@@ -2141,6 +2142,14 @@ end
         let fns = exports("lib/shapes.rb", src);
         let names: Vec<&str> = fns.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["area", "perimeter"]);
+    }
+
+    #[test]
+    fn module_function_with_a_second_inline_definition_exports_the_last_one() {
+        let src = "module Sums\n  module_function def add(x) = x\n  module_function def add(x, y) = x + y\nend\n";
+        let fns = exports("lib/sums.rb", src);
+        assert_eq!(fns.len(), 1);
+        assert_eq!(fns[0].params.len(), 2);
     }
 
     #[test]
