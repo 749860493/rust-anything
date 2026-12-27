@@ -702,9 +702,20 @@ fn modifier_words(mods: &str) -> impl Iterator<Item = &str> {
             ')' => depth = depth.saturating_sub(1),
             _ => {}
         }
-        c.is_whitespace() || c == '(' || c == ')' || depth > 0
+        c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']') || depth > 0
     })
     .filter(|w| !w.is_empty())
+}
+
+fn has_jvm_annotation(mods: &str, name: &str) -> bool {
+    modifier_words(mods).any(|token| {
+        let stripped = token.trim_start_matches('@');
+        let stripped = stripped.split_once(':').map_or(stripped, |(_, n)| n);
+        stripped == name
+            || stripped
+                .strip_prefix("kotlin.jvm.")
+                .is_some_and(|rest| rest == name)
+    })
 }
 
 /// The text of `node` with each comment node inside it replaced by a space, so
@@ -1795,7 +1806,7 @@ fn collect(
         if has("private") || has("protected") || has("internal") {
             continue;
         }
-        if !default_static && !has("@JvmStatic") {
+        if !default_static && !has_jvm_annotation(&mods, "JvmStatic") {
             continue;
         }
         let Some(name_node) = function.child_by_field_name("name") else {
@@ -1812,13 +1823,13 @@ fn collect(
         {
             blocker.get_or_insert_with(|| "extension functions need a receiver".into());
         }
-        if mods.split_whitespace().any(|w| w == "suspend") {
+        if has("suspend") {
             blocker = Some("suspend functions keep their continuation in Kotlin".into());
         }
-        if mods.split_whitespace().any(|w| w == "inline") {
+        if has("inline") {
             blocker.get_or_insert_with(|| "inline functions are not callable over JNI".into());
         }
-        if mods.contains("JvmName") {
+        if has_jvm_annotation(&mods, "JvmName") {
             blocker.get_or_insert_with(|| "renames the JVM method with `@JvmName`".into());
         }
         if ctx.jvm_overloads.matches(&mods) {
@@ -4207,5 +4218,43 @@ import kotlin.jvm.JvmOverloads;
                 .contains("JvmOverloads"),
             "{reenabled:?}"
         );
+    }
+
+    #[test]
+    fn modifier_keywords_and_jvm_annotations_use_modifier_tokens() {
+        let src = "\
+package com.example
+
+@Deprecated(\"do not inline this\") fun notInline(): Int = 1
+@Deprecated(\"may suspend later\") fun notSuspend(): Int = 2
+@Suppress(\"JvmName\") fun notJvmName(): Int = 3
+@MyJvmName fun customAnn(): Int = 4
+@kotlin.jvm.JvmName(\"renamed\") fun renamed(): Int = 5
+
+object Box {
+    @kotlin.jvm.JvmStatic fun fqStatic(): Int = 1
+    @[JvmStatic] fun bracketStatic(): Int = 2
+    @com.acme.JvmStatic fun foreignStatic(): Int = 3
+}
+";
+        let fns = exports("src/main/kotlin/com/example/Mods.kt", src);
+        let blocker = |name: &str| {
+            fns.iter()
+                .find(|f| f.name == name)
+                .map(|f| f.blocker.as_deref())
+        };
+        assert_eq!(blocker("notInline"), Some(None));
+        assert_eq!(blocker("notSuspend"), Some(None));
+        assert_eq!(blocker("notJvmName"), Some(None));
+        assert_eq!(blocker("customAnn"), Some(None));
+        assert!(
+            blocker("renamed")
+                .flatten()
+                .unwrap_or("")
+                .contains("JvmName")
+        );
+        assert_eq!(blocker("fqStatic"), Some(None));
+        assert_eq!(blocker("bracketStatic"), Some(None));
+        assert_eq!(blocker("foreignStatic"), None);
     }
 }
