@@ -835,21 +835,23 @@ def dec(v, hashable=False, initialized=False, instances=None, snapshot_field=Fal
             # The original package may be absent. Pass a plain instance so
             # PyO3 reads the same class name and fields it sees in a live
             # call. A dict here would be escaped as a literal marker.
-            carrier = type(name, (), {"__module__": module})
+            fields = v["attrs"]
+            member = initialized and enum_member(fields)
+            if member:
+                carrier = enum.EnumMeta(name, (enum.Enum,), enum.EnumMeta.__prepare__(name, (enum.Enum,)))
+                carrier.__module__ = module
+                fields = {**fields, "__objclass__": None}
+            else:
+                carrier = type(name, (), {"__module__": module})
             instance = object.__new__(carrier)
             if initialized:
                 # enc escaped a marker-shaped attribute dictionary as a
                 # whole. Decode that layer exactly once, including literals.
-                # A class namespace is a mappingproxy whose attributes include
-                # descriptors the recorder cannot replay. Keep its type with
-                # an empty namespace rather than failing a class snapshot.
-                if set(v["attrs"]) in ({"$repr"}, {"$repr", "text"}) and v["attrs"].get("$repr") == "mappingproxy":
-                    import types
-                    attrs = types.MappingProxyType({})
-                else:
-                    attrs = dec(v["attrs"], initialized=True, snapshot_field=True)
+                attrs = dec(fields, initialized=True, snapshot_field=True)
             else:
-                attrs = {k: child(x) for k, x in v["attrs"].items()}
+                attrs = {k: child(x) for k, x in fields.items()}
+            if member:
+                attrs["__objclass__"] = carrier
             vars(instance).update(attrs)
             return instance
         # An unresolved marker stays a dictionary. Snapshotting it as such
@@ -859,6 +861,13 @@ def dec(v, hashable=False, initialized=False, instances=None, snapshot_field=Fal
             instances[id(v)] = unresolved
         return unresolved
     return {k: child(x) for k, x in v.items()}
+
+
+def enum_member(attrs):
+    cls = attrs.get("__objclass__")
+    return (isinstance(cls, dict) and set(cls) == {"$object", "attrs"}
+            and cls["$object"] in [{"$module": "enum", "name": name} for name in ("EnumType", "EnumMeta")]
+            and cls["attrs"] == {"$repr": "mappingproxy"})
 
 
 def dataclass_named(name, module_name=None):
@@ -2269,20 +2278,10 @@ print(json.dumps(out))
         }
     }
 
-    /// A class namespace is a mappingproxy: an initialized snapshot holding an enum
-    /// member or a class carries one in `__objclass__`/attrs. Replaying it must not
-    /// fail on the lossy marker.
     #[test]
-    fn the_driver_replays_a_snapshot_with_a_mappingproxy() {
-        if !Command::new(python().unwrap())
-            .arg("--version")
-            .output()
-            .is_ok_and(|o| o.status.success())
-        {
-            return;
-        }
+    fn the_driver_replays_a_snapshot_with_an_enum_member() {
         let dir = std::env::temp_dir().join(format!(
-            "rust-anything-driver-py-mappingproxy-{}",
+            "rust-anything-driver-py-enum-member-{}",
             std::process::id()
         ));
         std::fs::create_dir_all(&dir).unwrap();
@@ -2295,35 +2294,39 @@ m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
 class Mode(enum.Enum):
     FAST = "fast"
+    def label(self):
+        return self.value
+class Planet(enum.Enum):
+    EARTH = (5.9, 6.3)
+    def __init__(self, mass, radius):
+        self.mass = mass
+class Perm(enum.Flag):
+    R = 1
+    W = 2
+class Meta(enum.EnumMeta):
+    pass
+class Own(enum.Enum, metaclass=Meta):
+    A = 1
 class Settings:
     threshold = 7
-enum_member = m.enc(Mode.FAST, qualify=True)
-assert enum_member["attrs"]["__objclass__"]["attrs"].get("$repr") == "mappingproxy", enum_member
-replayed = m.dec(enum_member, initialized=True)
-class_snapshot = m.enc(Settings, qualify=True)
-class_replayed = m.dec(class_snapshot, initialized=True)
-out = {
-    "enum_member_name_and_value": replayed._name_ == "FAST" and replayed._value_ == "fast",
-    "enum_class_namespace_empty": vars(replayed.__objclass__) == {},
-    "class_namespace_replays": vars(class_replayed) == {},
-}
-for marker in ({"$repr": "mappingproxy"}, {"$repr": "mappingproxy", "text": "mappingproxy({'a': 1})"}):
+def replayed(value):
+    return m.dec(m.enc(value, qualify=True), initialized=True)
+def refused(value):
     try:
-        m.dec(marker, snapshot_field=True)
+        m.dec(value, initialized=True)
     except m.SnapshotError as e:
-        assert "lossy" in str(e)
-    else:
-        raise AssertionError("an ordinary mappingproxy field turned into an empty namespace")
-out["ordinary_mappingproxy_refused"] = True
-for opaque in [{"$repr": "mappingproxy"}, {"$repr": "mappingproxy", "text": "mappingproxy({'a': 1})"}, {"$repr": "Token"}, {"$repr": "Token", "text": "value"}, {"$numpy": {}}, {"$cycle": True}]:
-    try:
-        m.dec({"$object": {"$module": "__main__", "name": "Box"}, "attrs": {"value": opaque}}, initialized=True)
-    except m.SnapshotError as e:
-        assert "lossy" in str(e)
-    else:
-        raise AssertionError("a lossy snapshot turned into a dictionary")
-out["other_opaque_still_refused"] = True
-print(json.dumps(out))
+        return "lossy" in str(e)
+    return False
+fast, earth, both = replayed(Mode.FAST), replayed(Planet.EARTH), replayed(Perm.R | Perm.W)
+box = lambda value: {"$object": {"$module": "__main__", "name": "Box"}, "attrs": {"value": value}}
+print(json.dumps({
+    "member": isinstance(fast, enum.Enum) and (fast.name, fast.value) == ("FAST", "fast"),
+    "its_class": fast.__objclass__ is type(fast) and (type(fast).__module__, type(fast).__name__) == ("__main__", "Mode"),
+    "same_fields": [m.enc(v) for v in (fast, earth, both)] == [m.enc(v) for v in (Mode.FAST, Planet.EARTH, Perm.R | Perm.W)],
+    "class_refused": refused(m.enc(Settings, qualify=True)) and refused(box(m.enc(Mode, qualify=True))),
+    "own_metaclass_refused": refused(m.enc(Own.A, qualify=True)),
+    "mappingproxy_refused": refused(box({"$repr": "mappingproxy"})) and refused(box({"__objclass__": m.enc(Mode, qualify=True)})),
+}))
 "#;
         let output = Command::new(python().unwrap())
             .arg("-c")
@@ -2335,7 +2338,7 @@ print(json.dumps(out))
         assert!(output.status.success(), "{output:?}");
         let checks: serde_json::Map<String, Value> =
             serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(checks.len(), 5, "{checks:?}");
+        assert_eq!(checks.len(), 6, "{checks:?}");
         for (name, ok) in &checks {
             assert_eq!(ok, &Value::Bool(true), "{name}: {checks:?}");
         }

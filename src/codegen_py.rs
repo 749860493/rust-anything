@@ -1802,6 +1802,24 @@ fn instance_fields<'py>(obj: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, P
     Ok(Some(fields))
 }
 
+fn attributes(obj: &Bound<'_, PyAny>, fields: &Bound<'_, PyDict>) -> Result<Value, String> {
+    let class = obj.get_type();
+    let kind = class.get_type();
+    let member = || -> PyResult<bool> {
+        Ok(fields.get_item("__objclass__")?.is_some_and(|c| c.is(&class))
+            && kind.is(&obj.py().import("enum")?.getattr("EnumMeta")?))
+    };
+    if !member().map_err(|e| e.to_string())? {
+        return from_py(fields);
+    }
+    let fields = fields.copy().map_err(|e| e.to_string())?;
+    fields.set_item("__objclass__", obj.py().None()).map_err(|e| e.to_string())?;
+    let mut attrs = from_py(&fields)?;
+    let kind = kind.name().map_err(|e| e.to_string())?.to_string();
+    attrs["__objclass__"] = json!({"$object": kind, "attrs": {"$repr": "mappingproxy"}});
+    Ok(attrs)
+}
+
 /// A Python object as a JSON value.
 pub fn from_py(obj: &Bound<'_, PyAny>) -> Result<Value, String> {
     if obj.is_none() {
@@ -1897,7 +1915,7 @@ pub fn from_py(obj: &Bound<'_, PyAny>) -> Result<Value, String> {
         let Some(_guard) = enter_cycle(obj.as_ptr() as usize) else {
             return Ok(json!({"$cycle": true}));
         };
-        let attrs = from_py(&fields)?;
+        let attrs = attributes(obj, &fields)?;
         let name = obj.get_type().name().map_err(|e| e.to_string())?;
         return Ok(Value::Object(Map::from_iter([
             ("$object".to_string(), Value::String(name.to_string())),

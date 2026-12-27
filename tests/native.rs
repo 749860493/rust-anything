@@ -1261,6 +1261,128 @@ fn pyo3_dataclass_argument_crosses_as_its_fields() {
 }
 
 #[test]
+fn pyo3_enum_member_in_a_dataclass_replays_as_the_live_binding_passes_it() {
+    let Some(python) = common::python() else {
+        return;
+    };
+    let root = project(
+        "pyo3-enum-member",
+        &[(
+            "jobs/__init__.py",
+            r#"from dataclasses import dataclass
+from enum import Enum
+
+
+class Mode(Enum):
+    FAST = "fast"
+    SLOW = "slow"
+
+
+@dataclass
+class Job:
+    size: int
+
+    def __post_init__(self):
+        self.mode = Mode.SLOW if isinstance(self.size, int) and self.size > 2 else Mode.FAST
+
+
+def label(item: Job) -> str:
+    return item.mode.value if type(item) is Job else 'other'
+
+
+def origin(item: Job) -> str:
+    return type(item.mode.__objclass__).__name__ if type(item) is Job else 'other'
+"#,
+        )],
+    );
+    let dir = root.join("port");
+    bridge::bridge(&bridge::Options {
+        root: &root,
+        unit: "jobs/",
+        kind: Some(Kind::Pyo3),
+        out: Some(dir.clone()),
+        name: None,
+        force: false,
+        keep: Vec::new(),
+        lang: None,
+        batch: Vec::new(),
+        as_json: Vec::new(),
+        allocator: Default::default(),
+    })
+    .unwrap();
+    let recorded = harness::record(&RecordOptions {
+        crate_dir: &dir,
+        count: 30,
+        inputs: None,
+        module: None,
+        resolve_from: None,
+        node_args: &[],
+        sandbox: false,
+    })
+    .unwrap();
+    assert!(recorded.cases > 0, "{recorded:?}");
+    let cases = std::fs::read_to_string(dir.join("cases.jsonl")).unwrap();
+    assert!(cases.contains(r#""__objclass__""#), "{cases}");
+
+    let port_path = dir.join("src/port.rs");
+    let mut port = std::fs::read_to_string(&port_path).unwrap();
+    for (name, body) in [
+        (
+            "label",
+            r#"Ok(item["attrs"]["mode"]["attrs"]["_value_"].as_str().unwrap_or("other").to_owned())"#,
+        ),
+        (
+            "origin",
+            r#"Ok(item["attrs"]["mode"]["attrs"]["__objclass__"]["$object"].as_str().unwrap_or("other").to_owned())"#,
+        ),
+    ] {
+        let start = port.find(&format!("pub fn {name}(")).unwrap();
+        let open = start + port[start..].find('{').unwrap();
+        let close = open + port[open..].find("\n}").unwrap();
+        port = format!("{}{{\n    {body}{}", &port[..open], &port[close..]);
+    }
+    std::fs::write(&port_path, port).unwrap();
+    harness::build(&dir).unwrap();
+    let outcome = harness::diff(&DiffOptions {
+        crate_dir: &dir,
+        module: None,
+        ignore_key_order: false,
+        node_args: &[],
+        float_tolerance: None,
+    })
+    .unwrap();
+    assert_eq!(
+        (outcome.failed, outcome.passed),
+        (0, outcome.total),
+        "{:#?}",
+        outcome.mismatches
+    );
+
+    let paths = std::env::join_paths([dir.join("python"), root.to_path_buf()]).unwrap();
+    let check = Command::new(python)
+        .env("PYTHONPATH", paths)
+        .args([
+            "-c",
+            "import jobs_rs as m\nfrom jobs import Job, Mode\n\
+             assert [m.label(Job(n)) for n in (1, 3)] == ['fast', 'slow']\n\
+             assert m.origin(Job(1)) == type(Mode).__name__\n\
+             assert Mode.FAST.__objclass__ is Mode\n\
+             job = Job(1)\njob.mode = Mode\n\
+             try:\n    m.label(job)\n\
+             except TypeError:\n    pass\nelse:\n    raise AssertionError('a class reached the port')\n",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        check.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&check.stdout),
+        String::from_utf8_lossy(&check.stderr)
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn pyo3_dates_durations_and_ranges_cross_as_arguments() {
     let Some(python) = common::python() else {
         return;
