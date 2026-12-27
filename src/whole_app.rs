@@ -335,12 +335,14 @@ fn manifest_entries(root: &Path, lang: Lang) -> Vec<EntryPoint> {
         gemspecs.sort();
         for gemspec_path in gemspecs {
             let gemspec = std::fs::read_to_string(&gemspec_path).unwrap_or_default();
-            let (bindir, commands) = gemspec_commands(&gemspec);
+            let Some((bindir, commands)) = gemspec_commands(&gemspec) else {
+                continue;
+            };
             for name in commands {
                 out.push(EntryPoint {
                     kind: "cli",
                     path: format!("{bindir}/{name}"),
-                    name: Some(name.to_string()),
+                    name: Some(name),
                     evidence: "gemspec `executables`".into(),
                 });
             }
@@ -353,9 +355,44 @@ fn manifest_entries(root: &Path, lang: Lang) -> Vec<EntryPoint> {
     out
 }
 
+/// Decode path literals without evaluating Ruby. Reject unsupported escapes
+/// rather than reporting their source spelling as a real executable path.
+fn gemspec_path(raw: &str) -> Option<String> {
+    let quote = *raw.as_bytes().first()?;
+    if !matches!(quote, b'\'' | b'"') || raw.as_bytes().last() != Some(&quote) {
+        return None;
+    }
+    let mut bytes = raw.get(1..raw.len() - 1)?.bytes().peekable();
+    let mut path = Vec::new();
+    while let Some(byte) = bytes.next() {
+        if byte != b'\\' {
+            path.push(byte);
+            continue;
+        }
+        let escaped = bytes.next()?;
+        if quote == b'\'' && !matches!(escaped, b'\\' | b'\'') {
+            path.push(b'\\');
+            path.push(escaped);
+            continue;
+        }
+        match escaped {
+            b'\\' | b'\'' | b'"' | b'#' => path.push(escaped),
+            b'x' => {
+                let mut digit = char::from(bytes.next()?).to_digit(16)?;
+                if bytes.peek().is_some_and(u8::is_ascii_hexdigit) {
+                    digit = digit * 16 + char::from(bytes.next()?).to_digit(16)?;
+                }
+                path.push(u8::try_from(digit).ok()?);
+            }
+            _ => return None,
+        }
+    }
+    String::from_utf8(path).ok()
+}
+
 /// Read static gemspec assignments from Ruby syntax. A description (including a
 /// heredoc) may contain an entire example assignment on the very same line.
-fn gemspec_commands(source: &str) -> (&str, Vec<&str>) {
+fn gemspec_commands(source: &str) -> Option<(String, Vec<String>)> {
     use crate::lang::syntax::{named_children, parse, text, walk};
     use tree_sitter::Node;
 
@@ -371,7 +408,7 @@ fn gemspec_commands(source: &str) -> (&str, Vec<&str>) {
         node
     }
 
-    fn literal<'s>(node: Node<'_>, source: &'s str) -> Option<&'s str> {
+    fn literal(node: Node<'_>, source: &str) -> Option<String> {
         let node = unfrozen(node, source);
         if named_children(node)
             .iter()
@@ -381,17 +418,14 @@ fn gemspec_commands(source: &str) -> (&str, Vec<&str>) {
         }
         let raw = text(node, source);
         match node.kind() {
-            "bare_string" => Some(raw),
-            "string" => raw
-                .strip_prefix('"')
-                .and_then(|v| v.strip_suffix('"'))
-                .or_else(|| raw.strip_prefix('\'').and_then(|v| v.strip_suffix('\''))),
+            "bare_string" if !raw.contains('\\') => Some(raw.to_owned()),
+            "string" => gemspec_path(raw),
             _ => None,
         }
     }
 
-    let mut bindir = "bin";
-    let mut commands = Vec::new();
+    let mut bindir = Some("bin".to_owned());
+    let mut commands = None;
     if let Some(tree) = parse(&tree_sitter_ruby::LANGUAGE.into(), source) {
         walk(tree.root_node(), |node| {
             if node.kind() != "assignment" {
@@ -409,22 +443,25 @@ fn gemspec_commands(source: &str) -> (&str, Vec<&str>) {
             let value = unfrozen(value, source);
             match text(method, source) {
                 "bindir" => {
-                    if let Some(dir) = literal(value, source) {
-                        bindir = dir.trim_end_matches('/');
-                    }
+                    bindir = literal(value, source).map(|dir| dir.trim_end_matches('/').to_owned());
                 }
-                "executables" if matches!(value.kind(), "array" | "string_array") => {
-                    commands = named_children(value)
-                        .into_iter()
-                        .filter_map(|name| literal(name, source))
-                        .filter(|name| !name.is_empty())
-                        .collect();
+                // Keep the original first-list rule. Later assignments can be conditional.
+                "executables"
+                    if commands.is_none() && matches!(value.kind(), "array" | "string_array") =>
+                {
+                    commands = Some(
+                        named_children(value)
+                            .into_iter()
+                            .filter_map(|name| literal(name, source))
+                            .filter(|name| !name.is_empty())
+                            .collect(),
+                    );
                 }
                 _ => {}
             }
         });
     }
-    (bindir, commands)
+    Some((bindir?, commands?))
 }
 
 /// The first match that starts in real code, not inside a comment or string literal.
@@ -1588,6 +1625,29 @@ s.executables = ["real"]; s.summary = 'try s.executables = ["wrong"]'"#
             ),
             ["bin/one", "bin/three"]
         );
+    }
+
+    #[test]
+    fn gemspec_uses_the_first_list_and_the_final_known_directory() {
+        let spec = r#"s.bindir = "exe"
+s.executables = ["demo"]
+if false
+  s.executables = []
+end"#;
+        assert_eq!(gem_executables(spec), ["exe/demo"]);
+        let unknown = format!("{spec}\ns.bindir = some_directory");
+        assert!(gem_executables(&unknown).is_empty());
+        assert_eq!(
+            gem_executables(&format!("{unknown}\ns.bindir = 'cmd'")),
+            ["cmd/demo"]
+        );
+    }
+
+    #[test]
+    fn gemspec_paths_use_decoded_literals() {
+        let spec = r#"s.bindir = "ex\x65"
+s.executables = ["de\x6do", 'it\'s', "na\xc3\xafve"]"#;
+        assert_eq!(gem_executables(spec), ["exe/demo", "exe/it's", "exe/naïve"]);
     }
 
     #[test]
