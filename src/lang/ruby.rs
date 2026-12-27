@@ -1097,12 +1097,10 @@ pub fn yard_to_ts(types: &str) -> String {
             format!("{inner}[]")
         };
     }
-    if let Some(inner) = t.strip_prefix("Hash{").and_then(|r| r.strip_suffix('}'))
-        && let Some((k, v)) = inner.split_once("=>")
-    {
-        let key = yard_to_ts(k);
+    if let Some((k, v)) = hash_types(t) {
+        let key = yard_to_ts(&k);
         return if key == "string" {
-            format!("Record<string, {}>", yard_to_ts(v))
+            format!("Record<string, {}>", yard_to_ts(&v))
         } else {
             "unknown".into()
         };
@@ -1117,6 +1115,21 @@ pub fn yard_to_ts(types: &str) -> String {
         "Hash" => "Record<string, unknown>".into(),
         "Symbol" => "string".into(),
         _ => "unknown".into(),
+    }
+}
+
+/// The key and value types of `Hash{String => Integer}` or `Hash<String, Integer>`: YARD
+/// documents both.
+fn hash_types(t: &str) -> Option<(String, String)> {
+    if let Some(inner) = t.strip_prefix("Hash{").and_then(|r| r.strip_suffix('}')) {
+        let (k, v) = inner.split_once("=>")?;
+        return Some((k.to_string(), v.to_string()));
+    }
+
+    let inner = t.strip_prefix("Hash<")?.strip_suffix('>')?;
+    match split_top(inner, ',').as_slice() {
+        [k, v] => Some((k.clone(), v.clone())),
+        _ => None,
     }
 }
 
@@ -2131,6 +2144,22 @@ group :test {
         assert_eq!(yard_to_ts("TrueClass, FalseClass"), "boolean");
         assert_eq!(yard_to_ts("Boolean, nil"), "boolean | undefined");
         assert_eq!(yard_to_ts("true, false, nil"), "boolean | undefined");
+    }
+
+    #[test]
+    fn maps_both_yard_hash_forms() {
+        assert_eq!(yard_to_ts("Hash<String, Integer>"), "Record<string, int>");
+        assert_eq!(
+            yard_to_ts("Hash<Symbol, Array<Integer>>, nil"),
+            "Record<string, int[]> | undefined"
+        );
+        assert_eq!(
+            yard_to_ts("Hash<String, Hash<String, Float>>"),
+            "Record<string, Record<string, number>>"
+        );
+        assert_eq!(yard_to_ts("Hash<Integer, String>"), "unknown");
+        assert_eq!(yard_to_ts("Hash<String>"), "unknown");
+        assert_eq!(yard_to_ts("Hash{Symbol => Integer}"), "Record<string, int>");
     }
 
     #[test]
