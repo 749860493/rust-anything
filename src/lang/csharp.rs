@@ -218,18 +218,39 @@ fn element(text: &str, tag: &str) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
+/// Whether the project names the SDK `MSTest.Sdk`, with or without a version: it brings the test
+/// framework itself, so the project has no `PackageReference` for one.
+fn uses_mstest_sdk(text: &str) -> bool {
+    [("<Project", "Sdk"), ("<Sdk", "Name")]
+        .iter()
+        .any(|(tag, name)| {
+            text.split(tag)
+                .skip(1)
+                .filter(|rest| rest.starts_with(char::is_whitespace))
+                .filter_map(|rest| attribute(&rest[..open_tag_end(rest)?], name))
+                .any(|sdks| {
+                    sdks.split(';').any(|sdk| {
+                        let id = sdk.split('/').next().unwrap_or(sdk);
+                        id.trim().eq_ignore_ascii_case("MSTest.Sdk")
+                    })
+                })
+        })
+}
+
 /// A project of tests: it references a test framework or says `IsTestProject`.
 pub fn is_test_project(text: &str) -> bool {
     let text = super::syntax::without_xml_comments(text);
-    all_package_references(&text).iter().any(|(d, _)| {
-        TEST_PACKAGES.iter().any(|t| d.eq_ignore_ascii_case(t))
-            || ["xunit.", "NUnit."].iter().any(|family| {
-                d.get(..family.len())
-                    .is_some_and(|head| head.eq_ignore_ascii_case(family))
-            })
-    }) || elements(&text, "IsTestProject")
-        .last()
-        .is_some_and(|value| value.eq_ignore_ascii_case("true"))
+    uses_mstest_sdk(&text)
+        || all_package_references(&text).iter().any(|(d, _)| {
+            TEST_PACKAGES.iter().any(|t| d.eq_ignore_ascii_case(t))
+                || ["xunit.", "NUnit."].iter().any(|family| {
+                    d.get(..family.len())
+                        .is_some_and(|head| head.eq_ignore_ascii_case(family))
+                })
+        })
+        || elements(&text, "IsTestProject")
+            .last()
+            .is_some_and(|value| value.eq_ignore_ascii_case("true"))
 }
 
 pub fn discover(root: &Path) -> Result<Workspace> {
@@ -4104,6 +4125,24 @@ mod tests {
         assert!(!is_test_project(
             r#"<Project><IsTestProject>true</IsTestProject><IsTestProject Condition="true">false</IsTestProject ></Project>"#
         ));
+    }
+
+    #[test]
+    fn a_project_on_the_mstest_sdk_is_a_test_project() {
+        for project in [
+            r#"<Project Sdk="MSTest.Sdk/3.6.1"></Project>"#,
+            r#"<Project Sdk="MSTest.Sdk"></Project>"#,
+            r#"<Project Sdk="Microsoft.NET.Sdk"><Sdk Name="MSTest.Sdk" Version="3.6.1" /></Project>"#,
+        ] {
+            assert!(is_test_project(project), "{project}");
+        }
+        for project in [
+            r#"<Project Sdk="Microsoft.NET.Sdk"></Project>"#,
+            r#"<Project Sdk="Microsoft.NET.Sdk"><!-- <Sdk Name="MSTest.Sdk" /> --></Project>"#,
+            r#"<Project Sdk="Microsoft.NET.Sdk"><SdkNote Name="MSTest.Sdk" /></Project>"#,
+        ] {
+            assert!(!is_test_project(project), "{project}");
+        }
     }
 
     #[test]
