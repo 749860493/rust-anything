@@ -3813,6 +3813,9 @@ class Reader { static String home() { return getenv("HOME"); } }"#;
             public static int read() { return now; }
         }"#;
         assert!(scan(state).risks.contains_key(&Risk::AppState));
+        let instance_only =
+            r#"class InstanceOnly { @Deprecated(since = "not static yet") int value; }"#;
+        assert!(!scan(instance_only).risks.contains_key(&Risk::AppState));
         assert_eq!(exports("State.java", state)[0].blocker, None);
 
         let sync = r#"public class Sync { @SuppressWarnings("synchronized") public static int f() { return 1; } }"#;
