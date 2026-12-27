@@ -9,9 +9,9 @@ use oxc_ast::ast::{
     ExportFromDeclaration, Expression, ForInStatement, ForOfStatement, ForStatement, Function,
     IdentifierReference, ImportDeclaration, ImportDeclarationSpecifier, ImportExpression,
     NewExpression, Program, RegExpLiteral, SimpleAssignmentTarget, Statement,
-    StaticMemberExpression, TSAnyKeyword, TSFunctionType, TSMethodSignature, ThrowStatement,
-    TryStatement, UnaryExpression, UpdateExpression, VariableDeclarationKind, WhileStatement,
-    YieldExpression,
+    StaticMemberExpression, TSAnyKeyword, TSFunctionType, TSImportEqualsDeclaration,
+    TSMethodSignature, TSModuleReference, ThrowStatement, TryStatement, UnaryExpression,
+    UpdateExpression, VariableDeclarationKind, WhileStatement, YieldExpression,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::{ParseOptions, Parser};
@@ -665,6 +665,18 @@ impl<'a> Visit<'a> for Collector {
         walk::walk_export_all_declaration(self, it);
     }
 
+    /// `import price = require("./price")`, how TypeScript imports a CommonJS module.
+    fn visit_ts_import_equals_declaration(&mut self, it: &TSImportEqualsDeclaration<'a>) {
+        if let TSModuleReference::ExternalModuleReference(module) = &it.module_reference {
+            self.import(
+                module.expression.value.display().to_string(),
+                it.import_kind.is_type(),
+                false,
+            );
+        }
+        walk::walk_ts_import_equals_declaration(self, it);
+    }
+
     fn visit_import_expression(&mut self, it: &ImportExpression<'a>) {
         match &it.source {
             Expression::StringLiteral(s) => self.import(s.value.display().to_string(), false, true),
@@ -1108,6 +1120,28 @@ mod tests {
         assert_eq!(facts.risks[&Risk::StringOffsets], [6]);
         assert_eq!(facts.risks[&Risk::OrderedCollections], [7]);
         assert_eq!(facts.parse_errors, 0);
+    }
+
+    #[test]
+    fn an_import_equals_require_is_an_import() {
+        let facts = scan(
+            "a.ts",
+            "import price = require('./price')\n\
+             import fs = require('node:fs')\n\
+             import type types = require('./types')\n\
+             import Rate = price.Rate\n\
+             export const total = () => price.total(fs, Rate)\n",
+        );
+        let imports: Vec<_> = facts
+            .imports
+            .iter()
+            .map(|i| (i.specifier.as_str(), i.type_only))
+            .collect();
+        assert_eq!(
+            imports,
+            [("./price", false), ("node:fs", false), ("./types", true)]
+        );
+        assert!(facts.platforms.contains(&Platform::Node));
     }
 
     #[test]
