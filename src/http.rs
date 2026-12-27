@@ -2079,6 +2079,23 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
             "-d" | "--data" | "--data-raw" | "--data-binary" | "--data-ascii" => {
                 data.push(data_bytes(arg, next()?)?);
             }
+            "--data-urlencode" => {
+                let value = next()?;
+                // `name=text`, `name@file`, or either without a name.
+                let at = value.find(['=', '@']);
+                let (name, text) =
+                    at.map_or(("", &value[..]), |at| (&value[..at], &value[at + 1..]));
+                let text = match at.is_some_and(|at| value[at..].starts_with('@')) {
+                    true => String::from_utf8(read_file_bytes(text)?).ok()?,
+                    false => text.to_string(),
+                };
+                let encoded = percent_encode(&text).replace("%20", "+");
+                let piece = match name {
+                    "" => encoded,
+                    _ => format!("{name}={encoded}"),
+                };
+                data.push(piece.into_bytes());
+            }
             "--json" => {
                 let d = next()?;
                 let bytes = if let Some(path) = d.strip_prefix('@') {
@@ -4239,6 +4256,28 @@ binary = true
         let here = Path::new(".");
         let request = parse_curl("curl HTTP://localhost:8080/health", here, here).unwrap();
         assert_eq!(request.path, "/health");
+    }
+
+    #[test]
+    fn curl_data_urlencode_escapes_the_value_only() {
+        let root = app::temp_dir("curl-urlencode").unwrap();
+        std::fs::write(root.join("text.txt"), "a b\nc\n").unwrap();
+        let body = |args: &str| {
+            parse_curl(&format!("curl {args} http://localhost/x"), &root, &root)
+                .and_then(|req| req.body)
+        };
+        // Each expected body is what curl 8 sent to a local server.
+        for (args, sent) in [
+            ("--data-urlencode 'q=a b&c'", "q=a+b%26c"),
+            ("--data-urlencode '=a=b'", "a%3Db"),
+            ("--data-urlencode 'a b'", "a+b"),
+            ("--data-urlencode q@text.txt", "q=a+b%0Ac%0A"),
+            ("-d a=1 --data-urlencode 'q=x y'", "a=1&q=x+y"),
+        ] {
+            assert_eq!(body(args).as_deref(), Some(sent), "{args}");
+        }
+        assert_eq!(body("--data-urlencode q@gone.txt"), None);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
