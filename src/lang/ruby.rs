@@ -733,13 +733,19 @@ const METAPROGRAMMING: &[&str] = &[
     "refine",
 ];
 
+fn has_interpolation(node: Node) -> bool {
+    named_children(node)
+        .into_iter()
+        .any(|c| c.kind() == "interpolation")
+}
+
 /// The text of a quoted string without interpolation or escapes.
 fn plain_string<'a>(node: Node, source: &'a str) -> Option<&'a str> {
     let literal = text(node, source);
     let plain = node.kind() == "string"
         && literal.starts_with(['"', '\''])
         && !literal.contains('\\')
-        && !literal.contains("#{");
+        && !has_interpolation(node);
 
     plain.then(|| literal.trim_matches(['"', '\'']))
 }
@@ -820,7 +826,7 @@ pub fn scan(source: &str) -> FileFacts {
                             type_only: false,
                             dynamic: false,
                         }),
-                        Some(a) if a.kind() == "string" && !text(a, source).contains("#{") => {
+                        Some(a) if a.kind() == "string" && !has_interpolation(a) => {
                             let spec = text(a, source).trim_matches(|c| c == '"' || c == '\'');
                             facts.imports.push(Import {
                                 specifier: if method == "require_relative" {
@@ -840,7 +846,7 @@ pub fn scan(source: &str) -> FileFacts {
                     let path = node
                         .child_by_field_name("arguments")
                         .and_then(|a| named_children(a).into_iter().nth(1))
-                        .filter(|p| p.kind() == "string" && !text(*p, source).contains("#{"));
+                        .filter(|p| p.kind() == "string" && !has_interpolation(*p));
                     if let Some(path) = path {
                         facts.imports.push(Import {
                             specifier: text(path, source).trim_matches(['"', '\'']).to_string(),
@@ -3227,5 +3233,33 @@ end
             assert_eq!(signature(&inherited[0]), "x");
             assert!(check("undef_method").is_empty());
         }
+    }
+
+    #[test]
+    fn interpolation_checks_use_ast_nodes_for_require_and_autoload() {
+        for src in ["require 'foo#{bar}'", "autoload :Foo, 'foo#{bar}'"] {
+            let facts = scan(src);
+            assert_eq!(facts.imports.len(), 1, "{src}");
+            assert_eq!(facts.imports[0].specifier, "foo#{bar}", "{src}");
+            assert!(!facts.risks.contains_key(&Risk::DynamicCode), "{src}");
+        }
+
+        for src in [
+            r##"require "#@lib""##,
+            r##"require "#$lib""##,
+            r##"require "#@@lib""##,
+            r##"require File.expand_path("#@name", __dir__)"##,
+        ] {
+            let facts = scan(src);
+            assert!(facts.imports.is_empty(), "{src}");
+            assert_eq!(
+                facts.risks.get(&Risk::DynamicCode).map(Vec::as_slice),
+                Some(&[1][..]),
+                "{src}"
+            );
+        }
+
+        let autoload_dynamic = scan(r##"autoload :Foo, "#@path""##);
+        assert!(autoload_dynamic.imports.is_empty());
     }
 }
