@@ -188,14 +188,17 @@ impl Resolver<'_> {
                     .strip_suffix(".ts")
                     .or_else(|| c.strip_suffix(".mts"))
                     .or_else(|| c.strip_suffix(".cts"))
-                    .filter(|stem| !stem.ends_with(".d"));
-                stem.is_some_and(|stem| {
-                    declaration_exts
-                        .iter()
-                        .any(|declaration| self.root.join(format!("{stem}{declaration}")).is_file())
-                })
+                    .filter(|stem| !stem.ends_with(".d"))?;
+                declaration_exts
+                    .iter()
+                    .map(|declaration| self.root.join(format!("{stem}{declaration}")))
+                    .find(|file| file.is_file())
             };
-            if candidates.iter().any(declarations) {
+            if let Some(file) = candidates.iter().find_map(declarations) {
+                if std::fs::read_to_string(file).is_ok_and(|text| !ts_file::declares_a_value(&text))
+                {
+                    return Followed::Ignored;
+                }
                 return Followed::Unfollowed(format!(
                     "import \"{spec}\" is not followed: only a type declaration backs the runtime import"
                 ));
