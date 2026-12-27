@@ -563,6 +563,16 @@ fn main_in_code<'a>(
     Some((found.start(), found.as_str()))
 }
 
+/// Files that run by their name alone: the top-level code of `main.swift` is the program, and
+/// `python -m tool` runs `tool/__main__.py`.
+fn runs_by_name(lang: Lang, file: &str) -> bool {
+    let name = file.rsplit('/').next().unwrap_or(file);
+    matches!(
+        (lang, name),
+        (Lang::Swift, "main.swift") | (Lang::Python, "__main__.py")
+    )
+}
+
 /// Entry points found in the code: a `main`, or a server starting.
 fn code_entries(root: &Path, report: &Report) -> Vec<EntryPoint> {
     let server = Regex::new(SERVER).expect("valid regex");
@@ -607,6 +617,13 @@ fn code_entries(root: &Path, report: &Report) -> Vec<EntryPoint> {
                 path: file.clone(),
                 name: None,
                 evidence: format!("`{}` at {file}:{}", matched.trim(), line_of(at)),
+            });
+        } else if runs_by_name(report.language, file) {
+            out.push(EntryPoint {
+                kind: "cli",
+                path: file.clone(),
+                name: None,
+                evidence: format!("`{file}` runs as the program"),
             });
         }
     }
@@ -1505,6 +1522,27 @@ mod tests {
         let found: Vec<String> = declared(&dir, Lang::Kotlin).into_iter().collect();
         assert_eq!(found, ["com.google.code.gson:gson"]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_runs_by_its_name_is_an_entry_point() {
+        for (lang, file, text) in [
+            (Lang::Swift, "Sources/tool/main.swift", "print(\"hi\")\n"),
+            (
+                Lang::Python,
+                "src/tool/__main__.py",
+                "from tool.core import run\n\nrun()\n",
+            ),
+        ] {
+            let dir = repo(&[(file, text)]);
+            let report = crate::analyze::analyze_lang(&dir, lang).unwrap();
+            let plan = whole_app(&dir, &report);
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(plan.shape, "cli", "{file}");
+            assert_eq!(plan.entry_points[0].path, file);
+        }
+        assert!(!runs_by_name(Lang::Swift, "Sources/tool/domain.swift"));
+        assert!(!runs_by_name(Lang::Ts, "src/main.swift"));
     }
 
     #[test]
