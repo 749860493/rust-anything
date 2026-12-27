@@ -360,12 +360,27 @@ pub fn resolve(
     if let Some(i) = find(&path, &ws.packages) {
         return super::Resolution::File(i);
     }
-    // A class import can also resolve to a file in its parent package.
-    if !wildcard
-        && let Some((parent, _)) = path.rsplit_once('/')
-        && let Some(i) = find(parent, &ws.packages)
-    {
-        return super::Resolution::File(i);
+    // A class import can also resolve to a file in its parent package, and `a.b.Sizes.Large` to
+    // the file or the package of `Sizes`.
+    let mut path = path.as_str();
+    let mut member = !wildcard;
+    while let Some((parent, _)) = path.rsplit_once('/') {
+        let class = parent.rsplit('/').next().unwrap_or(parent);
+        let in_class = class.starts_with(char::is_uppercase);
+        if (member
+            || path
+                .rsplit('/')
+                .next()
+                .is_some_and(|c| c.starts_with(char::is_uppercase)))
+            && let Some(i) = find(parent, &ws.packages)
+        {
+            return super::Resolution::File(i);
+        }
+        if !in_class {
+            break;
+        }
+        path = parent;
+        member = true;
     }
     let external = crate::crates::longest_prefix("kotlin", spec)
         .map(str::to_string)
@@ -4098,6 +4113,46 @@ fun global(key: String): String = Env.getenv(key)
             "{:?}",
             read.blocker
         );
+    }
+
+    #[test]
+    fn an_import_of_a_nested_member_is_the_projects_own() {
+        let ws = Workspace {
+            packages: vec![Package {
+                name: "shop".into(),
+                dir: String::new(),
+                src_root: "src/main/kotlin".into(),
+                deps: Vec::new(),
+                dev_deps: Vec::new(),
+                namespaces: Vec::new(),
+            }],
+            files: Vec::new(),
+        };
+        let index = HashMap::from([
+            ("src/main/kotlin/com/acme/ui/Layout.kt", 0),
+            ("src/main/kotlin/com/acme/Shop.kt", 1),
+        ]);
+        let dirs = crate::lang::java::DirIndex::new(&index);
+        for (spec, file) in [
+            ("com.acme.ui.Dimensions.padding", 0),
+            ("com.acme.ui.Size.Large", 0),
+            ("com.acme.ui.Size.*", 0),
+            ("com.acme.Shop.Companion.URI", 1),
+        ] {
+            assert!(
+                matches!(resolve(spec, &index, &ws, &dirs), crate::lang::Resolution::File(i) if i == file),
+                "{spec}"
+            );
+        }
+        for spec in ["com.other.ui.Size.Large", "com.acme.json.*"] {
+            assert!(
+                matches!(
+                    resolve(spec, &index, &ws, &dirs),
+                    crate::lang::Resolution::External(_)
+                ),
+                "{spec}"
+            );
+        }
     }
 
     #[test]
