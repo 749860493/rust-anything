@@ -334,6 +334,21 @@ fn setup_cfg_install_requires(text: &str) -> Vec<String> {
     out
 }
 
+/// The value a module-level `name = ...` gave `name` last before `at`.
+fn module_value<'t>(root: Node<'t>, name: &str, at: Node, source: &str) -> Option<Node<'t>> {
+    named_children(root)
+        .into_iter()
+        .take_while(|statement| statement.end_byte() <= at.start_byte())
+        .filter_map(|statement| statement.named_child(0))
+        .filter(|node| node.kind() == "assignment")
+        .filter(|node| {
+            node.child_by_field_name("left")
+                .is_some_and(|left| text(left, source) == name)
+        })
+        .last()?
+        .child_by_field_name("right")
+}
+
 /// String literals inside `install_requires=[...]` of a `setup(...)` call in `setup.py`.
 fn setup_py_requirements(raw: &str) -> Vec<String> {
     let source = super::without_bom(raw);
@@ -365,9 +380,13 @@ fn setup_py_requirements(raw: &str) -> Vec<String> {
             if text(kname, source) != "install_requires" {
                 continue;
             }
-            let Some(val) = arg.child_by_field_name("value") else {
+            let Some(mut val) = arg.child_by_field_name("value") else {
                 continue;
             };
+            // `install_requires=REQUIRES`, with the list written above the call.
+            if val.kind() == "identifier" {
+                val = module_value(tree.root_node(), text(val, source), val, source).unwrap_or(val);
+            }
             if !matches!(val.kind(), "list" | "tuple") {
                 continue;
             }
@@ -7429,6 +7448,17 @@ class Reader:
                 .methods
                 .iter()
                 .all(|method| method.blocker.is_none())
+        );
+    }
+
+    #[test]
+    fn install_requires_can_name_a_list() {
+        let setup = "OLD = ['six']\nREQUIRES = OLD\nREQUIRES = [\n    'requests>=2',\n    'click',\n]\nsetup(name='x', install_requires=REQUIRES)\nREQUIRES = ['late']\n";
+        assert_eq!(setup_py_requirements(setup), ["requests", "click"]);
+        assert!(setup_py_requirements("setup(install_requires=UNKNOWN)").is_empty());
+        assert!(
+            setup_py_requirements("R = read('requirements.txt')\nsetup(install_requires=R)")
+                .is_empty()
         );
     }
 
