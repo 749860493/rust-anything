@@ -198,6 +198,9 @@ fn read_package(root: &Path, dir: &str) -> Package {
     if let Ok(text) = std::fs::read_to_string(root.join(join("setup.py"))) {
         deps.extend(setup_py_requirements(&text));
     }
+    if let Ok(text) = std::fs::read_to_string(root.join(join("Pipfile"))) {
+        deps.extend(pipfile_packages(&text));
+    }
     let root_canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     requirements_from(
         &root_canon,
@@ -231,6 +234,17 @@ fn read_package(root: &Path, dir: &str) -> Package {
         dev_deps: Vec::new(),
         namespaces: Vec::new(),
     }
+}
+
+/// `[packages]` of a Pipfile; `[dev-packages]` are tools.
+fn pipfile_packages(text: &str) -> Vec<String> {
+    let Ok(doc) = super::without_bom(text).parse::<toml_edit::DocumentMut>() else {
+        return Vec::new();
+    };
+    doc.get("packages")
+        .and_then(|p| p.as_table_like())
+        .map(|t| t.iter().map(|(name, _)| normalized_name(name)).collect())
+        .unwrap_or_default()
 }
 
 /// A string literal, implicitly joined literals or either in parentheses: the left side of `%`
@@ -8186,6 +8200,21 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
                 "{files} imports of unknown libraries scanned {n} paths of {files}"
             );
         }
+    }
+
+    #[test]
+    fn a_pipfile_names_the_runtime_packages() {
+        let root = std::env::temp_dir().join(format!("ra-py-pipfile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("Pipfile"),
+            "[packages]\nflask = \"*\"\nPsycopg2_Binary = {version = \">=2.9\"}\n\n[dev-packages]\npytest = \"*\"\n\n[requires]\npython_version = \"3.12\"\n",
+        )
+        .unwrap();
+        let ws = discover(&root).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(ws.packages[0].deps, ["flask", "psycopg2-binary"]);
     }
 
     #[test]
