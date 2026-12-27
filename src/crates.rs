@@ -614,6 +614,24 @@ mod tests {
     }
 
     #[test]
+    fn a_python_library_is_known_by_its_package_and_its_import() {
+        for (package, import) in [
+            ("python-dotenv", "dotenv"),
+            ("opencv-python", "cv2"),
+            ("attrs", "attr"),
+            ("pycryptodome", "crypto"),
+            ("pyserial", "serial"),
+            ("gitpython", "git"),
+            ("pyzmq", "zmq"),
+            ("dnspython", "dns"),
+        ] {
+            let row = |name| find("python", name).map(|m| m.row);
+            assert!(row(import).is_some(), "{import}");
+            assert_eq!(row(package), row(import), "{package}");
+        }
+    }
+
+    #[test]
     fn psycopg2_binary_is_psycopg2() {
         let row = |name| find("python", name).map(|m| m.row);
         assert!(row("psycopg2").is_some());

@@ -391,7 +391,7 @@ fit = "good"
 note = '''The crate reads TOML 1.1: `a = {b = 1,}` parses, and is an error in Python 3.12's `tomllib`. An integer above i64 (`a = 9223372036854775808`) is an error in the crate and parses in Python.'''
 
 [[python]]
-names = ["pydantic", "attrs", "marshmallow"]
+names = ["pydantic", "attrs", "attr", "marshmallow"]
 crates = "serde, garde"
 fit = "partial"
 note = "Validation errors will differ."
@@ -428,8 +428,39 @@ crates = "indicatif"
 fit = "good"
 
 [[python]]
-names = ["cryptography", "pycryptodome"]
+names = ["cryptography", "pycryptodome", "crypto", "pycryptodomex", "cryptodome"]
 crates = "ring, RustCrypto crates"
+fit = "partial"
+
+[[python]]
+names = ["python-dotenv", "dotenv"]
+crates = "dotenvy"
+fit = "good"
+
+[[python]]
+names = ["opencv-python", "opencv-python-headless", "opencv-contrib-python", "cv2"]
+crates = "opencv"
+fit = "partial"
+note = "Bindings to the same C++ library, which has to be installed."
+
+[[python]]
+names = ["pyserial", "serial"]
+crates = "serialport"
+fit = "good"
+
+[[python]]
+names = ["gitpython", "git"]
+crates = "git2, gix"
+fit = "partial"
+
+[[python]]
+names = ["pyzmq", "zmq"]
+crates = "zeromq, zmq"
+fit = "good"
+
+[[python]]
+names = ["dnspython", "dns"]
+crates = "hickory-resolver"
 fit = "partial"
 
 [[python]]
