@@ -162,6 +162,19 @@ pub fn package_dependencies(manifest: &str) -> Vec<String> {
     out
 }
 
+/// `NukeUI=Nuke` for every `.product(name: "NukeUI", package: "Nuke")` of a manifest.
+fn package_products(manifest: &str) -> Vec<String> {
+    static PRODUCT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"\.product\(\s*name:\s*"([^"\\]+)"\s*,\s*package:\s*"([^"\\]+)""#)
+            .unwrap()
+    });
+
+    PRODUCT
+        .captures_iter(manifest)
+        .map(|found| format!("{}={}", &found[1], &found[2]))
+        .collect()
+}
+
 fn decode_swift_string(after: &str) -> Option<String> {
     let hashes = after.len() - after.trim_start_matches('#').len();
     let body = after[hashes..]
@@ -390,7 +403,7 @@ pub fn discover(root: &Path) -> Result<Workspace> {
                 dir,
                 deps: package_dependencies(&text),
                 dev_deps: Vec::new(),
-                namespaces: Vec::new(),
+                namespaces: package_products(&text),
             });
         } else if name.ends_with(".swift") {
             let kind = if is_test(&rel, name) {
@@ -689,7 +702,26 @@ pub fn resolve(spec: &str, index: &HashMap<&str, usize>, ws: &Workspace) -> supe
         return super::Resolution::Stdlib;
     }
 
-    super::Resolution::External(module.to_string())
+    super::Resolution::External(package_of(module, ws).unwrap_or(module).to_string())
+}
+
+/// The declared package of a module: `NukeUI` through `.product(name: "NukeUI", package: "Nuke")`,
+/// and `KeychainSwift` through a package called `keychain-swift`.
+fn package_of<'a>(module: &str, ws: &'a Workspace) -> Option<&'a str> {
+    let plain = |name: &str| name.replace(['-', '_'], "").to_ascii_lowercase();
+    let deps = || ws.packages.iter().flat_map(|p| &p.deps);
+    let product = ws
+        .packages
+        .iter()
+        .flat_map(|p| &p.namespaces)
+        .filter_map(|line| line.split_once('='))
+        .find(|(name, _)| *name == module)
+        .map(|(_, package)| package);
+
+    product
+        .and_then(|package| deps().find(|dep| dep.eq_ignore_ascii_case(package)))
+        .or_else(|| deps().find(|dep| plain(dep) == plain(module)))
+        .map(String::as_str)
 }
 
 pub fn lookup(name: &str) -> Option<CrateMatch> {
@@ -2549,6 +2581,40 @@ let package = Package(
             package_dependencies(manifest),
             ["Quote\"Pkg", "Slash\\", "Raw\"Esc\"End", "Single'Quote!"]
         );
+    }
+
+    #[test]
+    fn a_module_names_the_package_that_has_it() {
+        let manifest = r#"let package = Package(name: "App", dependencies: [
+    .package(url: "https://github.com/kean/Nuke", from: "12.0.0"),
+    .package(url: "https://github.com/evgenyneu/keychain-swift", from: "20.0.0"),
+], targets: [.target(name: "App", dependencies: [
+    .product(name: "NukeUI", package: "Nuke"),
+    .product(name: "Gone", package: "removed"),
+])])"#;
+        let ws = Workspace {
+            packages: vec![Package {
+                name: "App".into(),
+                dir: "".into(),
+                src_root: "Sources".into(),
+                deps: package_dependencies(manifest),
+                dev_deps: Vec::new(),
+                namespaces: package_products(manifest),
+            }],
+            files: Vec::new(),
+        };
+        for (module, expected) in [
+            ("NukeUI", "Nuke"),
+            ("Nuke", "Nuke"),
+            ("KeychainSwift", "keychain-swift"),
+            ("Gone", "Gone"),
+            ("Alamofire", "Alamofire"),
+        ] {
+            match resolve(module, &HashMap::new(), &ws) {
+                crate::lang::Resolution::External(name) => assert_eq!(name, expected),
+                _ => panic!("{module}: not external"),
+            }
+        }
     }
 
     #[test]
