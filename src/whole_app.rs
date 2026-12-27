@@ -324,13 +324,6 @@ fn manifest_entries(root: &Path, lang: Lang) -> Vec<EntryPoint> {
         }
     }
     if lang == Lang::Ruby {
-        let list = Regex::new(
-            r"(?m)^[^#\n]*executables\s*=\s*(?:\[([^\]]*)\]|%w(?:\[([^\]]*)\]|\(([^)]*)\)|\{([^}]*)\}|<([^>]*)>|\|([^|]*)\|))",
-        )
-        .expect("valid regex");
-        // RubyGems looks in `bin` unless the gemspec sets `bindir`.
-        let bindir_pattern =
-            Regex::new(r#"(?m)^[^#\n]*\.bindir\s*=\s*['"]([^'"]+)['"]"#).expect("valid regex");
         let mut gemspecs: Vec<_> = std::fs::read_dir(root)
             .into_iter()
             .flatten()
@@ -342,34 +335,14 @@ fn manifest_entries(root: &Path, lang: Lang) -> Vec<EntryPoint> {
         gemspecs.sort();
         for gemspec_path in gemspecs {
             let gemspec = std::fs::read_to_string(&gemspec_path).unwrap_or_default();
-            let masked = ruby_masked(&gemspec);
-            let bindir = bindir_pattern
-                .captures(&masked)
-                .and_then(|m| bindir_pattern.captures(&gemspec[m.get(0).unwrap().start()..]))
-                .map_or("bin".to_string(), |c| {
-                    c[1].trim_end_matches('/').to_string()
+            let (bindir, commands) = gemspec_commands(&gemspec);
+            for name in commands {
+                out.push(EntryPoint {
+                    kind: "cli",
+                    path: format!("{bindir}/{name}"),
+                    name: Some(name.to_string()),
+                    evidence: "gemspec `executables`".into(),
                 });
-            if let Some(c) = list
-                .captures(&masked)
-                .and_then(|m| list.captures(&gemspec[m.get(0).unwrap().start()..]))
-            {
-                let names = c.iter().skip(1).flatten().next().map_or("", |m| m.as_str());
-                let array = c.get(1).is_some();
-                for name in names
-                    .split(|ch: char| ch.is_whitespace() || (array && ch == ','))
-                    .map(|n| match array {
-                        true => n.trim_end_matches(".freeze").trim_matches(['"', '\'']),
-                        false => n,
-                    })
-                    .filter(|n| !n.is_empty())
-                {
-                    out.push(EntryPoint {
-                        kind: "cli",
-                        path: format!("{bindir}/{name}"),
-                        name: Some(name.to_string()),
-                        evidence: "gemspec `executables`".into(),
-                    });
-                }
             }
         }
     }
@@ -380,41 +353,78 @@ fn manifest_entries(root: &Path, lang: Lang) -> Vec<EntryPoint> {
     out
 }
 
-/// Ruby source with the contents of string literals and comments blanked, keeping byte
-/// offsets: regexes on it cannot match `executables` or `bindir` written inside prose.
-fn ruby_masked(text: &str) -> String {
-    let mut out = text.as_bytes().to_vec();
-    let b = text.as_bytes();
-    let mut i = 0;
-    while i < b.len() {
-        match b[i] {
-            b'\'' | b'"' => {
-                let q = b[i];
-                i += 1;
-                while i < b.len() && b[i] != q {
-                    if b[i] == b'\\' && i + 1 < b.len() {
-                        i += 2;
-                        continue;
-                    }
-                    if b[i] != b'\n' {
-                        out[i] = b' ';
-                    }
-                    i += 1;
-                }
-                if i < b.len() {
-                    i += 1;
-                }
-            }
-            b'#' => {
-                while i < b.len() && b[i] != b'\n' {
-                    out[i] = b' ';
-                    i += 1;
-                }
-            }
-            _ => i += 1,
+/// Read static gemspec assignments from Ruby syntax. A description (including a
+/// heredoc) may contain an entire example assignment on the very same line.
+fn gemspec_commands(source: &str) -> (&str, Vec<&str>) {
+    use crate::lang::syntax::{named_children, parse, text, walk};
+    use tree_sitter::Node;
+
+    fn unfrozen<'t>(node: Node<'t>, source: &str) -> Node<'t> {
+        if node.kind() == "call"
+            && node
+                .child_by_field_name("method")
+                .is_some_and(|m| text(m, source) == "freeze")
+            && let Some(receiver) = node.child_by_field_name("receiver")
+        {
+            return receiver;
+        }
+        node
+    }
+
+    fn literal<'s>(node: Node<'_>, source: &'s str) -> Option<&'s str> {
+        let node = unfrozen(node, source);
+        if named_children(node)
+            .iter()
+            .any(|n| n.kind() == "interpolation")
+        {
+            return None;
+        }
+        let raw = text(node, source);
+        match node.kind() {
+            "bare_string" => Some(raw),
+            "string" => raw
+                .strip_prefix('"')
+                .and_then(|v| v.strip_suffix('"'))
+                .or_else(|| raw.strip_prefix('\'').and_then(|v| v.strip_suffix('\''))),
+            _ => None,
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+
+    let mut bindir = "bin";
+    let mut commands = Vec::new();
+    if let Some(tree) = parse(&tree_sitter_ruby::LANGUAGE.into(), source) {
+        walk(tree.root_node(), |node| {
+            if node.kind() != "assignment" {
+                return;
+            }
+            let Some(method) = node
+                .child_by_field_name("left")
+                .and_then(|left| left.child_by_field_name("method"))
+            else {
+                return;
+            };
+            let Some(value) = node.child_by_field_name("right") else {
+                return;
+            };
+            let value = unfrozen(value, source);
+            match text(method, source) {
+                "bindir" => {
+                    if let Some(dir) = literal(value, source) {
+                        bindir = dir.trim_end_matches('/');
+                    }
+                }
+                "executables" if matches!(value.kind(), "array" | "string_array") => {
+                    commands = named_children(value)
+                        .into_iter()
+                        .filter_map(|name| literal(name, source))
+                        .filter(|name| !name.is_empty())
+                        .collect();
+                }
+                _ => {}
+            }
+        });
+    }
+    (bindir, commands)
 }
 
 /// The first match that starts in real code, not inside a comment or string literal.
@@ -1550,6 +1560,33 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
         assert_eq!(
             gem_executables(&format!("  s.bindir = \"exe\"\n{list}")),
             ["exe/demo"]
+        );
+    }
+
+    #[test]
+    fn gemspec_literals_cannot_hide_or_replace_real_assignments() {
+        assert_eq!(
+            gem_executables(
+                r#"s.description = %q{It doesn't match s.executables = ['fake']}
+s.summary = <<~DOC
+  a stray apostrophe ' and s.bindir = "never"
+DOC
+s.author = "\é"
+s.bindir = "exe"; s.name = 'example s.bindir = "wrong"'
+s.executables = ["real"]; s.summary = 'try s.executables = ["wrong"]'"#
+            ),
+            ["exe/real"]
+        );
+    }
+
+    #[test]
+    fn gemspec_dynamic_commands_and_comments_are_not_executable_names() {
+        assert_eq!(
+            gem_executables(
+                r##"s.executables = ["one", # "two"
+             "#{name}", "three"].freeze"##
+            ),
+            ["bin/one", "bin/three"]
         );
     }
 
