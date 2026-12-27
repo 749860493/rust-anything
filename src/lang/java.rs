@@ -538,6 +538,7 @@ const JDK_JAVAX: &[&str] = &[
     "annotation",
     "crypto",
     "imageio",
+    "jnlp",
     "jws",
     "lang",
     "management",
@@ -1978,6 +1979,7 @@ mod tests {
         };
         let resolved = |spec| resolve(spec, &HashMap::new(), &ws, &DirIndex::new(&HashMap::new()));
         for spec in [
+            "javax.jnlp.BasicService",
             "javax.crypto.Cipher",
             "javax.net.ssl.SSLContext",
             "javax.xml.parsers.*",

@@ -4157,6 +4157,24 @@ import okhttp3.OkHttpClient;
     }
 
     #[test]
+    fn javax_imports_respect_jdk_packages_and_aliases() {
+        let ws = Workspace {
+            packages: Vec::new(),
+            files: Vec::new(),
+        };
+        let index = HashMap::new();
+        let dirs = crate::lang::java::DirIndex::new(&index);
+        assert!(matches!(
+            resolve("javax.jnlp.BasicService as Service;", &index, &ws, &dirs),
+            crate::lang::Resolution::Stdlib
+        ));
+        assert!(matches!(
+            resolve("javax.inject.Inject as InjectDep;", &index, &ws, &dirs),
+            crate::lang::Resolution::External(ref pkg) if pkg == "javax.inject"
+        ));
+    }
+
+    #[test]
     fn jvm_overloads_respects_semicolon_terminated_imports() {
         let aliased_src = "\
 package com.example;
