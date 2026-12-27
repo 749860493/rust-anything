@@ -384,7 +384,7 @@ pub fn resolve(
     }
     let external = crate::crates::longest_prefix("kotlin", spec)
         .map(str::to_string)
-        .unwrap_or_else(|| spec.split('.').take(2).collect::<Vec<_>>().join("."));
+        .unwrap_or_else(|| super::java::library_name(spec));
     super::Resolution::External(external)
 }
 
