@@ -8603,7 +8603,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             tables.join("tables.go"),
-            "package tables\nconst Value = 1\n",
+            "package tables\nconst Value = 1\nconst First = \"shared value one\"\nconst Second = \"shared value two\"\nconst Third = \"shared value three\"\n",
         )
         .unwrap();
         std::fs::write(
@@ -8636,7 +8636,16 @@ mod tests {
             "package unrelated\nconst MustNotCount = 100\n",
         )
         .unwrap();
-        std::fs::write(krate.join("src/port.rs"), "pub fn value() -> i32 { 1 }\n").unwrap();
+        std::fs::write(
+            krate.join(CASES),
+            "{\"fn\":\"Ref\",\"args\":[],\"ok\":[\"shared value one\",\"shared value two\",\"shared value three\"]}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            krate.join("src/port.rs"),
+            "pub fn value() -> [&'static str; 3] { [\"shared value one\", \"shared value two\", \"shared value three\"] }\n",
+        )
+        .unwrap();
         let manifest: crate::bridge::Manifest = serde_json::from_value(serde_json::json!({
             "schema": crate::bridge::SCHEMA,
             "root": repo.join("testdata"),
@@ -8648,6 +8657,7 @@ mod tests {
         }))
         .unwrap();
 
+        let literals = super::literals_check(&krate, &manifest).unwrap();
         let sources = super::size_sources(&krate, &manifest).0;
         let real_repo = repo.canonicalize().unwrap_or_else(|_| repo.clone());
         let relative: Vec<String> = sources
@@ -8682,10 +8692,11 @@ mod tests {
                 "testdata/orderref/adapter.go",
             ]
         );
+        assert!(literals.passed, "{literals:?}");
         assert_eq!(original_relative, relative);
         assert!(
             check.detail.contains(
-                "for 15 lines of Go in 5 files (the unit and same-module packages it imports)"
+                "for 18 lines of Go in 5 files (the unit and same-module packages it imports)"
             ),
             "{check:?}"
         );
