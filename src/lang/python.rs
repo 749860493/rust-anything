@@ -1818,7 +1818,7 @@ fn module_elsewhere(
     index: &HashMap<&str, usize>,
     paths: &PathIndex,
 ) -> Option<Resolution> {
-    if lookup(top).is_some() {
+    if lookup(top).is_some() && top != "crypto" {
         return None;
     }
     let outside_a_package = |path: &str| {
@@ -8216,6 +8216,24 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
             Some(Resolution::Stdlib) => "stdlib".into(),
             Some(Resolution::Unresolved) => "unresolved".into(),
         }
+    }
+
+    #[test]
+    fn a_lower_case_crypto_is_a_module_of_the_project() {
+        let ws = Workspace {
+            packages: vec![],
+            files: vec![],
+        };
+        let index = HashMap::from([("backend/crypto.py", 0), ("backend/routes/login.py", 1)]);
+        let paths = PathIndex::new(&index, &ws);
+        assert!(matches!(
+            resolve_with("backend/routes/login.py", "crypto", &index, &paths),
+            Resolution::File(0)
+        ));
+        assert!(matches!(
+            resolve_with("backend/routes/login.py", "Crypto.Cipher", &index, &paths),
+            Resolution::External(name) if name == "crypto"
+        ));
     }
 
     #[test]

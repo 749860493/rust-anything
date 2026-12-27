@@ -94,7 +94,7 @@ pub struct Decision {
     pub recommendation: String,
 }
 
-const SERVER: &str = r#"WebApplication\.Create(?:Slim)?Builder|\bHttpListener\(|\.UseKestrel\(|\$_SERVER\[\s*['"]REQUEST_(?:METHOD|URI)|\$_(?:GET|POST)\[|\.listen\(|createServer\(|ListenAndServe|HTTPServer\(|HttpServer\.create|uvicorn\.run|\bapp\.run\(|SpringApplication\.run|TCPServer\.new|WEBrick::HTTPServer|Sinatra::Base|FastAPI\(|Flask\(|\bexpress\(\)|\blisten\(\s*\w+\s*,\s*\w+\s*\)|\bserve\(\s*listener|\bembeddedServer\(|\brunApplication<|\b(?:Bun|Deno)\.serve\(|\bweb\.run_app\(|\.(?:Run|Start|Listen)\(\s*"[\w.]*:\d+""#;
+const SERVER: &str = r#"WebApplication\.Create(?:Slim)?Builder|\bHttpListener\(|\.UseKestrel\(|\$_SERVER\[\s*['"]REQUEST_(?:METHOD|URI)|\$_(?:GET|POST)\[|\.listen\(|createServer\(|ListenAndServe|HTTPServer\(|HttpServer\.create|uvicorn\.run|\bapp\.run\(|SpringApplication\.run|TCPServer\.new|WEBrick::HTTPServer|Sinatra::Base|FastAPI\(|Flask\(|\bexpress\(\)|\blisten\(\s*\w+\s*,\s*\w+\s*\)|\bserve\(\s*listener|\bembeddedServer\(|\brunApplication<|\b(?:Bun|Deno)\.serve\(|\bweb\.run_app\(|\.(?:Run|Start|Listen)\(\s*"(?:localhost|\d+(?:\.\d+){3})?:\d+""#;
 
 fn main_pattern(lang: Lang) -> Option<&'static str> {
     Some(match lang {
@@ -335,14 +335,6 @@ fn manifest_entries(root: &Path, lang: Lang) -> Vec<EntryPoint> {
             }
         }
     }
-    if lang == Lang::Ruby && root.join("config.ru").is_file() {
-        out.push(EntryPoint {
-            kind: "server",
-            path: "config.ru".into(),
-            name: None,
-            evidence: "`config.ru`, a Rack app: serve it with `rackup`".into(),
-        });
-    }
     if lang == Lang::Ruby {
         let mut gemspecs: Vec<_> = std::fs::read_dir(root)
             .into_iter()
@@ -353,6 +345,14 @@ fn manifest_entries(root: &Path, lang: Lang) -> Vec<EntryPoint> {
             .filter(|p| p.metadata().is_ok_and(|m| m.is_file()))
             .collect();
         gemspecs.sort();
+        if gemspecs.is_empty() && root.join("config.ru").is_file() {
+            out.push(EntryPoint {
+                kind: "server",
+                path: "config.ru".into(),
+                name: None,
+                evidence: "`config.ru`, a Rack app: serve it with `rackup`".into(),
+            });
+        }
         for gemspec_path in gemspecs {
             let gemspec = std::fs::read_to_string(&gemspec_path).unwrap_or_default();
             let Some((bindir, commands)) = gemspec_commands(&gemspec) else {
@@ -1460,7 +1460,7 @@ mod tests {
         }
         let dir = repo(&[(
             "main.go",
-            "package main\n\nfunc main() {\n\tcmd.Run(\"a: b\")\n\tcmd.Run()\n}\n",
+            "package main\n\nfunc main() {\n\tcmd.Run(\"a: b\")\n\tcmd.Run()\n\tjob.Start(\"10:30\")\n\tbox.Run(\"redis:7\")\n}\n",
         )]);
         let report = crate::analyze::analyze_lang(&dir, Lang::Go).unwrap();
         let plan = whole_app(&dir, &report);
@@ -1704,6 +1704,14 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
             "server"
         );
         assert_eq!(shape(&[app]), "library");
+        let gem = (
+            "demo.gemspec",
+            "Gem::Specification.new do |s|\n  s.name = 'demo'\nend\n",
+        );
+        assert_eq!(
+            shape(&[app, gem, ("config.ru", "run Combustion::Application\n")]),
+            "library"
+        );
     }
 
     #[test]
