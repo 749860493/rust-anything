@@ -1763,6 +1763,7 @@ fn infer_mime(path: &str) -> &'static str {
         Some("jpg" | "jpeg") => "image/jpeg",
         Some("gif") => "image/gif",
         Some("webp") => "image/webp",
+        Some("svg") => "image/svg+xml",
         Some("pdf") => "application/pdf",
         Some("json") => "application/json",
         Some("xml") => "application/xml",
@@ -5486,6 +5487,7 @@ binary = true
         assert_eq!(infer_mime("a.JPG"), "image/jpeg");
         assert_eq!(infer_mime("dir/photo.Png"), "image/png");
         assert_eq!(infer_mime("notes.csv"), "text/plain");
+        assert_eq!(infer_mime("logo.svg"), "image/svg+xml");
         assert_eq!(infer_mime("README"), "application/octet-stream");
         assert_eq!(infer_mime("archive.xyz"), "application/octet-stream");
     }
