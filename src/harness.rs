@@ -3671,6 +3671,13 @@ pub(crate) fn settle_replay(
             key_order_note_source(opts)
         ));
     }
+    if diff_sandboxed() {
+        outcome.notes.push(
+            "the port ran inside the limits of `record --sandbox`; `gate` and a plain `diff` run \
+             it without them"
+                .to_string(),
+        );
+    }
     if outcome.untyped_errors > 0 {
         outcome.notes.push(format!(
             "{} recorded error{} carry no error class (recorded by an older version): for them \

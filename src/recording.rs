@@ -2522,6 +2522,8 @@ pub struct Loosening {
     pub known_failures: usize,
     /// Generated inputs `record` could not record (`recorded-from.json`): nothing compared them.
     pub dropped: usize,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sandboxed: bool,
 }
 
 impl Loosening {
@@ -2557,6 +2559,7 @@ impl Loosening {
             dropped: saved_from(crate_dir)
                 .and_then(|v| v["dropped"].as_u64())
                 .map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX)),
+            sandboxed: false,
         }
     }
 
@@ -2566,6 +2569,7 @@ impl Loosening {
             && self.known_diffs == 0
             && self.known_failures == 0
             && self.dropped == 0
+            && !self.sandboxed
     }
 
     /// `comparison: exact`, or what was loosened.
@@ -2598,6 +2602,9 @@ impl Loosening {
                 "{} left out of the recording",
                 crate::report::count(self.dropped, "input")
             ));
+        }
+        if self.sandboxed {
+            parts.push("port run inside the limits of `record --sandbox`".into());
         }
         format!("comparison loosened: {}", parts.join(", "))
     }

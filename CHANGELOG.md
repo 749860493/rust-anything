@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `diff --sandbox` replays recorded cases with the same network and file write limits as `record --sandbox` on supported host drivers (#2930).
+- `diff --sandbox` replays recorded cases with the same network and file write limits as `record --sandbox` on supported host drivers (#2930). The first line of the verdict says so.
 
 ## 6.4.1 (2026-12-27)
 

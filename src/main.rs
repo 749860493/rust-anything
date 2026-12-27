@@ -2883,6 +2883,7 @@ fn run() -> Result<ExitCode> {
                 loosening.float_tolerance = (t > 0.0).then_some(t);
             }
             loosening.ignore_key_order |= ignore_key_order;
+            loosening.sandboxed = sandbox;
             if json {
                 let mut report = serde_json::to_value(&d)?;
                 if let Some((g, _)) = &picked {

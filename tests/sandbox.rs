@@ -414,14 +414,19 @@ fn diff_can_replay_a_python_port_with_the_recording_sandbox() {
     assert!(default_id.is_string());
     let history = dir.join(".rust-anything/diff-history.jsonl");
     std::fs::remove_file(&history).unwrap();
-    ok(cli(&[
+    let said = ok(cli(&[
         "diff".as_ref(),
         dir.as_os_str(),
         "--sandbox".as_ref(),
     ]));
+    assert!(
+        said.contains("comparison loosened: port run inside the limits of `record --sandbox`"),
+        "{said}"
+    );
     assert!(!marker.exists());
     let sandboxed = saved("last-diff.json");
     assert!(sandboxed["replay_id"].is_null());
+    assert!(sandboxed["notes"].to_string().contains("record --sandbox"));
     assert_eq!(sandboxed["uses_default_receipt"], true);
     assert_eq!(saved("last-default-diff.json")["replay_id"], default_id);
     assert!(!history.exists());

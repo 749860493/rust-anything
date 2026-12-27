@@ -2410,6 +2410,7 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 comparison.float_tolerance = (t > 0.0).then_some(t);
             }
             comparison.ignore_key_order |= opts.ignore_key_order;
+            comparison.sandboxed = sandbox;
             let verdict_line = d.verdict();
             let wording_only = crate::mismatch::wording_cases(&d.groups);
             let wording_hint = bridge::Manifest::load(&crate_dir)
