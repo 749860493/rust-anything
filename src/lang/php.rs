@@ -788,25 +788,37 @@ fn phpdoc(node: Node, source: &str) -> Vec<String> {
     let Some(prev) = node.prev_named_sibling().filter(|p| p.kind() == "comment") else {
         return Vec::new();
     };
-    let doc = text(prev, source);
-    if !doc.starts_with("/**") {
+    let Some(body) = text(prev, source)
+        .strip_prefix("/**")
+        .and_then(|s| s.strip_suffix("*/"))
+    else {
         return Vec::new();
+    };
+    let mut tags: Vec<String> = Vec::new();
+    for line in body.lines() {
+        let trimmed = line.trim();
+        let cleaned = trimmed
+            .strip_prefix('*')
+            .map_or(trimmed, |rest| rest.trim_start());
+        if cleaned.is_empty() {
+            continue;
+        }
+        if cleaned.starts_with('@') {
+            tags.push(cleaned.to_string());
+        } else if let Some(last) = tags.last_mut() {
+            last.push(' ');
+            last.push_str(cleaned);
+        }
     }
-    doc.trim_start_matches("/**")
-        .trim_end_matches("*/")
-        .split('@')
-        .skip(1)
-        .map(|tag| {
-            format!(
-                "@{}",
-                tag.lines()
-                    .map(|l| l.trim().trim_start_matches('*').trim())
-                    .collect::<Vec<_>>()
-                    .join(" ")
-                    .trim()
-            )
-        })
-        .collect()
+    tags
+}
+
+fn tag_rest<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let rest = tag.strip_prefix(name)?;
+    rest.chars()
+        .next()
+        .is_some_and(char::is_whitespace)
+        .then(|| rest.trim_start())
 }
 
 /// The dialect type of a literal default (`'-'`, `0`, `1_000`, `0xff`, `1.5`, `true`, `[]`).
@@ -880,13 +892,13 @@ fn function_fn(
     let doc = phpdoc(node, source);
     let doc_param = |p: &str| {
         doc.iter().find_map(|tag| {
-            let (t, rest) = type_and_rest(tag.strip_prefix("@param ")?)?;
+            let (t, rest) = type_and_rest(tag_rest(tag, "@param")?)?;
             let name = rest.split_whitespace().next()?;
             (name == format!("${p}")).then(|| php_to_ts(t))
         })
     };
     let doc_return = doc.iter().find_map(|tag| {
-        let (t, _) = type_and_rest(tag.strip_prefix("@return ")?)?;
+        let (t, _) = type_and_rest(tag_rest(tag, "@return")?)?;
         Some(php_to_ts(t))
     });
     let returns = node
@@ -3146,5 +3158,31 @@ $dyn = preg_match(pattern: "/$re/", subject: $s);
         let ex = exports("test.php", src);
         assert_eq!(ex[0].returns, "int | boolean");
         assert_eq!(ex[1].returns, "string");
+    }
+
+    #[test]
+    fn phpdoc_parses_line_start_tags_tabs_continuations_and_rejects_prefix_tags() {
+        let src = "<?php\n\
+/**\n\
+ * See @return false in prose, contact user@example.com.\n\
+ * @param-out bool $x\n\
+ * @param\tint $x\n\
+ * @param\n\
+ *   float $y\n\
+ * @return\tstring\n\
+ */\n\
+function fmt($x, $y) { return \"\"; }\n\
+/** @return int */\n\
+function one_line() { return 1; }\n";
+        let ex = exports("test.php", src);
+        let params: Vec<_> = ex[0]
+            .params
+            .iter()
+            .map(|p| (p.name.as_str(), p.ts_type.as_str()))
+            .collect();
+        assert_eq!(params, [("x", "int"), ("y", "number")]);
+        assert_eq!(ex[0].returns, "string");
+        assert_eq!(ex[1].returns, "int");
+        assert_eq!(tag_rest("@param-out int $x", "@param"), None);
     }
 }
