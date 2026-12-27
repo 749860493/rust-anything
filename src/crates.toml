@@ -1414,6 +1414,7 @@ fit = "none"
 note = "UI and lifecycle: an application rewrite, not a port."
 
 [[kotlin]]
+names = ["android"]
 prefixes = ["androidx.", "android."]
 crates = "-"
 fit = "none"

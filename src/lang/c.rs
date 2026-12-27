@@ -267,12 +267,22 @@ pub fn resolve(from: &str, spec: &str, index: &HashMap<&str, usize>) -> super::R
         // `<shop/cart.h>` is the project's own when an include folder holds it. The including
         // file's folder does not count: the compiler does not look there.
         let header = spec.trim_start_matches('<').trim_end_matches('>');
-        if known.is_none()
-            && let found @ super::Resolution::File(_) = resolve("", header, index)
-        {
-            return found;
-        }
-        return super::Resolution::External(spec.to_string());
+        let own = ["", "include", "src"]
+            .iter()
+            .filter_map(|dir| normalize(&join(dir, header)))
+            .find_map(|path| {
+                let implementation = path
+                    .strip_suffix(".h")
+                    .filter(|_| header.contains('/'))
+                    .map(|stem| format!("{stem}.c"));
+                implementation
+                    .and_then(|c| index.get(c.as_str()))
+                    .or_else(|| index.get(path.as_str()))
+            });
+        return match own {
+            Some(&i) if known.is_none() => super::Resolution::File(i),
+            _ => super::Resolution::External(spec.to_string()),
+        };
     }
     let dir = from.rsplit_once('/').map_or("", |(d, _)| d);
     let mut candidates = vec![
@@ -3323,9 +3333,12 @@ int same(struct T p) { struct T { int x; }; return p.x; }
     fn a_project_header_in_angle_brackets_is_followed() {
         let index = HashMap::from([
             ("include/shop/cart.h", 0),
-            ("src/price.c", 1),
+            ("src/price.h", 1),
             ("src/deep/near.h", 2),
             ("include/zlib.h", 3),
+            ("file.c", 4),
+            ("src/strings.c", 5),
+            ("src/shop/order.c", 6),
         ]);
         let resolved = |spec| resolve("src/deep/main.c", spec, &index);
         assert!(matches!(
@@ -3336,7 +3349,17 @@ int same(struct T p) { struct T { int x; }; return p.x; }
             resolved("<price.h>"),
             crate::lang::Resolution::File(1)
         ));
-        for library in ["<near.h>", "<zlib.h>", "<uv.h>"] {
+        assert!(matches!(
+            resolved("<shop/order.h>"),
+            crate::lang::Resolution::File(6)
+        ));
+        for library in [
+            "<near.h>",
+            "<zlib.h>",
+            "<uv.h>",
+            "<sys/file.h>",
+            "<strings.h>",
+        ] {
             assert!(
                 matches!(resolved(library), crate::lang::Resolution::External(name) if name == library)
             );

@@ -544,6 +544,7 @@ mod tests {
             ),
             ("androidx.compose.runtime.Composable", "-", Fit::None),
             ("android.telephony.TelephonyManager", "-", Fit::None),
+            ("android", "-", Fit::None),
         ] {
             let m = find("kotlin", name).unwrap_or_else(|| panic!("kotlin: {name}"));
             assert_eq!((m.crates, m.fit), (crates, fit), "kotlin: {name}");

@@ -275,12 +275,12 @@ fn unconditional(text: &str) -> String {
             )
         };
         let groups = ["ItemGroup", "PropertyGroup", "Choose"].map(|tag| {
-            let start = match tag {
-                "Choose" => r"<Choose\s*".to_string(),
-                _ => open(tag),
+            let (start, inside) = match tag {
+                "Choose" => (r"<Choose\s*".to_string(), ".*"),
+                _ => (open(tag), ".*?"),
             };
             // An empty group closes itself: `<ItemGroup Condition="..." />`.
-            format!(r"{start}/>|{start}>.*?</{tag}\s*>")
+            format!(r"{start}/>|{start}>{inside}</{tag}\s*>")
         });
         let single = ["PackageReference", "IsTestProject"].map(|tag| open(tag) + ">");
         regex::Regex::new(&format!("(?s){}|{}", groups.join("|"), single.join("|"))).unwrap()
@@ -1255,12 +1255,16 @@ pub fn resolve(spec: &str, ws: &Workspace, folders: &FolderIndex) -> super::Reso
             }
         }
     }
-    let is_root = |p: &Package| spec == p.name || p.namespaces.iter().any(|n| n == spec);
+    let known = crate::crates::longest_prefix("csharp", spec)
+        .filter(|prefix| spec == *prefix || spec[prefix.len()..].starts_with('.'));
+    let is_library =
+        known.is_some() || ws.packages.iter().any(|p| p.deps.iter().any(|d| d == spec));
+    let is_root =
+        |p: &Package| spec == p.name || (!is_library && p.namespaces.iter().any(|n| n == spec));
     if ws.packages.iter().any(is_root) {
         return super::Resolution::Stdlib;
     }
-    let external = crate::crates::longest_prefix("csharp", spec)
-        .filter(|prefix| spec == *prefix || spec[prefix.len()..].starts_with('.'))
+    let external = known
         .map(str::to_string)
         .unwrap_or_else(|| spec.split('.').take(2).collect::<Vec<_>>().join("."));
     super::Resolution::External(external)
@@ -3770,7 +3774,9 @@ mod tests {
                 "Directory.Build.props",
                 r#"<Project><ItemGroup><PackageReference Include="Serilog" /></ItemGroup>
 <ItemGroup Condition="'$(IsTestProject)' == 'true'"><PackageReference Include="xunit" /></ItemGroup>
-<PropertyGroup><IsTestProject Condition="$(MSBuildProjectName.EndsWith('Tests'))">true</IsTestProject></PropertyGroup></Project>"#,
+<PropertyGroup><IsTestProject Condition="$(MSBuildProjectName.EndsWith('Tests'))">true</IsTestProject></PropertyGroup>
+<Choose><When Condition="$(A)"><Choose><When Condition="$(B)" /></Choose>
+<ItemGroup><PackageReference Include="NUnit" /></ItemGroup></When></Choose></Project>"#,
             ),
             ("src/Shop/Shop.csproj", "<Project></Project>"),
             ("src/Shop/Cart.cs", "class Cart {}"),
@@ -4399,6 +4405,26 @@ mod tests {
         assert!(matches!(
             resolve("Acme.Shop.Text", &ws, &folders),
             crate::lang::Resolution::File(1)
+        ));
+    }
+
+    #[test]
+    fn a_root_namespace_named_like_a_library_keeps_the_library() {
+        let ws = Workspace {
+            packages: vec![Package {
+                name: "Humanizer.Extra".into(),
+                dir: "src".into(),
+                src_root: "src".into(),
+                deps: vec!["Humanizer.Core".into()],
+                dev_deps: Vec::new(),
+                namespaces: vec!["Humanizer".into()],
+            }],
+            files: Vec::new(),
+        };
+        let index = HashMap::new();
+        assert!(matches!(
+            resolve("Humanizer", &ws, &FolderIndex::new(&index)),
+            crate::lang::Resolution::External(name) if name == "Humanizer"
         ));
     }
 
