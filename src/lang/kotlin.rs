@@ -989,7 +989,7 @@ impl MutableState {
         let mut vars = Vec::new();
         for child in named_children(root) {
             match child.kind() {
-                "property_declaration" if is_var(child, source) => {
+                "property_declaration" if is_var(child) => {
                     if let Some(name) = declared_name(child, source) {
                         vars.push(MutVar {
                             qualified: name.clone(),
@@ -1183,7 +1183,7 @@ fn object_state(container: Node<'_>, source: &str, package: Option<&str>, vars: 
         }
         for item in named_children(member) {
             match item.kind() {
-                "property_declaration" if is_var(item, source) => {
+                "property_declaration" if is_var(item) => {
                     let (Some(object), Some(field)) = (&object, declared_name(item, source)) else {
                         continue;
                     };
@@ -1239,15 +1239,12 @@ fn owner_of(container: Node<'_>, source: &str) -> Option<String> {
     }
 }
 
-/// Whether a `property_declaration` declares a `var`: the keyword comes after any modifiers and
-/// annotations, so the whole line is checked, and a lone `val` is what says it cannot change.
-fn is_var(property: Node<'_>, source: &str) -> bool {
-    let line = text(property, source).lines().next().unwrap_or_default();
-    let words: Vec<&str> = line
-        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-        .filter(|w| !w.is_empty())
-        .collect();
-    words.contains(&"var") && !words.contains(&"val")
+/// Whether a `property_declaration` declares a `var` rather than a `val`.
+fn is_var(property: Node<'_>) -> bool {
+    let mut cursor = property.walk();
+    property
+        .children(&mut cursor)
+        .any(|c| !c.is_named() && c.kind() == "var")
 }
 
 /// The name a `property_declaration`, `variable_declaration` or `parameter` declares: its `name`
@@ -4295,5 +4292,44 @@ object Box {
         assert_eq!(find("aliased"), Some(None));
         assert_eq!(find("foreignStatic"), None);
         assert_eq!(find("hidden"), None);
+    }
+
+    #[test]
+    fn is_var_uses_ast_keyword_across_multiline_annotations_and_literals() {
+        let src = r#"
+@JvmField
+var counter = 0
+
+var mode = "val"
+
+@Suppress("var")
+val constant = 1
+
+val `var` = 1
+
+object Config {
+    @Volatile
+    var retries = 3
+
+    @JvmStatic
+    fun readRetries(): Int = retries
+}
+
+fun readCounter(): Int = counter
+fun readMode(): String = mode
+fun readConstant(): Int = constant
+fun readEscaped(): Int = `var`
+"#;
+        let fns = exports("State.kt", src);
+        let blocker = |name: &str| {
+            fns.iter()
+                .find(|f| f.name == name)
+                .map(|f| f.blocker.as_deref())
+        };
+        assert!(blocker("readCounter").flatten().is_some());
+        assert!(blocker("readRetries").flatten().is_some());
+        assert!(blocker("readMode").flatten().is_some());
+        assert_eq!(blocker("readConstant"), Some(None));
+        assert_eq!(blocker("readEscaped"), Some(None));
     }
 }
