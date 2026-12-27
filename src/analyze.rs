@@ -1300,8 +1300,15 @@ fn build(
         if scan::platform_of(spec).is_some() {
             return Target::Platform;
         }
-        // tsconfig `paths` (`~/utils`, `@/lib`), from the tsconfig nearest the importing file.
         let dir = from.rsplit_once('/').map_or("", |(d, _)| d);
+        if spec.starts_with('#')
+            && let Some(file) = discover::subpath_imports(root, dir, spec)
+                .iter()
+                .find_map(|base| resolve_base(base, &file_index))
+        {
+            return Target::File(file);
+        }
+        // tsconfig `paths` (`~/utils`, `@/lib`), from the tsconfig nearest the importing file.
         let aliases = alias_cache
             .borrow_mut()
             .entry(dir.to_string())

@@ -229,6 +229,58 @@ fn read_package(root: &Path, rel: &str) -> Result<Option<Package>> {
     }))
 }
 
+/// The files a `#name` import may point at, from `imports` of the nearest package.json at or above
+/// `dir`: root-relative, in the order the manifest lists them.
+pub(crate) fn subpath_imports(root: &Path, dir: &str, spec: &str) -> Vec<String> {
+    let mut current = dir;
+    let (folder, text) = loop {
+        let manifest = root.join(current).join("package.json");
+        if let Ok(text) = std::fs::read_to_string(manifest) {
+            break (current, text);
+        }
+        if current.is_empty() {
+            return Vec::new();
+        }
+        current = current.rsplit_once('/').map_or("", |(up, _)| up);
+    };
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(text) else {
+        return Vec::new();
+    };
+    // Node takes an exact name first, then the longest prefix before a `*`.
+    let matched = json["imports"].as_object().and_then(|imports| {
+        imports
+            .iter()
+            .filter_map(|(name, target)| {
+                let Some((prefix, suffix)) = name.split_once('*') else {
+                    return (name == spec).then_some((usize::MAX, "", target));
+                };
+                let star = spec.strip_prefix(prefix)?.strip_suffix(suffix)?;
+                (!star.is_empty()).then_some((prefix.len(), star, target))
+            })
+            .max_by_key(|(weight, ..)| *weight)
+    });
+    let mut out = Vec::new();
+    if let Some((_, star, target)) = matched {
+        targets(target, &mut |path| {
+            if let Some(path) = path.strip_prefix("./") {
+                out.push(join(folder, &path.replace('*', star)));
+            }
+        });
+    }
+    out
+}
+
+/// Every path of an `imports` target: a string, a fallback list or an object of conditions.
+fn targets(target: &serde_json::Value, found: &mut impl FnMut(&str)) {
+    match target {
+        serde_json::Value::String(path) => found(path),
+        serde_json::Value::Array(list) => list.iter().for_each(|t| targets(t, found)),
+        serde_json::Value::Object(map) => map.values().for_each(|t| targets(t, found)),
+        _ => {}
+    }
+}
+
 /// The package whose folder is the longest prefix of `path`.
 fn owning_package(packages: &[Package], path: &str) -> usize {
     packages
@@ -291,6 +343,26 @@ mod tests {
         assert_eq!(classify("src/types.d.ts"), None);
         assert_eq!(classify("vite.config.ts"), None);
         assert_eq!(classify("README.md"), None);
+    }
+
+    #[test]
+    fn subpath_imports_name_files_of_the_package() {
+        let root = tree(
+            "subpath",
+            &[(
+                "web/package.json",
+                r##"{"name":"web","imports":{"#lib/*":"./src/lib/*.js","#lib/db/*":{"types":"./src/db/*.ts","default":"./dist/db/*.js"},"#env":["./src/env.ts"],"#dep":"zod"}}"##,
+            )],
+        );
+        let found = |spec| subpath_imports(&root, "web/src/pages", spec);
+        assert_eq!(found("#lib/date"), ["web/src/lib/date.js"]);
+        let mut db = found("#lib/db/user");
+        db.sort();
+        assert_eq!(db, ["web/dist/db/user.js", "web/src/db/user.ts"]);
+        assert_eq!(found("#env"), ["web/src/env.ts"]);
+        assert!(found("#dep").is_empty() && found("#gone").is_empty());
+        assert!(subpath_imports(&root, "other", "#env").is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
