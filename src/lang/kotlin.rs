@@ -53,14 +53,21 @@ fn detect_src_root(root: &Path, dir: &str) -> String {
 }
 
 pub(super) fn is_test_source_dir(rel: &str) -> bool {
-    let parts: Vec<&str> = rel.split('/').collect();
-    parts.windows(2).any(|w| {
-        w[0] == "src"
-            && matches!(
-                w[1],
-                "test" | "androidTest" | "commonTest" | "jvmTest" | "integrationTest"
-            )
-    })
+    // The file itself is not a source set: `src/testUtils.kt` is code.
+    let folder = rel.rsplit_once('/').map_or("", |(folder, _)| folder);
+    let parts: Vec<&str> = folder.split('/').collect();
+    parts
+        .windows(2)
+        .any(|w| w[0] == "src" && is_test_source_set(w[1]))
+}
+
+/// `test`, `testFixtures` and Android's `testDebug`, or `commonTest`, `iosTest` and
+/// `androidUnitTest`: Gradle puts `test` first or `Test` last.
+fn is_test_source_set(name: &str) -> bool {
+    name.ends_with("Test")
+        || name
+            .strip_prefix("test")
+            .is_some_and(|rest| !rest.starts_with(|c: char| c.is_lowercase()))
 }
 
 pub fn discover(root: &Path) -> Result<Workspace> {
@@ -2342,6 +2349,32 @@ mod tests {
         }
         let src = "import java.util.Collections as Arrays\nfun run(xs: MutableList<Int>) { Arrays.reverse(xs) }";
         assert_eq!(exports("M.kt", src)[0].mutates, ["xs"]);
+    }
+
+    #[test]
+    fn test_source_sets_are_known_by_the_words_gradle_uses() {
+        for set in [
+            "test",
+            "testDebug",
+            "testFixtures",
+            "androidTest",
+            "androidUnitTest",
+            "commonTest",
+            "iosArm64Test",
+            "integrationTest",
+        ] {
+            assert!(
+                is_test_source_dir(&format!("app/src/{set}/kotlin/A.kt")),
+                "{set}"
+            );
+        }
+        assert!(!is_test_source_dir("src/testUtils.kt"));
+        for set in ["main", "commonMain", "latest", "testing", "contest"] {
+            assert!(
+                !is_test_source_dir(&format!("app/src/{set}/kotlin/A.kt")),
+                "{set}"
+            );
+        }
     }
 
     #[test]
