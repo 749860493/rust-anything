@@ -182,7 +182,7 @@ impl<'t> Ctx<'t> {
                 let receiver = node.child_by_field_name("object")?;
                 let library = match self.route_origin(receiver) {
                     Origin::Framework(library) => Some(library),
-                    Origin::Unknown if self.route_framework_imported() => None,
+                    Origin::Unknown if method != "query" && self.route_framework_imported() => None,
                     _ => return None,
                 };
                 let place = self.receiver_place(receiver);
