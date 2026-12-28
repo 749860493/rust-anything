@@ -353,6 +353,31 @@ pub fn to_lower(s: &[u16]) -> S {
     out
 }
 
+/// `s.toUpperCase()`: full Unicode mapping (ß becomes SS, ς becomes Σ); lone surrogates stay.
+/// The mapping and the property are V8 13.6's (Unicode 17): a code point the compiler knows
+/// only from a newer Unicode, like U+0277, stays as V8 leaves it.
+pub fn to_upper(s: &[u16]) -> S {
+    if s.iter().all(|&c| c < 0x80) {
+        return s
+            .iter()
+            .map(|&c| (c as u8).to_ascii_uppercase() as u16)
+            .collect();
+    }
+    let mut out = Vec::with_capacity(s.len());
+    for c in char::decode_utf16(s.iter().copied()) {
+        match c {
+            Ok(c) if crate::jsre::has_unicode_property("Changes_When_Uppercased", c) => {
+                for upper in c.to_uppercase() {
+                    push_char(&mut out, upper);
+                }
+            }
+            Ok(c) => push_char(&mut out, c),
+            Err(e) => out.push(e.unpaired_surrogate()),
+        }
+    }
+    out
+}
+
 /// A well-formed run of `s`, lowercased by V8's Unicode 17 properties.
 fn lower_segment(text: &str, out: &mut S) {
     let chars: Vec<char> = text.chars().collect();
@@ -518,5 +543,21 @@ mod tests {
         // Such a code point is not cased in V8: the sigma before it is final.
         assert_eq!(to_lower(&u("ΑΣ\u{1DF4A}")), u("ας\u{1DF4A}"));
         assert_eq!(to_lower(&u("ΑΣ")), u("ας"));
+    }
+
+    #[test]
+    fn uppercases_by_v8s_unicode_version() {
+        assert_eq!(to_upper(&u("straße ς 𐐨")), u("STRASSE Σ 𐐀"));
+        // These gained an uppercase mapping after Unicode 17, so V8 13.6 leaves
+        // them unchanged while the compiler's `to_uppercase` maps them.
+        for c in ['\u{0277}', '\u{AB4B}', '\u{1DF41}'] {
+            let s = u(&c.to_string());
+            assert_eq!(to_upper(&s), s, "{:x}", c as u32);
+        }
+        assert_eq!(
+            to_upper(&[0x61, 0xd801, 0xdc28]),
+            vec![0x41, 0xd801, 0xdc00]
+        );
+        assert_eq!(to_upper(&[0x61, 0xd800]), vec![0x41, 0xd800]);
     }
 }
