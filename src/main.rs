@@ -923,8 +923,8 @@ enum Cmd {
         allow_loosening: bool,
     },
     /// Register rust-anything with your coding agents (Claude Code, Codex, Cursor, Gemini CLI,
-    /// OpenCode): the MCP server and, where the agent reads skills, the workflow skill. Keeps your
-    /// other settings; run it again any time.
+    /// OpenCode, AtomCode): the MCP server and, where the agent reads skills, the workflow skill.
+    /// Keeps your other settings; run it again any time.
     Setup {
         /// Agents to set up (repeatable); every agent found by default.
         #[arg(long = "agent", value_enum)]
