@@ -180,6 +180,34 @@ jobs:
           "$RUNNER_TEMP/check-cli/node_modules/.bin/rust-anything" --version | grep -Fx "rust-anything $version"
           npm publish "./$tarball" --access public
 
+  registry:
+    needs: npm
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install mcp-publisher
+        run: |
+          curl -fsSL -o mcp-publisher.tar.gz https://github.com/modelcontextprotocol/registry/releases/download/v1.8.17/mcp-publisher_linux_amd64.tar.gz
+          echo "4fbfe8236becd291a7a37b3e2cd7d5a6171ecf25c62a47f4fe92ef9b92007f9b  mcp-publisher.tar.gz" | sha256sum -c
+          tar xzf mcp-publisher.tar.gz mcp-publisher
+      - name: Publish to the MCP Registry (GitHub OIDC)
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if curl -sf "https://registry.modelcontextprotocol.io/v0/servers/io.github.erkamyaman%2Frust-anything/versions/$version" > /dev/null; then
+            echo "rust-anything $version is already on the MCP Registry"
+            exit 0
+          fi
+          for _ in $(seq 30); do
+            curl -sf "https://registry.npmjs.org/rust-anything/$version" > /dev/null && break
+            sleep 10
+          done
+          jq --arg v "$version" '.version = $v | .packages[].version = $v' server.json > server.tag.json
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish server.tag.json
+
   crates:
     needs: build
     runs-on: ubuntu-latest
