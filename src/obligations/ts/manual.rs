@@ -53,7 +53,10 @@ pub(super) fn file_convention(path: &str, imports: &Imports) -> Option<&'static 
     let (stem, ext) = file.rsplit_once('.').unwrap_or((file, ""));
     let in_dir = |name: &str| dirs.contains(&name);
     let nested = |outer: &str, inner: &str| dirs.windows(2).any(|w| w[0] == outer && w[1] == inner);
-    let script = matches!(ext, "ts" | "tsx" | "js" | "jsx" | "mjs");
+    let script = matches!(
+        ext,
+        "ts" | "tsx" | "js" | "jsx" | "mjs" | "mts" | "cts" | "cjs"
+    );
     let next = imports.has(&["next"]);
     let react = imports.has(&["react"]);
     if stem == "route" && in_dir("app") {
@@ -69,7 +72,7 @@ pub(super) fn file_convention(path: &str, imports: &Imports) -> Option<&'static 
     {
         Some("pages/**")
     } else if stem == "middleware"
-        && matches!(ext, "ts" | "js" | "mjs")
+        && matches!(ext, "ts" | "js" | "mjs" | "mts" | "cts" | "cjs")
         && (dirs.is_empty() || dirs == ["src"])
         && next
     {
