@@ -70,64 +70,134 @@ const PLATFORM_MODULES: &[&str] = &[
     "AVFoundation",
     "AVKit",
     "Accelerate",
+    "ActivityKit",
+    "AdServices",
+    "AdSupport",
+    "AppClip",
     "AppIntents",
+    "AppTrackingTransparency",
+    "ApplicationServices",
     "AudioToolbox",
     "AuthenticationServices",
     "BackgroundTasks",
+    "BusinessChat",
+    "CFNetwork",
+    "CallKit",
+    "CarPlay",
+    "Charts",
+    "ClockKit",
     "CloudKit",
+    "Cocoa",
+    "ColorSync",
     "CommonCrypto",
     "Compression",
     "Contacts",
+    "ContactsUI",
     "CoreAudio",
     "CoreBluetooth",
+    "CoreHaptics",
     "CoreImage",
     "CoreLocation",
+    "CoreMIDI",
     "CoreML",
     "CoreMedia",
     "CoreMotion",
+    "CoreNFC",
     "CoreServices",
     "CoreSpotlight",
     "CoreTelephony",
     "CoreText",
+    "CoreTransferable",
     "CoreVideo",
+    "CoreWLAN",
+    "CryptoTokenKit",
+    "DeveloperToolsSupport",
+    "DeviceActivity",
+    "DeviceCheck",
+    "DiskArbitration",
     "EventKit",
+    "EventKitUI",
+    "ExtensionKit",
+    "ExternalAccessory",
+    "FamilyControls",
+    "FileProvider",
+    "FoundationModels",
+    "GameController",
+    "GameKit",
     "GameplayKit",
+    "GroupActivities",
     "HealthKit",
+    "HomeKit",
     "IOKit",
     "ImageIO",
     "Intents",
+    "IntentsUI",
+    "JavaScriptCore",
+    "LinkPresentation",
     "LocalAuthentication",
+    "MLCompute",
+    "ManagedSettings",
     "MapKit",
     "MediaPlayer",
     "MessageUI",
     "Metal",
+    "MetalFX",
     "MetalKit",
+    "MetalPerformanceShaders",
+    "MetricKit",
+    "MobileCoreServices",
+    "ModelIO",
+    "MultipeerConnectivity",
+    "MusicKit",
     "NaturalLanguage",
+    "NearbyInteraction",
     "Network",
     "NetworkExtension",
+    "NotificationCenter",
     "OSLog",
     "ObjectiveC",
     "PDFKit",
     "PassKit",
+    "PencilKit",
     "Photos",
     "PhotosUI",
+    "PushKit",
     "QuartzCore",
     "QuickLook",
+    "QuickLookThumbnailing",
+    "QuickLookUI",
+    "RealityKit",
+    "ReplayKit",
+    "RoomPlan",
     "SafariServices",
     "SceneKit",
+    "ScreenCaptureKit",
     "Security",
+    "SensorKit",
+    "ServiceManagement",
+    "ShazamKit",
+    "SoundAnalysis",
     "Speech",
     "SpriteKit",
     "StoreKit",
     "SwiftData",
     "SystemConfiguration",
+    "TabularData",
+    "TipKit",
+    "Translation",
     "UniformTypeIdentifiers",
     "UserNotifications",
+    "UserNotificationsUI",
+    "VideoToolbox",
     "Vision",
+    "VisionKit",
     "WatchConnectivity",
     "WatchKit",
+    "WeatherKit",
     "WebKit",
     "WidgetKit",
+    "WorkoutKit",
+    "simd",
 ];
 
 /// UI frameworks: a file that imports one is UI, flagged and not ported.
@@ -685,6 +755,12 @@ pub fn resolve(spec: &str, index: &HashMap<&str, usize>, ws: &Workspace) -> supe
             return super::Resolution::File(*i);
         }
     }
+    // a package can have the name of a framework, like the `Charts` of danielgindi
+    let mut deps = ws.packages.iter().flat_map(|pkg| &pkg.deps);
+    if let Some(declared) = deps.find(|dep| dep.eq_ignore_ascii_case(module)) {
+        return super::Resolution::External(declared.clone());
+    }
+
     if PLATFORM_MODULES.contains(&module) {
         return super::Resolution::Stdlib;
     }
@@ -2013,7 +2089,16 @@ func rawGreet(_ name: String, note: String = #"hi \#(defaultWidth)"#) -> String 
             files: Vec::new(),
         };
         let index = HashMap::from([("Sources/Network/Client.swift", 0usize)]);
-        for module in ["CoreLocation", "Security", "OSLog", "WebKit"] {
+        for module in [
+            "CoreLocation",
+            "Security",
+            "OSLog",
+            "WebKit",
+            "Charts",
+            "CoreHaptics",
+            "FoundationModels",
+            "RealityKit",
+        ] {
             assert!(
                 matches!(
                     resolve(module, &index, &ws),
@@ -2030,6 +2115,13 @@ func rawGreet(_ name: String, note: String = #"hi \#(defaultWidth)"#) -> String 
         assert!(matches!(
             resolve("Alamofire", &index, &ws),
             crate::lang::Resolution::External(_)
+        ));
+        // So does a package the project declares.
+        let mut ws = ws;
+        ws.packages[0].deps.push("charts".into());
+        assert!(matches!(
+            resolve("Charts", &index, &ws),
+            crate::lang::Resolution::External(name) if name == "charts"
         ));
     }
 
