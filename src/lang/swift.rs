@@ -598,6 +598,36 @@ fn is_string_join(node: Node, source: &str, joins: &mut HashMap<usize, bool>) ->
     joins.get(&node.id()) == Some(&true)
 }
 
+const FLOAT_TYPES: &[&str] = &[
+    "Double", "Float", "Float16", "Float32", "Float64", "Float80", "CGFloat",
+];
+
+fn uses_float_values(root: Node<'_>, source: &str) -> bool {
+    let mut found = false;
+    syntax::walk(root, |node| {
+        if found {
+            return;
+        }
+        match node.kind() {
+            "real_literal" => found = true,
+            "type_identifier" if FLOAT_TYPES.contains(&text(node, source)) => found = true,
+            "simple_identifier" if FLOAT_TYPES.contains(&text(node, source)) => {
+                if let Some(parent) = node.parent() {
+                    let is_first = parent.named_child(0).is_some_and(|c| c.id() == node.id());
+                    if parent.kind() == "navigation_suffix"
+                        || (matches!(parent.kind(), "call_expression" | "navigation_expression")
+                            && is_first)
+                    {
+                        found = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    });
+    found
+}
+
 pub fn scan(source: &str) -> FileFacts {
     let mut facts = FileFacts {
         loc: syntax::loc(source, crate::lang::Lang::Swift),
@@ -608,7 +638,7 @@ pub fn scan(source: &str) -> FileFacts {
     };
     let root = tree.root_node();
     facts.parse_errors = usize::from(root.has_error());
-    let uses_floats = source.contains("Double") || source.contains("Float");
+    let uses_floats = uses_float_values(root, source);
     let add = |facts: &mut FileFacts, risk: Risk, node: Node| {
         facts
             .risks
@@ -2778,5 +2808,28 @@ public func namedObjc(_ x: Int) -> Int { x }
                 .unwrap_or("")
                 .contains("@objc")
         );
+    }
+
+    #[test]
+    fn double_formatting_detects_float_usage_from_ast() {
+        for src in [
+            "// Double-check formatting\nfunc fmt(_ n: Int) -> String { String(n) }",
+            r#"func makeDoubleQuoted(_ s: String) -> String { "Double: \(s)" }"#,
+            "struct FloatLabel { func fmt(_ n: Int) -> String { String(n) } }",
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(!facts.risks.contains_key(&Risk::DoubleFormatting), "{src}");
+        }
+
+        for src in [
+            r#"let ratio = 1.5; let s = "\(ratio)""#,
+            "func fmt(_ n: Int) -> String { String(Double(n)) }",
+            r#"func fmt(_ x: Float16) -> String { "\(x)" }"#,
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(facts.risks.contains_key(&Risk::DoubleFormatting), "{src}");
+        }
     }
 }
