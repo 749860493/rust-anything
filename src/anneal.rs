@@ -208,7 +208,7 @@ fn run(crate_dir: &Path, program: &OsStr) -> Outcome {
     };
     let parsed = std::fs::read_to_string(&receipt)
         .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        .and_then(|text| serde_json::from_str::<Value>(crate::lang::without_bom(&text)).ok());
     classify(out.status.code(), parsed.as_ref(), &out.stderr_text())
 }
 
@@ -627,6 +627,22 @@ mod tests {
             detail(3, &mut notes),
             "warning: not supported for this code: f1: unsupported type: &u64\n\
              f2: unsupported type: &u64\nf3: unsupported type: &u64"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_receipt_saved_with_a_utf8_bom_is_still_this_run_s_verification() {
+        let dir = crate_dir("bom", true);
+        let receipt = "\u{feff}{\"status\":\"selected_unit_verified\"}";
+        let program = fake(&dir, 0, Some(receipt));
+        let mut notes = Vec::new();
+        let c = check_with(&dir, 1, Mode::Report, Some(program), true, &mut notes).unwrap();
+        assert!(c.passed, "{}", c.detail);
+        assert_eq!(
+            c.detail,
+            format!("verified (selected_unit_verified); receipt in {RECEIPT}")
         );
         let _ = std::fs::remove_dir_all(dir);
     }
