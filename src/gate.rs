@@ -8687,6 +8687,7 @@ mod tests {
             })
             .collect();
         let check = super::size_check(&krate, &manifest, &mut Vec::new()).unwrap();
+        assert!(literals.passed, "{literals:?}");
         let originals = super::source_files(&manifest);
         let ports = [krate.join("src/port.rs")];
         let mut notes = Vec::new();
@@ -8705,7 +8706,6 @@ mod tests {
                 "testdata/orderref/adapter.go",
             ]
         );
-        assert!(literals.passed, "{literals:?}");
         assert!(!stdlib.passed, "{stdlib:?}");
         assert!(notes.is_empty(), "{notes:?}");
         assert!(stdlib.detail.contains("(order/order.go:5)"), "{stdlib:?}");
