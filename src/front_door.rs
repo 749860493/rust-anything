@@ -274,7 +274,8 @@ pub(crate) fn ident(name: &str) -> String {
         "as", "break", "const", "continue", "crate", "else", "enum", "extern", "false", "fn",
         "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref",
         "return", "self", "static", "struct", "super", "trait", "true", "type", "unsafe", "use",
-        "where", "while", "async", "await", "dyn", "gen", "try",
+        "where", "while", "async", "await", "dyn", "gen", "try", "abstract", "become", "box", "do",
+        "final", "macro", "override", "priv", "typeof", "unsized", "virtual", "yield",
     ];
     if out.is_empty()
         || out.starts_with(|c: char| c.is_ascii_digit())
@@ -2186,6 +2187,16 @@ mod tests {
         assert_eq!(package_name("7zip"), "app-7zip");
         assert_eq!(ident("text-kit"), "text_kit");
         assert_eq!(ident("mod"), "unit_mod");
+    }
+
+    #[test]
+    fn reserved_keywords_are_not_used_as_unit_modules() {
+        for word in [
+            "abstract", "become", "box", "do", "final", "macro", "override", "priv", "typeof",
+            "unsized", "virtual", "yield",
+        ] {
+            assert_eq!(ident(word), format!("unit_{word}"));
+        }
     }
 
     #[test]
