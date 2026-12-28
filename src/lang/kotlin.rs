@@ -7,7 +7,7 @@
 //! existing Java JNI codegen, batch codegen, reflection driver and shadow generation can
 //! be reused without changes. A Java wrapper can call a Kotlin static method directly.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use anyhow::Result;
@@ -235,9 +235,22 @@ pub fn scan(source: &str) -> FileFacts {
             .or_default()
             .push(syntax::line(node))
     };
+    let mut concurrency_aliases = HashSet::new();
     syntax::walk(root, |node| match node.kind() {
         "import" if node.is_named() => {
             let spec = import_spec(node, source).to_string();
+            let mut words = spec.split_whitespace();
+            if let (Some(target), Some("as"), Some(alias), None) =
+                (words.next(), words.next(), words.next(), words.next())
+                && matches!(
+                    target,
+                    "kotlin.jvm.Volatile"
+                        | "kotlin.concurrent.Volatile"
+                        | "kotlin.jvm.Synchronized"
+                )
+            {
+                concurrency_aliases.insert(alias.trim_matches('`').to_string());
+            }
             match spec.as_str() {
                 s if s.starts_with("kotlinx.coroutines") => {
                     add(&mut facts, Risk::Concurrency, node)
@@ -267,7 +280,7 @@ pub fn scan(source: &str) -> FileFacts {
             add(&mut facts, Risk::Callbacks, node)
         }
         "delegation_specifiers" => add(&mut facts, Risk::ClassInheritance, node),
-        "annotation" if is_concurrency_annotation(node, source) => {
+        "annotation" if is_concurrency_annotation(node, source, &concurrency_aliases) => {
             add(&mut facts, Risk::Concurrency, node)
         }
         "binary_expression" => {
@@ -334,7 +347,7 @@ pub fn scan(source: &str) -> FileFacts {
     facts
 }
 
-fn is_concurrency_annotation(node: Node<'_>, source: &str) -> bool {
+fn is_concurrency_annotation(node: Node<'_>, source: &str, aliases: &HashSet<String>) -> bool {
     named_children(node).into_iter().any(|child| {
         let user_type = match child.kind() {
             "user_type" => Some(child),
@@ -358,7 +371,7 @@ fn is_concurrency_annotation(node: Node<'_>, source: &str) -> bool {
                 | ["Volatile"]
                 | ["kotlin", "jvm", "Volatile"]
                 | ["kotlin", "concurrent", "Volatile"]
-        )
+        ) || matches!(parts.as_slice(), [name] if aliases.contains(*name))
     })
 }
 
@@ -4454,6 +4467,7 @@ fun readEscaped(): Int = `var`
             r#"@Suppress("Volatile") var count = 0"#,
             "@MyVolatileCache class Cache",
             "@com.example.Synchronized fun custom() = 1",
+            "import com.example.Volatile as IsVolatile\n@IsVolatile var flag = false",
         ] {
             let facts = scan(src);
             assert!(!facts.risks.contains_key(&Risk::Concurrency), "{src}");
@@ -4466,7 +4480,10 @@ fun readEscaped(): Int = `var`
             "@kotlin.concurrent.Volatile var flag = false",
             "@Synchronized fun tick() {}",
             "@kotlin.jvm.Synchronized fun tick() {}",
+            "@kotlin.jvm.Synchronized() fun tick() {}",
             "@[Volatile] var grouped = false",
+            "import kotlin.jvm.Volatile as IsVolatile\n@IsVolatile var flag = false",
+            "import kotlin.jvm.Synchronized as SynchronizedJvm\n@SynchronizedJvm fun tick() {}",
         ] {
             let facts = scan(src);
             assert!(facts.risks.contains_key(&Risk::Concurrency), "{src}");
