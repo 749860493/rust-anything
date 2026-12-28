@@ -582,9 +582,79 @@ pub(crate) fn workspace_targets(packages: &[(String, PathBuf)], spec: &str) -> V
     Vec::new()
 }
 
+type SourceFilesKey = (PathBuf, String, crate::lang::Lang, Vec<String>);
+type SourceFilesCache = HashMap<SourceFilesKey, Vec<PathBuf>>;
+
+// Scope the Go module walk to one gate or enable preflight. A new scope starts empty,
+// so batch runs, watch mode and tests that edit files between runs always discover the
+// module again. Nesting shares the outer scope and leaves it in place when the inner one ends.
+thread_local! {
+    static SOURCE_FILES_CACHE: std::cell::RefCell<Option<SourceFilesCache>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+struct SourceFilesScope {
+    previous: Option<SourceFilesCache>,
+    nested: bool,
+}
+
+impl Drop for SourceFilesScope {
+    fn drop(&mut self) {
+        if !self.nested {
+            SOURCE_FILES_CACHE.replace(self.previous.take());
+        }
+    }
+}
+
+fn source_files_scope() -> SourceFilesScope {
+    if SOURCE_FILES_CACHE.with(|cache| cache.borrow().is_some()) {
+        return SourceFilesScope {
+            previous: None,
+            nested: true,
+        };
+    }
+    SourceFilesScope {
+        previous: SOURCE_FILES_CACHE.replace(Some(HashMap::new())),
+        nested: false,
+    }
+}
+
+fn source_files_key(manifest: &Manifest) -> SourceFilesKey {
+    (
+        manifest.root.clone(),
+        manifest.unit.clone(),
+        manifest.language,
+        manifest
+            .exports
+            .iter()
+            .map(|export| export.name.clone())
+            .collect(),
+    )
+}
+
 /// The original's files a port stands for: the unit, plus what it imports (TS and Go) or
-/// calls (C).
+/// calls (C). For Go, one scoped gate or enable preflight discovers the module once; the
+/// next run discovers it again.
 fn source_files(manifest: &Manifest) -> Vec<PathBuf> {
+    if manifest.language != crate::lang::Lang::Go {
+        return source_files_fresh(manifest);
+    }
+    let key = source_files_key(manifest);
+    if let Some(files) = SOURCE_FILES_CACHE
+        .with_borrow(|cache| cache.as_ref().and_then(|cache| cache.get(&key)).cloned())
+    {
+        return files;
+    }
+    let files = source_files_fresh(manifest);
+    SOURCE_FILES_CACHE.with_borrow_mut(|cache| {
+        if let Some(cache) = cache.as_mut() {
+            cache.insert(key, files.clone());
+        }
+    });
+    files
+}
+
+fn source_files_fresh(manifest: &Manifest) -> Vec<PathBuf> {
     let mut files = files_under(
         &manifest.root.join(&manifest.unit),
         manifest.language.extensions(),
@@ -3171,6 +3241,7 @@ fn static_checks(
     checks: &mut Vec<Check>,
     notes: &mut Vec<String>,
 ) {
+    let _source_scope = source_files_scope();
     checks.extend(timed_if(|| size_check(crate_dir, manifest, notes)));
     let recorded = recorded_values(crate_dir);
     if let Some(recorded) = recorded.as_ref() {
@@ -3458,6 +3529,7 @@ pub struct Preflight {
 /// `whole`: every export is going on, so every export needs a recorded case; with `--partial` or
 /// `--only` the functions without one stay in the original (`select_matching` says which).
 pub fn enable_preflight(crate_dir: &Path, manifest: &Manifest, whole: bool) -> Preflight {
+    let _source_scope = source_files_scope();
     let mut pre = Preflight::default();
     if crate_dir.join(CASES).exists() {
         let verified = crate::recording::verify(
