@@ -391,6 +391,21 @@ fn any_group(do_frames: &[bool], brace_frames: &[bool]) -> bool {
     do_frames.iter().any(|f| *f) || brace_frames.iter().any(|f| *f)
 }
 
+/// `zip=rubyzip` for every `gem "rubyzip", require: "zip"`.
+fn gem_paths(text: &str) -> Vec<String> {
+    static REQUIRED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r#"(?m)^[ \t]*gem[ \t(]+["']([^"'\n]+)["'][^#\n]*?(?:\brequire:|:require\s*=>)\s*\[?\s*["']([^"'\n]+)["']"#,
+        )
+        .unwrap()
+    });
+
+    REQUIRED
+        .captures_iter(text)
+        .map(|found| format!("{}={}", &found[2], &found[1]))
+        .collect()
+}
+
 /// `spec.add_dependency "name"` and `gem "name"` lines. A gem inside a `group` block is a
 /// development one. Blocks nest (`platform :mri do ... end`), so the group ends at its own
 /// `end`, not at the first one: otherwise every gem after a nested block is read as a runtime
@@ -596,6 +611,7 @@ pub fn discover(root: &Path) -> Result<Workspace> {
         };
         if let Some(text) = manifest_text {
             let (deps, dev) = gem_names(&text);
+            let paths = gem_paths(&text);
             let push_unique = |target: &mut Vec<String>, items: Vec<String>| {
                 for dep in items {
                     if !target.contains(&dep) {
@@ -606,6 +622,7 @@ pub fn discover(root: &Path) -> Result<Workspace> {
             if let Some(p) = packages.iter_mut().find(|p| p.dir == dir) {
                 push_unique(&mut p.deps, deps);
                 push_unique(&mut p.dev_deps, dev);
+                push_unique(&mut p.namespaces, paths);
                 if let Some(stem) = name.strip_suffix(".gemspec") {
                     p.name = stem.to_string();
                 }
@@ -630,7 +647,7 @@ pub fn discover(root: &Path) -> Result<Workspace> {
                     dir,
                     deps: unique_deps,
                     dev_deps: unique_dev,
-                    namespaces: Vec::new(),
+                    namespaces: paths,
                 });
             }
         } else if name.ends_with(".rb") {
@@ -1057,7 +1074,23 @@ pub fn resolve(
     if STDLIB.contains(&spec) || STDLIB.contains(&spec.split('/').next().unwrap_or(spec)) {
         return super::Resolution::Stdlib;
     }
-    super::Resolution::External(spec.split('/').next().unwrap_or(spec).to_string())
+    let library = spec.split('/').next().unwrap_or(spec);
+    super::Resolution::External(gem_of(spec, ws).unwrap_or(library).to_string())
+}
+
+/// The gem a Gemfile requires as `spec`, unless the crate table only knows it by that path.
+fn gem_of<'a>(spec: &str, ws: &'a Workspace) -> Option<&'a str> {
+    let library = spec.split('/').next().unwrap_or(spec);
+    ws.packages
+        .iter()
+        .flat_map(|p| &p.namespaces)
+        .filter_map(|line| line.split_once('='))
+        .find(|(path, _)| {
+            spec.strip_prefix(path)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        })
+        .map(|(_, gem)| gem)
+        .filter(|gem| lookup(library).is_none() || lookup(gem).is_some())
 }
 
 fn normalize(path: &str) -> Option<String> {
@@ -1891,6 +1924,34 @@ pub fn signature(f: &ExportedFn) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_require_names_the_gem_that_provides_it() {
+        let root = std::env::temp_dir().join(format!("ra-ruby-require-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("Gemfile"),
+            "gem \"rubyzip\", \"~> 2.3\", require: \"zip\"\ngem 'acme-tools', :require => 'acme/tools'\ngem \"bootsnap\", require: false\n# gem \"old\", require: \"older\"\n",
+        )
+        .unwrap();
+        let ws = discover(&root).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        for (spec, expected) in [
+            ("zip", "rubyzip"),
+            ("zip/filesystem", "rubyzip"),
+            ("acme/tools", "acme-tools"),
+            ("acme/other", "acme"),
+            ("zipper", "zipper"),
+            ("bootsnap", "bootsnap"),
+            ("older", "older"),
+        ] {
+            match resolve("app.rb", spec, &HashMap::new(), &ws) {
+                crate::lang::Resolution::External(name) => assert_eq!(name, expected),
+                _ => panic!("{spec}: not external"),
+            }
+        }
+    }
 
     #[test]
     fn the_standard_library_is_not_a_gem() {
