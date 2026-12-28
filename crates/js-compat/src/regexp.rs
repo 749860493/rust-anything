@@ -196,6 +196,63 @@ pub fn replace(s: &[u16], re: &Rx, replacement: &[u16]) -> JsResult<S> {
 
 /// `s.replace(regExp, fn)`, where `fn` gets the matched text and returns what replaces it.
 pub fn replace_fn(s: &[u16], re: &Rx, mut f: impl FnMut(&[u16]) -> S) -> JsResult<S> {
-    let mut call = |m: &jsre::Match, input: &[u16]| f(m.as_slice(input));
-    checked(jsre::try_replace_fn(s, &mut re.0.borrow_mut(), &mut call).map_err(js_error)?)
+    let matches = {
+        let mut rx = re.0.borrow_mut();
+        let global = rx.global();
+        if global {
+            rx.last_index = 0;
+        }
+        let mut matches = Vec::new();
+        while let Some(m) = rx.try_exec(s).map_err(js_error)? {
+            let (start, end) = (m.index, m.end);
+            matches.push((start, end));
+            if !global {
+                break;
+            }
+            if start == end {
+                let next = rx.advance_index(s, rx.last_index);
+                rx.last_index = next;
+            }
+        }
+        matches
+    };
+    let mut out = Vec::with_capacity(s.len());
+    let mut next_source_position = 0;
+    for (start, end) in matches {
+        let position = start.min(s.len());
+        let replacement = f(s.get(start..end).unwrap_or_default());
+        if position >= next_source_position {
+            out.extend_from_slice(s.get(next_source_position..position).unwrap_or_default());
+            out.extend_from_slice(&replacement);
+            next_source_position = position + (end - start);
+        }
+    }
+    if next_source_position < s.len() {
+        out.extend_from_slice(s.get(next_source_position..).unwrap_or_default());
+    }
+    checked(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replace_fn_callback_can_use_the_same_regexp() {
+        let input = jstr::u("a");
+        let seen = jstr::u("a");
+        let re = new(&jstr::u("a"), "g").unwrap();
+        let inside = re.clone();
+        let mut calls = 0;
+        let out = replace_fn(&input, &re, |matched| {
+            calls += 1;
+            assert_eq!(jstr::lossy(matched), "a");
+            assert!(exec(&inside, &seen).unwrap().is_some());
+            jstr::u("x")
+        })
+        .unwrap();
+        assert_eq!(calls, 1);
+        assert_eq!(out, jstr::u("x"));
+        assert_eq!(re.0.borrow().last_index, 1);
+    }
 }
