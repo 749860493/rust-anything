@@ -1225,6 +1225,23 @@ impl<'a> FolderIndex<'a> {
     }
 }
 
+/// First segments of the namespaces that .NET for Android, iOS and Mac adds.
+const MOBILE_SDK: &[&str] = &[
+    "AVFoundation",
+    "Android",
+    "AppKit",
+    "CoreAnimation",
+    "CoreFoundation",
+    "CoreGraphics",
+    "CoreLocation",
+    "Foundation",
+    "Java",
+    "ObjCRuntime",
+    "UIKit",
+    "UserNotifications",
+    "WebKit",
+];
+
 pub fn resolve(spec: &str, ws: &Workspace, folders: &FolderIndex) -> super::Resolution {
     let (spec, alias) = spec.split_once(" as ").unwrap_or((spec, ""));
     let mut parts = spec.split('.');
@@ -1261,6 +1278,11 @@ pub fn resolve(spec: &str, ws: &Workspace, folders: &FolderIndex) -> super::Reso
                 return super::Resolution::File(i);
             }
         }
+    }
+    // the Android and Apple SDKs come with the .NET workload of a mobile app
+    if MOBILE_SDK.contains(&first) && !ws.packages.iter().any(|p| p.deps.iter().any(|d| d == spec))
+    {
+        return super::Resolution::Stdlib;
     }
     let known = crate::crates::longest_prefix("csharp", spec)
         .filter(|prefix| spec == *prefix || spec[prefix.len()..].starts_with('.'));
@@ -4150,6 +4172,36 @@ mod tests {
             "{:?}",
             facts.risks
         );
+    }
+
+    #[test]
+    fn a_mobile_sdk_is_not_a_nuget_package() {
+        let ws = Workspace {
+            packages: vec![Package {
+                name: "Shop".into(),
+                dir: "".into(),
+                src_root: "".into(),
+                deps: Vec::new(),
+                dev_deps: Vec::new(),
+                namespaces: Vec::new(),
+            }],
+            files: Vec::new(),
+        };
+        let index = HashMap::from([("Foundation/Price.cs", 0)]);
+        let folders = FolderIndex::new(&index);
+        for spec in ["Android.App", "UIKit", "ObjCRuntime"] {
+            let found = resolve(spec, &ws, &folders);
+            assert!(matches!(found, crate::lang::Resolution::Stdlib), "{spec}");
+        }
+        let own = resolve("Shop.Foundation", &ws, &folders);
+        assert!(matches!(own, crate::lang::Resolution::File(0)));
+        for spec in ["AndroidX.Core", "Serilog.Events"] {
+            let found = resolve(spec, &ws, &folders);
+            assert!(
+                matches!(found, crate::lang::Resolution::External(_)),
+                "{spec}"
+            );
+        }
     }
 
     #[test]
