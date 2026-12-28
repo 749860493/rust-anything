@@ -1689,6 +1689,8 @@ pub struct PathIndex<'a> {
     dir_names: std::collections::HashSet<&'a str>,
     /// The `<module>.py` files by module name: the path and its place in the index.
     modules: HashMap<&'a str, Vec<(&'a str, usize)>>,
+    /// The distributions the manifests declare.
+    declared: std::collections::HashSet<&'a str>,
 }
 
 impl<'a> PathIndex<'a> {
@@ -1713,9 +1715,66 @@ impl<'a> PathIndex<'a> {
             roots: roots.into_iter().collect(),
             dir_names,
             modules,
+            declared: ws
+                .packages
+                .iter()
+                .flat_map(|p| &p.deps)
+                .map(String::as_str)
+                .collect(),
         }
     }
+
+    /// The declared distribution of a module that goes by another name: `rest_framework` is in
+    /// `djangorestframework`, and `ruamel.yaml` in `ruamel-yaml`.
+    fn distribution(&self, segments: &[&str]) -> Option<String> {
+        let dotted = (2..=segments.len())
+            .rev()
+            .map(|k| normalized_name(&segments[..k].join("-")));
+        let known = DISTRIBUTIONS
+            .iter()
+            .filter(|(module, _)| *module == segments[0])
+            .map(|(_, name)| name.to_string());
+
+        dotted
+            .chain(known)
+            .find(|name| self.declared.contains(name.as_str()))
+    }
 }
+
+/// Modules whose distribution on PyPI has another name.
+const DISTRIBUTIONS: &[(&str, &str)] = &[
+    ("allauth", "django-allauth"),
+    ("corsheaders", "django-cors-headers"),
+    ("crispy_forms", "django-crispy-forms"),
+    ("debug_toolbar", "django-debug-toolbar"),
+    ("discord", "discord-py"),
+    ("django_filters", "django-filter"),
+    ("docx", "python-docx"),
+    ("environ", "django-environ"),
+    ("faiss", "faiss-cpu"),
+    ("faiss", "faiss-gpu"),
+    ("fitz", "pymupdf"),
+    ("github", "pygithub"),
+    ("jose", "python-jose"),
+    ("ldap", "python-ldap"),
+    ("magic", "python-magic"),
+    ("multipart", "python-multipart"),
+    ("nacl", "pynacl"),
+    ("OpenSSL", "pyopenssl"),
+    ("pptx", "python-pptx"),
+    ("rest_framework", "djangorestframework"),
+    ("skimage", "scikit-image"),
+    ("slugify", "python-slugify"),
+    ("social_django", "social-auth-app-django"),
+    ("socketio", "python-socketio"),
+    ("storages", "django-storages"),
+    ("telebot", "pytelegrambotapi"),
+    ("telegram", "python-telegram-bot"),
+    ("umap", "umap-learn"),
+    ("win32api", "pywin32"),
+    ("win32con", "pywin32"),
+    ("win32gui", "pywin32"),
+];
 
 /// Resolves `pkg.mod`, `.mod` and `..mod` against the files of the workspace.
 pub fn resolve(from: &str, spec: &str, index: &HashMap<&str, usize>, ws: &Workspace) -> Resolution {
@@ -1793,7 +1852,8 @@ pub fn resolve_with(
         // A module in a folder the code puts on `sys.path` itself.
         module
     } else {
-        Resolution::External(top.to_lowercase().replace('_', "-"))
+        let name = paths.distribution(&segments);
+        Resolution::External(name.unwrap_or_else(|| top.to_lowercase().replace('_', "-")))
     }
 }
 
@@ -7932,6 +7992,42 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
         assert_eq!(normalized_name("my_package"), "my-package");
         assert_eq!(normalized_name("my.package"), "my-package");
         assert_eq!(normalized_name("a__b..c"), "a-b-c");
+    }
+
+    #[test]
+    fn a_module_names_the_distribution_that_is_declared() {
+        let ws = Workspace {
+            packages: vec![Package {
+                name: "shop".into(),
+                dir: "".into(),
+                src_root: "".into(),
+                deps: [
+                    "acme-text",
+                    "discord-py",
+                    "djangorestframework",
+                    "faiss-gpu",
+                ]
+                .map(String::from)
+                .to_vec(),
+                dev_deps: Vec::new(),
+                namespaces: Vec::new(),
+            }],
+            files: Vec::new(),
+        };
+        for (module, expected) in [
+            ("rest_framework.views", "djangorestframework"),
+            ("discord", "discord-py"),
+            ("faiss", "faiss-gpu"),
+            ("acme.text.slug", "acme-text"),
+            ("acme.other", "acme"),
+            // nothing declares it
+            ("telegram", "telegram"),
+        ] {
+            match resolve("app.py", module, &HashMap::new(), &ws) {
+                Resolution::External(name) => assert_eq!(name, expected),
+                _ => panic!("{module}: not external"),
+            }
+        }
     }
 
     #[test]
