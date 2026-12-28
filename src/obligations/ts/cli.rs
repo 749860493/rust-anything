@@ -1739,7 +1739,10 @@ impl Collector {
     ) -> Vec<String> {
         let mut aliases = Vec::new();
         for key in ["alias", "short"] {
-            let Some(value) = options.and_then(|o| prop(o, key)) else {
+            let Some(value) = options
+                .and_then(|o| prop(o, key))
+                .filter(|v| !v.get_inner_expression().is_null_or_undefined())
+            else {
                 continue;
             };
             match texts(value) {
@@ -2099,6 +2102,7 @@ console.log(argv.port);
         };
         // Control: a literal alias is listed in the detail of the option.
         assert!(flag_sites(&yargs("'p'")).is_empty());
+        assert!(flag_sites(&yargs("undefined")).is_empty());
         assert_eq!(
             flag_sites(&yargs("process.env.PORT_ALIAS ?? 'p'")),
             ["option alias is not a string literal"]

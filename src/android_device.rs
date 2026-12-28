@@ -256,8 +256,13 @@ pub fn sdk_tools() -> Result<(PathBuf, PathBuf)> {
     let d8_name = if cfg!(windows) { "d8.bat" } else { "d8" };
     // ANDROID_HOME often points at an old or deleted SDK: pick the first real one.
     let sdk = candidates
-        .into_iter()
+        .iter()
         .find(|p| sdk_has_tools(p, d8_name))
+        .or_else(|| {
+            candidates
+                .iter()
+                .find(|p| p.join("build-tools").is_dir() && p.join("platforms").is_dir())
+        })
         .context("Android SDK not found; set ANDROID_HOME")?;
     let newest = |dir: PathBuf, file: &str| -> Option<PathBuf> {
         let mut versions: Vec<((Vec<u32>, bool), PathBuf)> = std::fs::read_dir(dir)
@@ -822,11 +827,48 @@ mod tests {
     }
 
     #[test]
+    fn sdk_tools_names_what_an_incomplete_sdk_lacks() {
+        if std::env::var_os("RA_TEST_SDK_TOOLS_PROBE").is_some() {
+            return;
+        }
+        let scratch =
+            crate::harness::Scratch(crate::app::temp_dir("android-sdk-incomplete").unwrap());
+        let root = scratch.path();
+        let incomplete = root.join("incomplete");
+        std::fs::create_dir_all(incomplete.join("build-tools/35.0.0")).unwrap();
+        std::fs::create_dir_all(incomplete.join("platforms/android-35")).unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "android_device::tests::sdk_tools_probe",
+                "--nocapture",
+            ])
+            .env("RA_TEST_SDK_TOOLS_PROBE", "1")
+            .env_remove("RA_TEST_USABLE_SDK")
+            .env("ANDROID_HOME", &incomplete)
+            .env("ANDROID_SDK_ROOT", &incomplete)
+            .env("HOME", root)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
     fn sdk_tools_probe() {
         if std::env::var_os("RA_TEST_SDK_TOOLS_PROBE").is_none() {
             return;
         }
-        let usable = PathBuf::from(std::env::var_os("RA_TEST_USABLE_SDK").unwrap());
+        let Some(usable) = std::env::var_os("RA_TEST_USABLE_SDK").map(PathBuf::from) else {
+            if let Err(error) = sdk_tools() {
+                let error = error.to_string();
+                assert!(error.contains("no d8 in the SDK's build-tools"), "{error}");
+            }
+            return;
+        };
         let (d8, jar) = sdk_tools().unwrap();
         assert!(d8.starts_with(&usable), "d8 is {}", d8.display());
         assert!(jar.starts_with(&usable), "android.jar is {}", jar.display());
