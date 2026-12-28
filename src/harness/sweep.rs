@@ -132,8 +132,8 @@ fn check_sizes(recording: Option<&str>, function: &str, sizes: &[usize]) -> Resu
         return Ok(());
     };
     let mut calls = 0;
-    for line in text.lines().filter(|line| !line.trim().is_empty()) {
-        let row = crate::harness::parse_recorded(Path::new(CASES), 0, line)?;
+    for (number, line) in crate::recording::case_lines(text) {
+        let row = crate::harness::parse_recorded(Path::new(CASES), number, line)?;
         if row.get("fn").and_then(|f| f.as_str()) == Some(function) && row.get("class").is_none() {
             calls += 1;
         }
@@ -308,6 +308,19 @@ mod tests {
         assert!(err.to_string().contains("1 recorded call of `b`"), "{err}");
         let err = super::check_sizes(Some(text), "c", &[1]).unwrap_err();
         assert!(err.to_string().contains("no recorded calls"), "{err}");
+    }
+
+    #[test]
+    fn a_bom_before_the_first_recorded_call_does_not_hide_it_from_the_size_check() {
+        let text = format!(
+            "\u{feff}{}",
+            concat!(
+                "{\"fn\":\"a\",\"args\":[1]}\n",
+                "{\"fn\":\"a\",\"args\":[2]}\n",
+            )
+        );
+        assert_eq!(crate::recording::case_lines(&text).count(), 2);
+        assert!(super::check_sizes(Some(&text), "a", &[1, 2]).is_ok());
     }
 
     #[test]
