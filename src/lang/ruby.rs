@@ -878,7 +878,12 @@ pub fn scan(source: &str) -> FileFacts {
                 {
                     add(&mut facts, Risk::DynamicRegex, node)
                 }
-                "to_json" | "parse" | "generate" if text(node, source).contains("JSON") => {
+                "to_json" => add(&mut facts, Risk::Json, node),
+                "parse" | "generate"
+                    if node
+                        .child_by_field_name("receiver")
+                        .is_some_and(|r| is_json_receiver(r, source)) =>
+                {
                     add(&mut facts, Risk::Json, node)
                 }
                 "raise" | "fail" => add(&mut facts, Risk::Exceptions, node),
@@ -933,6 +938,21 @@ pub fn scan(source: &str) -> FileFacts {
         _ => {}
     });
     facts
+}
+
+fn is_json_receiver(mut receiver: Node<'_>, source: &str) -> bool {
+    while receiver.kind() == "parenthesized_statements" {
+        let Some(inner) = single_expression(receiver) else {
+            return false;
+        };
+        receiver = inner;
+    }
+    (receiver.kind() == "constant" && text(receiver, source) == "JSON")
+        || (receiver.kind() == "scope_resolution"
+            && receiver.child_by_field_name("scope").is_none()
+            && receiver
+                .child_by_field_name("name")
+                .is_some_and(|n| n.kind() == "constant" && text(n, source) == "JSON"))
 }
 
 /// Whether the file holds a regex literal, wherever it sits: a `case` pattern (`when /…/`), a
@@ -3261,5 +3281,32 @@ end
 
         let autoload_dynamic = scan(r##"autoload :Foo, "#@path""##);
         assert!(autoload_dynamic.imports.is_empty());
+    }
+
+    #[test]
+    fn json_risk_uses_receiver_and_method_ast_nodes() {
+        for src in [
+            r#"URI.parse("https://example.com/JSON")"#,
+            r#"Report.generate("JSON")"#,
+            "MyJSON.parse(raw)",
+            "Foo::JSON.parse(raw)",
+            "(Foo::JSON).parse(raw)",
+        ] {
+            let facts = scan(src);
+            assert!(!facts.risks.contains_key(&Risk::Json), "{src}");
+        }
+
+        for src in [
+            "payload.to_json",
+            "JSON.parse(raw)",
+            "::JSON.parse(raw)",
+            "JSON.generate(obj)",
+            "::JSON.generate(obj)",
+            "(JSON).parse(raw)",
+            "(::JSON).generate(obj)",
+        ] {
+            let facts = scan(src);
+            assert!(facts.risks.contains_key(&Risk::Json), "{src}");
+        }
     }
 }
