@@ -19,10 +19,11 @@ const OLD_RECORDER: &str = "an older rust-anything made this recording and may h
                             answer another way, so a difference here can come from the tool and \
                             not from the original";
 
-const ANSWER: [&str; 11] = [
+const ANSWER: [&str; 12] = [
     "ok",
     "error",
     "error_type",
+    "error_base",
     "panic",
     "sentinel",
     "results",
@@ -357,5 +358,14 @@ mod tests {
             );
         }
         assert!(shown(&answer(None), &json!({ "ok": 1 })).starts_with("no answer"));
+    }
+    #[test]
+    fn an_error_base_is_part_of_the_answer() {
+        let with = json!({ "error": "x", "error_base": "Exception" });
+        let without = json!({ "error": "x" });
+        assert_eq!(
+            shown(&answer(Some(&with)), &answer(Some(&without))),
+            "error_base \"Exception\""
+        );
     }
 }
