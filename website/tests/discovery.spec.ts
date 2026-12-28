@@ -91,7 +91,7 @@ test('sample, pricing and calculator actions omit inputs, queries and fragments'
   await expect(slider).toBeEnabled()
   await slider.press('Home')
   await slider.press('End')
-  await page.locator('#speed-budget a').click()
+  await page.locator('#speed-budget').getByRole('link', { name: /Compare free and Pro/ }).click()
   await expect.poll(() => events).toEqual(['sample', 'pricing', 'calculator-used', 'sample'].map(to => ({ page: '/pro', to })))
 })
 

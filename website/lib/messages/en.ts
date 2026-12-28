@@ -371,8 +371,8 @@ export const en = {
     ctaPro: 'Compare Pro plans',
     plans: {
       title: 'Start free. Add Pro when you need it.',
-      text: 'The open-source CLI is free under MIT. Pro adds migration skills and local security checks for {monthly}/month, {days90} for 90 days or {yearly}/year. Team is {seat} per seat per month by quote.',
-      link: 'Compare plans and see the current Polar offer →',
+      text: 'The open-source CLI is free under MIT. Pro tells you if Rust is worth it for your code: a realistic speedup range and the token cost, plus {skills} migration skills. It costs {launch} a month with code {code}, {days90} once for 90 days or {yearly} a year. Team is {seat} per seat per month by quote.',
+      link: 'Compare plans →',
     },
     domainSponsor: 'Domain sponsor',
     peopleSponsors: 'Individual sponsors',

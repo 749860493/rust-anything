@@ -1,6 +1,7 @@
 import useCopy from '../useCopy'
 import { useEffect, useState } from 'react'
 import { fill, withLocale } from '../../lib/locales'
+import { LAUNCH } from '../../lib/pro'
 
 export const BUDGET_TEXT = {
   title: 'Can one function hit your goal?',
@@ -13,6 +14,8 @@ export const BUDGET_TEXT = {
   whyNot:
     'The rest of the program already takes {rest} ms of every 100 ms. That uses the entire {total} ms budget or more. Profile a larger section first.',
   assumes: 'This assumes the remaining work stays fixed and the Rust call adds no overhead.',
+  reach: 'Can a port reach {target}×? Pro gives you a realistic range and the token cost.',
+  plans: 'See Pro, from {launch} a month',
   compare: 'Compare free and Pro estimates →',
   measure: 'Measure with the free CLI →',
   copy: 'Copy review note',
@@ -47,6 +50,7 @@ export default function SpeedBudget({ t = BUDGET_TEXT, locale = 'en' }: { t?: ty
     budget: String(Number(budget.toFixed(2))),
     rest: String(100 - share),
     total: String(Number((100 / goal).toFixed(2))),
+    launch: `$${LAUNCH.monthly}`,
   }
   const brief = [
     t.brief.title,
@@ -87,6 +91,12 @@ export default function SpeedBudget({ t = BUDGET_TEXT, locale = 'en' }: { t?: ty
           </p>
         </div>
         <p className="mt-3 text-sm leading-relaxed text-muted">{t.assumes}</p>
+        {possible && (
+          <div className="mt-5 border-t border-line pt-5">
+            <p className="leading-relaxed">{fill(t.reach, values)}</p>
+            <a href="#pricing" className="mt-3 inline-block rounded-md bg-fg px-4 py-3 text-sm font-semibold text-bg hover:underline">{fill(t.plans, values)}</a>
+          </div>
+        )}
         <a href={possible ? '#sample-answer' : guide} className={link + ' mt-5'}>{possible ? t.compare : t.measure}</a>
         <button disabled={!ready} type="button" onClick={copy} className="mt-3 self-start rounded-md border border-line px-3 py-2 text-sm font-semibold hover:bg-brand-soft" aria-live="polite">
           {copied ? t.copied : t.copy}

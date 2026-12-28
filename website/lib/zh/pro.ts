@@ -13,15 +13,17 @@ import type { Sample } from '../proSample'
 const button = { copied: '已复制', manual: '请选中后手动复制' }
 
 export const page: typeof PAGE_TEXT = {
-  title: '哪个函数值得移植到 Rust？',
-  intro: '先在本地免费做性能分析。Rust Anything Pro 会根据已有的移植记录，估算加速比和 token 成本。',
+  title: '你的代码值得用 Rust 吗？',
+  intro:
+    '先免费测量。Pro 会根据有记录的移植，在动手之前给出切合实际的加速范围和 token 成本。每月 {launch} 起。',
   sample: '查看示例',
   measure: '免费测量',
   card: {
-    title: 'Python 示例 · 62% 的时间花在一个函数上',
-    free: '免费 CLI 给出的上限',
-    pro: 'Pro 的估算',
-    text: '2× 的目标落在估算范围之内。先对这个函数做基准测试。',
+    title: '示例：一个 Python 任务，62% 的时间花在一个函数上',
+    free: '上限（免费）',
+    pro: '切合实际（Pro）',
+    cost: 'token 成本（Pro）',
+    text: '换成 TypeScript，同样的数字得到 0.51–1.41×，移植后甚至可能更慢。',
   },
   worth: {
     title: '得到了“值得进\u2060一\u2060步研究”的结论？',
@@ -73,6 +75,7 @@ export const pricing: PricingText = {
   christmas: '圣诞价',
   withCode: '优惠码',
   once: '一次性付款，支持国际银行卡、微信支付和支付宝',
+  orOnce: '或者一次性支付 {days90}，使用 90 天',
   free: {
     name: '免费版',
     license: 'MIT 许可证',
@@ -80,19 +83,23 @@ export const pricing: PricingText = {
     benefits: ['录制原程序的行为', '在本地比较输出并运行门禁', '本地 MCP 服务器和工作流技能', '不需要注册账号'],
   },
   pro: {
-    action: '前往 Polar 付款',
+    action: {
+      monthly: '开通 Pro，每月 {launch}',
+      days90: '购买 90 天，{days90}',
+      yearly: '购买一年，{yearly}',
+    },
     newTab: '（在新标签页中打开）',
     benefits: [
-      '托管 MCP 服务器的许可证，限一位开发者使用',
-      '值得用 Rust 吗？给出结论、加速范围和 token 成本',
-      '{checks} 项安全检查，附修复建议',
+      '移植 Python、JavaScript 或 TypeScript 之前，先知道加速范围和 token 成本',
       '全部 {skills} 个迁移技能',
+      '{checks} 项安全检查，附修复建议',
       '不限次数查询 crate 和移植配方',
       '支持 Claude Code、Codex、Cursor 和 VS Code',
+      '许可证限一位开发者使用',
     ],
     terms: {
       monthly:
-        '优惠码限前 100 人使用，在 Polar 上自动生效。只要订阅不中断，就一直是每月 {launch}，12 个月共 {launchYear}（不含税）。请在付款页面确认。想用微信支付或支付宝，请选择 90 天。',
+        '付款在 Polar 上完成，优惠码自动生效，限前 100 人使用。只要订阅不中断，就一直是每月 {launch}（不含税），随时可以取消。想用微信支付或支付宝，请选择 90 天。',
       days90:
         '一次性支付 {days90}，可使用 Pro 90 天，相当于每月 {days90Month}（不含税），不会自动续费，也不用取消。使用微信支付或支付宝时，请在 Polar 上把账单地址（Billing address）设为中国内地、香港或澳门。',
       yearly:
@@ -135,7 +142,7 @@ export const pricing: PricingText = {
     how: {
       title: '用支付宝或微信支付购买',
       steps: [
-        '选择 90 天，点击“前往 Polar 付款”。付款页面是英文的。',
+        '选择 90 天，点击上方的橙色按钮。付款页面是英文的。',
         '填写邮箱（Email），把账单地址（Billing address）的国家/地区选为 China（香港、澳门用户选择所在地区）。',
         '选择 Alipay（支付宝）或 WeChat Pay（微信支付），点击 Pay now，按提示完成付款。',
         '复制付款后显示的许可证密钥，然后按照[设置步骤](/pro/setup)连接你的智能体。',
@@ -155,6 +162,8 @@ export const budget: typeof BUDGET_TEXT = {
   whyNot:
     '假设一次运行耗时 100 ms，程序的其余部分已经占去 {rest} ms，达到或超过了总共 {total} ms 的预算。请先对更大范围的代码做性能分析。',
   assumes: '这里假设其余部分的耗时不变，并且调用 Rust 没有额外开销。',
+  reach: '移植真的能达到 {target}× 吗？Pro 会给出切合实际的加速范围和 token 成本。',
+  plans: '了解 Pro，每月 {launch} 起',
   compare: '对比免费版和 Pro 的估算 →',
   measure: '用免费 CLI 测量 →',
   copy: '复制评审记录',
@@ -181,7 +190,7 @@ export const sampleText: typeof SAMPLE_TEXT = {
 }
 
 export const sample: Sample = {
-  date: '2026 年 12 月 20 日',
+  date: '2026 年 12 月 28 日',
   input: '一个耗时 8.4 秒的 Python 任务，其中一个函数占运行时间的 62%，另一个占 18%。目标是让整次运行的速度达到原来的 1.3 倍。',
   note: '测量数据是虚构的，Pro 一列是线上服务针对这些数据给出的回答。',
   rows: [
@@ -189,11 +198,12 @@ export const sample: Sample = {
     ['整次运行，移植第一个函数', '最多 2.63x', '1.35x 到 2.28x'],
     ['整次运行，两个都移植', '最多 5.00x', '1.51x 到 3.63x'],
     ['智能体 token，第一个函数', '0.3M 到 3.9M，所有语言', '0.37M 到 4.6M，同等大小的 Python 文件'],
+    ['token 成本，第一个函数', '不提供', '按 API 标价为 $0.06 到 $0.54'],
     ['有记录的移植中，一致且更快的', '32 次中有 21 次，所有语言', 'Python：12 次中有 10 次'],
     ['什么时候停止', '由你决定', '用到 4.6M token，或者第二轮之后仍有超过 20% 的用例不一致'],
   ],
   limit:
-    'Pro 没有给出第二个函数的 token 成本，因为它所在的文件比有记录的任何文件都小。换成 TypeScript 时，同样的数字得到的回答是“not enough evidence yet”（证据不足）。',
+    'Pro 没有给出第二个函数的 token 成本，因为它所在的文件比有记录的任何文件都小。换成 TypeScript 时，同样的数字对第一个函数给出的是 0.51x 到 1.41x，移植后甚至可能更慢，所以 Pro 建议先移植一个函数，测量之后再决定。',
 }
 
 export const lookup: typeof LOOKUP_TEXT = {

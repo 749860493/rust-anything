@@ -18,6 +18,7 @@ test('speed budget distinguishes a possible target from the theoretical limit', 
   await expect(calculator.getByRole('link')).toHaveAttribute('href', '/docs/concepts/worth-it')
   await share.press('ArrowRight')
   await expect(result).toContainText('51.00×')
-  await calculator.getByRole('link').click()
+  await expect(calculator.getByRole('link', { name: /See Pro/ })).toHaveAttribute('href', '#pricing')
+  await calculator.getByRole('link', { name: /Compare free and Pro/ }).click()
   await expect(page.locator('#sample-answer')).toBeInViewport()
 })

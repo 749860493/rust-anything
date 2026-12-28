@@ -75,7 +75,7 @@ for (const width of [320, 390, 768, 1024, 1360]) {
     await page.goto('/pro')
     const pricing = page.getByRole('region', { name: 'Rust Anything Pro pricing' })
     const intro = page.getByRole('heading', { level: 1 })
-    await expect(intro).toHaveText('Which function is worth porting to Rust?')
+    await expect(intro).toHaveText('Is Rust worth it for your code?')
     await expect(intro).toBeInViewport()
     expect(await intro.evaluate(el => el.getBoundingClientRect().bottom <=
       document.getElementById('pricing-title')!.getBoundingClientRect().top)).toBe(true)
@@ -85,7 +85,7 @@ for (const width of [320, 390, 768, 1024, 1360]) {
     const team = pricing.getByRole('region', { name: 'Team' })
     await expect(team.getByText(`$${TEAM_SEAT.monthly}`, { exact: true })).toBeVisible()
     await expect(team.getByRole('link', { name: 'Email for a quote' })).toHaveAttribute('href', /^mailto:hello@rustanything.ai/)
-    const checkout = pricing.getByRole('link', { name: /Continue to Polar/ })
+    const checkout = pricing.getByRole('link', { name: /^Get / })
     await expect(checkout).toHaveAttribute('href', CHECKOUT_URL.monthly)
     await expect(pricing.getByText('$0', { exact: true })).toBeInViewport()
     expect(await pricing.evaluate((el) => ['security', 'lookup', 'case-study', 'skills'].every((id) =>
@@ -95,6 +95,8 @@ for (const width of [320, 390, 768, 1024, 1360]) {
       await expect(pricing.getByRole('link', { name: 'Contact sales' })).toBeInViewport()
       await expect(checkout).toBeInViewport()
     }
+    const single = pricing.getByRole('link', { name: /once for 90 days/ })
+    await expect(single).toHaveAttribute('href', CHECKOUT_URL.days90)
     const coupon = page.getByText(LAUNCH.code, { exact: true })
     await expect(coupon).toBeVisible()
     await expect(checkout).toHaveAccessibleDescription(/automatically for the first 100/)
@@ -103,6 +105,7 @@ for (const width of [320, 390, 768, 1024, 1360]) {
     const days90 = page.getByRole('radio', { name: '90 days' })
     await expect(days90).toBeChecked()
     await expect(coupon).toBeHidden()
+    await expect(single).toBeHidden()
     await expect(pricing.getByText(`$${PRO.days90}`, { exact: true })).toBeVisible()
     await expect(page.getByText(`$${PRO.monthly}`, { exact: true })).toBeHidden()
     await expect(checkout).toHaveAttribute('href', CHECKOUT_URL.days90)
@@ -154,7 +157,7 @@ for (const [timezoneId, picked, url] of [
     try {
       await page.goto('/pro')
       await expect(page.getByRole('radio', { name: picked })).toBeChecked()
-      await expect(page.getByRole('link', { name: /Continue to Polar/ })).toHaveAttribute('href', url)
+      await expect(page.getByRole('link', { name: /^Get / })).toHaveAttribute('href', url)
       await expect(page.locator('#pricing')).toContainText('Alipay')
     } finally {
       await page.close()
@@ -174,7 +177,7 @@ for (const width of [320, 1360]) {
     await expect(pricing.getByText(`$${PRO.days90}`, { exact: true })).toBeVisible()
     await expect(pricing).toContainText('支付宝')
     await expect(pricing).toContainText('微信支付')
-    await expect(pricing.locator(`a[href="${CHECKOUT_URL.days90}"]`)).toBeVisible()
+    await expect(pricing.getByRole('link', { name: /^购买 90 天/ })).toHaveAttribute('href', CHECKOUT_URL.days90)
     await page.getByRole('radio', { name: '90 天' }).press('ArrowLeft')
     await expect(pricing.locator(`a[href="${CHECKOUT_URL.monthly}"]`)).toBeVisible()
     await page.locator('main a[href="/zh/pro/setup"]').first().click()
@@ -313,7 +316,7 @@ test('plans, setup and replay evidence are usable without client JavaScript', as
     await expect(page.locator('#lookup pre').first()).toContainText('crate_lookup')
     await page.getByText('See each result and rerun').click()
     await expect(page.getByRole('table', { name: 'HTTP status decisions' })).toBeVisible()
-    const checkout = page.getByRole('link', { name: /Continue to Polar/ })
+    const checkout = page.getByRole('link', { name: /^Get / })
     await expect(checkout).toHaveAttribute('href', CHECKOUT_URL.monthly)
     await page.getByText('90 days', { exact: true }).click()
     await expect(checkout).toHaveAttribute('href', CHECKOUT_URL.days90)

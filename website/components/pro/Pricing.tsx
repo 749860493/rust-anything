@@ -31,6 +31,7 @@ export const PRICING_TEXT = {
   christmas: 'Christmas price',
   withCode: 'With code',
   once: 'One payment by card, WeChat Pay or Alipay',
+  orOnce: 'Or {days90} once for 90 days',
   free: {
     name: 'Free',
     license: 'MIT license',
@@ -43,19 +44,23 @@ export const PRICING_TEXT = {
     ],
   },
   pro: {
-    action: 'Continue to Polar',
+    action: {
+      monthly: 'Get Pro for {launch} a month',
+      days90: 'Get 90 days for {days90}',
+      yearly: 'Get a year for {yearly}',
+    } as Record<Period, string>,
     newTab: '(opens in a new tab)',
     benefits: [
-      'One developer license for hosted MCP',
-      'Is Rust worth it? Verdicts with speedup range and token cost',
-      '{checks} security checks with suggested fixes',
+      'Speedup range and token cost before you port Python, JavaScript or TypeScript',
       'All {skills} migration skills',
+      '{checks} security checks with suggested fixes',
       'Unlimited crate lookups and porting recipes',
-      'Claude Code, Codex, Cursor and VS Code',
+      'Works in Claude Code, Codex, Cursor and VS Code',
+      'License for one developer',
     ],
     terms: {
       monthly:
-        'Polar applies the code automatically for the first 100 people who use it. Keep {launch}/month while subscribed. That’s {launchYear} over 12 months before tax. Confirm at checkout. To pay with WeChat Pay or Alipay, choose 90 days.',
+        'You pay on Polar, which applies the code automatically for the first 100 people who use it. Keep {launch} a month before tax while subscribed. Cancel any time. To pay with WeChat Pay or Alipay, choose 90 days.',
       days90:
         'Pay {days90} once and use Pro for 90 days. That’s {days90Month} a month before tax, and there is nothing to cancel. For WeChat Pay or Alipay, set your billing address on Polar to China, Hong Kong or Macao.',
       yearly:
@@ -180,6 +185,12 @@ export default function Pricing({
               <p className={`mt-1 ${SHOWN.monthly}`}>
                 {t.withCode} <strong className="text-fg">{LAUNCH.code}</strong>
               </p>
+              <p className={`mt-1 ${SHOWN.monthly}`}>
+                <a href={CHECKOUT_URL.days90} target="_blank" rel="noopener noreferrer" className={link}>
+                  {fill(t.orOnce, values)}
+                  <span className="sr-only"> {t.pro.newTab}</span>
+                </a>
+              </p>
               <p className={SHOWN.days90}>
                 <span className={amount}>${PRO.days90}</span>
                 <span className={per}>{t.per.days90}</span>
@@ -199,7 +210,7 @@ export default function Pricing({
                 aria-describedby="checkout-terms"
                 className={`mt-auto rounded-md border border-transparent bg-rust px-3 py-3 text-center text-sm font-semibold text-white hover:underline dark:text-[#160a04] ${SHOWN[period]}`}
               >
-                {t.pro.action} <span aria-hidden="true">↗</span>
+                {fill(t.pro.action[period], values)} <span aria-hidden="true">↗</span>
                 <span className="sr-only"> {t.pro.newTab}</span>
               </a>
             ))}

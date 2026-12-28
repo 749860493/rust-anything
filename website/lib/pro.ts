@@ -37,7 +37,7 @@ export function softwareOffers() {
     {
       '@type': 'Product', '@id': url + '#plan-pro', name: pro.name, url,
       image: 'https://rustanything.ai/og/index.png', brand: { '@type': 'Brand', name: 'Rust Anything' },
-      description: 'Migration skills and local security checks for the free CLI. ' + pro.terms,
+      description: 'A realistic speedup range and the token cost of a Rust port before you start, plus migration skills and security checks. ' + pro.terms,
       offers: (['monthly', 'days90', 'yearly'] as const).map((period) => ({
         '@type': 'Offer', name: pro.name + ' ' + (period === 'days90' ? '90 days' : period),
         price: pro[period].price, priceCurrency: currency,

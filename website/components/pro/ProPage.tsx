@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import { securityChecks } from '../../lib/proSecurity'
 import { proSkills } from '../../lib/proSkills'
-import { PORTAL_URL } from '../../lib/pro'
+import { LAUNCH, PORTAL_URL } from '../../lib/pro'
 import { fill, withLocale } from '../../lib/locales'
 import Footer from '../site/Footer'
 import Rich from '../Rich'
@@ -11,15 +11,17 @@ const links = '[&_a]:text-fg [&_a]:underline [&_a]:underline-offset-4 [&_a:hover
 const h2 = 'max-w-md font-display text-3xl leading-tight font-semibold tracking-tight text-balance sm:text-4xl'
 
 export const PAGE_TEXT = {
-  title: 'Which function is worth porting to Rust?',
-  intro: 'Profile locally for free. Rust Anything Pro uses recorded ports to estimate speedups and token costs.',
+  title: 'Is Rust worth it for your code?',
+  intro:
+    'Measure it for free. Pro adds a realistic speedup range and the token cost from recorded ports, before you start. From {launch} a month.',
   sample: 'View sample',
   measure: 'Measure for free',
   card: {
-    title: 'Python sample · 62% in one function',
-    free: 'Free CLI ceiling',
-    pro: 'Pro estimate',
-    text: 'A 2× goal falls inside the estimate. Benchmark this function first.',
+    title: 'Example: Python job, 62% in one function',
+    free: 'At most (free)',
+    pro: 'Realistic (Pro)',
+    cost: 'Token cost (Pro)',
+    text: 'In TypeScript the same numbers give 0.51–1.41×. That port could even end up slower.',
   },
   worth: {
     title: 'Got a “worth a closer look” verdict?',
@@ -110,7 +112,7 @@ export default function ProPage({
               <h1 className="font-display text-[clamp(1.875rem,3.4vw,3rem)] leading-[1.08] font-semibold tracking-tight text-balance">
                 {t.title}
               </h1>
-              <p className="mt-3 max-w-xl leading-relaxed text-muted">{t.intro}</p>
+              <p className="mt-3 max-w-xl leading-relaxed text-muted">{fill(t.intro, { launch: `$${LAUNCH.monthly}` })}</p>
               <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-3 text-sm font-semibold">
                 <a href="#sample-answer" className="rounded-md bg-fg px-4 py-3 text-bg hover:underline">{t.sample}</a>
                 <a href={L('/docs/concepts/worth-it')} className={link}>{t.measure}</a>
@@ -118,9 +120,10 @@ export default function ProPage({
             </div>
             <div className="rounded-xl border border-line bg-card p-4 sm:p-5">
               <p className="text-sm font-semibold">{t.card.title}</p>
-              <dl className="my-3 flex gap-6 border-y border-line py-3 text-sm text-muted">
+              <dl className="my-3 flex flex-wrap gap-x-6 gap-y-3 border-y border-line py-3 text-sm text-muted">
                 <div><dt>{t.card.free}</dt><dd className="font-display text-xl font-semibold text-fg sm:text-2xl">2.63×</dd></div>
                 <div><dt>{t.card.pro}</dt><dd className="font-display text-xl font-semibold text-rust sm:text-2xl">1.35–2.28×</dd></div>
+                <div className="max-[359px]:hidden"><dt>{t.card.cost}</dt><dd className="font-display text-xl font-semibold text-rust sm:text-2xl">$0.06–0.54</dd></div>
               </dl>
               <p className="text-sm leading-snug text-muted">{t.card.text}</p>
             </div>

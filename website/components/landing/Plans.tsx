@@ -1,5 +1,6 @@
 import { fill, messages, withLocale } from '../../lib/i18n'
-import { PRO, TEAM_SEAT } from '../../lib/pro'
+import { LAUNCH, PRO, TEAM_SEAT } from '../../lib/pro'
+import { proSkills } from '../../lib/proSkills'
 
 export default function Plans({ locale = 'en' }: { locale?: string }) {
   const t = messages(locale).home.plans
@@ -11,7 +12,9 @@ export default function Plans({ locale = 'en' }: { locale?: string }) {
         </h2>
         <p className="mt-3 leading-relaxed">
           {fill(t.text, {
-            monthly: `$${PRO.monthly}`,
+            skills: String(proSkills.length),
+            launch: `$${LAUNCH.monthly}`,
+            code: LAUNCH.code,
             days90: `$${PRO.days90}`,
             yearly: `$${PRO.yearly}`,
             seat: `$${TEAM_SEAT.monthly}`,
