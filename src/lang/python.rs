@@ -207,6 +207,11 @@ fn read_package(root: &Path, dir: &str) -> Package {
     if let Ok(text) = std::fs::read_to_string(root.join(join("setup.py"))) {
         deps.extend(setup_py_requirements(&text));
     }
+    for file in ["environment.yml", "environment.yaml"] {
+        if let Ok(text) = std::fs::read_to_string(root.join(join(file))) {
+            deps.extend(conda_packages(&text));
+        }
+    }
     if let Ok(text) = std::fs::read_to_string(root.join(join("Pipfile"))) {
         deps.extend(pipfile_packages(&text));
     }
@@ -243,6 +248,27 @@ fn read_package(root: &Path, dir: &str) -> Package {
         dev_deps: Vec::new(),
         namespaces: Vec::new(),
     }
+}
+
+/// The `dependencies` of a conda `environment.yml`, and those pip installs under them.
+fn conda_packages(text: &str) -> Vec<String> {
+    let lines = super::without_bom(text)
+        .lines()
+        .map(|line| line.split(" #").next().unwrap_or(line))
+        .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'));
+
+    lines
+        .skip_while(|line| line.trim_end() != "dependencies:")
+        .skip(1)
+        .take_while(|line| line.starts_with([' ', '-']))
+        .filter_map(|line| line.trim_start().strip_prefix("- "))
+        .map(|item| item.trim().trim_matches(['"', '\'']))
+        .filter(|item| !item.ends_with(':'))
+        // `conda-forge::numpy=1.26`
+        .map(|item| item.rsplit("::").next().unwrap_or(item))
+        .filter_map(requirement_name)
+        .filter(|name| !matches!(name.as_str(), "python" | "pip" | "setuptools" | "wheel"))
+        .collect()
 }
 
 /// `[packages]` of a Pipfile; `[dev-packages]` are tools.
@@ -7923,6 +7949,20 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
         );
         assert_eq!(requirement_name("git+https://example.com/repo.git"), None);
         assert_eq!(requirement_name("./local.whl"), None);
+    }
+
+    #[test]
+    fn conda_environments_list_packages() {
+        let environment = "name: shop\nchannels:\n  - defaults\ndependencies:\n  - python=3.11\n  - numpy=1.26.4=py311h\n  - conda-forge::Polars>=1 # fast\n  # - old\n  - \"pandas\"\n  - pip\n  - pip:\n    - -r more.txt\n    - flask_cors==4\nprefix: /opt/shop\n";
+        assert_eq!(
+            conda_packages(environment),
+            ["numpy", "polars", "pandas", "flask-cors"]
+        );
+        assert_eq!(
+            conda_packages("dependencies:\n- scipy\nvariables:\n- A: b\n"),
+            ["scipy"]
+        );
+        assert!(conda_packages("name: x\nchannels:\n  - defaults\n").is_empty());
     }
 
     #[test]
