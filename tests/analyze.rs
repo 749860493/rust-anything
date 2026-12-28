@@ -1122,8 +1122,9 @@ fn a_function_import_does_not_name_a_composer_package() {
         user.external_deps
     );
     assert!(
-        user.external_deps.contains(&"Stripe".to_string()),
-        "a vendor namespace the table cannot place stays external: {:?}",
+        user.external_deps
+            .contains(&"stripe/stripe-php".to_string()),
+        "a vendor namespace stays external, as the package that is declared: {:?}",
         user.external_deps
     );
     assert!(
