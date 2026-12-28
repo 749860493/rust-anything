@@ -8349,7 +8349,7 @@ fn unsafe_blocks(files: &[PathBuf]) -> (Vec<String>, usize) {
     (unexplained, explained)
 }
 
-fn last_lines(text: &str, n: usize) -> String {
+pub(crate) fn last_lines(text: &str, n: usize) -> String {
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     lines[lines.len().saturating_sub(n)..].join("\n")
 }

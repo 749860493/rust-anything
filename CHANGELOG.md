@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `app lift` takes crates that inherit from the workspace in `rust/Cargo.toml` or embed data files from outside `rust/`: the copy it builds and checks lacked both. A process that starts the app itself (`std::env::current_exe()`) or another binary the lift ships is listed and no longer blocks the lift (#2929 by @iorl566).
 - `app capture --save-cases` skips a request or response that holds a private key block (`-----BEGIN ... PRIVATE KEY-----`, also inside JSON or a form) or a known access key format, even when no field name gives it away. Such a key used to be saved in the local case files as plain text. Reported by @rjaysolamo.
 - `rust-anything.json` takes `proved_dependencies`: a path dependency that cannot be bridged itself, the test of the port that proves it, and the `source_id` of the source it was proved on. `gate` then leaves that crate out of `size` and does not count recorded values in it; a program it starts, a library it loads or a read of the recording still fails (#2896 by @leninworld, asked for in #2867 by @tcuber11).
 - `gate` reads a path dependency inside the port's `tests/` folder like the port. It counted as test code before, so a library it loaded was only a note. `dlsym` now counts as loading a library.

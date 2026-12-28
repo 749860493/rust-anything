@@ -4,7 +4,7 @@
 //! The lift is made on a copy of `rust/` and only copied back when every check passes, so a lift
 //! that fails leaves the repository as it was.
 
-use crate::walk::Canonical;
+use crate::walk::{Canonical, Entries};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -317,36 +317,59 @@ fn path_dependencies(roots: &[PathBuf], rust_dir: &Path) -> Vec<PathBuf> {
     found
 }
 
+fn manifest(dir: &Path) -> Option<DocumentMut> {
+    let text = std::fs::read_to_string(dir.join("Cargo.toml")).ok()?;
+    crate::lang::without_bom(&text).parse().ok()
+}
+
+/// Whether anything in a manifest is `workspace = true`.
+fn inherits(item: &TomlItem) -> bool {
+    item.as_table_like().is_some_and(|table| {
+        table
+            .iter()
+            .any(|(key, item)| key == "workspace" && item.as_bool() == Some(true) || inherits(item))
+    })
+}
+
 /// Crates under `rust/` may inherit `version.workspace`, workspace dependencies such as
 /// `serde_json.workspace = true`, and `[lints] workspace = true` from the workspace root at
-/// `rust/Cargo.toml`. The stage is built outside the repository, so copy that root beside the
-/// crates the lift staged, with its members narrowed to them: without it Cargo reports that the
-/// staged crates have no workspace root, and the stage build, gate and process probe all fail.
-fn stage_workspace_root(rust_dir: &Path, stage_rust: &Path, members: &[PathBuf]) -> Result<()> {
-    if members.is_empty() {
-        return Ok(());
+/// `rust/Cargo.toml`. The stage is built outside the repository, so for them that root is copied
+/// beside the staged `crates`, with its members narrowed to those without a workspace of their
+/// own. Returns whether it was: crates that inherit nothing build without one.
+fn stage_workspace_root(
+    rust_dir: &Path,
+    stage_rust: &Path,
+    crates: &BTreeSet<PathBuf>,
+) -> Result<bool> {
+    let mut own_roots: Vec<&Path> = Vec::new();
+    let mut members = toml_edit::Array::new();
+    let mut needed = false;
+    for dir in crates {
+        let Some(doc) = manifest(dir) else {
+            continue;
+        };
+        if doc.contains_key("workspace") {
+            own_roots.push(dir);
+        } else if !own_roots.iter().any(|root| dir.starts_with(root)) {
+            needed |= inherits(doc.as_item());
+            let member = dir.strip_prefix(rust_dir).unwrap_or(dir);
+            members.push(member.to_string_lossy().replace('\\', "/"));
+        }
     }
-    let source = rust_dir.join("Cargo.toml");
-    let Ok(text) = std::fs::read_to_string(&source) else {
-        return Ok(());
+    let Some(mut root) = manifest(rust_dir).filter(|_| needed) else {
+        return Ok(false);
     };
-    let mut doc: DocumentMut = crate::lang::without_bom(&text)
-        .parse()
-        .with_context(|| format!("parsing {}", source.display()))?;
-    let Some(workspace) = doc.get_mut("workspace").and_then(TomlItem::as_table_mut) else {
-        return Ok(());
+    let Some(workspace) = root
+        .get_mut("workspace")
+        .and_then(TomlItem::as_table_like_mut)
+    else {
+        return Ok(false);
     };
-    let mut array = toml_edit::Array::new();
-    for member in members {
-        array.push(member.to_string_lossy().replace('\\', "/"));
-    }
-    workspace.insert(
-        "members",
-        toml_edit::Item::Value(toml_edit::Value::Array(array)),
-    );
+    workspace.insert("members", value(members));
     workspace.remove("default-members");
+    root.retain(|key, _| ["workspace", "profile", "patch", "replace"].contains(&key));
     let staged = stage_rust.join("Cargo.toml");
-    std::fs::write(&staged, doc.to_string())
+    std::fs::write(&staged, root.to_string())
         .with_context(|| format!("writing {}", staged.display()))?;
     // Keep the versions the repository locked: without the lock a fresh stage resolves newer
     // dependencies (and their new deprecation warnings, which the `-D warnings` gate fails on).
@@ -355,104 +378,74 @@ fn stage_workspace_root(rust_dir: &Path, stage_rust: &Path, members: &[PathBuf])
         std::fs::copy(&lock, stage_rust.join("Cargo.lock"))
             .with_context(|| format!("copying {}", lock.display()))?;
     }
-    Ok(())
+    Ok(true)
 }
 
-/// A path without the Windows `\\?\` verbatim prefix, so canonical and command-line paths compare.
-fn plain_path(path: &Path) -> PathBuf {
-    let text = path.to_string_lossy();
-    PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text).to_string())
-}
-
-/// Build-time inputs that live outside `rust/`: staged crates embed `protocol/`, `skill/` and read
-/// `package.json` from the repository root with `include_str!`/`include_bytes!` or a build script.
-/// The stage is built outside the repository, so copy those inputs to the same place under the
-/// stage; otherwise those includes fail to resolve in the staged build.
+/// The stage is built outside the repository, so the data files around `rust/` that its `crates`
+/// read while they build are copied to the same place in it: what `include_str!` and
+/// `include_bytes!` name, and what a build script names at the top of the repository (`skill`,
+/// `package.json`). As in `gate`, a file without an extension or in a language the original may be
+/// written in is not data, so the stage never holds the original. Returns the copies.
 fn stage_repo_inputs(
     repo: &Path,
     rust_dir: &Path,
-    stage_rust: &Path,
-    staged: &[PathBuf],
-) -> Result<()> {
-    // `staged` are the repository source folders of the staged crates: their `include_str!`
-    // paths and build scripts resolve against the repository, and the files they name are copied
-    // to the same place under the stage root.
-    let stage_root = stage_rust.parent().context("stage has no parent")?;
-    let include = Regex::new(r#"include(?:_str|_bytes)?!\s*\(\s*"([^"]+)""#).expect("valid regex");
+    stage: &Path,
+    crates: &BTreeSet<PathBuf>,
+) -> Result<Vec<PathBuf>> {
+    let include = Regex::new(r#"include_(?:str|bytes)!\s*\(\s*"([^"]+)""#).expect("valid regex");
     let literal = Regex::new(r#""([^"\n]+)""#).expect("valid regex");
-    let mut wanted: BTreeSet<PathBuf> = BTreeSet::new();
-    // Canonical paths on Windows may carry the `\\?\` verbatim prefix while a root taken from the
-    // command line does not (or the other way around); compare them as plain text.
-    let rust_plain = plain_path(rust_dir);
-    let repo_plain = plain_path(repo);
-    for dir in staged {
-        let mut inputs: Vec<PathBuf> = files_under(&dir.join("src"));
+    let mut named: BTreeSet<PathBuf> = BTreeSet::new();
+    for dir in crates {
         let build = dir.join("build.rs");
-        if build.is_file() {
-            inputs.push(build);
+        let mut sources = files_under(&dir.join("src"));
+        sources.retain(|file| file.extension().is_some_and(|e| e == "rs"));
+        sources.push(build.clone());
+        for file in sources {
+            let text = std::fs::read_to_string(&file).unwrap_or_default();
+            let folder = file.parent().unwrap_or(dir);
+            named.extend(include.captures_iter(&text).map(|c| folder.join(&c[1])));
+            if file == build {
+                named.extend(
+                    literal
+                        .captures_iter(&text)
+                        .filter(|c| !c[1].starts_with('.') && !c[1].contains(['/', '\\']))
+                        .map(|c| repo.join(&c[1])),
+                );
+            }
         }
-        for file in inputs {
-            if file.extension().is_none_or(|e| e != "rs") {
+    }
+    let is_data = |file: &Path| {
+        file.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+            !crate::lang::Lang::ALL
+                .iter()
+                .any(|lang| lang.extensions().contains(&e))
+        })
+    };
+    let mut copies = Vec::new();
+    for input in named {
+        let Ok(input) = input.canonical() else {
+            continue;
+        };
+        let name = input.file_name().unwrap_or_default().to_string_lossy();
+        if !input.starts_with(repo)
+            || input.starts_with(rust_dir)
+            || rust_dir.starts_with(&input)
+            || crate::walk::never_holds_source(&name)
+        {
+            continue;
+        }
+        for entry in crate::walk::builder(&input).entries().flatten() {
+            let file = entry.path();
+            if !entry.file_type().is_some_and(|t| t.is_file()) || !is_data(file) {
                 continue;
             }
-            let text = std::fs::read_to_string(&file).unwrap_or_default();
-            for capture in include.captures_iter(&text) {
-                let path = capture[1].replace('\\', "/");
-                if !path.contains("..") {
-                    continue;
-                }
-                let Some(parent) = file.parent() else {
-                    continue;
-                };
-                let Ok(target) = parent.join(&path).canonical() else {
-                    continue;
-                };
-                let target = plain_path(&target);
-                if target.starts_with(&rust_plain) {
-                    continue;
-                }
-                if let Ok(rel) = target.strip_prefix(&repo_plain) {
-                    wanted.insert(rel.to_path_buf());
-                }
-            }
-            if file.file_name().is_some_and(|name| name == "build.rs") {
-                // A build script names the repository files and folders it reads as literals;
-                // copy the ones that exist at the repository root.
-                for capture in literal.captures_iter(&text) {
-                    let name = capture[1].trim();
-                    if name.is_empty()
-                        || name == ".."
-                        || name == "."
-                        || name.starts_with('.')
-                        || name.contains('/')
-                        || name.contains('\\')
-                        || name.contains(' ')
-                        || name.contains(':')
-                        || name.contains('*')
-                    {
-                        continue;
-                    }
-                    let candidate = repo.join(name);
-                    if candidate.is_file() || candidate.is_dir() {
-                        wanted.insert(PathBuf::from(name));
-                    }
-                }
-            }
+            let copy = stage.join(file.strip_prefix(repo).unwrap_or(file));
+            std::fs::create_dir_all(copy.parent().unwrap_or(stage))?;
+            std::fs::copy(file, &copy).with_context(|| format!("copying {}", file.display()))?;
+            copies.push(copy);
         }
     }
-    for rel in wanted {
-        let from = repo.join(&rel);
-        let to = stage_root.join(&rel);
-        if from.is_dir() {
-            copy_tree(&from, &to)?;
-        } else if from.is_file() {
-            if let Some(parent) = to.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            std::fs::copy(&from, &to)?;
-        }
-    }
-    Ok(())
+    Ok(copies)
 }
 
 /// `lib.rs` of a stripped unit: `port` and the generated modules it uses, in the order rustfmt
@@ -1491,6 +1484,16 @@ impl<'a> EscapeScan<'a> {
         }
     }
 
+    /// Whether a program is the original's interpreter or the original itself.
+    fn is_original(&self, program: &str) -> bool {
+        Path::new(program).file_stem().is_some_and(|stem| {
+            let base = stem.to_string_lossy().to_lowercase();
+            INTERPRETERS.contains(&base.as_str())
+                || base.starts_with("python")
+                || self.entry_stems.contains(&base)
+        })
+    }
+
     /// Scan the app and the staged libraries it selects. Only the app's Cargo
     /// artifacts describe the features to reproduce in the library probes.
     fn scan(
@@ -1511,29 +1514,20 @@ impl<'a> EscapeScan<'a> {
         // Binary names the lifted app and its staged crates ship, so a start of one of them
         // (`dest/bridge.exe`, a sibling `bb-cli.exe`) is a product entry point, not the original.
         let mut products: BTreeSet<String> = BTreeSet::new();
+        let name =
+            |table: &dyn toml_edit::TableLike| Some(table.get("name")?.as_str()?.to_string());
         for dir in std::iter::once(app.0).chain(libraries.iter().map(|(dir, _)| *dir)) {
-            let Ok(manifest) = std::fs::read_to_string(dir.join("Cargo.toml")) else {
+            let Some(doc) = manifest(dir) else {
                 continue;
             };
-            let Ok(doc) = crate::lang::without_bom(&manifest).parse::<DocumentMut>() else {
-                continue;
-            };
-            if let Some(name) = doc
-                .get("package")
-                .and_then(TomlItem::as_table_like)
-                .and_then(|package| package.get("name"))
-                .and_then(TomlItem::as_str)
-            {
-                products.insert(name.to_string());
+            if dir.join("src/main.rs").is_file() {
+                let package = doc.get("package").and_then(TomlItem::as_table_like);
+                products.extend(package.and_then(name));
             }
-            if let Some(bins) = doc.get("bin").and_then(TomlItem::as_array_of_tables) {
-                for bin in bins {
-                    if let Some(name) = bin.get("name").and_then(TomlItem::as_str) {
-                        products.insert(name.to_string());
-                    }
-                }
-            }
+            let bins = doc.get("bin").and_then(TomlItem::as_array_of_tables);
+            products.extend(bins.into_iter().flatten().filter_map(|bin| name(bin)));
         }
+        products.retain(|name| !self.is_original(name));
         let dependencies = libraries
             .iter()
             .map(|(dir, target)| (*dir, target.as_path()));
@@ -1622,23 +1616,14 @@ impl<'a> EscapeScan<'a> {
             }
             for (file, line, program) in spawns {
                 let at = format!("{crate_name}/{}:{line}", file.display());
-                let original = match &program {
-                    exec::Program::Literal(p) => Path::new(p).file_stem().is_some_and(|stem| {
-                        let base = stem.to_string_lossy().to_lowercase();
-                        INTERPRETERS.contains(&base.as_str())
-                            || base.starts_with("python")
-                            || self.entry_stems.contains(&base)
-                    }),
-                    _ => false,
-                };
                 match program {
-                    exec::Program::Literal(p) if !original => warnings.push(format!(
+                    exec::Program::Literal(p) if !self.is_original(&p) => warnings.push(format!(
                         "{at}: starts the process `{p}`: the lifted binary needs it installed (the original hidden replay below ran it)"
                     )),
                     exec::Program::Literal(p) => failures.push(format!(
                         "{at}: starts `{p}`, the original's interpreter or program: a front door that shells out to the original is not Rust"
                     )),
-                    exec::Program::SelfExe => warnings.push(format!(
+                    exec::Program::SelfExe(_) => warnings.push(format!(
                         "{at}: starts itself from `current_exe`: a single executable answers its own roles"
                     )),
                     exec::Program::Product => warnings.push(format!(
@@ -2276,38 +2261,13 @@ fn lift_app_dir(opts: &LiftOptions) -> Result<LiftOutcome> {
         staged_deps.push((dir, staged));
     }
     let stage_app = stage_rust.join("app");
-    // The app has its own workspace; staged units and path dependencies outside it may inherit
-    // from the repository's workspace root under `rust/`, which the stage would otherwise miss.
-    let mut workspace_members: Vec<PathBuf> = staged_units
-        .iter()
-        .map(|(_, _, staged)| staged.clone())
-        .chain(staged_deps.iter().map(|(_, staged)| staged.clone()))
-        .filter(|staged| !staged.starts_with(&stage_app))
-        .filter_map(|staged| staged.strip_prefix(&stage_rust).ok().map(Path::to_path_buf))
+    let crates: BTreeSet<PathBuf> = dep_roots
+        .into_iter()
+        .chain(staged_deps.iter().map(|(dir, _)| dir.clone()))
         .collect();
-    workspace_members.sort();
-    workspace_members.dedup();
-    stage_workspace_root(&rust_dir, &stage_rust, &workspace_members)?;
-    let mut staged_sources = vec![app_dir.clone()];
-    staged_sources.extend(staged_units.iter().map(|(_, dir, _)| dir.clone()));
-    staged_sources.extend(staged_deps.iter().map(|(dir, _)| dir.clone()));
-    stage_repo_inputs(&repo, &rust_dir, &stage_rust, &staged_sources)?;
-    // Tests in the staged crates start sibling binaries (a daemon for auto-start, a remote helper).
-    // One crate's `cargo test` does not build those siblings, so build the staged workspace once
-    // into a shared target and run every staged crate's checks against it.
-    let deps_target = stage_rust.join("target");
-    let staged_build = if staged_deps.is_empty() {
-        None
-    } else {
-        let manifest = stage_rust.join("Cargo.toml");
-        Some(
-            Command::new("cargo")
-                .args(["build", "--quiet", "--workspace", "--manifest-path"])
-                .arg(&manifest)
-                .env("CARGO_TARGET_DIR", &deps_target)
-                .output(),
-        )
-    };
+    let shared_target =
+        stage_workspace_root(&rust_dir, &stage_rust, &crates)?.then(|| stage_rust.join("target"));
+    let inputs = stage_repo_inputs(&repo, &rust_dir, &stage, &crates)?;
     // `app replay` starts each case from the `--fresh` snapshot; the trycmd test has to as well.
     let fresh = config.as_ref().is_some_and(|c| !c.fresh.is_empty());
     lift_app(
@@ -2320,29 +2280,29 @@ fn lift_app_dir(opts: &LiftOptions) -> Result<LiftOutcome> {
     )?;
 
     let mut checklist = Vec::new();
-    if let Some(output) = &staged_build {
-        let (ok, detail) = match output {
-            Ok(output) if output.status.success() => (
-                true,
+    if let Some(target) = &shared_target {
+        // Tests in the staged crates start sibling binaries (a daemon for auto-start, a remote
+        // helper), which one crate's `cargo test` does not build.
+        let built = crate::process::output(
+            Command::new("cargo")
+                .args(["build", "--quiet", "--workspace", "--manifest-path"])
+                .arg(stage_rust.join("Cargo.toml"))
+                .env("CARGO_TARGET_DIR", target),
+            crate::process::BUILD,
+        );
+        let (mark, detail) = match built {
+            Ok(out) if out.status.success() => (
+                Mark::Pass,
                 "the staged workspace built once: sibling binaries are there for the crates' tests"
                     .to_string(),
             ),
-            Ok(output) => {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                let tail: Vec<&str> = stderr.lines().rev().take(15).collect();
-                let tail: Vec<&str> = tail.into_iter().rev().collect();
-                (
-                    false,
-                    format!("the staged crates do not build: {}", tail.join("\n").trim()),
-                )
-            }
-            Err(error) => (false, format!("cannot build the staged crates: {error:#}")),
+            Ok(out) => (
+                Mark::Fail,
+                gate::last_lines(&String::from_utf8_lossy(&out.stderr), 15),
+            ),
+            Err(error) => (Mark::Fail, format!("{error:#}")),
         };
-        checklist.push(Item::new(
-            "staged crates",
-            if ok { Mark::Pass } else { Mark::Fail },
-            detail,
-        ));
+        checklist.push(Item::new("staged crates", mark, detail));
     }
     if !library {
         let run: Vec<String> = config.as_ref().map(|c| c.run.clone()).unwrap_or_default();
@@ -2373,8 +2333,9 @@ fn lift_app_dir(opts: &LiftOptions) -> Result<LiftOutcome> {
             ));
         }
     }
-    for (unit, _, staged) in &staged_units {
-        for check in gate::rust_checks(staged, &deps_target) {
+    let target_of = |dir: &Path| shared_target.clone().unwrap_or_else(|| dir.join("target"));
+    for (unit, dir, staged) in &staged_units {
+        for check in gate::rust_checks(staged, &target_of(dir)) {
             checklist.push(Item::from_check(&unit.crate_name, check));
         }
     }
@@ -2382,7 +2343,7 @@ fn lift_app_dir(opts: &LiftOptions) -> Result<LiftOutcome> {
         let name = dir
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        for check in gate::rust_checks(staged, &deps_target) {
+        for check in gate::rust_checks(staged, &target_of(dir)) {
             checklist.push(Item::from_check(&name, check));
         }
     }
@@ -2471,8 +2432,13 @@ fn lift_app_dir(opts: &LiftOptions) -> Result<LiftOutcome> {
         Ok(exe) => {
             // The lifted binary has no fallback hook, so nothing it reports can say it did not
             // use the original: replay it with the original's entry point moved away, which a
-            // front door that still shells out to it cannot survive.
+            // front door that still shells out to it cannot survive. The files the build read go
+            // too, so what the binary needs from them it has to hold.
             let run: Vec<String> = config.as_ref().map(|c| c.run.clone()).unwrap_or_default();
+            for input in &inputs {
+                std::fs::remove_file(input)
+                    .with_context(|| format!("removing {}", input.display()))?;
+            }
             let hidden = HiddenOriginal::hide(&repo, &run)?;
             let names = hidden.names(&repo);
             let replay = app::replay(&ReplayOptions {
@@ -3061,7 +3027,7 @@ mod tests {
     fn the_stage_keeps_the_workspace_and_the_repository_inputs_the_crates_read() {
         use std::fs;
         let scratch = crate::harness::Scratch(crate::app::temp_dir("lift-stage").unwrap());
-        let base = scratch.path().canonicalize().unwrap();
+        let base = scratch.path().canonical().unwrap();
         let repo = base.join("repo");
         let rust = repo.join("rust");
         let stage = base.join("stage");
@@ -3083,7 +3049,11 @@ mod tests {
         )
         .unwrap();
         fs::write(rust.join("Cargo.lock"), "version = 4\n").unwrap();
-        fs::write(rust.join("a/Cargo.toml"), "[package]\nname = \"a\"\n").unwrap();
+        fs::write(
+            rust.join("a/Cargo.toml"),
+            "[package]\nname = \"a\"\nversion.workspace = true\n",
+        )
+        .unwrap();
         fs::write(
             rust.join("a/src/lib.rs"),
             r#"const C: &str = include_str!("../../../protocol/a.json");"#,
@@ -3095,8 +3065,8 @@ mod tests {
         fs::write(repo.join("protocol/a.json"), "{}").unwrap();
         fs::write(repo.join("skill/SKILL.md"), "# skill\n").unwrap();
 
-        let members = [PathBuf::from("a"), PathBuf::from("b")];
-        super::stage_workspace_root(&rust, &stage_rust, &members).unwrap();
+        let crates = BTreeSet::from([rust.join("a"), rust.join("b")]);
+        assert!(super::stage_workspace_root(&rust, &stage_rust, &crates).unwrap());
         let staged: DocumentMut = fs::read_to_string(stage_rust.join("Cargo.toml"))
             .unwrap()
             .parse()
@@ -3117,8 +3087,11 @@ mod tests {
         );
         assert!(stage_rust.join("Cargo.lock").is_file());
 
-        super::stage_repo_inputs(&repo, &rust, &stage_rust, &[rust.join("a"), rust.join("b")])
-            .unwrap();
+        let copies = super::stage_repo_inputs(&repo, &rust, &stage, &crates).unwrap();
+        assert_eq!(
+            copies,
+            [stage.join("protocol/a.json"), stage.join("skill/SKILL.md")]
+        );
         assert_eq!(
             fs::read_to_string(stage.join("protocol/a.json")).unwrap(),
             "{}"
@@ -3127,6 +3100,107 @@ mod tests {
             fs::read_to_string(stage.join("skill/SKILL.md")).unwrap(),
             "# skill\n"
         );
+    }
+
+    #[test]
+    fn the_stage_gets_a_workspace_root_only_for_the_crates_that_inherit_from_it() {
+        use std::fs;
+        let scratch = crate::harness::Scratch(crate::app::temp_dir("lift-stage-root").unwrap());
+        let base = scratch.path().canonical().unwrap();
+        let rust = base.join("repo/rust");
+        let stage_rust = base.join("stage/rust");
+        fs::create_dir_all(&stage_rust).unwrap();
+        fs::create_dir_all(&rust).unwrap();
+        fs::write(
+            rust.join("Cargo.toml"),
+            "[package]\nname = \"root\"\nversion = \"0.1.0\"\n\n\
+             [workspace]\nmembers = [\"*\"]\nresolver = \"2\"\n\n\
+             [workspace.package]\nversion = \"1.0.0\"\n\n[profile.dev]\ndebug = 0\n",
+        )
+        .unwrap();
+        let mut crates = BTreeSet::new();
+        let mut add = |name: &str, manifest: &str| {
+            let dir = rust.join(name);
+            fs::create_dir_all(dir.join("src")).unwrap();
+            fs::write(dir.join("src/lib.rs"), "").unwrap();
+            let package = name.rsplit('/').next().unwrap();
+            fs::write(
+                dir.join("Cargo.toml"),
+                format!("[package]\nname = \"{package}\"\n{manifest}"),
+            )
+            .unwrap();
+            copy_tree(&dir, &stage_rust.join(name)).unwrap();
+            crates.insert(dir);
+            super::stage_workspace_root(&rust, &stage_rust, &crates).unwrap()
+        };
+        assert!(!add("app", "version = \"0.1.0\"\n\n[workspace]\n"));
+        assert!(!add("app/helper", "version = \"0.1.0\"\n"));
+        assert!(!add(
+            "own",
+            "version.workspace = true\n\n[workspace]\npackage.version = \"0.1.0\"\n"
+        ));
+        assert!(!add("plain", "version = \"0.1.0\"\n"));
+        assert!(!stage_rust.join("Cargo.toml").exists());
+        assert!(add("heir", "version.workspace = true\n"));
+        let staged = super::manifest(&stage_rust).unwrap();
+        let members = staged["workspace"]["members"].as_array().unwrap();
+        assert_eq!(
+            members.iter().map(|m| m.as_str()).collect::<Vec<_>>(),
+            [Some("heir"), Some("plain")]
+        );
+        assert!(!staged.contains_key("package") && staged.contains_key("profile"));
+        for name in ["app", "own", "plain", "heir"] {
+            let out = Command::new("cargo")
+                .args(["metadata", "--no-deps", "--offline", "--format-version=1"])
+                .arg("--manifest-path")
+                .arg(stage_rust.join(name).join("Cargo.toml"))
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{name}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+
+    #[test]
+    fn the_stage_never_holds_the_original() {
+        use std::fs;
+        let scratch = crate::harness::Scratch(crate::app::temp_dir("lift-stage-data").unwrap());
+        let base = scratch.path().canonical().unwrap();
+        let repo = base.join("repo");
+        let write = |path: &str, text: &str| {
+            let path = repo.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        for file in [
+            "src/cli.js",
+            "src/table.json",
+            "bin/tcli",
+            "target/built.json",
+            "node_modules/dep/package.json",
+            ".env.local",
+            "rust/app-cases/case.json",
+        ] {
+            write(file, "{}");
+        }
+        write("rust/app/src/main.rs", "fn main() {}");
+        write(
+            "rust/unit/src/lib.rs",
+            r#"const A: &str = include_str!("../../../src/cli.js");"#,
+        );
+        write(
+            "rust/unit/build.rs",
+            r#"const READ: [&str; 8] = ["src", "bin", "target", "node_modules", ".env.local", "rust", "..", "/"];"#,
+        );
+        let rust = repo.join("rust");
+        let crates = BTreeSet::from([rust.join("app"), rust.join("unit")]);
+        let stage = base.join("stage");
+        let copies = super::stage_repo_inputs(&repo, &rust, &stage, &crates).unwrap();
+        assert_eq!(copies, [stage.join("src/table.json")]);
+        assert_eq!(files_under(&stage), copies);
     }
 
     #[test]
@@ -3172,6 +3246,7 @@ mod tests {
             "use std::process::Command;\nfn f() {\n    let app = std::path::Path::new(\"app.exe\");\n    let _ = Command::new(app).status();\n}",
             "",
         );
+        std::fs::write(dir.join("src/main.rs"), "fn main() {}").unwrap();
         let (failures, warnings) =
             EscapeScan::new(repo, &[]).scan((&dir, &dir.join("target")), &[]);
         std::fs::remove_dir_all(&root).unwrap();
@@ -3180,6 +3255,111 @@ mod tests {
             warnings.iter().any(|w| w.contains("product entry point")),
             "{warnings:?}"
         );
+    }
+
+    #[test]
+    fn a_program_is_known_only_when_it_is_the_running_binary_or_one_the_lift_ships() {
+        let itself = "starts itself";
+        let ships = "starts a binary the lifted app ships";
+        let refused = "spawns a process whose program is not a string literal";
+        let cases = [
+            (
+                itself,
+                r#"fn f() { let exe = env::current_exe().unwrap(); Command::new(&exe); }"#,
+            ),
+            (
+                itself,
+                r#"fn f() { let Ok(exe) = env::current_exe() else { return }; Command::new(exe.as_path()); }"#,
+            ),
+            (
+                itself,
+                r#"use std::env::current_exe; fn f() { Command::new(current_exe().unwrap()); }"#,
+            ),
+            (
+                ships,
+                r#"fn f(dir: &Path) { let bridge = dir.join("bridge.exe"); Command::new(&bridge); }"#,
+            ),
+            (
+                ships,
+                r#"fn f() { Command::new(env::current_exe().unwrap().with_file_name("bridge")); }"#,
+            ),
+            (
+                refused,
+                r#"fn f() { let exe = env::current_exe().unwrap().with_file_name("node"); Command::new(exe); }"#,
+            ),
+            (
+                refused,
+                r#"fn f() { let exe = ["bridge", "/usr/bin/node"][1]; Command::new(exe); }"#,
+            ),
+            (
+                refused,
+                r#"fn f(dir: &Path) { let node = dir.join("node"); Command::new(node); }"#,
+            ),
+            (
+                refused,
+                r#"fn f(dir: &Path) { let tcli = dir.join("tcli"); Command::new(tcli); }"#,
+            ),
+            (
+                refused,
+                r#"fn f(p: &Path) { let exe = env::current_exe().unwrap(); { let exe = p; Command::new(exe); } drop(exe); }"#,
+            ),
+            (
+                refused,
+                r#"fn f() { let mut exe = env::current_exe().unwrap(); exe.set_file_name("node"); Command::new(exe); }"#,
+            ),
+            (
+                refused,
+                r#"fn f() { let exe = &mut env::current_exe().unwrap(); exe.set_file_name("node"); Command::new(exe); }"#,
+            ),
+            (
+                refused,
+                r#"fn f(all: &[PathBuf]) { let exe = env::current_exe().unwrap(); for exe in all { Command::new(exe); } drop(exe); }"#,
+            ),
+            (
+                refused,
+                r#"fn f(all: &[PathBuf]) { let exe = env::current_exe().unwrap(); all.iter().for_each(|exe| { Command::new(exe); }); drop(exe); }"#,
+            ),
+            (
+                refused,
+                r#"fn f() { let exe = env::current_exe().unwrap(); fn g(exe: &Path) { Command::new(exe); } g(&exe); }"#,
+            ),
+            (
+                refused,
+                r#"fn f() { let exe = env::current_exe().unwrap_or_else(|_| "node".into()); Command::new(exe); }"#,
+            ),
+            (
+                refused,
+                r#"fn current_exe() -> PathBuf { "node".into() } fn f() { let exe = current_exe(); Command::new(exe); }"#,
+            ),
+            (
+                refused,
+                r#"macro_rules! start { ($exe:expr) => {{ let exe = env::current_exe().unwrap(); Command::new($exe).arg(exe); }}; } fn f(p: &Path) { start!(p); }"#,
+            ),
+        ];
+        let mut source = "use std::{env, path::{Path, PathBuf}, process::Command};\n".to_string();
+        for (n, (_, code)) in cases.iter().enumerate() {
+            source += &format!("mod case{n} {{ use super::*; {code} }}\n");
+        }
+        let bins = ["bridge", "node", "tcli"]
+            .map(|name| format!("[[bin]]\nname = \"{name}\"\npath = \"src/bin.rs\"\n"))
+            .concat();
+        let (root, dir) = crate_with("lift-scan-known", &source, &bins);
+        std::fs::write(dir.join("src/bin.rs"), "fn main() {}").unwrap();
+        let run = ["python3".to_string(), "tcli.py".to_string()];
+        let (failures, warnings) =
+            EscapeScan::new(&root, &run).scan((&dir, &dir.join("target")), &[]);
+        std::fs::remove_dir_all(&root).unwrap();
+        let said = [failures, warnings].concat();
+        let wrong: Vec<_> = cases
+            .iter()
+            .enumerate()
+            .filter(|(n, (verdict, _))| {
+                let expected = format!("lib.rs:{}: {verdict}", n + 2);
+                !said.iter().any(|line| line.contains(&expected))
+            })
+            .collect();
+        assert!(wrong.is_empty(), "{wrong:#?} {said:#?}");
+        assert_eq!(said.len(), cases.len(), "{said:#?}");
     }
 
     #[cfg(unix)]

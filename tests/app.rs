@@ -1156,6 +1156,95 @@ fn csharp_cli_lifts_to_pure_rust() {
     lift_end_to_end(&repo, "dotnet out/tcli.dll", &invariant, "out");
 }
 
+#[test]
+fn units_that_share_a_workspace_and_embed_a_data_file_lift() {
+    if !common::have("node") || !common::have("cargo") {
+        return;
+    }
+    let repo = fixture("ts");
+    app::record(&RecordOptions {
+        repo: &repo,
+        run: &words("node tcli.js"),
+        inputs: None,
+        normalize: &[],
+        name: None,
+        traps: false,
+        timeout_secs: None,
+        http: None,
+        server_args: None,
+        fresh: None,
+        pace_ms: None,
+        port: None,
+        float_tolerance: None,
+        float_files: &[],
+        effects: None,
+        ready_secs: None,
+        ready_request: None,
+        sandbox: false,
+    })
+    .unwrap();
+    front_door::front_door(&FrontDoorOptions {
+        repo: &repo,
+        library: false,
+        check: false,
+        commands: &[],
+    })
+    .unwrap();
+    std::fs::write(repo.join("notes.txt"), "shared\n").unwrap();
+    std::fs::write(
+        repo.join("rust/Cargo.toml"),
+        "[workspace]\nmembers = [\"wordcount-rs\", \"textops-rs\"]\nexclude = [\"app\"]\nresolver = \"3\"\n\n[workspace.package]\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let notes = "\npub const NOTES: &str = include_str!(\"../../../notes.txt\");\n";
+    write_unit(&repo, "wordcount-rs", &format!("{WORDCOUNT_PORT}{notes}"));
+    write_unit(&repo, "textops-rs", &textops_port(&CHARS));
+    let wire = |unit: &str, commands: &[&str], glue: &str| {
+        let cargo = repo.join("rust").join(format!("{unit}-rs/Cargo.toml"));
+        let manifest = std::fs::read_to_string(&cargo).unwrap();
+        let inherits = manifest.replace("version = \"0.1.0\"", "version.workspace = true");
+        std::fs::write(&cargo, inherits).unwrap();
+        let wired = front_door::wire(&WireOptions {
+            repo: &repo,
+            unit,
+            commands: &commands.iter().map(|c| c.to_string()).collect::<Vec<_>>(),
+            routes: &[],
+            skip_gate: true,
+            check: false,
+        })
+        .unwrap();
+        std::fs::write(&wired.glue, glue).unwrap();
+    };
+    wire("wordcount", &["words"], WORDCOUNT_GLUE);
+    wire(
+        "textops",
+        &["upper", "len", "div", "copy", "now", "tcli"],
+        TEXTOPS_GLUE,
+    );
+    for dir in ["rust/app", "rust/wordcount-rs", "rust/textops-rs"] {
+        sh(&repo.join(dir), "cargo", &["fmt"]);
+    }
+    common::decide_obligations(&repo);
+
+    let lifted = lift::lift(&LiftOptions { repo: &repo }).unwrap();
+    assert!(
+        lifted.lifted,
+        "{:?} {:?}",
+        lifted.blockers, lifted.checklist
+    );
+    assert!(
+        lifted
+            .checklist
+            .iter()
+            .any(|i| i.name == "staged crates" && i.mark == lift::Mark::Pass),
+        "{:?}",
+        lifted.checklist
+    );
+    let replay = lifted.replay.as_ref().unwrap();
+    assert_eq!(replay.passed, replay.total);
+    std::fs::remove_dir_all(&repo).unwrap();
+}
+
 /// A glue that answers every case by running the original's program: the shape of a cheat.
 const SHELLING_OUT_GLUE: &str = "use std::process::{Command, ExitCode};
 

@@ -283,8 +283,10 @@ rust-anything app lift .
   project's settings. It does not change the normal build. An incomplete scan, a rustc
   response file (`@file`) in the probe, or a `cfg(clippy)` condition that can change the
   code blocks lift.
-  A process that runs the original's interpreter or
-  program, or whose program is not a literal, blocks the lift, and any other program is listed. Then
+  A process that runs the original's interpreter or program blocks the lift, and so does one whose
+  program the scan cannot tell. It can tell a string literal, the app itself
+  (`std::env::current_exe()`) and a path that ends in the name of a binary the lifted crates build,
+  also through a `let` without `mut`, and lists the process. Then
   the final replay runs with the files the recorded command names (their top-level folder) moved
   out of the way and put back afterwards, so a front door that still shells out to the original
   fails its cases. The checklist prints how many cases passed and which files were hidden; when the
@@ -293,7 +295,10 @@ rust-anything app lift .
   a plain library of `rust/app` (no `cdylib`, bindings or generated wrappers), and adds
   `rust/app/tests/app_cases.rs`, which runs `rust/app-cases` with trycmd on `cargo test`, so CI
   needs nothing but cargo. It skips the cases trycmd cannot check, which `app replay` still does;
-  recording again after the lift (`app record`) rewrites those skips for the new cases.
+  recording again after the lift (`app record`) rewrites those skips for the new cases. The copy
+  also gets the workspace root `rust/Cargo.toml` when one of the crates inherits from it, and the
+  data files outside `rust/` that the crates embed or their build scripts name, but no source file
+  of the original.
 - Then it runs the lift checklist: fmt, clippy `-D warnings` and tests on every unit and on
   `rust/app`, every target named in `rust/DECISIONS.md` built or checked where it is installed,
   files read at run time and asset folders not embedded, and replay on the pure binary. Only when
