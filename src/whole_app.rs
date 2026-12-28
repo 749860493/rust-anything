@@ -198,6 +198,19 @@ fn script_target(item: &toml_edit::Item) -> &str {
 }
 
 /// Entry points named by the manifests.
+/// The script that starts an app whose framework brings the server, like `next start`.
+fn framework_command(pkg: &Value) -> Option<String> {
+    let starts = Regex::new(
+        r"(?:^|[\s;&/])((?:next|nuxt)\s+(?:start|dev)|(?:remix|react-router)-serve)(?:$|[\s;&])",
+    )
+    .expect("valid regex");
+    pkg["scripts"]
+        .as_object()?
+        .values()
+        .filter_map(Value::as_str)
+        .find_map(|script| Some(starts.captures(script)?[1].to_string()))
+}
+
 fn manifest_entries(root: &Path, lang: Lang) -> Vec<EntryPoint> {
     let mut out = Vec::new();
     if let Ok(pkg) = serde_json::from_str::<Value>(&read(root, "package.json")) {
@@ -224,6 +237,16 @@ fn manifest_entries(root: &Path, lang: Lang) -> Vec<EntryPoint> {
                 }
             }
             _ => {}
+        }
+        if lang == Lang::Ts
+            && let Some(command) = framework_command(&pkg)
+        {
+            out.push(EntryPoint {
+                kind: "server",
+                path: ".".into(),
+                name: Some(name.to_string()),
+                evidence: format!("package.json runs `{command}`"),
+            });
         }
     }
     let pyproject = read(root, "pyproject.toml");
@@ -1684,6 +1707,34 @@ mod tests {
             plan.entry_points
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_next_app_is_a_server() {
+        for (scripts, shape) in [
+            (
+                r#"{"dev": "next dev --turbo", "build": "next build"}"#,
+                "server",
+            ),
+            (r#"{"start": "NODE_ENV=production nuxt start"}"#, "server"),
+            (r#"{"start": "remix-serve build/index.js"}"#, "server"),
+            (
+                r#"{"dev": "vite", "build": "next-sitemap start"}"#,
+                "library",
+            ),
+        ] {
+            let dir = repo(&[
+                (
+                    "package.json",
+                    &format!(r#"{{"name": "shop", "scripts": {scripts}}}"#),
+                ),
+                ("lib/price.ts", "export const total = (a: number) => a;\n"),
+            ]);
+            let report = crate::analyze::analyze_lang(&dir, Lang::Ts).unwrap();
+            let plan = whole_app(&dir, &report);
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(plan.shape, shape, "{scripts}: {:?}", plan.entry_points);
+        }
     }
 
     #[test]
