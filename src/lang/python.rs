@@ -168,6 +168,37 @@ fn read_package(root: &Path, dir: &str) -> Package {
                     .filter_map(requirement_name),
             );
         }
+        // an extra like `web = ["flask"]` holds what some of the code imports
+        if let Some(extras) = doc
+            .get("project")
+            .and_then(|p| p.get("optional-dependencies"))
+            .and_then(|d| d.as_table_like())
+        {
+            deps.extend(
+                extras
+                    .iter()
+                    .filter(|(extra, _)| !is_tool_group(extra))
+                    .filter_map(|(_, list)| list.as_array())
+                    .flat_map(|list| list.iter().filter_map(|d| d.as_str()))
+                    .filter_map(requirement_name)
+                    // `all = ["shop[web]"]` names the project itself
+                    .filter(|dep| Some(dep) != name.as_ref()),
+            );
+        }
+        if let Some(groups) = doc
+            .get("tool")
+            .and_then(|t| t.get("poetry"))
+            .and_then(|p| p.get("group"))
+            .and_then(|g| g.as_table_like())
+        {
+            deps.extend(
+                groups
+                    .iter()
+                    .filter(|(group, _)| !is_tool_group(group))
+                    .filter_map(|(_, group)| group.get("dependencies")?.as_table_like())
+                    .flat_map(|list| list.iter().map(|(k, _)| normalized_name(k))),
+            );
+        }
         if doc
             .get("project")
             .and_then(|p| p.get("dynamic"))
@@ -662,6 +693,39 @@ fn requirements_from(
         }
         out.extend(requirement_name(line));
     }
+}
+
+/// Extras and groups that hold tools: `dev`, `test-extras`, `docs`.
+fn is_tool_group(name: &str) -> bool {
+    if normalized_name(name) == "pre-commit" {
+        return true;
+    }
+
+    let first = name.split(['-', '_', '.']).next().unwrap_or(name);
+
+    matches!(
+        first.to_ascii_lowercase().as_str(),
+        "dev"
+            | "develop"
+            | "development"
+            | "test"
+            | "tests"
+            | "testing"
+            | "doc"
+            | "docs"
+            | "lint"
+            | "linting"
+            | "typing"
+            | "types"
+            | "mypy"
+            | "ci"
+            | "build"
+            | "release"
+            | "benchmark"
+            | "bench"
+            | "style"
+            | "format"
+    )
 }
 
 /// A distribution name as pip compares it (PEP 503): `Core_Lib.x` -> `core-lib-x`.
@@ -7134,6 +7198,27 @@ def first[
         assert_eq!(report.units.len(), 1);
         assert_eq!(report.units[0].exports, 2);
         assert_eq!(report.units[0].bridgeable, 1, "{:?}", report.units[0].notes);
+    }
+
+    #[test]
+    fn optional_dependencies_are_declared_but_tools_are_not() {
+        let root = std::env::temp_dir().join(format!("ra-py-extras-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        for (text, expected) in [
+            (
+                "[project]\nname = \"shop\"\ndependencies = [\"attrs\"]\n[project.optional-dependencies]\nweb = [\"flask>=2\", \"redis\"]\ntest = [\"pytest\"]\ndev-tools = [\"ruff\"]\npre-processing = [\"numpy\"]\npre-commit = [\"black\"]\nall = [\"shop[web]\"]\n",
+                vec!["attrs", "flask", "redis", "numpy"],
+            ),
+            (
+                "[tool.poetry]\nname = \"shop\"\n[tool.poetry.dependencies]\npython = \"^3.11\"\n[tool.poetry.group.web.dependencies]\nFlask = \"^3\"\n[tool.poetry.group.dev.dependencies]\npytest = \"^8\"\n",
+                vec!["flask"],
+            ),
+        ] {
+            std::fs::write(root.join("pyproject.toml"), text).unwrap();
+            assert_eq!(discover(&root).unwrap().packages[0].deps, expected);
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
