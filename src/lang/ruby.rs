@@ -940,7 +940,13 @@ pub fn scan(source: &str) -> FileFacts {
     facts
 }
 
-fn is_json_receiver(receiver: Node<'_>, source: &str) -> bool {
+fn is_json_receiver(mut receiver: Node<'_>, source: &str) -> bool {
+    while receiver.kind() == "parenthesized_statements" {
+        let Some(inner) = single_expression(receiver) else {
+            return false;
+        };
+        receiver = inner;
+    }
     (receiver.kind() == "constant" && text(receiver, source) == "JSON")
         || (receiver.kind() == "scope_resolution"
             && receiver.child_by_field_name("scope").is_none()
@@ -3284,6 +3290,7 @@ end
             r#"Report.generate("JSON")"#,
             "MyJSON.parse(raw)",
             "Foo::JSON.parse(raw)",
+            "(Foo::JSON).parse(raw)",
         ] {
             let facts = scan(src);
             assert!(!facts.risks.contains_key(&Risk::Json), "{src}");
@@ -3295,6 +3302,8 @@ end
             "::JSON.parse(raw)",
             "JSON.generate(obj)",
             "::JSON.generate(obj)",
+            "(JSON).parse(raw)",
+            "(::JSON).generate(obj)",
         ] {
             let facts = scan(src);
             assert!(facts.risks.contains_key(&Risk::Json), "{src}");
