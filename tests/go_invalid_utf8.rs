@@ -795,3 +795,552 @@ func TestBatchInvalidUTF8(t *testing.T) {
         String::from_utf8_lossy(&go_test.stderr)
     );
 }
+
+#[test]
+fn go_vec_u8_ports_are_timed_alone_by_bench() {
+    if !common::have("go") {
+        return;
+    }
+    let root = common::Scratch::unique("rust-anything-go-bench-bytes");
+    std::fs::write(root.join("go.mod"), "module example.com/pystr\n\ngo 1.22\n").unwrap();
+    std::fs::write(
+        root.join("pystr.go"),
+        r#"package pystr
+
+import "strings"
+
+func Lower(s string) string {
+	return strings.ToLower(s)
+}
+
+func LowerASCII(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + ('a' - 'A')
+		}
+	}
+	return string(b)
+}
+
+func EchoSlice(xs []string) []string {
+	out := make([]string, len(xs))
+	copy(out, xs)
+	return out
+}
+
+func FlipPairBytes(b [2]byte) [2]byte {
+	return [2]byte{b[1], b[0]}
+}
+"#,
+    )
+    .unwrap();
+    let out = root.join("port");
+    bridge::bridge(&bridge::Options {
+        root: &root,
+        unit: "pystr.go",
+        kind: None,
+        out: Some(out.clone()),
+        name: Some("pystr-bench-rs".into()),
+        force: false,
+        keep: Vec::new(),
+        lang: None,
+        batch: Vec::new(),
+        as_json: Vec::new(),
+        allocator: Default::default(),
+    })
+    .unwrap();
+    std::fs::write(
+        out.join("src/port.rs"),
+        r#"#![forbid(unsafe_code)]
+
+pub fn lower(s: String) -> Result<String, String> {
+    Ok(s.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect())
+}
+
+pub fn lower_ascii(mut s: Vec<u8>) -> Result<Vec<u8>, String> {
+    s.make_ascii_lowercase();
+    Ok(s)
+}
+
+pub fn echo_slice(xs: Vec<Vec<u8>>) -> Result<Vec<Vec<u8>>, String> {
+    Ok(xs)
+}
+
+pub fn flip_pair_bytes(b: Vec<u8>) -> Result<Vec<u8>, String> {
+    if b.len() != 2 {
+        return Err("expected 2 bytes".into());
+    }
+    Ok(vec![b[1], b[0]])
+}
+"#,
+    )
+    .unwrap();
+    bridge::refresh(&out).unwrap();
+    let inputs = root.join("inputs.jsonl");
+    std::fs::write(
+        &inputs,
+        concat!(
+            "{\"fn\":\"Lower\",\"args\":[{\"$bytes\":[65,225,128,66]}]}\n",
+            "{\"fn\":\"Lower\",\"args\":[\"Hello\"]}\n",
+            "{\"fn\":\"LowerASCII\",\"args\":[\"Hello\"]}\n",
+            "{\"fn\":\"LowerASCII\",\"args\":[{\"$bytes\":[65,225,128,66]}]}\n",
+            "{\"fn\":\"LowerASCII\",\"args\":[{\"$bytes\":[0,9,10,13,34,39,92,65,127,128,255]}]}\n",
+            "{\"fn\":\"LowerASCII\",\"args\":[\"{\\\"$bytes\\\":[1]}\"]}\n",
+            "{\"fn\":\"EchoSlice\",\"args\":[[{\"$bytes\":[97,225,128,98]},\"ok\"]]}\n",
+            "{\"fn\":\"FlipPairBytes\",\"args\":[[1,2]]}\n",
+        ),
+    )
+    .unwrap();
+    let recorded = harness::record(&RecordOptions {
+        crate_dir: &out,
+        count: 0,
+        inputs: Some(&inputs),
+        module: None,
+        resolve_from: None,
+        node_args: &[],
+        sandbox: false,
+    })
+    .unwrap();
+    assert_eq!(recorded.cases, 8, "{recorded:?}");
+    harness::build(&out).unwrap();
+
+    let report = rust_anything::bench::run(&rust_anything::bench::Options {
+        bench: harness::BenchOptions {
+            crate_dir: &out,
+            min_ms: 5,
+            resolve_from: None,
+            node_args: &[],
+        },
+        explain: false,
+        counts: false,
+        instructions: false,
+        baseline: false,
+    })
+    .unwrap();
+    for name in ["Lower", "LowerASCII", "EchoSlice", "FlipPairBytes"] {
+        let row = report
+            .rows
+            .iter()
+            .find(|r| r.name == name)
+            .unwrap_or_else(|| panic!("missing bench row for {name}: {report:#?}"));
+        assert!(
+            row.port_ns.is_some() && row.crossing_ns.is_some(),
+            "{name} was not timed alone: {report:#?}"
+        );
+    }
+    assert!(
+        !report
+            .notes
+            .iter()
+            .any(|n| n.contains("Port alone not timed")),
+        "unexpected bench notes: {:?}",
+        report.notes
+    );
+}
+
+#[test]
+fn go_custom_batch_index_checks_fixed_vec_u8_and_invalid_utf8_cases() {
+    if !common::have("go") {
+        return;
+    }
+    let root = common::Scratch::unique("rust-anything-go-batch-check-bytes");
+    std::fs::write(
+        root.join("go.mod"),
+        "module example.com/batchbytes\n\ngo 1.22\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("batchbytes.go"),
+        r#"package batchbytes
+
+import "strings"
+
+func JoinLower(item string, sep string) string {
+	return strings.ToLower(item) + ":" + strings.ToLower(sep)
+}
+
+func HasRawSep(item string, sep string) bool {
+	return len(sep) == 2 && sep[0] == 0xe0 && sep[1] == 0xa0 && len(item) > 0
+}
+"#,
+    )
+    .unwrap();
+    let out = root.join("port");
+    bridge::bridge(&bridge::Options {
+        root: &root,
+        unit: "batchbytes.go",
+        kind: None,
+        out: Some(out.clone()),
+        name: Some("batchbytes-rs".into()),
+        force: false,
+        keep: Vec::new(),
+        lang: None,
+        batch: vec!["JoinLower:item".into(), "HasRawSep:item".into()],
+        as_json: Vec::new(),
+        allocator: Default::default(),
+    })
+    .unwrap();
+    let valid_port = r#"#![forbid(unsafe_code)]
+
+fn go_lower(s: &str) -> String {
+    s.chars()
+        .map(|c| c.to_lowercase().next().unwrap_or(c))
+        .collect()
+}
+
+pub fn join_lower(item: String, sep: String) -> Result<String, String> {
+    Ok(format!("{}:{}", go_lower(&item), go_lower(&sep)))
+}
+
+pub struct JoinLowerIndex {
+    items: Vec<String>,
+}
+
+impl JoinLowerIndex {
+    pub fn new(items: Vec<String>) -> Self {
+        Self { items }
+    }
+
+    pub fn run(&self, sep: String) -> Result<Vec<String>, String> {
+        let sep = go_lower(&sep);
+        Ok(self
+            .items
+            .iter()
+            .map(|item| format!("{}:{sep}", go_lower(item)))
+            .collect())
+    }
+}
+
+pub fn has_raw_sep(item: String, sep: Vec<u8>) -> Result<bool, String> {
+    Ok(sep == [0xe0, 0xa0] && !item.is_empty())
+}
+
+pub struct HasRawSepIndex {
+    items: Vec<String>,
+}
+
+impl HasRawSepIndex {
+    pub fn new(items: Vec<String>) -> Self {
+        Self { items }
+    }
+
+    pub fn run(&self, sep: Vec<u8>) -> Result<Vec<bool>, String> {
+        let ok_sep = sep == [0xe0, 0xa0];
+        Ok(self
+            .items
+            .iter()
+            .map(|item| ok_sep && !item.is_empty())
+            .collect())
+    }
+}
+"#;
+    std::fs::write(out.join("src/port.rs"), valid_port).unwrap();
+    bridge::refresh(&out).unwrap();
+    let inputs = root.join("inputs.jsonl");
+    std::fs::write(
+        &inputs,
+        concat!(
+            "{\"fn\":\"JoinLower\",\"args\":[{\"$bytes\":[65,225,128]},{\"$bytes\":[224,160]}]}\n",
+            "{\"fn\":\"JoinLower\",\"args\":[{\"$bytes\":[240,144,128,66]},\"-\"]}\n",
+            "{\"fn\":\"JoinLower\",\"args\":[\"Hello\",\"-\"]}\n",
+            "{\"fn\":\"HasRawSep\",\"args\":[{\"$bytes\":[65,225,128]},{\"$bytes\":[224,160]}]}\n",
+            "{\"fn\":\"HasRawSep\",\"args\":[\"ok\",{\"$bytes\":[224,160]}]}\n",
+            "{\"fn\":\"HasRawSep\",\"args\":[\"ok\",\"ab\"]}\n",
+            "{\"fn\":\"HasRawSep\",\"args\":[\"\",{\"$bytes\":[224,160]}]}\n",
+        ),
+    )
+    .unwrap();
+    let recorded = harness::record(&RecordOptions {
+        crate_dir: &out,
+        count: 0,
+        inputs: Some(&inputs),
+        module: None,
+        resolve_from: None,
+        node_args: &[],
+        sandbox: false,
+    })
+    .unwrap();
+    assert_eq!(recorded.cases, 7, "{recorded:?}");
+    harness::build(&out).unwrap();
+
+    let diff = harness::diff(&DiffOptions {
+        crate_dir: &out,
+        module: None,
+        ignore_key_order: false,
+        float_tolerance: None,
+        node_args: &[],
+    })
+    .unwrap();
+    assert_eq!((diff.failed, diff.passed), (0, 7), "{diff:#?}");
+    assert_eq!(diff.batches.len(), 2, "{diff:#?}");
+    let join = diff
+        .batches
+        .iter()
+        .find(|b| b.function == "JoinLower")
+        .unwrap();
+    assert!(join.ok(), "{join:#?}");
+    assert_eq!(
+        (join.cases, join.passed, join.left_out, join.not_decoded),
+        (3, 3, 0, 0),
+        "{join:#?}"
+    );
+    let raw = diff
+        .batches
+        .iter()
+        .find(|b| b.function == "HasRawSep")
+        .unwrap();
+    assert!(raw.ok(), "{raw:#?}");
+    assert_eq!(
+        (raw.cases, raw.passed, raw.left_out, raw.not_decoded),
+        (4, 4, 0, 0),
+        "{raw:#?}"
+    );
+
+    // Negative control: plant a bug only in `HasRawSepIndex::run` (expects U+FFFD UTF-8 instead
+    // of raw `[0xe0, 0xa0]`) and prove `batch_check` catches the divergence.
+    let broken_port = valid_port.replace(
+        "let ok_sep = sep == [0xe0, 0xa0];",
+        "let ok_sep = sep == \"\\u{fffd}\".as_bytes();",
+    );
+    assert_ne!(broken_port, valid_port);
+    std::fs::write(out.join("src/port.rs"), broken_port).unwrap();
+    let broken = rust_anything::batch_check::run_or_report(&out, None, false);
+    let broken_raw = broken.iter().find(|b| b.function == "HasRawSep").unwrap();
+    assert!(
+        !broken_raw.ok() && broken_raw.failed >= 2,
+        "planted HasRawSepIndex bug must fail batch_check: {broken_raw:#?}"
+    );
+}
+
+#[test]
+fn go_bench_preserves_literal_bytes_keys_in_maps_and_structs_while_decoding_string_fields() {
+    if !common::have("go") {
+        return;
+    }
+    let root = common::Scratch::unique("rust-anything-go-bench-struct-bytes");
+    std::fs::write(
+        root.join("go.mod"),
+        "module example.com/structbytes\n\ngo 1.22\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("structbytes.go"),
+        r#"package structbytes
+
+import (
+	"strings"
+	"unicode/utf8"
+)
+
+type Row struct {
+	Text string `json:"text"`
+}
+
+type Mixed struct {
+	Text string           `json:"text"`
+	Meta map[string][]int `json:"meta"`
+}
+
+type Payload struct {
+	Bytes []int `json:"$bytes"`
+}
+
+func RowLabel(r Row) string {
+	return "x:" + strings.ToLower(r.Text)
+}
+
+func MixedCheck(m Mixed) int {
+	total := utf8.RuneCountInString(m.Text)
+	for _, xs := range m.Meta {
+		for _, v := range xs {
+			total += v
+		}
+	}
+	return total
+}
+
+func SumBytesKey(m map[string][]int) int {
+	total := 0
+	for _, xs := range m {
+		for _, v := range xs {
+			total += v
+		}
+	}
+	return total
+}
+
+func EchoValueMap(m map[string][]int) map[string][]int {
+	return m
+}
+
+func SumPayload(p Payload) int {
+	total := 0
+	for _, v := range p.Bytes {
+		total += v
+	}
+	return total
+}
+"#,
+    )
+    .unwrap();
+    let out = root.join("port");
+    bridge::bridge(&bridge::Options {
+        root: &root,
+        unit: "structbytes.go",
+        kind: None,
+        out: Some(out.clone()),
+        name: Some("structbytes-rs".into()),
+        force: false,
+        keep: Vec::new(),
+        lang: None,
+        batch: Vec::new(),
+        as_json: Vec::new(),
+        allocator: Default::default(),
+    })
+    .unwrap();
+    std::fs::write(
+        out.join("src/port.rs"),
+        r#"#![forbid(unsafe_code)]
+
+use std::collections::HashMap;
+use serde_json::Value;
+
+pub fn row_label(r: Value) -> Result<String, String> {
+    let text = r
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("RowLabel expected string text field, got {r}"));
+    assert_eq!(text, "A\u{fffd}\u{fffd}");
+    let lowered: String = text
+        .chars()
+        .map(|c| c.to_lowercase().next().unwrap_or(c))
+        .collect();
+    Ok(format!("x:{lowered}"))
+}
+
+pub fn mixed_check(m: Value) -> Result<i64, String> {
+    let text = m
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("MixedCheck expected string text field, got {m}"));
+    assert_eq!(text, "A\u{fffd}\u{fffd}");
+    let meta = m
+        .get("meta")
+        .and_then(Value::as_object)
+        .unwrap_or_else(|| panic!("MixedCheck expected object meta field, got {m}"));
+    let mut total = text.chars().count() as i64;
+    for xs in meta.values() {
+        let arr = xs
+            .as_array()
+            .ok_or_else(|| "meta entry must be an array".to_string())?;
+        for v in arr {
+            total += v
+                .as_i64()
+                .ok_or_else(|| "meta item must be an int".to_string())?;
+        }
+    }
+    Ok(total)
+}
+
+pub fn sum_bytes_key(m: HashMap<String, Vec<i64>>) -> Result<i64, String> {
+    Ok(m.values().flat_map(|xs| xs.iter()).sum())
+}
+
+pub fn echo_value_map(m: Value) -> Result<Value, String> {
+    if !m.is_object() {
+        panic!("EchoValueMap expected map object, got {m}");
+    }
+    Ok(m)
+}
+
+pub fn sum_payload(p: Value) -> Result<i64, String> {
+    let arr = p
+        .get("$bytes")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("SumPayload expected $bytes array field, got {p}"));
+    let mut total = 0_i64;
+    for v in arr {
+        total += v.as_i64().unwrap();
+    }
+    Ok(total)
+}
+"#,
+    )
+    .unwrap();
+    bridge::refresh(&out).unwrap();
+    let inputs = root.join("inputs.jsonl");
+    std::fs::write(
+        &inputs,
+        concat!(
+            "{\"fn\":\"RowLabel\",\"args\":[{\"text\":{\"$bytes\":[65,225,128]}}]}\n",
+            "{\"fn\":\"MixedCheck\",\"args\":[{\"text\":{\"$bytes\":[65,225,128]},\"meta\":{\"$bytes\":[1,2,3]}}]}\n",
+            "{\"fn\":\"SumBytesKey\",\"args\":[{\"$bytes\":[1,2,3]}]}\n",
+            "{\"fn\":\"SumBytesKey\",\"args\":[{\"$bytes\":[225,128]}]}\n",
+            "{\"fn\":\"EchoValueMap\",\"args\":[{\"$bytes\":[225,128]}]}\n",
+            "{\"fn\":\"SumPayload\",\"args\":[{\"$bytes\":[4,5,6]}]}\n",
+        ),
+    )
+    .unwrap();
+    let recorded = harness::record(&RecordOptions {
+        crate_dir: &out,
+        count: 0,
+        inputs: Some(&inputs),
+        module: None,
+        resolve_from: None,
+        node_args: &[],
+        sandbox: false,
+    })
+    .unwrap();
+    assert_eq!(recorded.cases, 6, "{recorded:?}");
+    harness::build(&out).unwrap();
+
+    let diff = harness::diff(&DiffOptions {
+        crate_dir: &out,
+        module: None,
+        ignore_key_order: false,
+        float_tolerance: None,
+        node_args: &[],
+    })
+    .unwrap();
+    assert_eq!((diff.failed, diff.passed), (0, 6), "{diff:#?}");
+
+    let report = rust_anything::bench::run(&rust_anything::bench::Options {
+        bench: harness::BenchOptions {
+            crate_dir: &out,
+            min_ms: 5,
+            resolve_from: None,
+            node_args: &[],
+        },
+        explain: false,
+        counts: false,
+        instructions: false,
+        baseline: false,
+    })
+    .unwrap();
+    for name in [
+        "RowLabel",
+        "MixedCheck",
+        "SumBytesKey",
+        "EchoValueMap",
+        "SumPayload",
+    ] {
+        let row = report
+            .rows
+            .iter()
+            .find(|r| r.name == name)
+            .unwrap_or_else(|| panic!("missing bench row for {name}: {report:#?}"));
+        assert!(
+            row.port_ns.is_some() && row.crossing_ns.is_some(),
+            "{name} was not timed alone: {report:#?}"
+        );
+    }
+    assert!(
+        !report
+            .notes
+            .iter()
+            .any(|n| n.contains("Port alone not timed")),
+        "unexpected bench notes: {:?}",
+        report.notes
+    );
+}
