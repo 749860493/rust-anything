@@ -293,9 +293,16 @@ fn generate(
                 break;
             };
             let mut parts = Vec::new();
-            for (arg, (ty, _)) in args.iter().zip(&types) {
-                let escapes =
-                    crate::batch_check::escapes_for(manifest.language, api.uses_json_value, ty);
+            for (i, (arg, (ty, _))) in args.iter().zip(&types).enumerate() {
+                let ts_type = export
+                    .and_then(|e| e.params.get(i))
+                    .map(|p| p.ts_type.as_str());
+                let escapes = crate::batch_check::escapes_for_param(
+                    manifest.language,
+                    api.uses_json_value,
+                    ty,
+                    ts_type,
+                );
                 match crate::batch_check::rust_expr_with(arg.port, ty, escapes, &mut serde_here) {
                     Some((expr, _)) => parts.push(expr),
                     None => {
@@ -1282,5 +1289,97 @@ mod tests {
             lines[2]
         );
         assert!(lines[3].contains("cannot be told apart"), "{}", lines[3]);
+    }
+
+    #[test]
+    fn generate_emits_go_vec_u8_and_bytes_marker_cases_and_skips_malformed() {
+        let dir = crate::app::temp_dir("bench-go-bytes").unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("src/port.rs"),
+            r#"
+pub fn lower(s: String) -> Result<String, String> { Ok(s) }
+pub fn lower_ascii(s: Vec<u8>) -> Result<Vec<u8>, String> { Ok(s) }
+pub fn borrow_bytes(s: &[u8]) -> Result<Vec<u8>, String> { Ok(s.to_vec()) }
+pub fn opt_bytes(s: Option<Vec<u8>>) -> Result<Option<Vec<u8>>, String> { Ok(s) }
+pub fn echo_slice(xs: Vec<Vec<u8>>) -> Result<Vec<Vec<u8>>, String> { Ok(xs) }
+pub fn bad_bytes(s: Vec<u8>) -> Result<Vec<u8>, String> { Ok(s) }
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join(CASES),
+            concat!(
+                "{\"fn\":\"Lower\",\"args\":[{\"$bytes\":[65,225,128,66]}],\"ok\":\"a\\ufffd\\ufffdb\"}\n",
+                "{\"fn\":\"LowerASCII\",\"args\":[\"Hello\"],\"ok\":\"hello\"}\n",
+                "{\"fn\":\"LowerASCII\",\"args\":[{\"$bytes\":[65,225,128,66]}],\"ok\":{\"$bytes\":[97,225,128,98]}}\n",
+                "{\"fn\":\"BorrowBytes\",\"args\":[{\"$bytes\":[255,128]}],\"ok\":{\"$bytes\":[255,128]}}\n",
+                "{\"fn\":\"OptBytes\",\"args\":[null],\"ok\":null}\n",
+                "{\"fn\":\"OptBytes\",\"args\":[{\"$bytes\":[225,128]}],\"ok\":{\"$bytes\":[225,128]}}\n",
+                "{\"fn\":\"EchoSlice\",\"args\":[[{\"$bytes\":[97,225,128,98]},\"ok\"]],\"ok\":[{\"$bytes\":[97,225,128,98]},\"ok\"]}\n",
+                "{\"fn\":\"BadBytes\",\"args\":[{\"$bytes\":[256]}],\"ok\":\"\"}\n",
+            ),
+        )
+        .unwrap();
+        let manifest: Manifest = serde_json::from_value(serde_json::json!({
+            "schema": "rust-anything/bridge@1",
+            "root": dir,
+            "unit": "pystr.go",
+            "language": "go",
+            "kind": "ffi",
+            "crate_name": "pystr-rs",
+            "exports": [
+                { "name": "Lower", "file": "pystr.go", "line": 1, "params": [{ "name": "s", "ts_type": "string", "native_type": "string", "optional": false, "rest": false }], "returns": "string", "native_return": "string", "is_async": false },
+                { "name": "LowerASCII", "file": "pystr.go", "line": 2, "params": [{ "name": "s", "ts_type": "string", "native_type": "string", "optional": false, "rest": false }], "returns": "string", "native_return": "string", "is_async": false },
+                { "name": "BorrowBytes", "file": "pystr.go", "line": 3, "params": [{ "name": "s", "ts_type": "string", "native_type": "string", "optional": false, "rest": false }], "returns": "string", "native_return": "string", "is_async": false },
+                { "name": "OptBytes", "file": "pystr.go", "line": 4, "params": [{ "name": "s", "ts_type": "string", "native_type": "string", "optional": false, "rest": false }], "returns": "string", "native_return": "string", "is_async": false },
+                { "name": "EchoSlice", "file": "pystr.go", "line": 5, "params": [{ "name": "xs", "ts_type": "string[]", "native_type": "[]string", "optional": false, "rest": false }], "returns": "string[]", "native_return": "[]string", "is_async": false },
+                { "name": "BadBytes", "file": "pystr.go", "line": 6, "params": [{ "name": "s", "ts_type": "string", "native_type": "string", "optional": false, "rest": false }], "returns": "string", "native_return": "string", "is_async": false }
+            ],
+        }))
+        .unwrap();
+        let rows = vec![
+            row("Lower", 100.0, 50.0, None),
+            row("LowerASCII", 100.0, 50.0, None),
+            row("BorrowBytes", 100.0, 50.0, None),
+            row("OptBytes", 100.0, 50.0, None),
+            row("EchoSlice", 100.0, 50.0, None),
+            row("BadBytes", 100.0, 50.0, None),
+        ];
+        let source = generate(&dir, &manifest, &rows, Counting::Off).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(
+            source.timed,
+            vec![(0, 1), (1, 2), (2, 1), (3, 2), (4, 1)],
+            "expected all 5 valid Go functions timed and malformed BadBytes skipped; notes={:?}\n{}",
+            source.notes,
+            source.text
+        );
+        assert!(
+            source
+                .text
+                .contains(&format!("String::from({:?})", "A\u{fffd}\u{fffd}B")),
+            "Go String bench must decode $bytes per invalid byte:\n{}",
+            source.text
+        );
+        assert!(
+            source.notes.iter().any(|n| n.contains("BadBytes")),
+            "malformed $bytes case must leave BadBytes untimed: {:?}",
+            source.notes
+        );
+        for name in [
+            "Lower",
+            "LowerASCII",
+            "BorrowBytes",
+            "OptBytes",
+            "EchoSlice",
+        ] {
+            assert!(
+                !source.notes.iter().any(|n| n.contains(name)),
+                "{name} should be timed alone, got notes: {:?}",
+                source.notes
+            );
+        }
     }
 }

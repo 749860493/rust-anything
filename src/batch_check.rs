@@ -255,9 +255,52 @@ fn unwrap_object_markers(value: Value) -> Value {
     }
 }
 
-fn decode_string(v: &Value) -> Option<String> {
+/// Decodes `bytes` as UTF-8, emitting one U+FFFD per invalid byte (matching Go's `range`,
+/// `utf8.DecodeRune` and `encoding/json`) rather than collapsing multi-byte invalid prefixes.
+fn from_utf8_per_byte(bytes: &[u8]) -> String {
+    if let Ok(valid) = std::str::from_utf8(bytes) {
+        return valid.to_owned();
+    }
+    let mut out = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        out.push_str(chunk.valid());
+        out.extend(std::iter::repeat_n('\u{FFFD}', chunk.invalid().len()));
+    }
+    out
+}
+
+/// A `{"$bytes": [0..255, ...]}` marker.
+fn decode_bytes_marker(v: &Value) -> Option<Vec<u8>> {
+    let Value::Object(o) = v else {
+        return None;
+    };
+    if o.len() != 1 {
+        return None;
+    }
+    o.get("$bytes")?
+        .as_array()?
+        .iter()
+        .map(|b| b.as_u64().and_then(|n| u8::try_from(n).ok()))
+        .collect()
+}
+
+/// Raw bytes for a `Vec<u8>`: `{"$bytes": [...]}`, plus a JSON string for Go ports that opt into
+/// byte-exact `Vec<u8>` for a Go `string`.
+fn decode_bytes(v: &Value, allow_string: bool) -> Option<Vec<u8>> {
+    match v {
+        Value::String(s) if allow_string => Some(s.as_bytes().to_vec()),
+        _ => decode_bytes_marker(v),
+    }
+}
+
+fn bytes_literal(bytes: &[u8]) -> String {
+    format!("b\"{}\".to_vec()", bytes.escape_ascii())
+}
+
+fn decode_string(v: &Value, go_bytes: bool) -> Option<String> {
     match v {
         Value::String(s) => Some(s.clone()),
+        _ if go_bytes => decode_bytes_marker(v).map(|bytes| from_utf8_per_byte(&bytes)),
         _ => Some(String::from_utf16_lossy(&decode_units(v)?)),
     }
 }
@@ -323,7 +366,7 @@ fn f64_literal(f: f64) -> String {
 /// Which `$object` escapes a typed parameter's recorded value loses before `from_json`: the bridge
 /// of each language hands a type of the port's own the value without them.
 #[derive(Clone, Copy)]
-pub(crate) enum Escapes {
+pub(crate) enum Escapes<'a> {
     Keep,
     /// The TS codec's: an `$object` around an object shaped like a TS marker.
     Ts,
@@ -332,6 +375,11 @@ pub(crate) enum Escapes {
     /// The Python codec's, for a type `pyconv` converts directly: a `HashMap` reads the dict's
     /// entries one by one, so only the escape around a map goes, and a `Value` keeps its own.
     PythonDirect,
+    /// The Go codec's: invalid-UTF-8 strings are recorded as `{"$bytes": [...]}`; `String`
+    /// inputs decode them with one U+FFFD per invalid byte, `Vec<u8>` accepts both JSON strings
+    /// and `{"$bytes": [...]}`, and structured inputs only decode `{"$bytes": [...]}` at
+    /// declared Go `string` slots (from the export's dialect `ts_type`, when known).
+    Go(Option<&'a str>),
 }
 
 /// `T` of a `HashMap<String, T>`, the map `pyconv` converts directly.
@@ -577,14 +625,19 @@ fn rust_expr(v: &Value, ty: &str, uses_serde: &mut bool) -> Option<(String, Stri
 fn rust_expr_for(
     ctx: &EmitContext<'_>,
     cb: &CustomBatch<'_>,
+    param_idx: usize,
     v: &Value,
     ty: &str,
     uses_serde: &mut bool,
 ) -> Option<(String, String)> {
+    let ts_type = cb
+        .export
+        .and_then(|e| e.params.get(param_idx))
+        .map(|p| p.ts_type.as_str());
     rust_expr_with(
         v,
         ty,
-        escapes_for(ctx.lang, cb.api_uses_json_value, ty),
+        escapes_for_param(ctx.lang, cb.api_uses_json_value, ty, ts_type),
         uses_serde,
     )
 }
@@ -605,13 +658,203 @@ fn rust_result_for(
     )
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum GoShape {
+    String,
+    Seq(Box<GoShape>),
+    Map(Box<GoShape>),
+    Struct(Vec<(String, GoShape)>),
+    Other,
+}
+
+impl GoShape {
+    fn contains_string(&self) -> bool {
+        let mut stack = vec![self];
+        while let Some(shape) = stack.pop() {
+            match shape {
+                Self::String => return true,
+                Self::Seq(inner) | Self::Map(inner) => stack.push(inner),
+                Self::Struct(fields) => stack.extend(fields.iter().map(|(_, s)| s)),
+                Self::Other => {}
+            }
+        }
+        false
+    }
+}
+
+/// Strips matching outer parentheses (`(T)` -> `T`) without unwrapping `(A) | (B)`.
+fn strip_outer_parens(mut s: &str) -> &str {
+    loop {
+        let trimmed = s.trim();
+        let Some(inner) = trimmed.strip_prefix('(').and_then(|r| r.strip_suffix(')')) else {
+            return trimmed;
+        };
+        let mut depth = 0usize;
+        let mut wraps_whole = true;
+        for ch in inner.chars() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    if depth == 0 {
+                        wraps_whole = false;
+                        break;
+                    }
+                    depth -= 1;
+                }
+                _ => {}
+            }
+        }
+        if wraps_whole && depth == 0 {
+            s = inner;
+        } else {
+            return trimmed;
+        }
+    }
+}
+
+fn go_seq_elem(ts_type: &str) -> Option<&str> {
+    let elem = strip_outer_parens(ts_type).strip_suffix("[]")?;
+    Some(strip_outer_parens(elem))
+}
+
+fn split_top_level<'a>(s: &'a str, sep: &str) -> Vec<&'a str> {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    let mut skip_until = 0usize;
+    for (i, ch) in s.char_indices() {
+        if i < skip_until {
+            continue;
+        }
+        if depth == 0 && s[i..].starts_with(sep) {
+            parts.push(&s[start..i]);
+            start = i + sep.len();
+            skip_until = start;
+            continue;
+        }
+        match ch {
+            '{' | '<' | '(' | '[' => depth += 1,
+            '}' | '>' | ')' | ']' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    parts.push(&s[start..]);
+    parts
+}
+
+/// Parses the closed dialect grammar emitted by `lang::go::go_to_ts`.
+fn parse_go_shape(ts_type: &str, depth: usize) -> GoShape {
+    if depth > 64 {
+        return GoShape::Other;
+    }
+    let ty = strip_outer_parens(ts_type);
+    if ty == "string" {
+        return GoShape::String;
+    }
+    if let Some(elem) = ty.strip_suffix("[]") {
+        return GoShape::Seq(Box::new(parse_go_shape(elem, depth + 1)));
+    }
+    if let Some(inner) = ty.strip_prefix("Record<").and_then(|r| r.strip_suffix('>')) {
+        let parts = split_top_level(inner, ",");
+        if parts.len() == 2 && parts[0].trim() == "string" {
+            return GoShape::Map(Box::new(parse_go_shape(parts[1], depth + 1)));
+        }
+        return GoShape::Other;
+    }
+    if let Some(inner) = ty.strip_prefix('{').and_then(|r| r.strip_suffix('}')) {
+        let inner = inner.trim();
+        if inner.is_empty() {
+            return GoShape::Struct(Vec::new());
+        }
+        let mut fields = Vec::new();
+        for entry in split_top_level(inner, "; ") {
+            if let Some((name, field_ty)) = entry.split_once(": ") {
+                fields.push((name.trim().to_string(), parse_go_shape(field_ty, depth + 1)));
+            }
+        }
+        return GoShape::Struct(fields);
+    }
+    GoShape::Other
+}
+
+fn go_equal_fold(a: &str, b: &str) -> bool {
+    if a.is_ascii() && b.is_ascii() {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a.to_lowercase() == b.to_lowercase()
+    }
+}
+
+/// Match Go's live bridge for structured arguments: `driverEncode` records invalid-UTF-8 strings
+/// inside structs and maps as `{"$bytes": [...]}` markers, while `rustAnythingDecode` only decodes
+/// them at declared Go `string` slots (leaving literal `"$bytes"` map keys and non-string struct
+/// fields untouched).
+fn go_wire_values(root: &mut Value, root_shape: &GoShape) {
+    let mut stack = vec![(root, root_shape)];
+    while let Some((value, shape)) = stack.pop() {
+        match (value, shape) {
+            (val, GoShape::String) => {
+                if let Some(bytes) = decode_bytes_marker(val) {
+                    *val = Value::String(from_utf8_per_byte(&bytes));
+                }
+            }
+            (Value::Array(items), GoShape::Seq(elem)) => {
+                stack.extend(items.iter_mut().map(|item| (item, elem.as_ref())));
+            }
+            (Value::Object(fields), GoShape::Map(val_shape)) => {
+                stack.extend(fields.values_mut().map(|val| (val, val_shape.as_ref())));
+            }
+            (Value::Object(fields), GoShape::Struct(spec)) => {
+                let mut matched: Vec<Option<&GoShape>> = vec![None; fields.len()];
+                let mut claimed: Vec<bool> = vec![false; spec.len()];
+                for (si, (name, field_shape)) in spec.iter().enumerate() {
+                    if let Some(ji) = fields.keys().position(|k| k == name) {
+                        matched[ji] = Some(field_shape);
+                        claimed[si] = true;
+                    }
+                }
+                for (si, (name, field_shape)) in spec.iter().enumerate() {
+                    if claimed[si] {
+                        continue;
+                    }
+                    if let Some(ji) = fields
+                        .keys()
+                        .enumerate()
+                        .position(|(ji, k)| matched[ji].is_none() && go_equal_fold(k, name))
+                    {
+                        matched[ji] = Some(field_shape);
+                    }
+                }
+                for (val, field_shape) in fields.values_mut().zip(matched) {
+                    if let Some(field_shape) = field_shape {
+                        stack.push((val, field_shape));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// The escapes a recorded value of `ty` loses on its way into a port of `lang`.
-pub(crate) fn escapes_for(lang: Lang, api_uses_json_value: bool, ty: &str) -> Escapes {
+pub(crate) fn escapes_for(lang: Lang, api_uses_json_value: bool, ty: &str) -> Escapes<'static> {
+    escapes_for_param(lang, api_uses_json_value, ty, None)
+}
+
+/// [`escapes_for`] with the export parameter's declared dialect `ts_type`, so Go structured
+/// inputs only decode `{"$bytes": [...]}` at Go `string` slots.
+pub(crate) fn escapes_for_param<'a>(
+    lang: Lang,
+    api_uses_json_value: bool,
+    ty: &str,
+    ts_type: Option<&'a str>,
+) -> Escapes<'a> {
     match lang {
         Lang::Ts if !api_uses_json_value && !crate::codegen::mentions_json_value(ty) => Escapes::Ts,
         // What `pyconv::arg` reads: a type `pyconv` does not convert directly.
         Lang::Python if !crate::codegen_py::direct(ty) => Escapes::Python,
         Lang::Python => Escapes::PythonDirect,
+        Lang::Go => Escapes::Go(ts_type),
         _ => Escapes::Keep,
     }
 }
@@ -619,7 +862,7 @@ pub(crate) fn escapes_for(lang: Lang, api_uses_json_value: bool, ty: &str) -> Es
 pub(crate) fn rust_expr_with(
     v: &Value,
     ty: &str,
-    escapes: Escapes,
+    escapes: Escapes<'_>,
     uses_serde: &mut bool,
 ) -> Option<(String, String)> {
     rust_expr_inner(v, ty, escapes, uses_serde, true)
@@ -628,14 +871,14 @@ pub(crate) fn rust_expr_with(
 fn rust_expr_inner(
     v: &Value,
     ty: &str,
-    escapes: Escapes,
+    escapes: Escapes<'_>,
     uses_serde: &mut bool,
     input: bool,
 ) -> Option<(String, String)> {
     let ty = ty.trim();
     match ty {
         "String" | "&str" => {
-            let s = decode_string(v)?;
+            let s = decode_string(v, input && matches!(escapes, Escapes::Go(_)))?;
             Some((format!("String::from({s:?})"), format!("S:{s:?}")))
         }
         "f64" => {
@@ -660,6 +903,10 @@ fn rust_expr_inner(
             let n = v.as_u64().and_then(|n| u16::try_from(n).ok())?;
             Some((format!("{n}_u16"), format!("U16:{n}")))
         }
+        "u8" => {
+            let n = v.as_u64().and_then(|n| u8::try_from(n).ok())?;
+            Some((format!("{n}_u8"), format!("U8:{n}")))
+        }
         "bool" => {
             let b = v.as_bool()?;
             Some((b.to_string(), format!("B:{b}")))
@@ -683,13 +930,23 @@ fn rust_expr_inner(
                 format!("W:{units:?}"),
             ))
         }
+        // Raw bytes from `{"$bytes": [...]}`, or a JSON string for Go ports that opt into
+        // byte-exact `Vec<u8>` for a Go `string`.
+        _ if vec_inner(ty) == Some("u8") && !v.is_array() => {
+            let bytes = decode_bytes(v, matches!(escapes, Escapes::Go(_)))?;
+            Some((bytes_literal(&bytes), format!("BY:{bytes:?}")))
+        }
         _ if vec_inner(ty).is_some() => {
             let inner = vec_inner(ty)?;
             let arr = v.as_array()?;
+            let elem_escapes = match escapes {
+                Escapes::Go(ts_type) => Escapes::Go(ts_type.and_then(go_seq_elem)),
+                other => other,
+            };
             let mut exprs = Vec::with_capacity(arr.len());
             let mut keys = Vec::with_capacity(arr.len());
             for item in arr {
-                let (e, k) = rust_expr_inner(item, inner, escapes, uses_serde, input)?;
+                let (e, k) = rust_expr_inner(item, inner, elem_escapes, uses_serde, input)?;
                 exprs.push(e);
                 keys.push(k);
             }
@@ -720,6 +977,17 @@ fn rust_expr_inner(
                 Escapes::Ts if !is_value => {
                     plain = unwrap_object_markers(v.clone());
                     &plain
+                }
+                Escapes::Go(Some(ts_type)) if input => {
+                    let shape = parse_go_shape(ts_type, 0);
+                    if shape.contains_string() {
+                        let mut value = v.clone();
+                        go_wire_values(&mut value, &shape);
+                        plain = value;
+                        &plain
+                    } else {
+                        v
+                    }
                 }
                 _ => v,
             };
@@ -1249,9 +1517,14 @@ fn build_batch_test_body(
             ));
             continue;
         };
-        let Some((item_expr, _)) =
-            rust_expr_for(ctx, cb, full_args[s.item].port, &s.item_ty, uses_serde)
-        else {
+        let Some((item_expr, _)) = rust_expr_for(
+            ctx,
+            cb,
+            s.item,
+            full_args[s.item].port,
+            &s.item_ty,
+            uses_serde,
+        ) else {
             leave_out(format!("items not readable as `{}`", s.item_ty));
             continue;
         };
@@ -1261,7 +1534,7 @@ fn build_batch_test_body(
         let mut unreadable_fixed = None;
         for (idx, (_, fty)) in fixed_indices.iter().zip(&fixed_params) {
             let arg = &full_args[*idx];
-            match rust_expr_for(ctx, cb, arg.port, fty, uses_serde) {
+            match rust_expr_for(ctx, cb, *idx, arg.port, fty, uses_serde) {
                 Some((expr, key)) => {
                     fixed_exprs.push(expr);
                     fixed_keys.push(key);
@@ -5025,13 +5298,13 @@ fn main() {{\n\
         };
         let mut uses_serde = false;
         let (plain_expr, _) =
-            rust_expr_for(&ctx_ts, &cb_plain, &marked, "MyOpts", &mut uses_serde).unwrap();
+            rust_expr_for(&ctx_ts, &cb_plain, 1, &marked, "MyOpts", &mut uses_serde).unwrap();
         assert!(
             plain_expr.contains("from_json(") && !plain_expr.contains("$object"),
             "plain typed JS struct param must unwrap $object marker: {plain_expr}"
         );
         let (value_expr, _) =
-            rust_expr_for(&ctx_ts, &cb_value, &marked, "MyOpts", &mut uses_serde).unwrap();
+            rust_expr_for(&ctx_ts, &cb_value, 1, &marked, "MyOpts", &mut uses_serde).unwrap();
         assert!(
             value_expr.contains("$object"),
             "crate mentioning serde_json::Value must preserve $object marker: {value_expr}"
@@ -5656,5 +5929,528 @@ fn main() {{\n\
         .unwrap();
         assert_eq!(crate_ident(scratch.path(), &manifest), "my_crate");
         assert!(crate_has_unbounded_depth(scratch.path()));
+    }
+
+    #[test]
+    fn go_vec_u8_u8_and_compound_wrappers_emit_rust_expressions_without_serde() {
+        let go = |ty: &str| escapes_for(Lang::Go, false, ty);
+        let py = |ty: &str| escapes_for(Lang::Python, false, ty);
+        let mut uses_serde = false;
+
+        // Scalar `u8` and negative controls.
+        for (input, want) in [
+            (json!(0), ("0_u8", "U8:0")),
+            (json!(65), ("65_u8", "U8:65")),
+            (json!(255), ("255_u8", "U8:255")),
+        ] {
+            assert_eq!(
+                rust_expr_with(&input, "u8", go("u8"), &mut uses_serde),
+                Some((want.0.into(), want.1.into())),
+                "u8 input {input}"
+            );
+        }
+        for bad in [
+            json!(-1),
+            json!(256),
+            json!(1.5),
+            json!(1.0),
+            json!("65"),
+            json!(true),
+            json!(null),
+        ] {
+            assert_eq!(
+                rust_expr_with(&bad, "u8", go("u8"), &mut uses_serde),
+                None,
+                "malformed u8 {bad} must be rejected"
+            );
+        }
+
+        // Go `Vec<u8>` accepts valid UTF-8 strings, `{"$bytes": [...]}` markers, and `[u8, ...]`.
+        let empty_str = rust_expr_with(&json!(""), "Vec<u8>", go("Vec<u8>"), &mut uses_serde)
+            .expect("empty string as Go Vec<u8>");
+        let empty_bytes = rust_expr_with(
+            &json!({"$bytes": []}),
+            "Vec<u8>",
+            go("Vec<u8>"),
+            &mut uses_serde,
+        )
+        .expect("empty $bytes as Go Vec<u8>");
+        assert_eq!(empty_str, empty_bytes);
+
+        let ascii_str = rust_expr_with(&json!("Hello"), "Vec<u8>", go("Vec<u8>"), &mut uses_serde)
+            .expect("ASCII string as Go Vec<u8>");
+        let ascii_bytes = rust_expr_with(
+            &json!({"$bytes": [72, 101, 108, 108, 111]}),
+            "Vec<u8>",
+            go("Vec<u8>"),
+            &mut uses_serde,
+        )
+        .expect("ASCII $bytes as Go Vec<u8>");
+        assert_eq!(ascii_str, ascii_bytes);
+
+        let utf8_str = rust_expr_with(&json!("Héllo😀"), "Vec<u8>", go("Vec<u8>"), &mut uses_serde)
+            .expect("multi-byte UTF-8 string as Go Vec<u8>");
+        let utf8_bytes = rust_expr_with(
+            &json!({"$bytes": "Héllo😀".as_bytes()}),
+            "Vec<u8>",
+            go("Vec<u8>"),
+            &mut uses_serde,
+        )
+        .expect("multi-byte UTF-8 $bytes as Go Vec<u8>");
+        assert_eq!(utf8_str, utf8_bytes);
+
+        // Literal marker text stays literal UTF-8 bytes rather than decoding `[1]`.
+        let literal_text = rust_expr_with(
+            &json!(r#"{"$bytes":[1]}"#),
+            "Vec<u8>",
+            go("Vec<u8>"),
+            &mut uses_serde,
+        )
+        .expect("literal marker text as Go Vec<u8>");
+        let one_byte = rust_expr_with(
+            &json!({"$bytes": [1]}),
+            "Vec<u8>",
+            go("Vec<u8>"),
+            &mut uses_serde,
+        )
+        .expect("single byte marker as Go Vec<u8>");
+        assert_ne!(literal_text.1, one_byte.1);
+
+        // Invalid UTF-8 byte payloads (`0xff`, `0x80`, truncated prefix `0xe1, 0x80`).
+        for payload in [
+            json!({"$bytes": [255]}),
+            json!({"$bytes": [128]}),
+            json!({"$bytes": [65, 225, 128, 66]}),
+        ] {
+            let (expr, key) = rust_expr_with(&payload, "Vec<u8>", go("Vec<u8>"), &mut uses_serde)
+                .unwrap_or_else(|| {
+                    panic!("invalid UTF-8 $bytes {payload} must decode for Vec<u8>")
+                });
+            assert!(!expr.contains("from_json"), "{expr}");
+            assert!(!key.is_empty());
+        }
+
+        // Plain byte arrays (`[N]byte` in Go) emit `vec![.._u8]` without serde_json.
+        assert_eq!(
+            rust_expr_with(&json!([1, 2]), "Vec<u8>", go("Vec<u8>"), &mut uses_serde),
+            Some(("vec![1_u8, 2_u8]".into(), "V:[U8:1,U8:2]".into()))
+        );
+        assert_eq!(
+            rust_expr_with(&json!([]), "Vec<u8>", go("Vec<u8>"), &mut uses_serde),
+            Some(("vec![]".into(), "V:[]".into()))
+        );
+
+        // Compound wrappers recurse cleanly (`Option<Vec<u8>>`, `Vec<Vec<u8>>`,
+        // `Option<Vec<Vec<u8>>>`, `Option<u8>`, and whitespace `Vec< u8 >`).
+        assert_eq!(
+            rust_expr_with(
+                &json!(null),
+                "Option<Vec<u8>>",
+                go("Option<Vec<u8>>"),
+                &mut uses_serde
+            ),
+            Some(("None".into(), "O:None".into()))
+        );
+        assert_eq!(
+            rust_expr_with(
+                &json!({"$undefined": true}),
+                "Option<Vec<u8>>",
+                go("Option<Vec<u8>>"),
+                &mut uses_serde,
+            ),
+            Some(("None".into(), "O:None".into()))
+        );
+        assert!(
+            rust_expr_with(
+                &json!({"$bytes": [225, 128]}),
+                "Option<Vec<u8>>",
+                go("Option<Vec<u8>>"),
+                &mut uses_serde,
+            )
+            .is_some()
+        );
+        assert!(
+            rust_expr_with(
+                &json!("ok"),
+                "Option<Vec<u8>>",
+                go("Option<Vec<u8>>"),
+                &mut uses_serde,
+            )
+            .is_some()
+        );
+        assert!(
+            rust_expr_with(
+                &json!([{"$bytes": [97, 225, 128, 98]}, "ok", ""]),
+                "Vec<Vec<u8>>",
+                go("Vec<Vec<u8>>"),
+                &mut uses_serde,
+            )
+            .is_some()
+        );
+        assert!(
+            rust_expr_with(
+                &json!([{"$bytes": [97, 225]}, "ok"]),
+                "Option<Vec<Vec<u8>>>",
+                go("Option<Vec<Vec<u8>>>"),
+                &mut uses_serde,
+            )
+            .is_some()
+        );
+        assert_eq!(
+            rust_expr_with(&json!(42), "Option<u8>", go("Option<u8>"), &mut uses_serde),
+            Some(("Some(42_u8)".into(), "O:Some(U8:42)".into()))
+        );
+        assert!(
+            rust_expr_with(
+                &json!({"$bytes": [225, 128]}),
+                "Vec< u8 >",
+                go("Vec< u8 >"),
+                &mut uses_serde,
+            )
+            .is_some()
+        );
+
+        // Python `Vec<u8>` accepts `$bytes`, but must not coerce a plain Python `str`.
+        assert!(
+            rust_expr_with(
+                &json!({"$bytes": [0, 1, 255]}),
+                "Vec<u8>",
+                py("Vec<u8>"),
+                &mut uses_serde,
+            )
+            .is_some()
+        );
+        assert_eq!(
+            rust_expr_with(&json!("hello"), "Vec<u8>", py("Vec<u8>"), &mut uses_serde),
+            None
+        );
+
+        // Negative controls: malformed `$bytes` and malformed arrays must return `None`.
+        for malformed in [
+            json!({"$bytes": [-1]}),
+            json!({"$bytes": [256]}),
+            json!({"$bytes": [97.5]}),
+            json!({"$bytes": [1.0]}),
+            json!({"$bytes": ["65"]}),
+            json!({"$bytes": [true]}),
+            json!({"$bytes": [null]}),
+            json!({"$bytes": null}),
+            json!({"$bytes": "AA=="}),
+            json!({"$bytes": 123}),
+            json!({"$bytes": [97], "extra": 1}),
+            json!({"other": [97]}),
+            json!({}),
+            json!([256]),
+            json!([-1]),
+            json!([1.5]),
+            json!(["a"]),
+        ] {
+            for ty in ["Vec<u8>", "Option<Vec<u8>>"] {
+                assert_eq!(
+                    rust_expr_with(&malformed, ty, go(ty), &mut uses_serde),
+                    None,
+                    "malformed {malformed} must fail for {ty}"
+                );
+            }
+            assert_eq!(
+                rust_expr_with(
+                    &json!([malformed]),
+                    "Vec<Vec<u8>>",
+                    go("Vec<Vec<u8>>"),
+                    &mut uses_serde
+                ),
+                None,
+                "malformed nested element must fail for Vec<Vec<u8>>"
+            );
+        }
+
+        assert!(
+            !uses_serde,
+            "u8, Vec<u8>, Option<Vec<u8>>, and Vec<Vec<u8>> must not require serde_json"
+        );
+    }
+
+    #[test]
+    fn go_string_decodes_bytes_marker_per_invalid_byte_and_rejects_malformed() {
+        let go = |ty: &str| escapes_for(Lang::Go, false, ty);
+        let mut uses_serde = false;
+
+        // Per-invalid-byte U+FFFD semantics matching Go `range` / `utf8.DecodeRune` / #2977
+        // (distinct from `String::from_utf8_lossy` which collapses multi-byte invalid prefixes).
+        let cases: &[(&[u8], &str)] = &[
+            (&[], ""),
+            (b"Hello", "Hello"),
+            ("Héllo😀".as_bytes(), "Héllo😀"),
+            (&[0xe1, 0x80], "\u{fffd}\u{fffd}"),
+            (&[b'A', 0xe1, 0x80, b'B'], "A\u{fffd}\u{fffd}B"),
+            (&[0xf0, 0x90, 0x80, b'A'], "\u{fffd}\u{fffd}\u{fffd}A"),
+            (&[0xc0, 0x80], "\u{fffd}\u{fffd}"),
+            (&[0xed, 0xa0, 0x80], "\u{fffd}\u{fffd}\u{fffd}"),
+            (
+                &[0x80, 0xbf, 0xfe, 0xff],
+                "\u{fffd}\u{fffd}\u{fffd}\u{fffd}",
+            ),
+        ];
+        for (raw, want) in cases {
+            let marker = json!({"$bytes": raw});
+            let want_tuple = (format!("String::from({want:?})"), format!("S:{want:?}"));
+            for ty in ["String", "&str"] {
+                assert_eq!(
+                    rust_expr_with(&marker, ty, go(ty), &mut uses_serde),
+                    Some(want_tuple.clone()),
+                    "Go {ty} for raw bytes {raw:02x?}"
+                );
+            }
+        }
+        // Canonical grouping key matches an already-decoded JSON string.
+        assert_eq!(
+            rust_expr_with(
+                &json!({"$bytes": [0xe1, 0x80]}),
+                "String",
+                go("String"),
+                &mut uses_serde
+            ),
+            rust_expr_with(
+                &json!("\u{fffd}\u{fffd}"),
+                "String",
+                go("String"),
+                &mut uses_serde
+            ),
+        );
+        // Compound string wrappers work recursively without serde_json.
+        assert_eq!(
+            rust_expr_with(
+                &json!({"$bytes": [0xe1, 0x80]}),
+                "Option<String>",
+                go("Option<String>"),
+                &mut uses_serde,
+            ),
+            Some((
+                format!("Some(String::from({:?}))", "\u{fffd}\u{fffd}"),
+                format!("O:Some(S:{:?})", "\u{fffd}\u{fffd}"),
+            ))
+        );
+        assert_eq!(
+            rust_expr_with(
+                &json!([{"$bytes": [0xe1, 0x80]}, "ok"]),
+                "Vec<String>",
+                go("Vec<String>"),
+                &mut uses_serde,
+            ),
+            Some((
+                format!(
+                    "vec![String::from({:?}), String::from(\"ok\")]",
+                    "\u{fffd}\u{fffd}"
+                ),
+                format!("V:[S:{:?},S:\"ok\"]", "\u{fffd}\u{fffd}"),
+            ))
+        );
+        assert!(!uses_serde, "Go String/$bytes must not require serde_json");
+
+        // Negative controls: malformed `$bytes` must return `None`.
+        for malformed in [
+            json!({"$bytes": [-1]}),
+            json!({"$bytes": [256]}),
+            json!({"$bytes": [97.5]}),
+            json!({"$bytes": [1.0]}),
+            json!({"$bytes": ["a"]}),
+            json!({"$bytes": [true]}),
+            json!({"$bytes": null}),
+            json!({"$bytes": "AA=="}),
+            json!({"$bytes": [97], "extra": 1}),
+            json!({"other": [97]}),
+            json!({}),
+        ] {
+            assert_eq!(
+                rust_expr_with(&malformed, "String", go("String"), &mut uses_serde),
+                None,
+                "malformed {malformed} must fail for Go String"
+            );
+        }
+
+        // Negative control: a Go `String` *result* (`input = false`) cannot hold raw invalid
+        // UTF-8 bytes and must never be lossily coerced to U+FFFD to fake a pass.
+        assert_eq!(
+            rust_expr_inner(
+                &json!({"$bytes": [0xe1, 0x80]}),
+                "String",
+                go("String"),
+                &mut uses_serde,
+                false,
+            ),
+            None
+        );
+
+        // Negative control: non-Go languages treat `{"$bytes": [...]}` as Uint8Array / Python
+        // `bytes`, never as a `String`.
+        for (lang, api_uses_json) in [
+            (Lang::Ts, false),
+            (Lang::Ts, true),
+            (Lang::Python, false),
+            (Lang::Python, true),
+        ] {
+            assert_eq!(
+                rust_expr_with(
+                    &json!({"$bytes": [97, 98]}),
+                    "String",
+                    escapes_for(lang, api_uses_json, "String"),
+                    &mut uses_serde,
+                ),
+                None,
+                "{lang:?} (uses_json={api_uses_json}) must not coerce $bytes to String"
+            );
+        }
+
+        // Go structured inputs (`serde_json::Value` / structs) decode `$bytes` only at declared
+        // Go `string` slots, preserving literal `"$bytes"` map keys, non-string struct fields,
+        // untyped fallbacks, and structured outputs (`input = false`).
+        let mut structured_serde = false;
+        let emit_go_json = |val: &Value, rust_ty: &str, ts_ty: Option<&str>, input: bool| {
+            let mut s = false;
+            let (_, key) = rust_expr_inner(
+                val,
+                rust_ty,
+                escapes_for_param(Lang::Go, false, rust_ty, ts_ty),
+                &mut s,
+                input,
+            )
+            .unwrap();
+            (s, key)
+        };
+        let (in_serde, in_key) = emit_go_json(
+            &json!({"text": {"$bytes": [120, 0xe0, 0xa0, 0xff]}, "literal": r#"{"$bytes":[1,2]}"#}),
+            "serde_json::Value",
+            Some("{ text: string; literal: string }"),
+            true,
+        );
+        assert!(in_serde);
+        assert_eq!(
+            serde_json::from_str::<Value>(in_key.strip_prefix("J:").unwrap()).unwrap(),
+            json!({"text": "x\u{fffd}\u{fffd}\u{fffd}", "literal": r#"{"$bytes":[1,2]}"#})
+        );
+        // Struct with string field + map[string][]int carrying literal `"$bytes"` key.
+        let (_, mixed_key) = emit_go_json(
+            &json!({"text": {"$bytes": [65, 0xe1, 0x80]}, "meta": {"$bytes": [1, 2, 3]}}),
+            "serde_json::Value",
+            Some("{ text: string; meta: Record<string, int[]> }"),
+            true,
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(mixed_key.strip_prefix("J:").unwrap()).unwrap(),
+            json!({"text": "A\u{fffd}\u{fffd}", "meta": {"$bytes": [1, 2, 3]}})
+        );
+        // `map[string][]int` with literal `"$bytes"` key (both valid and invalid-UTF-8 byte ints).
+        for map_val in [json!({"$bytes": [1, 2, 3]}), json!({"$bytes": [225, 128]})] {
+            for rust_ty in ["serde_json::Value", "HashMap<String, Vec<i64>>"] {
+                let (_, key) = emit_go_json(&map_val, rust_ty, Some("Record<string, int[]>"), true);
+                assert_eq!(
+                    serde_json::from_str::<Value>(key.strip_prefix("J:").unwrap()).unwrap(),
+                    map_val,
+                    "Record<string, int[]> must preserve literal $bytes map key for {rust_ty}"
+                );
+            }
+        }
+        // `struct { Bytes []int \`json:"$bytes"\` }` preserves its `$bytes` field.
+        let payload = json!({"$bytes": [4, 5, 6]});
+        let (_, payload_key) = emit_go_json(
+            &payload,
+            "serde_json::Value",
+            Some("{ $bytes: int[] }"),
+            true,
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(payload_key.strip_prefix("J:").unwrap()).unwrap(),
+            payload
+        );
+        // `map[string]string` keeps literal `"$bytes"` map key while decoding its string value.
+        let (_, str_map_key) = emit_go_json(
+            &json!({"$bytes": {"$bytes": [65, 0xe1, 0x80]}}),
+            "serde_json::Value",
+            Some("Record<string, string>"),
+            true,
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(str_map_key.strip_prefix("J:").unwrap()).unwrap(),
+            json!({"$bytes": "A\u{fffd}\u{fffd}"})
+        );
+        // Case-insensitive struct fallback, exact-match precedence, hyphenated & Unicode JSON tags.
+        let (_, ci_key) = emit_go_json(
+            &json!({"TEXT": {"$bytes": [65, 0xe1, 0x80]}, "first-name": {"$bytes": [0xe0, 0xa0]}, "名前": {"$bytes": [0xff]}}),
+            "serde_json::Value",
+            Some("{ text: string; first-name: string; 名前: string }"),
+            true,
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(ci_key.strip_prefix("J:").unwrap()).unwrap(),
+            json!({"TEXT": "A\u{fffd}\u{fffd}", "first-name": "\u{fffd}\u{fffd}", "名前": "\u{fffd}"})
+        );
+        let (_, exact_wins) = emit_go_json(
+            &json!({"text": "exact", "TEXT": {"$bytes": [65, 0xe1, 0x80]}}),
+            "serde_json::Value",
+            Some("{ text: string }"),
+            true,
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(exact_wins.strip_prefix("J:").unwrap()).unwrap(),
+            json!({"text": "exact", "TEXT": {"$bytes": [65, 0xe1, 0x80]}})
+        );
+        // Slice/nested-slice of structs through both `Value` and `Vec<Value>` recursion.
+        let nested_rows = json!([[{"text": {"$bytes": [97, 0xe1, 0x80]}, "n": {"$num": "NaN"}}]]);
+        let (_, nested_val_key) = emit_go_json(
+            &nested_rows,
+            "serde_json::Value",
+            Some("(({ text: string; n: number })[])[]"),
+            true,
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(nested_val_key.strip_prefix("J:").unwrap()).unwrap(),
+            json!([[{"text": "a\u{fffd}\u{fffd}", "n": {"$num": "NaN"}}]])
+        );
+        let (vec_serde, vec_val_key) = emit_go_json(
+            &json!([{"text": {"$bytes": [97, 0xe1, 0x80]}}]),
+            "Vec<serde_json::Value>",
+            Some("({ text: string })[]"),
+            true,
+        );
+        assert!(vec_serde);
+        assert_eq!(
+            vec_val_key,
+            format!("V:[J:{}]", json!({"text": "a\u{fffd}\u{fffd}"}))
+        );
+        // Fail-closed: when Go `ts_type` is absent (`Escapes::Go(None)`), never rewrite `$bytes`.
+        let raw_map = json!({"$bytes": [225, 128]});
+        let (raw_serde, raw_key) = emit_go_json(&raw_map, "serde_json::Value", None, true);
+        assert!(raw_serde);
+        assert_eq!(
+            serde_json::from_str::<Value>(raw_key.strip_prefix("J:").unwrap()).unwrap(),
+            raw_map
+        );
+        // Outputs (`input = false`) always keep `{"$bytes": [...]}` markers.
+        let out_val = json!([{"$bytes": [97, 0xe1]}, {"$bytes": [0x80, 98]}]);
+        let (out_serde, out_key) =
+            emit_go_json(&out_val, "serde_json::Value", Some("string[]"), false);
+        structured_serde |= out_serde;
+        assert!(structured_serde);
+        assert_eq!(
+            serde_json::from_str::<Value>(out_key.strip_prefix("J:").unwrap()).unwrap(),
+            out_val
+        );
+
+        // Direct `decode_string` boundary checks.
+        assert_eq!(
+            decode_string(&json!({"$bytes": [0xe1, 0x80]}), true),
+            Some("\u{fffd}\u{fffd}".into())
+        );
+        assert_eq!(decode_string(&json!({"$bytes": [0xe1, 0x80]}), false), None);
+        assert_eq!(
+            decode_string(&json!({"$utf16": [97, 0xd800, 98]}), false),
+            Some("a\u{fffd}b".into())
+        );
+        assert_eq!(
+            decode_string(&json!({"$utf16": [97, 0xd800, 98]}), true),
+            None
+        );
+        assert_eq!(decode_string(&json!("plain"), true), Some("plain".into()));
+        assert_eq!(decode_string(&json!({"$bytes": [256]}), true), None);
     }
 }
