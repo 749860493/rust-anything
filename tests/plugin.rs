@@ -22,8 +22,8 @@ fn the_plugin_ships_the_same_skill_and_mcp_server() {
     for dir in ["plugin", "directory"] {
         for file in &files {
             let source = read(&format!("skills/rust-anything/{file}"));
-            let expected = if dir == "directory" && file == "SKILL.md" {
-                directory_skill(&source)
+            let expected = if dir == "directory" {
+                directory_file(file, &source)
             } else {
                 source
             };
@@ -43,6 +43,41 @@ write them yourself, see \"Rules\" in [whole-app.md](whole-app.md). If `rust-any
 installed, ask the user to install it (`cargo install rust-anything`). When a step fails because a
 runtime is missing or out of date, run `rust-anything doctor`: it checks each one and prints the
 command that fixes it.";
+
+const DIRECTORY_EDITS: [(&str, &str, &str); 3] = [
+    (
+        "SKILL.md",
+        " MCP `bench` accepts `batch_sweep` and `batch_sizes`.",
+        "",
+    ),
+    (
+        "new-app.md",
+        "There is no MCP tool for this step, and you do not run it: the approval is the user's.",
+        "You do not run this step: the approval is the user's.",
+    ),
+    (
+        "whole-app.md",
+        "so ask the user first; over MCP only they can set it.",
+        "so ask the user first.",
+    ),
+];
+
+fn directory_file(file: &str, source: &str) -> String {
+    let mut text = if file == "SKILL.md" {
+        directory_skill(source)
+    } else {
+        source.to_string()
+    };
+    for (_, from, to) in DIRECTORY_EDITS.iter().filter(|(name, ..)| *name == file) {
+        assert_eq!(
+            text.matches(from).count(),
+            1,
+            "{file} no longer says {from:?} once: update DIRECTORY_EDITS"
+        );
+        text = text.replacen(from, to, 1);
+    }
+    text
+}
 
 fn directory_skill(source: &str) -> String {
     let start = source
@@ -72,6 +107,12 @@ fn the_directory_skill_never_asks_for_the_mcp_server() {
         "MCP server",
     ] {
         assert!(!skill.contains(needle), "directory skill mentions {needle}");
+    }
+    for file in ["SKILL.md", "new-app.md", "whole-app.md"] {
+        assert!(
+            !read(&format!("directory/skills/rust-anything/{file}")).contains("MCP"),
+            "directory/skills/rust-anything/{file} mentions MCP"
+        );
     }
     let plugin = read("directory/.claude-plugin/plugin.json");
     assert!(

@@ -313,7 +313,7 @@ original before there is a port.
 For a trusted JS/TS N-API port with a generated batch, use a recording where only the batch
 parameter varies. Run `rust-anything bench <crate> --batch-sweep <function> --json` to find
 the smallest tested batch size with a sustained win. Choose sizes with `--batch-sizes <sizes>`
-or use the defaults. MCP `bench` accepts `batch_sweep` and `batch_sizes`. A mismatch stops the
+or use the defaults. A mismatch stops the
 sweep. This experiment does not replace the scalar benchmark or approve activation.
 <!-- skillunit:end cli-batch-sweep -->
 
