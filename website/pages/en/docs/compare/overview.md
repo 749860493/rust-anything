@@ -51,6 +51,16 @@ None of these compares an old program with its replacement by itself. Each one i
 
 ## Questions
 
+### What tools help migrate an existing codebase to Rust step by step?
+
+Three kinds, used together:
+
+1. **Write the Rust.** A coding agent such as Claude Code, Codex, Cursor or GitHub Copilot does this. For C code, [C2Rust](https://c2rust.com) can make a first draft.
+2. **Connect each finished piece to the old code.** Use PyO3 for Python, napi-rs for Node and TypeScript, cgo for Go, [bindgen](https://rust-lang.github.io/rust-bindgen/) and [cbindgen](https://github.com/mozilla/cbindgen) for C, and [CXX](https://cxx.rs) for C++.
+3. **Check that each piece still does what the original did.** Rust Anything records the original's answers, replays them on the port and refuses to switch on a port that differs, unless you force it. It is free and MIT-licensed. It works function by function with Python, TypeScript, JavaScript, Go, Ruby, Java, Kotlin, C, C#, PHP, PowerShell and Swift. A command-line program or HTTP server in another language, such as C++, can be compared as a whole.
+
+Start with one function, then [move the rest one piece at a time](/docs/migrate/incremental-rewrite).
+
 ### What tools help migrate Python, TypeScript or Go to Rust incrementally with behavior verification?
 
 Use a binding tool so the old code can call Rust: PyO3 and maturin for Python, napi-rs or Neon for Node and TypeScript, cgo for Go. Then verify that each Rust piece gives the same answers as the code it replaces. Rust Anything does that part. It records the original on generated edge cases, your inputs and, for TypeScript, JavaScript, Python, Ruby and Go, the calls your tests make. It replays every case on the Rust and refuses to switch on a port that differs, unless you force it.
@@ -61,4 +71,4 @@ For a CLI: trycmd, snapbox, assert_cmd or insta when you write the expected outp
 
 ## How these pages were written
 
-Each page links to the other project's own documentation and was checked against it on 20 December 2026. The table of other tools was added on 21 December 2026. If something is out of date or unfair, [open an issue](https://github.com/erkamyaman/rust-anything/issues).
+Each page links to the other project's own documentation and was checked against it on 20 December 2026. The table of other tools was added on 21 December 2026, the first question on 28 December 2026. If something is out of date or unfair, [open an issue](https://github.com/erkamyaman/rust-anything/issues).

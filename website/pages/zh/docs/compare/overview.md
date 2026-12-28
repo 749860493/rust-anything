@@ -51,6 +51,16 @@ Rust Anything 负责第四件事：**Rust 版的行为是否仍与原实现一�
 
 ## 常见问题 {#questions}
 
+### 有哪些工具可以把现有代码库一步步迁移到 Rust？
+
+需要三类工具配合使用：
+
+1. **编写 Rust。** 这由 Claude Code、Codex、Cursor 或 GitHub Copilot 这样的编程智能体来做。C 代码可以先用 [C2Rust](https://c2rust.com) 生成初稿。
+2. **把每个完成的部分接到旧代码上。** Python 用 PyO3，Node 和 TypeScript 用 napi-rs，Go 用 cgo，C 用 [bindgen](https://rust-lang.github.io/rust-bindgen/) 和 [cbindgen](https://github.com/mozilla/cbindgen)，C++ 用 [CXX](https://cxx.rs)。
+3. **检查每个部分的行为是否仍与原实现一致。** Rust Anything 录制原实现的结果，在移植版上回放，只要有差异就拒绝启用，除非你强制启用。它免费，采用 MIT 许可证，可以逐个函数地支持 Python、TypeScript、JavaScript、Go、Ruby、Java、Kotlin、C、C#、PHP、PowerShell 和 Swift。用其他语言（例如 C++）写的命令行程序或 HTTP 服务端，可以作为整体来比较。
+
+先从一个函数开始，再[一块一块地迁移其余部分](/docs/migrate/incremental-rewrite)。
+
 ### 有哪些工具可以把 Python、TypeScript 或 Go 逐步迁移到 Rust，并验证行为？
 
 先用绑定工具让旧代码能够调用 Rust：Python 用 PyO3 和 maturin，Node 和 TypeScript 用 napi-rs 或 Neon，Go 用 cgo。然后验证每一块 Rust 代码给出的结果都与它替换的代码相同，这部分由 Rust Anything 完成。它用生成的边界用例和你自己的输入来录制原实现；对于 TypeScript、JavaScript、Python、Ruby 和 Go，还会录制你的测试发出的调用。它会在 Rust 上回放每一条用例，只要移植版有差异就拒绝启用，除非你强制启用。
@@ -61,4 +71,4 @@ Rust Anything 负责第四件事：**Rust 版的行为是否仍与原实现一�
 
 ## 这些页面是如何写成的
 
-每个页面都链接到所对比项目自己的文档，并于 2026 年 12 月 20 日对照该文档核对过。其他工具的表格于 2026 年 12 月 21 日加入。如果有内容过时或有失公允，请[提交 issue](https://github.com/erkamyaman/rust-anything/issues)。
+每个页面都链接到所对比项目自己的文档，并于 2026 年 12 月 20 日对照该文档核对过。其他工具的表格于 2026 年 12 月 21 日加入，第一个常见问题于 2026 年 12 月 28 日加入。如果有内容过时或有失公允，请[提交 issue](https://github.com/erkamyaman/rust-anything/issues)。

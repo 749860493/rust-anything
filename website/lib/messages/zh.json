@@ -390,7 +390,7 @@
       ]
     ],
     "vsLink": "本站的每个移植版是如何检查的",
-    "vsMore": "用过 [PyO3](/docs/compare/pyo3)、[napi-rs](/docs/compare/napi-rs)、[trycmd](/docs/compare/trycmd-snapbox)、[Hurl](/docs/compare/hurl) 或 [GoReplay](/docs/compare/goreplay)？看看[它们有什么不同](/docs/compare/overview)，或者把 [Python](/docs/migrate/python-to-rust)、[TypeScript](/docs/migrate/typescript-to-rust) 或 [Go](/docs/migrate/go-to-rust) 项目[一块一块地](/docs/migrate/incremental-rewrite)迁移到 Rust。",
+    "vsMore": "用过 [PyO3](/docs/compare/pyo3)、[napi-rs](/docs/compare/napi-rs)、[trycmd](/docs/compare/trycmd-snapbox)、[Hurl](/docs/compare/hurl) 或 [GoReplay](/docs/compare/goreplay)？看看[它们有什么不同](/docs/compare/overview)，或者把 [Python](/docs/migrate/python-to-rust)、[TypeScript](/docs/migrate/typescript-to-rust) 或 [Go](/docs/migrate/go-to-rust) 项目[一块一块地](/docs/migrate/incremental-rewrite)迁移到 Rust。还没决定？先看看[什么时候值得用 Rust 重写](/docs/migrate/rewrite-in-rust)，以及[一次移植的成本](/docs/migrate/cost-and-speedup)。",
     "slowLegend": "橙色的行是 Rust 提升很小、甚至更慢的情况。这些结果也如实列出。",
     "portsMore": "只移植一个函数，就能让你的应用快一倍吗？[免费检查你的目标](/pro#speed-budget)，或者[在本地分析你的项目](/docs/concepts/worth-it)。",
     "tested": "已测试",

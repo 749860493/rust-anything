@@ -233,7 +233,7 @@ export const en = {
     ],
     vsLink: 'How each port on this site was checked',
     vsMore:
-      'Coming from [PyO3](/docs/compare/pyo3), [napi-rs](/docs/compare/napi-rs), [trycmd](/docs/compare/trycmd-snapbox), [Hurl](/docs/compare/hurl) or [GoReplay](/docs/compare/goreplay)? See [how they compare](/docs/compare/overview), or start a migration from [Python](/docs/migrate/python-to-rust), [TypeScript](/docs/migrate/typescript-to-rust) or [Go](/docs/migrate/go-to-rust), [one piece at a time](/docs/migrate/incremental-rewrite).',
+      'Coming from [PyO3](/docs/compare/pyo3), [napi-rs](/docs/compare/napi-rs), [trycmd](/docs/compare/trycmd-snapbox), [Hurl](/docs/compare/hurl) or [GoReplay](/docs/compare/goreplay)? See [how they compare](/docs/compare/overview), or start a migration from [Python](/docs/migrate/python-to-rust), [TypeScript](/docs/migrate/typescript-to-rust) or [Go](/docs/migrate/go-to-rust), [one piece at a time](/docs/migrate/incremental-rewrite). Not sure yet? Read [when a rewrite in Rust pays off](/docs/migrate/rewrite-in-rust) and [what a port costs](/docs/migrate/cost-and-speedup).',
 
     demoTitle: 'Where the first port went wrong',
     demoDesc: "A first port of x18n's `fuzzyScore` indexed by Rust `char`. It passed simple tests, and failed `diff`.",

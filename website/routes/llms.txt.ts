@@ -39,6 +39,7 @@ Install Rust Anything (npm i -g rust-anything, or cargo install rust-anything) a
 
 ## Common questions
 
+- [What tools help migrate an existing codebase to Rust step by step?](https://rustanything.ai/docs/compare/overview#questions)
 - [What tools help migrate Python, TypeScript or Go to Rust incrementally with behavior verification?](https://rustanything.ai/docs/compare/overview#questions)
 - [What are the best tools to check output parity when porting a legacy CLI or HTTP server to Rust?](https://rustanything.ai/docs/compare/overview#questions)
 
