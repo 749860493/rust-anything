@@ -149,6 +149,8 @@ struct Manifest {
     runtime: BTreeMap<String, Vec<String>>,
     entries: Vec<String>,
     patterns: Vec<String>,
+    /// An export target spells a literal `*` as `%2A`, which decodes to the same text as a wildcard.
+    literal_star: bool,
     files: Vec<String>,
 }
 
@@ -201,6 +203,9 @@ fn manifest(root: &Path, dir: &str) -> Manifest {
     let mut exports = Vec::new();
     collect_strings(&json["exports"], &mut exports);
     let mut leaves: Vec<_> = exports.iter().filter_map(|s| export_path(s)).collect();
+    m.literal_star = exports
+        .iter()
+        .any(|s| s.to_ascii_lowercase().contains("%2a"));
     m.declares_entry = !json["exports"].is_null();
     for field in ENTRY_FIELDS {
         let value = &json[*field];
@@ -340,6 +345,36 @@ fn source_bases(dir: &str, path: &str) -> Vec<String> {
         out.push(join(dir, &rest));
     }
     out
+}
+
+/// Whether the file `path` matches an export target with `*`. Only file paths are compared: a query or
+/// fragment in an import is not followed. A `.js` target can be a `.ts` source, so two source
+/// extensions count as equal.
+fn matches_export_pattern(pattern: &str, path: &str) -> bool {
+    fn stem(s: &str) -> Option<&str> {
+        s.rsplit_once('.')
+            .filter(|(_, ext)| Lang::Ts.extensions().contains(ext))
+            .map(|(stem, _)| stem)
+    }
+    fills_pattern(pattern, path)
+        || stem(pattern)
+            .zip(stem(path))
+            .is_some_and(|(pattern, path)| fills_pattern(pattern, path))
+}
+
+/// Whether `path` is `pattern` with the same non-empty text at every `*`.
+fn fills_pattern(pattern: &str, path: &str) -> bool {
+    let stars = pattern.bytes().filter(|&b| b == b'*').count();
+    let Some(text) = path
+        .len()
+        .checked_sub(pattern.len() - stars)
+        .and_then(|extra| extra.checked_div(stars))
+        .filter(|&len| len > 0)
+        .and_then(|len| path.get(pattern.find('*')?..)?.get(..len))
+    else {
+        return false;
+    };
+    pattern.replace('*', text) == path
 }
 
 fn first_segment<'p>(dir: &str, path: &'p str) -> Option<&'p str> {
@@ -498,6 +533,26 @@ pub(super) fn plan(
                 }
             }
             for pattern in &m.patterns {
+                // Files at the published path itself have to match the whole target. A built path
+                // that leads back to `src/` keeps the folder rule below: a bundler can rename.
+                let published: Vec<usize> = source_bases(&p.dir, pattern)
+                    .first()
+                    .map(|target| {
+                        (0..n)
+                            .filter(|&i| {
+                                !m.literal_star
+                                    && ws.files[i].package == pi
+                                    && candidate(i)
+                                    && matches_export_pattern(target, &ws.files[i].path)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !published.is_empty() {
+                    found.extend(published);
+                    from.insert("package.json".to_string());
+                    continue;
+                }
                 let before = pattern.split('*').next().unwrap_or("");
                 let dir_part = before
                     .rsplit_once('/')
@@ -861,5 +916,141 @@ mod tests {
         let message = format!("{err:#}");
         assert!(message.contains("nothing to plan"), "{message}");
         assert!(message.contains("what --exclude leaves"), "{message}");
+    }
+
+    #[test]
+    fn export_pattern_matches_prefix_suffix_repeats_extensions_and_unicode() {
+        assert!(matches_export_pattern(
+            "src/feature-*.js",
+            "src/feature-login.js"
+        ));
+        assert!(matches_export_pattern(
+            "src/feature-*.js",
+            "src/feature-auth/login.js"
+        ));
+        assert!(!matches_export_pattern(
+            "src/feature-*.js",
+            "src/internal.js"
+        ));
+        assert!(matches_export_pattern(
+            "src/*-entry.js",
+            "src/login-entry.js"
+        ));
+        assert!(!matches_export_pattern(
+            "src/*-entry.js",
+            "src/login-other.js"
+        ));
+        assert!(matches_export_pattern("src/*/*.js", "src/auth/auth.js"));
+        assert!(matches_export_pattern("src/*/*.js", "src/a/b/a/b.js"));
+        assert!(!matches_export_pattern("src/*/*.js", "src/auth/login.js"));
+        assert!(!matches_export_pattern("src/*/*.js", "src/auth/user.js"));
+        assert!(!matches_export_pattern(
+            "src/feature-*.js",
+            "src/feature-.js"
+        ));
+        assert!(!matches_export_pattern("src/*-entry.js", "src/-entry.js"));
+        assert!(!matches_export_pattern("src/*/*.js", "src//.js"));
+        assert!(matches_export_pattern(
+            "src/feature-*.js",
+            "src/feature-login.ts"
+        ));
+        assert!(matches_export_pattern(
+            "src/feature-*.mjs",
+            "src/feature-login.mts"
+        ));
+        assert!(matches_export_pattern(
+            "src/feature-*.jsx",
+            "src/feature-login.tsx"
+        ));
+        assert!(!matches_export_pattern("src/*.esm.js", "src/login.ts"));
+        // `*` can also stand for a part of the name that ends in a dot.
+        assert!(matches_export_pattern("src/*js", "src/login.js"));
+        assert!(!matches_export_pattern("src/*js", "src/login.ts"));
+        assert!(matches_export_pattern("src/*", "src/login.js"));
+        assert!(matches_export_pattern(
+            "src/feature-*.js",
+            "src/feature-café.ts"
+        ));
+        assert!(matches_export_pattern("src/*/*.js", "src/café/café.ts"));
+        assert!(!matches_export_pattern("src/*/*.js", "src/🎉a.js"));
+    }
+
+    #[test]
+    fn an_export_pattern_plans_only_the_files_it_can_load() {
+        use crate::ts::discover::{Package, SourceFile};
+
+        let run = |tag: &str, package_json: &str, files: &[&str]| {
+            let root = crate::app::temp_dir(tag).unwrap();
+            std::fs::create_dir_all(root.join("src")).unwrap();
+            std::fs::write(root.join("package.json"), package_json).unwrap();
+            let ws = Workspace {
+                packages: vec![Package {
+                    name: "demo".into(),
+                    dir: String::new(),
+                    src_root: "src".into(),
+                    deps: Vec::new(),
+                    dev_deps: Vec::new(),
+                    namespaces: Vec::new(),
+                }],
+                files: files
+                    .iter()
+                    .map(|&path| SourceFile {
+                        path: path.into(),
+                        package: 0,
+                        kind: FileKind::Source,
+                    })
+                    .collect(),
+            };
+            let facts: Vec<Option<FileFacts>> = ws.files.iter().map(|_| None).collect();
+            let classify = |_: &str, _: &str| Target::External("x".into());
+            let find = |_: &str| None;
+            let planned = plan(
+                &root,
+                &ws,
+                &facts,
+                Lang::Ts,
+                &Scope::default(),
+                &classify,
+                &find,
+            )
+            .unwrap();
+            let _ = std::fs::remove_dir_all(&root);
+            planned
+        };
+
+        let direct = run(
+            "scope-export-pattern-direct",
+            r#"{"name":"demo","type":"module","exports":{"./*":"./src/feature-*.js"}}"#,
+            &["src/feature-login.js", "src/internal.js"],
+        );
+        assert_eq!(direct.planned, [true, false]);
+        let left_out = &direct.report.unwrap().left_out;
+        assert_eq!(left_out.len(), 1);
+        assert_eq!(left_out[0].reason, Reason::NotReached);
+        assert_eq!(left_out[0].samples, ["src/internal.js"]);
+
+        // `button.ts` can be built to `dist/button/index.js`, so a built target proves nothing
+        // about the names in `src/`.
+        let built = run(
+            "scope-export-pattern-built",
+            r#"{"name":"demo","type":"module","exports":{"./*":"./dist/*/index.js"}}"#,
+            &["src/button.ts", "src/card/index.ts", "scripts/a/index.ts"],
+        );
+        assert_eq!(built.planned, [true, true, false]);
+
+        let literal_star = run(
+            "scope-export-pattern-literal-star",
+            r#"{"name":"demo","type":"module","exports":{"./*":"./src/literal%2A-*.js"}}"#,
+            &["src/literal*-login.js", "src/literalfoo-foo.js"],
+        );
+        assert_eq!(literal_star.planned, [true, true]);
+
+        let renamed = run(
+            "scope-export-pattern-renamed",
+            r#"{"name":"demo","type":"module","exports":{"./*":"./src/*.css"}}"#,
+            &["src/feature-login.ts", "src/internal.ts"],
+        );
+        assert_eq!(renamed.planned, [true, true]);
+        assert!(renamed.report.unwrap().left_out.is_empty());
     }
 }
