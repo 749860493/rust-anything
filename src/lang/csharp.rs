@@ -639,8 +639,10 @@ pub fn scan(source: &str) -> FileFacts {
                 false => Some(spec.as_str()),
             };
             if let Some(namespace) = namespace {
+                // `using Slug = Shop.Text.Slug;` is kept as `Shop.Text.Slug as Slug`
+                let alias = using_alias(node, source).map(|alias| format!(" as {}", alias.name));
                 facts.imports.push(Import {
-                    specifier: namespace.to_string(),
+                    specifier: namespace.to_string() + &alias.unwrap_or_default(),
                     type_only: false,
                     dynamic: false,
                 });
@@ -1220,6 +1222,7 @@ impl<'a> FolderIndex<'a> {
 }
 
 pub fn resolve(spec: &str, ws: &Workspace, folders: &FolderIndex) -> super::Resolution {
+    let (spec, alias) = spec.split_once(" as ").unwrap_or((spec, ""));
     let mut parts = spec.split('.');
     let first = parts.next().unwrap_or("");
     // Of `Microsoft`, .NET itself holds these; the rest (`Microsoft.Data.SqlClient`,
@@ -1244,7 +1247,7 @@ pub fn resolve(spec: &str, ws: &Workspace, folders: &FolderIndex) -> super::Reso
         .collect();
     // `Acme.Shop` says more than `Acme`
     packages.sort_by_key(|(_, roots)| std::cmp::Reverse(roots.first().map_or(0, |r| r.len())));
-    for (p, roots) in packages {
+    for (p, roots) in &packages {
         let dirs = roots.iter().map(|root| namespace_dir(spec, root));
         for dir in dirs.chain([spec.replace('.', "/")]) {
             if dir.is_empty() {
@@ -1263,6 +1266,26 @@ pub fn resolve(spec: &str, ws: &Workspace, folders: &FolderIndex) -> super::Reso
         |p: &Package| spec == p.name || (!is_library && p.namespaces.iter().any(|n| n == spec));
     if ws.packages.iter().any(is_root) {
         return super::Resolution::Stdlib;
+    }
+    // `using Slug = Acme.Shop.Text.Slug;` names a class, which is in the folder of `Acme.Shop.Text`.
+    let of_class = spec
+        .rsplit_once('.')
+        .filter(|_| !alias.is_empty() && !is_library);
+    if let Some((namespace, _)) = of_class {
+        for (p, roots) in &packages {
+            let in_folder = roots.iter().find_map(|root| {
+                let dir = namespace_dir(namespace, root);
+                let folder = crate::ts::discover::join(&p.dir, &dir);
+                folders
+                    .dirs
+                    .0
+                    .get(folder.as_str())
+                    .filter(|_| !dir.is_empty())
+            });
+            if let Some(&(_, i)) = in_folder {
+                return super::Resolution::File(i);
+            }
+        }
     }
     let external = known
         .map(str::to_string)
@@ -4426,6 +4449,50 @@ mod tests {
             resolve("Humanizer", &ws, &FolderIndex::new(&index)),
             crate::lang::Resolution::External(name) if name == "Humanizer"
         ));
+    }
+
+    #[test]
+    fn a_using_alias_resolves_to_the_folder_of_its_class() {
+        let package = |name: &str, dir: &str| Package {
+            name: name.into(),
+            dir: dir.into(),
+            src_root: dir.into(),
+            deps: vec!["Serilog".into()],
+            dev_deps: Vec::new(),
+            namespaces: Vec::new(),
+        };
+        let ws = Workspace {
+            packages: vec![package("Shop.Api", "Api"), package("Shop.Core", "Core")],
+            files: Vec::new(),
+        };
+        let index = HashMap::from([
+            ("Core/Text/Slug.cs", 0),
+            ("Api/Page.cs", 1),
+            ("Api/Serilog/Setup.cs", 2),
+            ("Api/Pages/Text/Index.cs", 3),
+        ]);
+        let folders = FolderIndex::new(&index);
+        let resolved = |using: &str| {
+            let facts = scan(&format!("using {using};"));
+
+            resolve(&facts.imports[0].specifier, &ws, &folders)
+        };
+        assert!(matches!(
+            resolved("Slug = Shop.Core.Text.Slug"),
+            crate::lang::Resolution::File(0)
+        ));
+        for outside in [
+            "Events = Serilog.Events",
+            "Slug = Shop.Other.Text.Slug",
+            "Slug = Shop.Api.Text.Slug",
+            // no alias, so it names a namespace
+            "Shop.Core.Text.Slug",
+        ] {
+            assert!(
+                matches!(resolved(outside), crate::lang::Resolution::External(_)),
+                "{outside}"
+            );
+        }
     }
 
     #[test]
