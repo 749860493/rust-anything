@@ -380,6 +380,13 @@ fn with_local_go_imports(manifest: &Manifest, files: Vec<PathBuf>) -> Vec<PathBu
         {
             continue;
         }
+        // The generic unit walk filters extensions only; apply the same host constraints as discovery.
+        if let Some(name) = file.file_name().and_then(|name| name.to_str())
+            && let Ok(bytes) = std::fs::read(&file)
+            && crate::lang::go::file_applies(name, &String::from_utf8_lossy(&bytes)) == Some(false)
+        {
+            continue;
+        }
         let file = file.canonical().unwrap_or(file);
         if seen.insert(file.clone()) {
             todo.push(file);
@@ -8617,6 +8624,89 @@ mod tests {
             "6 lines of Rust in 1 file for 4 lines of TypeScript/JavaScript in 2 files the \
              recorded cases ran (V8 coverage of `record`) (1.5x)"
         );
+    }
+
+    #[test]
+    fn go_inactive_unit_seeds_stay_out_of_sources_and_literal_exemptions() {
+        use crate::walk::Canonical;
+
+        let repo = crate::app::temp_dir("gate-go-inactive-seed").unwrap();
+        let adapter = repo.join("testdata/adapter");
+        let unrelated = repo.join("unrelated");
+        let krate = repo.join("rust/adapter-rs");
+        for dir in [&adapter, &unrelated, &krate.join("src")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(
+            repo.join("go.mod"),
+            "module example.com/project\n\ngo 1.22\n",
+        )
+        .unwrap();
+        std::fs::write(
+            adapter.join("active.go"),
+            "package adapter\nfunc Active() int { return 1 }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            adapter.join("ignored.go"),
+            "//go:build ignore\n\npackage adapter\nimport \"example.com/project/unrelated\"\nfunc Ignored() string { return unrelated.First }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            unrelated.join("unrelated.go"),
+            "package unrelated\n\
+             const First = \"inactive seed literal one\"\n\
+             const Second = \"inactive seed literal two\"\n\
+             const Third = \"inactive seed literal three\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            krate.join(CASES),
+            "{\"fn\":\"Active\",\"args\":[],\"ok\":[\"inactive seed literal one\",\"inactive seed literal two\",\"inactive seed literal three\"]}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            krate.join("src/port.rs"),
+            r#"pub fn active() -> [&'static str; 3] {
+    ["inactive seed literal one", "inactive seed literal two", "inactive seed literal three"]
+}
+"#,
+        )
+        .unwrap();
+        let manifest: crate::bridge::Manifest = serde_json::from_value(serde_json::json!({
+            "schema": crate::bridge::SCHEMA,
+            "root": repo.join("testdata"),
+            "unit": "adapter",
+            "language": "go",
+            "crate_name": "adapter-rs",
+            "kind": "ffi",
+            "exports": [],
+        }))
+        .unwrap();
+
+        let sources = super::source_files(&manifest);
+        let real_repo = repo.canonical().unwrap();
+        let relative: Vec<String> = sources
+            .iter()
+            .map(|file| {
+                file.strip_prefix(&real_repo)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+        let literals = super::literals_check(&krate, &manifest).unwrap();
+        std::fs::remove_dir_all(&repo).unwrap();
+
+        assert!(
+            !literals.passed,
+            "inactive seed produced sources {relative:?} and literal check {literals:?}"
+        );
+        assert!(
+            literals.detail.contains("inactive seed literal one"),
+            "{literals:?}"
+        );
+        assert_eq!(relative, ["testdata/adapter/active.go"]);
     }
 
     #[test]
