@@ -297,7 +297,7 @@ rust-anything сезнең машинада эшли. CLI, аның җирле M
 <p align="center">
   Türkiye 🇹🇷 илендә <a href="https://github.com/erkamyaman">erKam Yaman</a> ясаган<br>
   X: <a href="https://x.com/RustAnything">@RustAnything</a> · <a href="https://x.com/erkamyaman_ng">@erkamyaman_ng</a><br>
-  Тагын бер проектым: <a href="https://github.com/erkamyaman/blood-native">Blood Native</a>, Blood телендә iOS һәм Android кушымталары<br>
+  Башка проектларым: <a href="https://github.com/erkamyaman/unslop-anything">Unslop</a> (AI ясаган кебек күренгән интерфейсларны төзәтә), <a href="https://github.com/erkamyaman/sleepytoken">sleepytoken</a> (калган AI токеннарыгызны сез йоклаганда тота), <a href="https://github.com/erkamyaman/safe-anything">safe-anything</a> (куркынычсызлык тишекләрен таба) һәм <a href="https://github.com/erkamyaman/blood-native">Blood Native</a> (Blood телендә iOS һәм Android кушымталары)<br>
   Rust Anything бушлай һәм ачык чыганаклы. Эшегезгә ярдәм итсә, спонсорлыгыгыз аны алга этәрә.
 </p>
 

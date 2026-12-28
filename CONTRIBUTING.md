@@ -346,7 +346,7 @@ Translations are welcome and community-maintained. Say which language you are ta
 
 `.github/upstreams.json` lists the projects whose ideas rust-anything rebuilt, each with the commit
 that was read. Every Monday the `upstream` workflow compares each one with its latest commit and,
-when it has moved, opens or updates an issue "Upstream changed: <repo>": features, fixes and other
+when it has moved, opens or updates an issue `Upstream changed: <repo>`: features, fixes and other
 changes first (60 at most), then a count of the refactor, test, docs and chore commits (`sh
 scripts/upstream.sh` prints the same without opening anything). Today it watches everystate and
 REA. Bring over what applies, then
