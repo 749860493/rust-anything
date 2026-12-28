@@ -94,7 +94,7 @@ pub struct Decision {
     pub recommendation: String,
 }
 
-const SERVER: &str = r#"WebApplication\.Create(?:Slim)?Builder|\bHttpListener\(|\.UseKestrel\(|\$_SERVER\[\s*['"]REQUEST_(?:METHOD|URI)|\$_(?:GET|POST)\[|\.listen\(|createServer\(|ListenAndServe|HTTPServer\(|HttpServer\.create|uvicorn\.run|\bapp\.run\(|SpringApplication\.run|TCPServer\.new|WEBrick::HTTPServer|Sinatra::Base|FastAPI\(|Flask\(|\bexpress\(\)|\blisten\(\s*\w+\s*,\s*\w+\s*\)|\bserve\(\s*listener|\bembeddedServer\(|\brunApplication<|\b(?:Bun|Deno)\.serve\(|\bweb\.run_app\(|\.(?:Run|Start|Listen)\(\s*"(?:localhost|\d+(?:\.\d+){3})?:\d+""#;
+const SERVER: &str = r#"WebApplication\.Create(?:Slim)?Builder|\bHttpListener\(|\.UseKestrel\(|\$_SERVER\[\s*['"]REQUEST_(?:METHOD|URI)|\$_(?:GET|POST)\[|\.listen\(|createServer\(|ListenAndServe|HTTPServer\(|HttpServer\.create|uvicorn\.run|\bapp\.run\(|SpringApplication\.run|TCPServer\.new|WEBrick::HTTPServer|Sinatra::Base|FastAPI\(|Flask\(|\bexpress\(\)|\blisten\(\s*\w+\s*,\s*\w+\s*\)|\bserve\(\s*listener|\bembeddedServer\(|\brunApplication<|\b(?:Bun|Deno)\.serve\(|\bweb\.run_app\(|[=(,:]\s*get_[aw]sgi_application\(|\.(?:Run|Start|Listen)\(\s*"(?:localhost|\d+(?:\.\d+){3})?:\d+""#;
 
 fn main_pattern(lang: Lang) -> Option<&'static str> {
     Some(match lang {
@@ -1457,6 +1457,16 @@ mod tests {
                 Lang::Go,
                 "main.go",
                 "package main\n\nfunc main() {\n\tr := gin.Default()\n\tr.Run(\":8080\")\n}\n",
+            ),
+            (
+                Lang::Python,
+                "shop/wsgi.py",
+                "from django.core.wsgi import get_wsgi_application\n\napplication = get_wsgi_application()\n",
+            ),
+            (
+                Lang::Python,
+                "shop/asgi.py",
+                "from django.core.asgi import get_asgi_application\n\napplication = get_asgi_application()\n",
             ),
         ] {
             let dir = repo(&[(file, text)]);
