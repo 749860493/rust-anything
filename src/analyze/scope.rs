@@ -148,9 +148,9 @@ struct Manifest {
     declares_entry: bool,
     runtime: BTreeMap<String, Vec<String>>,
     entries: Vec<String>,
-    patterns: Vec<String>,
-    /// An export target spells a literal `*` as `%2A`, which decodes to the same text as a wildcard.
-    literal_star: bool,
+    /// Targets with a `*`, and whether one of them was written `%2A`: that is a literal `*`, but it
+    /// decodes to the same text as a wildcard.
+    patterns: Vec<(String, bool)>,
     files: Vec<String>,
 }
 
@@ -202,10 +202,13 @@ fn manifest(root: &Path, dir: &str) -> Manifest {
     }
     let mut exports = Vec::new();
     collect_strings(&json["exports"], &mut exports);
-    let mut leaves: Vec<_> = exports.iter().filter_map(|s| export_path(s)).collect();
-    m.literal_star = exports
+    let mut leaves: Vec<(String, bool)> = exports
         .iter()
-        .any(|s| s.to_ascii_lowercase().contains("%2a"));
+        .filter_map(|s| {
+            let path = s.split(['?', '#']).next()?.to_ascii_lowercase();
+            Some((export_path(s)?, path.contains("%2a")))
+        })
+        .collect();
     m.declares_entry = !json["exports"].is_null();
     for field in ENTRY_FIELDS {
         let value = &json[*field];
@@ -213,11 +216,13 @@ fn manifest(root: &Path, dir: &str) -> Manifest {
             continue;
         }
         m.declares_entry |= !value.is_null();
-        collect_strings(value, &mut leaves);
+        let mut paths = Vec::new();
+        collect_strings(value, &mut paths);
+        leaves.extend(paths.into_iter().map(|path| (path, false)));
     }
-    for leaf in leaves {
+    for (leaf, literal_star) in leaves {
         if leaf.contains('*') {
-            m.patterns.push(leaf);
+            m.patterns.push((leaf, literal_star));
         } else {
             m.entries.push(leaf);
         }
@@ -347,6 +352,20 @@ fn source_bases(dir: &str, path: &str) -> Vec<String> {
     out
 }
 
+/// The source a target names: `.d.ts` stands for `.ts`, `.d.mts` for `.mts`, `.d.cts` for `.cts`.
+fn declared_source(target: &str) -> String {
+    let target = target.trim_start_matches("./");
+    [".ts", ".mts", ".cts"]
+        .iter()
+        .find_map(|ext| {
+            Some(format!(
+                "{}{ext}",
+                target.strip_suffix(ext)?.strip_suffix(".d")?
+            ))
+        })
+        .unwrap_or_else(|| target.to_string())
+}
+
 /// Whether the file `path` matches an export target with `*`. Only file paths are compared: a query or
 /// fragment in an import is not followed. A `.js` target can be a `.ts` source, so two source
 /// extensions count as equal.
@@ -377,13 +396,17 @@ fn fills_pattern(pattern: &str, path: &str) -> bool {
     pattern.replace('*', text) == path
 }
 
-fn first_segment<'p>(dir: &str, path: &'p str) -> Option<&'p str> {
-    let rel = if dir.is_empty() {
-        path
+/// The part of `path` below the folder `dir`.
+fn below<'p>(dir: &str, path: &'p str) -> Option<&'p str> {
+    if dir.is_empty() {
+        Some(path)
     } else {
-        path.strip_prefix(dir)?.strip_prefix('/')?
-    };
-    let (first, rest) = rel.split_once('/')?;
+        path.strip_prefix(dir)?.strip_prefix('/')
+    }
+}
+
+fn first_segment<'p>(dir: &str, path: &'p str) -> Option<&'p str> {
+    let (first, rest) = below(dir, path)?.split_once('/')?;
     (!rest.is_empty()).then_some(first)
 }
 
@@ -532,22 +555,19 @@ pub(super) fn plan(
                     from.insert("package.json".to_string());
                 }
             }
-            for pattern in &m.patterns {
+            for (pattern, literal_star) in &m.patterns {
                 // Files at the published path itself have to match the whole target. A built path
                 // that leads back to `src/` keeps the folder rule below: a bundler can rename.
-                let published: Vec<usize> = source_bases(&p.dir, pattern)
-                    .first()
-                    .map(|target| {
-                        (0..n)
-                            .filter(|&i| {
-                                !m.literal_star
-                                    && ws.files[i].package == pi
-                                    && candidate(i)
-                                    && matches_export_pattern(target, &ws.files[i].path)
-                            })
-                            .collect()
+                let target = declared_source(pattern);
+                let published: Vec<usize> = (0..n)
+                    .filter(|&i| {
+                        !literal_star
+                            && ws.files[i].package == pi
+                            && candidate(i)
+                            && below(&p.dir, &ws.files[i].path)
+                                .is_some_and(|path| matches_export_pattern(&target, path))
                     })
-                    .unwrap_or_default();
+                    .collect();
                 if !published.is_empty() {
                     found.extend(published);
                     from.insert("package.json".to_string());
@@ -979,14 +999,15 @@ mod tests {
     fn an_export_pattern_plans_only_the_files_it_can_load() {
         use crate::ts::discover::{Package, SourceFile};
 
-        let run = |tag: &str, package_json: &str, files: &[&str]| {
+        let run_in = |dir: &str, tag: &str, package_json: &str, files: &[&str]| {
             let root = crate::app::temp_dir(tag).unwrap();
             std::fs::create_dir_all(root.join("src")).unwrap();
-            std::fs::write(root.join("package.json"), package_json).unwrap();
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            std::fs::write(root.join(join(dir, "package.json")), package_json).unwrap();
             let ws = Workspace {
                 packages: vec![Package {
                     name: "demo".into(),
-                    dir: String::new(),
+                    dir: dir.into(),
                     src_root: "src".into(),
                     deps: Vec::new(),
                     dev_deps: Vec::new(),
@@ -1018,6 +1039,9 @@ mod tests {
             planned
         };
 
+        let run =
+            |tag: &str, package_json: &str, files: &[&str]| run_in("", tag, package_json, files);
+
         let direct = run(
             "scope-export-pattern-direct",
             r#"{"name":"demo","type":"module","exports":{"./*":"./src/feature-*.js"}}"#,
@@ -1038,12 +1062,39 @@ mod tests {
         );
         assert_eq!(built.planned, [true, true, false]);
 
+        // A `*` in the folder of the package is no wildcard. Windows has no such folders.
+        if cfg!(not(windows)) {
+            let starred_folder = run_in(
+                "packages/a*b",
+                "scope-export-pattern-folder",
+                r#"{"name":"demo","type":"module","exports":{"./*":"./src/feature-*.js"}}"#,
+                &[
+                    "packages/a*b/src/feature-login.js",
+                    "packages/a*b/src/internal.js",
+                ],
+            );
+            assert_eq!(starred_folder.planned, [true, false]);
+        }
+
+        let declared = run(
+            "scope-export-pattern-declared",
+            r#"{"name":"demo","type":"module","exports":{"./*":{"types":"./src/*/*.d.ts"}}}"#,
+            &["src/a/a.ts", "src/b.ts/b.ts", "src/a/internal.ts"],
+        );
+        assert_eq!(declared.planned, [true, false, false]);
+
         let literal_star = run(
             "scope-export-pattern-literal-star",
-            r#"{"name":"demo","type":"module","exports":{"./*":"./src/literal%2A-*.js"}}"#,
-            &["src/literal*-login.js", "src/literalfoo-foo.js"],
+            r#"{"name":"demo","type":"module","exports":{
+                "./star/*":"./star/literal%2A-*.js","./*":"./src/feature-*.js?label=%2A"}}"#,
+            &[
+                "star/literal*-login.js",
+                "star/literalfoo-foo.js",
+                "src/feature-login.js",
+                "src/internal.js",
+            ],
         );
-        assert_eq!(literal_star.planned, [true, true]);
+        assert_eq!(literal_star.planned, [true, true, true, false]);
 
         let renamed = run(
             "scope-export-pattern-renamed",
