@@ -437,9 +437,20 @@ impl World {
                     fallbacks::STORED_FILE
                 )
             } else if known.contains(id) {
-                format!(
-                    "`{id}` is waived ({adr}) but has a recorded case now: the waiver holds nothing"
-                )
+                if self
+                    .evidence
+                    .entries
+                    .iter()
+                    .any(|e| e.id == id && e.state == super::evidence::Link::Declared)
+                {
+                    format!(
+                        "`{id}` is waived ({adr}) but is bound by hand now: the waiver holds nothing"
+                    )
+                } else {
+                    format!(
+                        "`{id}` is waived ({adr}) but has a recorded case now: the waiver holds nothing"
+                    )
+                }
             } else {
                 format!(
                     "`{id}` is waived ({adr}) but is no longer in the ledger or the recorded cases: the waiver holds nothing"
@@ -1043,6 +1054,42 @@ mod tests {
         assert!(!text.contains("export:a.ts#f50"));
         let lines = lift_blockers(&s, ".");
         assert!(lines[0].contains("and 50 more"), "{}", lines[0]);
+    }
+
+    #[test]
+    fn a_waiver_closed_by_a_binding_does_not_say_a_case_records_it() {
+        let root = crate::app::temp_dir("standing-binding").unwrap();
+        std::fs::create_dir_all(root.join("cli")).unwrap();
+        std::fs::write(
+            root.join("package.json"),
+            r#"{ "name": "tool", "version": "1.0.0", "bin": { "tool": "cli/main.js" }, "files": ["cli"] }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("cli/main.js"),
+            "function greet(name) { return name; }\nmodule.exports = { greet };\n",
+        )
+        .unwrap();
+        let id = "export:cli/main.js#greet";
+        waive(&root, &[id.to_string()], "not worth a case").unwrap();
+        std::fs::create_dir_all(root.join("rust/app-cases")).unwrap();
+        std::fs::write(root.join("rust/app-cases/a.toml"), "args = [\"run\"]\n").unwrap();
+        std::fs::write(
+            root.join("rust/obligations-bindings.toml"),
+            format!(
+                "[[bind]]\nobligation = \"{id}\"\ncases = [\"cli:a\"]\nreason = \"bound by hand\"\n"
+            ),
+        )
+        .unwrap();
+
+        let standing = standing(&root).unwrap();
+        let note = standing
+            .notes
+            .iter()
+            .find(|n| n.contains(id))
+            .unwrap_or_else(|| panic!("{:?}", standing.notes));
+        assert!(note.contains("is bound by hand now"), "{note}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
