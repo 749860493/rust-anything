@@ -39,6 +39,9 @@ impl PathAliases {
                     }
                 }
             }
+            if let Some(aliases) = deno_aliases(root, &current) {
+                return aliases;
+            }
             if current.is_empty() {
                 return Self::default();
             }
@@ -69,6 +72,54 @@ impl PathAliases {
         best.map(|(_, targets, star)| targets.iter().map(|t| t.replacen('*', &star, 1)).collect())
             .unwrap_or_default()
     }
+}
+
+/// `imports` of the `deno.json` in `dir`.
+fn deno_imports(root: &Path, dir: &str) -> Option<Vec<(String, String)>> {
+    let text = ["deno.json", "deno.jsonc"]
+        .iter()
+        .find_map(|name| std::fs::read_to_string(root.join(dir).join(name)).ok())?;
+    let json: Value = json5::from_str(&text).ok()?;
+    let imports = json["imports"].as_object()?;
+
+    Some(
+        imports
+            .iter()
+            .filter_map(|(name, target)| Some((name.clone(), target.as_str()?.to_string())))
+            .collect(),
+    )
+}
+
+/// The names that stand for files: `"lib/": "./src/lib/"` is every path below that folder.
+fn deno_aliases(root: &Path, dir: &str) -> Option<PathAliases> {
+    let star = |path: &str| match path.ends_with('/') {
+        true => format!("{path}*"),
+        false => path.to_string(),
+    };
+    let entries: Vec<_> = deno_imports(root, dir)?
+        .into_iter()
+        .filter(|(_, target)| target.starts_with("./") || target.starts_with("../"))
+        .filter_map(|(name, target)| Some((star(&name), vec![join_checked(dir, &star(&target))?])))
+        .collect();
+    // with packages only, a tsconfig further up still has the say
+    if entries.is_empty() {
+        return None;
+    }
+
+    Some(PathAliases {
+        entries,
+        base_url: None,
+    })
+}
+
+/// The packages from jsr, npm or a URL that the `deno.json` at the root names.
+pub(super) fn deno_packages(root: &Path) -> Vec<String> {
+    deno_imports(root, "")
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(_, target)| !target.starts_with('.') && target.contains(':'))
+        .map(|(name, _)| name.trim_end_matches('/').to_string())
+        .collect()
 }
 
 #[derive(Default)]
@@ -327,6 +378,45 @@ fn project_target(root: &Path, base: &str, target: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deno_imports_name_files_and_packages() {
+        let root = std::env::temp_dir().join(format!("ra-deno-imports-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("deno.jsonc"),
+            r#"{
+  // tasks are left out
+  "imports": {
+    "lib/": "./src/lib/",
+    "config": "./src/config.ts",
+    "@std/path": "jsr:@std/path@1",
+    "x/": "https://deno.land/x/"
+  }
+}"#,
+        )
+        .unwrap();
+        let aliases = PathAliases::nearest(&root, "src");
+        let packages = super::deno_packages(&root);
+        std::fs::create_dir_all(root.join("web/app")).unwrap();
+        for (file, text) in [
+            (
+                "web/tsconfig.json",
+                r#"{"compilerOptions":{"paths":{"@/*":["./*"]}}}"#,
+            ),
+            ("web/app/deno.json", r#"{"imports":{"zod":"npm:zod@3"}}"#),
+        ] {
+            std::fs::write(root.join(file), text).unwrap();
+        }
+        let nested = PathAliases::nearest(&root, "web/app");
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(nested.candidates("@/price"), ["web/price"]);
+        assert_eq!(aliases.candidates("lib/price.ts"), ["src/lib/price.ts"]);
+        assert_eq!(aliases.candidates("config"), ["src/config.ts"]);
+        assert!(aliases.candidates("@std/path").is_empty());
+        assert_eq!(packages, ["@std/path", "x"]);
+    }
 
     #[test]
     fn absolute_targets_in_jsonc_parent_stay_inside_project() {
