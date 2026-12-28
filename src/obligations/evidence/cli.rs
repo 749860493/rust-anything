@@ -779,7 +779,9 @@ fn flag_hit(args: &[String], tokens: &[String]) -> Hit {
         }
         let free = i == 0 || {
             let before = args[i - 1].as_str();
-            !before.starts_with('-') || (before.starts_with("--") && before.contains('='))
+            before == "-"
+                || !before.starts_with('-')
+                || (before.starts_with("--") && before.contains('='))
         };
         if free {
             return Hit::Named;
@@ -987,6 +989,44 @@ mod tests {
         assert_eq!(
             flag_hit(&a(&["--host", "--port", "x", "--port"]), &toks),
             Hit::Named
+        );
+    }
+
+    #[test]
+    fn a_lone_dash_does_not_hide_the_flag_after_it() {
+        use crate::app::RecordedStdin;
+        use crate::obligations::{Completeness, FamilyReport};
+        let o = flag("flag:a#--verbose", "--verbose", Some("-v"));
+        let family = |family, count| FamilyReport {
+            family,
+            completeness: Completeness::Enumerated,
+            count,
+            reason: None,
+            detectors: Vec::new(),
+        };
+        let ledger = Ledger {
+            schema: String::new(),
+            language: crate::lang::Lang::Ts,
+            shape: "cli".to_string(),
+            families: vec![family(Family::Command, 0), family(Family::Flag, 1)],
+            obligations: vec![o.clone()],
+            unresolved: Vec::new(),
+            class_aliases: BTreeMap::new(),
+            no_source: false,
+            scope_line: None,
+        };
+        let recorded = vec![RecordedCase {
+            name: "stdin".to_string(),
+            args: a(&["-", "--verbose"]),
+            env_add: BTreeMap::new(),
+            status: RecordedStatus::Code(0),
+            stdin: RecordedStdin::Inline(String::new()),
+        }];
+        let index = Index::new(&ledger, &recorded);
+        assert!(index.cases[0].unread.is_none());
+        assert_eq!(
+            index.flag(&o).cases.into_iter().collect::<Vec<_>>(),
+            ["cli:stdin"]
         );
     }
 
