@@ -699,6 +699,10 @@ impl<'a> Visit<'a> for Collector {
     fn visit_import_expression(&mut self, it: &ImportExpression<'a>) {
         match &it.source {
             Expression::StringLiteral(s) => self.import(s.value.display().to_string(), false, true),
+            // import(`./page.js`) is as fixed as a string
+            Expression::TemplateLiteral(t) if t.expressions.is_empty() && t.quasis.len() == 1 => {
+                self.import(t.quasis[0].value.raw.to_string(), false, true);
+            }
             _ => self.add(Risk::DynamicCode, it.span),
         }
         walk::walk_import_expression(self, it);
@@ -1482,6 +1486,21 @@ mod tests {
         ] {
             assert!(decoded(code).is_empty(), "{code}: {:?}", decoded(code));
         }
+    }
+
+    #[test]
+    fn a_dynamic_import_of_a_plain_template_is_an_import() {
+        let facts = scan("a.ts", "export const load = () => import(`./page`)\n");
+        assert_eq!(facts.imports.len(), 1);
+        assert_eq!(facts.imports[0].specifier, "./page");
+        assert!(!facts.risks.contains_key(&Risk::DynamicCode));
+
+        let facts = scan(
+            "b.ts",
+            "export const load = (n: string) => import(`./${n}`)\n",
+        );
+        assert!(facts.imports.is_empty());
+        assert!(facts.risks.contains_key(&Risk::DynamicCode));
     }
 
     #[test]
