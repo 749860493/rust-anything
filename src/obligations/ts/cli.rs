@@ -1701,14 +1701,7 @@ impl Collector {
         } else {
             format!("--{key}")
         };
-        let aliases = ["alias", "short"]
-            .iter()
-            .filter_map(|k| options.and_then(|o| prop(o, k)))
-            .filter_map(texts)
-            .flatten()
-            .map(|a| dashed(&a))
-            .collect::<Vec<_>>()
-            .join(" ");
+        let aliases = self.option_aliases(options, span).join(" ");
         let kind = options
             .and_then(|o| prop(o, "type"))
             .and_then(text)
@@ -1735,6 +1728,26 @@ impl Collector {
             (!detail.is_empty()).then_some(detail),
             library,
         );
+    }
+
+    /// The aliases of an option: `alias` (yargs) and `short` (parseArgs). An alias that is not
+    /// a string literal (or a list of them) hides a flag name, so it is a site.
+    fn option_aliases(
+        &mut self,
+        options: Option<&ObjectExpression<'_>>,
+        span: Span,
+    ) -> Vec<String> {
+        let mut aliases = Vec::new();
+        for key in ["alias", "short"] {
+            let Some(value) = options.and_then(|o| prop(o, key)) else {
+                continue;
+            };
+            match texts(value) {
+                Some(names) => aliases.extend(names.iter().map(|a| dashed(a))),
+                None => self.unresolved(Family::Flag, span, "option alias is not a string literal"),
+            }
+        }
+        aliases
     }
 
     /// The entries of an object `{ name: { alias, type }, ... }`.
@@ -2057,5 +2070,52 @@ fn is_builder(it: &CallExpression<'_>, index: usize) -> bool {
         (0, Some(object)) => prop(object, "builder").is_some_and(is_function),
         (2, _) => is_function(expr),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::surface;
+    use crate::obligations::Family;
+
+    fn flag_sites(source: &str) -> Vec<String> {
+        surface("src/app.ts", source)
+            .unresolved
+            .into_iter()
+            .filter(|u| u.family == Family::Flag)
+            .map(|u| u.reason)
+            .collect()
+    }
+
+    #[test]
+    fn a_computed_option_alias_leaves_a_flag_site() {
+        let yargs = |alias: &str| {
+            format!(
+                "import yargs from 'yargs';
+const argv = yargs(process.argv.slice(2)).option('port', {{ alias: {alias}, type: 'string' }}).argv;
+console.log(argv.port);
+"
+            )
+        };
+        // Control: a literal alias is listed in the detail of the option.
+        assert!(flag_sites(&yargs("'p'")).is_empty());
+        assert_eq!(
+            flag_sites(&yargs("process.env.PORT_ALIAS ?? 'p'")),
+            ["option alias is not a string literal"]
+        );
+        // parseArgs names its short alias `short`.
+        let parse_args = |short: &str| {
+            format!(
+                "import {{ parseArgs }} from 'node:util';
+const {{ values }} = parseArgs({{ args: process.argv.slice(2), options: {{ port: {{ type: 'string', short: {short} }} }} }});
+console.log(values.port);
+"
+            )
+        };
+        assert!(flag_sites(&parse_args("'p'")).is_empty());
+        assert_eq!(
+            flag_sites(&parse_args("process.env.PORT_SHORT ?? 'p'")),
+            ["option alias is not a string literal"]
+        );
     }
 }
