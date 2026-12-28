@@ -40,7 +40,7 @@ pub(crate) fn checks(crate_dir: &Path, manifest: &Manifest, error_cases: Check) 
 fn recorded(crate_dir: &Path) -> Option<Vec<UnitCase>> {
     let root = crate_dir.canonicalize().ok()?;
     match open(&root, CASES) {
-        Opened::Text(text) => Some(parse_cases(&text)),
+        Opened::Text(text) => Some(parse_cases(crate::lang::without_bom(&text))),
         Opened::Absent | Opened::Refused(_) => None,
     }
 }
@@ -766,5 +766,27 @@ mod tests {
             ["almost-only-errors-from:levy (1 of 231 recorded calls returned)"]
         );
         assert!(record(100, 20).is_empty());
+    }
+
+    #[test]
+    fn a_recording_saved_with_a_utf8_bom_still_reaches_its_error_paths() {
+        let cases = [
+            fails(-1, "RangeError", "negative"),
+            fails(7608, "TypeError", "blocked amount"),
+        ];
+        let (root, manifest) = unit("bom", "levy.ts", LEVY, &cases);
+        let path = root.join("crate").join(CASES);
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, format!("\u{feff}{text}")).unwrap();
+        let before = Check::new(
+            "error cases",
+            true,
+            "each has a recorded failing case".into(),
+        );
+        let out = checks(&root.join("crate"), &manifest, before);
+        std::fs::remove_dir_all(&root).unwrap();
+        let check = named(&out, "error cases");
+        assert_eq!(check.outcome(), Outcome::Passed, "{check:?}");
+        assert!(check.claims.is_empty(), "{check:?}");
     }
 }
