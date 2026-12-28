@@ -603,6 +603,31 @@ fn package_of(spec: &str) -> String {
         )
 }
 
+/// The declared package a namespace most likely comes from. `Laravel\Socialite` is
+/// `laravel/socialite`, and `Stripe\Charge` is the only package of `stripe`, `stripe/stripe-php`.
+fn declared_package<'a>(spec: &str, ws: &'a Workspace) -> Option<&'a str> {
+    let plain = |s: &str| s.replace(['-', '_', '.'], "").to_ascii_lowercase();
+    let mut parts = spec.split('\\').filter(|part| !part.is_empty()).map(plain);
+    let vendor = parts.next()?;
+    let library = parts.next().unwrap_or_default();
+    let mut of_vendor: Vec<(&str, String)> = ws
+        .packages
+        .iter()
+        .flat_map(|p| p.deps.iter().chain(&p.dev_deps))
+        .filter_map(|dep| {
+            let (owner, name) = dep.split_once('/')?;
+            (plain(owner) == vendor).then(|| (dep.as_str(), plain(name)))
+        })
+        .collect();
+    of_vendor.sort();
+    of_vendor.dedup();
+    let mut same = of_vendor.iter().filter(|(_, name)| *name == library);
+    let named = same.next().filter(|_| same.next().is_none());
+    let only = of_vendor.first().filter(|_| of_vendor.len() == 1);
+
+    named.or(only).map(|(dep, _)| *dep)
+}
+
 pub fn resolve(
     from: &str,
     spec: &str,
@@ -652,7 +677,13 @@ pub fn resolve(
     if parts.len() <= 1 || built_in.iter().any(|ns| parts[0].eq_ignore_ascii_case(ns)) {
         return super::Resolution::Stdlib;
     }
-    super::Resolution::External(package_of(spec))
+    let package = package_of(spec);
+    if !package.contains('/')
+        && let Some(declared) = declared_package(spec, ws)
+    {
+        return super::Resolution::External(declared.to_string());
+    }
+    super::Resolution::External(package)
 }
 
 fn normalize(path: &str) -> Option<String> {
@@ -2900,6 +2931,50 @@ class Extensible {
             fns[0].prototype.as_deref(),
             Some("Def::size(array $xs = array())")
         );
+    }
+
+    #[test]
+    fn a_namespace_names_the_declared_package_of_its_vendor() {
+        let ws = Workspace {
+            packages: vec![Package {
+                name: "app".into(),
+                dir: String::new(),
+                src_root: "app".into(),
+                deps: [
+                    "laravel/framework",
+                    "laravel/socialite",
+                    "stripe/stripe-php",
+                    "bacon/bacon-qr-code",
+                    "spatie/laravel-permission",
+                    "spatie/image",
+                    "acme/foo-bar",
+                    "acme/foobar",
+                ]
+                .map(String::from)
+                .to_vec(),
+                dev_deps: vec!["mockery/mockery".into()],
+                namespaces: vec!["App".into()],
+            }],
+            files: Vec::new(),
+        };
+        let package = |spec| match resolve("app/A.php", spec, &HashMap::new(), &ws) {
+            crate::lang::Resolution::External(name) => name,
+            _ => panic!("{spec}: not external"),
+        };
+        for (spec, expected) in [
+            (r"Laravel\Socialite\Facades\Socialite", "laravel/socialite"),
+            (r"\Stripe\Charge", "stripe/stripe-php"),
+            (r"Mockery\MockInterface", "mockery/mockery"),
+            (r"Spatie\Image\Image", "spatie/image"),
+            // two packages of the vendor, and neither has the name
+            (r"Spatie\Permission\Models\Role", "Spatie"),
+            (r"Laravel\Scout\Searchable", "Laravel"),
+            (r"Acme\FooBar\Client", "Acme"),
+            (r"Money\Money", "Money"),
+            (r"Illuminate\Support\Str", "laravel/framework"),
+        ] {
+            assert_eq!(package(spec), expected, "{spec}");
+        }
     }
 
     #[test]
