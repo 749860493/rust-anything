@@ -108,9 +108,13 @@ impl Imports {
     }
 }
 
-/// The package a specifier stands for: `node:util` → `util`, `@koa/router/x` → `@koa/router`.
+/// The package a specifier stands for: `node:util` → `util`, `node:test/x` → `node:test`,
+/// `@koa/router/x` → `@koa/router`.
 pub(super) fn package_of(specifier: &str) -> String {
-    let bare = specifier.strip_prefix("node:").unwrap_or(specifier);
+    let bare = specifier
+        .strip_prefix("node:")
+        .filter(|name| !matches!(name.split('/').next(), Some("sea" | "sqlite" | "test")))
+        .unwrap_or(specifier);
     let mut segments = bare.split('/');
     let first = segments.next().unwrap_or_default();
     match (first.starts_with('@'), segments.next()) {

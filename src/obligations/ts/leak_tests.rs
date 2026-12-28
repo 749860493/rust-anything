@@ -473,6 +473,13 @@ fn a_parameter_in_a_file_that_imports_another_package_and_no_framework_is_a_site
     // Without another package, or on an object from a project module, the route stays named.
     let s = run_js("export function mount(app) { app.get('/hidden', (q, s) => s.end()); }");
     assert_eq!(items(&s, Family::Route), ["GET /hidden"]);
+    let mount = "export function mount(app) { app.get('/x', (q, s) => s.end()); }";
+    let s = run_js(&format!(
+        "import {{ DatabaseSync }} from 'node:sqlite';\n{mount}"
+    ));
+    assert_eq!(items(&s, Family::Route), ["GET /x"]);
+    let s = run_js(&format!("import {{ open }} from 'sqlite';\n{mount}"));
+    assert!(items(&s, Family::Route).is_empty(), "{:?}", s.found);
     let s = run_js(
         "import { z } from 'zod';\nimport { router } from './router.js';\nrouter.get('/x', (q, s) => s.end());",
     );

@@ -55,6 +55,9 @@ pub(super) const NODE_BUILTINS: &[&str] = &[
     "wasi",
     "worker_threads",
     "zlib",
+    "node:sea",
+    "node:sqlite",
+    "node:test",
 ];
 
 /// The common packages known to declare no command, flag or route, and not to read the
@@ -546,5 +549,22 @@ const a = process.env.A;");
         let unique: HashSet<&&str> = KNOWN_INERT.iter().collect();
         assert_eq!(unique.len(), KNOWN_INERT.len());
         assert!((150..=250).contains(&KNOWN_INERT.len()));
+    }
+    #[test]
+    fn node_test_sqlite_and_sea_are_builtins() {
+        for specifier in [
+            "node:sea",
+            "node:sqlite",
+            "node:test",
+            "node:test/reporters",
+        ] {
+            let package = super::super::imports::package_of(specifier);
+            assert!(NODE_BUILTINS.contains(&package.as_str()), "{package}");
+            assert!(names(&format!("import '{specifier}';")).is_empty());
+        }
+        assert_eq!(
+            names("import 'sea';\nimport 'sqlite';\nimport 'test';\n"),
+            ["sea", "sqlite", "test"]
+        );
     }
 }
