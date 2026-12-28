@@ -668,7 +668,15 @@ fn parses_its_command_line(root: Node, source: &str) -> bool {
                 && n.child_by_field_name("function")
                     .filter(|f| f.kind() == "attribute")
                     .and_then(|f| f.child_by_field_name("attribute"))
-                    .is_some_and(|a| matches!(text(a, source), "parse_args" | "parse_known_args"));
+                    .is_some_and(|a| {
+                        matches!(
+                            text(a, source),
+                            "parse_args"
+                                | "parse_known_args"
+                                | "parse_intermixed_args"
+                                | "parse_known_intermixed_args"
+                        )
+                    });
         });
         found
     })
@@ -1002,6 +1010,16 @@ mod tests {
                 ("LIMIT", Some("value"))
             ]
         );
+    }
+
+    #[test]
+    fn intermixed_argparsers_are_scripts_too() {
+        for call in ["parse_intermixed_args", "parse_known_intermixed_args"] {
+            let script = format!(
+                "import argparse\np = argparse.ArgumentParser()\na = p.{call}()\ns = 'hello ' + a.name\n"
+            );
+            assert_eq!(names(&read("cli.py", &script)), [], "{call}");
+        }
     }
 
     #[test]
