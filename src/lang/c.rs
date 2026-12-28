@@ -234,11 +234,7 @@ pub fn scan(source: &str) -> FileFacts {
         "type_qualifier" if text(node, source) == "volatile" => {
             add(&mut facts, Risk::PlatformSpecific, node)
         }
-        "attribute_specifier" | "attribute_declaration"
-            if ["packed", "aligned", "section", "interrupt", "naked"]
-                .iter()
-                .any(|a| text(node, source).contains(a)) =>
-        {
+        "attribute_specifier" | "attribute_declaration" if has_platform_attribute(node, source) => {
             add(&mut facts, Risk::PlatformSpecific, node)
         }
         "preproc_call"
@@ -253,6 +249,54 @@ pub fn scan(source: &str) -> FileFacts {
         _ => {}
     });
     facts
+}
+
+fn is_platform_attr_name(name: &str) -> bool {
+    let bare = name
+        .strip_prefix("__")
+        .and_then(|s| s.strip_suffix("__"))
+        .unwrap_or(name);
+    matches!(
+        bare,
+        "packed" | "aligned" | "section" | "interrupt" | "naked"
+    )
+}
+
+fn has_platform_attribute(node: Node<'_>, source: &str) -> bool {
+    match node.kind() {
+        "attribute_declaration" => named_children(node).into_iter().any(|child| {
+            child.kind() == "attribute"
+                && child
+                    .child_by_field_name("name")
+                    .is_some_and(|n| is_platform_attr_name(text(n, source)))
+        }),
+        "attribute_specifier" => {
+            let mut stack: Vec<Node<'_>> = named_children(node)
+                .into_iter()
+                .filter(|c| c.kind() == "argument_list")
+                .flat_map(named_children)
+                .collect();
+            while let Some(item) = stack.pop() {
+                match item.kind() {
+                    "comment" => {}
+                    "parenthesized_expression" | "comma_expression" => {
+                        stack.extend(named_children(item));
+                    }
+                    "identifier" if is_platform_attr_name(text(item, source)) => return true,
+                    "call_expression"
+                        if item.child_by_field_name("function").is_some_and(|f| {
+                            f.kind() == "identifier" && is_platform_attr_name(text(f, source))
+                        }) =>
+                    {
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+            false
+        }
+        _ => false,
+    }
 }
 
 /// `#include "x.h"`: the header relative to the including file or the project's include folders,
@@ -3475,5 +3519,30 @@ __attribute__((noinline)) int quoted(int x) { return x + ("visibility(\"hidden\"
             !ranges.iter().any(|&(a, b)| a <= t_pos && t_pos < b),
             "expected struct T at {t_pos} to be outside packed range, got {ranges:?}"
         );
+    }
+
+    #[test]
+    fn platform_attributes_match_ast_attribute_names_only() {
+        for src in [
+            r#"void f(void) __attribute__((deprecated("use aligned_alloc instead")));"#,
+            r#"[[deprecated("packed format removed")]] void f(void);"#,
+            "void f(void) __attribute__((/* aligned */ unused));",
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(!facts.risks.contains_key(&Risk::PlatformSpecific), "{src}");
+        }
+
+        for src in [
+            "struct __attribute__((packed)) S { char a; int b; };",
+            "struct __attribute__((__packed__)) S { char a; int b; };",
+            "[[gnu::packed]] int x;",
+            "__attribute__((aligned(16))) int buf;",
+            r#"__attribute__((section(".rodata"))) const int x = 1;"#,
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(facts.risks.contains_key(&Risk::PlatformSpecific), "{src}");
+        }
     }
 }
