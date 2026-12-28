@@ -145,7 +145,9 @@ fn read(path: &Path) -> Result<Value> {
         .take(1024 * 1024 + 1)
         .read_to_end(&mut buf)?;
     ensure!(buf.len() <= 1024 * 1024, "evidence exceeds 1 MiB");
-    crate::replay_json::parse(&buf).map_err(|_| anyhow::anyhow!("invalid evidence JSON"))
+    let text = std::str::from_utf8(&buf).map_err(|_| anyhow::anyhow!("invalid evidence JSON"))?;
+    crate::replay_json::parse(crate::lang::without_bom(text).as_bytes())
+        .map_err(|_| anyhow::anyhow!("invalid evidence JSON"))
 }
 
 fn validate(cases: &[Case], evidence: Value) -> Result<Vec<usize>> {
@@ -289,5 +291,24 @@ mod tests {
             evidence.as_array_mut().unwrap().pop();
             assert!(validate(&c, evidence).is_err());
         }
+    }
+    #[test]
+    fn both_captures_may_start_with_a_utf8_bom() {
+        let dir = crate::app::temp_dir("client-check-bom").unwrap();
+        let suite = Suite::Cancel;
+        let c = cases(suite);
+        let mut evidence = plan(&c);
+        for (i, case) in c.iter().enumerate() {
+            evidence[i]["observed"] = case.expect.clone();
+        }
+        let mut text = serde_json::to_string(&evidence).unwrap();
+        text.insert(0, '\u{feff}');
+        let original = dir.join("original.json");
+        let candidate = dir.join("candidate.json");
+        std::fs::write(&original, &text).unwrap();
+        std::fs::write(&candidate, text).unwrap();
+        let (report, pass) = run(suite, Some(&original), Some(&candidate)).unwrap();
+        assert!(pass, "{report}");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
