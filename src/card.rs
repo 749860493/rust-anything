@@ -310,7 +310,7 @@ fn switch_state(supported: bool, read: impl FnOnce() -> Result<bool>) -> Result<
 fn cases_per_function(crate_dir: &Path) -> BTreeMap<String, usize> {
     let mut out = BTreeMap::new();
     let text = std::fs::read_to_string(crate_dir.join(harness::CASES)).unwrap_or_default();
-    for line in text.lines() {
+    for line in crate::lang::without_bom(&text).lines() {
         if let Ok(case) = harness::parse_deep(line)
             && let Some(name) = case["fn"].as_str().or_else(|| case["class"].as_str())
         {
@@ -761,6 +761,20 @@ mod tests {
             markdown: "REPORT.md".into(),
             svg: "card.svg".into(),
         }
+    }
+
+    #[test]
+    fn a_bom_before_the_first_case_does_not_hide_it_from_the_fallback_count() {
+        let dir = crate::app::temp_dir("ra-card-bom").unwrap();
+        std::fs::write(
+            dir.join(harness::CASES),
+            "\u{feff}{\"fn\":\"load\",\"args\":[]}\n{\"fn\":\"add\",\"args\":[]}\n",
+        )
+        .unwrap();
+        let counts = cases_per_function(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(counts.get("load"), Some(&1), "{counts:?}");
+        assert_eq!(counts.get("add"), Some(&1), "{counts:?}");
     }
 
     #[test]
